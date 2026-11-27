@@ -129,7 +129,7 @@ class TestTransientKeepsRows:
             sleeper=_no_sleep)
         assert providers == frozenset({"anthropic", "zai", "qwen"})
         md = model_selection.render_grid(providers=providers)
-        assert "| GLM-5.3 (" in md and "Qwen4-Max preview †" in md
+        assert "| GLM-5.3 (" in md and "Qwen4-Max †" in md
         assert "Kimi K3" not in md
 
     def test_unavailable_is_retried_before_the_record_is_consulted(
@@ -248,7 +248,7 @@ class TestTransientKeepsRows:
             md = model_selection.render_grid()
             # Row fragments are the discriminators — the Sonnet note NAMES
             # GLM-5.3 in prose (same trap test_model_selection_grid documents).
-            assert "Kimi K3.1 Pro †" in md and "| GLM-5.3 (" not in md
+            assert "Kimi K3.1 Pro (`" in md and "| GLM-5.3 (" not in md
         finally:
             model_selection.set_provider_override(None)
 
@@ -433,7 +433,7 @@ class TestRefreshEngine:
         assert result["projects"][0]["changed"] is True
         # Row fragments are the discriminators: the rendered grid's Sonnet
         # note NAMES GLM-5.3 in prose (test_model_selection_grid's own trap).
-        assert "| GLM-5.3 (" not in first and "Kimi K3.1 Pro †" not in first
+        assert "| GLM-5.3 (" not in first and "Kimi K3.1 Pro (`" not in first
 
         # The user adds a z.ai key; the next refresh renders the GLM rows.
         states["zai"] = model_selection.KeyState.PRESENT
@@ -488,7 +488,7 @@ class TestRefreshEngine:
         _refresh(root, db, state_path, states, monkeypatch)
         text = claude.read_text(encoding="utf-8")
         assert text.startswith(user_text)
-        assert "Kimi K3.1 Pro †" in text  # the refresh DID change the managed body
+        assert "Kimi K3.1 Pro (`" in text  # the refresh DID change the managed body
 
     def test_a_project_without_managed_markers_is_left_alone(
             self, tmp_path, monkeypatch):

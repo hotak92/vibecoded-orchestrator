@@ -32,13 +32,18 @@ from vco_lib import materialize, model_selection
 #: re-scored from benchmark evidence — Code/Debug/Review/Plan/Tools 10,
 #: Cost 2; v0.2.108, owner 2026-11-23: Qwen3.8-Max -> Qwen4-Max preview,
 #: the shipped qwen implementers' new pin, re-scored from 2026-11-17
-#: evidence), transcribed verbatim: row id -> the 11
+#: evidence; v0.2.110, 2026-11-27 refresh: GLM-5.4 added (every cell assumed,
+#: carried from GLM-5.3), Qwen4-Max replaces the retired preview id (Cost
+#: 5 -> 6), Kimi K3.1 Pro loses its dagger), transcribed verbatim: row id -> the 11
 #: column scores, in the source's row ORDER.
 #: Columns: Code, Debug, Review, Plan, Bulk, Tools, Instr, LongCtx, Docs,
 #: Vision, Cost.
 EXPECTED_SCORES = {
     "opus": ["10", "10", "9", "9", "5", "10", "8", "10", "9", "10", "4"],
     "fable": ["10", "10", "10", "10", "3", "10", "6", "10", "10", "10", "2"],
+    # v0.2.110: the GLM lanes' new pin; no benchmark yet, so every cell is
+    # GLM-5.3's as an assumption, Vision 7* (vendor-stated image input).
+    "glm-5.4": ["7*", "5*", "8*", "6*", "6*", "6*", "7*", "7*", "7*", "7*", "7*"],
     "glm-5.3": ["7", "5", "8", "6", "6", "6", "7*", "7", "7", "—", "8"],
     # v0.2.106 (owner 2026-11-10): K3.1 Pro replaces K3, re-scored from
     # cited benchmark evidence (Code 7 -> 8, Tools 7 -> 8) — see the comment
@@ -48,11 +53,10 @@ EXPECTED_SCORES = {
     # figures (vendor-reported); every other cell unchanged.
     "deepseek-v4.1-flash": ["7", "6", "7", "6", "9", "7", "7", "8", "7", "7", "10"],
     "sonnet": ["6", "6", "5*", "5", "6", "5", "6*", "7", "7", "8*", "6"],
-    # v0.2.108 (owner 2026-11-23): the qwen implementer lane moves from
-    # Qwen3.8-Max to the Qwen4-Max preview id, re-scored 2026-11-17 from
-    # independent agent-test and Terminal-Bench evidence — see the comment
-    # above the row in model_selection.toml.
-    "qwen4-max-preview": ["7", "6", "5", "6*", "3", "7", "8*", "8", "8*", "8", "5"],
+    # v0.2.110: the production Qwen4-Max id (the preview id is retired);
+    # the 2026-11-17 re-score with Cost 5 -> 6 (independent speed
+    # re-measure) — see the comment above the row in model_selection.toml.
+    "qwen4-max": ["7", "6", "5", "6*", "3", "7", "8*", "8", "8*", "8", "6"],
     "glm-5.3-flash": ["5", "5", "5", "5", "8", "5", "6*", "7", "6*", "8", "8"],
     "qwen3.8-flash": ["5*", "4", "4*", "4*", "7", "4", "8*", "7", "5*", "7", "9"],
     "haiku": ["4", "4", "3*", "3", "8", "5", "6*", "7", "4*", "6", "9"],
@@ -60,7 +64,9 @@ EXPECTED_SCORES = {
 
 #: Rows carrying the `†` marker (only xhigh/max benchmark results).
 #: GLM-5.3 lost its dagger 2026-10-16 (owner): ~110 own medium-effort lanes.
-EXPECTED_DAGGERS = {"kimi-k3.1-pro", "qwen4-max-preview", "glm-5.3-flash", "qwen3.8-flash"}
+#: Kimi K3.1 Pro lost it in v0.2.110: a high-effort Terminal-Bench figure and
+#: a low-effort agent test now exist. GLM-5.4 has none: no results at all.
+EXPECTED_DAGGERS = {"qwen4-max", "glm-5.3-flash", "qwen3.8-flash"}
 
 EXPECTED_COLUMNS = ["Code", "Debug", "Review", "Plan", "Bulk", "Tools",
                     "Instr", "LongCtx", "Docs", "Vision", "Cost"]
@@ -109,6 +115,14 @@ EXPECTED_NOTES = [
                             "verifier of bounded fix deltas: `deepseek-researcher` "
                             "takes fix-delta verifications and bounded code "
                             "reviews."),
+    ("glm-5.4",
+     "**GLM-5.4** — Z.ai's first Loop Transformer flagship (image input, "
+     "1M context, about a third fewer plan credits than GLM-5.3) and the "
+     "model the GLM lanes pin. At the time of writing it has no "
+     "per-token API price and no published benchmarks, so every cell is "
+     "carried over from GLM-5.3 as an assumption; the vendor warns of "
+     "long \"marathon thinking\" runs. GLM-5.3 stays routable by name as "
+     "the measured reference."),
     ("glm-5.3", "**GLM-5.3** — the non-Claude model users route review/audit to; "
                 "text-only."),
     ("glm-5.3", "**GLM-5.3 as implementer** — strong on bounded lanes whose brief "
@@ -120,42 +134,40 @@ EXPECTED_NOTES = [
                 "own tests and still fail in the real order: ask for a real-order "
                 "check, and move a fix that two rounds closed only partly to "
                 "another model family."),
-    ("kimi-k3.1-pro", "**Kimi K3.1 Pro** — a real step up on long-horizon "
-                "coding (Terminal-Bench 4.0 about level with Opus 5.5) and a much "
-                "lower hallucination rate (vendor-reported), but every published "
-                "result is at max effort; `medium` maps to high and thinking cannot "
-                "be switched off, so it is slower and more token-hungry than K3 "
-                "(≈32 tok/s, minutes to the first answer token on hard tasks) and "
-                "wrong for bulk. Give it small, bounded lanes or audits, queue its "
-                "work, and still demand quoted evidence in its reviews. Start a new "
-                "conversation rather than switching an existing one to it."),
-    ("glm-5.3-flash", "**GLM-5.3-Flash** suits bulk / first-pass work behind a "
-                      "verifier — tests, a diff review or a stronger second pass; "
-                      "retries help it, more effort does not (longer runs helped "
-                      "it only 46% of the time, below chance). Keep it off "
-                      "shared-component extractions, where one un-migrated "
-                      "call-site leaves the suite green while defeating the "
-                      "change, and never give it unsupervised writes to a green "
-                      "test suite (it broke a passing baseline test in 6.9% of "
-                      "rollouts). `glm-flash-researcher` takes bounded code "
-                      "reviews and fix-delta verifications; a large first-pass "
-                      "review stays on GLM-5.3."),
-    ("qwen4-max-preview", "**Qwen4-Max preview** — a clear step over Qwen3.8-Max "
-                          "on agentic work (on an independent agent test it "
-                          "passed all 59 hidden tests, where Qwen3.8-Max "
-                          "finished none; Terminal-Bench 4.0 48.5%: above "
-                          "GLM-5.3 and DeepSeek, below Kimi), and the Qwen4-Max "
-                          "family is 25% cheaper per token, but it is slow to "
-                          "start (≈180 s to first token, 54 tok/s) — not for "
-                          "bulk. Every published score is at xhigh while the "
-                          "API default is high, so a medium-effort lane runs "
-                          "below the benchmarked setting: treat the scores as "
-                          "an upper bound. The preview id (`qwen4-max-preview`) "
-                          "is Token Plan only and the vendor retires it after "
-                          "2026-11-25 — the production id is `qwen4-max`. "
-                          "Effort set unconfirmed (vendor pages disagree: "
-                          "low/medium/xhigh vs low/high) — probe live before "
-                          "relying on the high-effort lane."),
+    ("kimi-k3.1-pro",
+     "**Kimi K3.1 Pro** — a real step up on long-horizon coding "
+     "(Terminal-Bench 4.0 about level with Opus 5.5) and a much lower "
+     "hallucination rate (vendor-reported), but most published results "
+     "are at max effort (a vendor-charted Terminal-Bench 4.0 run at high "
+     "scores 52.8% against 65.7% at max); `medium` maps to high and "
+     "thinking cannot be switched off, so it is slower and more "
+     "token-hungry than K3 (≈37 tok/s, ≈155 s to the first answer token) "
+     "and wrong for bulk. Its efforts are low / high / max, and the 1M "
+     "window needs a higher Kimi Code plan (the Plus plan caps it at "
+     "256K). Give it small, bounded lanes or audits, queue its work, and "
+     "still demand quoted evidence in its reviews. Start a new "
+     "conversation rather than switching an existing one to it."),
+    ("glm-5.3-flash",
+     "**GLM-5.3-Flash** suits bulk / first-pass work behind a verifier — "
+     "tests, a diff review or a stronger second pass; retries help it, "
+     "more effort does not (longer runs helped it only 46% of the time, "
+     "below chance). Keep it off shared-component extractions, where one "
+     "un-migrated call-site leaves the suite green while defeating the "
+     "change, and never give it unsupervised writes to a green test "
+     "suite (it broke a passing baseline test in 6.9% of rollouts). "
+     "`glm-flash-researcher` takes bounded code reviews and fix-delta "
+     "verifications; a large first-pass review stays on `glm-reviewer`."),
+    ("qwen4-max",
+     "**Qwen4-Max** — a clear step over Qwen3.8-Max on agentic work (on "
+     "an independent agent test it passed all 59 hidden tests, where "
+     "Qwen3.8-Max finished none; Terminal-Bench 4.0 48.5%: above GLM-5.3 "
+     "and DeepSeek, below Kimi) at 25% less per token. Verbose and "
+     "step-hungry: ≈110 tok/s and ≈60 s to the first answer token on the "
+     "independent index — not for bulk. Every published score is at "
+     "xhigh while the API default is high and medium maps to high, so "
+     "treat the scores as an upper bound. The vendor retired the preview "
+     "id (`qwen4-max-preview`) on 2026-11-25; the gateway refuses it by "
+     "name and suggests `qwen4-max`."),
 ]
 
 #: The model-INDEPENDENT caveats — rendered for every grid, whatever the
@@ -190,12 +202,16 @@ class TestProviderFilter:
         assert "6.9% of rollouts" not in md          # GLM-5.3-Flash note
         assert "GLM-5.3 as implementer" not in md    # GLM-5.3 note
         assert "fragile tool calls" not in md        # DeepSeek note
-        assert "a clear step over" not in md         # Qwen4-Max preview note
+        assert "a clear step over" not in md         # Qwen4-Max note
+        assert "Loop Transformer" not in md          # GLM-5.4 note
         assert "GLM-5.3-Flash" not in md and "Qwen3.8" not in md
 
     def test_zai_key_adds_the_glm_rows_only(self):
         md = model_selection.render_grid(providers=frozenset({"anthropic", "zai"}))
-        assert _rows_rendered(md) == set(CLAUDE_ROWS) | {"GLM-5.3", "GLM-5.3-Flash †"}
+        assert _rows_rendered(md) == set(CLAUDE_ROWS) | {
+            "GLM-5.4", "GLM-5.3", "GLM-5.3-Flash †",
+        }
+        assert "Loop Transformer flagship" in md     # GLM-5.4 note
         assert "the non-Claude model users route review/audit to" in md
         assert "GLM-5.3 as implementer" in md
         assert "6.9% of rollouts" in md
@@ -208,15 +224,17 @@ class TestProviderFilter:
         per-vendor-block."""
         md = model_selection.render_grid(providers=frozenset({"anthropic", "qwen"}))
         assert _rows_rendered(md) == set(CLAUDE_ROWS) | {
-            "GLM-5.3", "DeepSeek V4.1 Flash (1017)", "Qwen4-Max preview †",
+            "GLM-5.3", "DeepSeek V4.1 Flash (1017)", "Qwen4-Max †",
             "Qwen3.8-Flash †",
         }
         assert "GLM-5.3-Flash" not in md
+        # GLM-5.4 is served by z.ai only: neither its row nor its note.
+        assert "GLM-5.4" not in md
         assert "a clear step over Qwen3.8-Max on agentic work" in md
 
     def test_kimi_key_adds_the_kimi_row_only(self):
         md = model_selection.render_grid(providers=frozenset({"anthropic", "kimi"}))
-        assert _rows_rendered(md) == set(CLAUDE_ROWS) | {"Kimi K3.1 Pro †"}
+        assert _rows_rendered(md) == set(CLAUDE_ROWS) | {"Kimi K3.1 Pro"}
         assert "thinking cannot be switched off" in md
         assert "GLM-5.3" not in md.split("Columns:")[0].split("|---|")[1]
         assert "fragile tool calls" not in md
@@ -339,8 +357,10 @@ class TestGridData:
 
     def test_reach_via_names_shipped_agents_or_model_values(self):
         """Every gateway reach-via names agents that actually SHIP in
-        templates/agents/module-gateway/ (pinned by listing the directory),
-        and every Claude row names a `model:` value, not an agent."""
+        templates/agents/module-gateway/ (pinned by listing the directory) —
+        or, for a gateway row no shipped agent pins (GLM-5.3 since v0.2.110),
+        one gateway id the router validates — and every Claude row names a
+        `model:` value, not an agent."""
         import tomllib
 
         data = tomllib.loads(model_selection.GRID_PATH.read_text(encoding="utf-8"))
@@ -350,6 +370,12 @@ class TestGridData:
         for row in data["row"]:
             if "anthropic" in row["providers"]:
                 assert row["reach_via"].startswith("model: "), row
+                continue
+            if row["reach_via"].startswith("claude-gw/"):
+                from model_router.routing import validate_model_id
+                ok, reason, _ = validate_model_id(row["reach_via"])
+                assert ok, (row["reach_via"], reason)
+                assert " / " not in row["reach_via"], row
                 continue
             for agent in row["reach_via"].split(" / "):
                 assert agent.strip() in shipped, (

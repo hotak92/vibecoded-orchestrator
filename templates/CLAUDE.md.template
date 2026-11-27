@@ -125,7 +125,7 @@ This section is here because **model-gateway routing is usable for this project*
 
 {{/if_module_active}}
 {{#if_module_active provider_zai}}
-- **The z.ai lane** — `@glm-implementer`, `@glm-implementer-high`, `@glm-reviewer`, `@glm-planner`, `@glm-flash-researcher` — covers implementation (the `-high` sibling at effort high for the most difficult bounded fixes), review, planning and investigation on `claude-gw/glm-5.3[1m]`, with the flash variant kept for research plus bounded reviews and fix-delta verifications.
+- **The z.ai lane** — `@glm-implementer`, `@glm-implementer-high`, `@glm-reviewer`, `@glm-planner`, `@glm-flash-researcher` — covers implementation (the `-high` sibling at effort high for the most difficult bounded fixes), review and planning on `claude-gw/glm-5.4[1m]` (GLM-5.4, which unlike GLM-5.3 also takes image input), with the flash variant (`claude-gw/glm-5.3-flash[1m]`) kept for research plus bounded reviews and fix-delta verifications.
 {{/if_module_active}}
 {{#if_module_active provider_qwen}}
 - **The qwen-vendor lane** covers execution and research on `claude-gw/qwen/*[1m]`: `@deepseek-implementer`, `@qwen-implementer` and `@qwen-implementer-high` (effort high, for reviews and the most difficult fixes) for implementation that needs several files in view at once, `@deepseek-researcher` for read-only research that returns a lead rather than a verdict (including cheap bulk surveys) and for bounded code reviews and fix-delta verifications, and `@qwen-flash-sweeper` for applying one mechanical rule across many items — including fully-specified mechanical edits. There is deliberately **no dedicated reviewer or planner definition on the qwen vendor** — first-pass reviews of large diffs and planning default to the z.ai lane and the Anthropic tiers; `@qwen-implementer-high` may still take a review round when the z.ai lane is unavailable.
@@ -139,7 +139,7 @@ This section is here because **model-gateway routing is usable for this project*
 {{/if_module_active}}
 {{#if_module_active provider_glm}}
 
-**When you route to GLM, route to `claude-gw/glm-5.3[1m]`** — not the flash variant, and not a pre-5.3 version, unless the user explicitly asks for one. Version matters beyond quality: context windows are version-keyed (glm-5.3 is 1M on both the z.ai and the qwen route, glm-5.1 is 200K); `glm-5.2` is not provided at all — the gateway refuses it and suggests glm-5.3, so "the GLM one" is not a specification.
+**When you route to GLM, route to `claude-gw/glm-5.4[1m]`** on the z.ai route, or `claude-gw/qwen/glm-5.3[1m]` on the qwen route (which does not serve 5.4) — not the flash variant, and not an older version, unless the user explicitly asks for one; `claude-gw/glm-5.3[1m]` stays routable on the z.ai route as the measured reference. Version matters beyond quality: context windows are version-keyed (glm-5.4 is 1M; glm-5.3 is 1M on both the z.ai and the qwen route; glm-5.1 is 200K); `glm-5.2` is not provided at all — the gateway refuses it and suggests the nearest served id, so "the GLM one" is not a specification.
 {{/if_module_active}}
 {{#if_module_active model_gateway}}
 
@@ -154,7 +154,7 @@ next automatic guidance refresh (launcher startup, key changes, install/update).
 *Capacity* is settled data, version-keyed and cited — never guess it and never
 infer it from a family name. The shipped table
 (`claude_mcp_servers/model_router/chat_model_context.seed.json`, one row per FULL
-model id, each with its vendor citation) is the source of truth: `glm-5.3`
+model id, each with its vendor citation) is the source of truth: `glm-5.4`, `glm-5.3`
 and `glm-5.3-flash` are 1M/128K; `glm-5.1`, `glm-5`, `glm-5-turbo`,
 `glm-4.7` and `glm-4.6` are 200K/128K; `glm-4.5` and `glm-4.5-air` are 128K/96K.
 So `glm-5.3` has **five times** the window of `glm-5.1` — which is exactly why a
@@ -171,7 +171,7 @@ Code sizes a session from the id string it was given, and the gateway publishes
 the 1M variant of a row as `<id>[1m]` — the suffix is the whole signal. A bare
 gateway id is budgeted at **200 000** tokens even when the model's own row says
 1M (`claude-gw/glm-5.3` → 200 000, `claude-gw/glm-5.3[1m]` → 1 000 000, and
-the same pair for `claude-gw/qwen/qwen4-max-preview`), so an unsuffixed
+the same pair for `claude-gw/qwen/qwen4-max`), so an unsuffixed
 spelling costs the session 800 000 tokens of window and triggers an early
 auto-compact while the picker advertises the larger figure. Every shipped
 gateway id — the picker's, and the `model:` of each `module-gateway` agent — is

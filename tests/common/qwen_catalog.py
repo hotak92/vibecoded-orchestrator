@@ -48,11 +48,12 @@ QWEN_CHAT_IDS = (
 
 #: Declared-only ids: in the shipped row's ``static_ids`` (the keyless /
 #: fetch-failed fallback) but NOT in the 2026-11-10 live probe above.
-#: ``qwen4-max-preview`` (owner ruling 2026-11-23, v0.2.108: the shipped qwen
-#: implementers pin it) opened 2026-11-11, after that probe — declared here
-#: so the fallback offers the model the agent files name; a live fetch that
-#: lists it publishes it through the ordinary path.
-QWEN_DECLARED_ONLY_IDS = ("qwen4-max-preview",)
+#: ``qwen4-max`` (v0.2.110: the shipped qwen implementers pin it; it
+#: replaces v0.2.108's ``qwen4-max-preview``, retired by the vendor on
+#: 2026-11-25) postdates that probe — declared here so the fallback offers
+#: the model the agent files name; a live fetch that lists it publishes it
+#: through the ordinary path.
+QWEN_DECLARED_ONLY_IDS = ("qwen4-max",)
 
 #: The curated-hidden three among them (``catalog_hide_ids``): reported
 #: hidden, routable by name, never published.
@@ -60,8 +61,13 @@ QWEN_HIDDEN_IDS = ("qwen3.7-plus", "deepseek-v4-pro", "deepseek-v4.1-flash")
 
 #: Live ids the endpoint still carries that the gateway does NOT provide at
 #: all (owner ruling 2026-10-01): the row's ``retired_ids``. Neither published
-#: nor reported hidden, and refused by name.
+#: nor reported hidden, and refused by name. ``qwen4-max-preview`` (v0.2.110)
+#: postdates the live probe, so it is retired-only (not in QWEN_LIVE_IDS).
 QWEN_RETIRED = ("glm-5.2",)
+
+#: Every id the row retires: the live-listed ones above plus the vendor-
+#: retired preview id (v0.2.110), refused by name with qwen4-max suggested.
+QWEN_RETIRED_IDS = QWEN_RETIRED + ("qwen4-max-preview",)
 
 #: The ten ids the catalog drops before anything sees them: the router alias
 #: and the ``wan`` family (``catalog_exclude_prefixes``), the non-chat
@@ -108,13 +114,13 @@ def assert_matches_shipped_row(test, vendor) -> None:
         "(glm-5.2 survives them; the retired filter drops it after)",
     )
     test.assertEqual(
-        tuple(vendor.retired_ids), QWEN_RETIRED,
-        "the row retires exactly glm-5.2",
+        tuple(vendor.retired_ids), QWEN_RETIRED_IDS,
+        "the row retires exactly glm-5.2 and qwen4-max-preview",
     )
     test.assertEqual(
         tuple(vendor.static_ids), QWEN_DECLARED_ONLY_IDS + QWEN_CHAT_IDS,
         "the row's declared fallback is the published nine plus the "
-        "declared-only preview id, newest first",
+        "declared-only qwen4-max, newest first",
     )
     test.assertEqual(
         tuple(vendor.catalog_hide_ids), QWEN_HIDDEN_IDS,

@@ -840,12 +840,14 @@ class ShippedDataInvariantTests(unittest.TestCase):
                 # snapshot, so they are their families' latest.
                 f"claude-opus-5-5{ONE_M_SUFFIX}",
                 f"claude-sonnet-5-5{ONE_M_SUFFIX}",
-                f"claude-gw/glm-5.3{ONE_M_SUFFIX}",
+                # v0.2.110: glm-5.4 is the glm family's latest; glm-5.3
+                # (still verified, routable by name) is withheld below.
+                f"claude-gw/glm-5.4{ONE_M_SUFFIX}",
                 f"claude-gw/glm-5.3-flash{ONE_M_SUFFIX}",
-                # v0.2.108 (owner 2026-11-23): the declared-only preview id
-                # parses as its own family (qwen-max-preview), so the
-                # latest-only filter publishes it beside qwen3.8-max.
-                f"claude-gw/qwen/qwen4-max-preview{ONE_M_SUFFIX}",
+                # v0.2.110: the declared-only qwen4-max parses as its own
+                # family (qwen4-max), so the latest-only filter publishes it
+                # beside qwen3.8-max.
+                f"claude-gw/qwen/qwen4-max{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/qwen3.8-max{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/qwen3.8-flash{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/glm-5.3{ONE_M_SUFFIX}",
@@ -870,6 +872,9 @@ class ShippedDataInvariantTests(unittest.TestCase):
                 "claude-gw/glm-4.6", "claude-gw/glm-4.7",
                 "claude-gw/glm-5", "claude-gw/glm-5-turbo",
                 "claude-gw/glm-5.1",
+                # v0.2.110: an older same-family sibling of glm-5.4, under
+                # the spelling the user would have seen.
+                f"claude-gw/glm-5.3{ONE_M_SUFFIX}",
                 # Withheld by the kimi row's verified_ids (owner ruling
                 # 2026-11-10, K3.1 Pro only) from its shipped snapshot block.
                 "claude-gw/kimi/k3",

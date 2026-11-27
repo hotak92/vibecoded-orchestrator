@@ -25,13 +25,15 @@
 #
 # `reach_via` names only agents that SHIP in templates/agents/: the gateway
 # rows name the templates/agents/module-gateway/*.md agents that pin that
-# model, the Claude rows name the `model:` value to dispatch with.
+# model, the Claude rows name the `model:` value to dispatch with. A gateway
+# row no shipped agent pins (GLM-5.3 since v0.2.110) names its gateway id
+# instead (`claude-gw/...`), the spelling a user picks it by.
 #
 # `providers` names who can SERVE the row: "anthropic" rows always render;
 # a vendor row renders when the model gateway can resolve that vendor's key
 # at render time (vco_lib/model_selection.py). GLM-5.3 is served by BOTH
 # vendors (z.ai's own endpoint and the QwenCloud Token Plan both list it);
-# GLM-5.3-Flash by z.ai only; the DeepSeek and Qwen rows by the qwen vendor
+# GLM-5.4 and GLM-5.3-Flash by z.ai only; the DeepSeek and Qwen rows by the qwen vendor
 # only; Kimi K3.1 Pro by the kimi vendor (Kimi Code) only.
 #
 # A score is "1".."10" within this set, AT MEDIUM EFFORT. "*" marks an
@@ -84,12 +86,27 @@ reach_via = "model: fable"
 providers = ["anthropic"]
 scores = ["10", "10", "10", "10", "3", "10", "6", "10", "10", "10", "2"]
 
+# GLM-5.4 (v0.2.110, owner 2026-11-27): the GLM implementer, reviewer and
+# planner lanes move to it. At the time of writing it has no published
+# benchmark and no per-token API price, so EVERY cell is GLM-5.3's carried
+# over as an assumption (`*`); Vision becomes 7* because, unlike GLM-5.3, the
+# vendor states image input (no vision benchmark). No dagger: no results at
+# any effort exist. Re-score once measured data exists.
+[[row]]
+id = "glm-5.4"
+model = "GLM-5.4"
+reach_via = "glm-implementer / glm-implementer-high / glm-reviewer / glm-planner"
+providers = ["zai"]
+scores = ["7*", "5*", "8*", "6*", "6*", "6*", "7*", "7*", "7*", "7*", "7*"]
+
 [[row]]
 id = "glm-5.3"
 model = "GLM-5.3"
 # No dagger since 2026-10-16 (owner): this setup's own ~110 reviewed GLM-5.3
 # lanes, all at medium effort, are real medium-effort evidence.
-reach_via = "glm-implementer / glm-implementer-high / glm-reviewer / glm-planner"
+# v0.2.110: no shipped agent pins it any more (the lanes moved to GLM-5.4);
+# it stays a row as the measured reference, routable by name on both routes.
+reach_via = "claude-gw/glm-5.3[1m]"
 providers = ["zai", "qwen"]
 # Review 7 -> 8 (owner 2026-10-08): this setup's own reviewed-lane record now
 # has more than three rows of GLM-5.3 reviews catching blockers / HIGH
@@ -110,10 +127,13 @@ scores = ["7", "5", "8", "6", "6", "6", "7*", "7", "7", "—", "8"]
 # to high) and thinking cannot be switched off. `*` = no benchmark and fewer
 # than 3 reports (Plan and Instr). The hallucination improvement is
 # vendor-reported only, so Review is unchanged until own lanes exist.
+# v0.2.110 (2026-11-27 refresh): the dagger is DROPPED — a high-effort
+# Terminal-Bench 4.0 figure (vendor-charted) and a low-effort independent
+# agent test now exist. Cells unchanged: the high figure is vendor-charted and
+# the low-effort test is a single task.
 [[row]]
 id = "kimi-k3.1-pro"
 model = "Kimi K3.1 Pro"
-dagger = true
 reach_via = "kimi-implementer / kimi-reviewer"
 providers = ["kimi"]
 scores = ["8", "6", "6", "6*", "3", "8", "7*", "8", "8", "8", "3"]
@@ -143,20 +163,20 @@ reach_via = "model: sonnet"
 providers = ["anthropic"]
 scores = ["6", "6", "5*", "5", "6", "5", "6*", "7", "7", "8*", "6"]
 
-# v0.2.108 (owner ruling 2026-11-23): the shipped qwen implementers move from
-# Qwen3.8-Max to the Qwen4-Max family's Token Plan preview id (qwen4-max-preview,
-# cheaper than the production qwen4-max while the preview promotion runs).
-# Scores are the Qwen4-Max re-score of 2026-11-17 (independent agent-test and
-# Terminal-Bench evidence); the dagger stays because every published result is
-# at xhigh — no medium/high data exists. The preview retires after 2026-11-25;
-# the note says so and names the production id.
+# Qwen4-Max (v0.2.110): the shipped qwen implementers pin the production id
+# qwen4-max; the vendor retired the preview id on 2026-11-25 (v0.2.108 pinned
+# it). Scores are the Qwen4-Max re-score of 2026-11-17 (independent agent-test
+# and Terminal-Bench evidence) with Cost 5 -> 6 (2026-11-27): the independent
+# index re-measured it at about twice the speed (≈110 tok/s, ≈60 s to the
+# first answer token, ≈16 min per task, was 54 tok/s / ≈180 s / ≈32 min). The
+# dagger stays: every published result is at xhigh.
 [[row]]
-id = "qwen4-max-preview"
-model = "Qwen4-Max preview"
+id = "qwen4-max"
+model = "Qwen4-Max"
 dagger = true
 reach_via = "qwen-implementer / qwen-implementer-high"
 providers = ["qwen"]
-scores = ["7", "6", "5", "6*", "3", "7", "8*", "8", "8*", "8", "5"]
+scores = ["7", "6", "5", "6*", "3", "7", "8*", "8", "8*", "8", "6"]
 
 [[row]]
 id = "glm-5.3-flash"
@@ -229,6 +249,10 @@ models = ["deepseek-v4.1-flash"]
 text = "**DeepSeek V4.1 Flash (1017)** — fastest (≈209 tok/s, ≈1 s to first token) and cheapest per task: default for research, surveys, bulk and bounded implementation. The 1017 build is better on agentic and terminal work and writes shorter answers than the first V4.1 Flash (vendor-reported). Users report fragile tool calls / loops on long runs — keep tasks bounded. Accurate as a read-only verifier of bounded fix deltas: `deepseek-researcher` takes fix-delta verifications and bounded code reviews."
 
 [[note]]
+models = ["glm-5.4"]
+text = "**GLM-5.4** — Z.ai's first Loop Transformer flagship (image input, 1M context, about a third fewer plan credits than GLM-5.3) and the model the GLM lanes pin. At the time of writing it has no per-token API price and no published benchmarks, so every cell is carried over from GLM-5.3 as an assumption; the vendor warns of long \"marathon thinking\" runs. GLM-5.3 stays routable by name as the measured reference."
+
+[[note]]
 models = ["glm-5.3"]
 text = "**GLM-5.3** — the non-Claude model users route review/audit to; text-only."
 
@@ -238,12 +262,12 @@ text = "**GLM-5.3 as implementer** — strong on bounded lanes whose brief names
 
 [[note]]
 models = ["kimi-k3.1-pro"]
-text = "**Kimi K3.1 Pro** — a real step up on long-horizon coding (Terminal-Bench 4.0 about level with Opus 5.5) and a much lower hallucination rate (vendor-reported), but every published result is at max effort; `medium` maps to high and thinking cannot be switched off, so it is slower and more token-hungry than K3 (≈32 tok/s, minutes to the first answer token on hard tasks) and wrong for bulk. Give it small, bounded lanes or audits, queue its work, and still demand quoted evidence in its reviews. Start a new conversation rather than switching an existing one to it."
+text = "**Kimi K3.1 Pro** — a real step up on long-horizon coding (Terminal-Bench 4.0 about level with Opus 5.5) and a much lower hallucination rate (vendor-reported), but most published results are at max effort (a vendor-charted Terminal-Bench 4.0 run at high scores 52.8% against 65.7% at max); `medium` maps to high and thinking cannot be switched off, so it is slower and more token-hungry than K3 (≈37 tok/s, ≈155 s to the first answer token) and wrong for bulk. Its efforts are low / high / max, and the 1M window needs a higher Kimi Code plan (the Plus plan caps it at 256K). Give it small, bounded lanes or audits, queue its work, and still demand quoted evidence in its reviews. Start a new conversation rather than switching an existing one to it."
 
 [[note]]
 models = ["glm-5.3-flash"]
-text = "**GLM-5.3-Flash** suits bulk / first-pass work behind a verifier — tests, a diff review or a stronger second pass; retries help it, more effort does not (longer runs helped it only 46% of the time, below chance). Keep it off shared-component extractions, where one un-migrated call-site leaves the suite green while defeating the change, and never give it unsupervised writes to a green test suite (it broke a passing baseline test in 6.9% of rollouts). `glm-flash-researcher` takes bounded code reviews and fix-delta verifications; a large first-pass review stays on GLM-5.3."
+text = "**GLM-5.3-Flash** suits bulk / first-pass work behind a verifier — tests, a diff review or a stronger second pass; retries help it, more effort does not (longer runs helped it only 46% of the time, below chance). Keep it off shared-component extractions, where one un-migrated call-site leaves the suite green while defeating the change, and never give it unsupervised writes to a green test suite (it broke a passing baseline test in 6.9% of rollouts). `glm-flash-researcher` takes bounded code reviews and fix-delta verifications; a large first-pass review stays on `glm-reviewer`."
 
 [[note]]
-models = ["qwen4-max-preview"]
-text = "**Qwen4-Max preview** — a clear step over Qwen3.8-Max on agentic work (on an independent agent test it passed all 59 hidden tests, where Qwen3.8-Max finished none; Terminal-Bench 4.0 48.5%: above GLM-5.3 and DeepSeek, below Kimi), and the Qwen4-Max family is 25% cheaper per token, but it is slow to start (≈180 s to first token, 54 tok/s) — not for bulk. Every published score is at xhigh while the API default is high, so a medium-effort lane runs below the benchmarked setting: treat the scores as an upper bound. The preview id (`qwen4-max-preview`) is Token Plan only and the vendor retires it after 2026-11-25 — the production id is `qwen4-max`. Effort set unconfirmed (vendor pages disagree: low/medium/xhigh vs low/high) — probe live before relying on the high-effort lane."
+models = ["qwen4-max"]
+text = "**Qwen4-Max** — a clear step over Qwen3.8-Max on agentic work (on an independent agent test it passed all 59 hidden tests, where Qwen3.8-Max finished none; Terminal-Bench 4.0 48.5%: above GLM-5.3 and DeepSeek, below Kimi) at 25% less per token. Verbose and step-hungry: ≈110 tok/s and ≈60 s to the first answer token on the independent index — not for bulk. Every published score is at xhigh while the API default is high and medium maps to high, so treat the scores as an upper bound. The vendor retired the preview id (`qwen4-max-preview`) on 2026-11-25; the gateway refuses it by name and suggests `qwen4-max`."
