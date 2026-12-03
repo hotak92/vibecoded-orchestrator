@@ -322,6 +322,12 @@ _DOT_EXT_TOKEN_RE = re.compile(r"\.[A-Za-z0-9]+$")
 #: Names that are far more often identifiers than commands (`file`, `open`,
 #: `go`, `split`, `join`) are deliberately absent. A method genuinely named
 #: like a word is still reachable by its qualified name.
+#: The rule is for a word RECOVERED from command text. A word that a
+#: DECLARATION names is not recovered, it is stated: `grep -rn 'def find'`,
+#: `class test`, `fn sort` search for a real function of that name, and the
+#: keyword settles that the word is code. That ONE word is exempt from the
+#: table (:func:`_declared_name`); a shell word anywhere else in the same
+#: pattern (`def x | sort`) is still refused.
 SHELL_WORD_STOPLIST: frozenset = frozenset("""
     alias bg bind break builtin caller cd command compgen complete continue
     declare dirs disown echo enable eval exec exit export fc fg getopts hash
@@ -337,16 +343,18 @@ SHELL_WORD_STOPLIST: frozenset = frozenset("""
 """.split())
 
 
-def _is_shell_word(cand: str) -> bool:
+def _is_shell_word(cand: str, *, declared: bool = False) -> bool:
     """True when ``cand`` may not be a code-graph lookup key because it is
     a shell word: an option flag (a leading ``-``) or a name in
     :data:`SHELL_WORD_STOPLIST`. The flag arm is explicit even though
     :func:`clean_identifier` already refuses a leading ``-`` — the rule is
     "never from a flag", and it lives here rather than in a regex's
-    side-effect."""
+    side-effect. ``declared``: the candidate is the word an explicit
+    declaration names (:func:`_declared_name`) — then only the flag arm
+    applies, because the keyword already said this is code."""
     if not cand:
         return False
-    return cand.startswith("-") or cand in SHELL_WORD_STOPLIST
+    return cand.startswith("-") or (not declared and cand in SHELL_WORD_STOPLIST)
 
 
 def _recover_clean_symbol(tokens: Sequence[str]) -> str:
@@ -634,6 +642,32 @@ def _classify_segment(tokens: List[str], cwd: str,
 #: SF-3: `grep 'def authenticate'` is THE canonical exact-lookup shape).
 _KEYWORD_PREFIXES = frozenset({"def", "class", "fn", "function", "func"})
 
+#: words a declaration may carry AHEAD of its keyword (`async def`, `pub
+#: fn`, `static fn`, `export function`). They change nothing about the name
+#: the keyword introduces.
+_DECL_MODIFIERS = frozenset({
+    "async", "pub", "pub(crate)", "pub(super)", "static", "export", "extern",
+    "virtual", "override", "abstract", "final",
+})
+
+
+def _declared_name(pattern: str) -> str:
+    """The word an explicit DECLARATION names in a search pattern, or "".
+
+    The pattern LEADS with a code keyword (:data:`_KEYWORD_PREFIXES`), after
+    a regex start anchor and any declaration modifiers, and the word right
+    behind it is the declared name: ``def find`` -> ``find``, ``async def
+    sort(`` -> ``sort(``. Anything else is "": ``pub(crate) fn`` (no word
+    behind the keyword), ``sort | def`` (the keyword does not lead). Only
+    THAT word is exempt from :data:`SHELL_WORD_STOPLIST` — see
+    :func:`search_symbol_for_pattern`."""
+    words = pattern.lstrip("^").split()
+    while words and words[0].lower() in _DECL_MODIFIERS:
+        words = words[1:]
+    if not words or words[0].lower() not in _KEYWORD_PREFIXES:
+        return ""
+    return words[1] if len(words) > 1 else ""
+
 
 def search_symbol_for_pattern(pattern: str) -> str:
     """The exact-lookup symbol a SEARCH pattern yields, or "".
@@ -654,14 +688,20 @@ def search_symbol_for_pattern(pattern: str) -> str:
     first word that is a usable key, and a shell word never is one
     (:func:`_is_shell_word`, v0.2.110 INJECT 1a): in ``'rename_files| sort
     -u'`` the gate opens on ``rename_files`` and the retry walks past
-    ``sort`` instead of querying its callers."""
+    ``sort`` instead of querying its callers. The ONE exception is the word
+    a declaration names (:func:`_declared_name`): ``def find``, ``class
+    test`` and ``fn sort`` are searches for a function that is really
+    called that, and they yield ``find``, ``test`` and ``sort``."""
     if not pattern or not pattern_gate(pattern):
         return ""
+    declared = _declared_name(pattern)
     sym = clean_identifier(extract_symbol(pattern)) or clean_identifier(pattern)
     if _is_shell_word(sym):
         sym = ""
     if not sym and re.search(r"\s", pattern):
         words = pattern.split()
+        while words and words[0].lower() in _DECL_MODIFIERS:
+            words = words[1:]
         if words and words[0].lower() in _KEYWORD_PREFIXES:
             words = words[1:]
         for w in words:
@@ -674,7 +714,7 @@ def search_symbol_for_pattern(pattern: str) -> str:
             # Re-review nit-2: junk-rescue bound — a single character or an
             # all-underscore word is never a lookup key (`def _`, `class A`).
             if cand and len(cand) >= 2 and cand.strip("_"):
-                if not _is_shell_word(cand):
+                if not _is_shell_word(cand, declared=(w == declared)):
                     sym = cand
                     break
     return sym
