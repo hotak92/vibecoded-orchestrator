@@ -71,6 +71,7 @@ from vco_lib.powershell_command import (
     BASH_TOOL,
     POWERSHELL_TOOL,
     command_for_bash_readers,
+    aliases_for_bash_verbs,
     spellings_for_bash_verbs,
 )
 from vco_lib.bash_write_targets import (
@@ -136,13 +137,17 @@ class BashIntent:
 
 # Verb tables (the §2.1 / plan-v0300 seed list; deliberately explicit).
 #
-# MUST MATCH the Bash ``if``-rule group of pre-bash-context-inject in BOTH
-# templates/settings.json.{linux,windows}.template (one handler per verb:
-# ``Bash(<verb> *)``, ``Bash(git <sub>*)``). The harness spawns the hook only
-# for a command matching a rule, so a verb here without a rule is a dead
-# classifier branch on every install (v0.2.101 review S1), and a rule without
-# a verb spawns a hook that can only answer MECHANICAL. Locked both ways by
-# tests/test_v02101_settings_if_filters.py::TestIfRulesMatchClassifier.
+# v0.2.110: these tables are the SOURCE of pre-bash-context-inject's command
+# prefilter (:func:`prefilter_spellings` → the committed rule table
+# templates/hooks/_lib/command-prefilter.txt, rendered by
+# ``python -m vco_lib.hook_prefilter render``). The hook is registered ONCE
+# (no ``if`` rules — v0.2.101–v0.2.109 registered one handler per verb, and
+# Claude Code started one process per matching handler: up to 29 for one
+# compound command on a measured Windows machine) and spawns the router only
+# for a command naming one of these verbs; a verb here missing from the table
+# would be a dead classifier branch, a table word with no verb a spawn that
+# can only answer MECHANICAL. Locked both ways by
+# tests/test_v02110_hook_prefilter.py.
 _READ_VERBS = frozenset({
     "cat", "head", "tail", "less", "more", "diff", "bat", "nl", "sed", "awk",
 })
@@ -194,6 +199,22 @@ def powershell_rule_spellings() -> List[str]:
     exactly like the Bash ones)."""
     verbs = _READ_VERBS | _SEARCH_VERBS | _EDIT_RULE_VERBS | _CHAIN_RULE_VERBS
     return spellings_for_bash_verbs(sorted(verbs)) + sorted(_PS_NATIVE_RULE_VERBS)
+
+
+def prefilter_spellings() -> List[str]:
+    """Every command spelling that may reach a live classifier branch, for
+    pre-bash-context-inject's prefilter (v0.2.110, see the verb-table
+    comment above): the Bash verbs, ``git <sub>*`` (a trailing ``*`` is a
+    PREFIX spelling — ``git show*`` also covers ``git show-branch``, exactly
+    like the retired ``Bash(git show*)`` rule), the PowerShell cmdlet names
+    and their aliases (an ``if`` rule relied on Claude Code's alias
+    canonicalization; the prefilter sees what was typed). Sorted, unique."""
+    verbs = _READ_VERBS | _SEARCH_VERBS | _EDIT_RULE_VERBS | _CHAIN_RULE_VERBS
+    out = set(verbs)
+    out |= {f"git {sub}*" for sub in _GIT_READ_SUBS | _GIT_SEARCH_SUBS}
+    out |= set(powershell_rule_spellings())
+    out |= set(aliases_for_bash_verbs(sorted(verbs)))
+    return sorted(out, key=str.lower)
 
 _SINK_NOISE = REDIRECT_NOISE  # one home: the bash_write_targets strip list
 

@@ -210,7 +210,7 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from vco_lib.bash_command_walk import (
     CONDITION_OPENERS,
@@ -2033,6 +2033,27 @@ def _repeat_check(
     if count >= max_n:
         return reason(key, count, window_s, tool)
     return None
+
+
+#: v0.2.110 — the words a BASH command must contain for the wait guard to
+#: have anything to judge, i.e. the SOURCE of the guard's command prefilter
+#: (rendered into templates/hooks/_lib/command-prefilter.txt by
+#: ``python -m vco_lib.hook_prefilter render``; the hook reads that table so
+#: a routine command — ``git status``, ``npm test`` — never starts Python).
+#: Before v0.2.110 the same set was the hook's ``if`` rules, one handler per
+#: rule, and Claude Code started one process per matching handler (up to 21
+#: for one compound command on a measured Windows machine). The prefilter
+#: matches a word ANYWHERE in the command (not only at a subcommand's start),
+#: so it is a superset of what those rules matched. Derived from the
+#: decision's own tables where one exists: the repeat detector's status
+#: verbs, the no-op verbs, the shells, the source verbs and the scan
+#: wrappers; ``./*`` (a trailing ``*`` = prefix) is a direct script run. A
+#: PowerShell call is never prefiltered (a loop keyword is not a command).
+PREFILTER_SPELLINGS: Tuple[str, ...] = tuple(sorted(
+    REPEAT_VERBS | (_NOOP_VERBS - {"write-host"}) | SHELL_DASH_C_VERBS
+    | _SOURCE_VERBS | _SCAN_WRAPPER_VERBS
+    | {"sleep", "watch", "while", "until", "eval", "coproc", "case",
+       "gtimeout", "xargs", "./*"}))
 
 
 def evaluate(

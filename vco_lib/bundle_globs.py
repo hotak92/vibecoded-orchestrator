@@ -58,6 +58,9 @@ def hook_lib_data_globs() -> tuple[str, ...]:
     copy loop in ``project_init._enumerate_bundle_files`` globs
     ``hook_globs() + hook_lib_data_globs()``; the top-level ``hooks/`` loop
     is unaffected (it ships registered hooks, which are always ``.sh``/``.ps1``).
+    v0.2.110: ``command-prefilter.txt`` (pre-bash-context-inject's and
+    wait-guard's command prefilter, ``vco_lib.hook_prefilter``) ships the same
+    way; a missing table never silences those hooks (they run their Python).
     """
     return ("*.txt",)
 

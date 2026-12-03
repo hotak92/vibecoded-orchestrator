@@ -971,13 +971,167 @@ def _v02102_reshape_rows() -> Tuple[PriorShippedShape, ...]:
     return tuple(rows)
 
 
+#: v0.2.110 (lane HOOKS): the if-rules v0.2.101–v0.2.109 shipped, one
+#: handler each. The rule sets only ever GREW across those releases, so the
+#: v0.2.109 lists are every rule any of them shipped (pre-bash-context-inject
+#: was matcher ``Bash`` in v0.2.101; the matcher migration moves such a group
+#: to ``Bash|PowerShell`` before a row is matched).
+_V02109_PRE_BASH_IF_RULES: Tuple[str, ...] = (
+    "Bash(cat *)", "Bash(head *)", "Bash(tail *)", "Bash(sed *)",
+    "Bash(grep *)", "Bash(rg *)", "Bash(git show*)", "Bash(git grep*)",
+    "Bash(git diff*)", "Bash(git log*)", "Bash(less *)", "Bash(more *)",
+    "Bash(diff *)", "Bash(bat *)", "Bash(nl *)", "Bash(awk *)", "Bash(ag *)",
+    "Bash(ack *)", "Bash(egrep *)", "Bash(fgrep *)", "Bash(git blame*)",
+    "Bash(perl *)", "Bash(ruby *)", "Bash(cd *)", "Bash(tee *)", "Bash(cp *)",
+    "Bash(mv *)", "Bash(echo *)", "Bash(printf *)",
+    "PowerShell(Get-Content *)", "PowerShell(Select-String *)",
+    "PowerShell(Set-Location *)", "PowerShell(Push-Location *)",
+    "PowerShell(Copy-Item *)", "PowerShell(Move-Item *)",
+    "PowerShell(Set-Content *)", "PowerShell(Add-Content *)",
+    "PowerShell(Out-File *)", "PowerShell(Tee-Object *)",
+    "PowerShell(Write-Output *)", "PowerShell(rg *)",
+    "PowerShell(git show*)", "PowerShell(git grep*)", "PowerShell(git diff*)",
+    "PowerShell(git log*)", "PowerShell(git blame*)",
+)
+_V02109_WAIT_GUARD_IF_RULES: Tuple[str, ...] = (
+    "Bash(sleep *)", "Bash(watch *)", "Bash(tail *)", "Bash(while *)",
+    "Bash(until *)", "Bash(timeout *)", "Bash(cat *)", "Bash(head *)",
+    "Bash(ls *)", "Bash(wc *)", "Bash(grep *)", "Bash(bash *)", "Bash(sh *)",
+    "Bash(source *)", "Bash(. *)", "Bash(./*)", "Bash(eval *)",
+    "Bash(coproc *)", "Bash(case *)", "Bash(true)", "Bash(:)", "Bash(echo *)",
+)
+
+
+def _v02110_reshape_rows() -> Tuple[PriorShippedShape, ...]:
+    """The v0.2.110 reshapes (lane HOOKS), per OS flavour.
+
+    * ONE process per hook per tool call: every if-rule handler of
+      ``pre-bash-context-inject`` (``Bash|PowerShell``) and of
+      ``wait-guard`` (``Bash``) becomes the template's single if-less
+      handler. Claude Code starts one process per MATCHING handler, so the
+      groups started up to 29 + 21 processes for one compound command on a
+      measured Windows machine; the hooks now prefilter the command
+      themselves (``vco_lib.hook_prefilter``). The reshape pass delivers the
+      template's handler once and drops every other rule handler (its
+      replacement is empty once the handler is present).
+    * Raised harness timeouts (shipped values are long by design; a cold
+      PowerShell under load measured 3–22 s where the hooks were cancelled):
+      the guards whose kill means an unchecked action to 15 s, the
+      prompt-time hooks to 10 s.
+    """
+    rows = []
+    flavours = (
+        ("sh", 'bash "${{CLAUDE_PROJECT_DIR:-.}}/.claude/hooks/{script}"{args}'),
+        ("ps1", 'powershell -NoProfile -ExecutionPolicy Bypass -File '
+                '"${{CLAUDE_PROJECT_DIR}}/.claude/hooks/{script}"{args}'),
+    )
+    tool_args = ' "$CLAUDE_TOOL_NAME" "$CLAUDE_USER_MESSAGE"'
+    groups = (
+        ("pre-bash-context-inject", "Bash|PowerShell", "", 10,
+         _V02109_PRE_BASH_IF_RULES),
+        ("wait-guard", "Bash", " pretooluse", 10, _V02109_WAIT_GUARD_IF_RULES),
+    )
+    for ext, cmd_fmt in flavours:
+        for stem, matcher, args, timeout, rules in groups:
+            script = f"{stem}.{ext}"
+            key = hook_command_key(cmd_fmt.format(script=script, args=args))
+            for rule in rules:
+                rows.append(PriorShippedShape(
+                    event="PreToolUse", matcher=matcher, target=script,
+                    command_key=key,
+                    fields=(("if", rule), ("timeout", timeout),
+                            ("type", "command")),
+                    shipped="v0.2.101–v0.2.109",
+                    retired_in="v0.2.110",
+                    reason=(
+                        "one handler per if rule made Claude Code start one "
+                        "process per matching rule — dozens for one compound "
+                        "command — and the security hook beside them was "
+                        "cancelled for lack of CPU; the hook now filters the "
+                        "command itself"
+                    ),
+                    replacement=(
+                        f"the current template's single {script} handler "
+                        f"(matcher {matcher}, no if rule)"
+                    ),
+                ))
+    # (event, matcher, stem, args, old timeout, shipped-in, why)
+    timeout_rows = (
+        ("PreToolUse", "*", "pre-tool-use", tool_args, 3,
+         "the security hook (SSRF guard, shell-injection scan, kill guard, "
+         "Build Anchor) answers in ~0.3 s alone but was cancelled on 58% of "
+         "the calls of a loaded Windows machine at 3 s; a cancelled run checks "
+         "nothing"),
+        ("PreToolUse", "Bash|PowerShell", "pre-vercel-token-guard", tool_args, 2,
+         "a token guard cancelled at 2 s (measured median 5 s under load) "
+         "checks nothing"),
+        ("PreToolUse", "Bash|PowerShell", "lean-ctx-rewrite", "", 5,
+         "the kill guard's runtime layer rides in this hook; cancelled at 5 s "
+         "(measured median 8.6 s under load) it checks nothing"),
+        ("PreToolUse", "PowerShell", "wait-guard", " pretooluse", 10,
+         "a guard whose kill lets the wait it judges run"),
+        ("PreToolUse", "ScheduleWakeup|CronCreate", "wait-guard", " pretooluse", 10,
+         "a guard whose kill lets the wake-up it judges run"),
+        ("UserPromptExpansion", "loop|schedule", "wait-guard", " record-expansion", 10,
+         "the /loop or /schedule unlock is lost when this recorder is killed"),
+        ("UserPromptSubmit", "", "user-prompt-submit-reminder", "", 2,
+         "a cold PowerShell run measured ~1 s alone and was cancelled at 2 s "
+         "under load"),
+        ("UserPromptSubmit", "", "agent-skill-keyword-suggest", "", 2,
+         "cancelled at 2 s under load (measured median 3.1 s)"),
+        ("UserPromptSubmit", "", "diff-context-inject", "", 3,
+         "cancelled at 3 s under load (measured median 4.1 s), losing the "
+         "CONTEXT_STATE diff"),
+        ("UserPromptSubmit", "", "kg-update-nudge", "", 4,
+         "cancelled at 4 s under load (measured median 5.1 s)"),
+        ("SessionStart", "compact", "kg-update-nudge", "", 4,
+         "cancelled at 4 s under load (measured median 5.1 s)"),
+        ("SessionStart", "startup", "context-size-check", "", 2,
+         "a 2 s bound is below a cold PowerShell start under load"),
+    )
+    for ext, cmd_fmt in flavours:
+        for event, matcher, stem, args, old, why in timeout_rows:
+            script = f"{stem}.{ext}"
+            rows.append(PriorShippedShape(
+                event=event, matcher=matcher, target=script,
+                command_key=hook_command_key(
+                    cmd_fmt.format(script=script, args=args)),
+                fields=(("timeout", old), ("type", "command")),
+                shipped="through v0.2.109",
+                retired_in="v0.2.110",
+                reason=why,
+                replacement=(
+                    f"the current template's {script} registration ({event}, "
+                    f"raised timeout)"
+                ),
+            ))
+    # The wait-guard Read handler keeps its `Read(*)` rule; only its timeout
+    # moves.
+    for ext, cmd_fmt in flavours:
+        script = f"wait-guard.{ext}"
+        rows.append(PriorShippedShape(
+            event="PreToolUse", matcher="Read", target=script,
+            command_key=hook_command_key(
+                cmd_fmt.format(script=script, args=" pretooluse")),
+            fields=(("if", "Read(*)"), ("timeout", 10), ("type", "command")),
+            shipped="v0.2.102–v0.2.109",
+            retired_in="v0.2.110",
+            reason="a guard whose kill lets the repeat it judges run",
+            replacement=(
+                f"the current template's {script} Read registration "
+                f"(same if rule, raised timeout)"
+            ),
+        ))
+    return tuple(rows)
+
+
 #: The table. One row per (event, matcher, script) shape VCO shipped and
 #: has since reshaped. ``tests/test_v02101_settings_reshape.py`` pins every
 #: row to BOTH settings templates: the template must still ship the script
 #: under the row's matcher (else the row is dead), and its shape must differ
 #: from the row (else there is nothing to reshape).
 PRIOR_SHIPPED_SHAPES: Tuple[PriorShippedShape, ...] = (
-    _v02101_reshape_rows() + _v02102_reshape_rows())
+    _v02101_reshape_rows() + _v02102_reshape_rows() + _v02110_reshape_rows())
 
 
 # ── MIGRATED matchers (v0.2.102 W5-D) ──────────────────────────────────────
