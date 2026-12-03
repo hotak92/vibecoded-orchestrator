@@ -385,21 +385,36 @@ pub(crate) fn shutdown() {
     // a just-finishing op still gets a clean close, but a genuinely stuck op
     // (open unlock prompt) is left to the abrupt teardown rather than stalling
     // exit.
-    let deadline = std::time::Instant::now() + SHUTDOWN_DRAIN_DEADLINE;
+    drain_connection_slot(&CONNECTION, SHUTDOWN_DRAIN_DEADLINE, SHUTDOWN_DRAIN_POLL);
+}
+
+/// The bounded drain decision, generic over the connection type so the
+/// daemon-free tests drive the EXACT control flow `shutdown` runs (the same
+/// SSOT pattern as `run_reusing_connection` / `with_slot_or_private`).
+///
+/// Returns `true` when the slot was cleared — a real graceful close (dropping
+/// the held `SecretService` closes its D-Bus session cleanly, one controlled
+/// client disconnect instead of an abrupt teardown mid-op). Returns `false`
+/// when the deadline elapsed with the lock still held: the caller exits
+/// without the drain and process teardown closes the socket (the pre-persistent
+/// connection behaviour). On a poisoned mutex the slot is still cleared.
+fn drain_connection_slot<C>(
+    slot: &Mutex<Option<C>>,
+    budget: std::time::Duration,
+    poll: std::time::Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + budget;
     loop {
-        match CONNECTION.try_lock() {
+        match slot.try_lock() {
             Ok(mut guard) => {
-                // Dropping the SecretService closes its D-Bus connection
-                // cleanly — one graceful client disconnect at a controlled
-                // moment instead of an abrupt teardown mid-op.
                 *guard = None;
-                return;
+                return true;
             }
             Err(std::sync::TryLockError::Poisoned(p)) => {
                 // Poisoned: an op panicked mid-drain. Recover the guard and
                 // still clear the slot (the connection is suspect anyway).
                 *p.into_inner() = None;
-                return;
+                return true;
             }
             Err(std::sync::TryLockError::WouldBlock) => {
                 if std::time::Instant::now() >= deadline {
@@ -408,20 +423,28 @@ pub(crate) fn shutdown() {
                     // without it degrades to today's abrupt-close behaviour and
                     // never stalls exit. The OS reclaims the D-Bus socket on
                     // process teardown.
-                    return;
+                    return false;
                 }
-                std::thread::sleep(SHUTDOWN_DRAIN_POLL);
+                std::thread::sleep(poll);
             }
         }
     }
 }
 
 /// Upper bound on how long [`shutdown`] will wait to win the connection lock
-/// before giving up the graceful drain. Small enough that exit is effectively
-/// immediate; large enough that a normally-finishing in-flight op yields the
-/// lock and gets a clean close. Deliberately well under the "never block exit
-/// >~1s" budget.
-const SHUTDOWN_DRAIN_DEADLINE: std::time::Duration = std::time::Duration::from_millis(250);
+/// before giving up the graceful drain.
+///
+/// v0.2.110: raised 250ms → 900ms so an IN-FLIGHT keychain request gets to
+/// FINISH before the process exits (the update-restart incident: a client
+/// vanishing mid-dispatch is what trips the gnome-keyring daemon's
+/// session-open assertion). A paced op spaces 150ms between calls and a
+/// healthy D-Bus round-trip is milliseconds, so 900ms covers a normally
+/// finishing op — including one that started just before the stop signal —
+/// while staying under the "never block exit >~1s" budget. An op parked on
+/// an interactive unlock prompt (bounded only at 120s) still exceeds this
+/// deadline and is left to the abrupt teardown: exit is never stalled on a
+/// human.
+const SHUTDOWN_DRAIN_DEADLINE: std::time::Duration = std::time::Duration::from_millis(900);
 
 /// Poll interval while [`shutdown`] waits for the lock. `try_lock` never parks,
 /// so we sleep briefly between attempts rather than busy-spinning.
@@ -621,6 +644,36 @@ pub(crate) fn probe_default_collection_locked() -> Result<Option<bool>, SsOpErro
             Err(dbus_secret_service::Error::NoResult) => Ok(None),
             Err(e) => Err(classify(e)),
         }
+    })
+}
+
+/// Interactively UNLOCK the default (login) collection — the mechanism behind
+/// the launcher's "Unlock keychain" button (v0.2.110).
+///
+/// The flow is exactly the Secret Service unlock protocol: `Collection::unlock`
+/// calls `Service.Unlock` on the collection path and, when the daemon answers
+/// with a prompt path, executes `Prompt.Prompt` and waits for the prompt's
+/// `Completed` signal — ALL on this ONE shared connection (dbus-secret-service's
+/// `execute_prompt` keeps `self.connection` open for the whole wait). That
+/// single-connection property is load-bearing: the daemon removes a prompt
+/// object when the connection that created it disconnects, so an Unlock issued
+/// on one connection and a Prompt on another fails with "Object does not
+/// exist". Reusing the shared session keeps both legs on the same live client.
+///
+/// The OS dialog collects the password — this code never reads, logs or handles
+/// it. The wait is bounded by `SHARED_MAX_PROMPT_TIMEOUT_SECS` (120s): an
+/// abandoned prompt fails cleanly as `Permanent` (never retried, so no dialog
+/// re-pop), and a late answer still unlocks the collection daemon-side.
+///
+/// Already unlocked → `Ok(())` with NO prompt (idempotent). No default
+/// collection / D-Bus failure → the usual `SsOpError` classes.
+pub(crate) fn unlock_default_collection() -> Result<(), SsOpError> {
+    with_connection(|ss| {
+        let collection = ss.get_default_collection().map_err(classify)?;
+        if collection.is_locked().map_err(classify)? {
+            collection.unlock().map_err(classify)?;
+        }
+        Ok(())
     })
 }
 
@@ -826,13 +879,15 @@ mod tests {
     /// concurrent op. The keychain worker holds `CONNECTION` for the full op
     /// duration, and an op can park on an unbounded user unlock prompt; a
     /// blocking `CONNECTION.lock()` in `shutdown()` would then block exit until
-    /// the prompt resolves. The fix uses a bounded `try_lock` with a ≤250ms
-    /// deadline. This test holds the lock on another thread for longer than that
-    /// deadline and asserts `shutdown()` RETURNS PROMPTLY (well under the held
-    /// duration) rather than blocking until the holder releases.
+    /// the prompt resolves. The fix uses a bounded `try_lock` with a ≤900ms
+    /// deadline (v0.2.110: raised from 250ms so a normally-finishing in-flight
+    /// op completes first). This test holds the lock on another thread for
+    /// longer than that deadline and asserts `shutdown()` RETURNS PROMPTLY
+    /// (well under the held duration) rather than blocking until the holder
+    /// releases.
     ///
     /// FAIL-ON-BLOCKING-LOCK: revert `shutdown()` to a blocking `CONNECTION.lock()`
-    /// and this test blocks for the FULL hold duration (~600ms), busting the
+    /// and this test blocks for the FULL hold duration (~1500ms), busting the
     /// bound assertion — the exact stall the fix removes.
     #[test]
     fn shutdown_does_not_block_when_connection_is_held() {
@@ -848,7 +903,7 @@ mod tests {
         // Hold the connection lock on a background thread for HOLD_MS — longer
         // than shutdown's drain deadline — simulating a worker parked mid-op
         // (e.g. on an unlock prompt).
-        const HOLD_MS: u64 = 600;
+        const HOLD_MS: u64 = 1500;
         let (acquired_tx, acquired_rx) = mpsc::channel::<()>();
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let holder = std::thread::spawn(move || {
@@ -920,6 +975,91 @@ mod tests {
              the graceful close is a real teardown, not a no-op"
         );
         assert_eq!(id, 1, "the reconnected op runs against a fresh connection");
+    }
+
+    /// v0.2.110 (update-restart incident): an in-flight op that finishes
+    /// WITHIN the drain budget gets a GRACEFUL close — the drain waits for it
+    /// and clears the slot, instead of exiting and tearing the D-Bus socket
+    /// down mid-op. The fake connection lock is held 400ms: past the OLD
+    /// 250ms deadline (which skipped the drain), inside the 900ms one.
+    ///
+    /// RED-PROOF: set `SHUTDOWN_DRAIN_DEADLINE` back to 250ms and `drained`
+    /// is `false` — the drain gave up while the op was still running, which
+    /// is exactly the abrupt-teardown-mid-op window this fix closes.
+    #[test]
+    fn drain_waits_for_a_finishing_op_then_closes_cleanly() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let slot: Mutex<Option<u32>> = Mutex::new(Some(7));
+        const HOLD_MS: u64 = 400;
+        let (acquired_tx, acquired_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let slot_ref = &slot;
+            scope.spawn(move || {
+                let _g = slot_ref.lock().unwrap_or_else(|p| p.into_inner());
+                acquired_tx.send(()).unwrap();
+                let _ = release_rx.recv_timeout(Duration::from_millis(HOLD_MS));
+            });
+            acquired_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            let start = std::time::Instant::now();
+            let drained =
+                drain_connection_slot(&slot, SHUTDOWN_DRAIN_DEADLINE, SHUTDOWN_DRAIN_POLL);
+            let elapsed = start.elapsed();
+            assert!(
+                drained,
+                "a {HOLD_MS}ms op is inside the {}ms drain budget — the drain \
+                 must wait for it and close cleanly, not skip",
+                SHUTDOWN_DRAIN_DEADLINE.as_millis()
+            );
+            assert!(
+                elapsed >= Duration::from_millis(300),
+                "the drain must have WAITED for the in-flight op (took {elapsed:?})"
+            );
+            let _ = release_tx.send(());
+        });
+        assert!(
+            slot.lock().unwrap().is_none(),
+            "the drained slot is empty — the graceful close really happened"
+        );
+    }
+
+    /// Leave-alone / stuck-op half of the same contract: an op held PAST the
+    /// drain budget (a parked unlock prompt) is left to the abrupt teardown —
+    /// the drain returns `false` promptly and never touches the held slot.
+    #[test]
+    fn drain_gives_up_on_a_stuck_op_without_stalling() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let slot: Mutex<Option<u32>> = Mutex::new(Some(7));
+        const HOLD_MS: u64 = 1500;
+        let (acquired_tx, acquired_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let slot_ref = &slot;
+            scope.spawn(move || {
+                let _g = slot_ref.lock().unwrap_or_else(|p| p.into_inner());
+                acquired_tx.send(()).unwrap();
+                let _ = release_rx.recv_timeout(Duration::from_millis(HOLD_MS));
+            });
+            acquired_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            let start = std::time::Instant::now();
+            let drained =
+                drain_connection_slot(&slot, SHUTDOWN_DRAIN_DEADLINE, SHUTDOWN_DRAIN_POLL);
+            let elapsed = start.elapsed();
+            assert!(!drained, "a stuck op past the budget must NOT be drained");
+            assert!(
+                elapsed < Duration::from_millis(HOLD_MS),
+                "the drain must give up at its budget, not block for the full \
+                 hold (took {elapsed:?})"
+            );
+            let _ = release_tx.send(());
+        });
+        assert_eq!(
+            *slot.lock().unwrap(),
+            Some(7),
+            "the held connection was left untouched for the holder to finish"
+        );
     }
 
     // ─── Reuse + reconnect decision-logic (daemon-free, via the generic SSOT) ──

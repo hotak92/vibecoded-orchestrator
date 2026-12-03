@@ -316,15 +316,65 @@ impl KeychainEntry {
 /// Called from the hub shutdown path and the launcher exit event.
 ///
 /// Exit is BOUNDED, not unconditional: `secrets_ss_connection::shutdown` uses a
-/// `try_lock` with a short (≤250ms) deadline, so if the keychain worker is
-/// mid-op — including parked on a user unlock prompt, which is itself bounded
-/// only at `SHARED_MAX_PROMPT_TIMEOUT_SECS` (120s) — the drain is
-/// SKIPPED and the process teardown closes the socket abruptly (today's
+/// `try_lock` with a short (≤900ms) deadline — long enough for a normally
+/// finishing in-flight op to complete and get a clean close (v0.2.110), but if
+/// the keychain worker is still mid-op past it — including parked on a user
+/// unlock prompt, which is itself bounded only at
+/// `SHARED_MAX_PROMPT_TIMEOUT_SECS` (120s) — the drain is SKIPPED and the
+/// process teardown closes the socket abruptly (today's
 /// pre-persistent-connection behaviour). It therefore never stalls exit waiting
 /// on a prompt. No-op on Windows / macOS.
 pub fn shutdown_keychain_connection() {
     #[cfg(target_os = "linux")]
     crate::secrets_ss_connection::shutdown();
+}
+
+/// Interactive UNLOCK of the Linux login collection — the primitive behind
+/// the launcher's "Unlock keychain" button (v0.2.110). Returns the POST-action
+/// lock state from a fresh probe: `Some(true)` still locked, `Some(false)`
+/// unlocked, `None` unknown.
+///
+/// Secret Service `Unlock` + `Prompt.Prompt` on the ONE shared persistent
+/// connection (`secrets_ss_connection::unlock_default_collection`), run on the
+/// keychain worker under the cross-process pace like every other op. The
+/// caller budget is `KEYCHAIN_INTERACTIVE_STUCK_AFTER` (150s) — it must outlast
+/// the shared connection's 120s prompt bound so a person typing a passphrase
+/// is never cut off by the 10s background op timeout. The OS dialog handles
+/// the password; nothing here reads, logs or stores it.
+///
+/// The platform dispatch (macOS's own OS-prompt path, Windows's no-lock
+/// refusal) lives in the app crate's `commands::keychain_unlock`, beside the
+/// offer decision — this file stays the Linux chokepoint (K-3).
+pub fn unlock_login_collection_interactive() -> Result<Option<bool>, KeychainError> {
+    // Hermeticity (mirrors the lock probe): the thread-local mock store cannot
+    // be locked, and a mocked test must never reach the host's real daemon.
+    #[cfg(any(test, debug_assertions))]
+    if for_tests::mock_is_active() {
+        return Ok(Some(false));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let result = crate::secrets_worker::run_keychain_with_timeout_ctx_within(
+            CallContext::Interactive,
+            crate::secrets_worker::KEYCHAIN_INTERACTIVE_STUCK_AFTER,
+            || {
+                crate::secrets_worker::with_cross_process_pace(|| {
+                    crate::secrets_ss_connection::unlock_default_collection()
+                })
+            },
+        );
+        match result {
+            Ok(Ok(())) => Ok(probe_default_collection_locked()),
+            Ok(Err(e)) => Err(KeychainError::Other(format!("keychain unlock: {e}"))),
+            Err(to) => Err(KeychainError::Other(format!("keychain unlock: {to}"))),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(KeychainError::Other(
+            "the Secret Service unlock path is Linux-only".into(),
+        ))
+    }
 }
 
 /// The `project_id` slot of a `shared`-scope secret — in the keychain
@@ -888,8 +938,8 @@ impl std::fmt::Display for KeychainError {
         match self {
             KeychainError::Locked => write!(
                 f,
-                "OS keychain is locked — unlock your login keychain or open \
-                 the launcher to restore secret resolution"
+                "OS keychain is locked — click Unlock keychain in the launcher, \
+                 or unlock it from your desktop's Passwords app, then retry"
             ),
             KeychainError::Other(detail) => write!(f, "{}", detail),
         }
