@@ -1498,8 +1498,10 @@ def claude_code_below_min_version(ctx: ProbeContext) -> Optional[bool]:
                 on missing evidence.
     """
     from vco_lib import claude_cli as _cc  # noqa: PLC0415
+    import platform as _platform  # noqa: PLC0415
 
-    if sys.platform != "win32" and not _cc.has_exec_form_hooks(ctx.folder):
+    is_windows = sys.platform == "win32" or _platform.system() == "Windows"
+    if not is_windows and not _cc.has_exec_form_hooks(ctx.folder):
         return False
     ver = _cc.probe_claude_version()
     supported = _cc.supports_hook_exec_form(ver)

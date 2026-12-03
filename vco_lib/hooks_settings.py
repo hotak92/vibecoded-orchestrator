@@ -249,6 +249,69 @@ def hook_command_text(item: Any) -> str:
     return cmd
 
 
+def _quote_shell_form_token(tok: str) -> str:
+    """Quote one exec-form argv element for a shell-form hook command string.
+
+    Double-quotes any token that is empty, contains whitespace, quotes, shell
+    metacharacters, or a ``$`` placeholder/variable (such as
+    ``${CLAUDE_PROJECT_DIR}/.claude/hooks/x.ps1`` so project paths containing
+    spaces stay one argument when expanded by a shell).
+    """
+    if not tok or any(ch.isspace() or ch in "\"'$&|;<>()" for ch in tok):
+        return '"' + tok.replace('"', '\\"') + '"'
+    return tok
+
+
+def exec_hook_to_shell_form(item: dict) -> dict:
+    """Render an exec-form inner hook dict (``command`` + ``args: list[str]``)
+    back into a shell-form hook dict (single ``command`` string, no ``args``),
+    preserving every other key (``type``, ``timeout``, ``async``, ``if``, ...)
+    in original order. Non-exec-form dicts are returned as a shallow copy."""
+    if not is_exec_form(item):
+        return dict(item)
+    shell_cmd = " ".join(
+        _quote_shell_form_token(t) for t in (item["command"], *item["args"])
+    )
+    out: dict[str, Any] = {}
+    for k, v in item.items():
+        if k == "args":
+            continue
+        if k == "command":
+            out["command"] = shell_cmd
+        else:
+            out[k] = v
+    return out
+
+
+def render_settings_hooks_as_shell_form(settings_data: dict) -> dict:
+    """Return a copy of settings dict ``settings_data`` with every exec-form
+    hook registration rendered to shell form via
+    :func:`exec_hook_to_shell_form`. Pure — never mutates the input."""
+    hooks = settings_data.get("hooks")
+    if not isinstance(hooks, dict):
+        return dict(settings_data)
+    new_hooks: dict[str, Any] = {}
+    for event, groups in hooks.items():
+        if not isinstance(groups, list):
+            new_hooks[event] = groups
+            continue
+        new_groups: list[Any] = []
+        for group in groups:
+            if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+                new_groups.append(group)
+                continue
+            new_group = dict(group)
+            new_group["hooks"] = [
+                exec_hook_to_shell_form(h) if isinstance(h, dict) else h
+                for h in group["hooks"]
+            ]
+            new_groups.append(new_group)
+        new_hooks[event] = new_groups
+    out = dict(settings_data)
+    out["hooks"] = new_hooks
+    return out
+
+
 def _normalized_tokens(command: str) -> list[str]:
     """``command`` split the way the anchor walk reads it: path separators
     normalised, quotes stripped, whitespace-collapsed. ``[]`` for a

@@ -9609,7 +9609,7 @@ def install_project_bundle(
             settings_action, settings_redirect = _merge_settings_template_for_bundle(
                 settings_template, settings_target, dry_run=dry_run,
                 retired_removed=retired_removed, parked=parked, kept_out=kept_out,
-                duplicate_groups=duplicate_groups, project_root=folder,
+                duplicate_groups=duplicate_groups, project_root=folder, preflight_claude_version=True,
             )
             result["settings_action"] = settings_action
             if settings_action.startswith("unchanged ("):  # v0.2.97: never silent
@@ -11120,7 +11120,7 @@ def _merge_settings_template_for_bundle(
     template_path: Path, target_path: Path, *, dry_run: bool,
     retired_removed: Optional[list] = None,
     parked: Optional[ParkedHooksState] = None, kept_out: Optional[list] = None,
-    duplicate_groups: Optional[list] = None, project_root: Optional[Path] = None,
+    duplicate_groups: Optional[list] = None, project_root: Optional[Path] = None, preflight_claude_version: bool = False,
 ) -> tuple[str, Optional[Path]]:
     """The I/O half of the settings.json merge — a shim since v0.2.97.
 
@@ -11148,7 +11148,7 @@ def _merge_settings_template_for_bundle(
     return merge_settings_template(
         template_path, target_path, dry_run=dry_run, write=_write_file_atomic,
         retired_removed=retired_removed, parked=parked, kept_out=kept_out,
-        duplicate_groups=duplicate_groups, project_root=project_root)
+        duplicate_groups=duplicate_groups, project_root=project_root, preflight_claude_version=preflight_claude_version)
 
 
 def _apply_canonical_env_via_config_projection(

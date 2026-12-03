@@ -103,8 +103,12 @@ def _in_spelling(command: str, spelling: str) -> str:
     if spelling == "relative":
         return rel
     if spelling == "exact_placeholder":
-        at = rel.index(".claude/hooks/")
-        return f'{rel[:at]}"{ANCHOR_EXACT}{rel[at:]}"'
+        return re.sub(
+            r"(\.claude/hooks/\S+)",
+            lambda m: f'"{ANCHOR_EXACT}{m.group(1)}"',
+            rel,
+            count=1,
+        )
     assert spelling == "fallback", spelling
     return command
 

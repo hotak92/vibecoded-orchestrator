@@ -232,10 +232,18 @@ class TestMinClaudeCodeVersionGate:
         assert claude_cli.supports_hook_exec_form("2.1.312 (Claude Code)") is True
         assert claude_cli.supports_hook_exec_form(None) is None
 
+    def _stage_exec_settings(self, folder: Path) -> None:
+        claude_dir = folder / ".claude"
+        claude_dir.mkdir(exist_ok=True)
+        (claude_dir / "settings.json").write_text(
+            WINDOWS_TPL.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+
     def test_doctor_flags_below_min_on_windows_and_self_resolves_after_upgrade(
         self, tmp_path: Path
     ) -> None:
-        # Below minimum on Windows -> STATUS_PROBLEM + deferral emitted.
+        self._stage_exec_settings(tmp_path)
+        # Below minimum on Windows with exec-form hooks -> STATUS_PROBLEM + deferral emitted.
         old_res = doctor.DoctorResolvers(
             platform_name="win32",
             claude_version=lambda: "2.1.138 (Claude Code)",
@@ -270,6 +278,7 @@ class TestMinClaudeCodeVersionGate:
         assert DeferralReport.read(tmp_path).entries == []
 
     def test_doctor_uses_bootstrap_envelope_when_present(self, tmp_path: Path) -> None:
+        self._stage_exec_settings(tmp_path)
         called = False
 
         def _should_not_run() -> str:
@@ -285,6 +294,7 @@ class TestMinClaudeCodeVersionGate:
         assert "2.1.120" in findings[0].summary
 
     def test_doctor_unknown_when_claude_cli_missing_on_windows(self, tmp_path: Path) -> None:
+        self._stage_exec_settings(tmp_path)
         res = doctor.DoctorResolvers(platform_name="win32", claude_version=lambda: None)
         findings = doctor.probe_claude_code_version(tmp_path, res, {})
         assert len(findings) == 1
@@ -671,3 +681,555 @@ class TestExecFormConsumers:
         stop_cmds = [hooks_settings.hook_command_text(h) for g in merged["hooks"]["Stop"] for h in g["hooks"]]
         assert not any("notify-stop.ps1" in c for c in stop_cmds)
         assert any("notify-stop.ps1" in r["command"] for r in kept_out)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# 4. Fix-round regressions (Findings 1–4 from Kimi review of 122144c7)
+# ═══════════════════════════════════════════════════════════════════════
+
+
+def _stage_bundle_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings: dict | None
+) -> tuple[Path, Path]:
+    """Create a minimal orchestrator root + registered project for calling the
+    real ``project_init.install_project_bundle`` entry point on Windows."""
+    import platform as _platform
+    from tests.common.launcher_db_fixture import make_launcher_db
+
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    orch = tmp_path / "orch"
+    (orch / "templates").mkdir(parents=True, exist_ok=True)
+    (orch / "vct-module.json").write_text("{}\n", encoding="utf-8")
+    shutil.copy(LINUX_TPL, orch / "templates" / LINUX_TPL.name)
+    shutil.copy(WINDOWS_TPL, orch / "templates" / WINDOWS_TPL.name)
+
+    folder = tmp_path / "proj"
+    (folder / ".claude").mkdir(parents=True, exist_ok=True)
+    if settings is not None:
+        (folder / ".claude" / "settings.json").write_text(
+            json.dumps(settings, indent=2) + "\n", encoding="utf-8"
+        )
+    db = make_launcher_db(
+        tmp_path / "state",
+        projects=[{"project_id": "p-win", "name": "ProjWin", "folder_path": folder}],
+    )
+    monkeypatch.setenv("VCT_LAUNCHER_DB_PATH", str(db))
+    monkeypatch.setattr(_platform, "system", lambda: "Windows")
+    return folder, orch
+
+
+class TestFinding1BundleVersionPreflight:
+    """Finding 1 (HIGH): ``install_project_bundle`` must preflight Claude Code
+    before writing settings. Only ``>= 2.1.139`` writes exec form; ``2.1.138``
+    and unknown keep shell form and emit ``claude_code_below_min_version``."""
+
+    def test_bundle_update_2_1_138_keeps_shell_form_and_emits_deferral(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from vco_lib import project_init
+
+        folder, orch = _stage_bundle_env(tmp_path, monkeypatch, _load(V02109_WIN))
+        monkeypatch.setattr(
+            claude_cli, "probe_claude_version", lambda **_kw: "2.1.138 (Claude Code)"
+        )
+        result = project_init.install_project_bundle(
+            folder, orchestrator_root=orch, update_mode=True
+        )
+        assert not result["errors"]
+        written = _load(folder / ".claude" / "settings.json")
+        hooks = list(_iter_hooks(written))
+        assert len(hooks) >= 50
+        for _ev, _m, h in hooks:
+            assert not hooks_settings.is_exec_form(h), h
+            assert "args" not in h, h
+            assert '"${CLAUDE_PROJECT_DIR}/.claude/hooks/' in h["command"], h
+        assert claude_cli.has_exec_form_hooks(folder) is False
+
+        entries = DeferralReport.read(folder).entries
+        matching = [e for e in entries if e.condition_id == doctor.CID_CLAUDE_CODE_BELOW_MIN]
+        assert len(matching) == 1
+        assert "2.1.138" in matching[0].detected
+        assert "claude update" in matching[0].command_to_apply
+        assert "npm install -g @anthropic-ai/claude-code@latest" in matching[0].command_to_apply
+
+        # Idempotent while still on 2.1.138.
+        result2 = project_init.install_project_bundle(
+            folder, orchestrator_root=orch, update_mode=True
+        )
+        assert result2["settings_action"] == "unchanged"
+        assert claude_cli.has_exec_form_hooks(folder) is False
+
+        # Once upgraded to 2.1.139, the next bundle update converts to exec form
+        # and clears the deferral.
+        monkeypatch.setattr(
+            claude_cli, "probe_claude_version", lambda **_kw: "2.1.139 (Claude Code)"
+        )
+        result3 = project_init.install_project_bundle(
+            folder, orchestrator_root=orch, update_mode=True
+        )
+        assert result3["settings_action"] == "merged"
+        assert claude_cli.has_exec_form_hooks(folder) is True
+        upgraded = _load(folder / ".claude" / "settings.json")
+        for _ev, _m, h in _iter_hooks(upgraded):
+            assert hooks_settings.is_exec_form(h), h
+        after_entries = [
+            e for e in DeferralReport.read(folder).entries
+            if e.condition_id == doctor.CID_CLAUDE_CODE_BELOW_MIN
+        ]
+        assert after_entries == []
+
+    def test_bundle_update_unknown_version_keeps_shell_form_and_emits_deferral(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from vco_lib import project_init
+
+        folder, orch = _stage_bundle_env(tmp_path, monkeypatch, _load(V02109_WIN))
+        monkeypatch.setattr(claude_cli, "probe_claude_version", lambda **_kw: None)
+        result = project_init.install_project_bundle(
+            folder, orchestrator_root=orch, update_mode=True
+        )
+        assert not result["errors"]
+        assert claude_cli.has_exec_form_hooks(folder) is False
+        written = _load(folder / ".claude" / "settings.json")
+        for _ev, _m, h in _iter_hooks(written):
+            assert "args" not in h, h
+
+        entries = [
+            e for e in DeferralReport.read(folder).entries
+            if e.condition_id == doctor.CID_CLAUDE_CODE_BELOW_MIN
+        ]
+        assert len(entries) == 1
+        assert "claude update" in entries[0].command_to_apply
+        assert "npm install -g @anthropic-ai/claude-code@latest" in entries[0].command_to_apply
+
+    def test_bundle_update_2_1_139_writes_exec_form_without_deferral(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from vco_lib import project_init
+
+        folder, orch = _stage_bundle_env(tmp_path, monkeypatch, _load(V02109_WIN))
+        monkeypatch.setattr(
+            claude_cli, "probe_claude_version", lambda **_kw: "2.1.139 (Claude Code)"
+        )
+        result = project_init.install_project_bundle(
+            folder, orchestrator_root=orch, update_mode=True
+        )
+        assert not result["errors"]
+        assert result["settings_action"] == "merged"
+        assert claude_cli.has_exec_form_hooks(folder) is True
+        written = _load(folder / ".claude" / "settings.json")
+        for _ev, _m, h in _iter_hooks(written):
+            assert hooks_settings.is_exec_form(h), h
+            assert h["command"] == "powershell.exe"
+        entries = [
+            e for e in DeferralReport.read(folder).entries
+            if e.condition_id == doctor.CID_CLAUDE_CODE_BELOW_MIN
+        ]
+        assert entries == []
+
+    def test_bundle_fresh_create_2_1_138_writes_shell_form_and_dry_run_writes_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from vco_lib import project_init
+
+        folder, orch = _stage_bundle_env(tmp_path, monkeypatch, None)
+        monkeypatch.setattr(
+            claude_cli, "probe_claude_version", lambda **_kw: "2.1.138 (Claude Code)"
+        )
+        # Dry run writes neither settings.json nor UPDATE_DEFERRED.md.
+        dry = project_init.install_project_bundle(
+            folder, orchestrator_root=orch, update_mode=False, dry_run=True
+        )
+        assert dry["settings_action"] == "would-create"
+        assert not (folder / ".claude" / "settings.json").exists()
+        assert DeferralReport.read(folder).entries == []
+
+        # Real fresh create writes shell form and emits deferral.
+        real = project_init.install_project_bundle(
+            folder, orchestrator_root=orch, update_mode=False, dry_run=False
+        )
+        assert real["settings_action"] == "created"
+        assert claude_cli.has_exec_form_hooks(folder) is False
+        entries = [
+            e for e in DeferralReport.read(folder).entries
+            if e.condition_id == doctor.CID_CLAUDE_CODE_BELOW_MIN
+        ]
+        assert len(entries) == 1
+
+
+class TestFinding2PreFileAndInterpreterCustomisationsPreserved:
+    """Finding 2 (MEDIUM): user customisations before ``-File`` (``-NoLogo``,
+    non-Bypass ``-ExecutionPolicy``, ``pwsh``) in either shell form or exec
+    form must be preserved verbatim, with no duplicate appended."""
+
+    @pytest.mark.parametrize(
+        "custom_hook",
+        [
+            {
+                "type": "command",
+                "command": 'powershell -NoProfile -NoLogo -ExecutionPolicy Bypass -File "${CLAUDE_PROJECT_DIR}/.claude/hooks/context-size-check.ps1"',
+                "timeout": 42,
+            },
+            {
+                "type": "command",
+                "command": 'powershell -NoProfile -ExecutionPolicy RemoteSigned -File "${CLAUDE_PROJECT_DIR}/.claude/hooks/context-size-check.ps1"',
+                "timeout": 42,
+            },
+            {
+                "type": "command",
+                "command": 'pwsh -NoProfile -ExecutionPolicy Bypass -File "${CLAUDE_PROJECT_DIR}/.claude/hooks/context-size-check.ps1"',
+                "timeout": 42,
+            },
+            {
+                "type": "command",
+                "command": "powershell.exe",
+                "args": [
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-NoLogo",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    "${CLAUDE_PROJECT_DIR}/.claude/hooks/context-size-check.ps1",
+                ],
+                "timeout": 42,
+            },
+            {
+                "type": "command",
+                "command": "powershell.exe",
+                "args": [
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "RemoteSigned",
+                    "-File",
+                    "${CLAUDE_PROJECT_DIR}/.claude/hooks/context-size-check.ps1",
+                ],
+                "timeout": 42,
+            },
+            {
+                "type": "command",
+                "command": "pwsh",
+                "args": [
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    "${CLAUDE_PROJECT_DIR}/.claude/hooks/context-size-check.ps1",
+                ],
+                "timeout": 42,
+            },
+        ],
+        ids=[
+            "shell-nologo",
+            "shell-remotesigned",
+            "shell-pwsh",
+            "exec-nologo",
+            "exec-remotesigned",
+            "exec-pwsh",
+        ],
+    )
+    def test_custom_pre_file_flags_and_interpreter_survive_merge(
+        self, custom_hook: dict
+    ) -> None:
+        tpl = _load(WINDOWS_TPL)
+        user = {
+            "hooks": {
+                "SessionStart": [
+                    {"matcher": "startup", "hooks": [copy.deepcopy(custom_hook)]}
+                ]
+            }
+        }
+        merged = settings_merge.smart_merge_settings(user, tpl)
+        ctx = [
+            h
+            for g in merged["hooks"]["SessionStart"]
+            if g.get("matcher") == "startup"
+            for h in g["hooks"]
+            if "context-size-check.ps1" in hooks_settings.hook_command_text(h)
+        ]
+        assert ctx == [custom_hook]
+
+
+class TestFinding3DuplicateShellAndExecCollapse:
+    """Finding 3 (MEDIUM): shell-form and exec-form twins of the same shipped
+    hook in one group (or across groups of a multi-group matcher) collapse via
+    the conservative survivor rule without silently dropping user settings."""
+
+    def test_same_group_shell_and_exec_twins_collapse_to_one(self) -> None:
+        tpl = _load(WINDOWS_TPL)
+        shell_ptu = {
+            "type": "command",
+            "command": (
+                "powershell -NoProfile -ExecutionPolicy Bypass -File "
+                '"${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-tool-use.ps1" '
+                '"$CLAUDE_TOOL_NAME" "$CLAUDE_USER_MESSAGE"'
+            ),
+            "timeout": 15,
+        }
+        exec_ptu = {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-tool-use.ps1",
+            ],
+            "timeout": 15,
+        }
+        user = {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [shell_ptu, exec_ptu]}]}}
+        merged = settings_merge.smart_merge_settings(user, tpl)
+        ptu = [
+            h
+            for g in merged["hooks"]["PreToolUse"]
+            if g.get("matcher") == "*"
+            for h in g["hooks"]
+            if "pre-tool-use.ps1" in hooks_settings.hook_command_text(h)
+        ]
+        assert ptu == [exec_ptu]
+
+    def test_multi_group_matcher_same_group_and_cross_group_duplicates_collapse(
+        self,
+    ) -> None:
+        """``PreToolUse`` / ``Bash|PowerShell`` is shipped as 3 separate groups
+        in the Windows template (so it is NOT in ``foldable``). Both same-group
+        and cross-group shell+exec duplicates must collapse while leaving
+        sibling groups separate."""
+        tpl = _load(WINDOWS_TPL)
+        shell_vercel = {
+            "type": "command",
+            "command": (
+                "powershell -NoProfile -ExecutionPolicy Bypass -File "
+                '"${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-vercel-token-guard.ps1" '
+                '"$CLAUDE_TOOL_NAME" "$CLAUDE_USER_MESSAGE"'
+            ),
+            "timeout": 15,
+        }
+        exec_vercel = {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-vercel-token-guard.ps1",
+            ],
+            "timeout": 15,
+        }
+        # 1. Same-group duplicate under multi-group matcher Bash|PowerShell.
+        user_same = {
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "Bash|PowerShell", "hooks": [shell_vercel, exec_vercel]}
+                ]
+            }
+        }
+        m_same = settings_merge.smart_merge_settings(user_same, tpl)
+        vercel_same = [
+            h
+            for g in m_same["hooks"]["PreToolUse"]
+            if g.get("matcher") == "Bash|PowerShell"
+            for h in g["hooks"]
+            if "pre-vercel-token-guard.ps1" in hooks_settings.hook_command_text(h)
+        ]
+        assert vercel_same == [exec_vercel]
+
+        # 2. Cross-group duplicate under multi-group matcher Bash|PowerShell.
+        user_cross = {
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "Bash|PowerShell", "hooks": [copy.deepcopy(shell_vercel)]},
+                    {"matcher": "Bash|PowerShell", "hooks": [copy.deepcopy(exec_vercel)]},
+                ]
+            }
+        }
+        m_cross = settings_merge.smart_merge_settings(user_cross, tpl)
+        vercel_cross = [
+            h
+            for g in m_cross["hooks"]["PreToolUse"]
+            if g.get("matcher") == "Bash|PowerShell"
+            for h in g["hooks"]
+            if "pre-vercel-token-guard.ps1" in hooks_settings.hook_command_text(h)
+        ]
+        assert vercel_cross == [exec_vercel]
+        # Distinct shipped Bash|PowerShell hooks remain in their own groups.
+        bp_groups = [
+            g for g in m_cross["hooks"]["PreToolUse"]
+            if g.get("matcher") == "Bash|PowerShell"
+        ]
+        assert len(bp_groups) == 3
+
+    def test_duplicate_survivor_keeps_user_setting_and_never_discards_conflicts(
+        self,
+    ) -> None:
+        tpl = _load(WINDOWS_TPL)
+        shell_ptu_shipped = {
+            "type": "command",
+            "command": (
+                "powershell -NoProfile -ExecutionPolicy Bypass -File "
+                '"${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-tool-use.ps1"'
+            ),
+            "timeout": 15,
+        }
+        exec_ptu_user = {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-tool-use.ps1",
+            ],
+            "timeout": 42,
+        }
+        # One shipped + one user-tuned -> user setting survives, shipped drops.
+        user_one_custom = {
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "*", "hooks": [shell_ptu_shipped, exec_ptu_user]}
+                ]
+            }
+        }
+        m1 = settings_merge.smart_merge_settings(user_one_custom, tpl)
+        ptu1 = [
+            h
+            for g in m1["hooks"]["PreToolUse"]
+            if g.get("matcher") == "*"
+            for h in g["hooks"]
+            if "pre-tool-use.ps1" in hooks_settings.hook_command_text(h)
+        ]
+        assert ptu1 == [exec_ptu_user]
+
+        # Two conflicting user settings (timeout 42 vs async True) -> BOTH kept
+        # and kept_user_setting recorded.
+        shell_ptu_async = {
+            "type": "command",
+            "command": (
+                "powershell -NoProfile -ExecutionPolicy Bypass -File "
+                '"${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-tool-use.ps1"'
+            ),
+            "timeout": 15,
+            "async": True,
+        }
+        records: list = []
+        user_conflict = {
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "*", "hooks": [shell_ptu_async, exec_ptu_user]}
+                ]
+            }
+        }
+        m2 = settings_merge.smart_merge_settings(
+            user_conflict, tpl, duplicate_groups=records
+        )
+        ptu2 = [
+            h
+            for g in m2["hooks"]["PreToolUse"]
+            if g.get("matcher") == "*"
+            for h in g["hooks"]
+            if "pre-tool-use.ps1" in hooks_settings.hook_command_text(h)
+        ]
+        assert len(ptu2) == 2
+        assert {h.get("timeout") for h in ptu2} == {15, 42}
+        assert any(r.get("action") == "kept_user_setting" for r in records)
+
+    def test_duplicate_respects_if_filter_distinctness(self) -> None:
+        tpl = _load(WINDOWS_TPL)
+        shell_cat = {
+            "type": "command",
+            "command": (
+                "powershell -NoProfile -ExecutionPolicy Bypass -File "
+                '"${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-bash-context-inject.ps1"'
+            ),
+            "if": "Bash(cat *)",
+            "timeout": 15,
+        }
+        exec_cat = {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-bash-context-inject.ps1",
+            ],
+            "if": "Bash(cat *)",
+            "timeout": 15,
+        }
+        exec_grep = {**exec_cat, "if": "Bash(grep *)"}
+        user = {
+            "hooks": {
+                "PreToolUse": [
+                    {
+                        "matcher": "Bash|PowerShell",
+                        "hooks": [shell_cat, exec_cat, exec_grep],
+                    }
+                ]
+            }
+        }
+        merged = settings_merge.smart_merge_settings(user, tpl)
+        rules = [
+            h.get("if")
+            for g in merged["hooks"]["PreToolUse"]
+            if g.get("matcher") == "Bash|PowerShell"
+            for h in g["hooks"]
+            if "pre-bash-context-inject.ps1" in hooks_settings.hook_command_text(h)
+        ]
+        assert rules.count("Bash(cat *)") == 1
+        assert rules.count("Bash(grep *)") == 1
+
+
+class TestFinding4DoctorGatedOnActualExecFormHooks:
+    """Finding 4 (LOW): ``doctor.probe_claude_code_version`` must gate the
+    per-project finding on actual exec-form registrations
+    (``has_exec_form_hooks``), not bare Windows platform."""
+
+    def test_doctor_does_not_flag_windows_project_without_exec_form_hooks(
+        self, tmp_path: Path
+    ) -> None:
+        old_res = doctor.DoctorResolvers(
+            platform_name="win32",
+            claude_version=lambda: "2.1.138 (Claude Code)",
+        )
+        # 1. Empty / nonexistent settings on Windows -> OK, no deferral.
+        findings_empty = doctor.probe_claude_code_version(tmp_path, old_res, {})
+        assert len(findings_empty) == 1
+        assert findings_empty[0].status == doctor.STATUS_OK
+        assert findings_empty[0].condition_id == ""
+
+        # 2. Shell-form-only Windows settings (v0.2.109) -> OK, no deferral,
+        #    and does NOT falsely clear an open preflight deferral.
+        claude_dir = tmp_path / ".claude"
+        claude_dir.mkdir()
+        (claude_dir / "settings.json").write_text(
+            V02109_WIN.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        findings_shell = doctor.probe_claude_code_version(tmp_path, old_res, {})
+        assert len(findings_shell) == 1
+        assert findings_shell[0].status == doctor.STATUS_OK
+        assert findings_shell[0].condition_id == ""
+        shell_report = doctor.DoctorReport(
+            folder=tmp_path, scope=doctor.SCOPE_FULL, findings=findings_shell
+        )
+        assert doctor.healthy_condition_ids(shell_report) == []
+
+        # 3. Once exec-form hooks ARE present on Windows -> PROBLEM + deferral.
+        (claude_dir / "settings.json").write_text(
+            WINDOWS_TPL.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        findings_exec = doctor.probe_claude_code_version(tmp_path, old_res, {})
+        assert len(findings_exec) == 1
+        assert findings_exec[0].status == doctor.STATUS_PROBLEM
+        assert findings_exec[0].condition_id == doctor.CID_CLAUDE_CODE_BELOW_MIN

@@ -1466,7 +1466,8 @@ def probe_rl_telemetry_loss(folder: Path, res: DoctorResolvers, ctx: dict) -> li
 def probe_claude_code_version(
     folder: Path, res: DoctorResolvers, ctx: dict,
 ) -> list[Finding]:
-    """Verify Claude Code supports exec-form command hooks (>= 2.1.139).
+    """Verify Claude Code supports exec-form command hooks (>= 2.1.139) for a
+    project whose settings files actually declare exec-form hooks.
 
     v0.2.110 (lane HOOKEXEC): VCO's Windows settings template registers every
     hook in Claude Code's exec form (``"command": "powershell.exe"``,
@@ -1475,21 +1476,23 @@ def probe_claude_code_version(
     client ignores ``args``, spawns bare ``powershell.exe`` with no arguments,
     and hangs until each hook's timeout.
 
-    Gated to Windows (``platform_name == "win32"``) OR any project whose
-    settings files declare an exec-form hook: on Linux/macOS VCO's shipped
-    template stays in shell form, so non-Windows users without exec-form
-    hooks are never flagged.
+    Gated strictly on actual exec-form registrations
+    (:func:`vco_lib.claude_cli.has_exec_form_hooks`): a Windows project still
+    on shell-form hooks (or with no hooks) is not currently broken and gets
+    ``STATUS_OK`` with no condition id (so an open preflight deferral is not
+    falsely self-resolved either). The "about to convert" case on bundle
+    install/update is enforced before writing settings in
+    :mod:`vco_lib.bundle_settings_io`.
     """
     from vco_lib import claude_cli as _cc  # noqa: PLC0415
 
     plat = res.resolve_platform_name()
-    uses_exec_form = plat == "win32" or _cc.has_exec_form_hooks(folder)
-    if not uses_exec_form:
+    if not _cc.has_exec_form_hooks(folder):
         return [
             Finding(
                 probe="claude_code_version",
                 status=STATUS_OK,
-                summary="exec-form hooks not in use on this platform",
+                summary="no exec-form hooks registered in this project",
                 detail={"platform": plat, "min_version": _cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION},
             )
         ]
@@ -1550,13 +1553,7 @@ def probe_claude_code_version(
             ),
             fix=FIX_DEFER,
             condition_id=CID_CLAUDE_CODE_BELOW_MIN,
-            command=(
-                "# Upgrade Claude Code to >= "
-                f"{_cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION} (then restart VS Code / CLI):\n"
-                "claude update\n"
-                "# Or, if installed via npm:\n"
-                "npm install -g @anthropic-ai/claude-code@latest"
-            ),
+            command=_cc.CLAUDE_CODE_UPGRADE_COMMAND,
             detail={
                 "installed_version": installed_str,
                 "min_version": _cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION,

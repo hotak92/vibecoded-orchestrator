@@ -69,7 +69,6 @@ from vco_lib.hook_retirements import (
     normalize_command,
     migration_sources,
     scrub_retired_registrations,
-    vco_hook_script_arguments,
     vco_hook_script_identity,
     vco_hook_scripts_run,
     vco_shipped_hook_scripts,
@@ -448,6 +447,11 @@ def merge_hooks_block(
                     template_if_rules.setdefault(
                         (t_matcher, h_cmd), set()).add(h["if"])
 
+        prior_keys_for_ident: dict[str, set[str]] = {}
+        for row in PRIOR_SHIPPED_SHAPES:
+            if row.event == event and row.target and row.command_key:
+                prior_keys_for_ident.setdefault(row.target, set()).add(row.command_key)
+
         merged_entries: list = []
         superseded_identities: set[str] = set()
         for entry in u_entries:
@@ -485,32 +489,24 @@ def merge_hooks_block(
                             {"event": event, "command": cmd, "retirement": shape})
                     continue
                 # CONSERVATIVE: only supersede when the identity is a VCO hook
-                # the template ships AND the invocation actually differs (stale
-                # form, e.g. shell form -> exec form or relative -> anchored).
-                # A user's own hook (ident None, or ident not in the template)
-                # is preserved verbatim.
-                # v0.2.105 (review R1 H2): a command that RUNS the hook inside
-                # something of the user's — `my-backup.sh && bash …/x.sh`, a
-                # pipe, a redirect — is the user's command. Replacing it with
-                # the template's spelling would delete their part, so it is
-                # kept verbatim and counts as the hook's registration (no
-                # second copy is appended beside it). An exec-form entry runs
-                # no shell, so it is never shell-wrapped.
+                # the template ships AND its canonical spelling key matches the
+                # current template key or a declared prior-shipped spelling
+                # (path/quoting/disable-guard/shipped-PS-prefix variants
+                # absorbed by `_spelling_key`). Any user customisation — a
+                # wrapping command, a custom interpreter (`pwsh`), extra or
+                # altered pre-`-File` flags (`-NoLogo`, `-ExecutionPolicy
+                # RemoteSigned`), or custom trailing arguments (`--strict`) —
+                # yields a distinct key and is preserved verbatim while still
+                # counting as the hook's registration (no second copy appended).
                 wrapped = bool(ident) and (not is_exec_form(h)) and _wraps_hook_command(cmd)
-                # v0.2.105 (review R1 SB-1): an extra or changed argument
-                # AFTER the script (``…ensure-containers.sh --strict``) is the
-                # user's edit, exactly like a wrapping command above — the
-                # shipped spelling would silently drop it, so it is kept
-                # verbatim and counted as the hook's registration below.
                 t_hook = template_hook_for_identity.get(ident) if ident else None
-                edited = bool(ident) and t_hook is not None \
-                    and _arguments_edited(h, t_hook)
                 if (
                     ident
-                    and not wrapped
-                    and not edited
                     and t_hook is not None
-                    and _invocation_of(h) != _invocation_of(t_hook)
+                    and not wrapped
+                    and _can_supersede_invocation(
+                        h, t_hook, prior_keys_for_ident.get(ident, _EMPTY_STR_SET)
+                    )
                 ):
                     new_h = _apply_invocation(h, t_hook)
                     new_hooks.append(new_h)
@@ -519,14 +515,14 @@ def merge_hooks_block(
                     present_idents.add((u_matcher, ident))
                 else:
                     new_hooks.append(h)
-                    if ident and t_hook is not None and (
-                        (wrapped or edited)
-                        or _invocation_of(h) == _invocation_of(t_hook)
-                    ):
+                    if ident and t_hook is not None:
                         # Already current (or the user's own variant of it) —
                         # record so the append pass skips it.
                         superseded_identities.add(ident)
                         present_idents.add((u_matcher, ident))
+            new_hooks = _dedupe_group_hooks(
+                event, u_matcher, new_hooks, shipped_spellings, duplicate_groups
+            )
             new_entry["hooks"] = new_hooks
             merged_entries.append(new_entry)
 
@@ -968,6 +964,73 @@ def _fold_duplicate_shipped_groups(
         _record("folded", matcher, groups=len(idxs), duplicate_commands=collapsed)
     out = [e for i, e in enumerate(out) if i not in dropped]
 
+    # ── 1b. multi-group matchers: dedupe identical shipped registrations ───
+    # Matchers the template deliberately splits (e.g. PreToolUse Bash|PowerShell)
+    # are never merged across distinct hooks, so their separate groups stay
+    # intact; if two shipped groups under the same matcher carry the SAME
+    # registration key (e.g. a migrated shell-form twin and an exec-form twin),
+    # collapse via `_survivor` and drop any emptied group.
+    split_slots: dict[str, list[int]] = {}
+    for i, entry in enumerate(out):
+        if _entry_is_shipped(entry, spell) and normalize_matcher(entry) not in foldable:
+            split_slots.setdefault(normalize_matcher(entry), []).append(i)
+    split_dropped: set[int] = set()
+    for matcher, idxs in split_slots.items():
+        if len(idxs) < 2:
+            continue
+        by_reg: dict[tuple, list[tuple[int, dict]]] = {}
+        for i in idxs:
+            for h in out[i].get("hooks", []):
+                reg = _registration_key(h)
+                if reg is not None:
+                    by_reg.setdefault(reg, []).append((i, h))
+        if not any(len(occ) > 1 for occ in by_reg.values()):
+            continue
+        survivors_split: dict[tuple, Optional[dict]] = {}
+        conflicts_split: list[str] = []
+        for reg, occ in by_reg.items():
+            if len(occ) < 2:
+                continue
+            surv = _survivor([h for _, h in occ], spell)
+            survivors_split[reg] = surv
+            if surv is None:
+                conflicts_split.append(hook_command_text(occ[0][1]))
+        if conflicts_split:
+            _record("kept_user_setting", matcher, commands=conflicts_split)
+        resolved_regs = {r for r, s in survivors_split.items() if s is not None}
+        if not resolved_regs:
+            continue
+        emitted_split: set[tuple] = set()
+        collapsed_cmds: set[str] = set()
+        for i in idxs:
+            orig_hooks = out[i].get("hooks", [])
+            kept_hooks: list = []
+            changed = False
+            for h in orig_hooks:
+                reg = _registration_key(h)
+                if reg not in resolved_regs:
+                    kept_hooks.append(h)
+                    continue
+                if reg in emitted_split:
+                    collapsed_cmds.add(hook_command_text(h))
+                    changed = True
+                    continue
+                emitted_split.add(reg)
+                surv = survivors_split[reg]
+                if surv is not h:
+                    changed = True
+                kept_hooks.append(surv)
+            if changed:
+                if kept_hooks:
+                    out[i] = {**out[i], "hooks": kept_hooks}
+                else:
+                    split_dropped.add(i)
+        if collapsed_cmds:
+            _record("folded", matcher, groups=len(idxs),
+                    duplicate_commands=sorted(collapsed_cmds, key=str))
+    if split_dropped:
+        out = [e for i, e in enumerate(out) if i not in split_dropped]
+
     # ── 2. legacy all-source groups that duplicate a shipped registration ──
     present: dict = {}
     for entry in out:
@@ -1091,48 +1154,95 @@ def _if_group_host(entries: list, matcher: str, new_inner: list) -> Optional[dic
     return None
 
 
-#: Dead no-op trailing arguments that pre-v0.2.110 Windows templates passed
-#: to ``pre-tool-use.ps1`` and ``pre-vercel-token-guard.ps1`` (those env vars
-#: never existed in Claude Code; v0.2.110 exec form drops them).
-_RETIRED_NOOP_HOOK_ARGS = ("$CLAUDE_TOOL_NAME", "$CLAUDE_USER_MESSAGE")
+_EMPTY_STR_SET: frozenset[str] = frozenset()
 
 
-def _arguments_edited(command: Any, template_command: Any) -> bool:
-    """True when ``command`` calls the same hook script as
-    ``template_command`` with a DIFFERENT trailing argument list — e.g. the
-    user's ``…/ensure-containers.sh --strict`` against the shipped
-    ``…/ensure-containers.sh``.
+def _can_supersede_invocation(
+    hook: dict,
+    template_hook: dict,
+    prior_shipped_keys: set[str] | frozenset[str],
+) -> bool:
+    """True when ``hook``'s invocation is provably a VCO-shipped spelling of
+    ``template_hook`` (canonical :func:`_spelling_key` equals the current
+    template key or a declared prior-shipped spelling, with path/quoting,
+    pre-v0.2.97 disable-guard, shipped PowerShell launch prefix, and retired
+    dummy-arg variants absorbed by :func:`hook_command_key`) and its raw
+    ``(command, args)`` actually differs.
 
-    v0.2.105 (review R1 SB-1). Those arguments are the user's: the supersede
-    pass keeps the command verbatim instead of replacing it with the shipped
-    spelling (which has no argument, so the flag would disappear without a
-    record or a backup). Only the post-script tokens are compared — a path
-    spelling, the disable guard or extra whitespace is still the SHIPPED
-    command's business and heals as before. Conservative by construction: a
-    command whose argument list cannot be read is reported as edited, so it
-    is kept rather than rewritten.
-
-    v0.2.110: the historical ``"$CLAUDE_TOOL_NAME" "$CLAUDE_USER_MESSAGE"``
-    pair that pre-v0.2.110 Windows templates passed to ``pre-tool-use.ps1``
-    and ``pre-vercel-token-guard.ps1`` is VCO's own retired dummy pair, not a
-    user edit — when the template drops it (``shipped == ()``), supersede
-    still heals the entry to exec form.
+    Anything else — a custom interpreter (``pwsh``), extra or altered flags
+    before ``-File`` (``-NoLogo``, ``-ExecutionPolicy RemoteSigned``), a
+    wrapping shell command, or custom trailing arguments (``--strict``) —
+    produces a distinct canonical key and is preserved verbatim as the user's
+    own invocation.
     """
-    mine = vco_hook_script_arguments(command)
-    shipped = vco_hook_script_arguments(template_command)
-    if mine is None or shipped is None:
-        return True
-    if mine == shipped:
+    if _invocation_of(hook) == _invocation_of(template_hook):
         return False
-    ident = vco_hook_script_identity(command)
-    if (
-        ident is not None
-        and ident.endswith(".ps1")
-        and shipped == ()
-        and mine == _RETIRED_NOOP_HOOK_ARGS
-    ):
+    key = _spelling_key(hook)
+    t_key = _spelling_key(template_hook)
+    if not key or not t_key:
         return False
-    return True
+    return key == t_key or key in prior_shipped_keys
+
+
+def _dedupe_group_hooks(
+    event: str,
+    matcher: str,
+    hooks: list,
+    spell: dict[str, set[str]],
+    records: Optional[list],
+) -> list:
+    """Collapse duplicate shipped registrations inside ONE hook group after
+    supersede/reshape (v0.2.110).
+
+    Two handlers collide when they share :func:`_registration_key` (canonical
+    invocation ``_spelling_key`` + ``if`` filter) and that spelling is provably
+    VCO-shipped (``in spell``). Byte-equivalent / same-field duplicates
+    collapse to one; differing non-invocation fields (``timeout``, ``async``,
+    ...) delegate to the conservative :func:`_survivor` logic so a single user
+    setting survives over a shipped copy and conflicting user settings are both
+    kept (recording ``kept_user_setting``).
+    """
+    by_key: dict[tuple, list[dict]] = {}
+    for h in hooks:
+        reg = _registration_key(h)
+        if reg is not None and reg[0] in spell:
+            by_key.setdefault(reg, []).append(h)
+    if not any(len(dups) > 1 for dups in by_key.values()):
+        return hooks
+
+    survivor_for: dict[tuple, Optional[dict]] = {}
+    conflicts: list[str] = []
+    for reg, dups in by_key.items():
+        if len(dups) < 2:
+            continue
+        surv = _survivor(dups, spell)
+        survivor_for[reg] = surv
+        if surv is None:
+            conflicts.append(hook_command_text(dups[0]))
+    if conflicts and records is not None:
+        records.append({
+            "action": "kept_user_setting",
+            "event": event,
+            "matcher": matcher,
+            "commands": conflicts,
+        })
+
+    out: list = []
+    emitted: set[tuple] = set()
+    for h in hooks:
+        reg = _registration_key(h)
+        if reg is None or reg not in survivor_for:
+            out.append(h)
+            continue
+        surv = survivor_for[reg]
+        if surv is None:
+            out.append(h)
+            continue
+        if reg in emitted:
+            continue
+        emitted.add(reg)
+        out.append(surv)
+    return out
 
 
 def _wraps_hook_command(command: str) -> bool:

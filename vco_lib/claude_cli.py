@@ -24,7 +24,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 #: The Claude Code release that introduced exec-form command hooks
 #: (``args: string[]``, spawning ``command`` directly without a shell;
@@ -35,6 +35,20 @@ from typing import Optional
 #: timeout.
 MIN_EXEC_FORM_CLAUDE_CODE_VERSION = "2.1.139"
 MIN_EXEC_FORM_CLAUDE_CODE_TUPLE = (2, 1, 139)
+
+#: Deferral condition id shared by the bundle preflight
+#: (``vco_lib.bundle_settings_io``) and the doctor probe (``vco_lib.doctor``).
+CID_CLAUDE_CODE_BELOW_MIN = "claude_code_below_min_version"
+
+#: Actionable upgrade command surfaced in deferrals and doctor findings when
+#: Claude Code is below :data:`MIN_EXEC_FORM_CLAUDE_CODE_VERSION` or unknown.
+CLAUDE_CODE_UPGRADE_COMMAND = (
+    "# Upgrade Claude Code to >= "
+    f"{MIN_EXEC_FORM_CLAUDE_CODE_VERSION} (then restart VS Code / CLI):\n"
+    "claude update\n"
+    "# Or, if installed via npm:\n"
+    "npm install -g @anthropic-ai/claude-code@latest"
+)
 
 _SEMVER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
@@ -88,11 +102,30 @@ def probe_claude_version(
     return out or None
 
 
+def dict_has_exec_form_hooks(data: Any) -> bool:
+    """True when parsed settings dict ``data`` declares at least one exec-form
+    command hook (``args: list[str]``)."""
+    from vco_lib.hooks_settings import is_exec_form  # noqa: PLC0415
+
+    if not isinstance(data, dict):
+        return False
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return False
+    for groups in hooks.values():
+        for group in groups if isinstance(groups, list) else []:
+            if not isinstance(group, dict):
+                continue
+            for item in group.get("hooks") or []:
+                if is_exec_form(item):
+                    return True
+    return False
+
+
 def has_exec_form_hooks(folder: Path) -> bool:
     """True when ``<folder>/.claude/settings.json`` (or ``settings.local.json``)
     declares at least one exec-form command hook (``args: list[str]``).
     Best-effort read-only check; returns ``False`` on missing/unparseable files."""
-    from vco_lib.hooks_settings import is_exec_form  # noqa: PLC0415
     from vco_lib.jsonc_edit import load_object  # noqa: PLC0415
 
     for leaf in ("settings.json", "settings.local.json"):
@@ -102,16 +135,8 @@ def has_exec_form_hooks(folder: Path) -> bool:
         loaded = load_object(path)
         if loaded is None:
             continue
-        hooks = loaded[0].get("hooks")
-        if not isinstance(hooks, dict):
-            continue
-        for groups in hooks.values():
-            for group in groups if isinstance(groups, list) else []:
-                if not isinstance(group, dict):
-                    continue
-                for item in group.get("hooks") or []:
-                    if is_exec_form(item):
-                        return True
+        if dict_has_exec_form_hooks(loaded[0]):
+            return True
     return False
 
 
