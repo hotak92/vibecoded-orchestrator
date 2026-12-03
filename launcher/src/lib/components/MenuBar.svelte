@@ -130,7 +130,7 @@
       title={tier === 'free' ? 'Activate Pro' : `Tier: ${tierLabel(tier)}`}
     >
       {#if tier === 'free'}
-        Free tier — Activate Pro
+        Activate Pro
       {:else}
         {tierLabel(tier)}
       {/if}
@@ -291,32 +291,49 @@
     flex-shrink: 0;
   }
 
+  /* Deliberately prominent: it decides which half of the app is visible, so it
+     must be found without looking for it. Purple outline when off, filled when
+     on; the checkbox stays a real checkbox for keyboard and screen readers. */
   .advanced-toggle {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 5px 10px;
-    font-size: 11px;
-    font-weight: 600;
+    gap: 9px;
+    height: 36px;
+    padding: 0 14px;
+    font-size: 12px;
+    font-weight: 700;
     letter-spacing: 0.04em;
     text-transform: uppercase;
-    color: var(--color-mid);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 6px;
+    white-space: nowrap;
+    color: var(--color-text);
+    background: rgba(123, 95, 255, 0.16);
+    border: 1.5px solid var(--color-purple);
+    border-radius: 10px;
     cursor: pointer;
     user-select: none;
-    transition: all 0.15s ease;
+    transition: background 0.15s ease, box-shadow 0.15s ease;
+  }
+  .advanced-toggle:hover {
+    background: rgba(123, 95, 255, 0.28);
+    box-shadow: 0 0 16px rgba(123, 95, 255, 0.35);
+  }
+  .advanced-toggle:focus-within {
+    outline: 2px solid var(--color-purple-hover);
+    outline-offset: 2px;
   }
   .advanced-toggle input {
     accent-color: var(--color-purple);
-    width: 14px;
-    height: 14px;
+    width: 17px;
+    height: 17px;
     margin: 0;
+    cursor: pointer;
   }
   .advanced-toggle.on {
-    color: var(--color-text);
-    border-color: var(--color-purple);
-    background: rgba(123, 95, 255, 0.12);
+    background: var(--color-purple);
+    box-shadow: 0 0 18px rgba(123, 95, 255, 0.45);
+  }
+  .advanced-toggle.on input {
+    accent-color: #ffffff;
   }
 
   .tier-pill {
@@ -330,13 +347,26 @@
     transition: all 0.15s ease;
     text-transform: capitalize;
   }
+  /* The call to action: filled brand teal with the 3D bottom shade. */
   .tier-free {
-    border-color: rgba(255, 255, 255, 0.12);
-    color: var(--color-mid);
+    height: 36px;
+    padding: 0 16px;
+    font-size: 12.5px;
+    white-space: nowrap;
+    border: none;
+    border-radius: 10px;
+    color: var(--color-bg);
+    background: var(--color-teal);
+    box-shadow: 0 3px 0 0 #009982, 0 0 18px rgba(0, 191, 166, 0.35);
   }
   .tier-free:hover {
-    border-color: rgba(0, 191, 166, 0.5);
-    color: var(--color-teal);
+    background: var(--color-teal-hover);
+    transform: translateY(-1px);
+    box-shadow: 0 4px 0 0 #009982, 0 0 24px rgba(0, 191, 166, 0.5);
+  }
+  .tier-free:active {
+    transform: translateY(2px);
+    box-shadow: 0 1px 0 0 #009982;
   }
   .tier-paid {
     border-color: rgba(0, 191, 166, 0.4);
