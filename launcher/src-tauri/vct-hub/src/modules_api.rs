@@ -924,8 +924,8 @@ async fn project_env(
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             "keychain_locked",
-            "OS keychain is locked — unlock your login keychain or open the \
-             launcher to restore secret resolution",
+            "OS keychain is locked — click Unlock keychain in the launcher, \
+             or unlock it from your desktop's Passwords app, then retry",
         );
     }
 
