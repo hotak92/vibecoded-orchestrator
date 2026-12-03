@@ -1,12 +1,13 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
-  // Primary navigation as a horizontal tab row under the top bar. It replaced
-  // the left sidebar: same entries and rules (`$lib/nav-items`), filtered by
-  // the "Advanced settings" switch (`$lib/nav-visibility`).
+  // Primary navigation under the top bar. It replaced the left sidebar: same
+  // entries and rules (`$lib/nav-items`), filtered by the "Advanced settings"
+  // switch (`$lib/nav-visibility`).
   //
-  // Tabs wrap onto a second line rather than scroll or clip, so every entry
-  // stays visible at 1366 px even with Advanced settings on and module/admin
-  // entries added. Each entry's plain-English description is its tooltip.
+  // Two rows: the everyday pages are large tabs spread across the first one,
+  // each with a line saying what it is for; the technical pages the switch adds
+  // sit on a second, purple row of their own, so they never compete with the
+  // first. The second row wraps rather than scroll or clip.
 
   import { onMount } from 'svelte';
   import { page } from '$app/stores';
@@ -15,12 +16,13 @@
   import { invoke, tauriAvailable } from '$lib/tauri';
   import { moduleUpdateCount } from '$lib/stores/modules';
   import { advancedMode } from '$lib/stores/advanced-mode';
-  import { filterNavGroups } from '$lib/nav-visibility';
+  import { filterNavGroups, splitNavRows } from '$lib/nav-visibility';
   import {
     buildNavGroups,
     moduleUpdatesLabel,
     navLinkFor,
     type ModuleNavItem,
+    type NavItem,
   } from '$lib/nav-items';
 
   let moduleNavItems = $state<ModuleNavItem[]>([]);
@@ -44,55 +46,102 @@
   // predicate is shared with the route deny layouts (`$lib/license-gate`).
   const hasPro = $derived(hasProTier($license.cache?.orchestrator_tier));
 
-  const groups = $derived(
-    filterNavGroups(buildNavGroups({ moduleNavItems, isAdmin }), $advancedMode),
+  const rows = $derived(
+    splitNavRows(filterNavGroups(buildNavGroups({ moduleNavItems, isAdmin }), $advancedMode)),
   );
   const currentPath = $derived($page.url.pathname);
 </script>
 
+{#snippet tab(item: NavItem, primary: boolean)}
+  {@const active = item.match(currentPath)}
+  {@const link = navLinkFor(item, hasPro)}
+  <a
+    class="tab"
+    class:primary
+    class:active
+    class:locked={link.locked}
+    class:advanced={item.advanced === true}
+    href={link.href}
+    title={link.title}
+    aria-current={active ? 'page' : undefined}
+  >
+    <span class="tab-label">
+      {item.label}
+      {#if link.locked}
+        <span class="tab-pro-badge">Pro</span>
+      {/if}
+      {#if item.badge === 'moduleUpdates' && $moduleUpdateCount > 0}
+        <span
+          class="tab-count-badge"
+          data-testid="nav-module-updates-badge"
+          title={moduleUpdatesLabel($moduleUpdateCount)}
+          aria-label={moduleUpdatesLabel($moduleUpdateCount)}
+        >{$moduleUpdateCount}</span>
+      {/if}
+    </span>
+    {#if primary}
+      <span class="tab-sub">{item.sub}</span>
+    {/if}
+  </a>
+{/snippet}
+
 <nav class="nav-tabs" aria-label="Main">
-  {#each groups as group (group.label)}
-    <div class="tab-group" role="group" aria-label={group.label}>
-      {#each group.items as item}
-        {@const active = item.match(currentPath)}
-        {@const link = navLinkFor(item, hasPro)}
-        <a
-          class="tab"
-          class:active
-          class:locked={link.locked}
-          class:advanced={item.advanced === true}
-          href={link.href}
-          title={link.title}
-          aria-current={active ? 'page' : undefined}
-        >
-          {item.label}
-          {#if link.locked}
-            <span class="tab-pro-badge">Pro</span>
-          {/if}
-          {#if item.badge === 'moduleUpdates' && $moduleUpdateCount > 0}
-            <span
-              class="tab-count-badge"
-              data-testid="nav-module-updates-badge"
-              title={moduleUpdatesLabel($moduleUpdateCount)}
-              aria-label={moduleUpdatesLabel($moduleUpdateCount)}
-            >{$moduleUpdateCount}</span>
-          {/if}
-        </a>
+  <div class="tab-row primary-row">
+    {#each rows.basic as item (item.href)}
+      {@render tab(item, true)}
+    {/each}
+  </div>
+  {#if rows.advanced.length > 0}
+    <div class="tab-row advanced-row">
+      <span class="row-title">Advanced</span>
+      {#each rows.advanced as group (group.label)}
+        <div class="tab-group" role="group" aria-label={group.label}>
+          {#each group.items as item (item.href)}
+            {@render tab(item, false)}
+          {/each}
+        </div>
       {/each}
     </div>
-  {/each}
+  {/if}
 </nav>
 
 <style>
   .nav-tabs {
     display: flex;
-    flex-wrap: wrap;
-    align-items: stretch;
-    row-gap: 0;
-    padding: 0 12px;
+    flex-direction: column;
+    flex-shrink: 0;
     background: rgba(8, 15, 40, 0.6);
     border-bottom: 1px solid var(--color-border);
-    flex-shrink: 0;
+  }
+
+  .tab-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+  }
+  /* The everyday pages share the whole width, with air between them. */
+  .primary-row {
+    gap: 10px;
+    padding: 12px 20px 0;
+  }
+
+  /* What the switch added: its own row, in the switch's purple. */
+  .advanced-row {
+    align-items: center;
+    padding: 4px 20px;
+    background: rgba(123, 95, 255, 0.14);
+    border-top: 1px solid rgba(123, 95, 255, 0.45);
+  }
+  .row-title {
+    margin-right: 14px;
+    padding: 3px 9px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: #ffffff;
+    background: var(--color-purple);
   }
 
   /* Groups sit side by side; a thin divider marks where one ends. */
@@ -102,25 +151,33 @@
     align-items: stretch;
   }
   .tab-group + .tab-group {
-    border-left: 1px solid var(--color-border);
-    margin-left: 6px;
-    padding-left: 6px;
+    border-left: 1px solid rgba(123, 95, 255, 0.35);
+    margin-left: 8px;
+    padding-left: 8px;
   }
 
   .tab {
     position: relative;
     display: inline-flex;
+    flex-direction: column;
     align-items: center;
-    gap: 6px;
-    min-height: 40px;
-    padding: 0 12px;
-    font-size: 12.5px;
-    font-weight: 600;
-    letter-spacing: 0.01em;
+    justify-content: center;
+    gap: 2px;
+    min-height: 36px;
+    padding: 0 14px;
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
     white-space: nowrap;
     color: var(--color-mid);
     text-decoration: none;
-    transition: color 0.12s ease, background 0.12s ease;
+    transition: color 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+  }
+  .tab-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    text-transform: uppercase;
   }
   .tab:hover {
     color: var(--color-text);
@@ -131,25 +188,57 @@
     outline-offset: -2px;
     border-radius: 4px;
   }
+
+  .tab.primary {
+    flex: 1 1 160px;
+    min-height: 62px;
+    padding: 10px 16px 12px;
+    font-size: 14.5px;
+    letter-spacing: 0.12em;
+    color: var(--color-text);
+    border: 1px solid var(--color-border);
+    border-bottom: 0;
+    border-radius: 12px 12px 0 0;
+    background: rgba(255, 255, 255, 0.02);
+  }
+  .tab.primary:hover {
+    background: rgba(0, 191, 166, 0.08);
+    border-color: rgba(0, 191, 166, 0.45);
+  }
+  .tab-sub {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 11.5px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    color: var(--color-mid);
+  }
+
   /* Technical pages carry the Advanced-settings purple so a user can tell
      what the switch added. */
   .tab.advanced {
-    color: #b9a8ff;
+    color: #d6ccff;
   }
   .tab.advanced:hover {
     color: var(--color-text);
+    background: rgba(123, 95, 255, 0.22);
   }
   .tab.active {
     color: var(--color-text);
   }
+  .tab.primary.active {
+    background: rgba(0, 191, 166, 0.14);
+    border-color: var(--color-teal);
+  }
   .tab.active::after {
     content: '';
     position: absolute;
-    left: 8px;
-    right: 8px;
+    left: 10px;
+    right: 10px;
     bottom: 0;
-    height: 2px;
-    border-radius: 2px;
+    height: 3px;
+    border-radius: 3px;
     background: var(--color-teal);
   }
 

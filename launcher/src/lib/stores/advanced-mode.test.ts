@@ -7,7 +7,7 @@ import {
   readAdvancedMode,
   writeAdvancedMode,
 } from './advanced-mode';
-import { filterNavGroups } from '../nav-visibility';
+import { filterNavGroups, splitNavRows } from '../nav-visibility';
 
 function fakeStorage(initial: Record<string, string> = {}) {
   const data = { ...initial };
@@ -88,5 +88,26 @@ describe('filterNavGroups', () => {
   it('does not mutate its input', () => {
     filterNavGroups(groups, false);
     expect(groups[0].items).toHaveLength(2);
+  });
+});
+
+describe('splitNavRows', () => {
+  const groups = [
+    { label: 'Workspace', items: [{ id: 'home' }, { id: 'modules', advanced: true }, { id: 'store' }] },
+    { label: 'Knowledge', items: [{ id: 'kg', advanced: true }] },
+    { label: 'System', items: [{ id: 'prefs' }] },
+  ];
+
+  it('puts the everyday entries on the first row, in order, and the technical ones by group', () => {
+    const { basic, advanced } = splitNavRows(groups);
+    expect(basic.map((i) => i.id)).toEqual(['home', 'store', 'prefs']);
+    expect(advanced.map((g) => g.label)).toEqual(['Workspace', 'Knowledge']);
+    expect(advanced[0].items.map((i) => i.id)).toEqual(['modules']);
+  });
+
+  it('has no second row when Advanced settings is off', () => {
+    const { basic, advanced } = splitNavRows(filterNavGroups(groups, false));
+    expect(basic.map((i) => i.id)).toEqual(['home', 'store', 'prefs']);
+    expect(advanced).toEqual([]);
   });
 });

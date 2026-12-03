@@ -30,3 +30,19 @@ export function filterNavGroups<TItem extends AdvancedFlagged, TGroup extends Na
     .map((group) => ({ ...group, items: group.items.filter((item) => item.advanced !== true) }))
     .filter((group) => group.items.length > 0);
 }
+
+/** The tab bar's two rows: the everyday pages, always on the first one, and the
+ *  technical ones grouped on a second row of their own. Order is preserved and
+ *  empty groups are dropped. Apply after `filterNavGroups`, so with Advanced
+ *  settings off the second row is simply empty. */
+export function splitNavRows<TGroup extends NavGroupLike<AdvancedFlagged>>(
+  groups: TGroup[],
+): { basic: TGroup['items'][number][]; advanced: TGroup[] } {
+  const basic: TGroup['items'][number][] = groups.flatMap((group) =>
+    group.items.filter((item) => item.advanced !== true),
+  );
+  const advanced = groups
+    .map((group) => ({ ...group, items: group.items.filter((item) => item.advanced === true) }))
+    .filter((group) => group.items.length > 0);
+  return { basic, advanced };
+}

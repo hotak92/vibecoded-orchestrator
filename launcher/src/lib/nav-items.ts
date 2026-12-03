@@ -77,7 +77,7 @@ export function buildNavGroups({ moduleNavItems, isAdmin }: NavGroupsInput): Nav
         {
           href: '/',
           label: 'Home',
-          sub: 'Your library and tool store',
+          sub: 'Your installed tools',
           match: (p) => p === '/',
         },
         {
@@ -94,7 +94,7 @@ export function buildNavGroups({ moduleNavItems, isAdmin }: NavGroupsInput): Nav
           // they look at per-project state.
           href: '/store',
           label: 'Store',
-          sub: 'Pro plan, Multi-Agent Orchestrator, and other tools',
+          sub: 'Add-ons and other tools',
           match: (p) => p.startsWith('/store'),
         },
         {
@@ -105,7 +105,7 @@ export function buildNavGroups({ moduleNavItems, isAdmin }: NavGroupsInput): Nav
           // The prefix match keeps the entry lit on /project/<id> pages too.
           href: '/projects',
           label: 'Projects',
-          sub: 'Agents, skills, hooks, permissions, secrets',
+          sub: 'Your projects and their settings',
           match: (p) => p.startsWith('/project'),
         },
       ],
@@ -179,7 +179,7 @@ export function buildNavGroups({ moduleNavItems, isAdmin }: NavGroupsInput): Nav
         {
           href: '/preferences',
           label: 'Preferences',
-          sub: 'Tray, updates, behavior',
+          sub: 'App behaviour and updates',
           // Excludes /preferences/secrets so only the Secrets entry lights up
           // on the secrets pages.
           match: (p) => p.startsWith('/preferences') && !p.startsWith('/preferences/secrets'),
@@ -190,7 +190,7 @@ export function buildNavGroups({ moduleNavItems, isAdmin }: NavGroupsInput): Nav
           // /preferences/secrets and /preferences/secrets/import.
           href: '/preferences/secrets',
           label: 'Secrets',
-          sub: 'Keychain entries used across projects',
+          sub: 'Passwords and API keys',
           match: (p) => p.startsWith('/preferences/secrets'),
         },
         // Bug 9: Audit sits second-to-last. Most users never need it; it stays

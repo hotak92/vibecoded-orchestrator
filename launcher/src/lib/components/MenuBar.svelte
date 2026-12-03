@@ -191,12 +191,13 @@
   .menu-bar {
     position: relative;
     z-index: 100;
-    height: 52px;
+    height: var(--menu-bar-height);
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 16px;
-    padding: 0 16px;
+    /* The extra top padding keeps the content clear of the project accent strip. */
+    padding: 8px 20px 0;
     background: rgba(8, 15, 40, 0.85);
     backdrop-filter: blur(20px);
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
@@ -405,7 +406,7 @@
 
   .user-menu {
     position: fixed;
-    top: 52px;
+    top: var(--menu-bar-height);
     right: 16px;
     width: 220px;
     background: rgba(13, 23, 53, 0.95);

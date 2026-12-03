@@ -178,7 +178,7 @@
   }
   .dfb-popover {
     position: fixed;
-    top: 52px;
+    top: var(--menu-bar-height);
     right: 16px;
     width: 320px;
     background: rgba(13, 23, 53, 0.97);
