@@ -42,7 +42,7 @@ _VCO_PF_W='[^A-Za-z0-9_.-]'
 vco_command_prefilter() {
     local hook="$1" tools="$2" payload="$3"
     local tool="" text line h sp core is_prefix words="" prefixes="" re rc
-    [ -f "$_VCO_PF_TABLE" ] || return 0
+    [ -f "$_VCO_PF_TABLE" ] && [ -r "$_VCO_PF_TABLE" ] || return 0
     if [[ $payload =~ \"tool_name\"[[:space:]]*:[[:space:]]*\"([A-Za-z0-9_]*)\" ]]; then
         tool="${BASH_REMATCH[1]}"
     fi
@@ -58,6 +58,7 @@ vco_command_prefilter() {
     text="${text//\\r/ }"
     text="${text//\\/ }"
     while IFS= read -r line || [ -n "$line" ]; do
+        line="${line//$'\r'/}"
         case "$line" in ''|'#'*) continue ;; esac
         h="${line%% *}"
         [ "$h" = "$hook" ] || continue

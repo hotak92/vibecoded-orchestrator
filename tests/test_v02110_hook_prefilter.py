@@ -317,3 +317,130 @@ def test_sh_reader_never_skips_when_it_cannot_read(tmp_path):
               'echo $?')
     assert subprocess.run(["bash", "-c", script], capture_output=True,
                           text=True, check=True).stdout.strip() == "0"
+
+
+# ── H-4: CRLF table handling, LF gitattributes & fail-open on empty/unreadable ─
+
+def test_committed_table_is_lf_and_gitattributes_pins_it():
+    raw = hp.table_path().read_bytes()
+    assert b"\r" not in raw, "command-prefilter.txt must ship with LF line endings"
+    attrs = (REPO_ROOT / ".gitattributes").read_text(encoding="utf-8")
+    assert "templates/hooks/_lib/*.txt" in attrs and "eol=lf" in attrs
+
+
+@pytest.mark.parametrize("flavour", [
+    pytest.param("sh", id="sh"),
+    pytest.param("ps1", id="ps1", marks=pytest.mark.skipif(
+        PWSH is None, reason="pwsh not installed: .ps1 reader not run")),
+])
+def test_crlf_prefilter_table_still_matches_and_skips_accurately(flavour,
+                                                                 tmp_path):
+    """H-4: a CRLF copy of command-prefilter.txt must behave identically to
+    the LF table (never silently skipping wait-guard or pre-bash)."""
+    crlf_bytes = hp.table_path().read_bytes().replace(b"\r\n", b"\n").replace(
+        b"\n", b"\r\n")
+    (tmp_path / "command-prefilter.txt").write_bytes(crlf_bytes)
+    cases = [
+        ("wait-guard", "Bash", "sleep 60", True),
+        ("wait-guard", "Bash", "./poll.sh", True),
+        ("wait-guard", "Bash", "bash poll.sh", True),
+        ("wait-guard", "Bash", "git status", False),
+        ("pre-bash-context-inject", "Bash", "cat foo.py", True),
+        ("pre-bash-context-inject", "Bash", "git diff --stat", True),
+        ("pre-bash-context-inject", "Bash", "git status", False),
+    ]
+    if flavour == "sh":
+        lib = tmp_path / "command-prefilter.sh"
+        lib.write_text((LIB / "command-prefilter.sh").read_text(encoding="utf-8"),
+                       encoding="utf-8")
+        for stem, tool, cmd, expected in cases:
+            payload = _payload(tool, cmd)
+            tools = " ".join(TOOLS[stem])
+            script = (f'. "{lib}"\n'
+                      f'if vco_command_prefilter {stem} "{tools}" "$PAYLOAD"; '
+                      'then echo 1; else echo 0; fi\n')
+            import os as _os
+            env = dict(_os.environ, PAYLOAD=payload)
+            out = subprocess.run(["bash", "-c", script], env=env,
+                                 capture_output=True, text=True, check=True).stdout.strip()
+            assert (out == "1") is expected, f"{stem} {cmd!r}: got {out!r}"
+    else:
+        assert PWSH is not None
+        lib = tmp_path / "command-prefilter.ps1"
+        lib.write_text((LIB / "command-prefilter.ps1").read_text(encoding="utf-8"),
+                       encoding="utf-8")
+        for stem, tool, cmd, expected in cases:
+            payload = _payload(tool, cmd)
+            tools = ",".join(f"'{t}'" for t in TOOLS[stem])
+            runner = tmp_path / "run.ps1"
+            runner.write_text(
+                f'. "{lib}"\n'
+                f'$p = $env:PAYLOAD\n'
+                f"if (Test-VcoCommandPrefilter -Hook '{stem}' -Tools @({tools}) -Payload $p) "
+                "{ '1' } else { '0' }\n",
+                encoding="utf-8",
+            )
+            import os as _os
+            env = dict(_os.environ, PAYLOAD=payload)
+            out = subprocess.run([PWSH, *PWSH_BASE_FLAGS, "-NonInteractive",
+                                  "-File", str(runner)], env=env,
+                                 capture_output=True, text=True, check=True).stdout.strip()
+            assert (out == "1") is expected, f"{stem} {cmd!r}: got {out!r}"
+
+
+@pytest.mark.parametrize("flavour", [
+    pytest.param("sh", id="sh"),
+    pytest.param("ps1", id="ps1", marks=pytest.mark.skipif(
+        PWSH is None, reason="pwsh not installed: .ps1 reader not run")),
+])
+@pytest.mark.parametrize("table_kind", ["empty", "comments_only", "unreadable"])
+def test_prefilter_fails_open_on_empty_or_unreadable_table(flavour, table_kind,
+                                                           tmp_path):
+    """H-4: an empty, comment-only or unreadable table must fail OPEN (run
+    the decision module — return 0 / $true), never skip."""
+    import os as _os
+    import sys as _sys
+    tbl = tmp_path / "command-prefilter.txt"
+    if table_kind == "empty":
+        tbl.write_bytes(b"")
+    elif table_kind == "comments_only":
+        tbl.write_bytes(b"# comment only\r\n   \r\n")
+    elif table_kind == "unreadable":
+        if _sys.platform == "win32" or (hasattr(_os, "geteuid") and _os.geteuid() == 0):
+            pytest.skip("chmod 000 readability guard requires non-root POSIX")
+        tbl.write_bytes(hp.table_path().read_bytes())
+        tbl.chmod(0o000)
+    try:
+        payload = _payload("Bash", "git status")
+        if flavour == "sh":
+            lib = tmp_path / "command-prefilter.sh"
+            lib.write_text((LIB / "command-prefilter.sh").read_text(encoding="utf-8"),
+                           encoding="utf-8")
+            script = (f'. "{lib}"\n'
+                      'vco_command_prefilter wait-guard Bash "$PAYLOAD"\n'
+                      'echo $?\n')
+            env = dict(_os.environ, PAYLOAD=payload)
+            r = subprocess.run(["bash", "-c", script], env=env,
+                               capture_output=True, text=True, check=True)
+            assert r.stdout.strip() == "0", f"stderr={r.stderr!r}"
+            assert "Permission denied" not in r.stderr
+        else:
+            assert PWSH is not None
+            lib = tmp_path / "command-prefilter.ps1"
+            lib.write_text((LIB / "command-prefilter.ps1").read_text(encoding="utf-8"),
+                           encoding="utf-8")
+            runner = tmp_path / "run_fo.ps1"
+            runner.write_text(
+                f'. "{lib}"\n'
+                "if (Test-VcoCommandPrefilter -Hook 'wait-guard' -Tools @('Bash') "
+                "-Payload $env:PAYLOAD) { '1' } else { '0' }\n",
+                encoding="utf-8",
+            )
+            env = dict(_os.environ, PAYLOAD=payload)
+            r = subprocess.run([PWSH, *PWSH_BASE_FLAGS, "-NonInteractive",
+                                "-File", str(runner)], env=env,
+                               capture_output=True, text=True, check=True)
+            assert r.stdout.strip() == "1", f"stderr={r.stderr!r}"
+    finally:
+        if table_kind == "unreadable" and tbl.exists():
+            tbl.chmod(0o644)

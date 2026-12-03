@@ -228,3 +228,146 @@ def test_wait_guard_still_denies_through_the_prefilter(tmp_path, flavour):
     r = _hook(tmp_path, "wait-guard.sh", _bash_payload("sleep 60"), "pretooluse",
               flavour=flavour)
     assert '"permissionDecision": "deny"' in r.stdout
+
+
+# ── H-2: atomic stale-marker claim (no duplicate hook_no_end) & clean catch ──
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
+def test_concurrent_sweepers_claim_each_stale_marker_once(flavour, tmp_path):
+    """H-2: 6 concurrent sweepers racing on 12 stale markers must emit
+    EXACTLY 12 hook_no_end lines (never duplicates) and leave no markers or
+    .claim files behind."""
+    runs = _metrics(tmp_path) / "hook_runs"
+    runs.mkdir(parents=True)
+    n_markers = 12
+    for idx in range(n_markers):
+        (runs / f"pre-tool-use.15.{5000 + idx}.1000.run").write_text("")
+    n_workers = 6
+    ready_dir = tmp_path / "ready"
+    ready_dir.mkdir()
+    go_file = tmp_path / "go"
+    env = _env(tmp_path)
+    procs = []
+    for w in range(n_workers):
+        if flavour == "sh":
+            body = (
+                f'. "{LIB}/hook-timing.sh"\n'
+                f': > "{ready_dir}/{w}"\n'
+                f'while [ ! -f "{go_file}" ]; do :; done\n'
+                'vco_hook_timing_begin sweeper 10\n'
+                'exit 0\n'
+            )
+            p = subprocess.Popen(["bash", "-c", body], env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True)
+        else:
+            assert PWSH is not None
+            script = tmp_path / f"sweeper_{w}.ps1"
+            script.write_text(
+                f'. "{LIB}/hook-timing.ps1"\n'
+                f'[System.IO.File]::WriteAllText("{ready_dir}/{w}", "")\n'
+                f'while (-not [System.IO.File]::Exists("{go_file}")) {{ [System.Threading.Thread]::Sleep(1) }}\n'
+                "Start-VcoHookTiming -Hook 'sweeper' -BudgetS 10\n"
+                "try { exit 0 } finally { Complete-VcoHookTiming }\n",
+                encoding="utf-8",
+            )
+            p = subprocess.Popen(
+                [PWSH, *PWSH_BASE_FLAGS, "-NonInteractive", "-File", str(script)],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+        procs.append(p)
+    deadline = time.time() + 30
+    while len(list(ready_dir.iterdir())) < n_workers and time.time() < deadline:
+        time.sleep(0.02)
+    assert len(list(ready_dir.iterdir())) == n_workers, "workers did not reach barrier"
+    go_file.write_text("go")
+    for p in procs:
+        _out, err = p.communicate(timeout=30)
+        assert p.returncode == 0, err
+    lines = _lines(tmp_path)
+    no_end = [x for x in lines if x["event"] == "hook_no_end"]
+    assert len(no_end) == n_markers, (
+        f"expected {n_markers} unique hook_no_end lines, got {len(no_end)} "
+        f"(pids={[x['pid'] for x in no_end]})"
+    )
+    assert sorted(x["pid"] for x in no_end) == [5000 + i for i in range(n_markers)]
+    assert _markers(tmp_path) == []
+    assert list(runs.glob("*.claim")) == [], "stale .claim leftovers"
+
+
+@pytest.mark.skipif(PWSH is None, reason="pwsh not installed: .ps1 helper not run")
+def test_ps1_timing_has_single_metrics_init_and_never_throws_from_catch(tmp_path):
+    """H-2: metrics-dir.ps1 dot-source must not be pasted inside functions or
+    catch blocks, and Start-VcoHookTiming must swallow exceptions cleanly."""
+    ps_text = (LIB / "hook-timing.ps1").read_text(encoding="utf-8")
+    assert ps_text.count("metrics-dir.ps1") == 1, (
+        "duplicate metrics-dir.ps1 init block pasted inside hook-timing.ps1")
+    # Force an exception inside Start-VcoHookTiming after Resolve-VcoMetricsDirs
+    # is removed/broken: Start-VcoHookTiming must never throw into the caller.
+    body = (
+        "function Resolve-VcoMetricsDirs { throw 'boom' }\n"
+        "Start-VcoHookTiming -Hook 'my-hook' -BudgetS 10\n"
+        "try { Write-Output 'ALIVE'; exit 0 } finally { Complete-VcoHookTiming }\n"
+    )
+    r = _ps(tmp_path, body)
+    assert r.returncode == 0, r.stderr
+    assert "ALIVE" in r.stdout
+
+
+# ── H-3: hook_timing.jsonl size cap with single .1 rotation (both siblings) ─
+
+def test_log_cap_constant_parity_between_siblings():
+    import re
+    sh_text = (LIB / "hook-timing.sh").read_text(encoding="utf-8")
+    ps_text = (LIB / "hook-timing.ps1").read_text(encoding="utf-8")
+    m_sh = re.search(r"_VHT_LOG_MAX_BYTES=([0-9]+)", sh_text)
+    m_ps = re.search(r"\$script:VhtLogMaxBytes\s*=\s*([0-9]+)", ps_text)
+    assert m_sh and m_ps, "both siblings must declare a named size cap"
+    assert int(m_sh.group(1)) == int(m_ps.group(1))
+    assert int(m_sh.group(1)) > 0
+
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
+def test_log_rotates_once_at_cap_and_keeps_below_cap(flavour, tmp_path):
+    """H-3: when hook_timing.jsonl reaches the cap it rotates to .1 (keeping
+    at most one backup); below the cap it appends without rotating."""
+    metrics = _metrics(tmp_path)
+    metrics.mkdir(parents=True)
+    log = metrics / "hook_timing.jsonl"
+    bak = metrics / "hook_timing.jsonl.1"
+
+    def _run_capped(cap: int) -> None:
+        if flavour == "sh":
+            body = (f"_VHT_LOG_MAX_BYTES={cap}\n"
+                    "vco_hook_timing_begin rot-hook 10; exit 0")
+            r = _sh(tmp_path, body, VCO_HOOK_TIMING_LOG_MS="0")
+        else:
+            body = (f"$script:VhtLogMaxBytes = {cap}\n"
+                    "Start-VcoHookTiming -Hook 'rot-hook' -BudgetS 10\n"
+                    "try { exit 0 } finally { Complete-VcoHookTiming }")
+            r = _ps(tmp_path, body, VCO_HOOK_TIMING_LOG_MS="0")
+        assert r.returncode == 0, r.stderr
+
+    # Leave-alone: below cap, appends without creating .1
+    _run_capped(10000)
+    _run_capped(10000)
+    assert not bak.exists()
+    assert len(_lines(tmp_path)) == 2
+
+    # First rotation: file >= cap rotates to .1, new log holds only the fresh line
+    batch1 = ('{"event":"batch1"}\n' * 15)
+    log.write_text(batch1, encoding="utf-8")
+    _run_capped(200)
+    assert bak.exists()
+    assert bak.read_text(encoding="utf-8") == batch1
+    fresh = _lines(tmp_path)
+    assert len(fresh) == 1 and fresh[0]["hook"] == "rot-hook"
+
+    # Second rotation: replaces .1 (still at most ONE backup, no .2)
+    batch2 = ('{"event":"batch2"}\n' * 15)
+    log.write_text(batch2, encoding="utf-8")
+    _run_capped(200)
+    assert bak.read_text(encoding="utf-8") == batch2
+    assert not (metrics / "hook_timing.jsonl.2").exists()
+    fresh2 = _lines(tmp_path)
+    assert len(fresh2) == 1 and fresh2[0]["hook"] == "rot-hook"

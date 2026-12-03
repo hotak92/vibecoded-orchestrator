@@ -78,7 +78,23 @@ _vht_free_mb() {
     printf 'null'
 }
 
+# Bound hook_timing.jsonl with one backup (.1); total disk <= ~2x cap.
+# MUST MATCH $script:VhtLogMaxBytes in _lib/hook-timing.ps1.
+_VHT_LOG_MAX_BYTES=5242880
+
+_vht_rotate_if_needed() {
+    [ -f "$_VHT_LOG" ] || return 0
+    local size
+    size="$(wc -c < "$_VHT_LOG" 2>/dev/null || printf '0')"
+    size="${size//[[:space:]]/}"
+    case "$size" in ''|*[!0-9]*) return 0 ;; esac
+    if (( size >= _VHT_LOG_MAX_BYTES )); then
+        mv -f "$_VHT_LOG" "${_VHT_LOG}.1" 2>/dev/null || true
+    fi
+}
+
 _vht_log() {
+    _vht_rotate_if_needed
     printf '%s\n' "$1" >> "$_VHT_LOG" 2>/dev/null || true
 }
 

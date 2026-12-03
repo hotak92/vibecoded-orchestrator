@@ -10,7 +10,7 @@
 #   * "hook_no_end" -- a start marker <metrics dir>/hook_runs/
 #     <hook>.<budget-s>.<pid>.<start-ms>.run older than its budget plus 2 s:
 #     the harness killed that run (or it crashed). Logged by the NEXT
-#     instrumented run, which claims the marker by deleting it.
+#     instrumented run, which claims the marker atomically by renaming it.
 # Fields: hook, os, elapsed/age ms, budget, pid, free RAM in MiB (from .NET's
 # GC memory info where the runtime has it -- PowerShell 7; null on Windows
 # PowerShell 5.1, where every other source costs a WMI query) and the count
@@ -31,10 +31,15 @@
 
 $script:VhtMarker = ''
 $script:VhtLibDir = $PSScriptRoot
-if (-not (Get-Command Resolve-VcoMetricsDirs -ErrorAction SilentlyContinue)) {
-    $vhtMetricsLib = Join-Path $PSScriptRoot 'metrics-dir.ps1'
-    if ([System.IO.File]::Exists($vhtMetricsLib)) { . $vhtMetricsLib }
-}
+# Bound hook_timing.jsonl with one backup (.1); total disk <= ~2x cap.
+# MUST MATCH $_VHT_LOG_MAX_BYTES in _lib/hook-timing.sh.
+$script:VhtLogMaxBytes = 5242880
+try {
+    if (-not (Get-Command Resolve-VcoMetricsDirs -ErrorAction SilentlyContinue)) {
+        $vhtMetricsLib = Join-Path $PSScriptRoot 'metrics-dir.ps1'
+        if ([System.IO.File]::Exists($vhtMetricsLib)) { . $vhtMetricsLib }
+    }
+} catch { }
 
 function Get-VhtNowMs {
     return [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
@@ -68,18 +73,48 @@ function Get-VhtFreeMb {
 
 function Write-VhtLog {
     param([string]$Line)
-    try { [System.IO.File]::AppendAllText($script:VhtLog, $Line + "`n") } catch { }
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($Line + "`n")
+        # FileShare.None serializes concurrent hook writes (and rotation) on
+        # both Windows (share-mode lock) and Unix (.NET FileMode.Append uses
+        # lseek rather than O_APPEND, so unlocked concurrent appends overwrite).
+        for ($attempt = 0; $attempt -lt 20; $attempt++) {
+            try {
+                if ([System.IO.File]::Exists($script:VhtLog)) {
+                    $len = (New-Object System.IO.FileInfo($script:VhtLog)).Length
+                    if ($len -ge $script:VhtLogMaxBytes) {
+                        $bak = $script:VhtLog + '.1'
+                        try {
+                            if ([System.IO.File]::Exists($bak)) {
+                                [System.IO.File]::Replace($script:VhtLog, $bak, [NullString]::Value)
+                            } else {
+                                [System.IO.File]::Move($script:VhtLog, $bak)
+                            }
+                        } catch { }
+                    }
+                }
+                $fs = New-Object System.IO.FileStream(
+                    $script:VhtLog,
+                    [System.IO.FileMode]::Append,
+                    [System.IO.FileAccess]::Write,
+                    [System.IO.FileShare]::None)
+                try {
+                    $fs.Write($bytes, 0, $bytes.Length)
+                } finally {
+                    $fs.Dispose()
+                }
+                return
+            } catch [System.IO.IOException] {
+                [System.Threading.Thread]::Sleep(5)
+            }
+        }
+    } catch { }
 }
 
 function Start-VcoHookTiming {
     param([string]$Hook, [int]$BudgetS)
     try {
         $script:VhtMarker = ''
-$script:VhtLibDir = $PSScriptRoot
-if (-not (Get-Command Resolve-VcoMetricsDirs -ErrorAction SilentlyContinue)) {
-    $vhtMetricsLib = Join-Path $PSScriptRoot 'metrics-dir.ps1'
-    if ([System.IO.File]::Exists($vhtMetricsLib)) { . $vhtMetricsLib }
-}
         $script:VhtHook = ($Hook -replace '[^A-Za-z0-9_-]', '')
         if (-not $script:VhtHook -or $BudgetS -le 0) { return }
         $script:VhtBudget = $BudgetS
@@ -99,9 +134,11 @@ if (-not (Get-Command Resolve-VcoMetricsDirs -ErrorAction SilentlyContinue)) {
             $h = $Matches[1]; $b = [long]$Matches[2]; $p = [long]$Matches[3]; $ms = [long]$Matches[4]
             $age = $script:VhtT0 - $ms
             if ($age -gt ($b * 1000 + 2000)) {
-                # The delete is the claim: of two sweeping runs, one logs.
-                try { [System.IO.File]::Delete($m) } catch { continue }
-                if ([System.IO.File]::Exists($m)) { continue }
+                # Atomic rename is the claim: File.Delete does not throw on a
+                # missing file, so concurrent sweepers would double-log.
+                $claim = '{0}.{1}.{2}.claim' -f $m, $PID, ([Guid]::NewGuid().ToString('N').Substring(0, 8))
+                try { [System.IO.File]::Move($m, $claim) } catch { continue }
+                try { [System.IO.File]::Delete($claim) } catch { }
                 Write-VhtLog ('{{"ts":"{0}","event":"hook_no_end","hook":"{1}","os":"{2}","age_ms":{3},"budget_s":{4},"pid":{5},"free_mb":{6},"running":{7}}}' -f `
                     [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture), $h, (Get-VhtOs), $age, $b, $p, (Get-VhtFreeMb), $running)
             } else {
@@ -114,11 +151,6 @@ if (-not (Get-Command Resolve-VcoMetricsDirs -ErrorAction SilentlyContinue)) {
         $script:VhtMarker = $marker
     } catch {
         $script:VhtMarker = ''
-$script:VhtLibDir = $PSScriptRoot
-if (-not (Get-Command Resolve-VcoMetricsDirs -ErrorAction SilentlyContinue)) {
-    $vhtMetricsLib = Join-Path $PSScriptRoot 'metrics-dir.ps1'
-    if ([System.IO.File]::Exists($vhtMetricsLib)) { . $vhtMetricsLib }
-}
     }
 }
 
@@ -127,11 +159,6 @@ function Complete-VcoHookTiming {
         if (-not $script:VhtMarker) { return }
         $marker = $script:VhtMarker
         $script:VhtMarker = ''
-$script:VhtLibDir = $PSScriptRoot
-if (-not (Get-Command Resolve-VcoMetricsDirs -ErrorAction SilentlyContinue)) {
-    $vhtMetricsLib = Join-Path $PSScriptRoot 'metrics-dir.ps1'
-    if ([System.IO.File]::Exists($vhtMetricsLib)) { . $vhtMetricsLib }
-}
         try { [System.IO.File]::Delete($marker) } catch { }
         $elapsed = (Get-VhtNowMs) - $script:VhtT0
         $threshold = [long]$script:VhtBudget * 500

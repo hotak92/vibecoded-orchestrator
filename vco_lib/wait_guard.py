@@ -258,6 +258,7 @@ from vco_lib.wait_guard_literal import literal_text_only
 __all__ = [
     "DEFAULT_REPEAT_MAX",
     "DEFAULT_REPEAT_WINDOW_S",
+    "MAX_LITERAL_TIMEOUT_S",
     "NOOP_REPEAT_MAX",
     "NOOP_REPEAT_WINDOW_S",
     "SCRIPT_MAX_BYTES",
@@ -345,7 +346,7 @@ _TAIL_FLAG_ALPHABET = frozenset("fnqvsc0123456789")
 
 #: Wrappers whose WRAPPED command must be scanned too (the chain walker
 #: peels ``sudo``/``nice``/... but not these).
-_SCAN_WRAPPER_VERBS = frozenset({"timeout", "nohup", "setsid"})
+_SCAN_WRAPPER_VERBS = frozenset({"timeout", "gtimeout", "nohup", "setsid"})
 
 #: A literal sleep duration (owner ruling 2026-10-15): ``sleep 3``,
 #: ``sleep 0.5``, ``sleep 2s`` (GNU suffixes s/m/h/d; ``ms`` covers the
@@ -553,6 +554,8 @@ def _scan_wrapped(tokens: List[str], depth: int,
             return _sleep_pattern(tokens[i:], seg)
         if base == "watch":
             return ("watch", " ".join(tokens[: i + 2])[:80])
+        if base == "tail" and _tail_follows(tokens[i + 1:]):
+            return ("tail --follow", " ".join(tokens[: i + 3])[:80])
         if base in SHELL_DASH_C_VERBS:
             sub = dash_c_subcommand(tokens[i:])
             if sub is not None:
@@ -906,23 +909,51 @@ def _peel_to_wrapper(tokens: List[str]) -> List[str]:
     return words
 
 
+#: Upper ceiling (seconds) for a whole-command literal ``timeout <N>`` to count
+#: as a real bound (v0.2.110 fix round, H-1). One hour (3600 s) accommodates
+#: legitimate long build / CI / KG-sync waits (``timeout 3600 bash poll.sh``),
+#: while rejecting effectively unbounded literals (``timeout 999999``, ``30d``).
+#: Zero (``0``, ``0s``, ``0.0``) is ALWAYS rejected because GNU ``timeout(1)``
+#: treats duration ``0`` as "disable the timeout — run forever".
+MAX_LITERAL_TIMEOUT_S = 3600.0
+
+#: GNU ``timeout(1)`` duration syntax: floating-point number with optional
+#: ``s``/``m``/``h``/``d`` suffix (``ms`` is NOT accepted by GNU ``timeout``).
+_TIMEOUT_DURATION_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)([smhd])?$")
+_TIMEOUT_UNIT_S = {None: 1.0, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
+
+
+def _timeout_duration_seconds(token: str) -> Optional[float]:
+    """Seconds of one GNU ``timeout(1)`` literal duration token, or ``None``
+    when the token is not a valid GNU timeout literal."""
+    m = _TIMEOUT_DURATION_RE.match(token)
+    if m is None:
+        return None
+    return float(m.group(1)) * _TIMEOUT_UNIT_S[m.group(2)]
+
+
 def _timeout_options_end(words: List[str]) -> int:
     """The index of ``timeout``'s duration argument (its options, whose
-    value flags take a separate token, skipped)."""
+    value flags take a separate token, skipped; ``--`` ends options)."""
     i = 1
     while i < len(words) and words[i].startswith("-") and words[i] != "-":
+        if words[i] == "--":
+            i += 1
+            break
         i += 2 if words[i] in TIMEOUT_VALUE_OPTS else 1
     return i
 
 
 def _timeout_bounded(command: str, depth: int = 0) -> bool:
     """True when ``command`` is WRAPPED in a LITERAL ``timeout <N>`` (or
-    ``gtimeout <N>``) — the timeout statement is the ONLY top-level
-    statement, also through a ``bash -c`` / ``sh -c`` body that is itself
-    so wrapped. One bounded segment must NOT bless an unbounded sibling
-    (review E-1: ``timeout 5 ls; until …; do sleep 15; done`` used to
-    pass), so a command with any other top-level statement is not
-    bounded."""
+    ``gtimeout <N>``) with ``0 < N <= MAX_LITERAL_TIMEOUT_S`` — the timeout
+    statement is the ONLY top-level statement, also through a ``bash -c`` /
+    ``sh -c`` body that is itself so wrapped. One bounded segment must NOT
+    bless an unbounded sibling (review E-1: ``timeout 5 ls; until …; do sleep
+    15; done`` used to pass), so a command with any other top-level statement
+    is not bounded. Duration ``0`` (``0``, ``0s``, ``0.0``, ``0m``…) disables
+    GNU ``timeout`` and runs forever, so only strictly positive durations up to
+    :data:`MAX_LITERAL_TIMEOUT_S` count."""
     if depth > _MAX_TIMEOUT_SCAN_DEPTH:
         return False
     tokens = tokenize(command)
@@ -937,7 +968,10 @@ def _timeout_bounded(command: str, depth: int = 0) -> bool:
     verb = os.path.basename(words[0]).lower()
     if verb in ("timeout", "gtimeout"):
         i = _timeout_options_end(words)
-        return i < len(words) and bool(_LITERAL_SLEEP_RE.match(words[i]))
+        if i >= len(words):
+            return False
+        dur = _timeout_duration_seconds(words[i])
+        return dur is not None and 0.0 < dur <= MAX_LITERAL_TIMEOUT_S
     if verb in SHELL_DASH_C_VERBS:
         sub = dash_c_subcommand(words)
         if sub is not None:
@@ -999,13 +1033,20 @@ def _background_wait_pattern(command: str,
                              _with_function_bodies=False,
                              _with_assignments=True,
                              _with_shell_runs=True)
+    # H-6: judge EVERY loop in the command — if an earlier loop has clean
+    # stderr and a later loop silences stderr, the silenced loop must win
+    # (otherwise a `timeout 600` wrapper lets the second loop slip through).
+    first_found: Optional[tuple] = None
     if _depth < _MAX_TIMEOUT_SCAN_DEPTH:
         for seg in segments:
             body = _wrapped_shell_body(list(seg.tokens))
             if body is not None:
                 found = _background_wait_pattern(body, _depth + 1)
                 if found is not None:
-                    return found
+                    if found[2]:
+                        return found
+                    if first_found is None:
+                        first_found = found
     by_depth: Dict[int, List[ChainSegment]] = {}
     for seg in segments:
         by_depth.setdefault(seg.depth, []).append(seg)
@@ -1018,7 +1059,10 @@ def _background_wait_pattern(command: str,
                 if stack:
                     found = _background_loop_refusal(level, stack.pop())
                     if found is not None:
-                        return found
+                        if found[2]:
+                            return found
+                        if first_found is None:
+                            first_found = found
                 continue
             if stack:
                 if first == "do":
@@ -1032,7 +1076,7 @@ def _background_wait_pattern(command: str,
             if opened is not None:
                 stack.append({"index": i, "iterations": loop_iterations(tokens),
                               "segments": [], "condition": [], "in_body": False})
-    return None
+    return first_found
 
 
 #: :func:`_timeout_bounded_verdict`'s "allow" answer (a sentinel, so a
@@ -1173,22 +1217,25 @@ def _shell_operand(tokens: List[str]) -> tuple:
     syntax check that runs nothing (``bash -n poll.sh``, ``sh -nv …``,
     ``bash -o noexec …`` — v0.2.110: every shell in
     :data:`SHELL_DASH_C_VERBS` reads ``-n`` as noexec, so the script is
-    parsed, never executed, and cannot wait); ``(None, None)`` when the
-    shape is not one of those."""
+    parsed, never executed, and cannot wait; H-5: the LAST setting wins,
+    so ``bash -n +n poll.sh`` and ``bash -o noexec +o noexec poll.sh``
+    re-enable execution and return ``("file", "poll.sh")``); ``(None, None)``
+    when the shape is not one of those."""
     i = 1
     n = len(tokens)
     reads_stdin_flag = False
+    noexec = False
+    herestring: Optional[str] = None
     while i < n:
         t = tokens[i]
-        if t == "-o" and i + 1 < n and tokens[i + 1] == "noexec":
-            return ("noexec", None)
-        if (t.startswith("-") and not t.startswith("--") and len(t) > 1
-                and t not in _SHELL_VALUE_OPTS and "n" in t[1:]):
-            return ("noexec", None)
         if t == "<<<":
-            return ("herestring", tokens[i + 1] if i + 1 < n else "")
+            herestring = tokens[i + 1] if i + 1 < n else ""
+            i += 2
+            continue
         if t.startswith("<<<"):
-            return ("herestring", t[3:])
+            herestring = t[3:]
+            i += 1
+            continue
         if t in _SPACED_REDIRECTS:
             i += 2
             continue
@@ -1199,6 +1246,16 @@ def _shell_operand(tokens: List[str]) -> tuple:
         if t == "--":
             i += 1
             break
+        if t == "-o" and i + 1 < n:
+            if tokens[i + 1] == "noexec":
+                noexec = True
+            i += 2
+            continue
+        if t == "+o" and i + 1 < n:
+            if tokens[i + 1] == "noexec":
+                noexec = False
+            i += 2
+            continue
         if t in _SHELL_VALUE_OPTS:
             i += 2
             continue
@@ -1206,11 +1263,23 @@ def _shell_operand(tokens: List[str]) -> tuple:
             i += 1
             continue
         if (t.startswith("-") or t.startswith("+")) and len(t) > 1:
-            if "s" in t[1:]:
-                reads_stdin_flag = True
+            if t.startswith("-"):
+                if "n" in t[1:]:
+                    noexec = True
+                if "s" in t[1:]:
+                    reads_stdin_flag = True
+            else:
+                if "n" in t[1:]:
+                    noexec = False
+                if "s" in t[1:]:
+                    reads_stdin_flag = False
             i += 1
             continue
         break
+    if noexec:
+        return ("noexec", None)
+    if herestring is not None:
+        return ("herestring", herestring)
     # Redirections may also follow the operand; look for a here-string.
     for j in range(i, n):
         if tokens[j] == "<<<":
