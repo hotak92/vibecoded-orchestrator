@@ -156,7 +156,8 @@ class TestMarkers:
         assert _markers(tmp_path) == [live], "a live run's marker is never claimed"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.skipif(sys.platform == "win32", reason="bash .sh leg; Windows runs the .ps1 sibling: "
+                    "tests/test_v02110_hook_timing.py::TestMarkers")
 def test_real_order_a_killed_hook_is_named_by_the_next_run(tmp_path):
     """The harness kills a hook on its timeout: the killed process cannot
     log, its marker stays, and the next instrumented run names it."""
