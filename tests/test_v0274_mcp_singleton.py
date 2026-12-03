@@ -366,3 +366,86 @@ def test_drift_backstop_wired_into_all_three_tools():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# ─── psutil enumeration (macOS / Windows) ────────────────────────────────
+
+
+class _FakeProc:
+    """Records which expensive attributes the enumeration asked for."""
+
+    def __init__(self, pid, name, argv, env=None, ppid=1, fail=()):
+        self.info = {"pid": pid, "name": name}
+        self._argv, self._env, self._ppid, self._fail = argv, env or {}, ppid, set(fail)
+        self.read = []
+
+    def _get(self, what, value):
+        self.read.append(what)
+        if what in self._fail:
+            raise PermissionError(what)
+        return value
+
+    def cmdline(self):
+        return self._get("cmdline", self._argv)
+
+    def environ(self):
+        return self._get("environ", self._env)
+
+    def ppid(self):
+        return self._get("ppid", self._ppid)
+
+
+def _enumerate(monkeypatch, procs):
+    import types
+
+    from vco_lib import mcp_singleton
+
+    asked = []
+
+    def process_iter(attrs):
+        asked.append(list(attrs))
+        return iter(procs)
+
+    monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(process_iter=process_iter))
+    return list(mcp_singleton._iter_proc_candidates_psutil()), asked
+
+
+_MCP_ARGV = ["python.exe", "C:\\x\\weaviate_mcp\\server.py"]
+
+
+def test_psutil_enumeration_reads_expensive_attributes_only_for_matches(monkeypatch):
+    other = _FakeProc(1, "svchost.exe", ["svchost.exe"])
+    python = _FakeProc(2, "python.exe", ["python.exe", "build.py"])
+    server = _FakeProc(3, "pythonw.exe", _MCP_ARGV, env={"CLAUDE_PROJECT_DIR": "/ws"}, ppid=77)
+
+    found, asked = _enumerate(monkeypatch, [other, python, server])
+
+    assert asked == [["pid", "name"]]
+    assert other.read == []
+    assert python.read == ["cmdline"]
+    assert server.read == ["cmdline", "environ", "ppid"]
+    assert found == [(3, "/ws", " ".join(_MCP_ARGV), 77)]
+
+
+def test_psutil_enumeration_keeps_unknowns_unknown(monkeypatch):
+    """Unreadable environ / parent keep the peer, with values that never reap it."""
+    denied = _FakeProc(4, "python.exe", _MCP_ARGV, fail=("environ", "ppid"))
+    gone = _FakeProc(5, "python.exe", _MCP_ARGV, fail=("cmdline",))
+
+    found, _ = _enumerate(monkeypatch, [denied, gone])
+
+    assert found == [(4, "", " ".join(_MCP_ARGV), None)]
+
+
+@pytest.mark.parametrize("name", ["python", "python.exe", "Python", "python3.12", "pythonw.exe", "py.exe", "py3"])
+def test_exe_is_python_accepts_interpreters(name):
+    from vco_lib.mcp_singleton import _exe_is_python
+
+    assert _exe_is_python(name)
+
+
+@pytest.mark.parametrize("name", ["", None, "svchost.exe", "node.exe", "pypy", "bash", "pyenv.exe"])
+def test_exe_is_python_rejects_others(name):
+    from vco_lib.mcp_singleton import _exe_is_python
+
+    assert not _exe_is_python(name)

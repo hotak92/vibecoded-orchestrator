@@ -96,6 +96,19 @@ def _normalize_workspace(value: Optional[str]) -> str:
         return value.rstrip("/\\")
 
 
+def _exe_is_python(name: Optional[str]) -> bool:
+    """True iff an executable name or path is a python interpreter.
+
+    One home for the rule: the argv matcher applies it to ``argv[0]``, the
+    psutil enumeration to the (cheap to read) process name.
+    """
+    exe = os.path.basename((name or "").strip().lower())
+    if exe.endswith(".exe"):
+        exe = exe[:-4]
+    # A version suffix (python3.12, pythonw) still starts with "python".
+    return exe.startswith("python") or exe in ("py", "py3")
+
+
 def _argv_is_weaviate_mcp(argv: "list[str]") -> bool:
     """True iff ``argv`` is a python process EXECUTING weaviate_mcp/server.py.
 
@@ -112,9 +125,7 @@ def _argv_is_weaviate_mcp(argv: "list[str]") -> bool:
     """
     if not argv:
         return False
-    exe = os.path.basename((argv[0] or "").strip().lower())
-    # Strip a version suffix like python3.12 → still "python..."
-    if not (exe.startswith("python") or exe in ("py", "py3")):
+    if not _exe_is_python(argv[0]):
         return False
     for a in argv[1:]:
         if not a:
@@ -201,7 +212,16 @@ def _iter_proc_candidates_linux():
 
 
 def _iter_proc_candidates_psutil():
-    """Yield (pid, workspace, cmdline) via psutil (macOS / Windows fallback).
+    """Yield (pid, workspace, cmdline, ppid) via psutil (macOS / Windows).
+
+    Reads in three tiers, each only for the survivors of the one before: the
+    process NAME for every process, the argv of the python ones, and the
+    environment + parent pid of the weaviate_mcp matches. Asking psutil for all
+    four on every process took longer than the client's 30 s MCP start-up
+    timeout on a busy Windows machine (42.8 s measured with 612 processes):
+    ``environ`` reads each process's memory, and ``ppid`` on Windows rebuilds
+    the whole parent map per process. This runs before the server answers
+    ``initialize``, so that time is a failed connection.
 
     Returns nothing (empty generator) if psutil is not importable. Soft-fails
     per process. Never raises.
@@ -210,23 +230,25 @@ def _iter_proc_candidates_psutil():
         import psutil  # type: ignore
     except Exception:  # noqa: BLE001 — psutil optional
         return
-    for proc in psutil.process_iter(["pid", "cmdline", "environ", "ppid"]):
+    for proc in psutil.process_iter(["pid", "name"]):
         try:
             info = proc.info
-            cmd_list = [str(c) for c in (info.get("cmdline") or [])]
+            pid_raw = info.get("pid")
+            if pid_raw is None or not _exe_is_python(info.get("name")):
+                continue
+            cmd_list = [str(c) for c in (proc.cmdline() or [])]
             # psutil gives the real argv list — match on it directly (M-1).
             if not _argv_is_weaviate_mcp(cmd_list):
                 continue
             cmdline = " ".join(cmd_list)
-            env = info.get("environ") or {}
-            workspace = env.get("CLAUDE_PROJECT_DIR", "") if isinstance(env, dict) else ""
-            pid_raw = info.get("pid")
-            if pid_raw is None:
-                continue
-            ppid_raw = info.get("ppid")
             try:
-                ppid: Optional[int] = int(ppid_raw) if ppid_raw is not None else None
-            except (TypeError, ValueError):
+                env = proc.environ()
+            except Exception:  # noqa: BLE001 — unreadable → workspace unknown
+                env = {}
+            workspace = env.get("CLAUDE_PROJECT_DIR", "") if isinstance(env, dict) else ""
+            try:
+                ppid: Optional[int] = int(proc.ppid())
+            except Exception:  # noqa: BLE001 — unknown parent → never reaped
                 ppid = None
             yield int(pid_raw), workspace, cmdline, ppid
         except Exception:  # noqa: BLE001 — process vanished / access denied
