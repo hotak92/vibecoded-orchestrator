@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The `weaviate-kg` MCP server no longer times out at start-up on a busy Windows or macOS machine.** Before
+  answering `initialize` it looks for stale copies of itself, and it asked psutil for the command line, environment
+  and parent of every process on the machine: 42.8 s with 612 processes, longer than the client's 30 s limit, so the
+  server showed as a failed connection while Weaviate was up. It now reads the name of every process, the command
+  line of the python ones, and the environment and parent only of the actual matches.
+
 ## [0.2.109] - 2026-11-26
 
 ### Fixed
