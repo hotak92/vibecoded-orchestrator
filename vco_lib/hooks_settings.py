@@ -194,6 +194,124 @@ SCRIPT_FLAG_TOKENS = frozenset({"-file", "-command"})
 CMD_SEPARATOR_TOKENS = frozenset({"||", "&&", ";", "|", "&"})
 
 
+def is_exec_form(item: Any) -> bool:
+    """True when inner hook dict ``item`` uses Claude Code's exec form
+    (``command`` is a non-empty string and ``args`` is a list of strings —
+    Claude Code spawns ``command`` directly with ``args`` as argv, no shell)."""
+    if not isinstance(item, dict):
+        return False
+    cmd = item.get("command")
+    args = item.get("args")
+    return (
+        isinstance(cmd, str)
+        and bool(cmd)
+        and isinstance(args, list)
+        and all(isinstance(a, str) for a in args)
+    )
+
+
+def _quote_exec_token(tok: str) -> str:
+    """Quote one exec-form argv element for canonical display/identity text.
+
+    MUST MATCH ``vct_launcher_core::db::project_hooks_settings::hook_item_command_text``
+    so Rust's strict-JSON fast path and parked-unit reader produce the exact
+    same natural-key string as ``list_hooks``.
+    """
+    if not tok or any(ch.isspace() or ch in "\"'" for ch in tok):
+        return '"' + tok.replace('"', '\\"') + '"'
+    return tok
+
+
+def hook_command_text(item: Any) -> str:
+    """Canonical command string for an inner hook object (or raw command str).
+
+    * Shell form (no ``args``): returns ``item["command"]`` verbatim.
+    * Exec form (``command`` + ``args: list[str]``, v0.2.110): joins
+      ``[command, *args]`` with single spaces, quoting only elements that are
+      empty or contain whitespace / quotes. Because every Windows hook in exec
+      form shares ``"command": "powershell.exe"``, this is the natural-key and
+      display command string that keeps each registration distinct across
+      ``list_hooks``, ``remove_hook``, the bundle merge, and ``launcher.db``.
+    * Non-dict / missing or empty string ``command``: returns ``""``.
+
+    MUST MATCH ``vct_launcher_core::db::project_hooks_settings::hook_item_command_text``.
+    """
+    if isinstance(item, str):
+        return item
+    if not isinstance(item, dict):
+        return ""
+    cmd = item.get("command")
+    if not isinstance(cmd, str) or not cmd:
+        return ""
+    args = item.get("args")
+    if isinstance(args, list) and all(isinstance(a, str) for a in args):
+        return " ".join(_quote_exec_token(t) for t in (cmd, *args))
+    return cmd
+
+
+def _quote_shell_form_token(tok: str) -> str:
+    """Quote one exec-form argv element for a shell-form hook command string.
+
+    Double-quotes any token that is empty, contains whitespace, quotes, shell
+    metacharacters, or a ``$`` placeholder/variable (such as
+    ``${CLAUDE_PROJECT_DIR}/.claude/hooks/x.ps1`` so project paths containing
+    spaces stay one argument when expanded by a shell).
+    """
+    if not tok or any(ch.isspace() or ch in "\"'$&|;<>()" for ch in tok):
+        return '"' + tok.replace('"', '\\"') + '"'
+    return tok
+
+
+def exec_hook_to_shell_form(item: dict) -> dict:
+    """Render an exec-form inner hook dict (``command`` + ``args: list[str]``)
+    back into a shell-form hook dict (single ``command`` string, no ``args``),
+    preserving every other key (``type``, ``timeout``, ``async``, ``if``, ...)
+    in original order. Non-exec-form dicts are returned as a shallow copy."""
+    if not is_exec_form(item):
+        return dict(item)
+    shell_cmd = " ".join(
+        _quote_shell_form_token(t) for t in (item["command"], *item["args"])
+    )
+    out: dict[str, Any] = {}
+    for k, v in item.items():
+        if k == "args":
+            continue
+        if k == "command":
+            out["command"] = shell_cmd
+        else:
+            out[k] = v
+    return out
+
+
+def render_settings_hooks_as_shell_form(settings_data: dict) -> dict:
+    """Return a copy of settings dict ``settings_data`` with every exec-form
+    hook registration rendered to shell form via
+    :func:`exec_hook_to_shell_form`. Pure — never mutates the input."""
+    hooks = settings_data.get("hooks")
+    if not isinstance(hooks, dict):
+        return dict(settings_data)
+    new_hooks: dict[str, Any] = {}
+    for event, groups in hooks.items():
+        if not isinstance(groups, list):
+            new_hooks[event] = groups
+            continue
+        new_groups: list[Any] = []
+        for group in groups:
+            if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+                new_groups.append(group)
+                continue
+            new_group = dict(group)
+            new_group["hooks"] = [
+                exec_hook_to_shell_form(h) if isinstance(h, dict) else h
+                for h in group["hooks"]
+            ]
+            new_groups.append(new_group)
+        new_hooks[event] = new_groups
+    out = dict(settings_data)
+    out["hooks"] = new_hooks
+    return out
+
+
 def _normalized_tokens(command: str) -> list[str]:
     """``command`` split the way the anchor walk reads it: path separators
     normalised, quotes stripped, whitespace-collapsed. ``[]`` for a
@@ -203,10 +321,40 @@ def _normalized_tokens(command: str) -> list[str]:
     return command.replace("\\", "/").replace('"', " ").replace("'", " ").split()
 
 
-def invoked_script_tokens(command: str) -> Iterator[str]:
+def _tokens_for_walk(
+    command: Any, args: Optional[Sequence[str]] = None
+) -> list[str]:
+    """Token list for :func:`_anchor_indices`, accepting either a shell-form
+    command string, an explicit ``(command, args)`` pair, or an inner-hook dict.
+
+    When ``args`` is present (exec form), each element is already an argv slot:
+    backslashes are normalised to ``/`` without whitespace re-splitting.
+    """
+    if isinstance(command, dict):
+        if is_exec_form(command):
+            return [t.replace("\\", "/") for t in (command["command"], *command["args"])]
+        raw = command.get("command")
+        return _normalized_tokens(raw) if isinstance(raw, str) else []
+    if not command or not isinstance(command, str):
+        return []
+    if args is not None:
+        return [
+            t.replace("\\", "/")
+            for t in (command, *args)
+            if isinstance(t, str)
+        ]
+    return _normalized_tokens(command)
+
+
+def invoked_script_tokens(
+    command: Any, *, args: Optional[Sequence[str]] = None
+) -> Iterator[str]:
     """Yield, in order, every token of ``command`` that sits at an
     *invocation anchor* — a position where the token would be the script
     or program actually being run.
+
+    Accepts a shell-form command string, an inner-hook dict (shell or exec
+    form), or an explicit ``(command, args=...)`` pair.
 
     Anchors are: index 0, the token after a shell control operator, the
     token after a shell-interpreter token, and the token after a
@@ -226,13 +374,14 @@ def invoked_script_tokens(command: str) -> Iterator[str]:
     (bundle-merge identity, starter-script path extraction) share one
     tokenizer instead of carrying two copies that can drift.
     """
-    tokens = _normalized_tokens(command)
+    tokens = _tokens_for_walk(command, args=args)
     for index in _anchor_indices(tokens):
         yield tokens[index]
 
 
 def invoked_script_arguments(
-        command: str) -> Iterator[Tuple[str, Tuple[str, ...]]]:
+    command: Any, *, args: Optional[Sequence[str]] = None
+) -> Iterator[Tuple[str, Tuple[str, ...]]]:
     """Yield ``(token, trailing arguments)`` at every invocation anchor of
     ``command`` — the same walk as :func:`invoked_script_tokens`, with the
     tokens that FOLLOW the anchored one.
@@ -241,7 +390,7 @@ def invoked_script_arguments(
     arguments (``…/ensure-containers.sh --strict``): those arguments are the
     user's, so a caller that would rewrite the command keeps it verbatim
     instead (``vco_lib.hook_retirements.vco_hook_script_arguments``)."""
-    tokens = _normalized_tokens(command)
+    tokens = _tokens_for_walk(command, args=args)
     for index in _anchor_indices(tokens):
         yield tokens[index], tuple(tokens[index + 1:])
 
@@ -425,6 +574,49 @@ def anchor_hook_command(command: str, *, only: Optional[Iterable[str]] = None) -
     return "".join(pieces)
 
 
+def anchor_hook_item(
+    item: Dict[str, Any], *, only: Optional[Iterable[str]] = None
+) -> Dict[str, Any]:
+    """Return a copy of inner hook dict ``item`` with every INVOKED project
+    script anchored at ``${CLAUDE_PROJECT_DIR}``.
+
+    * Exec form (``args`` list present, v0.2.110): anchors the matching argv
+      element(s) in ``command`` / ``args`` using the plain unquoted placeholder
+      ``${CLAUDE_PROJECT_DIR}/.claude/...`` (Claude Code substitutes
+      placeholders in exec form as plain strings with no shell quote-stripping
+      and no POSIX ``:-`` expansion).
+    * Shell form (no ``args``): delegates to :func:`anchor_hook_command`.
+    """
+    out = dict(item)
+    if is_exec_form(item):
+        allowed = None if only is None else set(only)
+        raw_argv = [item["command"], *item["args"]]
+        norm = [t.replace("\\", "/") for t in raw_argv]
+        changed = False
+        new_argv = list(raw_argv)
+        for index in _anchor_indices(norm):
+            found = _invoked_project_script(norm[index])
+            if found is None:
+                continue
+            identity, relative = found
+            if allowed is not None and identity not in allowed:
+                continue
+            anchored = f"{PROJECT_DIR_PLACEHOLDER}/{relative}"
+            if new_argv[index] != anchored:
+                new_argv[index] = anchored
+                changed = True
+        if changed:
+            out["command"] = new_argv[0]
+            out["args"] = new_argv[1:]
+        return out
+    cmd = item.get("command")
+    if isinstance(cmd, str) and cmd:
+        anchored_cmd = anchor_hook_command(cmd, only=only)
+        if anchored_cmd != cmd:
+            out["command"] = anchored_cmd
+    return out
+
+
 def shipped_hook_scripts(install_root: Optional[Path] = None) -> Optional[set]:
     """The ``.claude/hooks/<name>`` basenames VCO's settings templates
     register (both OS flavours), read from the orchestrator clone — or
@@ -446,7 +638,7 @@ def shipped_hook_scripts(install_root: Optional[Path] = None) -> Optional[set]:
         for groups in (data.get("hooks") or {}).values():
             for group in groups if isinstance(groups, list) else []:
                 for item in (group.get("hooks") or []) if isinstance(group, dict) else []:
-                    ident = vco_hook_script_identity(item.get("command") or "") if isinstance(item, dict) else None
+                    ident = vco_hook_script_identity(item) if isinstance(item, dict) else None
                     if ident:
                         names.add(ident)
     return names
@@ -900,12 +1092,18 @@ def list_hooks(doc: SettingsDoc) -> Tuple[List[Dict[str, Any]], List[str]]:
                 if not isinstance(item, dict):
                     skipped.append(f"hooks.{event}[{g_idx}].hooks[{h_idx}]: not an object")
                     continue
-                command = item.get("command")
-                if not isinstance(command, str) or not command:
+                raw_command = item.get("command")
+                if not isinstance(raw_command, str) or not raw_command:
                     skipped.append(
                         f"hooks.{event}[{g_idx}].hooks[{h_idx}]: no string `command`"
                     )
                     continue
+                if "args" in item and not is_exec_form(item):
+                    skipped.append(
+                        f"hooks.{event}[{g_idx}].hooks[{h_idx}]: invalid `args` (expected list of strings)"
+                    )
+                    continue
+                command = hook_command_text(item)
                 timeout = item.get("timeout")
                 if_rule = item.get("if")
                 entries.append(
@@ -982,12 +1180,12 @@ def _locate(
         for h_idx, item in enumerate(inner):
             if not isinstance(item, dict):
                 continue
-            other = item.get("command")
+            other = hook_command_text(item)
             if other == command:
                 if if_rule is not _ANY_IF and not _if_matches(item, if_rule):
                     continue
                 return g_idx, h_idx
-            if isinstance(other, str) and other:
+            if other:
                 if if_rule is _ANY_IF or _if_matches(item, if_rule):
                     candidates.append((g_idx, h_idx, other))
     if not isinstance(command, str) or not command or not candidates:
@@ -1046,7 +1244,7 @@ def remove_hook(
                 positions = [
                     (h_idx, item)
                     for h_idx, item in enumerate(inner)
-                    if isinstance(item, dict) and item.get("command") == command
+                    if isinstance(item, dict) and hook_command_text(item) == command
                 ]
                 if len(positions) >= 2:
                     return _remove_if_group(doc, event, matcher, g_idx, positions)
@@ -1200,8 +1398,8 @@ def _unit_registrations(
         if located is None:
             continue
         g_idx, h_idx = located
-        found = doc.data["hooks"][event][g_idx]["hooks"][h_idx].get("command")
-        if isinstance(found, str) and found:
+        found = hook_command_text(doc.data["hooks"][event][g_idx]["hooks"][h_idx])
+        if found:
             out.append((other, found))
     return out
 
@@ -1306,8 +1504,8 @@ def _restore_missing_twins(
     matcher = raw_matcher if isinstance(raw_matcher, str) else ""
     if not isinstance(item, dict):
         return False
-    command = item.get("command")
-    if not (isinstance(event, str) and isinstance(command, str) and command):
+    command = hook_command_text(item)
+    if not (isinstance(event, str) and command):
         return False
     changed = False
     for twin in added_sibling_matchers(event, matcher, vco_hook_script_identity(command)):
@@ -1384,10 +1582,9 @@ def _hook_present_in_another_form(
         for item in group.get("hooks") or []:
             if not isinstance(item, dict):
                 continue
-            other = item.get("command")
+            other = hook_command_text(item)
             if (
-                isinstance(other, str)
-                and other
+                other
                 and same_hook_command(other, command)
                 and (if_rule is _ANY_IF or _if_matches(item, if_rule))
             ):
@@ -1436,8 +1633,8 @@ def _parked_command_of(records: List[Tuple[Any, Dict[str, Any]]]) -> Optional[st
     (that is what makes them a group); a non-string command means "not
     usable for group matching", returned as ``None``."""
     for _h_idx, item in records:
-        command = item.get("command")
-        if isinstance(command, str) and command:
+        command = hook_command_text(item)
+        if command:
             return command
     return None
 
@@ -1518,13 +1715,12 @@ def insert_hook(
     # per rule — with copies, never mutating the caller's parked bytes.
     restores: List[Tuple[Any, Dict[str, Any], Any]] = []
     for h_idx, item in records:
-        item = dict(item)
-        command = item.get("command")
-        if anchor_scripts is not None and isinstance(command, str) and command:
-            anchored = anchor_hook_command(command, only=anchor_scripts)
-            if anchored != command:
-                item["command"] = anchored
-                command = anchored
+        item = (
+            anchor_hook_item(item, only=anchor_scripts)
+            if anchor_scripts is not None
+            else dict(item)
+        )
+        command = hook_command_text(item) or item.get("command")
         restores.append((h_idx, item, command))
 
     # F7 (v0.2.95). A parked entry OUTLIVES the thing it restores.
@@ -1664,7 +1860,7 @@ def insert_hook(
             if not isinstance(inner_scan, list):
                 continue
             if any(
-                isinstance(it, dict) and it.get("command") == wanted
+                isinstance(it, dict) and hook_command_text(it) == wanted
                 for it in inner_scan
             ):
                 target = group

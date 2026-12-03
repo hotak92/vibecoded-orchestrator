@@ -69,7 +69,7 @@ def _handlers(doc: dict, event: str, script_stem: str) -> list[tuple[str, dict]]
     out = []
     for g in doc.get("hooks", {}).get(event, []):
         for h in g.get("hooks", []):
-            ident = vco_hook_script_identity(h.get("command", "")) or ""
+            ident = vco_hook_script_identity(h) or ""
             if ident.rsplit(".", 1)[0] == script_stem:
                 out.append((normalize_matcher(g), h))
     return out
@@ -177,15 +177,20 @@ def test_user_modified_prebash_entry_is_untouched(os_name: str, changes: dict) -
     removed: list = []
     merged = settings_merge.smart_merge_settings(
         user, _current(os_name), retired_removed=removed)
-    # v0.2.102 W5-D: the handler is preserved byte-for-byte; only its GROUP
-    # matcher widens Bash -> Bash|PowerShell (MATCHER_MIGRATIONS) — the
-    # matcher names which shell tool the VCO script sees, not a knob the
-    # user tuned (a user-CHANGED matcher is never migrated: see
-    # test_prior_shape_under_a_user_matcher_is_untouched).
-    want = [(migrated_matcher("PreToolUse", m, vco_hook_script_identity(h["command"])), h)
+    # v0.2.102 W5-D: every user-modified field (timeout/if/async) is preserved
+    # byte-for-byte; only the GROUP matcher widens Bash -> Bash|PowerShell
+    # (MATCHER_MIGRATIONS) and the VCO invocation supersedes to the template's
+    # current form (exec form on Windows since v0.2.110) — no reshape fires.
+    def _non_inv(h: dict) -> dict:
+        return {k: v for k, v in h.items() if k not in ("command", "args")}
+
+    want = [(migrated_matcher("PreToolUse", m, vco_hook_script_identity(h)),
+             hook_command_key(h), _non_inv(h))
             for m, h in before]
-    assert _handlers(merged, "PreToolUse", "pre-bash-context-inject") == want, (
-        "a user-modified registration must be preserved exactly (user-wins)")
+    got = [(m, hook_command_key(h), _non_inv(h))
+           for m, h in _handlers(merged, "PreToolUse", "pre-bash-context-inject")]
+    assert got == want, (
+        "a user-modified registration's settings must be preserved exactly (user-wins)")
     assert not any(isinstance(r["retirement"], PriorShippedShape)
                    and "pre-bash" in r["command"] for r in removed)
 
@@ -385,9 +390,9 @@ def test_prior_shape_row_is_live(row: PriorShippedShape) -> None:
         f"{row.target}: the template no longer ships it under {row.matcher!r} "
         "— the row reshapes into nothing; retire the row (or declare a "
         "RETIRED_REGISTRATIONS entry)")
-    assert all(hook_command_key(h["command"]) == row.command_key for h in shipped), (
+    assert all(hook_command_key(h) == row.command_key for h in shipped), (
         "the row's command_key must name the template's current command")
-    as_shipped = [{k: v for k, v in h.items() if k != "command"} for h in shipped]
+    as_shipped = [{k: v for k, v in h.items() if k not in ("command", "args")} for h in shipped]
     assert as_shipped != [dict(row.fields)], (
         "the template ships this exact shape again — the row is a no-op")
 

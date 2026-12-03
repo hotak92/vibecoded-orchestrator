@@ -256,11 +256,13 @@ def _session_start(doc: dict) -> list:
 
 
 def _matchers_for(doc: dict, stem: str) -> list:
+    from vco_lib.hooks_settings import hook_command_text
+
     return [
         g.get("matcher") or ""
         for g in _session_start(doc)
         for h in g.get("hooks", [])
-        if f"{stem}." in h.get("command", "")
+        if f"{stem}." in hook_command_text(h)
     ]
 
 
@@ -275,9 +277,11 @@ def test_the_hub_hook_runs_on_every_session_source_exactly_once(flavour: str) ->
     group = next(g for g in _session_start(doc) if g.get("matcher") == RESUME_MATCHER)
     assert len(group["hooks"]) == 1
     hook = group["hooks"][0]
+    from vco_lib.hooks_settings import hook_command_text
+
     startup = next(
         h for g in _session_start(doc) if g.get("matcher") == "startup"
-        for h in g["hooks"] if f"{SERVICE_HOOK}." in h["command"])
+        for h in g["hooks"] if f"{SERVICE_HOOK}." in hook_command_text(h))
     assert hook == startup, "the resume registration must be the startup one, verbatim"
     assert hook.get("async") is True
 
@@ -326,13 +330,16 @@ def test_a_bundle_update_delivers_the_resume_registration(flavour: str, tmp_path
 def _parked_everywhere(flavour: str) -> tuple[dict, ParkedHooksState]:
     """The old shape with the hub hook DISABLED from the launcher Hooks tab:
     removed from settings.json, parked under SessionStart/startup."""
+    from vco_lib.hooks_settings import hook_command_text
+
     doc = _old_shape(flavour)
     command = ""
     for g in _session_start(doc):
         kept = []
         for h in g["hooks"]:
-            if f"{SERVICE_HOOK}." in h["command"]:
-                command = h["command"]
+            h_cmd = hook_command_text(h)
+            if f"{SERVICE_HOOK}." in h_cmd:
+                command = h_cmd
             else:
                 kept.append(h)
         g["hooks"] = kept
@@ -362,10 +369,12 @@ def test_a_hook_disabled_on_one_matcher_only_still_gets_the_new_one(flavour: str
     """The leave-alone side of that rule: a hook still running under startup
     was disabled for ONE matcher only (here: a stale compact row), so the
     new resume registration is added."""
+    from vco_lib.hooks_settings import hook_command_text
+
     user = _old_shape(flavour)
     command = next(
-        h["command"] for g in _session_start(user) for h in g["hooks"]
-        if f"{SERVICE_HOOK}." in h["command"])
+        hook_command_text(h) for g in _session_start(user) for h in g["hooks"]
+        if f"{SERVICE_HOOK}." in hook_command_text(h))
     parked = ParkedHooksState(readable=True, hooks=(
         ParkedHook(event="SessionStart", matcher="compact", command=command),))
     template = json.loads(TEMPLATES[flavour].read_text(encoding="utf-8"))
@@ -378,6 +387,7 @@ def test_every_sibling_row_is_live_in_both_templates(flavour: str) -> None:
     """A MATCHER_SIBLINGS row is only true while the template ships each
     target under BOTH the added matcher and its sibling."""
     from vco_lib.hook_retirements import MATCHER_SIBLINGS
+    from vco_lib.hooks_settings import hook_command_text
 
     doc = json.loads(TEMPLATES[flavour].read_text(encoding="utf-8"))
     assert MATCHER_SIBLINGS
@@ -390,7 +400,7 @@ def test_every_sibling_row_is_live_in_both_templates(flavour: str) -> None:
                 g.get("matcher") or ""
                 for g in doc["hooks"][row.event]
                 for h in g.get("hooks", [])
-                if f"/{target}" in h.get("command", "")
+                if f"/{target}" in hook_command_text(h)
             }
             assert {row.matcher, row.sibling} <= matchers, (stem, matchers)
 

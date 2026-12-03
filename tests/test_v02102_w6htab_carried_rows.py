@@ -47,15 +47,16 @@ def _template(os_name: str) -> dict:
 def _drain_cmd(template: dict, event: str = "Stop") -> str:
     for g in template["hooks"][event]:
         for h in g["hooks"]:
-            if STEM in h["command"]:
-                return h["command"]
+            cmd = hooks_settings.hook_command_text(h)
+            if STEM in cmd:
+                return cmd
     raise AssertionError(f"the template ships {STEM} on {event}")
 
 
 def _without_stem(user: dict, event: str) -> dict:
     groups = []
     for g in user["hooks"].get(event, []):
-        inner = [h for h in g["hooks"] if STEM not in h["command"]]
+        inner = [h for h in g["hooks"] if STEM not in hooks_settings.hook_command_text(h)]
         if inner:
             groups.append({**g, "hooks": inner})
     if groups:
@@ -80,7 +81,8 @@ def _doc(data: dict) -> hooks_settings.SettingsDoc:
 
 def _events_running(hooks: dict) -> list:
     return sorted(ev for ev, groups in hooks.items()
-                  for g in groups for h in g.get("hooks", []) if STEM in h["command"])
+                  for g in groups for h in g.get("hooks", [])
+                  if STEM in hooks_settings.hook_command_text(h))
 
 
 # ── The decision (one home: the merge's own kept-out records) ─────────────
@@ -109,7 +111,7 @@ def test_a_stop_disable_yields_one_parked_entry_per_new_event(os_name: str) -> N
         assert entry["event"] == r["event"]
         assert entry["group_removed"] is (r["event"] not in user["hooks"])
         shipped = next(h for g in template["hooks"][r["event"]] for h in g["hooks"]
-                       if STEM in h["command"])
+                       if STEM in hooks_settings.hook_command_text(h))
         assert entry["item"] == shipped, "the shipped registration, verbatim"
         assert r["timeout_seconds"] == shipped.get("timeout")
 

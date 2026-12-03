@@ -40,6 +40,9 @@ LINUX = TEMPLATES / "settings.json.linux.template"
 WINDOWS = TEMPLATES / "settings.json.windows.template"
 
 
+from vco_lib.hooks_settings import hook_command_text  # noqa: E402
+
+
 def _load(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -52,8 +55,9 @@ def _hook_basenames(entry: dict) -> list[str]:
     """The hook FILE basenames a group registers, in order."""
     out = []
     for h in entry.get("hooks", []):
-        m = re.search(r"([A-Za-z0-9_-]+\.(?:sh|ps1))", h.get("command", ""))
-        out.append(m.group(1) if m else h.get("command", ""))
+        cmd = hook_command_text(h)
+        m = re.search(r"([A-Za-z0-9_-]+\.(?:sh|ps1))", cmd)
+        out.append(m.group(1) if m else cmd)
     return out
 
 
@@ -83,7 +87,7 @@ class TestSettingsRegistrations:
         hooks = [h for g in _groups(doc, "PreToolUse")
                  if g.get("matcher") == "Bash|PowerShell"
                  for h in g["hooks"]
-                 if "pre-bash-context-inject" in h.get("command", "")]
+                 if "pre-bash-context-inject" in hook_command_text(h)]
         assert len(hooks) == 1, "pre-bash-context-inject is registered once"
         (h,) = hooks
         # SF-1 (wave-2 GLM review): 10, ABOVE the router's 6 s inner budget
@@ -97,7 +101,7 @@ class TestSettingsRegistrations:
         doc = _load(tpl)
         n = sum(1 for groups in doc.get("hooks", {}).values() for g in groups
                 for h in g["hooks"]
-                if "pre-bash-context-inject" in h.get("command", ""))
+                if "pre-bash-context-inject" in hook_command_text(h))
         assert n == 1
 
     # --- §C2: Read on PostToolUse -----------------------------------------
@@ -185,7 +189,7 @@ class TestSettingsRegistrations:
         for event, groups in doc.get("hooks", {}).items():
             for g in groups:
                 for h in g.get("hooks", []):
-                    cmd = h.get("command", "")
+                    cmd = hook_command_text(h)
                     if any(name in cmd for name in router_hooks):
                         seen += 1
                         assert h.get("timeout", 0) > budget, (
@@ -238,7 +242,7 @@ def test_redirect_writes_reach_the_hook(tpl: Path, cmd: str) -> None:
     ``if`` rule) AND classifies EDIT, so the hook runs and answers."""
     from vco_lib.hook_prefilter import may_match, spellings_by_hook
     from vco_lib.inject_intent import classify_bash
-    assert any("pre-bash-context-inject" in h.get("command", "")
+    assert any("pre-bash-context-inject" in hook_command_text(h)
                for g in _groups(_load(tpl), "PreToolUse") for h in g["hooks"])
     assert may_match(spellings_by_hook()["pre-bash-context-inject"], cmd)
     assert classify_bash(cmd).intent == "EDIT"

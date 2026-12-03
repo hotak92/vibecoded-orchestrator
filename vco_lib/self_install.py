@@ -490,7 +490,8 @@ def replace_all_settings(install_root: Path, defaults: dict, sentinel: str) -> d
 
     fresh = fresh_settings_from_template(
         settings_template_path(install_root),
-        parked=read_parked_hooks(Path(install_root)), kept_out=[])
+        parked=read_parked_hooks(Path(install_root)), kept_out=[],
+        project_root=Path(install_root), preflight_claude_version=True)
     return adopt_bundle_created_settings(fresh, defaults, sentinel)
 
 

@@ -985,4 +985,104 @@ mod tests {
         assert_eq!(rows.len(), 2, "{:?}", rows);
         assert!(rows.iter().all(|r| r["unit_matchers"] == serde_json::json!([])));
     }
+
+    // ─── v0.2.110 (lane HOOKEXEC): hub enforcement on exec-form hooks ──
+
+    const WIN_EXEC_HUB: &str = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start-ensure-hub.ps1";
+    const WIN_EXEC_HUB_SETTINGS: &str = r#"{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-NonInteractive",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start-ensure-hub.ps1"
+            ],
+            "timeout": 5,
+            "async": true
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-NonInteractive",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/context-size-check.ps1"
+            ],
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-NonInteractive",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start-ensure-hub.ps1"
+            ],
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ]
+  }
+}
+"#;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn hub_enforce_toggles_exec_form_unit_byte_for_byte() {
+        let f = Fixture::new();
+        std::fs::write(&f.settings, WIN_EXEC_HUB_SETTINGS).unwrap();
+        let before = f.raw();
+        for m in ["startup", RESUME] {
+            f.db.register_project_hook(
+                &f.pid, "SessionStart", m, WIN_EXEC_HUB, "bundled", None, None, &serde_json::json!({}),
+            )
+            .unwrap();
+        }
+        let (rows, partial) = folded_hook_rows(&f.db, &f.pid).await.unwrap();
+        assert_eq!(partial, None);
+        let hub_rows: Vec<_> = rows.into_iter().filter(|r| r["command"] == WIN_EXEC_HUB).collect();
+        assert_eq!(hub_rows.len(), 1, "exec-form sibling unit folds to one row");
+        assert_eq!(hub_rows[0]["unit_matchers"], serde_json::json!([RESUME]));
+
+        let startup_id = f.db.list_project_hooks(&f.pid).unwrap().into_iter()
+            .find(|h| h.command == WIN_EXEC_HUB && h.matcher == "startup")
+            .unwrap()
+            .id;
+        let resume_id = f.db.list_project_hooks(&f.pid).unwrap().into_iter()
+            .find(|h| h.command == WIN_EXEC_HUB && h.matcher == RESUME)
+            .unwrap()
+            .id;
+
+        enforce_hook_toggle(&f.db, &f.pid, startup_id, false).await.unwrap();
+        let after_disable = f.json();
+        assert_eq!(after_disable["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            after_disable["hooks"]["SessionStart"][0]["hooks"].as_array().unwrap().len(),
+            1
+        );
+
+        enforce_hook_toggle(&f.db, &f.pid, resume_id, true).await.unwrap();
+        assert_eq!(f.raw(), before, "exec-form unit round-trip through hub must be byte-for-byte");
+    }
 }

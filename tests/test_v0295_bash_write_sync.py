@@ -413,11 +413,14 @@ def test_the_hook_is_registered_on_both_operating_systems() -> None:
     windows = (REPO_ROOT / "templates" / "settings.json.windows.template").read_text(
         encoding="utf-8"
     )
+    from vco_lib.hooks_settings import hook_command_text
+
     for name, text, needle in (
         # Anchored at the project root since v0.2.97 (a relative hook path
-        # fails once the session's cwd moves).
+        # fails once the session's cwd moves); Windows uses exec form since
+        # v0.2.110 (plain unquoted placeholder in args).
         ("linux", linux, 'bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/post-bash-file-sync.sh"'),
-        ("windows", windows, '"${CLAUDE_PROJECT_DIR}/.claude/hooks/post-bash-file-sync.ps1"'),
+        ("windows", windows, "${CLAUDE_PROJECT_DIR}/.claude/hooks/post-bash-file-sync.ps1"),
     ):
         doc = json.loads(text)
         entries = [
@@ -427,7 +430,7 @@ def test_the_hook_is_registered_on_both_operating_systems() -> None:
             # only shell tool on Windows without Git Bash).
             if group.get("matcher") == "Bash|PowerShell"
             for hook in group.get("hooks", [])
-            if needle in hook.get("command", "")
+            if needle in hook_command_text(hook)
         ]
         assert len(entries) == 1, (
             f"{name}: post-bash-file-sync must be registered exactly once on "

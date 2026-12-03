@@ -364,10 +364,12 @@ def test_router_rechecks_per_surface_kill_switch(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("os_name", sorted(TEMPLATES))
 def test_prompt_surface_registered_on_userpromptsubmit(os_name: str) -> None:
+    from vco_lib.hooks_settings import hook_command_text
+
     ext = "sh" if os_name == "linux" else "ps1"
     doc = json.loads(TEMPLATES[os_name].read_text(encoding="utf-8"))
     cmds = [
-        h.get("command", "")
+        hook_command_text(h)
         for g in doc["hooks"].get("UserPromptSubmit", [])
         for h in g.get("hooks", [])
     ]
@@ -383,6 +385,7 @@ def test_prompt_registration_migrates_into_existing_installs(os_name: str) -> No
     """The settings merge delivers the new UserPromptSubmit registration to
     an install whose file predates it — exactly once, idempotently."""
     from vco_lib import settings_merge
+    from vco_lib.hooks_settings import hook_command_text
 
     ext = "sh" if os_name == "linux" else "ps1"
     template = json.loads(TEMPLATES[os_name].read_text(encoding="utf-8"))
@@ -400,7 +403,7 @@ def test_prompt_registration_migrates_into_existing_installs(os_name: str) -> No
     user = {"hooks": {"UserPromptSubmit": [user_group]}}
     once = settings_merge.smart_merge_settings(user, template)
     cmds = [
-        h.get("command", "")
+        hook_command_text(h)
         for g in once["hooks"]["UserPromptSubmit"]
         for h in g.get("hooks", [])
     ]

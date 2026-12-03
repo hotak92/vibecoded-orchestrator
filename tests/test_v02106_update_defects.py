@@ -582,6 +582,8 @@ def test_py_compile_check_is_registered_on_edit_and_write():
     from vco_lib import edit_post_check as epc
 
     for tmpl in ("linux", "windows"):
+        from vco_lib.hooks_settings import hook_command_text
+
         data = json.loads(
             (REPO_ROOT / "templates" / f"settings.json.{tmpl}.template")
             .read_text(encoding="utf-8"))
@@ -589,15 +591,17 @@ def test_py_compile_check_is_registered_on_edit_and_write():
             group.get("matcher")
             for group in data["hooks"]["PostToolUse"]
             for hook in group["hooks"]
-            if "py-compile-check" in hook.get("command", "")
+            if "py-compile-check" in hook_command_text(hook)
         ]
         assert matchers == ["Edit|Write"], (tmpl, matchers)
     assert epc.covering_checker("Edit", "/p/m.py", "/p") == "py_compile"
 
 
 def _py_compile_groups(doc: dict) -> list:
+    from vco_lib.hooks_settings import hook_command_text
+
     return [g for g in doc["hooks"]["PostToolUse"]
-            if any("py-compile-check" in h.get("command", "") for h in g["hooks"])]
+            if any("py-compile-check" in hook_command_text(h) for h in g["hooks"])]
 
 
 def _v02105_settings(tmpl: str) -> dict:

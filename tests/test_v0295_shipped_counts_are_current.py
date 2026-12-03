@@ -114,6 +114,8 @@ def test_both_settings_templates_register_the_same_hooks() -> None:
 
     The windows template names `.ps1`; compare basenames.
     """
+    from vco_lib.hooks_settings import hook_command_text
+
     windows = json.loads(
         (REPO_ROOT / "templates" / "settings.json.windows.template").read_text(
             encoding="utf-8"
@@ -126,7 +128,7 @@ def test_both_settings_templates_register_the_same_hooks() -> None:
                 win_names.update(
                     re.findall(
                         r"\.claude[/\\]hooks[/\\]([A-Za-z0-9_.-]+)\.ps1",
-                        hook.get("command", ""),
+                        hook_command_text(hook),
                     )
                 )
     assert _registered() == win_names, (
