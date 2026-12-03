@@ -7,9 +7,13 @@
 { . "${BASH_SOURCE[0]%/*}/_lib/scrub-env.sh" && vct_scrub_secret_env; } 2>/dev/null ||
 unset SUPABASE_KEY SUPABASE_URL GITHUB_TOKEN GH_TOKEN OPENAI_API_KEY ANTHROPIC_API_KEY AWS_SECRET_ACCESS_KEY AWS_ACCESS_KEY_ID TELEGRAM_BOT_TOKEN POSTGRES_PASSWORD VERCEL_TOKEN CLAUDE_API_KEY 2>/dev/null
 [ -n "${VCT_DISABLE_HOOKS:-}" ] && exit 0
+# v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
+# slow or the harness kills it (_lib/hook-timing.sh; 15 = this hook's
+# registered timeout in seconds -- MUST MATCH both settings templates).
+{ . "${BASH_SOURCE[0]%/*}/_lib/hook-timing.sh" && vco_hook_timing_begin pre-tool-use 15; } 2>/dev/null || true
 
 # v0.2.104: this hook's clock. The harness kills it after the `timeout`
-# registered for pre-tool-use (3 s in both settings templates) and a killed
+# registered for pre-tool-use (15 s in both settings templates since v0.2.110; 3 s before) and a killed
 # PreToolUse hook does NOT block — so the Build Anchor's post-compaction
 # check below may only spend what is LEFT of that budget. Microseconds since
 # the epoch in _PTU_CLOCK_US: $EPOCHREALTIME (bash 5+; either decimal mark),
@@ -49,15 +53,15 @@ _ptu_elapsed_ms() {
 # registered for pre-tool-use in .claude/settings.json. MUST MATCH
 # pre-tool-use.ps1's Get-PtuBudgetS: digits only, read as DECIMAL (leading
 # zeros dropped, so `08` is 8, not a bash octal error), 1..999999; anything
-# else -- empty, non-digit, 0, over-range -- reads as 3, silently.
+# else -- empty, non-digit, 0, over-range -- reads as 15, silently.
 _ptu_budget_s() {
     _PTU_BUDGET_S="${VCO_PRE_TOOL_USE_TIMEOUT_S:-}"
     case "$_PTU_BUDGET_S" in
-        ''|*[!0-9]*) _PTU_BUDGET_S=3 ;;
+        ''|*[!0-9]*) _PTU_BUDGET_S=15 ;;
         *)
             _PTU_BUDGET_S="${_PTU_BUDGET_S#"${_PTU_BUDGET_S%%[!0]*}"}"
             if [[ -z "$_PTU_BUDGET_S" || ${#_PTU_BUDGET_S} -gt 6 ]]; then
-                _PTU_BUDGET_S=3
+                _PTU_BUDGET_S=15
             fi
             ;;
     esac
@@ -563,12 +567,12 @@ if [[ "$TOOL_NAME" == "Bash" || "$TOOL_NAME" == "PowerShell" ]]; then
     SECURITY_SCRIPT="$PROJECT_ROOT/.claude/scripts/bash_security.py"
 
     # v0.2.104 R6: every Python call below is time-bounded. The harness
-    # kills this hook after its 3 s registration and a killed PreToolUse
+    # kills this hook after its registered timeout (15 s since v0.2.110) and a killed PreToolUse
     # hook does NOT block, so a slow scan must end as "no verdict" while
     # there is still time to exit. `timeout`/`gtimeout` when present; without
     # either the call runs unbounded (the pre-v0.2.104 behaviour) — the raw
     # patterns below have already run by then. MUST MATCH pre-tool-use.ps1's
-    # Invoke-PtuBoundedPython (1 s classifier, 2 s scanner; whole seconds,
+    # Invoke-PtuBoundedPython (3 s classifier, 8 s scanner; whole seconds,
     # which every `timeout` implementation accepts).
     _ptu_bounded() {
         local secs="$1"; shift
@@ -607,7 +611,7 @@ if [[ "$TOOL_NAME" == "Bash" || "$TOOL_NAME" == "PowerShell" ]]; then
     # timeout, any error or any doubt keeps the whole-text verdict. Asked only
     # when a pattern matched, so an ordinary command pays nothing.
     if [[ -n "$INJECTION_FOUND" && "$TOOL_NAME" == "Bash" && -f "$SECURITY_SCRIPT" && -n "${PY:-}" ]]; then
-        _DATA_OPENER=$(printf '%s' "$CMD" | _ptu_bounded 1 "$PY" "$SECURITY_SCRIPT" --data-heredoc 2>/dev/null) \
+        _DATA_OPENER=$(printf '%s' "$CMD" | _ptu_bounded 3 "$PY" "$SECURITY_SCRIPT" --data-heredoc 2>/dev/null) \
             || _DATA_OPENER=""
         if [[ -n "$_DATA_OPENER" && "$CMD" == "$_DATA_OPENER"$'\n'* ]]; then
             _ptu_raw_injection "$_DATA_OPENER"
@@ -647,7 +651,7 @@ if [[ "$TOOL_NAME" == "Bash" || "$TOOL_NAME" == "PowerShell" ]]; then
         # inherited value never leaks in). MUST MATCH pre-tool-use.ps1.
         SECURITY_RESULT=$(echo "$CMD" | VCO_GUARD_SESSION_ID="$SESSION_ID_FROM_STDIN" \
             VCO_GUARD_AGENT_ID="$AGENT_ID" VCO_GUARD_STATE_DIR="$SESSION_STATE_DIR" \
-            _ptu_bounded 2 "$PY" "$SECURITY_SCRIPT" --shell "$_SEC_SHELL" 2>&1)
+            _ptu_bounded 8 "$PY" "$SECURITY_SCRIPT" --shell "$_SEC_SHELL" 2>&1)
         SECURITY_EXIT=$?
         if [[ -n "${PY:-}" ]] && [[ "$SECURITY_EXIT" -eq 124 || "$SECURITY_EXIT" -eq 137 || "$SECURITY_EXIT" -eq 143 ]]; then
             _CMD_BYTES=$(printf '%s' "$CMD" | LC_ALL=C wc -c)
@@ -787,7 +791,7 @@ if [[ "$TOOL_NAME" == "Write" ]] || [[ "$TOOL_NAME" == "Edit" ]]; then
                 # Writes do not rescan. MUST MATCH pre-tool-use.ps1.
                 # Asked ONLY when post-compact left this session's marker: a
                 # session that never compacted has nothing re-attached, and
-                # this hook's 3 s registration timeout must not be spent on a
+                # this hook's registration timeout must not be spent on a
                 # transcript scan — a hook killed on timeout does not block,
                 # so it would turn this block into an allow. The module
                 # answers `no` past the deadline this hook hands it.

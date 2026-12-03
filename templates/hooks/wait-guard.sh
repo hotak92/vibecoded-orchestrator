@@ -3,13 +3,22 @@
 # Copyright (c) 2026 VibeCoded Tools
 #
 # Wait-loop / polling guard — THIN WRAPPER (v0.2.102 lane W4-D).
-# Registered FIVE times; every registration is this one script with a mode:
+# Registered FIVE times (once per event and matcher); every registration is
+# this one script with a mode:
 #
-#   pretooluse       PreToolUse matchers Bash (if-filtered verb rules),
-#                    PowerShell (NO if: a PowerShell loop keyword is not a
-#                    command, so no if rule could match it -- the module
-#                    judges loops itself; v0.2.102 review W5D-2),
-#                    Read, and ScheduleWakeup|CronCreate
+#   pretooluse       PreToolUse matchers Bash, PowerShell, Read, and
+#                    ScheduleWakeup|CronCreate. v0.2.110: the Bash matcher
+#                    has ONE handler with no `if` (v0.2.102–v0.2.109 had one
+#                    handler per command word, and Claude Code started one
+#                    process per matching handler — up to 21 of this guard
+#                    for one compound command). A Bash command is first
+#                    checked against the committed table
+#                    _lib/command-prefilter.txt (rendered from
+#                    vco_lib.wait_guard.PREFILTER_SPELLINGS) and a command
+#                    naming none of its words exits before Python starts.
+#                    PowerShell is never prefiltered (a loop keyword is not a
+#                    command; the module judges loops itself, v0.2.102
+#                    review W5D-2)
 #                    (the Monitor tool is deliberately NOT guarded -- it is the
 #                    sanctioned streaming tool, v0.2.104)
 #   record-expansion UserPromptExpansion, matcher loop|schedule (records a
@@ -67,6 +76,18 @@ set -uo pipefail
 MODE="${1:-pretooluse}"
 HOOK_STDIN=$(cat 2>/dev/null || echo "")
 [ -z "$HOOK_STDIN" ] && exit 0
+
+# v0.2.110: the prefilter (Bash tool only) -- no Python for a command that
+# names no word the guard can judge. A missing lib never skips the guard.
+if [ "$MODE" = "pretooluse" ] && [ -f "${BASH_SOURCE[0]%/*}/_lib/command-prefilter.sh" ]; then
+    # shellcheck source=_lib/command-prefilter.sh disable=SC1091
+    . "${BASH_SOURCE[0]%/*}/_lib/command-prefilter.sh"
+    vco_command_prefilter wait-guard "Bash" "$HOOK_STDIN" || exit 0
+fi
+# v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
+# slow or the harness kills it (_lib/hook-timing.sh; 15 = this hook's
+# registered timeout in seconds -- MUST MATCH both settings templates).
+{ . "${BASH_SOURCE[0]%/*}/_lib/hook-timing.sh" && vco_hook_timing_begin wait-guard 15; } 2>/dev/null || true
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_lib/find-python.sh disable=SC1091

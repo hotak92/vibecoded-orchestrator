@@ -10,10 +10,18 @@ foreach ($v in 'SUPABASE_KEY','SUPABASE_URL','GITHUB_TOKEN','GH_TOKEN','OPENAI_A
 }
 }
 if ($env:VCT_DISABLE_HOOKS) { exit 0 }
+# v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
+# slow or the harness kills it (_lib/hook-timing.ps1; 15 = this hook's
+# registered timeout in seconds -- MUST MATCH both settings templates). The
+# whole hook runs inside try/finally so every exit path ends the timing.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/hook-timing.ps1")) {
+    try { . "$PSScriptRoot/_lib/hook-timing.ps1"; Start-VcoHookTiming -Hook 'pre-tool-use' -BudgetS 15 } catch { }
+}
+try {
 . "$PSScriptRoot/_lib/hook-stdin.ps1"  # UTF-8 payload read + UTF-8 output (before stderr-cap)
 
 # v0.2.104: this hook's clock. The harness kills it after the `timeout`
-# registered for pre-tool-use (3 s in both settings templates) and a killed
+# registered for pre-tool-use (15 s in both settings templates since v0.2.110; 3 s before) and a killed
 # PreToolUse hook does NOT block -- so the Build Anchor's post-compaction
 # check below may only spend what is LEFT of that budget. Measured from the
 # PROCESS start when the OS reports it (it then includes the powershell
@@ -37,7 +45,7 @@ function Get-PtuElapsedMs {
 # VCO_PRE_TOOL_USE_TIMEOUT_S (whole seconds) MUST MATCH the `timeout`
 # registered for pre-tool-use in .claude/settings.json. MUST MATCH
 # pre-tool-use.sh's _ptu_budget_s: digits only, read as decimal, 1..999999;
-# anything else -- empty, non-digit, 0, over-range -- reads as 3, silently
+# anything else -- empty, non-digit, 0, over-range -- reads as 15, silently
 # (TryParse: an over-range value must not throw a red error line into the
 # hook's stderr).
 function Get-PtuBudgetS {
@@ -47,7 +55,7 @@ function Get-PtuBudgetS {
         $parsed -ge 1 -and $parsed -le 999999) {
         return [int]$parsed
     }
-    return 3
+    return 15
 }
 
 # VCO-CENTRALIZED-KG: NOT a KG consumer (v0.2.101 wave-3). The former
@@ -540,11 +548,11 @@ if ($ToolName -eq "Bash" -or $ToolName -eq "PowerShell") {
     $SecurityScript = Join-Path $ProjectRoot ".claude/scripts/bash_security.py"
 
     # v0.2.104 R6: every Python call below is time-bounded. The harness kills
-    # this hook after its 3 s registration and a killed PreToolUse hook does
+    # this hook after its registered timeout (15 s since v0.2.110) and a killed PreToolUse hook does
     # NOT block, so a slow scan must end as "no verdict" while there is still
     # time to exit. Returns @{Exit; Out; Err}, or $null on timeout / any
     # failure (= no verdict). The input is written as UTF-8 bytes, exactly.
-    # MUST MATCH pre-tool-use.sh's _ptu_bounded (1 s classifier, 2 s
+    # MUST MATCH pre-tool-use.sh's _ptu_bounded (3 s classifier, 8 s
     # scanner). v0.2.104 R7 N3: ONE deadline covers start-up, the stdin write
     # and the exit, as `timeout` does on the sh side; the write and the exit
     # waits used to get a full budget each (a scanner that never reads a large
@@ -614,7 +622,7 @@ if ($ToolName -eq "Bash" -or $ToolName -eq "PowerShell") {
     # command's first line. No interpreter, a timeout, any error or any doubt
     # keeps the whole-text verdict. Asked only when a pattern matched.
     if ($injection -and $ToolName -eq "Bash" -and $PY -and (Test-Path $SecurityScript)) {
-        $dataRes = Invoke-PtuBoundedPython "--data-heredoc" $cmd 1000
+        $dataRes = Invoke-PtuBoundedPython "--data-heredoc" $cmd 3000
         if ($dataRes -and $dataRes.Exit -eq 0) {
             $opener = [string]$dataRes.Out
             if ($opener -and $cmd.StartsWith($opener + "`n", [System.StringComparison]::Ordinal)) {
@@ -654,7 +662,7 @@ if ($ToolName -eq "Bash" -or $ToolName -eq "PowerShell") {
     $PtuScanSizeCeilingBytes = 1048576
     if ((Test-Path $SecurityScript) -and $PY) {
         $secShell = if ($ToolName -eq "PowerShell") { "powershell" } else { "bash" }
-        $secRes = Invoke-PtuBoundedPython "--shell $secShell" $cmd 2000
+        $secRes = Invoke-PtuBoundedPython "--shell $secShell" $cmd 8000
         if ($null -eq $secRes) {
             $cmdBytes = [System.Text.Encoding]::UTF8.GetByteCount([string]$cmd)
             if ($cmdBytes -gt $PtuScanSizeCeilingBytes) {
@@ -778,7 +786,7 @@ if ($ToolName -eq "Write" -or $ToolName -eq "Edit") {
                 # Writes do not rescan. MUST MATCH pre-tool-use.sh.
                 # Asked ONLY when post-compact left this session's marker: a
                 # session that never compacted has nothing re-attached, and
-                # this hook's 3 s registration timeout must not be spent on a
+                # this hook's registration timeout must not be spent on a
                 # transcript scan -- a hook killed on timeout does not block,
                 # so it would turn this block into an allow. The module
                 # answers `no` past the deadline this hook hands it.
@@ -866,3 +874,6 @@ if ($ToolName -eq "Write" -or $ToolName -eq "Edit") {
 # branch's queued broken-install notice leaves in this tool call's one
 # envelope -- Exit-PtuHook emits it (with any section-0 report).
 Exit-PtuHook 0
+} finally {
+    if (Get-Command Complete-VcoHookTiming -ErrorAction SilentlyContinue) { Complete-VcoHookTiming }
+}

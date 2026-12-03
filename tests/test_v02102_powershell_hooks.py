@@ -96,10 +96,6 @@ def _groups_of(doc: dict, event: str, stem: str, matchers=None) -> list:
             and any(_stem(h.get("command", "")) == stem for h in g.get("hooks", []))]
 
 
-def _ps_rules(group: dict) -> list:
-    return [h["if"] for h in group["hooks"] if h.get("if", "").startswith("PowerShell(")]
-
-
 def _ps(command: str, background: bool = False, **extra) -> dict:
     ti: dict = {"command": command}
     if background:
@@ -137,21 +133,40 @@ class TestRegistrations:
                 stems = {_stem(h.get("command", "")) for h in g["hooks"]}
                 assert stems <= set(BASH_ONLY), (event, stems)
 
-    def test_pre_bash_twin_rules_derive_from_the_classifier(self, tpl):
+    # v0.2.110: the PowerShell twin `if` rules (one handler each) are gone —
+    # the hook is ONE handler and its prefilter table carries the PowerShell
+    # spellings (cmdlet names AND their aliases: an if rule relied on the
+    # harness's alias canonicalization, the prefilter sees what was typed).
+
+    def test_pre_bash_ps_spellings_derive_from_the_classifier(self, tpl):
+        from vco_lib.hook_prefilter import spellings_by_hook
+        from vco_lib.powershell_command import aliases_for_bash_verbs
+
         (g,) = _groups_of(_load(tpl), "PreToolUse", "pre-bash-context-inject")
-        want = [f"PowerShell({v} *)" for v in inject_intent.powershell_rule_spellings()]
-        want += [f"PowerShell(git {s}*)" for s in ("show", "grep", "diff", "log", "blame")]
-        assert _ps_rules(g) == want
+        (h,) = g["hooks"]
+        assert "if" not in h
+        words = set(spellings_by_hook()["pre-bash-context-inject"])
+        assert set(inject_intent.powershell_rule_spellings()) <= words
+        verbs = (inject_intent._READ_VERBS | inject_intent._SEARCH_VERBS
+                 | inject_intent._EDIT_RULE_VERBS | inject_intent._CHAIN_RULE_VERBS)
+        assert set(aliases_for_bash_verbs(sorted(verbs))) <= words
+        assert {f"git {s}*" for s in ("show", "grep", "diff", "log", "blame")} <= words
         assert set(s for s in ("show", "grep", "diff", "log", "blame")) == \
             set(inject_intent._GIT_READ_SUBS | inject_intent._GIT_SEARCH_SUBS)
 
-    def test_every_pre_bash_twin_reaches_a_live_classifier_branch(self, tpl):
-        """Each PowerShell spelling, typed with a target, classifies
-        non-MECHANICAL — a twin rule never spawns a hook that can only answer
-        MECHANICAL."""
-        (g,) = _groups_of(_load(tpl), "PreToolUse", "pre-bash-context-inject")
-        for rule in _ps_rules(g):
-            spelling = rule[len("PowerShell("):-1].rstrip("*").strip()
+    def test_every_pre_bash_ps_spelling_reaches_a_live_classifier_branch(self, tpl):
+        """Each PowerShell spelling the prefilter lets through, typed with a
+        target, classifies non-MECHANICAL — the prefilter never starts the
+        router for a word that can only answer MECHANICAL."""
+        from vco_lib.hook_prefilter import spellings_by_hook
+        from vco_lib.powershell_command import SPELLINGS
+
+        words = spellings_by_hook()["pre-bash-context-inject"]
+        ps_words = [w for w in words
+                    if w.lower() in SPELLINGS or w.startswith("git ") or w == "rg"]
+        assert ps_words
+        for word in ps_words:
+            spelling = word.rstrip("*").strip()
             if spelling == "git grep":
                 sample = "git grep authenticate_user -- vco_lib"
             elif spelling.startswith("git "):
@@ -164,60 +179,48 @@ class TestRegistrations:
             elif spelling.lower() in ("copy-item", "copy", "cp", "cpi",
                                       "move-item", "move", "mv", "mi"):
                 sample = f"{spelling} a.py vco_lib/packs.py"
-            elif spelling.lower() == "write-output":
+            elif spelling.lower() in ("write-output", "echo", "write"):
                 # W6-Z3: the redirect write (`echo x > f`'s twin).
                 sample = f"{spelling} 'x = 1' > vco_lib/packs.py"
+            elif spelling.lower() in ("tee-object", "tee", "set-content",
+                                      "add-content", "ac", "out-file"):
+                sample = f"'x' | {spelling} vco_lib/packs.py"
             else:
                 sample = f"{spelling} vco_lib/packs.py"
             bi = inject_intent.classify_bash(sample, str(REPO_ROOT), "PowerShell")
-            assert bi.intent != inject_intent.INTENT_MECHANICAL, (rule, sample, bi)
+            assert bi.intent != inject_intent.INTENT_MECHANICAL, (word, sample, bi)
 
-    def test_wait_guard_powershell_group_has_no_if(self, tpl):
+    def test_wait_guard_is_one_handler_per_matcher(self, tpl):
         doc = _load(tpl)
         groups = [g for g in doc["hooks"]["PreToolUse"]
                   if any(_stem(h.get("command", "")) == WAIT_GUARD for h in g["hooks"])]
         by_matcher = {g.get("matcher"): g for g in groups}
-        ps = by_matcher["PowerShell"]
-        (h,) = ps["hooks"]
-        assert "if" not in h, "an if rule cannot match a PowerShell loop keyword (W5D-2)"
-        assert h["command"].endswith("pretooluse") and h.get("timeout") == 10
-        bash = by_matcher["Bash"]
-        assert all(x["if"].startswith("Bash(") for x in bash["hooks"])
+        for matcher in ("PowerShell", "Bash"):
+            (h,) = by_matcher[matcher]["hooks"]
+            # PowerShell: an if rule cannot match a loop keyword (W5D-2);
+            # Bash: v0.2.110 — one handler, the prefilter lives in the hook.
+            assert "if" not in h
+            assert h["command"].endswith("pretooluse") and h.get("timeout") == 15
         assert "Bash|PowerShell" not in by_matcher
 
-    def test_twin_rules_name_only_commands_that_can_match(self, tpl):
-        """Claude Code canonicalizes aliases before matching a PowerShell
-        rule (vendor permissions doc, "PowerShell"), so an alias-named rule
-        is a duplicate; and a language keyword (`while`, `do`, `for`,
-        `foreach`) is not a command, so a rule keyed on one never matches.
-        Every twin names a canonical cmdlet or a native executable."""
-        from vco_lib.powershell_command import CMDLET_BASH_VERB, SPELLINGS
+    def test_pre_bash_table_names_no_language_keyword(self, tpl):
+        """A loop keyword (`while`, `do`, `for`, `foreach`) is not a command:
+        as a pre-bash prefilter word it would start the router for every
+        loop and answer MECHANICAL."""
+        from vco_lib.hook_prefilter import spellings_by_hook
+        words = {w.lower() for w in spellings_by_hook()["pre-bash-context-inject"]}
+        assert not words & {"while", "do", "for", "foreach", "until"}
 
-        natives = {"rg", "git", "timeout"}
-        aliases = {k for k, v in SPELLINGS.items() if k != v.lower()}
-        doc = _load(tpl)
-        for stem in ("pre-bash-context-inject",):
-            (g,) = _groups_of(doc, "PreToolUse", stem)
-            for rule in _ps_rules(g):
-                head = rule[len("PowerShell("):-1].split()[0].rstrip("*")
-                assert head not in {"while", "do", "for", "foreach", "until"}, rule
-                assert head.lower() not in aliases, f"{rule}: alias rule is redundant"
-                assert head in CMDLET_BASH_VERB or head in natives, rule
+    def test_every_v02109_twin_rule_spelling_is_kept(self, tpl):
+        from vco_lib.hook_prefilter import may_match, spellings_by_hook
+        from vco_lib.hook_retirements import _V02109_PRE_BASH_IF_RULES
 
-    def test_twin_counts(self, tpl):
-        doc = _load(tpl)
-        (g,) = _groups_of(doc, "PreToolUse", "pre-bash-context-inject")
-        assert len(_ps_rules(g)) == 17
-
-    def test_twins_are_the_same_handler(self, tpl):
-        doc = _load(tpl)
-        for stem in ("pre-bash-context-inject",):
-            (g,) = _groups_of(doc, "PreToolUse", stem)
-            shapes = {json.dumps({k: v for k, v in h.items() if k != "if"},
-                                 sort_keys=True) for h in g["hooks"]}
-            assert len(shapes) == 1, f"{stem}: twins must differ ONLY by `if`"
-            rules = [h["if"] for h in g["hooks"]]
-            assert len(rules) == len(set(rules))
+        words = spellings_by_hook()["pre-bash-context-inject"]
+        ps_rules = [r for r in _V02109_PRE_BASH_IF_RULES if r.startswith("PowerShell(")]
+        assert len(ps_rules) == 17
+        for rule in ps_rules:
+            sample = rule[len("PowerShell("):-1].replace("*", "").strip() + " x"
+            assert may_match(words, sample, ignore_case=True), rule
 
     def test_matcher_migration_rows_are_live(self, tpl):
         doc = _load(tpl)

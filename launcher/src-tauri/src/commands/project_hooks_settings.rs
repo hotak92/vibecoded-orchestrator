@@ -2607,8 +2607,10 @@ mod tests {
 }
 "#;
 
-    /// The shipped shape (scaled to three rules): every rule answers to the
-    /// same natural key, so the tab must render ONE row carrying the rules —
+    /// The v0.2.101–v0.2.109 shipped shape (scaled to three rules; v0.2.110
+    /// ships one if-less handler, but a file not yet updated — or a user's
+    /// own group — still carries it): every rule answers to the same natural
+    /// key, so the tab must render ONE row carrying the rules —
     /// not three identical rows with three checkboxes that each toggle the
     /// whole group anyway (and whose duplicate row keys would collide in the
     /// Svelte `{#each}` keyed block).

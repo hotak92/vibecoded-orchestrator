@@ -8,6 +8,10 @@
 { . "${BASH_SOURCE[0]%/*}/_lib/scrub-env.sh" && vct_scrub_secret_env; } 2>/dev/null ||
 unset SUPABASE_KEY SUPABASE_URL GITHUB_TOKEN GH_TOKEN OPENAI_API_KEY ANTHROPIC_API_KEY AWS_SECRET_ACCESS_KEY AWS_ACCESS_KEY_ID TELEGRAM_BOT_TOKEN POSTGRES_PASSWORD VERCEL_TOKEN CLAUDE_API_KEY 2>/dev/null
 [ -n "${VCT_DISABLE_HOOKS:-}" ] && exit 0
+# v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
+# slow or the harness kills it (_lib/hook-timing.sh; 10 = this hook's
+# registered timeout in seconds -- MUST MATCH both settings templates).
+{ . "${BASH_SOURCE[0]%/*}/_lib/hook-timing.sh" && vco_hook_timing_begin kg-update-nudge 10; } 2>/dev/null || true
 
 # VCO-CENTRALIZED-KG: counter-only hook (PR #171 / 0.1.7).
 #   Does NOT query Weaviate KG or codegraph collections. Reads the
@@ -150,7 +154,9 @@ fi
 # readability.
 _KGN_INPUT_FILE="$(mktemp 2>/dev/null)" || exit 0
 printf '%s' "$INPUT" >"$_KGN_INPUT_FILE" || { rm -f "$_KGN_INPUT_FILE"; exit 0; }
-trap 'rm -f "$_KGN_INPUT_FILE"' EXIT
+# v0.2.110: this trap replaces the one _lib/hook-timing.sh set, so it also
+# ends the hook's timing record.
+trap 'rm -f "$_KGN_INPUT_FILE"; command -v vco_hook_timing_end >/dev/null 2>&1 && vco_hook_timing_end' EXIT
 # v0.2.102 W6-F: the counter module resolves from the HOOK'S OWN bundle
 # (../scripts) or $CLAUDE_PROJECT_DIR/.claude/scripts — never from cwd (a
 # session whose cwd is another checkout used to import nothing and silently

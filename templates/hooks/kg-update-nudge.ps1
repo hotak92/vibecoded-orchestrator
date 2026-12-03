@@ -45,6 +45,14 @@ foreach ($name in $secretEnvNames) {
 
 # VCT_DISABLE_HOOKS escape hatch.
 if ($env:VCT_DISABLE_HOOKS) { exit 0 }
+# v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
+# slow or the harness kills it (_lib/hook-timing.ps1; 10 = this hook's
+# registered timeout in seconds -- MUST MATCH both settings templates). The
+# whole hook runs inside try/finally so every exit path ends the timing.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/hook-timing.ps1")) {
+    try { . "$PSScriptRoot/_lib/hook-timing.ps1"; Start-VcoHookTiming -Hook 'kg-update-nudge' -BudgetS 10 } catch { }
+}
+try {
 # Per-hook bypass.
 if ($env:KG_NUDGE_OFF -eq "1") { exit 0 }
 
@@ -531,3 +539,6 @@ Remove-Item Env:_KG_NUDGE_INPUT_FILE, Env:_KG_NUDGE_FIRST, Env:_KG_NUDGE_INTERVA
 
 if ($pyRc -ne 0) { exit 1 }
 exit 0
+} finally {
+    if (Get-Command Complete-VcoHookTiming -ErrorAction SilentlyContinue) { Complete-VcoHookTiming }
+}

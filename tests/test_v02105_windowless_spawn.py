@@ -449,7 +449,9 @@ def _windows_commands() -> List[str]:
 
 def test_every_windows_hook_command_has_the_windowless_shape():
     commands = _windows_commands()
-    assert len(commands) > 100
+    # v0.2.110: one handler per hook per event+matcher (the if-rule groups
+    # that made this >100 are gone); the template still registers ~58.
+    assert len(commands) > 50
     bad = [c for c in commands if not _WIN_SHAPE.match(c)]
     assert not bad, f"hook commands off the shipped shape: {bad[:5]}"
     hidden = [c for c in commands if "windowstyle" in c.lower()]
