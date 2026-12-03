@@ -6,11 +6,11 @@
 // The promise this fulfils: every locked-keychain hint used to say "unlock
 // the login keychain or open the launcher to restore secret resolution" —
 // but an open launcher does NOT unlock anything. This store drives the one
-// mechanism that actually unlocks: the Rust `keychain_unlock` command asks
-// the OS (Linux: Secret Service Unlock + Prompt on one D-Bus connection;
-// macOS: the Keychain's own unlock dialog). The password is collected by the
-// OS dialog only — it never passes through this store, the IPC boundary or
-// any log.
+// mechanism that actually unlocks on Linux: the Rust `keychain_unlock` command
+// asks Secret Service for Unlock + Prompt on one D-Bus connection. macOS has no
+// read-only lock probe here, so its hints name Keychain Access instead of an
+// unreachable launcher button. The password is collected by the OS dialog only
+// — it never passes through this store, the IPC boundary or any log.
 //
 // Detection is the SAME probe the hub's `/env` route gates on
 // (`secrets::probe_default_collection_locked`), asked via the read-only
@@ -53,10 +53,22 @@ export const keychainLock = writable<KeychainLockView>(INITIAL);
  *  known one must not be cleared by a transient IPC error. Browser mode is a
  *  no-op (no OS keychain behind a vite preview). */
 export async function refreshKeychainLock(): Promise<void> {
-  if (!tauriAvailable()) return;
+  // A probe can queue behind the interactive OS prompt and time out to
+  // `unknown`. Never start one during unlock; also ignore one that was already
+  // in flight when the button was clicked.
+  if (!tauriAvailable() || get(keychainLock).unlocking) return;
   try {
     const status = await invoke<KeychainLockStatus>('keychain_lock_status');
-    keychainLock.update((cur) => ({ ...cur, ...status, error: null }));
+    keychainLock.update((cur) => {
+      if (cur.unlocking) return cur;
+      return {
+        ...cur,
+        ...status,
+        // A cancel/failure remains visible while the store is still locked or
+        // unknown. Only a positive unlocked answer retires the error.
+        error: status.state === 'unlocked' ? null : cur.error,
+      };
+    });
   } catch {
     // Keep the last known state; the next poll retries.
   }

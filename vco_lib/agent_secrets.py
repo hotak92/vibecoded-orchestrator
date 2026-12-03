@@ -148,6 +148,12 @@ class SecretStoreUnavailable(ResolverError):
     """
 
 
+_KEYCHAIN_LOCKED_REMEDY = (
+    "on Linux, click Unlock keychain in the launcher or unlock it from your "
+    "desktop's Passwords app; on macOS, unlock it in Keychain Access; then retry"
+)
+
+
 class KeychainLocked(ResolverError):
     """The hub could not read the OS keychain (503 ``keychain_locked`` /
     ``keychain_error``) — v0.2.82 WP-4a.
@@ -165,9 +171,9 @@ class KeychainLocked(ResolverError):
 
     Deliberately NOT a :class:`HubUnreachable` subclass — the hub was
     reachable and answered; only its keychain backing was unavailable. The
-    diagnostic must name the lock/error state and the real remedy (click
-    Unlock keychain in the launcher, or the desktop's Passwords app), not
-    "hub down."
+    diagnostic must name the lock/error state and the platform-correct remedy
+    (on Linux, click Unlock keychain in the launcher or use the desktop's
+    Passwords app; on macOS, use Keychain Access), not "hub down."
 
     :func:`get` still consults the file store (tier 2) and project ``.env``
     (tier 3) on this error: those are INDEPENDENT sanctioned stores, not a
@@ -536,8 +542,7 @@ def _hub_get_attempt(key: str, project: Optional[str]) -> str:
                     else "a per-key keychain read failed (the key may exist "
                     "but is currently unreadable)"
                 )
-                + " — click Unlock keychain in the launcher, or unlock it "
-                "from your desktop's Passwords app, then retry"
+                + f" — {_KEYCHAIN_LOCKED_REMEDY}"
             )
         # Fall through: any other 503 is a hub-side condition, not a keychain
         # unavailability — the 5xx arm below (HubNotResponding, retryable).
@@ -777,9 +782,7 @@ def get(
         raise KeychainLocked(
             f"hub keychain is locked; key {key!r} also absent from file store "
             f"({tier2_desc()}) and project .env ({tier3_desc()}) "
-            f"(tiers 2+3 checked={allow_file_fallback}) — click Unlock keychain "
-            "in the launcher, or unlock it from your desktop's Passwords app, "
-            "then retry. "
+            f"(tiers 2+3 checked={allow_file_fallback}) — {_KEYCHAIN_LOCKED_REMEDY}. "
             f"Underlying hub state: {hub_error}"
         ) from hub_error
     if isinstance(hub_error, SecretNotFound) or allow_file_fallback:
