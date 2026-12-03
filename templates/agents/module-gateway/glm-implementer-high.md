@@ -1,7 +1,7 @@
 ---
 name: glm-implementer-high
-description: High-effort glm-implementer sibling on GLM 5.3 via the claude-gw gateway — the most difficult bounded implementations only, ~4x the medium lane's tokens. Worktree lane — research → glm-flash-researcher, review → glm-reviewer.
-model: claude-gw/glm-5.3[1m]
+description: High-effort glm-implementer sibling on GLM 5.4 via the claude-gw gateway — the most difficult bounded implementations only, ~4x the medium lane's tokens. Worktree lane — research → glm-flash-researcher, review → glm-reviewer.
+model: claude-gw/glm-5.4[1m]
 effort: high
 background: true
 autoCompactWindow: 750000

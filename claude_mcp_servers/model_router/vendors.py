@@ -353,7 +353,17 @@ VENDORS: Mapping[str, Vendor] = {
         # other models. The catalog therefore withholds every other listed id
         # (see `verified_ids` on Vendor) — a picker row that answers as a
         # different model is the alias trap wearing a list.
-        verified_ids=("glm-5.3", "glm-5.3-flash"),
+        #
+        # glm-5.4 (owner 2026-11-27, v0.2.110: the GLM implementer, reviewer
+        # and planner lanes pin it): listed live on this endpoint, and a
+        # request for it through the gateway answered HTTP 200 with
+        # model=glm-5.4 echoed (2026-11-27) — it answers as itself. glm-5.3
+        # stays verified and routable by name (the reference model, and the
+        # id the qwen route also serves). Both parse to the family "glm", so
+        # under the default latest-only catalog filter the picker publishes
+        # glm-5.4 and lists glm-5.3 in ``_vct_catalog_hidden``; under the
+        # ``all`` filter both are published.
+        verified_ids=("glm-5.4", "glm-5.3", "glm-5.3-flash"),
         # The owner retired glm-5.2 in v0.2.100: only glm-5.3 is provided.
         # glm-5.3-flashx / glm-5.3-flashx-legal (owner 2026-11-10) are the
         # glm-5.3-flash weights served faster at pay-as-you-go prices, and
@@ -430,20 +440,18 @@ VENDORS: Mapping[str, Vendor] = {
         catalog_hide_ids=("qwen3.7-plus", "deepseek-v4-pro", "deepseek-v4.1-flash"),
         # The owner retired glm-5.2 in v0.2.100 (every route): the live list
         # still carries it, the gateway neither publishes nor routes it.
-        retired_ids=("glm-5.2",),
+        # qwen4-max-preview (v0.2.110): the vendor retired the preview on
+        # 2026-11-25 (docs.qwencloud.com/developer-guides/getting-started/
+        # latest-model: the old id "remains callable and requests are
+        # automatically routed to qwen4-max"). Retired here so a pin to it is
+        # refused by name with the production qwen4-max as the suggestion,
+        # instead of answering under a name that is no longer the model.
+        retired_ids=("glm-5.2", "qwen4-max-preview"),
         docs_url="https://docs.qwencloud.com/developer-guides/clients-and-developer-tools/claude-code",
         # No claude-* alias table is documented for this endpoint (UNVERIFIED
         # either way); routing's honest-naming guard applies regardless, and
         # server.py's model_echo_mismatches counter is the tripwire for an
-        # undocumented one. One DOCUMENTED same-model alias exists: the vendor
-        # states qwen4.0-max-preview is the billing spelling of
-        # qwen4-max-preview ("Both IDs can be used; bills uniformly show
-        # qwen4.0-max-preview" — docs.qwencloud.com/token-plan/personal/
-        # token-plan-personal-overview), so a response to that id echoes the
-        # dotted spelling and increments model_echo_mismatches by design. The
-        # gateway has no benign-echo exception mechanism, so the counter is
-        # left to fire (hotfix brief 2026-11-23): a known, documented echo,
-        # not a model swap.
+        # undocumented one.
         alias_trap=False,
         # The keyless / fetch-failed fallback, live-verified against the
         # compatible-mode list (probe 2026-11-10): the twenty live ids minus
@@ -452,15 +460,16 @@ VENDORS: Mapping[str, Vendor] = {
         # above. deepseek-v4.1-flash-1017 is listed HERE, which is what makes
         # it an offered id the dated-build rule keeps (owner 2026-11-10: the
         # one approved dated build). validate_registry requires static_ids
-        # on a catalog_url row. qwen4-max-preview (owner ruling 2026-11-23,
-        # v0.2.108: the shipped qwen implementers pin it) postdates that
-        # probe — the preview opened 2026-11-11 — so it is declared here
-        # ahead of the next live-list capture; a live fetch that lists it
-        # publishes it through the ordinary path. Its "-preview" tail is not
-        # a dated build, and its parsed family (qwen-max-preview) is distinct
-        # from qwen-max, so the latest-only filter keeps both generations.
+        # on a catalog_url row. qwen4-max (v0.2.110: the shipped qwen
+        # implementers pin it) postdates that probe — a request through the
+        # gateway answered HTTP 200 with model=qwen4-max echoed (2026-11-27)
+        # — so it is declared here; a live fetch that lists it publishes it
+        # through the ordinary path. Its parsed family (qwen4-max: the digit
+        # is glued to the name, so no version is read) is distinct from
+        # qwen3.8-max's (qwen3-max), so the latest-only filter publishes both
+        # generations.
         static_ids=(
-            "qwen4-max-preview",
+            "qwen4-max",
             "qwen3.8-max", "qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus",
             "qwen3.6-flash", "glm-5.3", "deepseek-v4.1-flash-1017",
             "deepseek-v4.1-flash", "deepseek-v4-pro",

@@ -636,14 +636,14 @@ def test_shipped_gateway_agents_pin_to_the_router_namespace():
     # renamed namespace, a dropped catalog entry, or an id that only ever
     # existed in this test turns red instead of shipping a dead id.
     lanes = {
-        "glm-implementer.md": ("zai", "glm-5.3"),
-        "glm-implementer-high.md": ("zai", "glm-5.3"),
-        "glm-reviewer.md": ("zai", "glm-5.3"),
-        "glm-planner.md": ("zai", "glm-5.3"),
+        "glm-implementer.md": ("zai", "glm-5.4"),
+        "glm-implementer-high.md": ("zai", "glm-5.4"),
+        "glm-reviewer.md": ("zai", "glm-5.4"),
+        "glm-planner.md": ("zai", "glm-5.4"),
         "glm-flash-researcher.md": ("zai", "glm-5.3-flash"),
         "deepseek-implementer.md": ("qwen", "deepseek-v4.1-flash-1017"),
-        "qwen-implementer.md": ("qwen", "qwen4-max-preview"),
-        "qwen-implementer-high.md": ("qwen", "qwen4-max-preview"),
+        "qwen-implementer.md": ("qwen", "qwen4-max"),
+        "qwen-implementer-high.md": ("qwen", "qwen4-max"),
         "deepseek-researcher.md": ("qwen", "deepseek-v4.1-flash-1017"),
         "qwen-flash-sweeper.md": ("qwen", "qwen3.8-flash"),
         "kimi-implementer.md": ("kimi", "k3.1-pro"),

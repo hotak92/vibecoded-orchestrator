@@ -1305,12 +1305,12 @@ mod tests {
 
     // ── the shipped seed, parsed by the code that will parse it ──────────
 
-    /// The REAL shipped seed loads under the launcher's parser, with the ten
-    /// cited GLM rows, the four first-party Claude 5 rows (read only by
+    /// The REAL shipped seed loads under the launcher's parser, with the
+    /// cited GLM rows (glm-5.4 added in v0.2.110), the four first-party Claude 5 rows (read only by
     /// `vco_lib.vscode_settings.decorate_1m`; the gateway publishes
     /// first-party ids verbatim), the v0.2.98-CORRECTED qwen Token-Plan
-    /// rows, ten since v0.2.108's qwen4-max-preview (nine since v0.2.106's
-    /// dated DeepSeek flash) (the vendor's
+    /// rows, ten since v0.2.108 (nine since v0.2.106's dated DeepSeek flash;
+    /// v0.2.108's qwen4-max-preview row became qwen4-max in v0.2.110) (the vendor's
     /// PER-MODEL figures — 1M window, `[1m]`, stated `max_output`; until
     /// v0.2.98 they carried the integration page's CLIENT-default 200K and
     /// an unstated 0 output), the Kimi Code row (k3 in v0.2.102, k3.1-pro
@@ -1337,13 +1337,14 @@ mod tests {
 
         assert_eq!(
             rows.len(),
-            27,
+            28,
             "the cited GLM rows of handoff §7 minus glm-5.2 (owner-retired in \
-             v0.2.100), the four Claude 5 rows plus the three 5.5 rows \
+             v0.2.100) plus glm-5.4 (v0.2.110), the four Claude 5 rows plus the three 5.5 rows \
              (v0.2.102: Opus/Sonnet owner-confirmed 2026-10-07, Haiku read \
              from the models overview 2026-10-08), the ten qwen Token-Plan \
              rows (eight from v0.2.96, plus deepseek-v4.1-flash-1017 in \
-             v0.2.106 and qwen4-max-preview in v0.2.108, owner 2026-11-23), \
+             v0.2.106 and qwen4-max in v0.2.110, replacing v0.2.108's \
+             retired qwen4-max-preview), \
              and the one Kimi Code row (k3.1-pro since the owner \
              ruling of 2026-11-10, replacing v0.2.102's k3)"
         );
@@ -1428,13 +1429,13 @@ mod tests {
             // matching the vendor's CLAUDE_CODE_MAX_CONTEXT_TOKENS. Still
             // window_1m (983,616 is far above the 200K default); the
             // gateway's context guard and overflow translation enforce the
-            // delta. qwen4-max-preview (v0.2.108, owner 2026-11-23) carries
-            // the same endpoint ceiling — the vendor's Claude Code page
-            // uses that id in its 983616 example block. The other seven
+            // delta. qwen4-max (v0.2.110) carries the same endpoint
+            // ceiling — the vendor's Claude Code page sets
+            // CLAUDE_CODE_MAX_CONTEXT_TOKENS=983616 for it. The other seven
             // rows keep the cited page's per-model 1M: only qwen3.8-max is
             // live-verified against the endpoint config value.
             let expected_window = if row.model_id == "qwen3.8-max"
-                || row.model_id == "qwen4-max-preview"
+                || row.model_id == "qwen4-max"
             {
                 983_616
             } else {
@@ -1443,7 +1444,7 @@ mod tests {
             assert_eq!(
                 row.context_window, expected_window,
                 "{}: the vendor's per-model window (or, for qwen3.8-max \
-                 and qwen4-max-preview, the endpoint ceiling), never the \
+                 and qwen4-max, the endpoint ceiling), never the \
                  client default",
                 row.model_id
             );
@@ -1481,6 +1482,9 @@ mod tests {
         // The version-key evidence: same family, 5x apart. If a future edit
         // ever collapses these into a `glm-5*` rule, this reds.
         assert!(by_id("glm-5.3").window_1m && by_id("glm-5.3").context_window == 1_000_000);
+        // v0.2.110: glm-5.4, the GLM lanes' pin — 1M per the vendor page.
+        assert!(by_id("glm-5.4").window_1m && by_id("glm-5.4").context_window == 1_000_000);
+        assert_eq!(by_id("glm-5.4").vendor, "zai");
         assert!(!by_id("glm-5.1").window_1m && by_id("glm-5.1").context_window == 200_000);
         // The honest citation caveat survives into the rows we will store.
         let air = by_id("glm-4.5-air");

@@ -37,17 +37,18 @@ from model_router import context_table as ct
 #: that with the first-party rows below.
 TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "templates" / "CLAUDE.md.template"
 
-#: The nine subscription-vendor rows the shipped seed must carry.
+#: The ten subscription-vendor rows the shipped seed must carry (glm-5.4
+#: since v0.2.110: the GLM lanes pin it).
 EXPECTED_VENDOR_SEED_IDS = {
-    "glm-5.3", "glm-5.3-flash", "glm-5.1", "glm-5",
+    "glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.1", "glm-5",
     "glm-5-turbo", "glm-4.7", "glm-4.6", "glm-4.5", "glm-4.5-air",
 }
 
 #: The ten Token-Plan rows (owner order 2026-09-21, expanded 2026-09-22
 #: with the live compatible-mode probe's deepseek-v4.1-flash, 2026-11-10
-#: with its dated build deepseek-v4.1-flash-1017, and 2026-11-23 with
-#: qwen4-max-preview — owner ruling, v0.2.108: the shipped qwen implementers
-#: pin it). ``glm-5.3``
+#: with its dated build deepseek-v4.1-flash-1017, 2026-11-23 with
+#: qwen4-max-preview — v0.2.108 — and v0.2.110, where that row became the
+#: production qwen4-max after the vendor retired the preview). ``glm-5.3``
 #: is NOT duplicated here although that endpoint serves
 #: them too: lookup keys are bare ids and vendor-agnostic, and the rows
 #: above already carry the verified windows — a second row under another
@@ -59,9 +60,10 @@ EXPECTED_QWEN_SEED_IDS = {
     # v0.2.106 (owner 2026-11-10): the published DeepSeek flash is the dated
     # build; same architecture as the undated line, so the same figures.
     "deepseek-v4.1-flash-1017",
-    # v0.2.108 (owner 2026-11-23): the Qwen4-Max family's Token Plan preview
-    # id; its own model page states the figures (see the row's source_note).
-    "qwen4-max-preview",
+    # v0.2.110: the production Qwen4-Max id, replacing v0.2.108's preview id
+    # (vendor-retired 2026-11-25 and refused by name; it keeps no row, like
+    # glm-5.2). The vendor's latest-model page states the figures.
+    "qwen4-max",
 }
 
 #: The one Kimi Code row — K3.1 Pro only (owner ruling 2026-11-10, replacing
@@ -104,13 +106,15 @@ QWEN_PER_MODEL_SOURCE = (
     "text-generation-models"
 )
 
-#: The preview id has its OWN model page (v0.2.108, owner 2026-11-23); the
-#: text-generation-models table does not carry it.
-QWEN_PREVIEW_SOURCE = "https://docs.qwencloud.com/models/qwen4-max-preview"
+#: qwen4-max's figures are cited to the vendor's latest-model page (v0.2.110),
+#: which states its context, input and output limits.
+QWEN4_MAX_SOURCE = (
+    "https://docs.qwencloud.com/developer-guides/getting-started/latest-model"
+)
 
 #: Exactly the models whose official page states a 1M window.
 EXPECTED_1M_IDS = (
-    {"glm-5.3", "glm-5.3-flash"}
+    {"glm-5.4", "glm-5.3", "glm-5.3-flash"}
     | EXPECTED_CLAUDE_SEED_IDS
     | EXPECTED_QWEN_SEED_IDS
     | EXPECTED_KIMI_SEED_IDS
@@ -266,12 +270,11 @@ class SeedTests(unittest.TestCase):
             # above the 200K default), and the gateway's context guard plus
             # the overflow translation enforce the 16,384-token delta.
             "qwen3.8-max": (983_616, 128_000),
-            # v0.2.108 (owner 2026-11-23): the same endpoint ceiling (the
-            # vendor's Claude Code page uses this id in its 983616 example
-            # block); max_output is the preview page's own shared
-            # thinking+answer budget, vendor-stated, larger than production
-            # qwen4-max's 262,144. Only a ~85k-context 200 is live for this id.
-            "qwen4-max-preview": (983_616, 393_216),
+            # v0.2.110: the same endpoint ceiling (the vendor's Claude Code
+            # page sets CLAUDE_CODE_MAX_CONTEXT_TOKENS=983616; the latest-model
+            # page states a 983,616 maximum input in thinking mode);
+            # max_output is the vendor-stated thinking+answer budget.
+            "qwen4-max": (983_616, 262_144),
             # The other rows keep the cited page's 1M: the vendor-wide
             # config value is stated for the endpoint, but only qwen3.8-max
             # is live-verified against it. The guard protects the rest.
@@ -294,7 +297,7 @@ class SeedTests(unittest.TestCase):
                 self.assertTrue(row.window_1m)
                 self.assertEqual(row.max_output, max_output)
                 expected_source = (
-                    QWEN_PREVIEW_SOURCE if model_id == "qwen4-max-preview"
+                    QWEN4_MAX_SOURCE if model_id == "qwen4-max"
                     else QWEN_PER_MODEL_SOURCE
                 )
                 self.assertEqual(

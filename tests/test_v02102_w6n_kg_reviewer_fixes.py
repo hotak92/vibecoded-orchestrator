@@ -177,15 +177,26 @@ def test_f1_hand_spelled_ids_are_not_accepted(chain, monkeypatch):
 def test_f1_rung_ids_derive_from_model_router_and_match_shipped_agents(
         chain):
     """The rung spelling comes from the vendor table (one home) and equals
-    the ``model:`` line of a shipped gateway agent for the same model."""
+    a gateway id the shipped guidance names for the same model: the
+    ``model:`` line of a shipped gateway agent, or — for a model no shipped
+    agent pins any more (GLM-5.3 since v0.2.110, when the GLM lanes moved to
+    GLM-5.4) — the grid row's ``reach_via`` gateway id."""
+    import tomllib
+
     from claude_mcp_servers.model_router.routing import with_1m
     from claude_mcp_servers.model_router.vendors import VENDORS
+    from vco_lib import model_selection
     agent_models = set()
     for md in AGENTS_DIR.glob("*.md"):
         m = re.search(r"^model:\s*(\S+)\s*$", md.read_text(encoding="utf-8"),
                       re.MULTILINE)
         if m:
             agent_models.add(m.group(1))
+    grid = tomllib.loads(model_selection.GRID_PATH.read_text(encoding="utf-8"))
+    agent_models.update(
+        row["reach_via"] for row in grid["row"]
+        if row["reach_via"].startswith("claude-gw/")
+    )
     rungs = chain.gateway_rungs()
     assert rungs == ("claude-gw/kimi/k3.1-pro", "claude-gw/glm-5.3", "claude-gw/qwen/deepseek-v4.1-flash-1017")
     for (vendor_id, bare), rung in zip(chain.GATEWAY_RUNG_MODELS, rungs):

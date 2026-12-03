@@ -1458,11 +1458,12 @@ class QwenVendorTests(GatewayTestBase):
             if row["id"].startswith("claude-gw/qwen/")
         }
         # Five since v0.2.108: the four live-chat winners plus the
-        # declared-only qwen4-max-preview (owner ruling 2026-11-23), whose
-        # parsed family (qwen-max-preview) no latest-only sibling outranks.
+        # declared-only qwen4-max (v0.2.110, replacing the retired preview
+        # id), whose parsed family (qwen4-max) no latest-only sibling
+        # outranks.
         self.assertEqual(len(ids), 5)
         self.assertIn(qwen_catalog_id("qwen3.8-max"), ids)
-        self.assertIn(qwen_catalog_id("qwen4-max-preview"), ids)
+        self.assertIn(qwen_catalog_id("qwen4-max"), ids)
         # No key, no fetch — the picker must not require the key to exist.
         self.assertEqual(self.qwen_up.requests, [])
 

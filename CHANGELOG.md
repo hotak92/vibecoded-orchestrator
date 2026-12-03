@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The shipped qwen implementer agents no longer point at a retired model id.** `qwen-implementer` and
+  `qwen-implementer-high` pinned `claude-gw/qwen/qwen4-max-preview[1m]`, which QwenCloud retired on 2026-11-25 (the
+  vendor now routes the old id to `qwen4-max`). Both now pin the production id `claude-gw/qwen/qwen4-max[1m]`. The
+  gateway lists `qwen4-max-preview` as retired: a slot, script or agent file that still names it is refused with
+  `claude-gw/qwen/qwen4-max[1m]` as the suggestion instead of answering under a name that no longer belongs to the
+  model. The chat-model context seed replaces the preview row with a `qwen4-max` row (983,616-token window, 262,144
+  output, image input; vendor-stated figures).
+
+### Changed
+
+- **The GLM implementer, reviewer and planner lanes run on GLM-5.4.** `glm-implementer`, `glm-implementer-high`,
+  `glm-reviewer` and `glm-planner` now pin `claude-gw/glm-5.4[1m]`; `glm-flash-researcher` stays on
+  `glm-5.3-flash` (there is no GLM-5.4 Flash). The z.ai route verifies `glm-5.4` (it answers as itself) and the
+  chat-model context seed carries its row (1M window, 128K output, and image input, which GLM-5.3 does not take).
+  `glm-5.3` stays routable by name on both routes; because both ids belong to one model family, the picker's default
+  latest-only filter now shows `glm-5.4` and lists `glm-5.3` among the hidden ids (the `all` filter shows both). Every
+  effort value (low, medium, high, xhigh, max) and a request with thinking switched off were accepted for both
+  `glm-5.4` and `qwen4-max` when checked against the vendors, so the gateway forwards them unchanged.
+- **Model-selection grid refreshed.** A GLM-5.4 row (every score carried over from GLM-5.3 and marked as assumed,
+  since GLM-5.4 has no published benchmarks yet; Vision added because it takes images); the Qwen4-Max row replaces
+  the preview row (Cost 5 → 6 after an independent re-measure put it at about twice the speed); Kimi K3.1 Pro loses
+  its † marker (a high-effort and a low-effort result now exist) and its note gives its effort levels and the plan
+  that gives it the 1M window. GLM-5.3 stays as a row, reached by its gateway id, since no shipped agent pins it any
+  more.
+
 ## [0.2.109] - 2026-11-26
 
 ### Fixed

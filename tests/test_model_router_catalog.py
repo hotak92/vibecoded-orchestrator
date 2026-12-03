@@ -709,8 +709,9 @@ class CatalogUrlOverrideTests(unittest.IsolatedAsyncioTestCase):
         row's declared ids answer instead, under the ``declared`` source.
         Five rows survive as the owner's final advertised qwen list
         (older same-family siblings hide under the latest filter; the
-        curated-hidden ids hide under both filters; qwen4-max-preview,
-        declared since v0.2.108, parses as its own family and survives),
+        curated-hidden ids hide under both filters; qwen4-max, declared
+        since v0.2.110 in place of the retired preview id, parses as its
+        own family and survives),
         and ``all`` publishes the ten declared minus the curated-hidden
         three. The shared glm ids
         are published with the ``[1m]`` suffix — the context table keys on
@@ -725,7 +726,7 @@ class CatalogUrlOverrideTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(len(ids), 5)
         self.assertIn("claude-gw/qwen/glm-5.3[1m]", ids)
-        self.assertIn("claude-gw/qwen/qwen4-max-preview[1m]", ids)
+        self.assertIn("claude-gw/qwen/qwen4-max[1m]", ids)
         self.assertEqual(default_catalog.sources["qwen"], cat.SOURCE_DECLARED)
 
         full_catalog = await _service(
@@ -763,8 +764,7 @@ class CatalogUrlOverrideTests(unittest.IsolatedAsyncioTestCase):
         """The declared fallback is curated from the same probe: the twenty
         live ids (2026-11-10) minus the ten excluded (eight non-chat ids and
         two un-offered dated builds) and the retired glm-5.2, plus the
-        declared-only ids that postdate the probe (qwen4-max-preview, owner
-        ruling 2026-11-23) — with no drift in either direction: a stale
+        declared-only ids that postdate the probe (qwen4-max, v0.2.110) — with no drift in either direction: a stale
         fallback would silently differ from the list the endpoint actually
         serves."""
         assert_matches_shipped_row(self, VENDORS["qwen"])
