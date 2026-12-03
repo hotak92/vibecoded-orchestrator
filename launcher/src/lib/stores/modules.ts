@@ -143,7 +143,7 @@ interface ModulesState {
   /**
    * v0.2.100: installed modules the 24h background poll found behind the
    * L0 catalog (payload of `vct-module-updates-available`). Drives the
-   * Sidebar "Modules" count badge. Replaced wholesale on each event (the
+   * nav "Modules" tab count badge. Replaced wholesale on each event (the
    * payload is the full summary) and trimmed when an update lands.
    */
   updatesAvailable: ModuleUpdateAvailable[];
@@ -152,7 +152,7 @@ interface ModulesState {
 }
 
 /**
- * v0.2.100: badge count for the Sidebar "Modules" entry. One count per
+ * v0.2.100: badge count for the "Modules" nav tab. One count per
  * module with a newer catalog version, however many projects have it.
  */
 export function countModulesWithUpdates(list: ModuleUpdateAvailable[]): number {
@@ -240,7 +240,7 @@ function createModulesStore() {
     // v0.2.100: the 24h `spawn_module_update_check_loop` poll emits this
     // when installed modules are behind the catalog. Nothing listened
     // before, so the poll's findings never reached the screen. Store the
-    // list (Sidebar badge) and re-read the catalog so the tiles' per-row
+    // list (nav tab badge) and re-read the catalog so the tiles' per-row
     // "update available" state matches what the poll just discovered.
     listen<ModuleUpdateAvailable[]>(EVENT_UPDATES_AVAILABLE, (e) => {
       const list = Array.isArray(e.payload) ? e.payload : [];
@@ -529,7 +529,7 @@ export const installedIds = derived(modules, ($m) =>
   new Set($m.installed.map((r) => r.module_id)),
 );
 
-/** v0.2.100: number of modules with an update waiting (Sidebar badge). */
+/** v0.2.100: number of modules with an update waiting (nav tab badge). */
 export const moduleUpdateCount = derived(modules, ($m) =>
   countModulesWithUpdates($m.updatesAvailable),
 );

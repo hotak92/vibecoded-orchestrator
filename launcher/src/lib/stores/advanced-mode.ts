@@ -3,7 +3,7 @@
 // "Advanced settings" switch (top bar). OFF by default: a new user sees only
 // the few pages they need; switching it on reveals the technical ones (see
 // `$lib/nav-visibility`). A pure UI preference, so it lives in the WebView's
-// localStorage like the sidebar's collapsed groups — no launcher.db schema.
+// localStorage — no launcher.db schema.
 //
 // The storage access is split from the Svelte store so it can be tested with a
 // plain fake `Storage`, and so a missing or throwing `localStorage` (private

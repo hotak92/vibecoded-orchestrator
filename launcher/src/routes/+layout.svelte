@@ -10,7 +10,11 @@
   import { onMount } from 'svelte';
 
   import MenuBar from '$lib/components/MenuBar.svelte';
-  import Sidebar from '$lib/components/Sidebar.svelte';
+  // Primary navigation: a horizontal tab row under the MenuBar (it replaced
+  // the left Sidebar). Entries and rules live in `$lib/nav-items`.
+  import NavTabs from '$lib/components/NavTabs.svelte';
+  // Large-screen zoom steps (native webview zoom; see `$lib/ui-scale`).
+  import { startUiScale } from '$lib/ui-scale';
   import StatusBar from '$lib/components/StatusBar.svelte';
   import BrowserModeBanner from '$lib/components/BrowserModeBanner.svelte';
   // v0.2.23 F2 wave 2b (2026-05-21): SettingsPanel popover deleted.
@@ -198,6 +202,9 @@
     // v0.2.106: minimised / hidden → CSS animations paused, polls skipped
     // (`lib/window-activity.ts`).
     void startWindowActivity();
+    // Large screens (4K and wider): zoom the whole webview by an approved
+    // step for the window width; re-evaluated on resize. No-op in browser mode.
+    const stopUiScale = startUiScale();
 
     // v0.2.100 (WP-08, L3-F04 / L2-F05): ONE `vct-tray-action` listener plus
     // the backend notice events that had no listener at all. Routing lives
@@ -373,13 +380,14 @@
       unmounted = true;
       unsub();
       stopStatusPolling();
+      stopUiScale();
       stopShellListeners?.();
       cancelFreshnessCheck();
       cancelKgRescanCheck();
     };
   });
 
-  // Routes that render outside the chrome shell (no MenuBar / Sidebar /
+  // Routes that render outside the chrome shell (no MenuBar / NavTabs /
   // StatusBar). Auth pages are the only such case today.
   const fullBleed = $derived($page.url.pathname.startsWith('/auth'));
 
@@ -441,6 +449,7 @@
          of which page they're on when install.py finishes. -->
     <LauncherRestartBanner />
     <MenuBar />
+    <NavTabs />
     <!-- v0.2.95 R7 (field report, repeat): the shell's BELOW-HEADER banner
          stack. Long-running background operations report here, in the same
          visual family as the project page's KG-sync / code-graph banners —
@@ -459,7 +468,6 @@
       <ProjectMoveBanner />
     </div>
     <div class="app-body">
-      <Sidebar />
       <main class="main-content" bind:this={mainEl}>
         {@render children()}
       </main>

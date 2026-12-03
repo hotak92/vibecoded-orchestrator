@@ -20,7 +20,7 @@
 //    config/update"
 //
 // Translation: license_missing OR license_expired → Configure tab is
-// VISIBLE in the sidebar, tab content renders but ALL interactive
+// VISIBLE in the navigation, tab content renders but ALL interactive
 // controls are inert (buttons disabled, inputs read-only, selects
 // disabled), and a prominent banner at the top of the tab says
 // "License expired — re-activate to continue" (or "License required"
@@ -76,7 +76,7 @@ export function isLicenseActive(cache: TierCacheView | null | undefined): boolea
 
 /**
  * Does this orchestrator tier unlock the Pro-gated ROUTES
- * (`/coordination`, `/hub` — `Sidebar.svelte`'s `proOnly` set)?
+ * (`/coordination`, `/hub` — the `proOnly` entries in `nav-items.ts`)?
  *
  * `pro`, `mao`, `enterprise` and `admin` all qualify; `free`, an unknown
  * slug, and "no cache loaded yet" do not. The unknown-slug case matters:
@@ -85,7 +85,7 @@ export function isLicenseActive(cache: TierCacheView | null | undefined): boolea
  * escalate.
  *
  * v0.2.91 (P2-B4 / decision #28): extracted from the inline predicate in
- * `Sidebar.svelte` so the sidebar's link gate and the two route deny
+ * `Sidebar.svelte` (since replaced by `nav-items.ts`) so the nav link gate and the two route deny
  * layouts derive "has Pro" from ONE definition. This is a **UX-affordance
  * predicate only** — the authority is the server-side
  * `dashboard::require_tier` check every command on those routes now

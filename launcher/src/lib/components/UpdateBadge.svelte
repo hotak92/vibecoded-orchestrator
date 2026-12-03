@@ -19,6 +19,10 @@
   import { onMount } from 'svelte';
   import { orchestrator } from '$lib/stores/orchestrator';
   import { updater, badgeCopyFor } from '$lib/stores/updater';
+  // The two visibility predicates are shared with the top bar's quiet
+  // update control (`UpdateStatusControl.svelte`), so exactly one of them
+  // fills the update slot at any time.
+  import { updateBadgeVisible, amberBadgeVisible } from '$lib/update-control';
   // v0.2.93 (field incident 2026-09-07): the decision modals (divergence /
   // conflict / untracked-collision / autostash-pop) are no longer rendered
   // here — they live in `+layout.svelte`, keyed on the updater store. This
@@ -111,7 +115,7 @@
   }
 
   // Don't render anything if no update or already dismissed for this version.
-  const visible = $derived(upd.available && !upd.dismissed && upd.kind !== null);
+  const visible = $derived(updateBadgeVisible(upd));
 
   // v0.2.83 (WP-A2 / D3): the amber "couldn't check for updates" state.
   // Shown ONLY when the remote check failed AND there is no real pending
@@ -120,7 +124,7 @@
   // never paint amber over a genuine update badge). This is a distinct,
   // lower-urgency signal from the teal/pink/purple update kinds — the check
   // is unknown, not "up to date", and it retries on its own.
-  const amberVisible = $derived(upd.remoteCheckFailed && upd.kind === null);
+  const amberVisible = $derived(amberBadgeVisible(upd));
 </script>
 
 <svelte:window onclick={handleClickOutside} />

@@ -1,6 +1,8 @@
 <script lang="ts">
   import { auth, currentUser } from '$lib/stores/auth';
   import { license } from '$lib/stores/license';
+  import { orchestrator } from '$lib/stores/orchestrator';
+  import { installedVersionLabel } from '$lib/update-control';
   import { ui } from '$lib/stores/ui';
   import { advancedMode } from '$lib/stores/advanced-mode';
   import { selectedProject } from '$lib/stores/projects';
@@ -8,7 +10,9 @@
   import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
   import ProjectSelector from './ProjectSelector.svelte';
-  import UpdateBadge from './UpdateBadge.svelte';
+  // The update slot: UpdateBadge (pending update / couldn't check) or a
+  // quiet "Up to date" / "Check for updates" when the badge is idle.
+  import UpdateStatusControl from './UpdateStatusControl.svelte';
   import NotificationBell from './NotificationBell.svelte';
   // v0.2.91 WP-I: the orchestrator-ROOT deferral badge. Global chrome, so it
   // counts the global ledger only — a project's own deferrals are badged on
@@ -18,9 +22,12 @@
   import BackgroundWorkIndicator from './BackgroundWorkIndicator.svelte';
 
   // MenuBar is mounted from the root layout, so it renders on every route.
-  // Top-level navigation moved to the left Sidebar; MenuBar now hosts:
-  //   - logo + project selector (project context, never disappears)
-  //   - tier pill + update badge + user menu
+  // Top-level navigation lives in the tab row right below it
+  // (`NavTabs.svelte`); MenuBar hosts:
+  //   - brand (logo, product name, installed version) + project selector
+  //     (project context, never disappears) + the ORCHESTRATOR chip
+  //   - the Advanced-settings switch, background work, notifications,
+  //     deferrals, the update slot, tier pill and user menu
 
   let showUserMenu = $state(false);
   let menuWrapperEl: HTMLDivElement;
@@ -28,6 +35,17 @@
   const licenseState = $derived($license);
   const tier = $derived(licenseState.cache?.orchestrator_tier ?? 'free');
   const accent = $derived(projectColor($selectedProject?.id));
+  // PR-5 (v0.2.11): an ORCHESTRATOR chip beside the project selector when the
+  // selected project is the Orchestrator Project itself.
+  const isOrchestratorSelected = $derived($selectedProject?.host === 'orchestrator_root');
+  // Installed orchestrator version, or nothing (never a guessed value); see
+  // `installedVersionLabel` for the source.
+  const versionLabel = $derived(
+    installedVersionLabel(
+      $orchestrator.status === 'installed' || $orchestrator.status === 'updating',
+      $orchestrator.updateStatus?.installed_version,
+    ),
+  );
 
   onMount(() => {
     license.load();
@@ -61,19 +79,30 @@
 
 <header class="menu-bar" style:--project-accent={accent}>
   <div class="accent-strip" aria-hidden="true"></div>
-  <!-- Left: Logo + project selector -->
+  <!-- Left: brand + project selector -->
   <div class="menu-left">
-    <!-- v0.2.43 (contributor branch feat/launcher-logo-circular-white):
-         brand logo moved from here to the StatusBar footer (see
-         StatusBar.svelte `.status-brand`). The Windows titlebar already
-         carries the embedded .ico icon — duplicating it here was visually
-         noisy. ProjectSelector is now the first menubar element. -->
+    <!-- The brand returned to the top-left with the tab navigation: it names
+         the product and the installed version in the one place every page
+         shares. logo-512 (not the 64 px logo.png) so it stays crisp at the
+         large-screen zoom steps. -->
+    <a class="brand" href="/" title="Home">
+      <img class="brand-logo" src="/logo-512.png" alt="" width="34" height="34" />
+      <span class="brand-text">
+        <span class="brand-name">VibeCoded Orchestrator</span>
+        {#if versionLabel}
+          <span class="brand-version">Version {versionLabel}</span>
+        {/if}
+      </span>
+    </a>
     <ProjectSelector />
+    {#if isOrchestratorSelected}
+      <span class="orch-chip" aria-label="Orchestrator Project active">ORCHESTRATOR</span>
+    {/if}
   </div>
 
   <!-- Right: Notification bell + Deferral badge + Tier badge + Update badge + Avatar -->
   <div class="menu-right">
-    <!-- OFF by default: the sidebar then lists only the pages a new user
+    <!-- OFF by default: the tab row then lists only the pages a new user
          needs. Switching it on adds the technical ones (see
          `$lib/nav-visibility`). The choice is remembered. -->
     <label
@@ -91,7 +120,7 @@
     <BackgroundWorkIndicator />
     <NotificationBell />
     <DeferralBadge />
-    <UpdateBadge />
+    <UpdateStatusControl />
 
     <button
       class="tier-pill"
@@ -166,7 +195,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 20px;
+    gap: 16px;
+    padding: 0 16px;
     background: rgba(8, 15, 40, 0.85);
     backdrop-filter: blur(20px);
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
@@ -197,13 +227,68 @@
   .menu-left {
     display: flex;
     align-items: center;
-    gap: 20px;
+    gap: 16px;
+    min-width: 0;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-right: 16px;
+    border-right: 1px solid var(--color-border);
+    color: var(--color-text);
+    text-decoration: none;
+    flex-shrink: 0;
+  }
+  .brand:focus-visible {
+    outline: 2px solid rgba(0, 191, 166, 0.7);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  .brand-logo {
+    width: 34px;
+    height: 34px;
+    display: block;
+  }
+  .brand-text {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.2;
+  }
+  .brand-name {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+  }
+  .brand-version {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--color-mid);
+    white-space: nowrap;
+  }
+
+  /* PR-5 (v0.2.11): Orchestrator Project indicator. */
+  .orch-chip {
+    display: inline-block;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: rgba(0, 191, 166, 0.12);
+    color: var(--color-teal);
+    border: 1px solid rgba(0, 191, 166, 0.3);
+    line-height: 1.5;
+    flex-shrink: 0;
   }
 
   .menu-right {
     display: flex;
     align-items: center;
     gap: 10px;
+    flex-shrink: 0;
   }
 
   .advanced-toggle {
