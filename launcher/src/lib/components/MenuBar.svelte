@@ -2,6 +2,7 @@
   import { auth, currentUser } from '$lib/stores/auth';
   import { license } from '$lib/stores/license';
   import { ui } from '$lib/stores/ui';
+  import { advancedMode } from '$lib/stores/advanced-mode';
   import { selectedProject } from '$lib/stores/projects';
   import { projectColor } from '$lib/project-color';
   import { goto } from '$app/navigation';
@@ -72,6 +73,21 @@
 
   <!-- Right: Notification bell + Deferral badge + Tier badge + Update badge + Avatar -->
   <div class="menu-right">
+    <!-- OFF by default: the sidebar then lists only the pages a new user
+         needs. Switching it on adds the technical ones (see
+         `$lib/nav-visibility`). The choice is remembered. -->
+    <label
+      class="advanced-toggle"
+      class:on={$advancedMode}
+      title="Show the technical pages (knowledge graph, services, hub, ...)"
+    >
+      <input
+        type="checkbox"
+        checked={$advancedMode}
+        onchange={(e) => advancedMode.set(e.currentTarget.checked)}
+      />
+      Advanced settings
+    </label>
     <BackgroundWorkIndicator />
     <NotificationBell />
     <DeferralBadge />
@@ -188,6 +204,34 @@
     display: flex;
     align-items: center;
     gap: 10px;
+  }
+
+  .advanced-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--color-mid);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+    cursor: pointer;
+    user-select: none;
+    transition: all 0.15s ease;
+  }
+  .advanced-toggle input {
+    accent-color: var(--color-purple);
+    width: 14px;
+    height: 14px;
+    margin: 0;
+  }
+  .advanced-toggle.on {
+    color: var(--color-text);
+    border-color: var(--color-purple);
+    background: rgba(123, 95, 255, 0.12);
   }
 
   .tier-pill {

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **"Advanced settings" switch in the launcher's top bar (off by default).** A new
+  user now sees only five entries in the left navigation (Home, Store, Project,
+  Preferences, Secrets); switching it on lists the technical pages too (Modules,
+  Knowledge Graph, Code Graph, Coordination, Hub, Services, Custom MCP servers,
+  Telemetry, Audit log, Glossary, module configuration pages, Admin). The pages
+  themselves are unchanged and stay reachable by URL; the choice is remembered in
+  the WebView's local storage. The visibility rule is a pure helper
+  (`launcher/src/lib/nav-visibility.ts`) with unit tests.
+
 ## [0.2.109] - 2026-11-26
 
 ### Fixed

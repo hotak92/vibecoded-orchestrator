@@ -14,8 +14,13 @@
   import { hasProTier } from '$lib/license-gate';
   import { invoke, tauriAvailable } from '$lib/tauri';
   import { moduleUpdateCount } from '$lib/stores/modules';
+  import { advancedMode } from '$lib/stores/advanced-mode';
+  import { filterNavGroups } from '$lib/nav-visibility';
 
   type NavItem = {
+    /** Only listed once the user switches on "Advanced settings" (top bar).
+     *  Basic users see just the few pages they need; see `$lib/nav-visibility`. */
+    advanced?: boolean;
     href: string;
     label: string;
     sub: string;
@@ -107,7 +112,7 @@
    *  layouts derive "has Pro" from the same definition. */
   const hasPro = $derived(hasProTier($license.cache?.orchestrator_tier));
 
-  const groups = $derived<NavGroup[]>([
+  const allGroups = $derived<NavGroup[]>([
     {
       label: 'Workspace',
       items: [
@@ -120,6 +125,7 @@
         {
           href: '/modules',
           label: 'Modules',
+          advanced: true,
           sub: 'Install and manage Orchestrator modules',
           match: (p) => p.startsWith('/modules'),
           badge: 'moduleUpdates',
@@ -147,12 +153,14 @@
         {
           href: '/kg',
           label: 'Knowledge Graph',
+          advanced: true,
           sub: 'Browse what your project remembers',
           match: (p) => p.startsWith('/kg'),
         },
         {
           href: '/codegraph',
           label: 'Code Graph',
+          advanced: true,
           sub: 'Browse what your code knows about itself',
           match: (p) => p.startsWith('/codegraph'),
         },
@@ -166,6 +174,7 @@
         {
           href: '/coordination',
           label: 'Coordination',
+          advanced: true,
           sub: 'Send and receive team messages',
           match: (p) => p.startsWith('/coordination'),
           proOnly: true,
@@ -173,6 +182,7 @@
         {
           href: '/hub',
           label: 'Hub',
+          advanced: true,
           sub: 'Cross-tool data and apps',
           match: (p) => p.startsWith('/hub'),
           proOnly: true,
@@ -185,18 +195,21 @@
         {
           href: '/services',
           label: 'Services',
+          advanced: true,
           sub: 'Start/stop Weaviate, Ollama, code-embed',
           match: (p) => p.startsWith('/services'),
         },
         {
           href: '/mcp',
           label: 'Custom MCP servers',
+          advanced: true,
           sub: 'Add Claude capabilities (web search, etc.)',
           match: (p) => p.startsWith('/mcp'),
         },
         {
           href: '/telemetry',
           label: 'Telemetry',
+          advanced: true,
           sub: 'Anonymous usage stats and consent',
           match: (p) => p.startsWith('/telemetry'),
         },
@@ -223,6 +236,7 @@
         {
           href: '/audit',
           label: 'Audit log',
+          advanced: true,
           sub: 'History of every change to your projects — useful for compliance and rollback.',
           match: (p) => p.startsWith('/audit'),
         },
@@ -231,6 +245,7 @@
         {
           href: '/glossary',
           label: 'Glossary',
+          advanced: true,
           sub: 'Plain-English explanations of terms',
           match: (p) => p.startsWith('/glossary'),
         },
@@ -262,6 +277,7 @@
               items: visibleItems.map<NavItem>((mod) => ({
                 href: mod.route,
                 label: mod.title,
+                advanced: true,
                 sub: mod.config_tab.description ?? mod.title,
                 match: (p) => p === mod.route || p.startsWith(`${mod.route}/`),
               })),
@@ -281,12 +297,14 @@
               {
                 href: '/admin/feature-flags',
                 label: 'Feature flags',
+                advanced: true,
                 sub: 'Toggle pre-release modules and dev features',
                 match: (p) => p.startsWith('/admin/feature-flags'),
               },
               {
                 href: '/admin/diagnostic',
                 label: 'Diagnostics',
+                advanced: true,
                 sub: 'License + container + KG state inspector',
                 match: (p) => p.startsWith('/admin/diagnostic'),
               },
@@ -300,6 +318,10 @@
         ]
       : []),
   ]);
+
+  // What the user actually sees: the basic entries, plus the technical ones
+  // once "Advanced settings" (MenuBar) is on. Headings left empty are dropped.
+  const groups = $derived(filterNavGroups(allGroups, $advancedMode));
 
   const currentPath = $derived($page.url.pathname);
 
