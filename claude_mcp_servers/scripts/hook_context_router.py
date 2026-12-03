@@ -167,6 +167,10 @@ _BASH_PROFILE_BY_INTENT = {
     INTENT_EDIT: "bash_edit",
     INTENT_SEARCH: "bash_search",
 }
+#: The pre-Bash code-graph profiles — the values of the table above (no
+#: second list to keep in sync). They are the surfaces that pass
+#: ``--strict-bare-name`` (v0.2.110 INJECT 2, see :func:`_cg_argv`).
+_BASH_CG_PROFILES = frozenset(_BASH_PROFILE_BY_INTENT.values())
 
 # (Wave-3: the dotted-extension FILENAME guard and the command-text symbol
 # recovery moved INTO the classifier — inject_intent._recover_clean_symbol /
@@ -1060,6 +1064,13 @@ def _cg_argv(symbol: str, source_file: str, policy, profile: str) -> List[str]:
         argv += ["--source-file", source_file]
         if policy.exclude_self_file:
             argv += ["--exclude-file", source_file]
+    # v0.2.110 INJECT 2: the pre-Bash surface lifts its key from a command
+    # word or from a read file's first public symbol, both often generic
+    # (`run`, `say`). A bare leaf-name match must be specific there — in the
+    # named source file, or the single entity of that name in the project's
+    # own repo. The Read / Edit / Grep-tool surfaces keep the tolerant retry.
+    if profile in _BASH_CG_PROFILES:
+        argv.append("--strict-bare-name")
     return argv
 
 

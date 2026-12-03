@@ -305,6 +305,49 @@ def _split_rev_path(tok: str) -> Optional[Tuple[str, str]]:
 #: before this moved into the classifier (wave-3, review of the demotion).
 _DOT_EXT_TOKEN_RE = re.compile(r"\.[A-Za-z0-9]+$")
 
+#: v0.2.110 INJECT 1a — words that name a SHELL BUILTIN or a COMMON UNIX
+#: TOOL. A lookup key taken from a command word is never one of these: the
+#: field session injected "callers of `sort`" for a build command whose grep
+#: pattern held `| sort -u | paste` inside a command substitution (the
+#: pattern passed the gate on an unrelated snake_case path, and the
+#: word-wise retry then took the plain word `sort`). The same shape turned
+#: `grep -n 'awk('`, `grep 'def sed'` and the like into structure queries.
+#: ONE table, read by ONE predicate (:func:`_is_shell_word`) at every site
+#: that lifts a key out of command text (:func:`_recover_clean_symbol`,
+#: :func:`search_symbol_for_pattern` — the bash SEARCH segment and the Grep
+#: tool both). A file's OWN def named like a word (`def sort` in a file the
+#: model reads — :func:`file_pub_symbols`) is not a command word and is not
+#: touched. Exact, case-sensitive match on the WHOLE cleaned identifier:
+#: `Sed` and `std::sort` are identifiers, `sed` and `sort` are the words.
+#: Names that are far more often identifiers than commands (`file`, `open`,
+#: `go`, `split`, `join`) are deliberately absent. A method genuinely named
+#: like a word is still reachable by its qualified name.
+SHELL_WORD_STOPLIST: frozenset = frozenset("""
+    alias bg bind break builtin caller cd command compgen complete continue
+    declare dirs disown echo enable eval exec exit export fc fg getopts hash
+    help history jobs kill let local logout mapfile popd printf pushd pwd
+    read readarray readonly return set shift shopt source suspend test times
+    trap type umask unset wait
+    awk basename bat cat chmod chown clang cmake comm cp curl cut df diff
+    dirname docker dotnet du env find gcc gh git grep gunzip gzip head
+    hostname java jq killall less ln ls make man mkdir more mv ninja
+    node npm npx paste patch pgrep ping podman ps python python3 rm rmdir
+    rsync sed seq sleep sort ssh stat sudo tail tar tee timeout top touch tr
+    uname uniq unzip uptime vim wc wget which xargs zip
+""".split())
+
+
+def _is_shell_word(cand: str) -> bool:
+    """True when ``cand`` may not be a code-graph lookup key because it is
+    a shell word: an option flag (a leading ``-``) or a name in
+    :data:`SHELL_WORD_STOPLIST`. The flag arm is explicit even though
+    :func:`clean_identifier` already refuses a leading ``-`` — the rule is
+    "never from a flag", and it lives here rather than in a regex's
+    side-effect."""
+    if not cand:
+        return False
+    return cand.startswith("-") or cand in SHELL_WORD_STOPLIST
+
 
 def _recover_clean_symbol(tokens: Sequence[str]) -> str:
     """The first identifier-SHAPED clean symbol among the tokens, or "".
@@ -315,13 +358,14 @@ def _recover_clean_symbol(tokens: Sequence[str]) -> str:
     (regex fragments like ``pub(crate)`` still fail). FILE-shaped tokens are
     skipped: a filename is a target (the file_pub_symbols lookup is its
     query path), never a structure-callers key. Git rev tokens never reach
-    this helper — git segments are classified separately.
+    this helper — git segments are classified separately. A shell word
+    (:data:`SHELL_WORD_STOPLIST`) is never the key.
     """
     for tok in tokens:
         if "/" in tok or language_for_path(tok) or _DOT_EXT_TOKEN_RE.search(tok):
             continue
         cand = clean_identifier(extract_symbol(tok))
-        if cand:
+        if cand and not _is_shell_word(cand):
             return cand
     return ""
 
@@ -606,10 +650,16 @@ def search_symbol_for_pattern(pattern: str) -> str:
     regex fragment is the ``pub(crate)`` noise class the redesign kills).
     SF-3: for a multi-word pattern the leading code keyword is stripped and
     the words are retried individually — ``def authenticate`` yields
-    ``authenticate`` instead of falling through to ""."""
+    ``authenticate`` instead of falling through to "". The retry takes the
+    first word that is a usable key, and a shell word never is one
+    (:func:`_is_shell_word`, v0.2.110 INJECT 1a): in ``'rename_files| sort
+    -u'`` the gate opens on ``rename_files`` and the retry walks past
+    ``sort`` instead of querying its callers."""
     if not pattern or not pattern_gate(pattern):
         return ""
     sym = clean_identifier(extract_symbol(pattern)) or clean_identifier(pattern)
+    if _is_shell_word(sym):
+        sym = ""
     if not sym and re.search(r"\s", pattern):
         words = pattern.split()
         if words and words[0].lower() in _KEYWORD_PREFIXES:
@@ -624,8 +674,9 @@ def search_symbol_for_pattern(pattern: str) -> str:
             # Re-review nit-2: junk-rescue bound — a single character or an
             # all-underscore word is never a lookup key (`def _`, `class A`).
             if cand and len(cand) >= 2 and cand.strip("_"):
-                sym = cand
-                break
+                if not _is_shell_word(cand):
+                    sym = cand
+                    break
     return sym
 
 
