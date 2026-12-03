@@ -29,6 +29,13 @@
 # row no shipped agent pins (GLM-5.3 since v0.2.110) names its gateway id
 # instead (`claude-gw/...`), the spelling a user picks it by.
 #
+# `reach_via_by_provider` (v0.2.110) is for a gateway-id row that more than
+# one vendor serves, when the vendors spell the model differently: a table of
+# { provider = gateway id } for the providers whose spelling differs from
+# `reach_via`; a provider without an entry uses `reach_via`. The renderer
+# lists only the entries whose provider is reachable on this machine, in the
+# row's `providers` order — a key outside `providers` is refused at load.
+#
 # `providers` names who can SERVE the row: "anthropic" rows always render;
 # a vendor row renders when the model gateway can resolve that vendor's key
 # at render time (vco_lib/model_selection.py). GLM-5.3 is served by BOTH
@@ -89,15 +96,17 @@ scores = ["10", "10", "10", "10", "3", "10", "6", "10", "10", "10", "2"]
 # GLM-5.4 (v0.2.110, owner 2026-11-27): the GLM implementer, reviewer and
 # planner lanes move to it. At the time of writing it has no published
 # benchmark and no per-token API price, so EVERY cell is GLM-5.3's carried
-# over as an assumption (`*`); Vision becomes 7* because, unlike GLM-5.3, the
-# vendor states image input (no vision benchmark). No dagger: no results at
-# any effort exist. Re-score once measured data exists.
+# over as an assumption (`*`), Cost 8* included (5.4 uses about a third fewer
+# plan credits than 5.3, so it is not the costlier of the two); Vision becomes
+# 7* because, unlike GLM-5.3, the vendor states image input (no vision
+# benchmark). No dagger: no results at any effort exist. Re-score once
+# measured data exists.
 [[row]]
 id = "glm-5.4"
 model = "GLM-5.4"
 reach_via = "glm-implementer / glm-implementer-high / glm-reviewer / glm-planner"
 providers = ["zai"]
-scores = ["7*", "5*", "8*", "6*", "6*", "6*", "7*", "7*", "7*", "7*", "7*"]
+scores = ["7*", "5*", "8*", "6*", "6*", "6*", "7*", "7*", "7*", "7*", "8*"]
 
 [[row]]
 id = "glm-5.3"
@@ -106,7 +115,12 @@ model = "GLM-5.3"
 # lanes, all at medium effort, are real medium-effort evidence.
 # v0.2.110: no shipped agent pins it any more (the lanes moved to GLM-5.4);
 # it stays a row as the measured reference, routable by name on both routes.
+# The two routes spell it differently and do not route to each other:
+# `reach_via` is the z.ai spelling, `reach_via_by_provider` the QwenCloud one
+# (the z.ai spelling on a QwenCloud-only machine fails with a missing-key
+# error), and the renderer lists whichever this machine's keys can route.
 reach_via = "claude-gw/glm-5.3[1m]"
+reach_via_by_provider = { qwen = "claude-gw/qwen/glm-5.3[1m]" }
 providers = ["zai", "qwen"]
 # Review 7 -> 8 (owner 2026-10-08): this setup's own reviewed-lane record now
 # has more than three rows of GLM-5.3 reviews catching blockers / HIGH
@@ -254,7 +268,7 @@ text = "**GLM-5.4** — Z.ai's first Loop Transformer flagship (image input, 1M 
 
 [[note]]
 models = ["glm-5.3"]
-text = "**GLM-5.3** — the non-Claude model users route review/audit to; text-only."
+text = "**GLM-5.3** — the measured reference row for the GLM family: no shipped agent pins it since v0.2.110 (the GLM lanes moved to the newer GLM generation), and it stays routable by name on the z.ai route and on the QwenCloud route; text-only."
 
 [[note]]
 models = ["glm-5.3"]

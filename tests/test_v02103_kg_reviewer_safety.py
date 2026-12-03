@@ -322,7 +322,7 @@ def test_unavailable_model_falls_back_to_kimi_first(chain, monkeypatch):
     d = rig.decide()
     assert d["model"] == "claude-gw/kimi/k3.1-pro[1m]", (d, rig.lines)
     rig.latch("kg_reviewer:claude-gw/kimi/k3.1-pro")
-    assert rig.decide()["model"] == "claude-gw/glm-5.3[1m]", rig.lines
+    assert rig.decide()["model"] == "claude-gw/glm-5.4[1m]", rig.lines
 
 
 def test_flash_only_gateway_means_skip(chain, monkeypatch):
@@ -340,12 +340,12 @@ def test_every_comparable_rung_down_keeps_the_openai_consent_gate(
         chain, monkeypatch):
     rig = _Rig(chain, monkeypatch, catalogue=_live_ids(), consent=True)
     rig.latch("kg_reviewer:sonnet", "kg_reviewer:claude-gw/kimi/k3.1-pro",
-              "kg_reviewer:claude-gw/glm-5.3",
+              "kg_reviewer:claude-gw/glm-5.4",
               "kg_reviewer:claude-gw/qwen/deepseek-v4.1-flash-1017")
     assert rig.decide()["mode"] == "openai"
     rig2 = _Rig(chain, monkeypatch, catalogue=_live_ids(), consent=False)
     rig2.latch("kg_reviewer:sonnet", "kg_reviewer:claude-gw/kimi/k3.1-pro",
-               "kg_reviewer:claude-gw/glm-5.3",
+               "kg_reviewer:claude-gw/glm-5.4",
                "kg_reviewer:claude-gw/qwen/deepseek-v4.1-flash-1017")
     assert rig2.decide()["mode"] == "skip"
 

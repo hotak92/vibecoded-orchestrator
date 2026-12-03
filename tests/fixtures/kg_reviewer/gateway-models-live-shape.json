@@ -1,5 +1,5 @@
 {
-  "_fixture_note": "Shape of the local model gateway's authenticated GET /v1/models (model_router.catalog.to_models_response) with the default WINDOW_ROWS_ONE_M_ONLY: a 1M model is published ONLY as '<id>[1m]', and QwenCloud rows carry the 'claude-gw/qwen/' namespace. The three flash ids are the ones the running gateway listed on 2026-10-12 (coordinator probe for W6-N F-1); the other rows complete the envelope.",
+  "_fixture_note": "Shape of the local model gateway's authenticated GET /v1/models (model_router.catalog.to_models_response) with the default WINDOW_ROWS_ONE_M_ONLY: a 1M model is published ONLY as '<id>[1m]', and QwenCloud rows carry the 'claude-gw/qwen/' namespace. The three flash ids are the ones the running gateway listed on 2026-10-12 (coordinator probe for W6-N F-1); the other rows complete the envelope. v0.2.110: the z.ai row is glm-5.4, the GLM lanes' model since that release; with glm-5.4 published the gateway's default latest-only filter withholds glm-5.3 (same family) and lists it in _vct_catalog_hidden, so that is where the id sits here.",
   "data": [
     {
       "type": "model",
@@ -17,8 +17,8 @@
     },
     {
       "type": "model",
-      "id": "claude-gw/glm-5.3[1m]",
-      "display_name": "glm-5.3 \u00b7 Z.ai subscription \u00b7 1M ctx",
+      "id": "claude-gw/glm-5.4[1m]",
+      "display_name": "glm-5.4 \u00b7 Z.ai subscription \u00b7 1M ctx",
       "description": "",
       "_vct_window_source": "table"
     },
@@ -76,6 +76,7 @@
   },
   "_vct_catalog_hidden": [
     "claude-gw/glm-5.3-flash",
+    "claude-gw/glm-5.3[1m]",
     "claude-gw/qwen/deepseek-v4.1-flash",
     "claude-gw/qwen/qwen3.8-flash"
   ]
