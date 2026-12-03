@@ -76,11 +76,14 @@ WAIT_GUARD = "wait-guard"
 BASH_ONLY = (WAIT_GUARD,)
 
 
+from vco_lib.hooks_settings import hook_command_text  # noqa: E402
+
+
 def _load(p: Path) -> dict:
     return json.loads(p.read_text(encoding="utf-8"))
 
 
-def _stem(cmd: str) -> str:
+def _stem(cmd) -> str:
     return (vco_hook_script_identity(cmd) or "").rsplit(".", 1)[0]
 
 
@@ -93,7 +96,7 @@ def _groups_of(doc: dict, event: str, stem: str, matchers=None) -> list:
     return [g for g in doc["hooks"].get(event, [])
             if (("Bash" in str(g.get("matcher", "")).split("|")
                  if matchers is None else g.get("matcher") in matchers))
-            and any(_stem(h.get("command", "")) == stem for h in g.get("hooks", []))]
+            and any(_stem(h) == stem for h in g.get("hooks", []))]
 
 
 def _ps(command: str, background: bool = False, **extra) -> dict:
@@ -130,7 +133,7 @@ class TestRegistrations:
             for g in groups:
                 if g.get("matcher") != "Bash":
                     continue
-                stems = {_stem(h.get("command", "")) for h in g["hooks"]}
+                stems = {_stem(h) for h in g["hooks"]}
                 assert stems <= set(BASH_ONLY), (event, stems)
 
     # v0.2.110: the PowerShell twin `if` rules (one handler each) are gone —
@@ -193,14 +196,14 @@ class TestRegistrations:
     def test_wait_guard_is_one_handler_per_matcher(self, tpl):
         doc = _load(tpl)
         groups = [g for g in doc["hooks"]["PreToolUse"]
-                  if any(_stem(h.get("command", "")) == WAIT_GUARD for h in g["hooks"])]
+                  if any(_stem(h) == WAIT_GUARD for h in g["hooks"])]
         by_matcher = {g.get("matcher"): g for g in groups}
         for matcher in ("PowerShell", "Bash"):
             (h,) = by_matcher[matcher]["hooks"]
             # PowerShell: an if rule cannot match a loop keyword (W5D-2);
             # Bash: v0.2.110 — one handler, the prefilter lives in the hook.
             assert "if" not in h
-            assert h["command"].endswith("pretooluse") and h.get("timeout") == 15
+            assert hook_command_text(h).endswith("pretooluse") and h.get("timeout") == 15
         assert "Bash|PowerShell" not in by_matcher
 
     def test_pre_bash_table_names_no_language_keyword(self, tpl):
@@ -239,7 +242,7 @@ class TestRegistrations:
 
 def test_templates_are_in_parity():
     def sig(doc):
-        return [(e, g.get("matcher"), h.get("if"), _stem(h.get("command", "")))
+        return [(e, g.get("matcher"), h.get("if"), _stem(h))
                 for e, gs in doc["hooks"].items() for g in gs for h in g["hooks"]]
     assert sig(_load(LINUX)) == sig(_load(WINDOWS))
 
@@ -721,7 +724,7 @@ def _v02101_shaped(tpl: Path) -> dict:
 
 def _handlers(doc: dict, event: str, stem: str) -> list:
     return [(g.get("matcher"), h) for g in doc["hooks"].get(event, [])
-            for h in g["hooks"] if _stem(h.get("command", "")) == stem]
+            for h in g["hooks"] if _stem(h) == stem]
 
 
 @pytest.mark.parametrize("tpl", TPLS, ids=["linux", "windows"])
@@ -748,7 +751,7 @@ class TestMigration:
         merged = settings_merge.smart_merge_settings(_v02101_shaped(tpl), _load(tpl))
         for event, groups in merged["hooks"].items():
             for g in groups:
-                keys = [(h.get("command"), h.get("if")) for h in g["hooks"]]
+                keys = [(hook_command_text(h), h.get("if")) for h in g["hooks"]]
                 assert len(keys) == len(set(keys)), (event, g.get("matcher"))
 
     def test_migration_is_a_fixed_point(self, tpl):
@@ -763,7 +766,7 @@ class TestMigration:
         user["hooks"]["PreToolUse"].append({"matcher": "Bash", "hooks": [dict(own)]})
         # a VCO group the user also put their own hook into is theirs
         for g in user["hooks"]["PostToolUse"]:
-            if any(_stem(h["command"]) == "post-bash-file-sync" for h in g["hooks"]):
+            if any(_stem(h) == "post-bash-file-sync" for h in g["hooks"]):
                 g["hooks"].append(dict(own))
         merged = settings_merge.smart_merge_settings(user, _load(tpl))
         assert {"matcher": "Bash", "hooks": [own]} in merged["hooks"]["PreToolUse"]
@@ -774,7 +777,7 @@ class TestMigration:
     def test_a_user_changed_matcher_is_not_migrated(self, tpl):
         user = _v02101_shaped(tpl)
         for g in user["hooks"]["PreToolUse"]:
-            if any(_stem(h["command"]) == "pre-vercel-token-guard" for h in g["hooks"]):
+            if any(_stem(h) == "pre-vercel-token-guard" for h in g["hooks"]):
                 g["matcher"] = "Bash|Monitor"
         merged = settings_merge.smart_merge_settings(user, _load(tpl))
         ms = [m for m, _h in _handlers(merged, "PreToolUse", "pre-vercel-token-guard")]
@@ -790,7 +793,7 @@ def test_park_restore_keeps_matcher_and_twins(tpl, tmp_path):
     doc = hs.load_settings(path)
     (g,) = _groups_of(doc.data, "PreToolUse", "pre-bash-context-inject")
     before = copy.deepcopy(g)
-    parked = hs.remove_hook(doc, "PreToolUse", NEW, g["hooks"][0]["command"])
+    parked = hs.remove_hook(doc, "PreToolUse", NEW, hook_command_text(g["hooks"][0]))
     assert not _groups_of(doc.data, "PreToolUse", "pre-bash-context-inject")
     assert hs.insert_hook(doc, json.loads(json.dumps(parked)))
     (after,) = _groups_of(doc.data, "PreToolUse", "pre-bash-context-inject")

@@ -111,6 +111,7 @@ from typing import Any, Optional, Tuple
 
 from vco_lib.hooks_settings import (
     anchor_hook_command,
+    hook_command_text,
     invoked_script_arguments,
     invoked_script_tokens,
 )
@@ -156,10 +157,34 @@ def normalize_command(command: str) -> str:
     return _DISABLE_GUARD_RE.sub("", collapsed).strip()
 
 
-def hook_command_key(command: str) -> str:
+#: VCO-shipped PowerShell launch prefixes — the pre-v0.2.110 shell form
+#: (``powershell -NoProfile -ExecutionPolicy Bypass -File ``) and the v0.2.110
+#: exec form (``powershell.exe -NoProfile -NonInteractive -ExecutionPolicy
+#: Bypass -File ``). Anchored at start-of-string and before a quoted VCO
+#: ``.claude/hooks/`` path so a wrapped command or custom ``pwsh`` invocation
+#: is never normalised.
+_VCO_PS_LAUNCH_RE = re.compile(
+    r"^powershell(?:\.exe)? -NoProfile(?: -NonInteractive)? "
+    r'-ExecutionPolicy Bypass -File (?="\$\{CLAUDE_PROJECT_DIR\}/\.claude/hooks/)'
+)
+_VCO_PS_CANONICAL_PREFIX = (
+    "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "
+)
+#: Dead no-op trailing arguments that pre-v0.2.110 Windows templates passed to
+#: ``pre-tool-use.ps1`` and ``pre-vercel-token-guard.ps1`` (those env vars
+#: exist nowhere in Claude Code and always expanded to empty strings; dropped
+#: when v0.2.110 moved Windows hooks to exec form).
+_VCO_PS_NOOP_TRAILING_RE = re.compile(
+    r'(?<=\.ps1") "\$CLAUDE_TOOL_NAME" "\$CLAUDE_USER_MESSAGE"$'
+)
+
+
+def hook_command_key(command: Any) -> str:
     """The key under which two spellings of ONE hook registration compare
     equal: :func:`normalize_command` of the command with its project hook
     scripts anchored (:func:`vco_lib.hooks_settings.anchor_hook_command`).
+
+    Accepts either a command string or an inner-hook dict (shell or exec form).
 
     v0.2.97: the relative ``bash .claude/hooks/x.sh`` a pre-v0.2.97 install
     (or a launcher-parked entry, or the launcher DB's mirror row) still holds
@@ -168,12 +193,26 @@ def hook_command_key(command: str) -> str:
     ``powershell … -File "${CLAUDE_PROJECT_DIR}/.claude/hooks/x.ps1"`` on
     Windows) are the same hook; so are the guard-prefixed and bare forms, and
     every anchored spelling the cycle wrote.
+
+    v0.2.110: the pre-v0.2.110 Windows shell-form spelling and the v0.2.110
+    Windows exec-form spelling (``powershell.exe -NoProfile -NonInteractive
+    -ExecutionPolicy Bypass -File ...``, with the dead ``"$CLAUDE_TOOL_NAME"
+    "$CLAUDE_USER_MESSAGE"`` trailing pair dropped) collapse to ONE key so
+    existing launcher DB mirror/parked rows, prior-shape rows, and the bundle
+    merge treat them as the same registration.
+
     Narrower than ``parked_hooks.same_hook_command`` (script basename): it is
     what the hooks editor matches a named entry by, and what the launcher's
     Hooks tab keys rows by, so it must not merge two DIFFERENT commands that
     happen to run the same script.
     """
-    return normalize_command(anchor_hook_command(command))
+    text = hook_command_text(command)
+    if not text:
+        return ""
+    key = normalize_command(anchor_hook_command(text))
+    key = _VCO_PS_LAUNCH_RE.sub(_VCO_PS_CANONICAL_PREFIX, key)
+    key = _VCO_PS_NOOP_TRAILING_RE.sub("", key)
+    return key
 
 
 @dataclass(frozen=True)
@@ -814,12 +853,12 @@ class PriorShippedShape:
             return False
         if not isinstance(hook, dict):
             return False
-        cmd = hook.get("command")
-        if not isinstance(cmd, str) or not cmd:
+        cmd = hook_command_text(hook)
+        if not cmd:
             return False
-        if vco_hook_script_identity(cmd) != self.target:
+        if vco_hook_script_identity(hook) != self.target:
             return False
-        if hook_command_key(cmd) != self.command_key:
+        if hook_command_key(hook) != self.command_key:
             return False
         rest = {k: v for k, v in hook.items() if k != "command"}
         return rest == dict(self.fields)
@@ -1304,8 +1343,8 @@ def migrate_group_matcher(event: str, group: Any, template_matchers: Any) -> Opt
             continue
         idents = []
         for h in inner:
-            cmd = h.get("command") if isinstance(h, dict) else None
-            ident = vco_hook_script_identity(cmd) if isinstance(cmd, str) and cmd else None
+            cmd = hook_command_text(h) if isinstance(h, dict) else ""
+            ident = vco_hook_script_identity(h) if cmd else None
             if ident is None or ident not in row.targets:
                 idents = []
                 break
@@ -1443,7 +1482,7 @@ _HOOK_TOKEN_RE = re.compile(
 )
 
 
-def vco_hook_script_identity(command: str) -> Optional[str]:
+def vco_hook_script_identity(command: Any) -> Optional[str]:
     """Extract the canonical IDENTITY of a VCO-shipped hook command: the hook
     SCRIPT basename under `.claude/hooks/` (e.g. `ensure-containers.ps1`,
     `pre-tool-use.sh`), normalized across path-separator (`\\` vs `/`),
@@ -1492,7 +1531,7 @@ _ENV_PREFIX_RE = re.compile(
 _CONTROL_OP_RE = re.compile(r"(&&|\|\||;|\|)")
 
 
-def vco_hook_scripts_run(command: str) -> list[str]:
+def vco_hook_scripts_run(command: Any) -> list[str]:
     """Every ``.claude/hooks/<name>.{sh,ps1}`` script ``command`` actually
     RUNS — each one at an invocation anchor of the same walk as
     :func:`vco_hook_script_identity` (first token, after a control operator,
@@ -1505,13 +1544,14 @@ def vco_hook_scripts_run(command: str) -> list[str]:
     For REPORTING only (the duplicate-group "runs twice" warning, v0.2.106):
     unlike the identity, a wrapped form here does count, but no fold or
     rewrite decision may use this — a wrapped command is the user's."""
-    if not isinstance(command, str) or not command:
+    text = hook_command_text(command)
+    if not text:
         return []
     # Shell reading, not the identity's: quotes JOIN their neighbours
     # (``"$CLAUDE_PROJECT_DIR"/.claude/hooks/x.sh`` is one word), and a
     # control operator glued to a word (``notify-me; bash …``) still ends
     # the segment.
-    shellish = _CONTROL_OP_RE.sub(r" \1 ", command.replace('"', "").replace("'", ""))
+    shellish = _CONTROL_OP_RE.sub(r" \1 ", text.replace('"', "").replace("'", ""))
     stripped = _ENV_PREFIX_RE.sub(lambda m: m.group(1) + m.group(2), shellish)
     out: list[str] = []
     for tok in invoked_script_tokens(stripped):
@@ -1521,7 +1561,7 @@ def vco_hook_scripts_run(command: str) -> list[str]:
     return out
 
 
-def vco_hook_script_arguments(command: str) -> Optional[Tuple[str, ...]]:
+def vco_hook_script_arguments(command: Any) -> Optional[Tuple[str, ...]]:
     """The tokens that FOLLOW the invoked ``.claude/hooks/<name>.{sh,ps1}``
     script in ``command`` — its trailing ARGUMENTS — or ``None`` when the
     command invokes no such script at an anchor position.
@@ -1596,13 +1636,13 @@ def scrub_retired_registrations(user_hooks: dict) -> Tuple[dict, list]:
             kept_hooks: list = []
             dropped_any = False
             for h in entry["hooks"]:
-                cmd = h.get("command") if isinstance(h, dict) else None
+                cmd = hook_command_text(h) if isinstance(h, dict) else ""
                 match = None
-                if isinstance(cmd, str) and cmd:
+                if cmd:
                     _async = h.get("async") if isinstance(h, dict) else None
                     match = match_retired_registration(
                         event, cmd,
-                        hook_identity=vco_hook_script_identity(cmd),
+                        hook_identity=vco_hook_script_identity(h),
                         # SF-3: the scrub SEES the inner-hook dict, so the
                         # async-only rows get their positive evidence here.
                         is_async=None if not isinstance(_async, bool) else _async,
@@ -2005,10 +2045,10 @@ def _dispatcher_registration_present(project_folder: Any) -> bool:
         if not isinstance(group, dict):
             continue
         for h in group.get("hooks") or []:
-            cmd = h.get("command") if isinstance(h, dict) else None
-            if not isinstance(cmd, str) or not cmd:
+            cmd = hook_command_text(h) if isinstance(h, dict) else ""
+            if not cmd:
                 continue
-            if vco_hook_script_identity(cmd) in (
+            if vco_hook_script_identity(h) in (
                 "post-tool-use-async.sh", "post-tool-use-async.ps1",
             ):
                 return True

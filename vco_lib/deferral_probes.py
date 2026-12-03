@@ -1485,8 +1485,32 @@ def codegraph_extra_rows_missing_probe(ctx: ProbeContext) -> Optional[bool]:
     return bool(missing)
 
 
+def claude_code_below_min_version(ctx: ProbeContext) -> Optional[bool]:
+    """``claude_code_below_min_version`` clear probe (v0.2.110, lane HOOKEXEC).
+
+    Tri-state:
+        True  — Windows (or exec-form hooks present in settings.json) AND
+                ``claude --version`` positively reports ``< 2.1.139``.
+        False — neither Windows nor exec-form hooks present, OR
+                ``claude --version`` positively reports ``>= 2.1.139``.
+        None  — could not determine ``claude --version`` (CLI missing /
+                timed out / unparseable): keep the entry rather than clearing
+                on missing evidence.
+    """
+    from vco_lib import claude_cli as _cc  # noqa: PLC0415
+
+    if sys.platform != "win32" and not _cc.has_exec_form_hooks(ctx.folder):
+        return False
+    ver = _cc.probe_claude_version()
+    supported = _cc.supports_hook_exec_form(ver)
+    if supported is None:
+        return None
+    return not supported
+
+
 PROBES: dict[str, ProbeFn] = {
     "bash_env_cleanup_still_owed": bash_env_cleanup_still_owed,
+    "claude_code_below_min_version": claude_code_below_min_version,
     "first_run_setup_sections_still_pending": first_run_setup_sections_still_pending,
     "chunker_resync_still_owed": chunker_resync_still_owed,
     "gateway_exec_still_unrunnable": gateway_exec_still_unrunnable,

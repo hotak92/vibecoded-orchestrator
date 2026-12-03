@@ -2757,6 +2757,20 @@ install; the row says what will fail until the path exists. Same paired site: \
 `vco_lib.materialize.settle_deferrals` resolves it on the next render that \
 finds every path present."""
 
+[conditions.claude_code_below_min_version]
+class = "action_required"
+owner = "vco_lib.doctor"
+clear_probe = "probe:py:claude_code_below_min_version"
+emit_surfaces = ["ledger"]
+notes = """v0.2.110 (lane HOOKEXEC): Claude Code version is below 2.1.139, which \
+introduced exec-form command hooks (`args: string[]`). VCO's Windows settings \
+template uses exec form so hooks spawn `powershell.exe` directly without Git \
+Bash; an older Claude Code ignores `args` and spawns bare `powershell.exe` \
+with no arguments, hanging every hook until its timeout. Emitted by \
+`vco_lib.doctor.probe_claude_code_version` on Windows (or whenever a project's \
+settings declare exec-form hooks) and cleared automatically once `claude \
+--version` reports >= 2.1.139."""
+
 [conditions.claude_md_user_section_review]
 class = "action_required"
 owner = "vco_lib.project_templates"

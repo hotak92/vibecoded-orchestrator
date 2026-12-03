@@ -52,15 +52,20 @@ def _template(flavour: str) -> dict:
 
 
 def _hub_command(doc: dict) -> str:
+    from vco_lib import hooks_settings
+
     return next(
-        h["command"] for g in doc["hooks"]["SessionStart"] for h in g["hooks"]
-        if f"{HUB}." in h["command"])
+        hooks_settings.hook_command_text(h)
+        for g in doc["hooks"]["SessionStart"] for h in g["hooks"]
+        if f"{HUB}." in hooks_settings.hook_command_text(h))
 
 
 def _matchers_for(doc: dict, stem: str = HUB) -> list:
+    from vco_lib import hooks_settings
+
     return [
         g.get("matcher", "") for g in (doc.get("hooks") or {}).get("SessionStart", [])
-        for h in g.get("hooks", []) if f"{stem}." in h.get("command", "")]
+        for h in g.get("hooks", []) if f"{stem}." in hooks_settings.hook_command_text(h)]
 
 
 def _write(tmp_path: Path, doc: dict) -> Path:
@@ -217,11 +222,16 @@ def test_an_added_registration_whose_sibling_is_gone_is_its_own_row(tmp_path: Pa
 
 
 def _user_without_hub(flavour: str) -> tuple[dict, str]:
+    from vco_lib import hooks_settings
+
     doc = _template(flavour)
     command = _hub_command(doc)
     groups = []
     for g in doc["hooks"]["SessionStart"]:
-        g["hooks"] = [h for h in g["hooks"] if f"{HUB}." not in h["command"]]
+        g["hooks"] = [
+            h for h in g["hooks"]
+            if f"{HUB}." not in hooks_settings.hook_command_text(h)
+        ]
         if g["hooks"]:
             groups.append(g)
     doc["hooks"]["SessionStart"] = groups
@@ -277,12 +287,17 @@ def _user_with_startup_hub_only(flavour: str) -> tuple[dict, str]:
     """The template minus the `resume|clear|compact` hub registration: the
     user's file after they put the `startup` line back by hand while a
     v0.2.103 park of it is still recorded."""
+    from vco_lib import hooks_settings
+
     doc = _template(flavour)
     command = _hub_command(doc)
     groups = []
     for g in doc["hooks"]["SessionStart"]:
         if g.get("matcher") == RESUME:
-            g["hooks"] = [h for h in g["hooks"] if f"{HUB}." not in h["command"]]
+            g["hooks"] = [
+                h for h in g["hooks"]
+                if f"{HUB}." not in hooks_settings.hook_command_text(h)
+            ]
         if g["hooks"]:
             groups.append(g)
     doc["hooks"]["SessionStart"] = groups

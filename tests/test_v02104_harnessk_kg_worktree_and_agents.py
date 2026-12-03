@@ -209,8 +209,10 @@ NEW_MATCHER = "ScheduleWakeup|CronCreate"
 
 
 def _wait_guard_matchers(doc: dict) -> list:
+    from vco_lib.hooks_settings import hook_command_text
+
     return [g.get("matcher") for g in doc["hooks"]["PreToolUse"]
-            if any("wait-guard" in h.get("command", "") for h in g["hooks"])]
+            if any("wait-guard" in hook_command_text(h) for h in g["hooks"])]
 
 
 #: The settings templates as shipped at 5b896ee0 (before the Monitor matcher

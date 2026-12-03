@@ -196,11 +196,13 @@ def test_router_budget_sits_comfortably_below_the_write_registration() -> None:
     m = re.search(r'\benv_float\("VCO_INJECT_BUDGET_S", ([0-9.]+)[,)]', router)
     assert m
     budget = float(m.group(1))
+    from vco_lib.hooks_settings import hook_command_text
+
     for tpl in ("settings.json.linux.template", "settings.json.windows.template"):
         doc = json.loads((REPO_ROOT / "templates" / tpl).read_text(encoding="utf-8"))
         timeouts = [h.get("timeout") for g in doc["hooks"]["PreToolUse"]
                     for h in g.get("hooks", [])
-                    if "pre-write-context-inject" in h.get("command", "")]
+                    if "pre-write-context-inject" in hook_command_text(h)]
         assert timeouts, tpl
         for t in timeouts:
             assert t - budget >= 3, f"{tpl}: timeout {t} vs budget {budget}"

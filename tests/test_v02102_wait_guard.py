@@ -685,9 +685,11 @@ def _load(path: Path) -> dict:
 
 
 def _wait_guard_groups(doc: dict, event: str, matcher: str | None = None):
+    from vco_lib.hooks_settings import hook_command_text
+
     out = []
     for g in doc.get("hooks", {}).get(event, []):
-        cmds = [h.get("command", "") for h in g.get("hooks", [])]
+        cmds = [hook_command_text(h) for h in g.get("hooks", [])]
         if any("wait-guard" in c for c in cmds):
             if matcher is None or g.get("matcher") == matcher:
                 out.append(g)
@@ -729,8 +731,10 @@ class TestRegistrations:
             "the documented event matches on command_name; the matcher IS "
             "the prefilter"
         )
+        from vco_lib.hooks_settings import hook_command_text
+
         (h,) = g["hooks"]
-        assert "record-expansion" in h["command"]
+        assert "record-expansion" in hook_command_text(h)
         assert h.get("timeout") == 15
 
     def test_no_user_prompt_submit_recorder_survives(self, tpl):

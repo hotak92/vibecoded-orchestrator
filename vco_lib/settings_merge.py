@@ -74,7 +74,7 @@ from vco_lib.hook_retirements import (
     vco_hook_scripts_run,
     vco_shipped_hook_scripts,
 )
-from vco_lib.hooks_settings import normalize_matcher
+from vco_lib.hooks_settings import hook_command_text, is_exec_form, normalize_matcher
 from vco_lib.parked_hooks import (
     KEPT_OUT_PARKED,
     KEPT_OUT_UNREADABLE,
@@ -88,21 +88,54 @@ __all__ = ["merge_hooks_block", "smart_merge_settings", "strip_shipped_hooks"]
 
 
 def _entry_cmds(entry: Any) -> list[str]:
-    """The command strings one hooks-array entry declares, in order. A
-    non-dict entry, or an inner item with no non-empty string command,
+    """The canonical command strings one hooks-array entry declares, in order
+    (using :func:`hook_command_text` so exec-form items carry their ``args``).
+    A non-dict entry, or an inner item with no non-empty string command,
     contributes nothing."""
     if not isinstance(entry, dict):
         return []
     cmds: list[str] = []
     for h in entry.get("hooks", []):
-        if not isinstance(h, dict):
-            continue
-        cmd = h.get("command")
-        # Keep only non-empty string commands (drops None + falsy) — this
-        # also narrows the element type to `str` for the return contract.
-        if isinstance(cmd, str) and cmd:
+        cmd = hook_command_text(h) if isinstance(h, dict) else ""
+        if cmd:
             cmds.append(cmd)
     return cmds
+
+
+def _invocation_of(hook: dict) -> tuple[Any, Optional[tuple[Any, ...]]]:
+    """The invocation identity of an inner hook dict: ``(command, args_tuple)``
+    where ``args_tuple`` is ``None`` for shell form and a tuple of strings for
+    exec form."""
+    raw_args = hook.get("args")
+    return (
+        hook.get("command"),
+        tuple(raw_args) if isinstance(raw_args, list) else None,
+    )
+
+
+def _apply_invocation(hook: dict, template_hook: dict) -> dict:
+    """Copy ``hook`` with its invocation keys (``command`` and optional
+    ``args``) replaced by ``template_hook``'s, preserving every other key
+    (``type``, ``timeout``, ``async``, ``if``, ...) in its original order."""
+    t_cmd = template_hook["command"]
+    t_args = template_hook.get("args")
+    out: dict[str, Any] = {}
+    placed = False
+    for k, v in hook.items():
+        if k == "args":
+            continue
+        if k == "command":
+            out["command"] = t_cmd
+            if isinstance(t_args, list):
+                out["args"] = list(t_args)
+            placed = True
+        else:
+            out[k] = v
+    if not placed:
+        out["command"] = t_cmd
+        if isinstance(t_args, list):
+            out["args"] = list(t_args)
+    return out
 
 
 def smart_merge_settings(
@@ -337,20 +370,24 @@ def merge_hooks_block(
                 existing_cmds.add(c)
 
         # Build the merged entry list. First pass: SUPERSEDE stale VCO hook
-        # commands in the USER entries whose identity matches a template
-        # identity but whose string differs from the current template command.
-        # Map identity -> current template command (first occurrence wins;
-        # the template ships at most one command per identity per event). The
-        # KEYS of this map ARE the set of VCO-shipped identities eligible to
-        # supersede — a user command whose identity is absent here (e.g. a
-        # user's own hook, or a hook this template doesn't ship) is never
-        # rewritten. This is the eligibility guard (no separate set needed).
-        template_cmd_for_identity: dict[str, str] = {}
+        # invocations in the USER entries whose identity matches a template
+        # identity but whose invocation (command + optional exec-form args)
+        # differs from the current template hook. Map identity -> current
+        # template inner hook (first occurrence wins; the template ships at
+        # most one invocation per identity per event). The KEYS of this map
+        # ARE the set of VCO-shipped identities eligible to supersede — a user
+        # command whose identity is absent here (e.g. a user's own hook, or a
+        # hook this template doesn't ship) is never rewritten.
+        template_hook_for_identity: dict[str, dict] = {}
         for t_entry in t_entries:
-            for c in _entry_cmds(t_entry):
-                ident = vco_hook_script_identity(c)
-                if ident and ident not in template_cmd_for_identity:
-                    template_cmd_for_identity[ident] = c
+            if not isinstance(t_entry, dict):
+                continue
+            for h in t_entry.get("hooks", []):
+                if not isinstance(h, dict) or not hook_command_text(h):
+                    continue
+                ident = vco_hook_script_identity(h)
+                if ident and ident not in template_hook_for_identity:
+                    template_hook_for_identity[ident] = h
 
         # v0.2.97: which matchers the template ships each identity under in
         # THIS event, and which (matcher, identity) / (matcher, command) pairs
@@ -388,8 +425,8 @@ def merge_hooks_block(
                 continue
             t_matcher = normalize_matcher(t_entry)
             for h in t_entry.get("hooks", []):
-                if isinstance(h, dict) and isinstance(h.get("command"), str):
-                    ident = vco_hook_script_identity(h["command"])
+                if isinstance(h, dict) and hook_command_text(h):
+                    ident = vco_hook_script_identity(h)
                     if ident:
                         template_hooks_for.setdefault((t_matcher, ident), []).append(h)
         present_hooks: set[tuple[str, str]] = {
@@ -405,10 +442,11 @@ def merge_hooks_block(
                 continue
             t_matcher = normalize_matcher(t_entry)
             for h in t_entry.get("hooks", []):
-                if (isinstance(h, dict) and isinstance(h.get("command"), str)
+                h_cmd = hook_command_text(h) if isinstance(h, dict) else ""
+                if (isinstance(h, dict) and h_cmd
                         and isinstance(h.get("if"), str)):
                     template_if_rules.setdefault(
-                        (t_matcher, h["command"]), set()).add(h["if"])
+                        (t_matcher, h_cmd), set()).add(h["if"])
 
         merged_entries: list = []
         superseded_identities: set[str] = set()
@@ -420,11 +458,11 @@ def merge_hooks_block(
             new_entry = dict(entry)
             new_hooks: list = []
             for h in entry.get("hooks", []):
-                if not isinstance(h, dict) or not h.get("command"):
+                cmd = hook_command_text(h) if isinstance(h, dict) else ""
+                if not isinstance(h, dict) or not cmd:
                     new_hooks.append(h)
                     continue
-                cmd = h["command"]
-                ident = vco_hook_script_identity(cmd)
+                ident = vco_hook_script_identity(h)
                 present_cmds.add((u_matcher, cmd))
                 reshaped = _reshape_prior_shipped(
                     event, u_matcher, h, ident, template_hooks_for, present_hooks,
@@ -433,7 +471,7 @@ def merge_hooks_block(
                     shape, replacement = reshaped
                     new_hooks.extend(replacement)
                     for t_h in replacement:
-                        present_cmds.add((u_matcher, t_h["command"]))
+                        present_cmds.add((u_matcher, hook_command_text(t_h)))
                     superseded_identities.add(ident)
                     present_idents.add((u_matcher, ident))
                     # Re-review N-a: skip the audit record when the
@@ -447,40 +485,44 @@ def merge_hooks_block(
                             {"event": event, "command": cmd, "retirement": shape})
                     continue
                 # CONSERVATIVE: only supersede when the identity is a VCO hook
-                # the template ships AND the string actually differs (stale
-                # form). A user's own hook (ident None, or ident not in the
-                # template) is preserved verbatim.
+                # the template ships AND the invocation actually differs (stale
+                # form, e.g. shell form -> exec form or relative -> anchored).
+                # A user's own hook (ident None, or ident not in the template)
+                # is preserved verbatim.
                 # v0.2.105 (review R1 H2): a command that RUNS the hook inside
                 # something of the user's — `my-backup.sh && bash …/x.sh`, a
                 # pipe, a redirect — is the user's command. Replacing it with
                 # the template's spelling would delete their part, so it is
                 # kept verbatim and counts as the hook's registration (no
-                # second copy is appended beside it).
-                wrapped = bool(ident) and _wraps_hook_command(cmd)
+                # second copy is appended beside it). An exec-form entry runs
+                # no shell, so it is never shell-wrapped.
+                wrapped = bool(ident) and (not is_exec_form(h)) and _wraps_hook_command(cmd)
                 # v0.2.105 (review R1 SB-1): an extra or changed argument
                 # AFTER the script (``…ensure-containers.sh --strict``) is the
                 # user's edit, exactly like a wrapping command above — the
                 # shipped spelling would silently drop it, so it is kept
                 # verbatim and counted as the hook's registration below.
-                edited = bool(ident) and ident in template_cmd_for_identity \
-                    and _arguments_edited(cmd, template_cmd_for_identity[ident])
+                t_hook = template_hook_for_identity.get(ident) if ident else None
+                edited = bool(ident) and t_hook is not None \
+                    and _arguments_edited(h, t_hook)
                 if (
                     ident
                     and not wrapped
                     and not edited
-                    and ident in template_cmd_for_identity
-                    and cmd != template_cmd_for_identity[ident]
+                    and t_hook is not None
+                    and _invocation_of(h) != _invocation_of(t_hook)
                 ):
-                    new_h = dict(h)
-                    new_h["command"] = template_cmd_for_identity[ident]
+                    new_h = _apply_invocation(h, t_hook)
                     new_hooks.append(new_h)
+                    present_cmds.add((u_matcher, hook_command_text(new_h)))
                     superseded_identities.add(ident)
                     present_idents.add((u_matcher, ident))
                 else:
                     new_hooks.append(h)
-                    if ident and ((wrapped or edited)
-                                  and ident in template_cmd_for_identity
-                                  or cmd == template_cmd_for_identity.get(ident)):
+                    if ident and t_hook is not None and (
+                        (wrapped or edited)
+                        or _invocation_of(h) == _invocation_of(t_hook)
+                    ):
                         # Already current (or the user's own variant of it) —
                         # record so the append pass skips it.
                         superseded_identities.add(ident)
@@ -493,11 +535,11 @@ def merge_hooks_block(
         # ``merged_entries`` so a group a reshape just delivered also counts
         # (the append pass must not duplicate it rule by rule).
         present_if_rules: set[tuple[str, str, str]] = {
-            (normalize_matcher(entry), h["command"], h["if"])
+            (normalize_matcher(entry), hook_command_text(h), h["if"])
             for entry in merged_entries if isinstance(entry, dict)
             for h in entry.get("hooks", [])
             if isinstance(h, dict)
-            and isinstance(h.get("command"), str)
+            and hook_command_text(h)
             and isinstance(h.get("if"), str)
         }
 
@@ -571,9 +613,9 @@ def merge_hooks_block(
                 h
                 for h in t_entry.get("hooks", [])
                 if isinstance(h, dict)
-                and h.get("command")
-                and not _cmd_handled(h["command"], normalize_matcher(t_entry), h)
-                and not _keep_out(event, t_entry, h["command"])
+                and (h_cmd := hook_command_text(h))
+                and not _cmd_handled(h_cmd, normalize_matcher(t_entry), h)
+                and not _keep_out(event, t_entry, h_cmd)
             ]
             if not new_inner:
                 continue
@@ -611,22 +653,25 @@ _LAUNCH_PREFIX_RE = re.compile(
 def _spelling_key(command: Any) -> str:
     """The key two spellings of ONE shipped command share
     (:func:`vco_lib.hook_retirements.hook_command_key`: whitespace collapsed,
-    the pre-v0.2.97 disable guard dropped, the relative hook path anchored).
-    ``""`` for a non-string command, which matches nothing. Anything else in
-    the command — a ``my-backup.sh &&`` before the script, an env assignment,
-    a flag after it — survives into the key, so it never equals a shipped
-    spelling."""
-    if not isinstance(command, str) or not command:
+    the pre-v0.2.97 disable guard dropped, the relative hook path anchored,
+    exec-form / shell-form Windows spellings unified).
+    ``""`` for a non-string / non-hook command, which matches nothing.
+    Anything else in the command — a ``my-backup.sh &&`` before the script,
+    an env assignment, a flag after it — survives into the key, so it never
+    equals a shipped spelling."""
+    text = hook_command_text(command)
+    if not text:
         return ""
-    return hook_command_key(command)
+    return hook_command_key(text)
 
 
 def _fields_signature(hook: Any) -> str:
-    """Exact-equality key for an inner hook's keys OTHER than ``command``
-    (``type``, ``timeout``, ``async``, ``if`` …), key order ignored."""
+    """Exact-equality key for an inner hook's keys OTHER than invocation keys
+    (``command``, ``args``) — i.e. ``type``, ``timeout``, ``async``, ``if`` …,
+    key order ignored."""
     if not isinstance(hook, dict):
         return ""
-    return json.dumps({k: v for k, v in hook.items() if k != "command"},
+    return json.dumps({k: v for k, v in hook.items() if k not in ("command", "args")},
                       sort_keys=True, default=str)
 
 
@@ -677,7 +722,7 @@ def _shipped_spellings(template_hooks: dict) -> dict[str, set[str]]:
             if not isinstance(entry, dict):
                 continue
             for h in entry.get("hooks", []):
-                key = _spelling_key(h.get("command") if isinstance(h, dict) else None)
+                key = _spelling_key(h if isinstance(h, dict) else None)
                 if not key:
                     continue
                 spell.setdefault(key, set()).add(_fields_signature(h))
@@ -708,7 +753,7 @@ def _entry_is_shipped(entry: Any, spell: dict[str, set[str]]) -> bool:
     if not isinstance(inner, list) or not inner:
         return False
     return all(
-        isinstance(h, dict) and _spelling_key(h.get("command")) in spell
+        isinstance(h, dict) and _spelling_key(h) in spell
         for h in inner)
 
 
@@ -719,7 +764,7 @@ def _registration_key(hook: Any) -> Optional[tuple]:
     argument is a different spelling key. ``None`` for a non-command item."""
     if not isinstance(hook, dict):
         return None
-    key = _spelling_key(hook.get("command"))
+    key = _spelling_key(hook)
     return (key, hook.get("if")) if key else None
 
 
@@ -733,7 +778,7 @@ def _template_positions(template_entries: Any) -> dict:
             continue
         matcher = normalize_matcher(entry)
         for h in entry.get("hooks", []):
-            key = _spelling_key(h.get("command") if isinstance(h, dict) else None)
+            key = _spelling_key(h if isinstance(h, dict) else None)
             if not key:
                 continue
             pos.setdefault((matcher, key), n)
@@ -748,7 +793,7 @@ def _in_template_order(handlers: list, matcher: str, pos: dict) -> list:
     in first-seen order."""
     def key(item: tuple) -> tuple:
         i, h = item
-        p = pos.get((matcher, _spelling_key(h.get("command"))))
+        p = pos.get((matcher, _spelling_key(h)))
         return (0, p, i) if p is not None else (1, i, i)
 
     return [h for _, h in sorted(enumerate(handlers), key=key)]
@@ -766,7 +811,7 @@ def _survivor(handlers: list, spell: dict[str, set[str]]) -> Optional[dict]:
     sigs = [_fields_signature(h) for h in handlers]
     if len(set(sigs)) == 1:
         return handlers[0]
-    shipped_sigs = spell.get(_spelling_key(handlers[0].get("command")), set())
+    shipped_sigs = spell.get(_spelling_key(handlers[0]), set())
     custom = [(h, s) for h, s in zip(handlers, sigs) if s not in shipped_sigs]
     if len({s for _, s in custom}) > 1:
         return None
@@ -803,7 +848,7 @@ def _group_run_keys(entry: Any, shipped_scripts: set, spell: dict[str, set[str]]
     if not isinstance(entry, dict):
         return keys
     for h in entry.get("hooks", []):
-        cmd = h.get("command") if isinstance(h, dict) else None
+        cmd = hook_command_text(h) if isinstance(h, dict) else ""
         keys |= _command_run_keys(cmd, shipped_scripts, spell)
     return keys
 
@@ -913,9 +958,9 @@ def _fold_duplicate_shipped_groups(
         conflicts = [k for k in order if survivors[k] is None]
         if conflicts:
             _record("kept_user_setting", matcher,
-                    commands=[by_key[k][0].get("command") for k in conflicts])
+                    commands=[hook_command_text(by_key[k][0]) for k in conflicts])
             continue
-        collapsed = sorted({h.get("command") for k in order
+        collapsed = sorted({hook_command_text(h) for k in order
                             for h in by_key[k] if h is not survivors[k]}, key=str)
         out[idxs[0]] = {**entries[idxs[0]], "hooks": _in_template_order(
             [survivors[k] for k in order], matcher, pos)}
@@ -943,7 +988,7 @@ def _fold_duplicate_shipped_groups(
         user_set: list = []
         for h in entry.get("hooks", []):
             reg = _registration_key(h)
-            spelled = _spelling_key(h.get("command"))
+            spelled = _spelling_key(h)
             runs_elsewhere = [
                 (m, reg) for (m, k) in pos
                 if k == spelled and m not in legacy_forms and (m, reg) in present]
@@ -951,10 +996,10 @@ def _fold_duplicate_shipped_groups(
             if runs_elsewhere and (
                     sig in spell.get(spelled, set())
                     or any(sig in present[p] for p in runs_elsewhere)):
-                removed.append(h.get("command"))
+                removed.append(hook_command_text(h))
                 continue
             if runs_elsewhere:
-                user_set.append(h.get("command"))
+                user_set.append(hook_command_text(h))
             kept.append(h)
         if user_set:
             _record("kept_user_setting", matcher, commands=user_set)
@@ -1033,7 +1078,7 @@ def _if_group_host(entries: list, matcher: str, new_inner: list) -> Optional[dic
     is unchanged."""
     if not new_inner or not all(isinstance(h.get("if"), str) for h in new_inner):
         return None
-    cmds = {h.get("command") for h in new_inner}
+    cmds = {hook_command_text(h) for h in new_inner}
     for entry in entries:
         if not isinstance(entry, dict) or normalize_matcher(entry) != matcher:
             continue
@@ -1041,12 +1086,18 @@ def _if_group_host(entries: list, matcher: str, new_inner: list) -> Optional[dic
         if not isinstance(inner, list) or not inner:
             continue
         if all(isinstance(h, dict) and isinstance(h.get("if"), str) for h in inner) \
-                and any(h.get("command") in cmds for h in inner):
+                and any(hook_command_text(h) in cmds for h in inner):
             return entry
     return None
 
 
-def _arguments_edited(command: str, template_command: str) -> bool:
+#: Dead no-op trailing arguments that pre-v0.2.110 Windows templates passed
+#: to ``pre-tool-use.ps1`` and ``pre-vercel-token-guard.ps1`` (those env vars
+#: never existed in Claude Code; v0.2.110 exec form drops them).
+_RETIRED_NOOP_HOOK_ARGS = ("$CLAUDE_TOOL_NAME", "$CLAUDE_USER_MESSAGE")
+
+
+def _arguments_edited(command: Any, template_command: Any) -> bool:
     """True when ``command`` calls the same hook script as
     ``template_command`` with a DIFFERENT trailing argument list — e.g. the
     user's ``…/ensure-containers.sh --strict`` against the shipped
@@ -1059,10 +1110,29 @@ def _arguments_edited(command: str, template_command: str) -> bool:
     spelling, the disable guard or extra whitespace is still the SHIPPED
     command's business and heals as before. Conservative by construction: a
     command whose argument list cannot be read is reported as edited, so it
-    is kept rather than rewritten."""
+    is kept rather than rewritten.
+
+    v0.2.110: the historical ``"$CLAUDE_TOOL_NAME" "$CLAUDE_USER_MESSAGE"``
+    pair that pre-v0.2.110 Windows templates passed to ``pre-tool-use.ps1``
+    and ``pre-vercel-token-guard.ps1`` is VCO's own retired dummy pair, not a
+    user edit — when the template drops it (``shipped == ()``), supersede
+    still heals the entry to exec form.
+    """
     mine = vco_hook_script_arguments(command)
     shipped = vco_hook_script_arguments(template_command)
-    return mine is None or shipped is None or mine != shipped
+    if mine is None or shipped is None:
+        return True
+    if mine == shipped:
+        return False
+    ident = vco_hook_script_identity(command)
+    if (
+        ident is not None
+        and ident.endswith(".ps1")
+        and shipped == ()
+        and mine == _RETIRED_NOOP_HOOK_ARGS
+    ):
+        return False
+    return True
 
 
 def _wraps_hook_command(command: str) -> bool:
@@ -1133,8 +1203,8 @@ def _reshape_prior_shipped(
         return None
     if len(template_hooks) == 1:
         only = template_hooks[0]
-        if {k: v for k, v in only.items() if k != "command"} == \
-                {k: v for k, v in hook.items() if k != "command"}:
+        if {k: v for k, v in only.items() if k not in ("command", "args")} == \
+                {k: v for k, v in hook.items() if k not in ("command", "args")}:
             return None
     replacement: list = []
     for t_h in template_hooks:
@@ -1163,9 +1233,8 @@ def _without_kept_out(event: str, t_entries: Any, keep_out: Any) -> list:
             h for h in inner
             if not (
                 isinstance(h, dict)
-                and isinstance(h.get("command"), str)
-                and h["command"]
-                and keep_out(event, t_entry, h["command"])
+                and (h_cmd := hook_command_text(h))
+                and keep_out(event, t_entry, h_cmd)
             )
         ]
         if len(kept) == len(inner):
@@ -1220,8 +1289,8 @@ def strip_shipped_hooks(
                 continue
             kept = []
             for h in inner:
-                cmd = h.get("command") if isinstance(h, dict) else None
-                if (_spelling_key(cmd) in spell
+                cmd = hook_command_text(h) if isinstance(h, dict) else ""
+                if (cmd and _spelling_key(cmd) in spell
                         and not (keep is not None and keep(cmd))):
                     removed.append({"event": event, "matcher": normalize_matcher(entry),
                                     "command": cmd})

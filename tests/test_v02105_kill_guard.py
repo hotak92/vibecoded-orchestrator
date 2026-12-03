@@ -538,9 +538,11 @@ class TestPowerShellRuntimeEndToEnd:
 
 @pytest.mark.parametrize("tpl", TPLS, ids=["linux", "windows"])
 def test_lean_ctx_rewrite_registered_on_bash_and_powershell(tpl):
+    from vco_lib.hooks_settings import hook_command_text
+
     doc = json.loads(tpl.read_text(encoding="utf-8"))
     groups = [g for g in doc["hooks"]["PreToolUse"]
-              if any("lean-ctx-rewrite" in h["command"] for h in g["hooks"])]
+              if any("lean-ctx-rewrite" in hook_command_text(h) for h in g["hooks"])]
     assert [g["matcher"] for g in groups] == ["Bash|PowerShell"]
 
 

@@ -305,6 +305,44 @@ pub fn park_failure_message(parked_json: &str, db_error: &str) -> String {
 // of the table or of the parse (v0.2.104 FINAL4 LOW 3 moved them here from
 // the launcher crate when the hub needed them too).
 
+/// Canonical command string for an inner hook object (shell form or
+/// Claude Code exec form with `args: string[]`, v0.2.110).
+///
+/// MUST MATCH `vco_lib/hooks_settings.py::hook_command_text` (and its
+/// `_quote_exec_token` helper) so Rust's strict-JSON fast path
+/// (`project_state_populate::strict_settings_hooks`) and parked-unit reader
+/// (`parked_unit_registrations`) produce the exact same natural-key string as
+/// `python -m vco_lib.hooks_settings list`.
+pub fn hook_item_command_text(item: &serde_json::Value) -> Option<String> {
+    let cmd = item.get("command").and_then(serde_json::Value::as_str)?;
+    if cmd.is_empty() {
+        return None;
+    }
+    if let Some(args_val) = item.get("args") {
+        let args_arr = args_val.as_array()?;
+        let mut parts: Vec<String> = Vec::with_capacity(1 + args_arr.len());
+        parts.push(quote_exec_token(cmd));
+        for a in args_arr {
+            let s = a.as_str()?;
+            parts.push(quote_exec_token(s));
+        }
+        return Some(parts.join(" "));
+    }
+    Some(cmd.to_string())
+}
+
+fn quote_exec_token(tok: &str) -> String {
+    if tok.is_empty()
+        || tok
+            .chars()
+            .any(|c| c.is_whitespace() || c == '"' || c == '\'')
+    {
+        format!("\"{}\"", tok.replace('"', "\\\""))
+    } else {
+        tok.to_string()
+    }
+}
+
 /// The `(matcher, command)` registrations a parked entry carries beside its
 /// own: a unit is parked as ONE entry whose `siblings` hold the other
 /// registrations (`vco_lib.hooks_settings.remove_hook_unit`). Read-only — the
@@ -321,11 +359,8 @@ pub fn parked_unit_registrations(parked_json: &str) -> Vec<(String, String)> {
         .iter()
         .filter_map(|sib| {
             let matcher = sib.get("matcher").and_then(serde_json::Value::as_str).unwrap_or("");
-            let command = sib
-                .get("item")
-                .and_then(|i| i.get("command"))
-                .and_then(serde_json::Value::as_str)?;
-            Some((matcher.to_string(), command.to_string()))
+            let command = sib.get("item").and_then(hook_item_command_text)?;
+            Some((matcher.to_string(), command))
         })
         .collect()
 }
@@ -643,5 +678,73 @@ mod tests {
         let plain = serde_json::json!({"matcher": "startup", "unit_of": null});
         assert_eq!(listed_unit_primary(&plain), None);
         assert_eq!(listed_unit_primary(&serde_json::json!({"matcher": "x"})), None);
+    }
+
+    #[test]
+    fn hook_item_command_text_formats_shell_and_exec_forms() {
+        assert_eq!(
+            hook_item_command_text(&serde_json::json!({"type": "command", "command": HUB})),
+            Some(HUB.to_string())
+        );
+        let exec = serde_json::json!({
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-tool-use.ps1"
+            ]
+        });
+        assert_eq!(
+            hook_item_command_text(&exec),
+            Some(
+                "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-tool-use.ps1"
+                    .to_string()
+            )
+        );
+        let spaced = serde_json::json!({
+            "command": "powershell.exe",
+            "args": ["-File", "my dir/hook.ps1", ""]
+        });
+        assert_eq!(
+            hook_item_command_text(&spaced),
+            Some(r#"powershell.exe -File "my dir/hook.ps1" """#.to_string())
+        );
+        // Malformed args (non-string element) returns None instead of returning bare "powershell.exe".
+        assert_eq!(
+            hook_item_command_text(&serde_json::json!({"command": "powershell.exe", "args": [123]})),
+            None
+        );
+    }
+
+    #[test]
+    fn parked_unit_registrations_reads_exec_form_siblings() {
+        let blob = serde_json::json!({
+            "schema": 1, "event": "SessionStart", "matcher": "startup",
+            "item": {
+                "type": "command",
+                "command": "powershell.exe",
+                "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start-ensure-hub.ps1"]
+            },
+            "siblings": [{
+                "schema": 1, "event": "SessionStart", "matcher": RESUME,
+                "item": {
+                    "type": "command",
+                    "command": "powershell.exe",
+                    "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start-ensure-hub.ps1"]
+                }
+            }],
+        })
+        .to_string();
+        assert_eq!(
+            parked_unit_registrations(&blob),
+            vec![(
+                RESUME.to_string(),
+                "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start-ensure-hub.ps1".to_string()
+            )]
+        );
     }
 }

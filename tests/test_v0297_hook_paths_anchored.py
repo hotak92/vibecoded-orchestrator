@@ -73,11 +73,11 @@ USER_OWN = [
 
 def _commands(hooks: dict) -> list[str]:
     return [
-        h["command"]
+        hooks_settings.hook_command_text(h)
         for groups in hooks.values()
         for g in groups
         for h in g.get("hooks", [])
-        if isinstance(h, dict) and isinstance(h.get("command"), str)
+        if isinstance(h, dict) and hooks_settings.hook_command_text(h)
     ]
 
 
@@ -93,6 +93,7 @@ def _deanchor(command: str) -> str:
     out = command
     for anchor in (ANCHOR_FALLBACK, ANCHOR_EXACT):
         out = out.replace(f'"{anchor}.claude/hooks/', ".claude/hooks/")
+        out = out.replace(f"{anchor}.claude/hooks/", ".claude/hooks/")
     return out.replace('.sh"', ".sh").replace('.ps1"', ".ps1")
 
 
@@ -109,13 +110,15 @@ def _in_spelling(command: str, spelling: str) -> str:
 
 
 def _old_install(template: dict, spelling: str = "relative") -> dict:
-    """An older install's settings: every VCO command in `spelling`, the
-    user's own hooks beside them."""
+    """An older install's settings: every VCO command in `spelling` (shell form
+    when simulating a pre-v0.2.110 install), the user's own hooks beside them."""
     old = copy.deepcopy(template)
     for groups in old["hooks"].values():
         for g in groups:
             for h in g["hooks"]:
-                h["command"] = _in_spelling(h["command"], spelling)
+                full = hooks_settings.hook_command_text(h)
+                h.pop("args", None)
+                h["command"] = _in_spelling(full, spelling)
     old["hooks"].setdefault("Stop", []).append(
         {"hooks": [{"type": "command", "command": c} for c in USER_OWN]}
     )
@@ -127,28 +130,36 @@ def test_the_templates_hold_no_relative_hook_path(flavour: str) -> None:
     template = json.loads(TEMPLATES[flavour].read_text(encoding="utf-8"))
     commands = _commands(template["hooks"])
     assert len(commands) >= 40
-    for command in commands:
-        assert _relative_hook_paths(command) == [], command
-        assert vco_hook_script_identity(command), f"not recognised as a VCO hook: {command}"
-        # The shipped form is a fixed point of the rewrite.
-        assert hooks_settings.anchor_hook_command(command) == command
+    for groups in template["hooks"].values():
+        for g in groups:
+            for h in g.get("hooks", []):
+                command = hooks_settings.hook_command_text(h)
+                assert _relative_hook_paths(command) == [], command
+                assert vco_hook_script_identity(h), f"not recognised as a VCO hook: {h}"
+                # The shipped form is a fixed point of the rewrite.
+                assert hooks_settings.anchor_hook_item(h) == h
 
 
 @pytest.mark.parametrize("flavour", sorted(TEMPLATES))
 def test_the_templates_carry_the_per_os_anchor_form(flavour: str) -> None:
-    """Linux/macOS ship the `:-.` fallback form (it resolves even when Claude
-    Code provides neither the substitution nor the env var); Windows ships the
-    EXACT placeholder (`:-` is POSIX-only and breaks under the PowerShell
-    shell fallback)."""
+    """Linux/macOS ship the `:-.` fallback form in shell mode (it resolves even
+    when Claude Code provides neither the substitution nor the env var); Windows
+    ships exec form with the EXACT plain-string placeholder (`:-` is POSIX-only
+    and exec form performs no shell quote-stripping)."""
     template = json.loads(TEMPLATES[flavour].read_text(encoding="utf-8"))
     commands = _commands(template["hooks"])
     assert commands
-    for command in commands:
-        if flavour == "linux":
-            assert f'"{ANCHOR_FALLBACK}' in command, command
-        else:
-            assert f'"{ANCHOR_EXACT}' in command, command
-            assert ":-" not in command, "PowerShell cannot expand a POSIX :- default"
+    for groups in template["hooks"].values():
+        for g in groups:
+            for h in g.get("hooks", []):
+                command = hooks_settings.hook_command_text(h)
+                if flavour == "linux":
+                    assert f'"{ANCHOR_FALLBACK}' in command, command
+                else:
+                    assert hooks_settings.is_exec_form(h), h
+                    assert any(a.startswith(ANCHOR_EXACT) for a in h["args"]), h
+                    assert all('"' not in a for a in h["args"]), h
+                    assert ":-" not in command, "PowerShell / exec form cannot expand a POSIX :- default"
 
 
 @pytest.mark.parametrize("flavour", sorted(TEMPLATES))

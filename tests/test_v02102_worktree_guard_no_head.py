@@ -264,8 +264,10 @@ _V02100 = REPO_ROOT / "tests" / "fixtures" / "settings_templates_v0.2.100"
 
 
 def _guard_hooks(doc: dict) -> list[dict]:
+    from vco_lib import hooks_settings
+
     return [h for g in doc["hooks"].get("WorktreeCreate", []) for h in g.get("hooks", [])
-            if "worktree-guard" in h.get("command", "")]
+            if "worktree-guard" in hooks_settings.hook_command_text(h)]
 
 
 @pytest.mark.parametrize("os_name", sorted(_TEMPLATES))

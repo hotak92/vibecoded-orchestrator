@@ -736,11 +736,13 @@ _TEMPLATES = {"linux": _REPO / "templates" / "settings.json.linux.template",
 
 
 def _reap_events(doc: dict) -> dict[str, list]:
+    from vco_lib.hooks_settings import hook_command_text
+
     out: dict[str, list] = {}
     for event, groups in doc.get("hooks", {}).items():
         for g in groups:
             for h in g.get("hooks", []):
-                if "session-worktree-reap." in h.get("command", ""):
+                if "session-worktree-reap." in hook_command_text(h):
                     out.setdefault(event, []).append(g.get("matcher"))
     return out
 

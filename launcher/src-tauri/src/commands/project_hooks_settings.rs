@@ -2993,4 +2993,130 @@ mod tests {
         enable_hook(&f.db, &f.pid, "SessionStart", RESUME, HUB).await.unwrap();
         assert_eq!(f.json(), before);
     }
+
+    // ─── v0.2.110 (lane HOOKEXEC): Windows exec-form hooks (`args: string[]`) ──
+
+    const WIN_EXEC_SETTINGS: &str = r#"{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-NonInteractive",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start-ensure-hub.ps1"
+            ],
+            "timeout": 5,
+            "async": true
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-NonInteractive",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/context-size-check.ps1"
+            ],
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-NonInteractive",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start-ensure-hub.ps1"
+            ],
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ]
+  }
+}
+"#;
+
+    const WIN_HUB_CMD: &str = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start-ensure-hub.ps1";
+    const WIN_CTX_CMD: &str = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ${CLAUDE_PROJECT_DIR}/.claude/hooks/context-size-check.ps1";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn exec_form_windows_hooks_disable_and_enable_byte_for_byte() {
+        let f = Fixture::with_settings(WIN_EXEC_SETTINGS);
+        let before = f.raw();
+
+        let view = effective_hooks_view(&f.db, &f.pid).await.unwrap();
+        assert!(view.settings_readable);
+        assert!(view.skipped.is_empty(), "skipped: {:?}", view.skipped);
+        assert_eq!(view.hooks.len(), 2, "two distinct hooks (hub unit folded): {:?}", view.hooks);
+        let ctx_row = view.hooks.iter().find(|h| h.command == WIN_CTX_CMD).expect("context-size-check");
+        assert_eq!(ctx_row.state, HookState::Active);
+
+        // Disabling one exec-form hook leaves its same-group sibling untouched.
+        disable_hook(&f.db, &f.pid, "SessionStart", "startup", WIN_CTX_CMD)
+            .await
+            .expect("disable exec-form hook");
+        let after_disable = f.json();
+        let startup_hooks = after_disable["hooks"]["SessionStart"][0]["hooks"].as_array().unwrap();
+        assert_eq!(startup_hooks.len(), 1, "sibling hook must stay");
+        assert_eq!(
+            startup_hooks[0]["args"].as_array().unwrap().last().unwrap(),
+            "${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start-ensure-hub.ps1"
+        );
+
+        // Re-enabling restores the exact exec-form JSON byte-for-byte.
+        enable_hook(&f.db, &f.pid, "SessionStart", "startup", WIN_CTX_CMD)
+            .await
+            .expect("enable exec-form hook");
+        assert_eq!(f.raw(), before, "exec-form disable/enable round-trip must be byte-for-byte");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn exec_form_sibling_unit_toggles_and_matches_legacy_shell_mirror_rows() {
+        let f = Fixture::with_settings(WIN_EXEC_SETTINGS);
+        let before = f.raw();
+        // Seed a legacy v0.2.109 shell-form mirror row: effective_hooks_view must
+        // match it to the active exec-form entry via hook_command_key (no orphan!).
+        let legacy_ctx = r#"powershell -NoProfile -ExecutionPolicy Bypass -File "${CLAUDE_PROJECT_DIR}/.claude/hooks/context-size-check.ps1""#;
+        f.db.register_project_hook(
+            &f.pid, "SessionStart", "startup", legacy_ctx, "bundled", None, Some(2000), &serde_json::json!({}),
+        )
+        .unwrap();
+
+        let view = effective_hooks_view(&f.db, &f.pid).await.unwrap();
+        assert!(
+            !view.hooks.iter().any(|h| h.state == HookState::Orphan),
+            "legacy shell-form mirror row must match active exec-form hook, not render as orphan: {:?}",
+            view.hooks
+        );
+        let hub_row = view.hooks.iter().find(|h| h.command == WIN_HUB_CMD).expect("hub row");
+        assert_eq!(hub_row.unit_matchers, vec![RESUME.to_string()]);
+
+        disable_hook(&f.db, &f.pid, "SessionStart", "startup", WIN_HUB_CMD).await.unwrap();
+        let view = effective_hooks_view(&f.db, &f.pid).await.unwrap();
+        let hub_row = view.hooks.iter().find(|h| h.command == WIN_HUB_CMD).expect("disabled hub row");
+        assert_eq!(hub_row.state, HookState::Disabled);
+        assert_eq!(hub_row.unit_matchers, vec![RESUME.to_string()]);
+
+        enable_hook(&f.db, &f.pid, "SessionStart", "startup", WIN_HUB_CMD).await.unwrap();
+        assert_eq!(f.raw(), before, "sibling exec-form round-trip must be byte-for-byte");
+    }
 }

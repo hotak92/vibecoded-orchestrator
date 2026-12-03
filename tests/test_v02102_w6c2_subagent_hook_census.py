@@ -899,8 +899,10 @@ def test_suggest_hook_retired_and_upgrades_scrub_it(os_name: str) -> None:
 
 
 def _hooks_for(doc: dict, event: str, stem: str) -> list[tuple[str, dict]]:
+    from vco_lib.hooks_settings import hook_command_text
+
     return [(g.get("matcher", ""), h) for g in doc["hooks"].get(event, [])
-            for h in g["hooks"] if stem in h.get("command", "")]
+            for h in g["hooks"] if stem in hook_command_text(h)]
 
 
 @pytest.mark.parametrize("os_name", sorted(TEMPLATES))

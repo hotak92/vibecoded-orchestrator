@@ -53,6 +53,9 @@ _BASH_GUARD_RE = re.compile(
 _SCRIPT_RE = re.compile(r"\.claude/hooks/([A-Za-z0-9._-]+)\.(?:sh|ps1)")
 
 
+from vco_lib.hooks_settings import hook_command_text  # noqa: E402
+
+
 def _load(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -66,7 +69,7 @@ def _registration_identity(event: str, matcher, hook: dict) -> tuple:
     a normalised fingerprint so an inline hook present on one side but not the
     other is still caught.
     """
-    command = hook.get("command", "")
+    command = hook_command_text(hook)
     m = _SCRIPT_RE.search(command)
     if m:
         # Script hooks share a basename stem across .sh / .ps1 — the
@@ -143,7 +146,7 @@ class WindowsGuardValidityTests(unittest.TestCase):
         # invocation OR a cmd-valid inline command — never a bash construct.
         data = _load(WINDOWS)
         for event, matcher, hook in _iter_registrations(data):
-            cmd = hook.get("command", "")
+            cmd = hook_command_text(hook)
             if _SCRIPT_RE.search(cmd):
                 self.assertIn(
                     "powershell",
@@ -199,7 +202,7 @@ class SettingsTemplateStructuralParityTests(unittest.TestCase):
         def inline_counts(data):
             counts: dict = {}
             for e, m, h in _iter_registrations(data):
-                if _SCRIPT_RE.search(h.get("command", "")):
+                if _SCRIPT_RE.search(hook_command_text(h)):
                     continue
                 key = (e, m, h.get("if"))
                 counts[key] = counts.get(key, 0) + 1

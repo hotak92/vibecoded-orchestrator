@@ -267,6 +267,12 @@ from vco_lib.weaviate_raft_guard import CID_INDEX_MISSING as CID_WEAVIATE_INDEX_
 from vco_lib.weaviate_raft_guard import CID_REPLAY_EXPOSED as CID_WEAVIATE_REPLAY_EXPOSED  # noqa: E402
 from vco_lib.weaviate_raft_guard import CID_UNCAPPED as CID_WEAVIATE_UNCAPPED  # noqa: E402
 
+#: v0.2.110 (lane HOOKEXEC): Claude Code version is below 2.1.139, which
+#: introduced exec-form hooks (``args: string[]``). An older client ignores
+#: ``args`` and spawns bare ``powershell.exe`` with no arguments, hanging every
+#: Windows hook until its timeout. Doctor-owned and self-resolving.
+CID_CLAUDE_CODE_BELOW_MIN = "claude_code_below_min_version"
+
 #: condition_ids the DOCTOR owns END-TO-END: it detects them AND emits them.
 #: A cid another component owns (``launcher_binary_stale``) is REPORTED by the
 #: doctor but emitted by its owner — re-emitting it here would fork its
@@ -278,7 +284,7 @@ DOCTOR_OWNED_CIDS: tuple[str, ...] = (
     CID_INSTALL_MARKER_UNBACKED, CID_FORMER_LAUNCHER_CLI,
     CID_COMPOSE_OVERRIDE_PAIR_DIVERGED, CID_PLAYWRIGHT_BROWSER_MISSING,
     CID_KG_PRIMARY_SHARED, CID_WEAVIATE_INDEX_MISSING, CID_WEAVIATE_REPLAY_EXPOSED,
-    CID_WEAVIATE_UNCAPPED,
+    CID_WEAVIATE_UNCAPPED, CID_CLAUDE_CODE_BELOW_MIN,
 )
 
 #: Doctor-owned cids the doctor also RESOLVES when its own probe reports OK.
@@ -291,7 +297,7 @@ DOCTOR_SELF_RESOLVING_CIDS: tuple[str, ...] = (
     CID_CODE_EMBED_IMAGE_STALE, CID_GATEWAY_UNRUNNABLE,
     CID_COMPOSE_OVERRIDE_PAIR_DIVERGED, CID_PLAYWRIGHT_BROWSER_MISSING,
     CID_KG_PRIMARY_SHARED, CID_WEAVIATE_INDEX_MISSING, CID_WEAVIATE_REPLAY_EXPOSED,
-    CID_WEAVIATE_UNCAPPED,
+    CID_WEAVIATE_UNCAPPED, CID_CLAUDE_CODE_BELOW_MIN,
 )
 
 #: Env override for the free-space floor, in GiB (float). Default
@@ -496,6 +502,23 @@ class DoctorResolvers:
     #: raft / memory-cap probes run from a described Weaviate, no service.
     weaviate_raft_scan: Optional[Callable[[Path], Any]] = None
     weaviate_mem_cap: Optional[Callable[[], Any]] = None
+    #: () -> raw ``claude --version`` string or None (v0.2.110, lane HOOKEXEC).
+    #: Injected so the minimum-version probe never shells out to a real CLI.
+    claude_version: Optional[Callable[[], Optional[str]]] = None
+    #: Platform tag (``"win32"``, ``"linux"``, ``"darwin"``). Defaults to
+    #: ``sys.platform``; injected so Windows-only version gating is testable
+    #: on Linux/macOS CI.
+    platform_name: Optional[str] = None
+
+    def resolve_claude_version(self) -> Optional[str]:
+        if self.claude_version is not None:
+            return self.claude_version()
+        from vco_lib import claude_cli as _cc  # noqa: PLC0415
+
+        return _cc.probe_claude_version()
+
+    def resolve_platform_name(self) -> str:
+        return self.platform_name if self.platform_name is not None else sys.platform
 
     def resolve_weaviate_raft_scan(self, folder: Path):
         from vco_lib import weaviate_raft_guard as _rg  # noqa: PLC0415
@@ -1435,6 +1458,108 @@ def probe_rl_telemetry_loss(folder: Path, res: DoctorResolvers, ctx: dict) -> li
                 "pending_files": pending_files,
                 "pending_oldest_ms": pending_oldest_ms,
                 "not_counted": "hook search killed by its timeout before sending",
+            },
+        )
+    ]
+
+
+def probe_claude_code_version(
+    folder: Path, res: DoctorResolvers, ctx: dict,
+) -> list[Finding]:
+    """Verify Claude Code supports exec-form command hooks (>= 2.1.139).
+
+    v0.2.110 (lane HOOKEXEC): VCO's Windows settings template registers every
+    hook in Claude Code's exec form (``"command": "powershell.exe"``,
+    ``"args": [...]``) so hooks spawn PowerShell directly without a Git Bash
+    shell hop. Exec form was introduced in Claude Code 2.1.139; an older
+    client ignores ``args``, spawns bare ``powershell.exe`` with no arguments,
+    and hangs until each hook's timeout.
+
+    Gated to Windows (``platform_name == "win32"``) OR any project whose
+    settings files declare an exec-form hook: on Linux/macOS VCO's shipped
+    template stays in shell form, so non-Windows users without exec-form
+    hooks are never flagged.
+    """
+    from vco_lib import claude_cli as _cc  # noqa: PLC0415
+
+    plat = res.resolve_platform_name()
+    uses_exec_form = plat == "win32" or _cc.has_exec_form_hooks(folder)
+    if not uses_exec_form:
+        return [
+            Finding(
+                probe="claude_code_version",
+                status=STATUS_OK,
+                summary="exec-form hooks not in use on this platform",
+                detail={"platform": plat, "min_version": _cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION},
+            )
+        ]
+
+    envelope = ctx.get("bootstrap_envelope")
+    version_text: Optional[str] = None
+    if isinstance(envelope, dict):
+        sys_block = envelope.get("system")
+        if isinstance(sys_block, dict):
+            cli_block = sys_block.get("claude_cli")
+            if isinstance(cli_block, dict) and isinstance(cli_block.get("version"), str):
+                version_text = cli_block["version"]
+    if version_text is None:
+        version_text = res.resolve_claude_version()
+
+    parsed = _cc.parse_claude_version(version_text)
+    if parsed is None:
+        return [
+            Finding(
+                probe="claude_code_version",
+                status=STATUS_UNKNOWN,
+                summary=(
+                    "Claude Code CLI version could not be determined; exec-form "
+                    f"hooks require Claude Code >= {_cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION}"
+                ),
+                detail={"min_version": _cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION},
+            )
+        ]
+
+    installed_str = f"{parsed[0]}.{parsed[1]}.{parsed[2]}"
+    if parsed >= _cc.MIN_EXEC_FORM_CLAUDE_CODE_TUPLE:
+        return [
+            Finding(
+                probe="claude_code_version",
+                status=STATUS_OK,
+                condition_id=CID_CLAUDE_CODE_BELOW_MIN,
+                summary=(
+                    f"Claude Code {installed_str} supports exec-form hooks "
+                    f"(minimum {_cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION})"
+                ),
+                detail={
+                    "installed_version": installed_str,
+                    "min_version": _cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION,
+                },
+            )
+        ]
+
+    return [
+        Finding(
+            probe="claude_code_version",
+            status=STATUS_PROBLEM,
+            summary=(
+                f"Claude Code {installed_str} is below the minimum "
+                f"{_cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION} required for exec-form "
+                "hooks (`args: string[]`): an older client ignores `args` and "
+                "spawns bare `powershell.exe` with no arguments, hanging every "
+                "Windows hook until its timeout"
+            ),
+            fix=FIX_DEFER,
+            condition_id=CID_CLAUDE_CODE_BELOW_MIN,
+            command=(
+                "# Upgrade Claude Code to >= "
+                f"{_cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION} (then restart VS Code / CLI):\n"
+                "claude update\n"
+                "# Or, if installed via npm:\n"
+                "npm install -g @anthropic-ai/claude-code@latest"
+            ),
+            detail={
+                "installed_version": installed_str,
+                "min_version": _cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION,
             },
         )
     ]
@@ -5063,6 +5188,11 @@ PROBES: dict = {
     # count, total size and oldest age. No registered condition (VCO's own
     # SessionStart sweep cleans it; the count is reported, not graded).
     "scratch_dir": (probe_scratch_dir, (SCOPE_FULL,)),
+    # v0.2.110 (lane HOOKEXEC): full-only — checks Claude Code >= 2.1.139 on
+    # Windows (or whenever settings.json declares exec-form hooks). Reuses
+    # bootstrap_envelope's claude_cli version when injected; no-op on POSIX
+    # projects without exec-form hooks.
+    "claude_code_version": (probe_claude_code_version, (SCOPE_FULL,)),
 }
 
 
@@ -5631,6 +5761,29 @@ def _former_launcher_cli_entry(finding: Finding):
     )
 
 
+def _claude_code_version_entry(finding: Finding):
+    from vco_lib.deferral_report import DeferralEntry
+
+    return DeferralEntry(
+        condition_id=CID_CLAUDE_CODE_BELOW_MIN,
+        title="Claude Code is below 2.1.139 — Windows exec-form hooks will hang",
+        detected=finding.summary,
+        why_deferred=(
+            "Upgrading Claude Code changes the user's global installation, so "
+            "VCO never does it unattended. Since v0.2.110 VCO registers "
+            "Windows hooks in Claude Code's exec form (`command` + `args`, "
+            "introduced in Claude Code 2.1.139) to avoid spawning Git Bash "
+            "for every hook. An older Claude Code ignores `args` and spawns "
+            "bare `powershell.exe`, which hangs until each hook's timeout. "
+            "This entry clears itself on the first run after Claude Code is "
+            "upgraded to >= 2.1.139."
+        ),
+        command_to_apply=finding.command,
+        severity="critical",
+        kg_node_refs=["docs/CLAUDE_CODE_COMPATIBILITY.md"],
+    )
+
+
 _ENTRY_BUILDERS: dict = {
     CID_NPX_MISSING: _npx_entry,
     CID_DISK_SPACE_LOW: _disk_space_entry,
@@ -5647,6 +5800,7 @@ _ENTRY_BUILDERS: dict = {
     CID_WEAVIATE_INDEX_MISSING: _weaviate_entry,
     CID_WEAVIATE_REPLAY_EXPOSED: _weaviate_entry,
     CID_WEAVIATE_UNCAPPED: _weaviate_entry,
+    CID_CLAUDE_CODE_BELOW_MIN: _claude_code_version_entry,
 }
 
 

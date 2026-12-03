@@ -69,11 +69,15 @@ EXPECTED_TIMEOUTS = {
 TIMED = sorted(EXPECTED_TIMEOUTS)
 
 
+from vco_lib.hooks_settings import hook_command_text  # noqa: E402
+
+
 def _load(p: Path) -> dict:
     return json.loads(p.read_text(encoding="utf-8"))
 
 
-def _stem(cmd: str) -> str:
+def _stem(h: dict | str) -> str:
+    cmd = hook_command_text(h)
     m = re.search(r"\.claude/hooks/([A-Za-z0-9_-]+)\.(?:sh|ps1)", cmd)
     assert m, cmd
     return m.group(1)
@@ -96,7 +100,7 @@ def _matches(matcher: str, tool: str) -> bool:
 class TestOneProcessPerHook:
     def test_each_script_at_most_once_per_event_and_matcher(self, tpl):
         cnt = collections.Counter(
-            (ev, m, _stem(h["command"])) for ev, m, h in _registrations(_load(tpl)))
+            (ev, m, _stem(h)) for ev, m, h in _registrations(_load(tpl)))
         dups = {k: v for k, v in cnt.items() if v > 1}
         assert not dups, f"registered more than once: {dups}"
 
@@ -104,20 +108,20 @@ class TestOneProcessPerHook:
                                       "Write", "Grep", "Agent", "WebFetch"])
     def test_a_tool_call_starts_each_hook_at_most_once(self, tpl, tool):
         cnt = collections.Counter(
-            _stem(h["command"]) for ev, m, h in _registrations(_load(tpl))
+            _stem(h) for ev, m, h in _registrations(_load(tpl))
             if ev == "PreToolUse" and _matches(m, tool))
         assert all(v == 1 for v in cnt.values()), cnt
 
     def test_no_if_rule_left_on_the_collapsed_groups(self, tpl):
         for ev, m, h in _registrations(_load(tpl)):
-            if _stem(h["command"]) in ("pre-bash-context-inject", "wait-guard") \
+            if _stem(h) in ("pre-bash-context-inject", "wait-guard") \
                     and m != "Read":
                 assert "if" not in h, (ev, m, h)
 
     def test_bash_call_hook_count(self, tpl):
         """The measured call started 53–56 processes; it now starts one per
         hook registered for Bash (5)."""
-        stems = sorted(_stem(h["command"]) for ev, m, h in _registrations(_load(tpl))
+        stems = sorted(_stem(h) for ev, m, h in _registrations(_load(tpl))
                        if ev == "PreToolUse" and _matches(m, "Bash"))
         assert stems == sorted(["pre-vercel-token-guard", "lean-ctx-rewrite",
                                 "pre-bash-context-inject", "wait-guard",
@@ -125,14 +129,14 @@ class TestOneProcessPerHook:
 
     def test_timeouts(self, tpl):
         for ev, m, h in _registrations(_load(tpl)):
-            stem = _stem(h["command"])
+            stem = _stem(h)
             if stem in EXPECTED_TIMEOUTS:
                 assert h.get("timeout") == EXPECTED_TIMEOUTS[stem], (ev, m, stem)
 
 
 def test_linux_and_windows_register_the_same_shape():
     def sig(doc):
-        return [(ev, m, _stem(h["command"]), h.get("timeout"), h.get("if"))
+        return [(ev, m, _stem(h), h.get("timeout"), h.get("if"))
                 for ev, m, h in _registrations(doc)]
     assert sig(_load(LINUX)) == sig(_load(WINDOWS))
 
@@ -150,7 +154,7 @@ def test_bundle_update_reshapes_an_installed_file(os_, release):
     merged = smart_merge_settings(user, tpl)
 
     def sig(doc):
-        return sorted((ev, m, h["command"], h.get("timeout"), h.get("if"))
+        return sorted((ev, m, hook_command_text(h), h.get("timeout"), h.get("if"))
                       for ev, m, h in _registrations(doc))
     assert sig(merged) == sig(tpl)
 
@@ -169,7 +173,7 @@ def test_reshape_rows_are_live():
                 continue
             shipped = [h for ev, m, h in _registrations(doc)
                        if ev == r.event and m == r.matcher
-                       and f"/{r.target}" in h["command"]]
+                       and f"/{r.target}" in hook_command_text(h)]
             assert shipped, r
             for h in shipped:
                 assert not r.matches(r.event, r.matcher, h), (r, h)

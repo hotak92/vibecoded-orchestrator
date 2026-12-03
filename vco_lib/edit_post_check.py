@@ -259,8 +259,7 @@ def registered_for(checker_name: str, tool_name: str, project_root: str) -> Opti
             if not isinstance(group, dict) or not _matcher_selects(group.get("matcher"), tool_name):
                 continue
             for hook in group.get("hooks") or []:
-                cmd = hook.get("command") if isinstance(hook, dict) else None
-                if isinstance(cmd, str) and vco_hook_script_identity(cmd) in checker.scripts:
+                if isinstance(hook, dict) and vco_hook_script_identity(hook) in checker.scripts:
                     return True
     if unreadable:
         return None
