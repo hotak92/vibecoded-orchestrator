@@ -351,7 +351,8 @@ export function moduleActionForKind(
  *
  * `kindOverride` deliberately carries the neutral catalog-kind value
  * ('available'), not literal display text — each surface already owns its
- * own kind → text mapping (`badgeFor` in +page.svelte, `statusLabel` in
+ * own kind → text mapping (`homeStatusLabel` in home-catalog-view.ts for the
+ * Home page, `statusLabel` in
  * RightSidebar.svelte) and should keep using it for every kind, this one
  * included, rather than this helper duplicating either surface's copy.
  *
