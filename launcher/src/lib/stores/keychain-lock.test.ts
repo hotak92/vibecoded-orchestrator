@@ -74,6 +74,26 @@ describe('refreshKeychainLock — the probe drives the banner', () => {
     expect(view.offerUnlock).toBe(false);
   });
 
+  it('a still-locked poll preserves the unlock failure until a real unlock', async () => {
+    const m = await freshStore();
+    handler = (cmd) => {
+      if (cmd === 'keychain_lock_status') return LOCKED;
+      throw new Error('prompt dismissed');
+    };
+    await m.refreshKeychainLock();
+    expect(await m.unlockKeychain()).toBe(false);
+    expect(get(m.keychainLock).error).toContain('prompt dismissed');
+
+    await m.refreshKeychainLock();
+    expect(get(m.keychainLock).state).toBe('locked');
+    expect(get(m.keychainLock).error).toContain('prompt dismissed');
+
+    handler = () => UNLOCKED;
+    await m.refreshKeychainLock();
+    expect(get(m.keychainLock).state).toBe('unlocked');
+    expect(get(m.keychainLock).error).toBeNull();
+  });
+
   it('a failed probe keeps the last known state (never cries locked on unknown)', async () => {
     const m = await freshStore();
     handler = () => LOCKED;
@@ -131,6 +151,58 @@ describe('unlockKeychain — the button asks the OS, then re-checks', () => {
     const ok = await m.unlockKeychain();
     expect(ok).toBe(false);
     expect(get(m.keychainLock).state).toBe('locked');
+  });
+
+  it('a poll during unlock neither invokes the probe nor hides the banner', async () => {
+    const m = await freshStore();
+    let release: (v: unknown) => void = () => {};
+    handler = (cmd) => {
+      if (cmd === 'keychain_lock_status') return LOCKED;
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    };
+    await m.refreshKeychainLock();
+    const unlock = m.unlockKeychain();
+    await m.refreshKeychainLock();
+
+    expect(get(m.keychainLock).unlocking).toBe(true);
+    expect(get(m.keychainLock).state).toBe('locked');
+    expect(get(m.keychainLock).offerUnlock).toBe(true);
+    expect(calls.filter((c) => c.cmd === 'keychain_lock_status')).toHaveLength(1);
+
+    release(LOCKED);
+    expect(await unlock).toBe(false);
+  });
+
+  it('a probe that started before unlock cannot overwrite the in-flight state', async () => {
+    const m = await freshStore();
+    let answerPoll: (v: unknown) => void = () => {};
+    let releaseUnlock: (v: unknown) => void = () => {};
+    // Seed the known locked state without using the deferred probe.
+    handler = () => LOCKED;
+    await m.refreshKeychainLock();
+    handler = (cmd) => {
+      if (cmd === 'keychain_lock_status') {
+        return new Promise((resolve) => {
+          answerPoll = resolve;
+        });
+      }
+      return new Promise((resolve) => {
+        releaseUnlock = resolve;
+      });
+    };
+
+    const poll = m.refreshKeychainLock();
+    const unlock = m.unlockKeychain();
+    answerPoll({ state: 'unknown', offerUnlock: false, platform: 'linux' });
+    await poll;
+    expect(get(m.keychainLock).unlocking).toBe(true);
+    expect(get(m.keychainLock).state).toBe('locked');
+    expect(get(m.keychainLock).offerUnlock).toBe(true);
+
+    releaseUnlock(LOCKED);
+    expect(await unlock).toBe(false);
   });
 
   it('concurrent clicks are guarded — one OS dialog at a time', async () => {

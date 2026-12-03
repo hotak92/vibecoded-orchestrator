@@ -44,8 +44,9 @@ Every sanctioned resolver walks the SAME chain, in this order:
    copy — resume it in the launcher instead.
    When the hub cannot read the keychain it answers **503**, never a
    404, with one of three codes: `keychain_locked` (the login keychain
-   is locked — click **Unlock keychain** in the launcher's banner, or
-   unlock it from your desktop's Passwords app, then retry),
+   is locked — on Linux, click **Unlock keychain** in the launcher's banner or
+   use your desktop's Passwords app; on macOS, unlock it in Keychain Access;
+   then retry),
    `keychain_error` (a per-key read failed),
    or `keychain_unavailable` (v0.2.102: a keychain operation timed out
    or the hub's keychain worker is stuck on an unresponsive Secret

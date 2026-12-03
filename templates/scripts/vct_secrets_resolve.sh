@@ -49,9 +49,9 @@
 #                   hub.token.<id> required / wrong project),
 #                   6=keychain locked/unreadable (hub 503 keychain_locked
 #                   or keychain_error — the OS keychain is locked or a
-#                   per-key read failed; click Unlock keychain in the
-#                   launcher, or unlock it from your desktop's Passwords
-#                   app, then retry),
+#                   per-key read failed; on Linux, click Unlock keychain
+#                   in the launcher or use your desktop's Passwords app;
+#                   on macOS, use Keychain Access; then retry),
 #                   7=secret store UNAVAILABLE — retryable (v0.2.102): the
 #                   hub is running but did not answer in time (read
 #                   timeout, dropped connection, a 5xx) or its keychain
@@ -899,11 +899,11 @@ read_key_hub_env() {
             code503=$(json_extract "$body" '.error.code')
             case "$code503" in
                 keychain_locked)
-                    err "hub could not read the OS keychain for $key (project $pid): the login keychain is locked — click Unlock keychain in the launcher, or unlock it from your desktop's Passwords app, then retry."
+                    err "hub could not read the OS keychain for $key (project $pid): the login keychain is locked — on Linux, click Unlock keychain in the launcher or unlock it from your desktop's Passwords app; on macOS, unlock it in Keychain Access; then retry."
                     return 6
                     ;;
                 keychain_error)
-                    err "hub could not read the OS keychain for $key (project $pid): a per-key keychain read failed (the key may exist but is currently unreadable) — click Unlock keychain in the launcher, or unlock it from your desktop's Passwords app, then retry."
+                    err "hub could not read the OS keychain for $key (project $pid): a per-key keychain read failed (the key may exist but is currently unreadable) — on Linux, click Unlock keychain in the launcher or unlock it from your desktop's Passwords app; on macOS, unlock it in Keychain Access; then retry."
                     return 6
                     ;;
                 keychain_unavailable)
@@ -1295,7 +1295,7 @@ Exit codes (non-zero = key ALSO missed the file store + project .env):
   3  key not active for this project
   4  key not found in hub response
   5  forbidden (hub refused the token on /env; scoped token required)
-  6  keychain locked/unreadable (hub 503; unlock login keychain / open launcher)
+  6  keychain locked/unreadable (Linux: Unlock keychain in launcher; macOS: Keychain Access)
   7  secret store unavailable, retryable (the hub is running but did not answer
      in time, answered 5xx, or its keychain is temporarily unavailable; the
      key may exist — retry, do not add it again)

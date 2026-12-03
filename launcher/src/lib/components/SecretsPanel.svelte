@@ -679,7 +679,7 @@
                 {:else if badge === 'unknown'}
                   <span
                     class="badge badge-unknown"
-                    title="Could not read one of the stores (a locked OS keychain, or an unreadable ~/.vct-secrets). This is NOT the same as 'not set' — unlock the keychain (Unlock keychain in the launcher banner, or your desktop's Passwords app) and refresh before assuming the key is missing."
+                    title="Could not read one of the stores (a locked OS keychain, or an unreadable ~/.vct-secrets). This is NOT the same as 'not set' — on Linux, click Unlock keychain in the launcher banner or use your desktop's Passwords app; on macOS, unlock it in Keychain Access; then refresh before assuming the key is missing."
                   >
                     unknown
                   </span>

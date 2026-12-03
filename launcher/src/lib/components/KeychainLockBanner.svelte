@@ -3,15 +3,18 @@
   // keychain is LOCKED and secrets cannot be read. Mounted from the root
   // layout's shell-banners stack so it is visible on every page.
   //
-  // The **Unlock keychain** button asks the OS to unlock (Linux: Secret
-  // Service Unlock + Prompt on one D-Bus connection; macOS: the Keychain's
-  // own unlock dialog). The password is collected by the OS dialog only —
-  // never by this app. After a successful unlock the Rust command re-checks
-  // the lock state and the banner clears; the poll also clears it when the
-  // user unlocks elsewhere (the desktop's Passwords app, a re-login).
+  // The **Unlock keychain** button asks the OS to unlock through Secret
+  // Service Unlock + Prompt on one D-Bus connection. The password is collected
+  // by the OS dialog only — never by this app. After a successful unlock the
+  // Rust command re-checks the lock state and the banner clears; the poll also
+  // clears it when the user unlocks elsewhere (the desktop's Passwords app, a
+  // re-login).
   //
-  // Windows never sees this banner: Credential Manager has no lock concept,
-  // so `offerUnlock` is always false there (the Rust decision is the gate).
+  // This banner is Linux-only: macOS has no read-only lock probe here, so its
+  // diagnostics direct the user to Keychain Access instead of an unreachable
+  // button. Windows never sees it either: Credential Manager has no lock
+  // concept, so `offerUnlock` is always false there (the Rust decision gates
+  // both platforms).
 
   import { onMount, onDestroy } from 'svelte';
   import { keychainLock, refreshKeychainLock, unlockKeychain } from '$lib/stores/keychain-lock';
@@ -51,8 +54,8 @@
     {#if $keychainLock.error}
       <span class="error">
         Unlock did not complete: {$keychainLock.error}. You can also unlock it from your
-        desktop's Passwords app (e.g. Seahorse or Keychain Access) — this banner clears
-        once the store is readable.
+        desktop's Passwords app (e.g. Seahorse) — this banner clears once the store
+        is readable.
       </span>
     {/if}
   </div>

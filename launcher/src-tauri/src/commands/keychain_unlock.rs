@@ -18,10 +18,10 @@
 //!     connections fail with "Object does not exist"). Implemented by
 //!     `secrets::unlock_login_collection_interactive` over the shared
 //!     persistent session.
-//!   * macOS — an Interactive keychain read: macOS raises its OWN unlock
-//!     dialog when an interactive access hits a locked keychain. The Security
-//!     framework's `SecKeychainUnlock` would need the password itself, which
-//!     we must never handle; the OS-dialog path needs no new dependency.
+//!   * macOS — no read-only lock signal exists in this codebase (the non-Linux
+//!     probe is always UNKNOWN), so no launcher button is offered. Locked-store
+//!     hints direct macOS users to Keychain Access instead. Enabling a macOS
+//!     button requires a proven, non-prompting lock probe first.
 //!   * Windows — Credential Manager has no lock concept: never offered, and
 //!     the command refuses.
 //!
@@ -32,9 +32,6 @@
 use serde::Serialize;
 use tauri::command;
 use vct_launcher_core::secrets::{self, KeychainError};
-// The macOS OS-prompt path is the only user of these (cfg-gated below).
-#[cfg(target_os = "macos")]
-use vct_launcher_core::secrets::{CallContext, SecretScope};
 
 /// The platform arms the unlock offer knows about.
 // Each variant is constructed by `current_platform` on ITS OWN target (and
@@ -72,16 +69,18 @@ pub fn current_platform() -> Platform {
 /// THE offer decision (pure, unit-tested): offer the Unlock keychain button
 /// iff the store is DEFINITELY locked AND the platform has an unlock mechanism.
 ///
-///   * locked (`Some(true)`) on Linux/macOS → offer.
+///   * locked (`Some(true)`) on Linux → offer.
 ///   * unlocked (`Some(false)`) or UNKNOWN (`None`) → nothing: an unknown
 ///     state must not cry "locked" (the probe could not look — same honesty
 ///     rule as the hub's `keychain_locked` vs `keychain_unavailable` split).
+///   * macOS → NEVER offer until a real read-only lock probe exists; the old
+///     unconditional UNKNOWN probe made the button permanently unreachable.
 ///   * Windows (and any other platform) → NEVER offer: Credential Manager
 ///     has no lock concept.
 pub fn unlock_offer_decision(platform: Platform, locked: Option<bool>) -> bool {
     match platform {
-        Platform::Linux | Platform::Macos => locked == Some(true),
-        Platform::Windows | Platform::Other => false,
+        Platform::Linux => locked == Some(true),
+        Platform::Macos | Platform::Windows | Platform::Other => false,
     }
 }
 
@@ -120,64 +119,60 @@ pub fn status_from_probe(platform: Platform, locked: Option<bool>) -> KeychainLo
     }
 }
 
-/// macOS unlock: an Interactive read of a probe entry. macOS raises its own
-/// unlock dialog when an interactive access hits a locked keychain; a read
-/// that answers (hit OR genuine miss) proves the store is readable. The
-/// password never passes through this process.
-fn macos_unlock_via_os_prompt() -> Result<Option<bool>, KeychainError> {
-    #[cfg(target_os = "macos")]
-    {
-        match secrets::get_with_context(
-            SecretScope::Global,
-            "keychain_unlock_probe",
-            "probe",
-            CallContext::Interactive,
-        ) {
-            Ok(_) => Ok(Some(false)),
-            Err(KeychainError::Locked) => Ok(Some(true)),
-            Err(e) => Err(e),
+fn unsupported_unlock_message(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Macos => {
+            "macOS lock state has no read-only probe here — unlock it in Keychain Access, then retry"
         }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Err(KeychainError::Other(
-            "the macOS OS-prompt unlock path is macOS-only".into(),
-        ))
+        Platform::Linux | Platform::Windows | Platform::Other => {
+            "this platform's credential store has no supported unlock action"
+        }
     }
 }
 
 /// Probe the OS keychain lock state for the banner. Read-only, never prompts
 /// (the probe is two pure D-Bus reads on Linux; other platforms answer
-/// UNKNOWN). Cheap enough to poll.
-#[command]
-pub async fn keychain_lock_status() -> Result<KeychainLockStatus, String> {
-    let platform = current_platform();
-    let locked = secrets::probe_default_collection_locked();
+/// UNKNOWN). The synchronous probe runs on the blocking pool: it can queue
+/// behind an interactive unlock and must never park a Tokio async worker.
+async fn keychain_lock_status_with_probe<F>(
+    platform: Platform,
+    probe: F,
+) -> Result<KeychainLockStatus, String>
+where
+    F: FnOnce() -> Option<bool> + Send + 'static,
+{
+    let locked = tauri::async_runtime::spawn_blocking(probe)
+        .await
+        .map_err(|e| format!("keychain lock probe: blocking task join failed: {e}"))?;
     Ok(status_from_probe(platform, locked))
 }
 
-/// Ask the OS to unlock the keychain (the banner's button). Refuses on
-/// platforms with no lock concept — the SAME decision that hides the button,
-/// so a stale UI can never trigger an unlock where none exists. Returns the
-/// post-action status so the banner clears on success.
+#[command]
+pub async fn keychain_lock_status() -> Result<KeychainLockStatus, String> {
+    keychain_lock_status_with_probe(current_platform(), secrets::probe_default_collection_locked)
+        .await
+}
+
+/// Ask the OS to unlock the keychain (the banner's button). Refuses where no
+/// supported unlock action exists — the SAME decision that hides the button,
+/// so a stale UI can never trigger one. Returns the post-action status so the
+/// banner clears on success.
 #[command]
 pub async fn keychain_unlock() -> Result<KeychainLockStatus, String> {
     let platform = current_platform();
     // The offer decision is the gate: `Some(true)` asks "would this platform
-    // offer unlock if locked?" — false on Windows/Other, true on Linux/macOS.
+    // offer unlock if locked?" — true only on Linux, which has both a real
+    // lock probe and an OS-prompt unlock path.
     if !unlock_offer_decision(platform, Some(true)) {
-        return Err(
-            "this platform's credential store has no lock concept — nothing to unlock".into(),
-        );
+        return Err(unsupported_unlock_message(platform).into());
     }
     // The unlock can wait on a human at the OS dialog (up to the shared
     // connection's 120s prompt bound) — run it on the blocking pool, never on
     // a tokio async worker (the same rule as commands/blocking.rs).
     let result = tauri::async_runtime::spawn_blocking(move || match platform {
         Platform::Linux => secrets::unlock_login_collection_interactive(),
-        Platform::Macos => macos_unlock_via_os_prompt(),
-        Platform::Windows | Platform::Other => Err(KeychainError::Other(
-            "this platform's credential store has no lock concept — nothing to unlock".into(),
+        Platform::Macos | Platform::Windows | Platform::Other => Err(KeychainError::Other(
+            unsupported_unlock_message(platform).into(),
         )),
     })
     .await
@@ -197,27 +192,24 @@ mod tests {
     /// indeterminate probe must not cry "locked").
     #[test]
     fn unlock_offer_decision_matrix() {
-        // Linux + macOS: only a DEFINITE lock offers the button.
-        for platform in [Platform::Linux, Platform::Macos] {
+        // Linux: only a DEFINITE lock offers the button.
+        assert!(
+            unlock_offer_decision(Platform::Linux, Some(true)),
+            "Linux: locked must offer unlock"
+        );
+        for locked in [Some(false), None] {
             assert!(
-                unlock_offer_decision(platform, Some(true)),
-                "{platform:?}: locked must offer unlock"
-            );
-            assert!(
-                !unlock_offer_decision(platform, Some(false)),
-                "{platform:?}: unlocked must offer nothing"
-            );
-            assert!(
-                !unlock_offer_decision(platform, None),
-                "{platform:?}: unknown must offer nothing"
+                !unlock_offer_decision(Platform::Linux, locked),
+                "Linux: unlocked/unknown must offer nothing (locked={locked:?})"
             );
         }
-        // Windows (and any other platform): NEVER, whatever the probe says.
-        for platform in [Platform::Windows, Platform::Other] {
+        // macOS has no read-only lock probe in this codebase, so its banner
+        // button would be unreachable. Windows/Other have no lock concept.
+        for platform in [Platform::Macos, Platform::Windows, Platform::Other] {
             for locked in [Some(true), Some(false), None] {
                 assert!(
                     !unlock_offer_decision(platform, locked),
-                    "{platform:?} has no lock concept — must never offer (locked={locked:?})"
+                    "{platform:?} has no supported launcher unlock — must never offer (locked={locked:?})"
                 );
             }
         }
@@ -248,7 +240,7 @@ mod tests {
         assert_eq!(s.platform, "windows");
 
         let s = status_from_probe(Platform::Macos, Some(true));
-        assert!(s.offer_unlock);
+        assert!(!s.offer_unlock);
         assert_eq!(s.platform, "macos");
     }
 
@@ -260,7 +252,34 @@ mod tests {
         assert!(!unlock_offer_decision(Platform::Windows, Some(true)));
         assert!(!unlock_offer_decision(Platform::Other, Some(true)));
         assert!(unlock_offer_decision(Platform::Linux, Some(true)));
-        assert!(unlock_offer_decision(Platform::Macos, Some(true)));
+        assert!(!unlock_offer_decision(Platform::Macos, Some(true)));
+        assert!(unsupported_unlock_message(Platform::Macos).contains("Keychain Access"));
+    }
+
+    /// K-1: a synchronous D-Bus probe must run on the blocking pool, not on the
+    /// current-thread async executor. Thread identity makes this deterministic:
+    /// the old direct call runs on `async_thread`; spawn_blocking cannot.
+    #[test]
+    fn lock_status_probe_uses_the_blocking_pool() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("current-thread runtime");
+        let async_thread = std::thread::current().id();
+        let (probe_thread_tx, probe_thread_rx) = std::sync::mpsc::channel();
+        let status = runtime
+            .block_on(keychain_lock_status_with_probe(Platform::Linux, move || {
+                probe_thread_tx
+                    .send(std::thread::current().id())
+                    .expect("record probe thread");
+                Some(true)
+            }))
+            .expect("probe status");
+        assert_eq!(status.state, "locked");
+        assert_ne!(
+            probe_thread_rx.recv().expect("probe ran"),
+            async_thread,
+            "the synchronous probe must not occupy the async worker"
+        );
     }
 
     /// REGISTRATION PIN (the repo's established command-registration pattern,

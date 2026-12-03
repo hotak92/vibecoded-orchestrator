@@ -336,15 +336,37 @@ pub fn shutdown_keychain_connection() {
 ///
 /// Secret Service `Unlock` + `Prompt.Prompt` on the ONE shared persistent
 /// connection (`secrets_ss_connection::unlock_default_collection`), run on the
-/// keychain worker under the cross-process pace like every other op. The
-/// caller budget is `KEYCHAIN_INTERACTIVE_STUCK_AFTER` (150s) — it must outlast
-/// the shared connection's 120s prompt bound so a person typing a passphrase
-/// is never cut off by the 10s background op timeout. The OS dialog handles
-/// the password; nothing here reads, logs or stores it.
+/// keychain worker with its interactive caller budget. It deliberately does
+/// NOT hold the cross-process pace flock while a human answers the prompt:
+/// doing so stalls sibling processes' secret reads. A process sitting on the
+/// modal prompt generates no daemon traffic, so there is no burst to pace;
+/// ordinary non-interactive operations keep their cross-process pacing.
 ///
-/// The platform dispatch (macOS's own OS-prompt path, Windows's no-lock
-/// refusal) lives in the app crate's `commands::keychain_unlock`, beside the
-/// offer decision — this file stays the Linux chokepoint (K-3).
+/// The caller budget is `KEYCHAIN_INTERACTIVE_STUCK_AFTER` (150s) — it must
+/// outlast the shared connection's 120s prompt bound so a person typing a
+/// passphrase is never cut off by the 10s background op timeout. The OS dialog
+/// handles the password; nothing here reads, logs or stores it.
+///
+/// The platform dispatch (Windows's no-lock refusal and macOS's lack of a
+/// read-only lock probe) lives in the app crate's `commands::keychain_unlock`,
+/// beside the offer decision — this file stays the Linux chokepoint.
+#[cfg(target_os = "linux")]
+fn run_interactive_secret_service_unlock<F>(unlock: F) -> Result<Option<bool>, KeychainError>
+where
+    F: FnOnce() -> Result<(), crate::secrets_ss_connection::SsOpError> + Send + 'static,
+{
+    let result = crate::secrets_worker::run_keychain_with_timeout_ctx_within(
+        CallContext::Interactive,
+        crate::secrets_worker::KEYCHAIN_INTERACTIVE_STUCK_AFTER,
+        unlock,
+    );
+    match result {
+        Ok(Ok(())) => Ok(probe_default_collection_locked()),
+        Ok(Err(e)) => Err(KeychainError::Other(format!("keychain unlock: {e}"))),
+        Err(to) => Err(KeychainError::Other(format!("keychain unlock: {to}"))),
+    }
+}
+
 pub fn unlock_login_collection_interactive() -> Result<Option<bool>, KeychainError> {
     // Hermeticity (mirrors the lock probe): the thread-local mock store cannot
     // be locked, and a mocked test must never reach the host's real daemon.
@@ -354,20 +376,9 @@ pub fn unlock_login_collection_interactive() -> Result<Option<bool>, KeychainErr
     }
     #[cfg(target_os = "linux")]
     {
-        let result = crate::secrets_worker::run_keychain_with_timeout_ctx_within(
-            CallContext::Interactive,
-            crate::secrets_worker::KEYCHAIN_INTERACTIVE_STUCK_AFTER,
-            || {
-                crate::secrets_worker::with_cross_process_pace(|| {
-                    crate::secrets_ss_connection::unlock_default_collection()
-                })
-            },
-        );
-        match result {
-            Ok(Ok(())) => Ok(probe_default_collection_locked()),
-            Ok(Err(e)) => Err(KeychainError::Other(format!("keychain unlock: {e}"))),
-            Err(to) => Err(KeychainError::Other(format!("keychain unlock: {to}"))),
-        }
+        run_interactive_secret_service_unlock(
+            crate::secrets_ss_connection::unlock_default_collection,
+        )
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -911,6 +922,11 @@ pub enum CallContext {
     Background,
 }
 
+/// The ONE Rust source for the locked-keychain remedy. The hub imports this
+/// constant so its 503 and `KeychainError::Locked` cannot drift. The launcher
+/// button is Linux-only: macOS has no read-only lock probe here.
+pub const KEYCHAIN_LOCKED_REMEDY: &str = "on Linux, click Unlock keychain in the launcher or unlock it from your desktop's Passwords app; on macOS, unlock it in Keychain Access; then retry";
+
 /// A keychain access outcome that distinguishes a LOCKED store from every
 /// other failure, so callers (and the hub `/env` route) can surface honest
 /// states — `keychain_locked` vs `keychain_error` vs the ordinary
@@ -936,11 +952,9 @@ pub enum KeychainError {
 impl std::fmt::Display for KeychainError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            KeychainError::Locked => write!(
-                f,
-                "OS keychain is locked — click Unlock keychain in the launcher, \
-                 or unlock it from your desktop's Passwords app, then retry"
-            ),
+            KeychainError::Locked => {
+                write!(f, "OS keychain is locked — {KEYCHAIN_LOCKED_REMEDY}")
+            }
             KeychainError::Other(detail) => write!(f, "{}", detail),
         }
     }
@@ -4246,9 +4260,12 @@ mod tests {
     /// `Other` variant carries its detail verbatim.
     #[test]
     fn keychain_error_display_is_honest() {
-        assert!(KeychainError::Locked
-            .to_string()
-            .contains("keychain is locked"));
+        let rendered = KeychainError::Locked.to_string();
+        assert!(rendered.contains("keychain is locked"));
+        assert!(
+            rendered.contains(KEYCHAIN_LOCKED_REMEDY),
+            "the error must carry both platform remedies: {rendered}"
+        );
         assert_eq!(
             KeychainError::Other("boom".into()).to_string(),
             "boom"
@@ -4273,6 +4290,62 @@ mod tests {
             "only PlatformFailure is transient"
         );
         assert!(!is_transient(&keyring::Error::NoEntry));
+    }
+
+    /// K-2: the interactive unlock waits on a human, so it must NOT hold the
+    /// cross-process pace flock. While the fake prompt is parked, a sibling
+    /// reader (a separate open file description, exactly like another process)
+    /// must acquire the flock promptly instead of waiting for its deadline.
+    /// The forced post-action probe keeps the test hermetic.
+    #[cfg(all(target_os = "linux", unix))]
+    #[test]
+    fn interactive_unlock_does_not_hold_the_cross_process_pace_lock() {
+        use crate::secrets_worker::{TestPacePathGuard, TestSpacingGuard};
+
+        let _serialize = test_serialize::keychain_serialize_lock();
+        let _probe = TestProbeGuard::new(Some(true));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pace = TestPacePathGuard::new(dir.path().join("keyring.pace"));
+        let _spacing = TestSpacingGuard::new(std::time::Duration::ZERO);
+        let deadline = std::time::Duration::from_secs(1);
+        let _deadline = cross_process_pace::TestPaceDeadlineGuard::new(deadline);
+        let (prompt_started_tx, prompt_started_rx) = std::sync::mpsc::channel();
+        let (release_prompt_tx, release_prompt_rx) = std::sync::mpsc::channel();
+
+        let unlock = std::thread::spawn(move || {
+            run_interactive_secret_service_unlock(move || {
+                prompt_started_tx.send(()).expect("fake prompt started");
+                release_prompt_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("test releases the fake prompt");
+                Ok(())
+            })
+        });
+        prompt_started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("unlock reaches the fake prompt");
+
+        let reader = std::thread::spawn(|| {
+            let start = std::time::Instant::now();
+            with_cross_process_pace(|| ());
+            start.elapsed()
+        });
+        let reader_elapsed = reader.join().expect("reader joins");
+
+        // Always release and join before asserting, so a regression cannot
+        // leave the worker parked after the test has failed.
+        release_prompt_tx.send(()).expect("release fake prompt");
+        let post_lock = unlock.join().expect("unlock joins");
+        assert_eq!(post_lock.expect("fake unlock succeeds"), Some(true));
+        assert!(
+            reader_elapsed < deadline,
+            "a sibling reader waited {reader_elapsed:?} behind the human prompt"
+        );
+        assert_eq!(
+            pace.warn_count(),
+            0,
+            "the sibling reader must acquire normally, not degrade after contention"
+        );
     }
 
     /// PROMPT-TIMEOUT SEMANTICS (the second half of the P0 fix). When the
