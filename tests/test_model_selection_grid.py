@@ -17,6 +17,7 @@ Two things are pinned here:
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -43,7 +44,7 @@ EXPECTED_SCORES = {
     "fable": ["10", "10", "10", "10", "3", "10", "6", "10", "10", "10", "2"],
     # v0.2.110: the GLM lanes' new pin; no benchmark yet, so every cell is
     # GLM-5.3's as an assumption, Vision 7* (vendor-stated image input).
-    "glm-5.4": ["7*", "5*", "8*", "6*", "6*", "6*", "7*", "7*", "7*", "7*", "7*"],
+    "glm-5.4": ["7*", "5*", "8*", "6*", "6*", "6*", "7*", "7*", "7*", "7*", "8*"],
     "glm-5.3": ["7", "5", "8", "6", "6", "6", "7*", "7", "7", "—", "8"],
     # v0.2.106 (owner 2026-11-10): K3.1 Pro replaces K3, re-scored from
     # cited benchmark evidence (Code 7 -> 8, Tools 7 -> 8) — see the comment
@@ -123,8 +124,10 @@ EXPECTED_NOTES = [
      "carried over from GLM-5.3 as an assumption; the vendor warns of "
      "long \"marathon thinking\" runs. GLM-5.3 stays routable by name as "
      "the measured reference."),
-    ("glm-5.3", "**GLM-5.3** — the non-Claude model users route review/audit to; "
-                "text-only."),
+    ("glm-5.3", "**GLM-5.3** — the measured reference row for the GLM family: no "
+                "shipped agent pins it since v0.2.110 (the GLM lanes moved to "
+                "the newer GLM generation), and it stays routable by name on "
+                "the z.ai route and on the QwenCloud route; text-only."),
     ("glm-5.3", "**GLM-5.3 as implementer** — strong on bounded lanes whose brief "
                 "names the files and the acceptance criteria. Its recurring "
                 "misses are \"every call-site\" coverage claims (check them with "
@@ -212,7 +215,7 @@ class TestProviderFilter:
             "GLM-5.4", "GLM-5.3", "GLM-5.3-Flash †",
         }
         assert "Loop Transformer flagship" in md     # GLM-5.4 note
-        assert "the non-Claude model users route review/audit to" in md
+        assert "the measured reference row for the GLM family" in md
         assert "GLM-5.3 as implementer" in md
         assert "6.9% of rollouts" in md
         assert "DeepSeek V4.1 Flash (1017) (`" not in md and "Qwen3.8" not in md
@@ -359,7 +362,8 @@ class TestGridData:
         """Every gateway reach-via names agents that actually SHIP in
         templates/agents/module-gateway/ (pinned by listing the directory) —
         or, for a gateway row no shipped agent pins (GLM-5.3 since v0.2.110),
-        one gateway id the router validates — and every Claude row names a
+        gateway ids the router validates: the row's ``reach_via`` and every
+        per-provider spelling beside it — and every Claude row names a
         `model:` value, not an agent."""
         import tomllib
 
@@ -373,14 +377,119 @@ class TestGridData:
                 continue
             if row["reach_via"].startswith("claude-gw/"):
                 from model_router.routing import validate_model_id
-                ok, reason, _ = validate_model_id(row["reach_via"])
-                assert ok, (row["reach_via"], reason)
                 assert " / " not in row["reach_via"], row
+                by_provider = row.get("reach_via_by_provider", {})
+                stray = sorted(set(by_provider) - set(row["providers"]))
+                assert not stray, (row["id"], stray)
+                for spelling in (row["reach_via"], *by_provider.values()):
+                    ok, reason, _ = validate_model_id(spelling)
+                    assert ok, (spelling, reason)
                 continue
             for agent in row["reach_via"].split(" / "):
                 assert agent.strip() in shipped, (
                     f"reach-via names unshipped agent {agent!r}"
                 )
+
+    def test_glm_5_4_cells_are_glm_5_3_s_carried_over(self):
+        """v0.2.110 fix round (M-3): the GLM-5.4 row's own comment and note
+        promise that EVERY cell is GLM-5.3's, carried over as an assumption
+        (``*``), except Vision — which becomes 7* because the vendor states
+        image input. Cost shipped as 7* against GLM-5.3's 8, telling the
+        reader the model that uses "about a third fewer plan credits" is the
+        more expensive one. The carried-over cells equal their source."""
+        grid = model_selection.load_grid()
+        scores = {row.id: row.scores for row in grid.rows}
+        assumed_all = [source if source.endswith("*") else source + "*"
+                       for source in scores["glm-5.3"]]
+        cost = grid.columns.index("Cost")
+        assert scores["glm-5.4"][cost] == assumed_all[cost] == "8*"
+        # Every cell but Vision (vendor-stated image input, 7*) is the
+        # source's, marked assumed.
+        differing = [column for column, carried, assumed in zip(
+            grid.columns, scores["glm-5.4"], assumed_all) if carried != assumed]
+        assert differing == ["Vision"], differing
+
+
+#: The two gateway spellings of GLM-5.3 — one per vendor that serves it.
+GLM_ZAI = "claude-gw/glm-5.3[1m]"
+GLM_QWEN = "claude-gw/qwen/glm-5.3[1m]"
+_CELL = re.compile(r"`([^`]+)`")
+
+
+def _rendered_name(row) -> str:
+    return f"{row.model} †" if row.dagger else row.model
+
+
+def _reach_via_cell(markdown: str, model: str) -> tuple[str, ...]:
+    """The code spans of one row's reach-via cell (the first table cell)."""
+    line = next(ln for ln in markdown.splitlines()
+                if ln.startswith(f"| {model} ("))
+    return tuple(_CELL.findall(line.split(" | ", 1)[0]))
+
+
+class TestReachViaPerProvider:
+    """v0.2.110 fix round (M-2): a row more than one vendor serves must name
+    the spelling EACH reachable vendor routes. GLM-5.3 is served by z.ai and
+    by the QwenCloud Token Plan, and the two spellings are not
+    interchangeable: ``claude-gw/glm-5.3[1m]`` routes to z.ai, so on a machine
+    with only a QwenCloud key it failed with a missing-key error."""
+
+    @pytest.mark.parametrize("providers, expected", [
+        (frozenset({"anthropic", "zai"}), (GLM_ZAI,)),
+        (frozenset({"anthropic", "qwen"}), (GLM_QWEN,)),
+        (frozenset({"anthropic", "zai", "qwen"}), (GLM_ZAI, GLM_QWEN)),
+    ], ids=["zai-only", "qwen-only", "both-keys"])
+    def test_the_glm_row_names_only_spellings_this_machine_can_route(
+            self, providers, expected):
+        from model_router.routing import Route, route
+
+        md = model_selection.render_grid(providers=providers)
+        assert _reach_via_cell(md, "GLM-5.3") == expected
+        # ... and every spelling it names routes to a REACHABLE vendor.
+        for spelling in _reach_via_cell(md, "GLM-5.3"):
+            decision = route(spelling)
+            assert isinstance(decision, Route) and decision.vendor is not None, (
+                spelling, decision)
+            assert decision.vendor.vendor_id in providers, (spelling, decision)
+
+    def test_rows_without_per_provider_spellings_render_as_before(self):
+        """One spelling per row, in the row's own ``reach_via`` — for every
+        machine."""
+        grid = model_selection.load_grid()
+        plain = [row for row in grid.rows if not row.reach_via_by_provider]
+        assert plain, "no row without per-provider spellings left to check"
+        for providers in (frozenset({"anthropic", "zai", "qwen", "kimi"}),
+                          frozenset({"anthropic", "qwen"})):
+            md = model_selection.render_grid(providers=providers)
+            for row in plain:
+                if not set(row.providers) & providers:
+                    continue
+                assert _reach_via_cell(md, _rendered_name(row)) == (row.reach_via,), (
+                    row.id, providers)
+
+    def test_a_per_provider_spelling_may_only_name_a_serving_provider(
+            self, tmp_path):
+        """``reach_via_by_provider`` keys are providers the row serves: a key
+        for a provider outside ``providers`` could never render, and would
+        hide that the row's spelling for a REAL provider was never written."""
+        src = model_selection.GRID_PATH.read_text(encoding="utf-8")
+        bad = src.replace('reach_via_by_provider = { qwen = "claude-gw/qwen/glm-5.3[1m]" }',
+                          'reach_via_by_provider = { kimi = "claude-gw/qwen/glm-5.3[1m]" }', 1)
+        assert bad != src
+        path = tmp_path / "grid.toml"
+        path.write_text(bad, encoding="utf-8")
+        with pytest.raises(model_selection.GridError) as excinfo:
+            model_selection.load_grid(path)
+        assert "'kimi'" in str(excinfo.value)
+
+    def test_an_empty_per_provider_spelling_is_refused(self, tmp_path):
+        src = model_selection.GRID_PATH.read_text(encoding="utf-8")
+        bad = src.replace('reach_via_by_provider = { qwen = "claude-gw/qwen/glm-5.3[1m]" }',
+                          'reach_via_by_provider = { qwen = "" }', 1)
+        path = tmp_path / "grid.toml"
+        path.write_text(bad, encoding="utf-8")
+        with pytest.raises(model_selection.GridError):
+            model_selection.load_grid(path)
 
 
 class TestRegistry:

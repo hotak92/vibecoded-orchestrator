@@ -29,8 +29,10 @@ Model chain (owner rulings 2026-10-11, revised 2026-10-15):
    ``claude`` CLI, or its tier is breaker-latched for a REAL signal (quota /
    429 / auth), recorded by the ``record`` subcommand below;
 2. a gateway model of COMPARABLE capability — ``[fallback] gateway_rungs``
-   in ``vco_lib/kg_reviewer_config.toml`` (Kimi K3.1 Pro, then GLM-5.3, then
-   DeepSeek V4.1 Flash 1017 — owner 2026-11-24) — ONLY
+   in ``vco_lib/kg_reviewer_config.toml`` (Kimi K3.1 Pro, then GLM-5.4, then
+   DeepSeek V4.1 Flash 1017 — owner 2026-11-24; v0.2.110 moved the GLM rung
+   from GLM-5.3, which the gateway's default latest-only catalogue no longer
+   lists) — ONLY
    when the local model gateway actually serves it (the catalogue is ASKED
    via ``GET /v1/models``, authenticated with the daemon's host token), its
    tier is not latched, and the ``claude`` CLI the rung spawns is on PATH.
