@@ -166,3 +166,64 @@ def test_sh_post_bash_file_sync_skips_subagent_writes_in_reminder(tmp_path: Path
 @_PWSH
 def test_ps1_post_bash_file_sync_skips_subagent_writes_in_reminder(tmp_path: Path) -> None:
     _check_bash_write(tmp_path, _ps1(POST_BASH_PS1))
+
+
+# --- v0.2.110 INJECT 4: the project's own .claude/state/ is not a work item
+#
+# Field report: the reminder listed files the session had only READ. The
+# accumulator has two feeders — the Edit/Write tool payload (which cannot
+# name a Read) and the CLI write parser — so the false rows came from
+# commands that merely COPY a source file into the project's scratch dir
+# (`<project>/.claude/state/scratch/<lane>/`, inside the project root and
+# therefore "in the project"). A scratch copy is not an edit of the source.
+
+def _check_scratch_stays_out(tmp_path: Path, argv: list[str], bash_hook: Path) -> None:
+    proj, _ = _project(tmp_path)
+    env = _env(tmp_path, proj)
+    src = proj / "src" / "a.py"
+    scratch = proj / ".claude" / "state" / "scratch" / "lane"
+    scratch.mkdir(parents=True)
+    copy = scratch / "a.py"
+    dump = scratch / "x.py"
+    merged = scratch / "all.py"
+
+    # 1. the Edit tool on a file under .claude/state/ (a scratch copy).
+    r = _run(argv, _edit_payload(copy), env)
+    assert r.returncode == 0, r.stderr
+    assert str(copy) not in _reminder(proj), (
+        "a file written under <project>/.claude/state/ is not this project's work item"
+    )
+
+    # 2. CLI writes whose TARGET is a scratch copy of a read-only source.
+    r = _run(_bash_argv(bash_hook), _bash_payload(f"cp '{src}' '{copy}'"), env)
+    assert r.returncode == 0, r.stderr
+    r = _run(_bash_argv(bash_hook),
+             _bash_payload(f"git show HEAD:vco_lib/x.py > '{dump}'"), env)
+    assert r.returncode == 0, r.stderr
+    r = _run(_bash_argv(bash_hook),
+             _bash_payload(f"cat '{src}' '{src}' > '{merged}'"), env)
+    assert r.returncode == 0, r.stderr
+    reminder = _reminder(proj)
+    for path in (copy, dump, merged):
+        assert str(path) not in reminder, (
+            f"a scratch copy of a read-only file must stay out of the reminder: {path}"
+        )
+
+    # 3. the same source file edited in place IS listed — and is the only row.
+    r = _run(_bash_argv(bash_hook), _bash_payload(f"sed -i 's/x = 1/x = 4/' '{src}'"), env)
+    assert r.returncode == 0, r.stderr
+    assert _reminder(proj).splitlines() == [str(src)]
+
+
+def _bash_argv(hook: Path) -> list[str]:
+    return _sh(hook) if hook.suffix == ".sh" else _ps1(hook)
+
+
+@_BASH
+def test_sh_reminder_excludes_the_project_state_dir(tmp_path: Path) -> None:
+    _check_scratch_stays_out(tmp_path, _sh(POST_EDIT_SH), POST_BASH_SH)
+
+
+@_PWSH
+def test_ps1_reminder_excludes_the_project_state_dir(tmp_path: Path) -> None:
+    _check_scratch_stays_out(tmp_path, _ps1(POST_EDIT_PS1), POST_BASH_PS1)

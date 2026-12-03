@@ -510,6 +510,12 @@ function Get-VcoRouteExtraMember {
 #     per-agent accumulator would have no drainer and grow forever).
 #   - path outside the project root (raw OR symlink-resolved) and not under
 #     an enabled extra code folder -> NOT listed.
+#   - path under the project's own .claude/state/ -> NOT listed (v0.2.110
+#     INJECT 4): that tree is VCO's state and the session scratch copies
+#     (`cp src/x.py <project>/.claude/state/scratch/<lane>/x.py`,
+#     `git show rev:path > ...`). Inside the project root, but a copy of a
+#     read-only file is not an edit of it -- the reminder listed files the
+#     session had only READ.
 # MUST MATCH _vco_route_reminder_wanted in route-touched-path.sh.
 # -ExtraPath: the enabled extra path the edit sits under ("" = none).
 function Test-VcoRouteReminderWanted {
@@ -519,6 +525,8 @@ function Test-VcoRouteReminderWanted {
     # Containment: Test-VcoPathUnderRoot (_lib/project-root.ps1, the one
     # home); absent helper (partial install) -> not listed.
     if (-not (Get-Command Test-VcoPathUnderRoot -ErrorAction SilentlyContinue)) { return $false }
+    $stateRoot = Join-Path (Join-Path $script:VcoRouteProjectRoot '.claude') 'state'
+    if (Test-VcoPathUnderRoot -Root $stateRoot -Path $Path) { return $false }
     return (Test-VcoPathUnderRoot -Root $script:VcoRouteProjectRoot -Path $Path)
 }
 
