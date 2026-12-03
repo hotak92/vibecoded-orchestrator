@@ -31,6 +31,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the WebView's local storage. The visibility rule is a pure helper
   (`launcher/src/lib/nav-visibility.ts`) with unit tests.
 
+### Fixed
+
+- **The `weaviate-kg` MCP server no longer times out at start-up on a busy Windows or macOS machine.** Before
+  answering `initialize` it looks for stale copies of itself, and it asked psutil for the command line, environment
+  and parent of every process on the machine: 42.8 s with 612 processes, longer than the client's 30 s limit, so the
+  server showed as a failed connection while Weaviate was up. It now reads the name of every process, the command
+  line of the python ones, and the environment and parent only of the actual matches.
+
 ## [0.2.109] - 2026-11-26
 
 ### Fixed
@@ -1416,7 +1424,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **On Windows, `code-graph-analyze` no longer crashes on its status emoji and no longer blames Weaviate for it.** On a Western-European console the "✅ Connected" line raised `'charmap' codec can't encode character`, and that error was reported as "Failed to connect to Weaviate". Every VCO Python command started by a `.ps1` wrapper (`code-graph-analyze`, `code-graph-query`, `kg-sync`, `kg-search`, `kg-info`, `kg-duplicates`, `kg-migrate`, `kg-dedup`, `vco-scratch`, `claude-api-run`) now prints through one console-safe setting, and "Failed to connect to Weaviate" is shown only when Weaviate really could not be reached; any other error is named as what it is.
 - **Projects are no longer switched to the shared knowledge graph as their own, and the ones that were can be repaired in one click.** On a machine where no project had synced its notes yet, an update re-pointed each project's own knowledge-graph collection to the only populated one — the shared collection every project reads — so notes went into the shared corpus and searches treated it as the project's own (one machine: 19 of 20 projects). Updates no longer do that, and the launcher refuses to set a project's own collection to the shared one (the orchestrator itself, which uses one collection for both, is unaffected). Projects already in that state are listed in `UPDATE_DEFERRED.md` (`kg_primary_bound_to_shared`), and the project's Identity tab shows the problem with a "Repair primary KG binding" button that points the project back at its own collection. Nothing is moved or deleted; re-sync the project's knowledge afterwards to fill its own collection.
 
-
 - **A subagent's kept-worktree notice no longer says "finished" while the agent is still working.** An agent that starts its own background work (a test suite, a build) stops and resumes several times, and every one of those stops is a SubagentStop event — so the "worktree KEPT … review its changes, then merge or remove it" notice appeared at the first stop, while the agent was still running, and reading it as "the agent is done" was wrong. The harness marks no field that separates an interim stop from a final one, so the notice is now sent once per worktree per session and says plainly that if the agent is still running background work it will resume, to be reviewed and merged after its final report. The notice also names what to merge: the worktree's branch, or — for a lane on a detached HEAD, where `git log base..<branch>` finds nothing — the commit SHA to merge by.
 
 ## [0.2.104] - 2026-10-22
@@ -1944,7 +1951,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **"Re-render env for all projects" is back as a Preferences action.** The all-projects env re-render, retired as too risky to expose in v0.2.100, is offered again (owner ruling 2026-10-05) as a confirm-gated button in Preferences → "Project environment": it rewrites every project's `.claude/env` and the env block of `.claude/settings.json` from the launcher's current settings through the same per-project soft-fail core the boot hook uses, and the toast reports how many refreshed, warned, failed or were skipped. The per-project repair on each project's Settings tab is unchanged.
 - **"Re-apply DB migrations" repair action on the module tile.** A module whose DB-migration apply soft-failed at install or update (the install completes; the migration is just pending) only ever surfaced as a transient notification. The failure is now recorded (cleared again by any clean apply), and the module tile shows a "Re-apply DB migrations" button only for modules in that record — the previously unwired `apply_module_db_migrations` command is its backend, and a successful re-apply makes the button disappear without a catalog reload.
 - **Model-row provenance log for the picker.** Every write to the chat-model context table — the table whose exported rows decide which ids the model gateway advertises as `<id>[1m]` in Claude Code's `/model` picker — now logs one line in one shape (`[vct] model-picker row: model=<id> source=<source> action=<action>`) naming the row's identity, what happened to it and which of the four writers did it: `gateway-catalog-sync` (boot converge — inserts, refreshes and retires), `gui-add` and `gui-delete` (the Preferences pane's editor and delete button; a delete that matched no row still logs the delete marker it wrote, which keeps the id out of every later boot), and `reseed-import` ("Reseed from shipped defaults" — inserts, refreshes and retires). A steady-state boot that writes nothing logs nothing, so the next duplicate or vanished picker row is traceable to its producer instead of being unexplainable.
-
 
 - **A right-sized agent and skill catalogue, with the rest as opt-in packs.** A project now receives 11 general agents and 6 skills instead of 44 agents and 54 skills, and 8 machine-gated gateway agents as before. The topical specialists (security review, k8s, consulting, science, design and more) moved into 11 packs you install per project — `install-bundle --pack <name>`, or the launcher's Packs tab — and pack members stay current through every later bundle update. Definitions that became skills (`orchestrator-installer`, `project-bootstrapper`) and specialist depth that became reference docs under `.claude/specializations/` ship the same way. Existing installs are cleaned safely on the next update: a retired definition you never touched is removed, and one you edited is kept on disk (simply no longer managed) — nothing you wrote is lost (an edited copy is kept or backed up first), and a retired item's switched-off copy in `.disabled/` is removed too (backed up first if you edited it). Agent `skills:` frontmatter was retired; agents read the specialisation docs on demand instead.
 
@@ -5719,7 +5725,6 @@ control cannot coexist per workspace. They CAN alternate:
 - Corrected `kg_sync.rs`'s idempotency docstring, which claimed Weaviate UUIDs
   are derived from the node title — false on two counts.
 
-
 #### KG summary generation (v0.2.92, wave 3)
 
 - **43% of generated summaries on Windows were the model's "what would you like
@@ -8877,7 +8882,6 @@ control cannot coexist per workspace. They CAN alternate:
   those metrics — and the install flow no longer probes for or offers to
   download a ~600 MB JVM tool.
 
-
 ## [0.2.72] - 2026-07-02
 
 ### Fixed (codegraph retrieval quality — the injection-noise release)
@@ -10446,7 +10450,6 @@ A **comprehensive cycle** following v0.2.51's public-repo cleanup. Major themes:
 - **V52-Q + V52-R — closed by V52-J Edit 3 (already shipped in commit `ab706bd`)**: the `score_cosine` per-node field (V52-Q) is now attached at the Weaviate fetch sites in both `hybrid_search` and `semantic_graph_search` via `r["score_cosine"] = 1.0 - r["distance"]` — distinct from the fused hybrid `score` which can exceed 1.0. The `emb` per-node field (V52-R) is attached via `_extract_obj_vector(obj, query_target)` at the same fan-out sites. Closed.
 - **V52-V — closed by V52-O.4**: the `query_code_structure callers` query now surfaces file paths via the V52-O.4 `file_path` property attachment. Closed.
 - **Known Issue 6 (cosmetic seed warnings)** — three install-banner noise sources cleaned up so first-install no longer scares users with stack-trace-shaped warnings: (a) targeted `warnings.filterwarnings("ignore", category=AuthlibDeprecationWarning)` BEFORE `import weaviate` in `claude_mcp_servers/weaviate_mcp/server.py`, `templates/scripts/sync_knowledge_graph.py`, `templates/scripts/analyze_code_graph.py`, and `templates/scripts/detect_duplicates.py` — silences the `authlib.jose module is deprecated` warning that `weaviate-client`'s transitive `authlib` dep emits at module import; (b) abstraction-level tags added to 31 bundled seed nodes (`#high-level-plan` / `#mid-level-architecture` / `#low-level-implementation`), eliminating the per-node "No abstraction level tag" warning emitted by `sync_knowledge_graph.py:508`; (c) 10 camelCase tag renames (`LoRA` → `lora`, `QLoRA` → `qlora`, `MoE` → `moe`, `NeSy` → `nesy`, `DeepProbLog` → `deepproblog`, `OAuth` → `oauth`, `RoPE` → `rope`, `IaC` → `iac`, `ComfyUI` → `comfyui`, `OpenAPI` → `openapi`), eliminating the per-tag "uses camelCase" warning at line 491. Node titles (the products themselves) preserved; only YAML frontmatter tags renormalised. Validator-side logic untouched on purpose — user-authored content still gets the same nudge, only the bundled seed is now clean. Regression-pinned by `tests/test_no_authlib_deprecation_warning.py` (7 cases), `tests/test_kg_seed_nodes_have_abstraction_tags.py` (2 cases), and `tests/test_kg_seed_nodes_use_kebab_case_tags.py` (2 cases). Live-seed verification: pre-fix produced 39 warnings across the three KNOWN_ISSUES categories; post-fix produces 0.
-
 
 ## [0.2.51] - 2026-06-09
 
