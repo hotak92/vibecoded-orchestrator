@@ -1035,6 +1035,39 @@ def _background_wait_pattern(command: str,
     return None
 
 
+#: :func:`_timeout_bounded_verdict`'s "allow" answer (a sentinel, so a
+#: refusal tuple and "no opinion" (``None``) stay distinct).
+_ALLOW = ("allow",)
+
+
+def _timeout_bounded_verdict(readable: str, pattern: tuple) -> Optional[tuple]:
+    """The FOREGROUND reading of a whole-command literal ``timeout <N>``
+    (v0.2.110): such a command cannot run longer than ``N`` seconds, so a
+    poll it wraps is a BOUNDED wait, not the unbounded one the guard exists
+    to stop (field case: ``timeout 600 bash -c 'until grep -q X f; do sleep
+    20; done'`` was refused although the timeout bounds it).
+
+    Returns ``None`` when the bound changes nothing — the command is not
+    wrapped as a whole (:func:`_timeout_bounded`: one bounded segment never
+    blesses an unbounded sibling), or the finding is a plain ``sleep`` that
+    sits in no loop (``timeout 5 sleep 3`` is a fixed pause, judged by the
+    fixed-sleep rule exactly as without the wrapper). Otherwise
+    :data:`_ALLOW`, or the background refusal tuple when the wrapped loop's
+    CONDITION throws stderr away — the same rule (fix round 3, E-2) a
+    bounded background loop meets: a command that cannot run then looks
+    like "not yet" until the timeout, and its error is never shown."""
+    if not _timeout_bounded(readable):
+        return None
+    loop = _background_wait_pattern(readable)
+    if loop is None:
+        # No wait LOOP: what was found is `watch` / `tail -f` / a polling
+        # script file (bounded by the wrapper), or a plain sleep (not).
+        return None if pattern[0] == "sleep" else _ALLOW
+    if loop[2]:
+        return (loop[0], loop[1], True, True)
+    return _ALLOW
+
+
 def _background_refusal(tool: str, command: str,
                         readable: str) -> Optional[tuple]:
     """The one background decision for either shell: ``None`` when the
@@ -1136,13 +1169,22 @@ def _shell_operand(tokens: List[str]) -> tuple:
     """``(kind, value)`` for a shell invoked WITHOUT ``-c``
     (``tokens[0]`` is the shell): ``("herestring", text)``,
     ``("stdin", None)`` (``bash``, ``bash -s …``, ``bash /dev/stdin``,
-    ``bash -``) or ``("file", path)``; ``(None, None)`` when the shape is
-    not one of those."""
+    ``bash -``), ``("file", path)``, or ``("noexec", None)`` for a
+    syntax check that runs nothing (``bash -n poll.sh``, ``sh -nv …``,
+    ``bash -o noexec …`` — v0.2.110: every shell in
+    :data:`SHELL_DASH_C_VERBS` reads ``-n`` as noexec, so the script is
+    parsed, never executed, and cannot wait); ``(None, None)`` when the
+    shape is not one of those."""
     i = 1
     n = len(tokens)
     reads_stdin_flag = False
     while i < n:
         t = tokens[i]
+        if t == "-o" and i + 1 < n and tokens[i + 1] == "noexec":
+            return ("noexec", None)
+        if (t.startswith("-") and not t.startswith("--") and len(t) > 1
+                and t not in _SHELL_VALUE_OPTS and "n" in t[1:]):
+            return ("noexec", None)
         if t == "<<<":
             return ("herestring", tokens[i + 1] if i + 1 < n else "")
         if t.startswith("<<<"):
@@ -1703,14 +1745,19 @@ def static_deny_reason(command: str, pattern: tuple, tool: str = "Bash",
 
 
 def background_wait_deny_reason(command: str, pattern: tuple,
-                                tool: str = "Bash") -> str:
+                                tool: str = "Bash", *,
+                                foreground: bool = False) -> str:
     """The refusal for a background wait loop that is UNBOUNDED (fix round
     2, item 7) or hides its condition's stderr (fix round 3, E-2): names
     the loop, shows the bounded form, and — when the loop's condition
     throws stderr away — says why that makes a broken command look like
-    "not yet" forever."""
+    "not yet" forever. ``foreground`` (v0.2.110): the same silenced-
+    condition refusal for a foreground loop wrapped in a literal timeout
+    (:func:`_timeout_bounded_verdict`) — said without "background" and
+    without the start-it-in-the-background advice."""
     name, evidence, stderr_silenced, already_bounded = pattern
     ps = tool == POWERSHELL_TOOL
+    kind = "" if foreground else "background "
     # E-3: the PowerShell branch never accepts a `timeout` wrapper on an
     # inline loop, so its advice must LEAD with the form that works there
     # (a counter `for`); a `timeout 600 pwsh -File` bounds only when the
@@ -1727,7 +1774,7 @@ def background_wait_deny_reason(command: str, pattern: tuple,
     if already_bounded:
         # E-2: the loop IS bounded; only its silenced condition refuses it.
         reason = (
-            f"BLOCKED by the VCO wait-loop guard: this background "
+            f"BLOCKED by the VCO wait-loop guard: this {kind}"
             f"{_shell_label(tool)} command's wait loop (`{name}`:"
             f" {evidence}) throws its CONDITION's stderr away"
             f" (`2>/dev/null`): a command that cannot run then looks like"
@@ -1749,6 +1796,8 @@ def background_wait_deny_reason(command: str, pattern: tuple,
                 "that cannot run then looks like \"not yet\" forever — drop the "
                 "redirection so the real error is visible."
             )
+    if foreground:
+        return reason + _KNOB
     return (
         reason + _WHY +
         " WHAT TO DO INSTEAD: bound the loop as above, start it ONCE with"
@@ -2040,6 +2089,12 @@ def evaluate(
         readable = command_for_bash_readers(tool, command)
         pattern = shell_static_pattern(str(tool), command, readable,
                                        cwd=_payload_cwd(payload))
+        if pattern is not None and tool != POWERSHELL_TOOL:
+            bounded = _timeout_bounded_verdict(readable, pattern)
+            if bounded is not None:
+                return (None if bounded is _ALLOW else
+                        background_wait_deny_reason(command, bounded, str(tool),
+                                                    foreground=True))
         if pattern is not None:
             return static_deny_reason(command, pattern, str(tool))
         if tool == POWERSHELL_TOOL:

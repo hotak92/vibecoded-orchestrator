@@ -110,7 +110,9 @@ class TestStaticPatterns:
             "while true; do tail -n 1 /tmp/app.log; sleep 5; done",
             "until curl -s localhost:8080; do sleep 2; done",
             "timeout 30 bash -c 'sleep 30'",
-            "timeout 30 bash -c 'while true; do sleep 1; done'",
+            # v0.2.110: `timeout 30 bash -c 'while true; do sleep 1; done'`
+            # moved to the ALLOWED side — a whole-command literal timeout
+            # bounds the loop (tests/test_v02110_wait_guard_false_positives.py).
         ],
     )
     def test_foreground_polling_denied(self, tmp_path, command):
