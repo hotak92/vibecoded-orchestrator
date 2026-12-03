@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Launcher navigation moved to a tab row under the top bar.** The left sidebar is
+  replaced by tabs (technical pages appear when "Advanced settings" is on; tabs wrap
+  instead of clipping). The top bar shows the logo and the installed orchestrator
+  version, and the update control is always present: the update badge when there is
+  something to do, a quiet "Up to date" only after a check positively found nothing,
+  otherwise "Check for updates". Large screens are zoomed by window width (x1.1 from
+  1900 px up to x2 from 5600 px) with the webview's native zoom
+  (`core:webview:allow-set-webview-zoom` capability).
+- **Launcher Home redesigned.** One toolbar (All / Installed / Available, search,
+  refresh) above equal, centred cards, each with version, a plain one-line
+  description, a status badge, one main button and a Details button. With "Advanced
+  settings" off, internal components are hidden (the page says how many); items that
+  need attention (broken, failed, update available) always stay visible.
 - **"Advanced settings" switch in the launcher's top bar (off by default).** A new
   user now sees only five entries in the left navigation (Home, Store, Project,
   Preferences, Secrets); switching it on lists the technical pages too (Modules,
