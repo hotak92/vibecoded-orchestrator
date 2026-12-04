@@ -57,6 +57,14 @@
   // `$lib/artifact-tool` for the decision logic and
   // `commands/artifact_tool.rs` for the merge discipline that file demands.
   import ArtifactToolPanel from '$lib/components/ArtifactToolPanel.svelte';
+  // Page layout (owner-approved mockup): plain groups for everyone, the
+  // technical sections only with the top bar's "Advanced settings" switch.
+  import { advancedMode } from '$lib/stores/advanced-mode';
+  import PrefsGroup from '$lib/preferences/PrefsGroup.svelte';
+  import PrefsHelp from '$lib/preferences/PrefsHelp.svelte';
+  import PrefsUpdatesRow from '$lib/preferences/PrefsUpdatesRow.svelte';
+  import ModelProvidersCard from '$lib/components/ModelProvidersCard.svelte';
+  import SubscriptionUsageCard from '$lib/components/SubscriptionUsageCard.svelte';
   import { focusOnMount, focusTrap } from '$lib/actions/focusManagement';
   import {
     DEFAULT_SESSION_AUTOSTART,
@@ -1977,7 +1985,8 @@
 
   // ── Embedding profile / ACTIVE_EMBEDDING (v0.2.23 F2 wave 2b) ─────────
   // GLOBAL knob, distinct from the per-new-project `default_text_embedding`
-  // / `default_code_embedding` rows further up the page. Backed by
+  // / `default_code_embedding` rows ("Default embedding models", right after
+  // it in the same Advanced group). Backed by
   // `app_state` key `embedding.active_profile`; flows into per-project
   // envs via `ProjectEnvSettings::populate` (see
   // commands/project_env_settings.rs).
@@ -2406,1892 +2415,1936 @@
   </header>
 
   <main class="pr-main">
-    <!--
-      Window behaviour (v0.2.91 WP-F2).
+    <!-- Page layout (owner-approved mockup, 2026-12): what every user needs
+         first, in three plain groups; every technical section appears below
+         only with the top bar's "Advanced settings" switch on, under purple
+         "Advanced · …" groups. Sections only MOVED here: each keeps its
+         controls, loaders and behaviour. -->
+    <PrefsGroup
+      id="pr-g-general" title="General"
+    >
+      <!-- Updates: installed version, pending update and the same actions as
+           the top-bar badge (PrefsUpdatesRow); "All update options" opens
+           Preferences → Updates, the former content of this section. -->
+      <section class="pr-section">
+        <PrefsUpdatesRow />
+      </section>
 
-      Launcher-GLOBAL, so it sits outside the project guard: what the X and
-      minimize buttons do cannot depend on which project is selected. Before
-      v0.2.91 these lived inside the guard AND were stored per project, so
-      they were invisible to anyone without a project selected — and did
-      nothing at all when they were visible.
-    -->
-    <section class="pr-section">
-      <h2 class="pr-section-title">Window behaviour</h2>
-      <p class="pr-hint">
-        Applies to the launcher window itself, on every project. Stored in
-        <code>~/.vct/launcher.db</code>. Changes take effect immediately.
-      </p>
-      {#if windowPrefsLoading}
-        <p class="pr-empty">Loading…</p>
-      {:else}
-        <ul class="pr-list">
-          {#each WINDOW_PREF_KEYS as k}
-            <li class="pr-row">
-              <div class="pr-onboarding-text">
-                <strong>{k.label}</strong>
-                <span class="pr-onboarding-hint">{k.hint}</span>
-              </div>
-              <input
-                type="checkbox"
-                checked={windowPrefs[k.key] === true}
-                onchange={(e) =>
-                  saveWindowPref(k.key, (e.target as HTMLInputElement).checked)}
-              />
-            </li>
-          {/each}
-        </ul>
-        <p class="pr-hint">
-          Looking for automatic update checks? They live in
-          <button class="pr-link-btn" onclick={() => goto('/preferences/updates')}>
-            Preferences → Updates
-          </button>.
-        </p>
-      {/if}
-    </section>
-
-    <!-- Artifact tool (machine-global).
-
-         Sits with the other launcher-global sections, outside the project
-         guard, because it is global in the strongest sense on this page: it
-         edits Claude Code's OWN user-scope settings file
-         (`~/.claude/settings.json`), so it reaches every project AND every
-         Claude Code surface on this machine, launcher-managed or not. The
-         panel says so itself rather than relying on this placement.
-
-         No heading here on purpose — the component renders its own, next to
-         the copy that explains which two keys it writes and why both. -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['artifactTool'] }}>
-      {#if shownPanels.artifactTool}<ArtifactToolPanel />{/if}
-    </section>
-
-    <!--
-      Default embedding models for new projects (v0.2.18 Commit 8).
-      App-level. (v0.2.102 W6-J: the text default no longer seeds a
-      per-binding KG model — that column is retired; the KG embeds with the
-      global profile this save also stamps.) Populated from the live
-      catalog so users can only pick what their machine can serve;
-      unavailable models render greyed-out with a tooltip explaining
-      why. Per the v0.2.18 locked rule (no-auto-switch), this is the
-      EXPLICIT consent surface for any change to defaults.
-    -->
-    <section class="pr-section">
-      <h2 class="pr-section-title">Default embedding models</h2>
-      {#if embCatalogError}
-        <p class="pr-emb-warn">
-          Catalog warning: {embCatalogError}
-          <button
-            class="pr-link-btn"
-            onclick={() => void loadEmbeddingCatalog()}
-          >
-            retry
-          </button>
-        </p>
-      {/if}
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Text embedding (KG, every project)</strong>
-          <span class="pr-onboarding-hint">
-            The KG embedding model is one global setting for every project
-            and the shared KG. Greyed-out options are unreachable from this
-            machine.
-            <!-- v0.2.102 W6-B (F3/F5): the save is NOT local — the backend
-                 also stamps the global embedding profile and re-projects
-                 every project's env (a machine-wide sweep that can take a
-                 while). -->
-            Saving also sets the global embedding profile (see "Embedding
-            profile (global)" below) and refreshes every project's
-            environment — this can take a while on machines with many
-            projects.
-          </span>
-        </div>
-        <div class="pr-dd">
-          <Dropdown
-            options={embCatalog ? buildEmbOptions(embCatalog.text_models) : []}
-            value={defaultTextModel}
-            placeholder={defaultTextSaving ? 'Saving…' : embCatalog ? 'Select model…' : 'Loading…'}
-            ariaLabel="Default text embedding"
-            disabled={defaultTextSaving}
-            onChange={(v: string) => void saveDefaultTextEmbedding(v)}
-          />
-        </div>
-      </div>
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Default code embedding for new projects</strong>
-          <span class="pr-onboarding-hint">
-            Applied to the codegraph binding when you create a new project.
-            Existing projects are not affected.
-          </span>
-        </div>
-        <div class="pr-dd">
-          <Dropdown
-            options={embCatalog ? buildEmbOptions(embCatalog.code_models) : []}
-            value={defaultCodeModel}
-            placeholder={defaultCodeSaving ? 'Saving…' : embCatalog ? 'Select model…' : 'Loading…'}
-            ariaLabel="Default code embedding"
-            disabled={defaultCodeSaving}
-            onChange={(v: string) => void saveDefaultCodeEmbedding(v)}
-          />
-        </div>
-      </div>
-    </section>
-
-    <!-- Onboarding + Updates: app-level, available regardless of project state. -->
-    <section class="pr-section">
-      <h2 class="pr-section-title">Onboarding</h2>
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Re-run onboarding wizard</strong>
-          <span class="pr-onboarding-hint">
-            Walks through project setup, KG bindings, and module recommendations again.
-            Existing projects and settings won't be affected.
-          </span>
-        </div>
-        <button class="pr-btn" onclick={() => (showOnboardingConfirm = true)}>
-          Re-run wizard
-        </button>
-      </div>
-    </section>
-
-    <section class="pr-section">
-      <h2 class="pr-section-title">Updates</h2>
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Orchestrator updates</strong>
-          <span class="pr-onboarding-hint">
-            Updates the orchestrator — source, install and launcher — from the
-            upstream repo, with the same action as the update badge. Automatic
-            checks, manual apply. User-owned files (CONTEXT_STATE.md, logs,
-            runtime state) are never overwritten.
-          </span>
-        </div>
-        <button class="pr-btn" onclick={() => goto('/preferences/updates')}>
-          Open
-        </button>
-      </div>
-    </section>
-
-    <!-- W3 / v0.2.16 (plan 0.9): re-check for legacy code-graph
-         collections. The wizard's "Dismiss for now" button sets a
-         persistent flag that suppresses re-detection on subsequent
-         launcher boots — that flag auto-resets when the user
-         re-analyzes a project, but if the user wants to force a
-         re-check WITHOUT re-running an analyzer they can flip the
-         flag back here. The wizard re-fires on the next launcher
-         start. -->
-    <section class="pr-section">
-      <!-- v0.2.91 F-24: "Code Graph" is the canonical spelling
-           (routes/codegraph/+page.svelte and the project docs both use it);
-           this heading was the lone hyphenated outlier, 249 lines from
-           "Code Graph Embeddings" under the same class and heading tier. -->
-      <h2 class="pr-section-title">Code Graph collections</h2>
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Re-check for legacy collections</strong>
-          <span class="pr-onboarding-hint">
-            Resets the dismissed-wizard flag so the legacy-collections
-            wizard re-fires on the next launcher start. Useful if you
-            dismissed the wizard once and want to verify there are no
-            new orphans from a subsequent project rename or analyzer
-            re-run.
-          </span>
-        </div>
-        <button class="pr-btn" disabled={legacyRechecking} onclick={() => void forceRecheckLegacy()}>
-          {legacyRechecking ? 'Resetting…' : 'Re-check'}
-        </button>
-      </div>
-    </section>
-
-    <!-- v0.2.22 Item #13 (2026-05-20): global retrieval tuning. Five
-         env-tunable thresholds (codegraph injection floor + four KG
-         tier cutoffs). Stored in <vct_root_dir>/retrieval-tuning.toml
-         and read by the hub's /config resolver so headless consumers
-         (hooks, MCPs, scripts) see the same values shown here. -->
-    <section class="pr-section">
-      <h2 class="pr-section-title">Retrieval tuning</h2>
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Codegraph + KG score thresholds</strong>
-          <span class="pr-onboarding-hint">
-            Tune the score-driven retrieval tiers used by the pre-edit
-            context hook and the <code>hybrid_search</code> /
-            <code>semantic_graph_search</code> MCPs. Five sliders:
-            codegraph injection floor + four KG verbosity tier cutoffs.
-            Defaults are calibrated — change only if you have evidence
-            the floor is too tight or too loose for your corpus.
-            <br /><br />
-            Reference:
-            <code>knowledge/concepts/score-driven-retrieval-tiers.md</code>.
-          </span>
-        </div>
-        <button
-          class="pr-btn"
-          title="Open the score-threshold sliders for KG verbosity tiers and the codegraph injection floor"
-          onclick={() => goto('/preferences/retrieval')}
-        >
-          Open
-        </button>
-      </div>
-    </section>
-
-    <!-- v0.2.23 F2 (2026-05-21): KG Summaries — relocated from the
-         user-icon Settings popover. Controls the consent gate + model
-         selection for `templates/scripts/generate-kg-summary.py`. The
-         script reads these app_state keys directly via stdlib sqlite3
-         so changes take effect on the next summary generation without
-         restarting anything. F3 adds the local Ollama dropdown next
-         to the existing OpenAI model picker. -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['kgSummary', 'ollamaModels'] }} aria-labelledby="pr-kgsum-title">
-      <h2 class="pr-section-title" id="pr-kgsum-title">KG Summaries</h2>
-      <p class="pr-hint" style="margin-bottom: 10px;">
-        LLM-written descriptions and per-chunk summaries used by
-        <code>hybrid_search</code>'s <code>detail="summary"</code> tier.
-        Search still works without these — the raw KG content is always
-        embedded — but summaries improve the score-driven retrieval
-        tiers significantly.
-      </p>
-
-      <!-- v0.2.106 (owner ruling 2026-11-12): the opt-out for the local
-           summary model download (vco_lib.local_summary_model). -->
-      {#if kgSummaryLoadedOnce}
-        <div class="pr-kgsum-block"><LocalSummaryModel /></div>
-      {/if}
-
-      {#if kgSummaryLoading}
-        <p class="pr-hint">Loading…</p>
-      {:else}
-        <!-- Force-override radio. Lets the user pin a specific backend
-             when auto-detect picks the wrong one (e.g. prefer Ollama
-             even when the claude CLI is on PATH). -->
-        <div class="pr-kgsum-block">
-          <p class="pr-kgsum-block-label">Backend</p>
-          <label class="pr-kgsum-radio">
-            <input
-              type="radio"
-              name="kg-summary-override"
-              value=""
-              checked={kgSummaryOverride === ''}
-              onchange={() => void saveKgSummaryOverride('')}
-              disabled={kgSummarySaving}
-            />
-            <span>Auto (claude CLI &gt; cloud vendor &gt; local Ollama &gt; OpenAI w/ consent)</span>
-          </label>
-          <label class="pr-kgsum-radio">
-            <input
-              type="radio"
-              name="kg-summary-override"
-              value="cli"
-              checked={kgSummaryOverride === 'cli'}
-              onchange={() => void saveKgSummaryOverride('cli')}
-              disabled={kgSummarySaving}
-            />
-            <span>Claude CLI (best quality; uses your subscription)</span>
-          </label>
-          <label class="pr-kgsum-radio">
-            <input
-              type="radio"
-              name="kg-summary-override"
-              value="zai"
-              checked={kgSummaryOverride === 'zai'}
-              onchange={() => void saveKgSummaryOverride('zai')}
-              disabled={kgSummarySaving}
-            />
-            <span>Z.ai GLM (flash model; uses your subscription key)</span>
-          </label>
-          <label class="pr-kgsum-radio">
-            <input
-              type="radio"
-              name="kg-summary-override"
-              value="qwen"
-              checked={kgSummaryOverride === 'qwen'}
-              onchange={() => void saveKgSummaryOverride('qwen')}
-              disabled={kgSummarySaving}
-            />
-            <span>QwenCloud (flash model; uses your subscription key)</span>
-          </label>
-          <label class="pr-kgsum-radio">
-            <input
-              type="radio"
-              name="kg-summary-override"
-              value="ollama"
-              checked={kgSummaryOverride === 'ollama'}
-              onchange={() => void saveKgSummaryOverride('ollama')}
-              disabled={kgSummarySaving}
-            />
-            <span>Local Ollama (no cost)</span>
-          </label>
-          <label class="pr-kgsum-radio">
-            <input
-              type="radio"
-              name="kg-summary-override"
-              value="openai"
-              checked={kgSummaryOverride === 'openai'}
-              onchange={() => void saveKgSummaryOverride('openai')}
-              disabled={kgSummarySaving || !kgSummaryConsent}
-            />
-            <span>OpenAI API (requires consent below; cost per summary)</span>
-          </label>
-          <label class="pr-kgsum-radio">
-            <input
-              type="radio"
-              name="kg-summary-override"
-              value="skip"
-              checked={kgSummaryOverride === 'skip'}
-              onchange={() => void saveKgSummaryOverride('skip')}
-              disabled={kgSummarySaving}
-            />
-            <span>Skip (no summaries; saves cost / compute)</span>
-          </label>
-        </div>
-
-        <!-- OpenAI consent gate. Shared with the F4 Code Graph
-             Embeddings section below — flipping this enables BOTH the
-             KG summary OpenAI radio AND the F4 OpenAI override. -->
-        <div class="pr-kgsum-block">
-          <label class="pr-kgsum-checkbox">
-            <input
-              type="checkbox"
-              checked={kgSummaryConsent}
-              onchange={(e) => {
-                const t = e.currentTarget as HTMLInputElement;
-                void saveKgSummaryConsent(t.checked);
-              }}
-              disabled={kgSummarySaving || !openaiPresent}
-            />
-            <span>Allow OpenAI for KG summaries (incurs cost)</span>
-          </label>
-          {#if !openaiPresent}
-            <p class="pr-hint pr-kgsum-warn">
-              No OpenAI API key configured — set one in the
-              <strong>OpenAI API key</strong> section below to enable
-              this option.
-            </p>
-          {:else if kgSummaryConsent}
-            <p class="pr-hint pr-kgsum-warn">
-              Heads-up: each summary or embedding triggers an API call
-              against the model picked below. Cost is small per call
-              (≈$0.0001 with gpt-4o-mini, ≈$0.005 with gpt-4o) but adds
-              up across a large KG. Switch to Claude CLI or Local Ollama any
-              time to stop the spend. OpenAI <em>embeddings</em> have their own
-              toggle under <strong>OpenAI API key</strong>.
-            </p>
-          {/if}
-        </div>
-
-        <!-- OpenAI model picker. Only meaningful when consent is
-             granted. -->
-        {#if kgSummaryConsent}
-          <div class="pr-kgsum-block">
-            <label for="pr-kgsum-openai-model" class="pr-kgsum-label">
-              OpenAI model
-            </label>
-            <select
-              id="pr-kgsum-openai-model"
-              class="pr-kgsum-select"
-              value={kgSummaryModel}
-              onchange={(e) => {
-                const t = e.currentTarget as HTMLSelectElement;
-                void saveKgSummaryModel(t.value);
-              }}
-              disabled={kgSummarySaving}
-            >
-              {#each KG_SUMMARY_OPENAI_MODELS as m}
-                <option value={m.id}>{m.label}</option>
-              {/each}
-            </select>
-          </div>
-        {/if}
-
-        <!-- F3: local Ollama model picker. Reads ollamaModels populated
-             by `fetchOllamaModels` when this section (or Code Graph
-             Embeddings) first scrolls into view (registry key
-             `ollamaModels`, lazy — the probe is slow when Ollama is down). Stays visible (even when
-             the override isn't "ollama") so the user can pre-select a
-             model before switching the override — same UX shape as the
-             OpenAI model picker. -->
-        <div class="pr-kgsum-block">
-          <label for="pr-kgsum-ollama-model" class="pr-kgsum-label">
-            Local Ollama model
-          </label>
-          {#if ollamaModelsLoading}
-            <p class="pr-hint">Probing Ollama at {OLLAMA_URL}…</p>
-          {:else if ollamaModelsError}
-            <p class="pr-hint pr-kgsum-warn">
-              Couldn't reach Ollama at <code>{OLLAMA_URL}</code> ({ollamaModelsError}).
-              Start the Ollama container from the Services page, then
-              <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
-            </p>
-          {:else if ollamaModels.length === 0}
-            <p class="pr-hint pr-kgsum-warn">
-              No Ollama models installed. Pull the model for this machine's tier{#if summaryTiers.length}:
-              {#each summaryTiers as tier, i}{i > 0 ? (i === summaryTiers.length - 1 ? ' or ' : ', ') : ' '}<code>ollama pull {tier.model}</code> ({tier.when}){/each}{/if}
-              (re-running the orchestrator update pulls it for you), then
-              <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
-            </p>
-          {:else}
-            <select
-              id="pr-kgsum-ollama-model"
-              class="pr-kgsum-select"
-              value={kgSummaryOllamaModel}
-              onchange={(e) => {
-                const t = e.currentTarget as HTMLSelectElement;
-                void saveKgSummaryOllamaModel(t.value);
-              }}
-              disabled={kgSummarySaving}
-            >
-              <option value="">— Auto-select —</option>
-              {#each ollamaModels as name}
-                <option value={name}>{name}</option>
-              {/each}
-            </select>
-          {/if}
-        </div>
-
-        <!-- v0.2.96 WP-7b: manual recheck. Hash-frozen fallback rows (from a
-             quota/trust breaker demotion) regenerate only via this action;
-             new/changed nodes resume on the preferred tier at the 5 h
-             cooldown. Targets the selected project, or the orchestrator
-             root when none is selected. -->
-        <div class="pr-kgsum-block">
-          <p class="pr-kgsum-block-label">Diagnostics</p>
-          <button
-            class="pr-btn"
-            onclick={() => void recheckSummaryBackend()}
-            disabled={summaryRechecking}
-          >
-            {summaryRechecking ? 'Rechecking…' : 'Recheck summary backend now'}
-          </button>
-          <p class="pr-hint" style="margin-top: 6px;">
-            Clears the summary-backend breaker and regenerates the
-            hash-frozen fallback rows for
-            {#if $selectedProject}
-              <code>{$selectedProject.name}</code>
-            {:else}
-              the orchestrator root
-            {/if}
-            (new and changed nodes resume on the preferred tier by
-            themselves at the 5&nbsp;h breaker cooldown). Runs in the
-            background — this can take a while on large knowledge trees.
-          </p>
-        </div>
-
-        {#if kgSummarySaving}
-          <p class="pr-hint">Saving…</p>
-        {:else if kgSummarySaved}
-          <p class="pr-hint pr-kgsum-saved">Saved!</p>
-        {/if}
-        {#if kgSummaryError}
-          <p class="pr-error">Couldn't save: {kgSummaryError}</p>
-        {/if}
-      {/if}
-    </section>
-
-    <!-- v0.2.103 (owner ruling 2026-10-15): the post-commit KG reviewer's
-         model — ONE machine-wide setting. Choices + default come from the
-         Rust command (the vco_lib/kg_reviewer_config.toml table). -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['kgReviewerModel'] }} aria-labelledby="pr-kgrev-title">
-      <h2 class="pr-section-title" id="pr-kgrev-title">KG commit reviewer</h2>
-      {#if kgReviewerError && !kgReviewerInfo}
-        <p class="pr-error">Couldn't load: {kgReviewerError}</p>
-      {:else if !kgReviewerInfo}
-        <p class="pr-hint">Loading…</p>
-      {:else}
-        <p class="pr-hint" style="margin-bottom: 10px;">{kgReviewerModelHint(kgReviewerInfo)}</p>
-        <div class="pr-kgsum-block">
-          <label for="pr-kgrev-model" class="pr-kgsum-label">Reviewer model</label>
-          <select
-            id="pr-kgrev-model"
-            class="pr-kgsum-select"
-            value={kgReviewerInfo.model}
-            onchange={(e) => {
-              const t = e.currentTarget as HTMLSelectElement;
-              void saveKgReviewerModel(t.value);
-            }}
-            disabled={kgReviewerSaving}
-          >
-            {#each kgReviewerModelOptions(kgReviewerInfo) as opt}
-              <option value={opt.value}>{opt.label}</option>
-            {/each}
-          </select>
-        </div>
-        {#if kgReviewerError}
-          <p class="pr-error">Couldn't save: {kgReviewerError}</p>
-        {/if}
-      {/if}
-    </section>
-
-    <!-- v0.2.23 F4 (2026-05-21): Code Graph Embeddings. Mirrors the
-         KG-Summaries pattern above — same radio + consent + Ollama
-         dropdown layout, different app_state keys. Read-only "detected"
-         row reflects `default_code_embedding` (set by install.py during
-         hardware selection). -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['codeEmbed', 'codeEmbedStatus', 'openAiEmbeddingsConsent', 'ollamaModels'] }} aria-labelledby="pr-codeembed-title">
-      <h2 class="pr-section-title" id="pr-codeembed-title">Code Graph Embeddings</h2>
-      <p class="pr-hint" style="margin-bottom: 10px;">
-        Choose the model code-entity embeddings (functions, classes,
-        modules, APIs) should use. Defaults to the install-time detected
-        backend; pin a specific one to evaluate alternatives or fall back
-        from a paid model.
-        <!-- v0.2.102 W6-B2 (owner ruling 2026-10-10): applied automatically
-             and additively by vco_lib/code_embed_model.py. -->
-        A change is applied automatically: each project's next code-graph run
-        adds the new model's vectors beside the existing ones (nothing is
-        dropped) and embeds only what is missing; searches keep using the
-        model a graph is indexed with until the new one is complete, then
-        switch. Switching back to a model that is still complete is instant.
-        A per-project choice on the project's Codegraph tab, or an explicit
-        <code>CODE_EMBED_MODEL</code> environment variable, wins over this pick.
-      </p>
-
-      {#if codeEmbedLoading}
-        <p class="pr-hint">Loading…</p>
-      {:else}
-        <!-- Read-only detected backend. v0.2.102 W6-B (F4): bound to
-             detectedCodeModel — the snapshot captured at load — never
-             defaultCodeModel, which is the live value of the mutable
-             "Default code embedding" Dropdown above. -->
-        <div class="pr-kgsum-block">
-          <p class="pr-kgsum-block-label">Detected backend</p>
-          <p class="pr-hint">
-            <code>{detectedCodeModel || '(unset — install hasn\'t run hardware selection)'}</code>
-          </p>
-        </div>
-
-        <!-- v0.2.102 W6-B2: per project — the recorded (searched) model, the
-             target, its fill progress and whether it is OpenAI-billed. -->
-        <div class="pr-kgsum-block" data-testid="code-embed-status">
-          <p class="pr-kgsum-block-label">Per-project code graphs</p>
-          {#if codeEmbedStatusLoading}
-            <p class="pr-hint">Reading each project's code-graph model…</p>
-          {:else if codeEmbedStatusError}
-            <p class="pr-hint pr-kgsum-warn">Couldn't read the code-graph models: {codeEmbedStatusError}</p>
-          {:else if codeEmbedStatus && codeEmbedStatus.projects.length > 0}
-            {#each codeEmbedStatus.projects as p (p.prefix)}
-              <div class="pr-codeembed-project">
-                <p class="pr-hint">
-                  <strong>{p.name ?? p.prefix}</strong> — searching
-                  <code>{p.recorded_model ?? '—'}</code>; target
-                  <code>{p.target_model}</code>: {codeEmbedFillText(p)}
-                  · {p.cost_bearing ? 'OpenAI-billed' : 'no API cost'}
-                </p>
-                {#if p.record_refused}
-                  <p class="pr-hint pr-kgsum-warn">
-                    This graph is indexed with an OpenAI model and "Allow OpenAI for embeddings" is
-                    off — its searches are refused and no switch starts (its vectors would be lost)
-                    until the toggle is on.
-                  </p>
-                {/if}
-                {#if p.target_refused}
-                  <p class="pr-hint pr-kgsum-warn">
-                    The target is an OpenAI model but "Allow OpenAI for embeddings" is off —
-                    it is not filled and no API call is made.
-                  </p>
-                {/if}
-              </div>
-            {/each}
-          {:else}
-            <p class="pr-hint">No project has a code graph yet.</p>
-          {/if}
-        </div>
-
-        <div class="pr-kgsum-block">
-          <p class="pr-kgsum-block-label">Override</p>
-          <label class="pr-kgsum-radio">
-            <input
-              type="radio"
-              name="code-embed-override"
-              value=""
-              checked={codeEmbedOverride === '' || codeEmbedOverride === 'auto'}
-              onchange={() => void saveCodeEmbedOverride('')}
-              disabled={codeEmbedSaving}
-            />
-            <span>Auto (use the detected backend)</span>
-          </label>
-          <label class="pr-kgsum-radio">
-            <input
-              type="radio"
-              name="code-embed-override"
-              value="codesage"
-              checked={codeEmbedOverride === 'codesage'}
-              onchange={() => void saveCodeEmbedOverride('codesage')}
-              disabled={codeEmbedSaving}
-            />
-            <span>CodeSage-Large-v2 (2048-dim, GPU)</span>
-          </label>
-          <label class="pr-kgsum-radio">
-            <input
-              type="radio"
-              name="code-embed-override"
-              value="qwen3"
-              checked={codeEmbedOverride === 'qwen3'}
-              onchange={() => void saveCodeEmbedOverride('qwen3')}
-              disabled={codeEmbedSaving}
-            />
-            <span>qwen3-embedding (1024-dim, CPU-friendly fallback)</span>
-          </label>
-          <label class="pr-kgsum-radio">
-            <input
-              type="radio"
-              name="code-embed-override"
-              value="jina"
-              checked={codeEmbedOverride === 'jina'}
-              onchange={() => void saveCodeEmbedOverride('jina')}
-              disabled={codeEmbedSaving}
-            />
-            <span>Jina code-embeddings (768-dim, lightweight)</span>
-          </label>
-          <label class="pr-kgsum-radio">
-            <input
-              type="radio"
-              name="code-embed-override"
-              value="openai"
-              checked={codeEmbedOverride === 'openai'}
-              onchange={() => void saveCodeEmbedOverride('openai')}
-              disabled={codeEmbedSaving || !openaiEmbeddingsEffective}
-            />
-            <span>OpenAI embeddings (requires "Allow OpenAI for embeddings"; billed per call — the switch embeds the graph once)</span>
-          </label>
-          <label class="pr-kgsum-radio">
-            <input
-              type="radio"
-              name="code-embed-override"
-              value="ollama"
-              checked={codeEmbedOverride === 'ollama'}
-              onchange={() => void saveCodeEmbedOverride('ollama')}
-              disabled={codeEmbedSaving}
-            />
-            <span>Other Ollama model (pick below)</span>
-          </label>
-        </div>
-
-        {#if codeEmbedOverride === 'openai'}
-          <div class="pr-kgsum-block">
-            <label for="pr-codeembed-openai-model" class="pr-kgsum-label">
-              OpenAI embedding model
-            </label>
-            <select
-              id="pr-codeembed-openai-model"
-              class="pr-kgsum-select"
-              value={codeEmbedOpenaiModel}
-              onchange={(e) => {
-                const t = e.currentTarget as HTMLSelectElement;
-                void saveCodeEmbedOpenaiModel(t.value);
-              }}
-              disabled={codeEmbedSaving}
-            >
-              {#each CODE_EMBED_OPENAI_MODELS as m}
-                <option value={m.id}>{m.label}</option>
-              {/each}
-            </select>
-          </div>
-        {/if}
-
-        {#if codeEmbedOverride === 'ollama'}
-          <div class="pr-kgsum-block">
-            <label for="pr-codeembed-ollama-model" class="pr-kgsum-label">
-              Ollama model
-            </label>
-            {#if ollamaModelsLoading}
-              <p class="pr-hint">Probing Ollama at {OLLAMA_URL}…</p>
-            {:else if ollamaModelsError}
-              <p class="pr-hint pr-kgsum-warn">
-                Couldn't reach Ollama at <code>{OLLAMA_URL}</code> ({ollamaModelsError}).
-                <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
-              </p>
-            {:else if ollamaModels.length === 0}
-              <p class="pr-hint pr-kgsum-warn">
-                No Ollama models installed.
-                <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
-              </p>
-            {:else}
-              <select
-                id="pr-codeembed-ollama-model"
-                class="pr-kgsum-select"
-                value={codeEmbedOllamaModel}
-                onchange={(e) => {
-                  const t = e.currentTarget as HTMLSelectElement;
-                  void saveCodeEmbedOllamaModel(t.value);
-                }}
-                disabled={codeEmbedSaving}
-              >
-                <option value="">— Select model —</option>
-                {#each ollamaModels as name}
-                  <option value={name}>{name}</option>
-                {/each}
-              </select>
-            {/if}
-          </div>
-        {/if}
-
-        {#if codeEmbedSaving}
-          <p class="pr-hint">Saving…</p>
-        {:else if codeEmbedSaved}
-          <p class="pr-hint pr-kgsum-saved">Saved!</p>
-        {/if}
-        {#if codeEmbedError}
-          <p class="pr-error">Couldn't save: {codeEmbedError}</p>
-        {/if}
-      {/if}
-    </section>
-
-    <!-- PR-10A storage UX (v0.2.11): deep link to the per-service
-         storage picker. Adjacent to Updates because both are about
-         runtime infrastructure (container data location vs. orchestrator
-         self-update). -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['stateDir'] }}>
-      <h2 class="pr-section-title">Storage</h2>
-      <!-- v0.2.34 (Agent I): state-directory discoverability.
-           Read-only display of the launcher's resolved state-root
-           (`vct_root_dir()`) with a copy-to-clipboard button and a
-           tooltip documenting the `VCT_STATE_DIR` override. Surfaces
-           where the launcher's database, hub state, installed modules,
-           and per-project config live. A "Move state directory" button
-           is intentionally NOT added here — that's deferred to v0.2.35
-           (would need a migration pipeline + restart, not just a
-           resolver). -->
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>State directory</strong>
-          <span class="pr-onboarding-hint">
-            Where the launcher stores its database, hub state, installed
-            modules, and per-project config. Hover the path for details
-            on the <code>VCT_STATE_DIR</code> override.
-          </span>
-          {#if stateDirError}
-            <span class="pr-state-dir-error" role="alert">
-              Failed to resolve state directory: {stateDirError}
-            </span>
-          {:else if stateDir}
-            <code
-              class="pr-state-dir-value"
-              title={'Where the launcher stores its database, hub state, installed modules, and per-project config. Defaults to ~/.vct/ on Linux/macOS, %LOCALAPPDATA%\\.vct on Windows.\n\nOverride via the VCT_STATE_DIR environment variable — useful for:\n  1. Running a dev launcher against an in-development clone without contaminating production state\n  2. Keeping launcher state on a portable USB stick next to the binary\n  3. Isolating per-test-environment state on shared machines\n\nRestart the launcher after changing the env var.'}
-            >{stateDir}</code>
-          {:else}
-            <span class="pr-onboarding-hint"><em>Resolving…</em></span>
-          {/if}
-        </div>
-        <button
-          class="pr-btn"
-          type="button"
-          onclick={() => void copyStateDir()}
-          disabled={!stateDir}
-          aria-label="Copy state directory path to clipboard"
-        >
-          {stateDirCopied ? 'Copied!' : 'Copy path'}
-        </button>
-      </div>
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Container data location</strong>
-          <span class="pr-onboarding-hint">
-            Choose named volumes (recommended) or a custom bind path for
-            Weaviate, Ollama, and code-embed data. Pre-existing volumes
-            from earlier installs can be reused in place.
-          </span>
-        </div>
-        <button class="pr-btn" onclick={() => goto('/preferences/storage')}>
-          Open
-        </button>
-      </div>
-      <!-- v0.2.16 (W4 / 0.11): advanced view of Weaviate code-graph
-           inventory, including prefixes whose project is no longer
-           registered. GUI defaults hide these; surfaced here for
-           clean-up + diagnostics. -->
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Show untracked Weaviate collections</strong>
-          <span class="pr-onboarding-hint">
-            Full inventory of code-graph data including dead-project
-            leftovers (collections whose prefix no longer matches a
-            registered project). Day-to-day surfaces hide these for
-            clarity — open this view to clean them up or reference them
-            before re-importing the project.
-          </span>
-        </div>
-        <button class="pr-btn" onclick={() => goto('/preferences/weaviate-untracked')}>
-          Open
-        </button>
-      </div>
-    </section>
-
-    <!-- Secrets (PR-4, v0.2.11). Cross-cutting OS-keychain manager;
-         deep-linked from the sidebar too. The Open button takes the
-         user to the dedicated route so the import sub-page stays one
-         click away from the manager. -->
-    <section class="pr-section">
-      <h2 class="pr-section-title">Secrets</h2>
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Keychain manager</strong>
-          <span class="pr-onboarding-hint">
-            Per-project, shared, and global keychain entries used by orchestrator
-            modules. Includes a bulk-import surface for migrating existing on-disk
-            secrets (<code>~/.vct-secrets/</code> and project <code>.env</code> files)
-            into the OS keychain.
-          </span>
-        </div>
-        <button class="pr-btn" onclick={() => goto('/preferences/secrets')}>
-          Open
-        </button>
-      </div>
-    </section>
-
-    <!--
-      v0.2.52 V52-AD — host-wide module defaults entry point.
-      Sibling to the per-project Modules panel in each project's
-      Settings tab. Affects every project without an explicit
-      per-project override.
-    -->
-    <section class="pr-section">
-      <h2 class="pr-section-title">Module defaults (host-wide)</h2>
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Toggle which modules are on by default, and edit module settings</strong>
-          <span class="pr-onboarding-hint">
-            Controls the host-wide default enable state for global-scope modules
-            (e.g. RL Reranker). Per-project overrides — set from each project's
-            Modules panel — always take precedence. New installs ship with the
-            RL Reranker disabled until enough training data accumulates. The same
-            page edits the settings that bundled and installed modules declare,
-            both machine-wide ones such as the hub's port and per-project ones such
-            as the CONTEXT_STATE.md size warning. It also shows the current value of
-            settings that are edited somewhere else.
-          </span>
-        </div>
-        <button class="pr-btn" onclick={() => goto('/preferences/modules')}>
-          Open
-        </button>
-      </div>
-    </section>
-
-    <!-- v0.2.92 WP-11: the version-keyed CHAT-model context table. Editable
-         here, exported to the file the model gateway reads. Distinct from the
-         EMBEDDING-model token limits used by the chunker — different models,
-         different consumer, and deliberately opposite lookup rules. -->
-    <section class="pr-section">
-      <h2 class="pr-section-title">Chat-model context windows</h2>
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Per-model context windows the gateway advertises</strong>
-          <span class="pr-onboarding-hint">
-            Claude Code assumes a conservative window for a model id it does not
-            recognise, so a 1M-context model reads as far fuller than it is and
-            <code>/compact</code> fires early. This table — keyed by full model
-            id, because one minor version can have five times the window of the
-            previous one — is what the model gateway uses to advertise the right
-            size. Shipped with the official vendor figures and their citations;
-            editable, and your edits survive a reseed.
-          </span>
-        </div>
-        <button class="pr-btn" onclick={() => goto('/preferences/chat-model-context')}>
-          Open
-        </button>
-      </div>
-      <!-- v0.2.105: more than one of the user's Claude logins through the
-           gateway; each project picks one (Project → Identity). -->
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Claude accounts</strong>
-          <span class="pr-onboarding-hint">
-            Let the model gateway serve more than one of your Claude logins — for example your
-            personal plan and a seat on a second organisation account — and choose one per
-            project. You sign in yourself; VCO keeps only each account's name and folder, and
-            renews an added account's login before it expires.
-          </span>
-        </div>
-        <button class="pr-btn" onclick={() => goto('/preferences/accounts')}>
-          Open
-        </button>
-      </div>
-    </section>
-
-    <!-- v0.2.104 API-1: VCO's background `claude -p` jobs retry once with the
-         Claude API key when the subscription is out. The key itself lives in
-         Secrets (shared scope, name ANTHROPIC_API_KEY_GATEWAY); this switch
-         only decides whether a subscription quota refusal may spend it. -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['gatewayApiKeyFallback'] }} aria-labelledby="pr-gateway-apikey-title">
-      <h2 class="pr-section-title" id="pr-gateway-apikey-title">Claude API key for background jobs</h2>
-      <div class="pr-rl-row">
-        <label class="pr-rl-toggle"
-               title="When ON, a VCO background claude -p job (knowledge-graph and code summaries, the post-commit KG review) refused because the Claude subscription is out of usage retries once with the Claude API key saved in Secrets → Shared as ANTHROPIC_API_KEY_GATEWAY. Billed to the Console organisation that key belongs to.">
-          <input type="checkbox" checked={gatewayApiKeyFallback}
-            disabled={gatewayApiKeyFallbackSaving}
-            onchange={() => void toggleGatewayApiKeyFallback()} />
-          <strong>Retry background jobs with the Claude API key when the subscription is out</strong>
-          <small>
-            OFF (default). ON: when the subscription is out of usage, VCO's
-            background <code>claude -p</code> jobs (knowledge-graph and code
-            summaries, the post-commit KG review) each retry their failed call
-            once with your Claude API key (Secrets → Shared,
-            <code>ANTHROPIC_API_KEY_GATEWAY</code>), passed to the job's
-            environment only; once the key serves, the rest of that run uses
-            it directly, and a key Anthropic refuses is not tried again until
-            the 5-hour quota cooldown has passed. Only the Shared slot answers
-            for this name — a project's own secret of the same name is never
-            used. The retry runs as a plain headless job, so Anthropic bills
-            it to the key; chat sessions are not affected by this switch.
-          </small>
-        </label>
-      </div>
-    </section>
-
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['pat'] }}>
-      <h2 class="pr-section-title">GitHub access token</h2>
-      <div class="pr-pat-row">
-        <div class="pr-onboarding-text">
-          <strong>
-            {patPresent ? 'Token saved' : 'No token saved'}
-            {#if patPresent && patPreview}<span class="pr-pat-preview">{patPreview}</span>{/if}
-          </strong>
-          <span class="pr-onboarding-hint">
-            Stored in your OS keychain. Used by the launcher's update flow and propagated to
-            registered projects' env files (<code>GITHUB_TOKEN</code>) when active. Replacing
-            the token rotates it everywhere; clearing it removes it from the keychain (your
-            <code>~/.vct-secrets/shared/github_pat</code> file, if any, is left untouched).
-          </span>
-        </div>
-        <div class="pr-pat-actions">
-          {#if !patEditing}
-            <button class="pr-btn" onclick={() => { patEditing = true; patError = null; }}>
-              {patPresent ? 'Replace…' : 'Add token…'}
-            </button>
-            {#if patPresent}
-              <button
-                class="pr-btn pr-btn-danger"
-                disabled={patClearing}
-                onclick={() => (showPatClearConfirm = true)}
-              >
-                {patClearing ? 'Clearing…' : 'Clear'}
-              </button>
-            {/if}
-          {/if}
-        </div>
-      </div>
-
-      {#if patEditing}
-        <div class="pr-pat-edit">
-          <input
-            class="pr-pat-input"
-            type="password"
-            placeholder="ghp_…"
-            bind:value={patNewValue}
-            disabled={patSaving}
-          />
-          <div class="pr-pat-edit-actions">
-            <button
-              class="pr-btn"
-              onclick={() => { patEditing = false; patNewValue = ''; patError = null; }}
-              disabled={patSaving}
-            >
-              Cancel
-            </button>
-            <button
-              class="pr-btn-primary"
-              onclick={savePat}
-              disabled={patSaving || !patNewValue.trim()}
-            >
-              {patSaving ? 'Saving…' : 'Save'}
-            </button>
-          </div>
-          <p class="pr-pat-hint">
-            Generate at github.com → Settings → Developer settings → Personal access tokens.
-            Scope <code>repo</code> is enough for read-only update checks; add <code>workflow</code>
-            if you need to push commits that modify <code>.github/workflows/</code>.
-          </p>
-        </div>
-      {/if}
-
-      {#if patError}<p class="pr-error">{patError}</p>{/if}
-    </section>
-
-    <!-- OpenAI API key (v0.2.18 Commit 7).
-         Symmetric to the GitHub PAT row above. Key is stored in the OS
-         keychain via `register_openai_api_key`; presence + masked
-         preview surface via `has_openai_api_key` / `get_openai_api_key_preview`.
-         Apply validates + persists; Re-check re-validates the stored
-         key without retyping; Clear removes keychain + recovery
-         breadcrumbs. Per the v0.2.18 locked rule, post-Apply success
-         shows a styled-modal consent prompt before flipping the new-
-         project defaults to openai-*. -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['openAi', 'openAiEmbeddingsConsent', 'codeEmbedStatus'] }} aria-labelledby="pr-openai-title">
-      <h2 class="pr-section-title" id="pr-openai-title">OpenAI API key (optional)</h2>
-      <div class="pr-pat-row">
-        <div class="pr-onboarding-text">
-          <strong>
-            {#if openaiPresent}
-              Key saved
-              {#if openaiPreview}<span class="pr-pat-preview">{openaiPreview}</span>{/if}
-            {:else}
-              No key saved
-            {/if}
-          </strong>
-          <span class="pr-onboarding-hint">
-            Use OpenAI for embeddings (KG + code graph) if you prefer cloud-quality
-            vectors over local. Stored in your OS keychain — never written to plain
-            files. Validation uses the free <code>GET /v1/models/text-embedding-3-small</code>
-            probe (no tokens consumed). Leaving this blank keeps the launcher on
-            local models (recommended for most users).
-          </span>
-          <!-- v0.2.102 W6-B2: the EMBEDDINGS consent (KG text + code graph). -->
-          <label class="pr-kgsum-checkbox" data-testid="openai-embeddings-consent">
-            <input
-              type="checkbox"
-              checked={openaiEmbeddingsEffective}
-              onchange={(e) => {
-                const t = e.currentTarget as HTMLInputElement;
-                void saveOpenAiEmbeddingsConsent(t.checked);
-              }}
-              disabled={openaiEmbeddingsSaving}
-            />
-            <span>Allow OpenAI for embeddings (KG + code graph; incurs cost)</span>
-          </label>
-          {#if openaiEmbeddingsConsent === null}
-            <span class="pr-onboarding-hint">
-              Not set — following your embedding profile ({openaiEmbeddingsEffective
-                ? 'on: OpenAI is your active embedding profile' : 'off'}). Tick or untick to decide.
-            </span>
-          {/if}
-          {#if openaiEmbeddingsError}
-            <span class="pr-onboarding-hint pr-kgsum-warn">{openaiEmbeddingsError}</span>
-          {/if}
-        </div>
-        <div class="pr-pat-actions">
-          {#if openaiPresent}
-            <button
-              class="pr-btn"
-              disabled={openaiBusy}
-              onclick={() => void recheckOpenAi()}
-              aria-label="Re-check stored OpenAI key validity"
-            >
-              {openaiBusy && openaiStatus.kind === 'working' ? 'Checking…' : 'Re-check'}
-            </button>
-            <button
-              class="pr-btn pr-btn-danger"
-              disabled={openaiBusy}
-              onclick={() => (openaiShowClearConfirm = true)}
-              aria-label="Remove OpenAI key from keychain"
-            >
-              Clear
-            </button>
-          {/if}
-        </div>
-      </div>
-
-      <!-- Input row. Always rendered (unlike PAT's two-state collapse)
-           because the Apply button doubles as a re-check trigger when
-           the input is empty + a key is stored. -->
-      <div class="pr-pat-edit">
-        <label class="pr-openai-label" for="pr-openai-input">
-          {openaiPresent ? 'Replace key (leave empty to re-check stored key)' : 'API key'}
-        </label>
-        <div class="pr-openai-input-row">
-          <input
-            id="pr-openai-input"
-            class="pr-pat-input pr-openai-input"
-            type={openaiShow ? 'text' : 'password'}
-            placeholder={openaiPresent ? '••••••••' : 'sk-…'}
-            bind:value={openaiInput}
-            disabled={openaiBusy}
-            autocomplete="off"
-            spellcheck="false"
-            aria-describedby="pr-openai-status"
-          />
-          <button
-            class="pr-btn pr-openai-show-btn"
-            type="button"
-            onclick={() => (openaiShow = !openaiShow)}
-            disabled={openaiBusy || openaiInput.length === 0}
-            aria-label={openaiShow ? 'Hide API key' : 'Show API key'}
-          >
-            {openaiShow ? 'Hide' : 'Show'}
-          </button>
-          <button
-            class="pr-btn-primary"
-            onclick={() => void applyOpenAiKey()}
-            disabled={openaiBusy}
-          >
-            {#if openaiBusy && openaiStatus.kind === 'working'}
-              Working…
-            {:else if openaiInput.trim() === '' && openaiPresent}
-              Re-check existing key
-            {:else}
-              Apply
-            {/if}
-          </button>
-        </div>
-
-        <!-- Status indicator. One-line summary keyed by `openaiStatus.kind`.
-             Colors mirror existing PR conventions: green = valid, red =
-             invalid, yellow = previously-valid-failing (kept-stored case),
-             grey = idle / unvalidated. -->
-        <p
-          id="pr-openai-status"
-          class="pr-openai-status pr-openai-status-{openaiStatus.kind}"
-          role="status"
-          aria-live="polite"
-        >
-          {#if openaiStatus.kind === 'idle'}
-            <span class="pr-openai-status-icon" aria-hidden="true">○</span>
-            <span>Not yet validated.</span>
-          {:else if openaiStatus.kind === 'unvalidated'}
-            <span class="pr-openai-status-icon" aria-hidden="true">○</span>
-            <span>Stored — click Re-check to verify validity.</span>
-          {:else if openaiStatus.kind === 'working'}
-            <span class="pr-openai-status-icon" aria-hidden="true">⟳</span>
-            <span>Validating…</span>
-          {:else if openaiStatus.kind === 'valid'}
-            <span class="pr-openai-status-icon" aria-hidden="true">✓</span>
-            <span>
-              Valid — <code>{openaiStatus.model}</code> accessible{openaiStatus.rateLimited
-                ? ' (rate-limited at probe time, key itself is fine)'
-                : ''}.
-            </span>
-          {:else if openaiStatus.kind === 'previously_valid_failing'}
-            <span class="pr-openai-status-icon" aria-hidden="true">⚠</span>
-            <span>
-              Previously valid, currently failing — key kept stored.
-              Reason: {openaiStatus.reason}{openaiStatus.httpStatus !== null
-                ? ` (HTTP ${openaiStatus.httpStatus})`
-                : ''}.
-            </span>
-          {:else if openaiStatus.kind === 'invalid'}
-            <span class="pr-openai-status-icon" aria-hidden="true">✕</span>
-            <span>
-              Invalid: {openaiStatus.reason}{openaiStatus.httpStatus !== null
-                ? ` (HTTP ${openaiStatus.httpStatus})`
-                : ''}.
-            </span>
-          {:else if openaiStatus.kind === 'error'}
-            <span class="pr-openai-status-icon" aria-hidden="true">!</span>
-            <span>Network error: {openaiStatus.detail}.</span>
-          {/if}
-        </p>
-        <p class="pr-pat-hint">
-          Generate at <code>platform.openai.com</code> → API keys → Create new
-          secret key. Project-scoped keys must include
-          <code>text-embedding-3-small</code> in their model allowlist.
-        </p>
-      </div>
-    </section>
-
-    <!-- Local data collection (Stream 1, v0.2.20).
-         Three controls for the RL retrieval data pipeline:
-           1. Toggle per-project local logging (default ON).
-           2. Toggle upload consent (default OFF, opt-in).
-           3. Clear local cache button (irreversible).
-         All controls carry mouseover tooltips explaining the data flow. -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['rlLocal', 'rlUploadConsent', 'rlGlobalTelemetry'] }} aria-labelledby="pr-rl-data-title">
-      <h2 class="pr-section-title" id="pr-rl-data-title">Local data collection</h2>
-      <p class="pr-onboarding-hint">
-        The orchestrator collects retrieval-time embedding data for the optional
-        RL reranker (a paid module that learns to surface the nodes you actually
-        cite). On the free tier this data is collected <strong>locally only</strong>,
-        so if you later upgrade to Pro the model can be trained on your history.
-        Nothing leaves your machine unless you also opt in to uploads (separate toggle).
-      </p>
-      <p class="pr-onboarding-hint">
-        <strong>What is collected</strong>: KG search queries, the embeddings used
-        to rank them, the per-node scores, and (after Claude responds) which titles
-        appear in Claude's reply.
-        <strong>What is NOT collected</strong>: the full text of Claude's answers,
-        code snippets, file paths, or any token / secret values.
-      </p>
-
-      <div class="pr-rl-row">
-        <label class="pr-rl-toggle"
-               title="When ON, the orchestrator appends every KG retrieval event to ~/.claude/retrieval_rl_data/rl_events.jsonl on this machine. Nothing is uploaded. When OFF, sets RL_LOCAL_LOGGING_DISABLED=true in this project's .claude/env and the writer becomes a no-op.">
-          <input type="checkbox" checked={!rlLocalLoggingDisabled}
-            disabled={rlLocalLoggingSaving || !$selectedProject}
-            onchange={() => void toggleRlLocalLogging()} />
-          <strong>Collect retrieval data locally</strong>
-          <small>
-            ON (default): events appended to <code>~/.claude/retrieval_rl_data/</code>.
-            OFF: writes <code>RL_LOCAL_LOGGING_DISABLED=true</code> to
-            <code>.claude/env</code> for this project.
-          </small>
-        </label>
-      </div>
-
-      <!-- v0.2.73 Concern-A/C: GLOBAL master toggles (all projects). Stored in
-           launcher.db app_state, projected into every project's env. Global OFF
-           overrides per-project; when Global ON, individual projects may still
-           opt out above. -->
-      <div class="pr-rl-row">
-        <label class="pr-rl-toggle"
-               title="GLOBAL master switch (all projects). When ON (default), local retrieval-data collection is allowed and each project's own toggle above applies. When OFF, disables local collection for EVERY project regardless of the per-project setting — sets RL_LOCAL_LOGGING_DISABLED_GLOBAL=true in app_state, projected into every project's env.">
-          <input type="checkbox" checked={!rlLocalLoggingGlobalDisabled}
-            disabled={rlLocalLoggingGlobalSaving}
-            onchange={() => void toggleRlLocalLoggingGlobal()} />
-          <strong>Collect retrieval data locally — GLOBAL (all projects)</strong>
-          <small>
-            ON (default): allowed globally; per-project toggle above applies.
-            OFF: disables local collection for ALL projects (hard override).
-          </small>
-        </label>
-      </div>
-
-      <div class="pr-rl-row">
-        <label class="pr-rl-toggle"
-               title="GLOBAL performance switch (all projects). When ON (default), the paid RL reranker trains live on every answer — the monitor embeds Claude's answer and computes citations to feed the online /rl_update RPC. When OFF, disables that LIVE per-answer training globally; the rerank still works and no online citation/answer-embedding is computed. Sets RL_ONLINE_TRAINING_DISABLED_GLOBAL=true in app_state, projected into every project's env.">
-          <input type="checkbox" checked={!rlOnlineTrainingGlobalDisabled}
-            disabled={rlOnlineTrainingGlobalSaving}
-            onchange={() => void toggleRlOnlineTrainingGlobal()} />
-          <strong>Enable online RL training (live per-answer signal) — GLOBAL</strong>
-          <small>
-            ON (default): live per-answer RL training active (Pro tier).
-            OFF: disables the live <code>/rl_update</code> answer-embedding +
-            citation RPC globally; rerank still works.
-          </small>
-        </label>
-      </div>
-
-      <div class="pr-rl-row">
-        <label class="pr-rl-toggle"
-               title="When ON, locally-collected events are also published (anonymized) to the central training queue and uploaded under the upload-consent telemetry flag (consent.rl_data). When OFF (default), nothing leaves your machine.">
-          <input type="checkbox" checked={rlUploadConsent}
-            disabled={rlUploadSaving}
-            onchange={() => void toggleRlUploadConsent()} />
-          <strong>Upload anonymized retrieval data to improve the global model</strong>
-          <small>
-            OFF (default): no upload. ON: events also publish to
-            <code>~/.vibecoded/telemetry.db</code> and ship to the hub under
-            <code>consent.rl_data</code>. Query text is omitted from the upload payload.
-          </small>
-        </label>
-      </div>
-
-      <div class="pr-rl-row">
-        <button
-          class="pr-btn pr-btn-danger"
-          title="Deletes every rl_events*.jsonl file under ~/.claude/retrieval_rl_data/. The .v1.bak archives are preserved. This action cannot be undone."
-          onclick={() => void clearRlLocalCache()}
-          disabled={rlCacheClearing}
-        >
-          {rlCacheClearing ? 'Clearing…' : 'Clear local cache'}
-        </button>
-        <span class="pr-rl-hint">
-          Wipes the machine-wide <code>rl_events*.jsonl</code> training corpus.
-          Per-project <code>.claude/rl-data/</code> directories are untouched.
-        </span>
-      </div>
-    </section>
-
-    <!-- v0.2.91 WP-L (decision #22): host-wide defaults for the three dual
-         embedding / RL-logging flags. Sibling of the app_state-backed RL
-         globals above, so it lives here rather than on /preferences/modules
-         (that page is a module-enablement CATALOG, a different concept).
-
-         NOTE the precedence difference from the two "— GLOBAL (all
-         projects)" toggles immediately above: those are HARD OVERRIDES that
-         beat every per-project setting. These are DEFAULTS that any explicit
-         per-project choice beats, in both directions. The panel's own copy
-         says so in its own words — every scope-naming string in it derives
-         from its `scope` prop, so the two mounts cannot describe each other.
-         Vocabulary is kept apart deliberately: "host-wide default" here,
-         "GLOBAL (all projects)" reserved for the overrides. -->
-    <!-- No heading here on purpose: the panel renders its own, derived from
-         its `scope` prop. A wrapper heading would be a second name for the
-         same thing that this page — not the component — controls, which is
-         exactly how two mounts start describing each other wrongly. -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['dualFlags'] }}>
-      {#if shownPanels.dualFlags}<DualWriteFlagsPanel scope="global" />{/if}
-    </section>
-
-    <!-- v0.2.91 WP-L (decision #21): machine-global diagnostic log level.
-         `logging_level` was DELETED from this page earlier in v0.2.91 for
-         having no consumer. This is not that key: it writes app_state
-         `logging.level`, which `vct_launcher_core::logging::resolve_log_level`
-         reads and `crate::logging::apply_stored_level` applies to the running
-         launcher, and which projects to `.claude/env` as VCO_LOG_LEVEL.
-         `tests/test_v0291_pref_keys_have_consumers.py` asserts that chain. -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['logLevel'] }} aria-labelledby="pr-loglevel-title">
-      <h2 class="pr-section-title" id="pr-loglevel-title">Diagnostic log level</h2>
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Level</strong>
-          <span class="pr-onboarding-hint">
-            How much diagnostic output the launcher, the hub and the bundled
-            hooks write. Telemetry and audit records are <strong>not</strong>
-            affected — they are data, not diagnostics, and are never
-            level-gated.
-            <br /><br />
-            Takes effect in this launcher immediately; the background hub
-            picks it up the next time it starts. Projected to each project as
-            <code>VCO_LOG_LEVEL</code> in <code>.claude/env</code>, where your
-            own <code>VCO_LOG_LEVEL</code> export still wins. MCP servers are
-            not covered — they follow your environment, or the default.
-          </span>
-        </div>
-        <div class="pr-dd">
-          <Dropdown
-            options={LOG_LEVEL_OPTIONS}
-            value={logLevel}
-            disabled={logLevelLoading || logLevelSaving}
-            ariaLabel="Diagnostic log level"
-            onChange={(v: string) => void saveLogLevel(v)}
-          />
-        </div>
-      </div>
-      {#if logLevelEnvOverride}
-        <p class="pr-hint">
-          <code>VCO_LOG_LEVEL</code> is set in this launcher's environment, so
-          it is running at <strong>{logLevelEffective}</strong> regardless of
-          the choice above. The choice is still saved and applies once the
-          variable is unset.
-        </p>
-      {/if}
-      {#if logLevelSaving}
-        <p class="pr-hint">Saving…</p>
-      {:else if logLevelSaved}
-        <p class="pr-hint pr-kgsum-saved">Saved!</p>
-      {/if}
-      {#if logLevelError}
-        <p class="pr-error">Couldn't save: {logLevelError}</p>
-      {/if}
-    </section>
-
-    <!-- Hardware re-detection (Bug B, v0.2.5).
-         Two-stage UX: Re-detect → optional Apply reconfig. The persisted
-         snapshot is seeded at first launcher boot so the "currently
-         detected" panel renders even before the user clicks Re-detect. -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['hardwareSnapshot'] }}>
-      <h2 class="pr-section-title">Hardware</h2>
-      <div class="pr-hw-card">
-        <div class="pr-hw-header">
+      <!-- Startup: two independent switches — the background hub's OS boot
+           registration (login), and the launcher's own tray-only start with
+           a Claude Code session / VS Code folder open (v0.2.95, R2). -->
+      <section class="pr-section" use:lazySection={{ loaders, keys: ['bootAutostart', 'sessionAutostart', 'engineAutostart'] }} aria-labelledby="pr-startup-title">
+        <h2 class="pr-section-title" id="pr-startup-title">Start with your computer</h2>
+        <p class="pr-plain">Keeps memory and search ready when you open Claude Code.</p>
+        <div class="pr-onboarding-row">
           <div class="pr-onboarding-text">
-            <strong>Detected hardware</strong>
+            <strong>Start background service on login</strong>
             <span class="pr-onboarding-hint">
-              Updated at install time and whenever you click Re-detect. If you upgrade
-              your GPU or RAM, re-detect so the orchestrator's containers and models can
-              be reconfigured to use the new resources.
+              Register the vct-hub background service to launch when you log in,
+              so Claude Code hooks, MCP servers, and scripts can reach it without
+              opening the launcher first. Default off.
             </span>
-          </div>
-          <button
-            class="pr-btn"
-            onclick={() => void redetectHardware()}
-            disabled={hwDetecting || hwApplying}
-          >
-            {hwDetecting ? 'Detecting…' : 'Re-detect hardware'}
-          </button>
-        </div>
-
-        {#if hwDiff}
-          <div class="pr-hw-grid">
-            <div class="pr-hw-row"><span class="pr-hw-label">GPU (NVIDIA)</span>
-              <span class="pr-hw-value">{formatHwField('has_nvidia_gpu', hwDiff.after)}</span></div>
-            <!-- v0.2.34 (Agent B): surface AMD presence next to NVIDIA so
-                 the snapshot summary covers all three vendors symmetrically. -->
-            <div class="pr-hw-row"><span class="pr-hw-label">GPU (AMD)</span>
-              <span class="pr-hw-value">{formatHwField('has_amd_gpu', hwDiff.after)}</span></div>
-            <div class="pr-hw-row"><span class="pr-hw-label">GPU name</span>
-              <span class="pr-hw-value">{formatHwField('gpu_name', hwDiff.after)}</span></div>
-            <!-- v0.2.68 (Defect Y): the SELECTED discrete GPU (most-capable
-                 usable card, after dropping Intel + iGPUs) + the full
-                 enumeration so an iGPU+discrete user sees "found 2, using
-                 the discrete one" rather than thinking detection is wrong. -->
-            <div class="pr-hw-row"><span class="pr-hw-label">Selected GPU</span>
-              <span class="pr-hw-value">{formatHwField('chosen_gpu_name', hwDiff.after)}</span></div>
-            {#if (hwDiff.after.gpus ?? []).length > 1 || (hwDiff.after.gpus ?? []).some(g => g.vendor === 'intel' || g.is_integrated)}
-              <div class="pr-hw-row"><span class="pr-hw-label">GPUs found</span>
-                <span class="pr-hw-value">{formatHwField('gpus', hwDiff.after)}</span></div>
+            {#if bootAutostartState === 'unsupported'}
+              <span class="pr-onboarding-hint pr-startup-unsupported">
+                Boot autostart isn't available on this machine (the host init
+                system can't be inspected). Use the launcher, or start the hub
+                manually from a session.
+              </span>
             {/if}
-            <div class="pr-hw-row"><span class="pr-hw-label">Apple Silicon</span>
-              <span class="pr-hw-value">{formatHwField('has_apple_silicon', hwDiff.after)}</span></div>
-            <div class="pr-hw-row"><span class="pr-hw-label">RAM</span>
-              <span class="pr-hw-value">{formatHwField('ram_gb', hwDiff.after)}</span></div>
-            <!-- v0.2.34 (Agent B): VRAM was already part of the persisted
-                 snapshot since v0.2.9 (Bug K, threshold logic) but the UI
-                 didn't surface it. Adding it next to the decided mode
-                 makes the "why CUDA vs CPU" decision auditable from the
-                 Preferences card — critical for diagnosing the
-                 observed RTX 4080 SUPER bug class. -->
-            <div class="pr-hw-row"><span class="pr-hw-label">VRAM</span>
-              <span class="pr-hw-value">{formatHwField('vram_gb', hwDiff.after)}</span></div>
-            <!-- v0.2.34 (Agent B): the DECIDED GPU mode is the field that
-                 drives container_pull's image-variant choice. Surfacing
-                 it explicitly (vs just the derived `use_gpu` boolean
-                 below) lets the user verify the install will pick the
-                 right variant BEFORE clicking Install. The
-                 observed 2026-05-25 bug had `has_nvidia_gpu:true` but
-                 `gpu_mode_decided` defaulted to Cpu because of a
-                 v0.2.20-era schema gap; this row would have made the
-                 mismatch visible at a glance. -->
-            <div class="pr-hw-row"><span class="pr-hw-label">Decided mode</span>
-              <span class="pr-hw-value">{formatHwField('gpu_mode_decided', hwDiff.after)}</span></div>
-            <div class="pr-hw-row"><span class="pr-hw-label">Compute mode</span>
-              <span class="pr-hw-value">{formatHwField('use_gpu', hwDiff.after)}</span></div>
-            <div class="pr-hw-row"><span class="pr-hw-label">Resource tier</span>
-              <span class="pr-hw-value">{formatHwField('low_resource', hwDiff.after)}</span></div>
-          </div>
-        {:else}
-          <p class="pr-hw-empty">No hardware snapshot yet — click Re-detect.</p>
-        {/if}
-
-        {#if hwDiff && hwDiff.changed_fields.length > 0 && hwDiff.before}
-          <div class="pr-hw-diff">
-            <h3 class="pr-hw-diff-title">Changes since last detection</h3>
-            <ul class="pr-hw-diff-list">
-              {#each hwDiff.changed_fields as field}
-                <li class="pr-hw-diff-row">
-                  <span class="pr-hw-diff-field">{field}</span>
-                  <span class="pr-hw-diff-before">{formatHwField(field, hwDiff.before)}</span>
-                  <span class="pr-hw-diff-arrow">→</span>
-                  <span class="pr-hw-diff-after">{formatHwField(field, hwDiff.after)}</span>
-                </li>
-              {/each}
-            </ul>
-            <button
-              class="pr-btn-primary"
-              onclick={() => void applyHardwareReconfig()}
-              disabled={hwApplying || hwDetecting}
-            >
-              {hwApplying ? 'Applying…' : 'Apply reconfiguration'}
-            </button>
-            <p class="pr-onboarding-hint">
-              Runs <code>install.py --update</code> from the known install path with
-              flags derived from the detected hardware. Containers and models will be
-              reconfigured — services may restart briefly.
-            </p>
-          </div>
-        {/if}
-
-        {#if hwLog.length > 0}
-          <div class="pr-hw-log">
-            <div class="pr-hw-log-header">
-              <strong>Reconfiguration output</strong>
-              {#if hwLastReport}
-                <span class={hwLastReport.success ? 'pr-hw-log-ok' : 'pr-hw-log-fail'}>
-                  exit {hwLastReport.exit_code} ({hwLastReport.success ? 'ok' : 'failed'})
-                </span>
-              {/if}
-            </div>
-            <pre class="pr-hw-log-body">{hwLog.join('\n')}</pre>
-            {#if hwLastReport}
-              <p class="pr-onboarding-hint">Log: <code>{hwLastReport.log_path}</code></p>
+            {#if bootAutostartError}
+              <span class="pr-onboarding-hint pr-startup-error">{bootAutostartError}</span>
             {/if}
           </div>
-        {/if}
-
-        {#if hwError}<p class="pr-error">{hwError}</p>{/if}
-      </div>
-    </section>
-
-    <!-- v0.2.23 F2 wave 2b (2026-05-21): Profile. Relocated from the
-         user-icon Settings popover. Display name lives in Supabase
-         `profiles.name`; email is read-only here (Supabase requires its
-         own confirmation flow to change). -->
-    <section class="pr-section" aria-labelledby="pr-profile-title">
-      <h2 class="pr-section-title" id="pr-profile-title">Profile</h2>
-      <div class="pr-profile-block">
-        <div class="pr-profile-field">
-          <label class="pr-profile-label" for="pr-profile-name">Display name</label>
           <input
-            id="pr-profile-name"
-            class="pr-pat-input"
-            type="text"
-            bind:value={editName}
+            type="checkbox"
+            checked={bootAutostartState === 'enabled'}
+            disabled={bootAutostartBusy || bootAutostartState === 'loading' || bootAutostartState === 'unsupported'}
+            onchange={toggleBootAutostart}
           />
         </div>
-        <div class="pr-profile-field">
-          <label class="pr-profile-label" for="pr-profile-email">Email</label>
-          <input
-            id="pr-profile-email"
-            class="pr-pat-input"
-            type="email"
-            value={$currentUser?.email ?? ''}
-            disabled
-          />
-          <p class="pr-pat-hint">Email cannot be changed here.</p>
-        </div>
-        <div class="pr-profile-actions">
-          <button class="pr-btn-primary" onclick={saveProfile} disabled={savingProfile}>
-            {savingProfile ? 'Saving…' : 'Save changes'}
-          </button>
-          {#if profileSaved}
-            <span class="pr-profile-saved">Saved!</span>
-          {/if}
-          {#if profileError}
-            <span class="pr-profile-error">{profileError}</span>
-          {/if}
-        </div>
-      </div>
-    </section>
 
-    <!-- Startup: two independent switches — the background hub's OS boot
-         registration (login), and the launcher's own tray-only start with
-         a Claude Code session / VS Code folder open (v0.2.95, R2). -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['bootAutostart', 'sessionAutostart', 'engineAutostart'] }} aria-labelledby="pr-startup-title">
-      <h2 class="pr-section-title" id="pr-startup-title">Startup</h2>
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Start background service on login</strong>
-          <span class="pr-onboarding-hint">
-            Register the vct-hub background service to launch when you log in,
-            so Claude Code hooks, MCP servers, and scripts can reach it without
-            opening the launcher first. Default off.
-          </span>
-          {#if bootAutostartState === 'unsupported'}
-            <span class="pr-onboarding-hint pr-startup-unsupported">
-              Boot autostart isn't available on this machine (the host init
-              system can't be inspected). Use the launcher, or start the hub
-              manually from a session.
+        <div class="pr-onboarding-row">
+          <div class="pr-onboarding-text">
+            <strong>Start the launcher with a Claude Code session</strong>
+            <span class="pr-onboarding-hint">
+              {sessionAutostartHint(sessionAutostart)}
             </span>
-          {/if}
-          {#if bootAutostartError}
-            <span class="pr-onboarding-hint pr-startup-error">{bootAutostartError}</span>
-          {/if}
+            {#if sessionAutostartError}
+              <span class="pr-onboarding-hint pr-startup-error">{sessionAutostartError}</span>
+            {/if}
+          </div>
+          <input
+            type="checkbox"
+            checked={sessionAutostart}
+            disabled={sessionAutostartBusy}
+            onchange={toggleSessionAutostart}
+          />
         </div>
-        <input
-          type="checkbox"
-          checked={bootAutostartState === 'enabled'}
-          disabled={bootAutostartBusy || bootAutostartState === 'loading' || bootAutostartState === 'unsupported'}
-          onchange={toggleBootAutostart}
-        />
-      </div>
 
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Start the launcher with a Claude Code session</strong>
-          <span class="pr-onboarding-hint">
-            {sessionAutostartHint(sessionAutostart)}
-          </span>
-          {#if sessionAutostartError}
-            <span class="pr-onboarding-hint pr-startup-error">{sessionAutostartError}</span>
-          {/if}
+        <div class="pr-onboarding-row">
+          <div class="pr-onboarding-text">
+            <strong>Start the container engine automatically</strong>
+            <span class="pr-onboarding-hint">
+              {engineAutostartHint(engineAutostart)}
+            </span>
+            {#if engineAutostartError}
+              <span class="pr-onboarding-hint pr-startup-error">{engineAutostartError}</span>
+            {/if}
+          </div>
+          <input
+            type="checkbox"
+            data-testid="container-engine-autostart"
+            checked={engineAutostart}
+            disabled={engineAutostartBusy}
+            onchange={toggleEngineAutostart}
+          />
         </div>
-        <input
-          type="checkbox"
-          checked={sessionAutostart}
-          disabled={sessionAutostartBusy}
-          onchange={toggleSessionAutostart}
-        />
-      </div>
+      </section>
+      <!--
+        Window behaviour (v0.2.91 WP-F2).
 
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Start the container engine automatically</strong>
-          <span class="pr-onboarding-hint">
-            {engineAutostartHint(engineAutostart)}
-          </span>
-          {#if engineAutostartError}
-            <span class="pr-onboarding-hint pr-startup-error">{engineAutostartError}</span>
-          {/if}
-        </div>
-        <input
-          type="checkbox"
-          data-testid="container-engine-autostart"
-          checked={engineAutostart}
-          disabled={engineAutostartBusy}
-          onchange={toggleEngineAutostart}
-        />
-      </div>
-    </section>
-
-    <!-- v0.2.106: Services — the shared auto-restart switch. ONE toggle for
-         BOTH automatic restarters (the launcher's services watcher and the
-         hub's infra watchdog); a Stop from the Services page pauses both
-         until Start, independent of this switch. -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['servicesWatcher'] }} aria-labelledby="pr-services-watcher-title">
-      <h2 class="pr-section-title" id="pr-services-watcher-title">Services</h2>
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Restart stopped services automatically</strong>
-          <span class="pr-onboarding-hint">
-            {servicesWatcherHint(servicesWatcher)}
-          </span>
-          {#if servicesWatcherError}
-            <span class="pr-onboarding-hint pr-startup-error">{servicesWatcherError}</span>
-          {/if}
-        </div>
-        <input
-          type="checkbox"
-          data-testid="services-watcher-enabled"
-          checked={servicesWatcher}
-          disabled={servicesWatcherBusy}
-          onchange={toggleServicesWatcher}
-        />
-      </div>
-      <!-- v0.2.107 (A-003): the machine's owed-work queue (read-only). -->
-      <OwedWorkQueue />
-    </section>
-
-    <!-- v0.2.100: module-update automatic check (opt-out). -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['moduleUpdateAutoCheck'] }} aria-labelledby="pr-module-updates-title">
-      <h2 class="pr-section-title" id="pr-module-updates-title">Module updates</h2>
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Check for module updates automatically</strong>
-          <span class="pr-onboarding-hint">
-            {moduleUpdateAutoCheckHint(moduleUpdateAutoCheck)}
-          </span>
-          {#if moduleUpdateAutoCheckError}
-            <span class="pr-onboarding-hint pr-startup-error">{moduleUpdateAutoCheckError}</span>
-          {/if}
-        </div>
-        <input
-          type="checkbox"
-          data-testid="module-update-auto-check"
-          checked={moduleUpdateAutoCheck}
-          disabled={moduleUpdateAutoCheckBusy}
-          onchange={toggleModuleUpdateAutoCheck}
-        />
-      </div>
-    </section>
-
-    <!-- v0.2.101 (owner ruling 2026-10-05, Q4): the all-projects env
-         re-render, confirm-gated. The per-project repair stays on each
-         project's Settings tab; this is the machine-wide backfill for
-         "every project's .claude/env is stale" situations. -->
-    <section class="pr-section" aria-labelledby="pr-allenv-title">
-      <h2 class="pr-section-title" id="pr-allenv-title">Project environment</h2>
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Re-render env for all projects</strong>
-          <span class="pr-onboarding-hint">
-            Rewrites every project's .claude/env and the env block of
-            .claude/settings.json from the launcher's current settings. Asks
-            for confirmation first; can take a while (one subprocess per
-            project).
-          </span>
-        </div>
-        <button
-          class="pr-btn"
-          data-testid="re-render-all-projects-env"
-          onclick={() => void reRenderAllProjectsEnv()}
-          disabled={allProjectsEnvBusy}
-        >
-          {allProjectsEnvBusy ? 'Re-rendering…' : 'Re-render env for all projects'}
-        </button>
-      </div>
-    </section>
-
-    <!-- v0.2.23 F2 wave 2b: Shared services live status. Relocated from
-         the popover. Read-only display of the per-machine Weaviate /
-         Ollama / code-embed instances every orchestrator install reuses.
-         Per-install isolation comes from KG_COLLECTION namespacing, not
-         separate containers. -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['services'] }} aria-labelledby="pr-services-title">
-      <h2 class="pr-section-title" id="pr-services-title">Shared services</h2>
-      <div class="pr-onboarding-row pr-services-row">
-        <div class="pr-onboarding-text">
-          <strong>Live status</strong>
-          <span class="pr-onboarding-hint">
-            Used by every orchestrator install on this machine. Per-install
-            isolation comes from separate Knowledge Graph collections
-            inside the shared Weaviate, not from separate containers.
-          </span>
-        </div>
-        <button class="pr-btn" onclick={() => void refreshServices()} disabled={servicesLoading}>
-          {servicesLoading ? 'Probing…' : 'Refresh'}
-        </button>
-      </div>
-      {#if servicesError}
-        <p class="pr-error">Couldn't probe: {servicesError}</p>
-      {:else if services}
-        <ul class="pr-services-list">
-          <li class:on={services.weaviate_url}>
-            <span class="pr-services-dot"></span>
-            <span class="pr-services-lbl">Weaviate</span>
-            <code class="pr-services-url">
-              {services.weaviate_url ?? 'http://localhost:8081 (not running)'}
-            </code>
-          </li>
-          <li class:on={services.ollama_url}>
-            <span class="pr-services-dot"></span>
-            <span class="pr-services-lbl">Ollama</span>
-            <code class="pr-services-url">
-              {services.ollama_url ?? 'http://localhost:11435 (not running)'}
-            </code>
-          </li>
-          <li class:on={services.code_embed_url}>
-            <span class="pr-services-dot"></span>
-            <span class="pr-services-lbl">code_embed</span>
-            <code class="pr-services-url">
-              {services.code_embed_url ?? 'http://localhost:11440 (not running)'}
-            </code>
-          </li>
-        </ul>
-      {:else if servicesLoading}
-        <p class="pr-hint">Probing…</p>
-      {/if}
-    </section>
-
-    <!-- v0.2.23 F2 wave 2b: Embedding profile (global). Relocated from
-         the popover. GLOBAL ACTIVE_EMBEDDING knob, distinct from the
-         per-new-project "Default embedding models" rows further up the
-         page. Backed by app_state key `embedding.active_profile`; flows
-         into per-project envs via ProjectEnvSettings::populate. -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['activeEmbedding'] }} aria-labelledby="pr-active-emb-title">
-      <h2 class="pr-section-title" id="pr-active-emb-title">Embedding profile (global)</h2>
-      <div class="pr-onboarding-row">
-        <div class="pr-onboarding-text">
-          <strong>Active profile</strong>
-          <span class="pr-onboarding-hint">
-            Which model the launcher uses for KG / Codegraph embeddings.
-            Changing this affects every project created or refreshed from
-            now on. Existing KG collections keep their stored embeddings and
-            stay searchable with the model they are complete in; the new
-            model's vectors are filled in alongside on the next whole-tree
-            sync, and searches move to it once complete (status below).
-            <br /><br />
-            Note: this is distinct from the per-new-project
-            <strong>Default embedding models</strong> section above. That
-            section controls the model that goes into a brand-new
-            project's binding; this section controls the
-            <code>ACTIVE_EMBEDDING</code> env var that propagates to
-            every refreshed project's env.
-          </span>
-        </div>
-        <select
-          class="pr-kgsum-select pr-active-emb-select"
-          value={activeEmbedding}
-          onchange={(e) => {
-            const target = e.currentTarget as HTMLSelectElement;
-            void saveActiveEmbedding(target.value as EmbeddingProfile);
-          }}
-          disabled={activeEmbeddingLoading || activeEmbeddingSaving}
-          aria-label="Active embedding profile"
-        >
-          <option value="qwen3">qwen3 (1024-dim, default)</option>
-          <option value="arctic">arctic (1024-dim, legacy)</option>
-          <option value="codesage">codesage (2048-dim, code-only)</option>
-          <option value="openai">openai (3072-dim, paid)</option>
-        </select>
-      </div>
-      {#if activeEmbeddingSaving}
-        <p class="pr-hint">Saving…</p>
-      {:else if activeEmbeddingSaved}
-        <p class="pr-hint pr-kgsum-saved">Saved!</p>
-      {/if}
-      {#if activeEmbeddingError}
-        <p class="pr-error">Couldn't save: {activeEmbeddingError}</p>
-      {/if}
-      <!-- v0.2.102 W6-I: per project, each KG collection's recorded (searched)
-           model vs the selected one + fill progress, and the duplicate scan
-           with its "objects missing the vector" list. -->
-      <KgEmbedStatus />
-    </section>
-
-    <!-- v0.2.106 (owner ruling 2026-11-11): how long Ollama keeps a model
-         loaded after VCO last used it. Machine-wide, app_state
-         `ollama.idle_unload`, applied by the hub (it owns unloading); the
-         component carries the field, its help text and the override note. -->
-    <section class="pr-section" aria-labelledby="pr-ollama-idle-title">
-      <h2 class="pr-section-title" id="pr-ollama-idle-title">Ollama model unloading</h2>
-      <OllamaIdleUnload />
-    </section>
-
-    <!-- v0.2.23 F2 wave 2b: Volume location. Relocated from the popover.
-         Container data location for Weaviate / Ollama / code-embed.
-         Migration is a two-step flow: dry-run plan → user confirms →
-         backend copies, verifies new bind-mounts come up healthy, then
-         removes the old volumes. On any failure the migration rolls back
-         without touching your data. -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['volumes'] }} aria-labelledby="pr-volumes-title">
-      <h2 class="pr-section-title" id="pr-volumes-title">Volume location</h2>
-      <p class="pr-hint">
-        Where Weaviate's vector index, Ollama's models, and the
-        code-embed cache live. Changing this safely copies all data,
-        verifies new bind-mounts come up healthy, then removes the old
-        volumes. On any failure the migration rolls back without
-        touching your data.
-      </p>
-      {#if volumesLoading}
-        <p class="pr-hint">Probing…</p>
-      {:else if volumesError}
-        <p class="pr-error">Couldn't probe: {volumesError}</p>
-      {:else if volumesConfig}
-        <ul class="pr-volumes-list">
-          {#each volumesConfig.volumes as v}
-            <li>
-              <span class="pr-volumes-role">{v.role}</span>
-              <code class="pr-volumes-mount">{v.mountpoint}</code>
-              {#if v.size_human}
-                <span class="pr-volumes-size">{v.size_human}</span>
-              {/if}
-            </li>
-          {/each}
-        </ul>
+        Launcher-GLOBAL, so it sits outside the project guard: what the X and
+        minimize buttons do cannot depend on which project is selected. Before
+        v0.2.91 these lived inside the guard AND were stored per project, so
+        they were invisible to anyone without a project selected — and did
+        nothing at all when they were visible.
+      -->
+      <section class="pr-section">
+        <h2 class="pr-section-title">Closing the window keeps VCO running</h2>
+        <p class="pr-plain">It stays in the system tray, next to the clock.</p>
+        <PrefsHelp topic="window" />
         <p class="pr-hint">
-          Mode: <strong>{volumesConfig.mode}</strong>
-          {#if volumesConfig.total_size_human}
-            · {volumesConfig.total_size_human} total
-          {/if}
+          Applies to the launcher window itself, on every project. Stored in
+          <code>~/.vct/launcher.db</code>. Changes take effect immediately.
         </p>
-
-        {#if migrationPlan}
-          <div class="pr-volumes-confirm">
-            <p>
-              Move <strong>{migrationPlan.total_human}</strong>
-              from {migrationPlan.from_mode} to
-              <code>{migrationPlan.to_path}</code>
-              (~{Math.ceil(migrationPlan.estimated_seconds / 60)} min on local SSD)?
-            </p>
-            {#each migrationPlan.warnings as w}
-              <p class="pr-hint pr-kgsum-warn">{w}</p>
+        {#if windowPrefsLoading}
+          <p class="pr-empty">Loading…</p>
+        {:else}
+          <ul class="pr-list">
+            {#each WINDOW_PREF_KEYS as k}
+              <li class="pr-row">
+                <div class="pr-onboarding-text">
+                  <strong>{k.label}</strong>
+                  <span class="pr-onboarding-hint">{k.hint}</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={windowPrefs[k.key] === true}
+                  onchange={(e) =>
+                    saveWindowPref(k.key, (e.target as HTMLInputElement).checked)}
+                />
+              </li>
             {/each}
-            <div class="pr-volumes-actions">
-              <button class="pr-btn" onclick={cancelMigration} disabled={migratingVolumes}>
+          </ul>
+          <p class="pr-hint">
+            Looking for automatic update checks? They live in
+            <button class="pr-link-btn" onclick={() => goto('/preferences/updates')}>
+              Preferences → Updates
+            </button>.
+          </p>
+        {/if}
+      </section>
+
+      <!-- v0.2.23 F2 wave 2b (2026-05-21): Profile. Relocated from the
+           user-icon Settings popover. Display name lives in Supabase
+           `profiles.name`; email is read-only here (Supabase requires its
+           own confirmation flow to change). -->
+      <section class="pr-section" aria-labelledby="pr-profile-title">
+        <h2 class="pr-section-title" id="pr-profile-title">Your name</h2>
+        <p class="pr-plain">Shown in the app.</p>
+        <div class="pr-profile-block">
+          <div class="pr-profile-field">
+            <label class="pr-profile-label" for="pr-profile-name">Display name</label>
+            <input
+              id="pr-profile-name"
+              class="pr-pat-input"
+              type="text"
+              bind:value={editName}
+            />
+          </div>
+          <div class="pr-profile-field">
+            <label class="pr-profile-label" for="pr-profile-email">Email</label>
+            <input
+              id="pr-profile-email"
+              class="pr-pat-input"
+              type="email"
+              value={$currentUser?.email ?? ''}
+              disabled
+            />
+            <p class="pr-pat-hint">Email cannot be changed here.</p>
+          </div>
+          <div class="pr-profile-actions">
+            <button class="pr-btn-primary" onclick={saveProfile} disabled={savingProfile}>
+              {savingProfile ? 'Saving…' : 'Save changes'}
+            </button>
+            {#if profileSaved}
+              <span class="pr-profile-saved">Saved!</span>
+            {/if}
+            {#if profileError}
+              <span class="pr-profile-error">{profileError}</span>
+            {/if}
+          </div>
+        </div>
+      </section>
+    </PrefsGroup>
+    <PrefsGroup
+      id="pr-g-accounts" title="Accounts and keys (optional)"
+    >
+
+      <section class="pr-section" use:lazySection={{ loaders, keys: ['pat'] }}>
+        <h2 class="pr-section-title">GitHub access token</h2>
+        <p class="pr-plain">
+          Optional. Used by the update check, and given to your projects as
+          <code>GITHUB_TOKEN</code> so their tools can reach GitHub, for example to
+          save your code online.
+        </p>
+        <PrefsHelp topic="github-token" />
+        <div class="pr-pat-row">
+          <div class="pr-onboarding-text">
+            <strong>
+              {patPresent ? 'Token saved' : 'No token saved'}
+              {#if patPresent && patPreview}<span class="pr-pat-preview">{patPreview}</span>{/if}
+            </strong>
+            <span class="pr-onboarding-hint">
+              Stored in your OS keychain. Used by the launcher's update flow and propagated to
+              registered projects' env files (<code>GITHUB_TOKEN</code>) when active. Replacing
+              the token rotates it everywhere; clearing it removes it from the keychain (your
+              <code>~/.vct-secrets/shared/github_pat</code> file, if any, is left untouched).
+            </span>
+          </div>
+          <div class="pr-pat-actions">
+            {#if !patEditing}
+              <button class="pr-btn" onclick={() => { patEditing = true; patError = null; }}>
+                {patPresent ? 'Replace…' : 'Add token…'}
+              </button>
+              {#if patPresent}
+                <button
+                  class="pr-btn pr-btn-danger"
+                  disabled={patClearing}
+                  onclick={() => (showPatClearConfirm = true)}
+                >
+                  {patClearing ? 'Clearing…' : 'Clear'}
+                </button>
+              {/if}
+            {/if}
+          </div>
+        </div>
+
+        {#if patEditing}
+          <div class="pr-pat-edit">
+            <input
+              class="pr-pat-input"
+              type="password"
+              placeholder="ghp_…"
+              bind:value={patNewValue}
+              disabled={patSaving}
+            />
+            <div class="pr-pat-edit-actions">
+              <button
+                class="pr-btn"
+                onclick={() => { patEditing = false; patNewValue = ''; patError = null; }}
+                disabled={patSaving}
+              >
                 Cancel
               </button>
               <button
                 class="pr-btn-primary"
-                onclick={() => void confirmMigration()}
-                disabled={migratingVolumes || migrationPlan.insufficient_free_space}
+                onclick={savePat}
+                disabled={patSaving || !patNewValue.trim()}
               >
-                {migratingVolumes ? 'Migrating…' : 'Confirm migration'}
+                {patSaving ? 'Saving…' : 'Save'}
               </button>
             </div>
-            {#if migratingVolumes && migrationPhaseLabel}
-              <p class="pr-hint pr-volumes-phase">
-                {migrationPhaseLabel}{#if migrationCopyProgress} ({migrationCopyProgress.index}/{migrationCopyProgress.total}){/if}
-              </p>
-            {/if}
-            {#if migrationError}<p class="pr-error">{migrationError}</p>{/if}
+            <p class="pr-pat-hint">
+              Generate at github.com → Settings → Developer settings → Personal access tokens.
+              Scope <code>repo</code> is enough for read-only update checks; add <code>workflow</code>
+              if you need to push commits that modify <code>.github/workflows/</code>.
+            </p>
           </div>
-        {:else}
-          <div class="pr-volumes-input-row">
-            <input
-              type="text"
-              class="pr-pat-input pr-volumes-input"
-              bind:value={migratePath}
-              placeholder="/mnt/big-disk/vct-volumes"
-            />
-            <button class="pr-btn" onclick={() => void startMigrationDryRun()}>Change…</button>
-            <button class="pr-btn" onclick={() => void refreshVolumes()}>Refresh</button>
-          </div>
-          {#if migrationError}<p class="pr-error">{migrationError}</p>{/if}
         {/if}
-      {/if}
-    </section>
 
-    <!-- v0.2.23 F2 wave 2b: About. Bottom of page (universal pattern). -->
-    <section class="pr-section" use:lazySection={{ loaders, keys: ['appVersion'] }} aria-labelledby="pr-about-title">
-      <h2 class="pr-section-title" id="pr-about-title">About</h2>
-      <div class="pr-about-card">
-        <div class="pr-about-logo">
-          <div class="pr-about-logo-icon"><span>V</span></div>
-          <div>
-            <p class="pr-about-name">VCT Launcher</p>
-            <p class="pr-about-version">{appVersion ? `v${appVersion}` : ''}</p>
+        {#if patError}<p class="pr-error">{patError}</p>{/if}
+      </section>
+
+      <!-- OpenAI API key (v0.2.18 Commit 7).
+           Symmetric to the GitHub PAT row above. Key is stored in the OS
+           keychain via `register_openai_api_key`; presence + masked
+           preview surface via `has_openai_api_key` / `get_openai_api_key_preview`.
+           Apply validates + persists; Re-check re-validates the stored
+           key without retyping; Clear removes keychain + recovery
+           breadcrumbs. Per the v0.2.18 locked rule, post-Apply success
+           shows a styled-modal consent prompt before flipping the new-
+           project defaults to openai-*. -->
+      <section class="pr-section" use:lazySection={{ loaders, keys: ['openAi', 'openAiEmbeddingsConsent', 'codeEmbedStatus'] }} aria-labelledby="pr-openai-title">
+        <h2 class="pr-section-title" id="pr-openai-title">OpenAI API key (optional)</h2>
+        <p class="pr-plain">
+          Optional and paid: OpenAI charges for every use of this key. Only needed
+          if you prefer OpenAI's online embeddings for memory and code search to the
+          free ones that run on your computer.
+        </p>
+        <div class="pr-pat-row">
+          <div class="pr-onboarding-text">
+            <strong>
+              {#if openaiPresent}
+                Key saved
+                {#if openaiPreview}<span class="pr-pat-preview">{openaiPreview}</span>{/if}
+              {:else}
+                No key saved
+              {/if}
+            </strong>
+            <span class="pr-onboarding-hint">
+              Use OpenAI for embeddings (KG + code graph) if you prefer cloud-quality
+              vectors over local. Stored in your OS keychain — never written to plain
+              files. Validation uses the free <code>GET /v1/models/text-embedding-3-small</code>
+              probe (no tokens consumed). Leaving this blank keeps the launcher on
+              local models (recommended for most users).
+            </span>
+            <!-- v0.2.102 W6-B2: the EMBEDDINGS consent (KG text + code graph). -->
+            <label class="pr-kgsum-checkbox" data-testid="openai-embeddings-consent">
+              <input
+                type="checkbox"
+                checked={openaiEmbeddingsEffective}
+                onchange={(e) => {
+                  const t = e.currentTarget as HTMLInputElement;
+                  void saveOpenAiEmbeddingsConsent(t.checked);
+                }}
+                disabled={openaiEmbeddingsSaving}
+              />
+              <span>Allow OpenAI for embeddings (KG + code graph; incurs cost)</span>
+            </label>
+            {#if openaiEmbeddingsConsent === null}
+              <span class="pr-onboarding-hint">
+                Not set — following your embedding profile ({openaiEmbeddingsEffective
+                  ? 'on: OpenAI is your active embedding profile' : 'off'}). Tick or untick to decide.
+              </span>
+            {/if}
+            {#if openaiEmbeddingsError}
+              <span class="pr-onboarding-hint pr-kgsum-warn">{openaiEmbeddingsError}</span>
+            {/if}
+          </div>
+          <div class="pr-pat-actions">
+            {#if openaiPresent}
+              <button
+                class="pr-btn"
+                disabled={openaiBusy}
+                onclick={() => void recheckOpenAi()}
+                aria-label="Re-check stored OpenAI key validity"
+              >
+                {openaiBusy && openaiStatus.kind === 'working' ? 'Checking…' : 'Re-check'}
+              </button>
+              <button
+                class="pr-btn pr-btn-danger"
+                disabled={openaiBusy}
+                onclick={() => (openaiShowClearConfirm = true)}
+                aria-label="Remove OpenAI key from keychain"
+              >
+                Clear
+              </button>
+            {/if}
           </div>
         </div>
-        <div class="pr-about-rows">
-          <div class="pr-about-row">
-            <span class="pr-about-label">Framework</span>
-            <span class="pr-about-value">Tauri 2 + SvelteKit</span>
+
+        <!-- Input row. Always rendered (unlike PAT's two-state collapse)
+             because the Apply button doubles as a re-check trigger when
+             the input is empty + a key is stored. -->
+        <div class="pr-pat-edit">
+          <label class="pr-openai-label" for="pr-openai-input">
+            {openaiPresent ? 'Replace key (leave empty to re-check stored key)' : 'API key'}
+          </label>
+          <div class="pr-openai-input-row">
+            <input
+              id="pr-openai-input"
+              class="pr-pat-input pr-openai-input"
+              type={openaiShow ? 'text' : 'password'}
+              placeholder={openaiPresent ? '••••••••' : 'sk-…'}
+              bind:value={openaiInput}
+              disabled={openaiBusy}
+              autocomplete="off"
+              spellcheck="false"
+              aria-describedby="pr-openai-status"
+            />
+            <button
+              class="pr-btn pr-openai-show-btn"
+              type="button"
+              onclick={() => (openaiShow = !openaiShow)}
+              disabled={openaiBusy || openaiInput.length === 0}
+              aria-label={openaiShow ? 'Hide API key' : 'Show API key'}
+            >
+              {openaiShow ? 'Hide' : 'Show'}
+            </button>
+            <button
+              class="pr-btn-primary"
+              onclick={() => void applyOpenAiKey()}
+              disabled={openaiBusy}
+            >
+              {#if openaiBusy && openaiStatus.kind === 'working'}
+                Working…
+              {:else if openaiInput.trim() === '' && openaiPresent}
+                Re-check existing key
+              {:else}
+                Apply
+              {/if}
+            </button>
           </div>
-          <div class="pr-about-row">
-            <span class="pr-about-label">Website</span>
-            <span class="pr-about-value pr-about-link">vibecodedtools.com</span>
-          </div>
-          <div class="pr-about-row">
-            <span class="pr-about-label">License</span>
-            <span class="pr-about-value">AGPL-3.0</span>
-          </div>
+
+          <!-- Status indicator. One-line summary keyed by `openaiStatus.kind`.
+               Colors mirror existing PR conventions: green = valid, red =
+               invalid, yellow = previously-valid-failing (kept-stored case),
+               grey = idle / unvalidated. -->
+          <p
+            id="pr-openai-status"
+            class="pr-openai-status pr-openai-status-{openaiStatus.kind}"
+            role="status"
+            aria-live="polite"
+          >
+            {#if openaiStatus.kind === 'idle'}
+              <span class="pr-openai-status-icon" aria-hidden="true">○</span>
+              <span>Not yet validated.</span>
+            {:else if openaiStatus.kind === 'unvalidated'}
+              <span class="pr-openai-status-icon" aria-hidden="true">○</span>
+              <span>Stored — click Re-check to verify validity.</span>
+            {:else if openaiStatus.kind === 'working'}
+              <span class="pr-openai-status-icon" aria-hidden="true">⟳</span>
+              <span>Validating…</span>
+            {:else if openaiStatus.kind === 'valid'}
+              <span class="pr-openai-status-icon" aria-hidden="true">✓</span>
+              <span>
+                Valid — <code>{openaiStatus.model}</code> accessible{openaiStatus.rateLimited
+                  ? ' (rate-limited at probe time, key itself is fine)'
+                  : ''}.
+              </span>
+            {:else if openaiStatus.kind === 'previously_valid_failing'}
+              <span class="pr-openai-status-icon" aria-hidden="true">⚠</span>
+              <span>
+                Previously valid, currently failing — key kept stored.
+                Reason: {openaiStatus.reason}{openaiStatus.httpStatus !== null
+                  ? ` (HTTP ${openaiStatus.httpStatus})`
+                  : ''}.
+              </span>
+            {:else if openaiStatus.kind === 'invalid'}
+              <span class="pr-openai-status-icon" aria-hidden="true">✕</span>
+              <span>
+                Invalid: {openaiStatus.reason}{openaiStatus.httpStatus !== null
+                  ? ` (HTTP ${openaiStatus.httpStatus})`
+                  : ''}.
+              </span>
+            {:else if openaiStatus.kind === 'error'}
+              <span class="pr-openai-status-icon" aria-hidden="true">!</span>
+              <span>Network error: {openaiStatus.detail}.</span>
+            {/if}
+          </p>
+          <p class="pr-pat-hint">
+            Generate at <code>platform.openai.com</code> → API keys → Create new
+            secret key. Project-scoped keys must include
+            <code>text-embedding-3-small</code> in their model allowlist.
+          </p>
         </div>
-      </div>
-    </section>
+      </section>
+
+      <!-- Secrets (PR-4, v0.2.11). Cross-cutting OS-keychain manager;
+           deep-linked from the sidebar too. The Open button takes the
+           user to the dedicated route so the import sub-page stays one
+           click away from the manager. -->
+      <section class="pr-section">
+        <h2 class="pr-section-title">Secrets</h2>
+        <div class="pr-onboarding-row">
+          <div class="pr-onboarding-text">
+            <strong>Keychain manager</strong>
+            <span class="pr-onboarding-hint">
+              Per-project, shared, and global keychain entries used by orchestrator
+              modules. Includes a bulk-import surface for migrating existing on-disk
+              secrets (<code>~/.vct-secrets/</code> and project <code>.env</code> files)
+              into the OS keychain.
+            </span>
+          </div>
+          <button class="pr-btn" onclick={() => goto('/preferences/secrets')}>
+            Open
+          </button>
+        </div>
+      </section>
+    </PrefsGroup>
+    <PrefsGroup
+      id="pr-g-providers" title="Other AI providers (optional)"
+      intro="Use models from other companies inside Claude Code. Each one needs your own subscription and key; if you don't have one, leave it off." help="providers"
+    >
+      <!-- Machine-wide, so it lives here rather than on Home. -->
+      <ModelProvidersCard />
+    </PrefsGroup>
+
+    {#if !$advancedMode}
+      <p class="pr-hidden-hint" data-testid="prefs-advanced-hint">
+        Technical settings are hidden. Turn on "Advanced settings" to see them.
+      </p>
+    {:else}
+      <PrefsGroup
+        id="pr-g-memory" title="Advanced · Memory and search" advanced help="memory"
+      >
+
+        <!-- v0.2.23 F2 wave 2b: Embedding profile (global). Relocated from
+             the popover. GLOBAL ACTIVE_EMBEDDING knob, distinct from the
+             per-new-project "Default embedding models" rows just below. Backed by app_state key `embedding.active_profile`; flows
+             into per-project envs via ProjectEnvSettings::populate. -->
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['activeEmbedding'] }} aria-labelledby="pr-active-emb-title">
+          <h2 class="pr-section-title" id="pr-active-emb-title">Embedding profile (global)</h2>
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Active profile</strong>
+              <span class="pr-onboarding-hint">
+                Which model the launcher uses for KG / Codegraph embeddings.
+                Changing this affects every project created or refreshed from
+                now on. Existing KG collections keep their stored embeddings and
+                stay searchable with the model they are complete in; the new
+                model's vectors are filled in alongside on the next whole-tree
+                sync, and searches move to it once complete (status below).
+                <br /><br />
+                Note: this is distinct from the per-new-project
+                <strong>Default embedding models</strong> section just below. That
+                section controls the model that goes into a brand-new
+                project's binding; this section controls the
+                <code>ACTIVE_EMBEDDING</code> env var that propagates to
+                every refreshed project's env.
+              </span>
+            </div>
+            <select
+              class="pr-kgsum-select pr-active-emb-select"
+              value={activeEmbedding}
+              onchange={(e) => {
+                const target = e.currentTarget as HTMLSelectElement;
+                void saveActiveEmbedding(target.value as EmbeddingProfile);
+              }}
+              disabled={activeEmbeddingLoading || activeEmbeddingSaving}
+              aria-label="Active embedding profile"
+            >
+              <option value="qwen3">qwen3 (1024-dim, default)</option>
+              <option value="arctic">arctic (1024-dim, legacy)</option>
+              <option value="codesage">codesage (2048-dim, code-only)</option>
+              <option value="openai">openai (3072-dim, paid)</option>
+            </select>
+          </div>
+          {#if activeEmbeddingSaving}
+            <p class="pr-hint">Saving…</p>
+          {:else if activeEmbeddingSaved}
+            <p class="pr-hint pr-kgsum-saved">Saved!</p>
+          {/if}
+          {#if activeEmbeddingError}
+            <p class="pr-error">Couldn't save: {activeEmbeddingError}</p>
+          {/if}
+          <!-- v0.2.102 W6-I: per project, each KG collection's recorded (searched)
+               model vs the selected one + fill progress, and the duplicate scan
+               with its "objects missing the vector" list. -->
+          <KgEmbedStatus />
+        </section>
+
+        <!--
+          Default embedding models for new projects (v0.2.18 Commit 8).
+          App-level. (v0.2.102 W6-J: the text default no longer seeds a
+          per-binding KG model — that column is retired; the KG embeds with the
+          global profile this save also stamps.) Populated from the live
+          catalog so users can only pick what their machine can serve;
+          unavailable models render greyed-out with a tooltip explaining
+          why. Per the v0.2.18 locked rule (no-auto-switch), this is the
+          EXPLICIT consent surface for any change to defaults.
+        -->
+        <section class="pr-section">
+          <h2 class="pr-section-title">Default embedding models</h2>
+          {#if embCatalogError}
+            <p class="pr-emb-warn">
+              Catalog warning: {embCatalogError}
+              <button
+                class="pr-link-btn"
+                onclick={() => void loadEmbeddingCatalog()}
+              >
+                retry
+              </button>
+            </p>
+          {/if}
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Text embedding (KG, every project)</strong>
+              <span class="pr-onboarding-hint">
+                The KG embedding model is one global setting for every project
+                and the shared KG. Greyed-out options are unreachable from this
+                machine.
+                <!-- v0.2.102 W6-B (F3/F5): the save is NOT local — the backend
+                     also stamps the global embedding profile and re-projects
+                     every project's env (a machine-wide sweep that can take a
+                     while). -->
+                Saving also sets the global embedding profile (see "Embedding
+                profile (global)" above) and refreshes every project's
+                environment — this can take a while on machines with many
+                projects.
+              </span>
+            </div>
+            <div class="pr-dd">
+              <Dropdown
+                options={embCatalog ? buildEmbOptions(embCatalog.text_models) : []}
+                value={defaultTextModel}
+                placeholder={defaultTextSaving ? 'Saving…' : embCatalog ? 'Select model…' : 'Loading…'}
+                ariaLabel="Default text embedding"
+                disabled={defaultTextSaving}
+                onChange={(v: string) => void saveDefaultTextEmbedding(v)}
+              />
+            </div>
+          </div>
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Default code embedding for new projects</strong>
+              <span class="pr-onboarding-hint">
+                Applied to the codegraph binding when you create a new project.
+                Existing projects are not affected.
+              </span>
+            </div>
+            <div class="pr-dd">
+              <Dropdown
+                options={embCatalog ? buildEmbOptions(embCatalog.code_models) : []}
+                value={defaultCodeModel}
+                placeholder={defaultCodeSaving ? 'Saving…' : embCatalog ? 'Select model…' : 'Loading…'}
+                ariaLabel="Default code embedding"
+                disabled={defaultCodeSaving}
+                onChange={(v: string) => void saveDefaultCodeEmbedding(v)}
+              />
+            </div>
+          </div>
+        </section>
+
+        <!-- v0.2.22 Item #13 (2026-05-20): global retrieval tuning. Five
+             env-tunable thresholds (codegraph injection floor + four KG
+             tier cutoffs). Stored in <vct_root_dir>/retrieval-tuning.toml
+             and read by the hub's /config resolver so headless consumers
+             (hooks, MCPs, scripts) see the same values shown here. -->
+        <section class="pr-section">
+          <h2 class="pr-section-title">Retrieval tuning</h2>
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Codegraph + KG score thresholds</strong>
+              <span class="pr-onboarding-hint">
+                Tune the score-driven retrieval tiers used by the pre-edit
+                context hook and the <code>hybrid_search</code> /
+                <code>semantic_graph_search</code> MCPs. Five sliders:
+                codegraph injection floor + four KG verbosity tier cutoffs.
+                Defaults are calibrated — change only if you have evidence
+                the floor is too tight or too loose for your corpus.
+                <br /><br />
+                Reference:
+                <code>knowledge/concepts/score-driven-retrieval-tiers.md</code>.
+              </span>
+            </div>
+            <button
+              class="pr-btn"
+              title="Open the score-threshold sliders for KG verbosity tiers and the codegraph injection floor"
+              onclick={() => goto('/preferences/retrieval')}
+            >
+              Open
+            </button>
+          </div>
+        </section>
+
+        <!-- v0.2.23 F2 (2026-05-21): KG Summaries — relocated from the
+             user-icon Settings popover. Controls the consent gate + model
+             selection for `templates/scripts/generate-kg-summary.py`. The
+             script reads these app_state keys directly via stdlib sqlite3
+             so changes take effect on the next summary generation without
+             restarting anything. F3 adds the local Ollama dropdown next
+             to the existing OpenAI model picker. -->
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['kgSummary', 'ollamaModels'] }} aria-labelledby="pr-kgsum-title">
+          <h2 class="pr-section-title" id="pr-kgsum-title">KG Summaries</h2>
+          <p class="pr-hint" style="margin-bottom: 10px;">
+            LLM-written descriptions and per-chunk summaries used by
+            <code>hybrid_search</code>'s <code>detail="summary"</code> tier.
+            Search still works without these — the raw KG content is always
+            embedded — but summaries improve the score-driven retrieval
+            tiers significantly.
+          </p>
+
+          <!-- v0.2.106 (owner ruling 2026-11-12): the opt-out for the local
+               summary model download (vco_lib.local_summary_model). -->
+          {#if kgSummaryLoadedOnce}
+            <div class="pr-kgsum-block"><LocalSummaryModel /></div>
+          {/if}
+
+          {#if kgSummaryLoading}
+            <p class="pr-hint">Loading…</p>
+          {:else}
+            <!-- Force-override radio. Lets the user pin a specific backend
+                 when auto-detect picks the wrong one (e.g. prefer Ollama
+                 even when the claude CLI is on PATH). -->
+            <div class="pr-kgsum-block">
+              <p class="pr-kgsum-block-label">Backend</p>
+              <label class="pr-kgsum-radio">
+                <input
+                  type="radio"
+                  name="kg-summary-override"
+                  value=""
+                  checked={kgSummaryOverride === ''}
+                  onchange={() => void saveKgSummaryOverride('')}
+                  disabled={kgSummarySaving}
+                />
+                <span>Auto (claude CLI &gt; cloud vendor &gt; local Ollama &gt; OpenAI w/ consent)</span>
+              </label>
+              <label class="pr-kgsum-radio">
+                <input
+                  type="radio"
+                  name="kg-summary-override"
+                  value="cli"
+                  checked={kgSummaryOverride === 'cli'}
+                  onchange={() => void saveKgSummaryOverride('cli')}
+                  disabled={kgSummarySaving}
+                />
+                <span>Claude CLI (best quality; uses your subscription)</span>
+              </label>
+              <label class="pr-kgsum-radio">
+                <input
+                  type="radio"
+                  name="kg-summary-override"
+                  value="zai"
+                  checked={kgSummaryOverride === 'zai'}
+                  onchange={() => void saveKgSummaryOverride('zai')}
+                  disabled={kgSummarySaving}
+                />
+                <span>Z.ai GLM (flash model; uses your subscription key)</span>
+              </label>
+              <label class="pr-kgsum-radio">
+                <input
+                  type="radio"
+                  name="kg-summary-override"
+                  value="qwen"
+                  checked={kgSummaryOverride === 'qwen'}
+                  onchange={() => void saveKgSummaryOverride('qwen')}
+                  disabled={kgSummarySaving}
+                />
+                <span>QwenCloud (flash model; uses your subscription key)</span>
+              </label>
+              <label class="pr-kgsum-radio">
+                <input
+                  type="radio"
+                  name="kg-summary-override"
+                  value="ollama"
+                  checked={kgSummaryOverride === 'ollama'}
+                  onchange={() => void saveKgSummaryOverride('ollama')}
+                  disabled={kgSummarySaving}
+                />
+                <span>Local Ollama (no cost)</span>
+              </label>
+              <label class="pr-kgsum-radio">
+                <input
+                  type="radio"
+                  name="kg-summary-override"
+                  value="openai"
+                  checked={kgSummaryOverride === 'openai'}
+                  onchange={() => void saveKgSummaryOverride('openai')}
+                  disabled={kgSummarySaving || !kgSummaryConsent}
+                />
+                <span>OpenAI API (requires consent below; cost per summary)</span>
+              </label>
+              <label class="pr-kgsum-radio">
+                <input
+                  type="radio"
+                  name="kg-summary-override"
+                  value="skip"
+                  checked={kgSummaryOverride === 'skip'}
+                  onchange={() => void saveKgSummaryOverride('skip')}
+                  disabled={kgSummarySaving}
+                />
+                <span>Skip (no summaries; saves cost / compute)</span>
+              </label>
+            </div>
+
+            <!-- OpenAI consent gate. Shared with the F4 Code Graph
+                 Embeddings section below — flipping this enables BOTH the
+                 KG summary OpenAI radio AND the F4 OpenAI override. -->
+            <div class="pr-kgsum-block">
+              <label class="pr-kgsum-checkbox">
+                <input
+                  type="checkbox"
+                  checked={kgSummaryConsent}
+                  onchange={(e) => {
+                    const t = e.currentTarget as HTMLInputElement;
+                    void saveKgSummaryConsent(t.checked);
+                  }}
+                  disabled={kgSummarySaving || !openaiPresent}
+                />
+                <span>Allow OpenAI for KG summaries (incurs cost)</span>
+              </label>
+              {#if !openaiPresent}
+                <p class="pr-hint pr-kgsum-warn">
+                  No OpenAI API key configured — set one in the
+                  <strong>OpenAI API key</strong> section under "Accounts and
+                  keys" to enable this option.
+                </p>
+              {:else if kgSummaryConsent}
+                <p class="pr-hint pr-kgsum-warn">
+                  Heads-up: each summary or embedding triggers an API call
+                  against the model picked below. Cost is small per call
+                  (≈$0.0001 with gpt-4o-mini, ≈$0.005 with gpt-4o) but adds
+                  up across a large KG. Switch to Claude CLI or Local Ollama any
+                  time to stop the spend. OpenAI <em>embeddings</em> have their own
+                  toggle under <strong>OpenAI API key</strong>.
+                </p>
+              {/if}
+            </div>
+
+            <!-- OpenAI model picker. Only meaningful when consent is
+                 granted. -->
+            {#if kgSummaryConsent}
+              <div class="pr-kgsum-block">
+                <label for="pr-kgsum-openai-model" class="pr-kgsum-label">
+                  OpenAI model
+                </label>
+                <select
+                  id="pr-kgsum-openai-model"
+                  class="pr-kgsum-select"
+                  value={kgSummaryModel}
+                  onchange={(e) => {
+                    const t = e.currentTarget as HTMLSelectElement;
+                    void saveKgSummaryModel(t.value);
+                  }}
+                  disabled={kgSummarySaving}
+                >
+                  {#each KG_SUMMARY_OPENAI_MODELS as m}
+                    <option value={m.id}>{m.label}</option>
+                  {/each}
+                </select>
+              </div>
+            {/if}
+
+            <!-- F3: local Ollama model picker. Reads ollamaModels populated
+                 by `fetchOllamaModels` when this section (or Code Graph
+                 Embeddings) first scrolls into view (registry key
+                 `ollamaModels`, lazy — the probe is slow when Ollama is down). Stays visible (even when
+                 the override isn't "ollama") so the user can pre-select a
+                 model before switching the override — same UX shape as the
+                 OpenAI model picker. -->
+            <div class="pr-kgsum-block">
+              <label for="pr-kgsum-ollama-model" class="pr-kgsum-label">
+                Local Ollama model
+              </label>
+              {#if ollamaModelsLoading}
+                <p class="pr-hint">Probing Ollama at {OLLAMA_URL}…</p>
+              {:else if ollamaModelsError}
+                <p class="pr-hint pr-kgsum-warn">
+                  Couldn't reach Ollama at <code>{OLLAMA_URL}</code> ({ollamaModelsError}).
+                  Start the Ollama container from the Services page, then
+                  <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
+                </p>
+              {:else if ollamaModels.length === 0}
+                <p class="pr-hint pr-kgsum-warn">
+                  No Ollama models installed. Pull the model for this machine's tier{#if summaryTiers.length}:
+                  {#each summaryTiers as tier, i}{i > 0 ? (i === summaryTiers.length - 1 ? ' or ' : ', ') : ' '}<code>ollama pull {tier.model}</code> ({tier.when}){/each}{/if}
+                  (re-running the orchestrator update pulls it for you), then
+                  <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
+                </p>
+              {:else}
+                <select
+                  id="pr-kgsum-ollama-model"
+                  class="pr-kgsum-select"
+                  value={kgSummaryOllamaModel}
+                  onchange={(e) => {
+                    const t = e.currentTarget as HTMLSelectElement;
+                    void saveKgSummaryOllamaModel(t.value);
+                  }}
+                  disabled={kgSummarySaving}
+                >
+                  <option value="">— Auto-select —</option>
+                  {#each ollamaModels as name}
+                    <option value={name}>{name}</option>
+                  {/each}
+                </select>
+              {/if}
+            </div>
+
+            <!-- v0.2.96 WP-7b: manual recheck. Hash-frozen fallback rows (from a
+                 quota/trust breaker demotion) regenerate only via this action;
+                 new/changed nodes resume on the preferred tier at the 5 h
+                 cooldown. Targets the selected project, or the orchestrator
+                 root when none is selected. -->
+            <div class="pr-kgsum-block">
+              <p class="pr-kgsum-block-label">Diagnostics</p>
+              <button
+                class="pr-btn"
+                onclick={() => void recheckSummaryBackend()}
+                disabled={summaryRechecking}
+              >
+                {summaryRechecking ? 'Rechecking…' : 'Recheck summary backend now'}
+              </button>
+              <p class="pr-hint" style="margin-top: 6px;">
+                Clears the summary-backend breaker and regenerates the
+                hash-frozen fallback rows for
+                {#if $selectedProject}
+                  <code>{$selectedProject.name}</code>
+                {:else}
+                  the orchestrator root
+                {/if}
+                (new and changed nodes resume on the preferred tier by
+                themselves at the 5&nbsp;h breaker cooldown). Runs in the
+                background — this can take a while on large knowledge trees.
+              </p>
+            </div>
+
+            {#if kgSummarySaving}
+              <p class="pr-hint">Saving…</p>
+            {:else if kgSummarySaved}
+              <p class="pr-hint pr-kgsum-saved">Saved!</p>
+            {/if}
+            {#if kgSummaryError}
+              <p class="pr-error">Couldn't save: {kgSummaryError}</p>
+            {/if}
+          {/if}
+        </section>
+
+        <!-- v0.2.103 (owner ruling 2026-10-15): the post-commit KG reviewer's
+             model — ONE machine-wide setting. Choices + default come from the
+             Rust command (the vco_lib/kg_reviewer_config.toml table). -->
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['kgReviewerModel'] }} aria-labelledby="pr-kgrev-title">
+          <h2 class="pr-section-title" id="pr-kgrev-title">KG commit reviewer</h2>
+          {#if kgReviewerError && !kgReviewerInfo}
+            <p class="pr-error">Couldn't load: {kgReviewerError}</p>
+          {:else if !kgReviewerInfo}
+            <p class="pr-hint">Loading…</p>
+          {:else}
+            <p class="pr-hint" style="margin-bottom: 10px;">{kgReviewerModelHint(kgReviewerInfo)}</p>
+            <div class="pr-kgsum-block">
+              <label for="pr-kgrev-model" class="pr-kgsum-label">Reviewer model</label>
+              <select
+                id="pr-kgrev-model"
+                class="pr-kgsum-select"
+                value={kgReviewerInfo.model}
+                onchange={(e) => {
+                  const t = e.currentTarget as HTMLSelectElement;
+                  void saveKgReviewerModel(t.value);
+                }}
+                disabled={kgReviewerSaving}
+              >
+                {#each kgReviewerModelOptions(kgReviewerInfo) as opt}
+                  <option value={opt.value}>{opt.label}</option>
+                {/each}
+              </select>
+            </div>
+            {#if kgReviewerError}
+              <p class="pr-error">Couldn't save: {kgReviewerError}</p>
+            {/if}
+          {/if}
+        </section>
+
+        <!-- v0.2.23 F4 (2026-05-21): Code Graph Embeddings. Mirrors the
+             KG-Summaries pattern above — same radio + consent + Ollama
+             dropdown layout, different app_state keys. Read-only "detected"
+             row reflects `default_code_embedding` (set by install.py during
+             hardware selection). -->
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['codeEmbed', 'codeEmbedStatus', 'openAiEmbeddingsConsent', 'ollamaModels'] }} aria-labelledby="pr-codeembed-title">
+          <h2 class="pr-section-title" id="pr-codeembed-title">Code Graph Embeddings</h2>
+          <p class="pr-hint" style="margin-bottom: 10px;">
+            Choose the model code-entity embeddings (functions, classes,
+            modules, APIs) should use. Defaults to the install-time detected
+            backend; pin a specific one to evaluate alternatives or fall back
+            from a paid model.
+            <!-- v0.2.102 W6-B2 (owner ruling 2026-10-10): applied automatically
+                 and additively by vco_lib/code_embed_model.py. -->
+            A change is applied automatically: each project's next code-graph run
+            adds the new model's vectors beside the existing ones (nothing is
+            dropped) and embeds only what is missing; searches keep using the
+            model a graph is indexed with until the new one is complete, then
+            switch. Switching back to a model that is still complete is instant.
+            A per-project choice on the project's Codegraph tab, or an explicit
+            <code>CODE_EMBED_MODEL</code> environment variable, wins over this pick.
+          </p>
+
+          {#if codeEmbedLoading}
+            <p class="pr-hint">Loading…</p>
+          {:else}
+            <!-- Read-only detected backend. v0.2.102 W6-B (F4): bound to
+                 detectedCodeModel — the snapshot captured at load — never
+                 defaultCodeModel, which is the live value of the mutable
+                 "Default code embedding" Dropdown above. -->
+            <div class="pr-kgsum-block">
+              <p class="pr-kgsum-block-label">Detected backend</p>
+              <p class="pr-hint">
+                <code>{detectedCodeModel || '(unset — install hasn\'t run hardware selection)'}</code>
+              </p>
+            </div>
+
+            <!-- v0.2.102 W6-B2: per project — the recorded (searched) model, the
+                 target, its fill progress and whether it is OpenAI-billed. -->
+            <div class="pr-kgsum-block" data-testid="code-embed-status">
+              <p class="pr-kgsum-block-label">Per-project code graphs</p>
+              {#if codeEmbedStatusLoading}
+                <p class="pr-hint">Reading each project's code-graph model…</p>
+              {:else if codeEmbedStatusError}
+                <p class="pr-hint pr-kgsum-warn">Couldn't read the code-graph models: {codeEmbedStatusError}</p>
+              {:else if codeEmbedStatus && codeEmbedStatus.projects.length > 0}
+                {#each codeEmbedStatus.projects as p (p.prefix)}
+                  <div class="pr-codeembed-project">
+                    <p class="pr-hint">
+                      <strong>{p.name ?? p.prefix}</strong> — searching
+                      <code>{p.recorded_model ?? '—'}</code>; target
+                      <code>{p.target_model}</code>: {codeEmbedFillText(p)}
+                      · {p.cost_bearing ? 'OpenAI-billed' : 'no API cost'}
+                    </p>
+                    {#if p.record_refused}
+                      <p class="pr-hint pr-kgsum-warn">
+                        This graph is indexed with an OpenAI model and "Allow OpenAI for embeddings" is
+                        off — its searches are refused and no switch starts (its vectors would be lost)
+                        until the toggle is on.
+                      </p>
+                    {/if}
+                    {#if p.target_refused}
+                      <p class="pr-hint pr-kgsum-warn">
+                        The target is an OpenAI model but "Allow OpenAI for embeddings" is off —
+                        it is not filled and no API call is made.
+                      </p>
+                    {/if}
+                  </div>
+                {/each}
+              {:else}
+                <p class="pr-hint">No project has a code graph yet.</p>
+              {/if}
+            </div>
+
+            <div class="pr-kgsum-block">
+              <p class="pr-kgsum-block-label">Override</p>
+              <label class="pr-kgsum-radio">
+                <input
+                  type="radio"
+                  name="code-embed-override"
+                  value=""
+                  checked={codeEmbedOverride === '' || codeEmbedOverride === 'auto'}
+                  onchange={() => void saveCodeEmbedOverride('')}
+                  disabled={codeEmbedSaving}
+                />
+                <span>Auto (use the detected backend)</span>
+              </label>
+              <label class="pr-kgsum-radio">
+                <input
+                  type="radio"
+                  name="code-embed-override"
+                  value="codesage"
+                  checked={codeEmbedOverride === 'codesage'}
+                  onchange={() => void saveCodeEmbedOverride('codesage')}
+                  disabled={codeEmbedSaving}
+                />
+                <span>CodeSage-Large-v2 (2048-dim, GPU)</span>
+              </label>
+              <label class="pr-kgsum-radio">
+                <input
+                  type="radio"
+                  name="code-embed-override"
+                  value="qwen3"
+                  checked={codeEmbedOverride === 'qwen3'}
+                  onchange={() => void saveCodeEmbedOverride('qwen3')}
+                  disabled={codeEmbedSaving}
+                />
+                <span>qwen3-embedding (1024-dim, CPU-friendly fallback)</span>
+              </label>
+              <label class="pr-kgsum-radio">
+                <input
+                  type="radio"
+                  name="code-embed-override"
+                  value="jina"
+                  checked={codeEmbedOverride === 'jina'}
+                  onchange={() => void saveCodeEmbedOverride('jina')}
+                  disabled={codeEmbedSaving}
+                />
+                <span>Jina code-embeddings (768-dim, lightweight)</span>
+              </label>
+              <label class="pr-kgsum-radio">
+                <input
+                  type="radio"
+                  name="code-embed-override"
+                  value="openai"
+                  checked={codeEmbedOverride === 'openai'}
+                  onchange={() => void saveCodeEmbedOverride('openai')}
+                  disabled={codeEmbedSaving || !openaiEmbeddingsEffective}
+                />
+                <span>OpenAI embeddings (requires "Allow OpenAI for embeddings"; billed per call — the switch embeds the graph once)</span>
+              </label>
+              <label class="pr-kgsum-radio">
+                <input
+                  type="radio"
+                  name="code-embed-override"
+                  value="ollama"
+                  checked={codeEmbedOverride === 'ollama'}
+                  onchange={() => void saveCodeEmbedOverride('ollama')}
+                  disabled={codeEmbedSaving}
+                />
+                <span>Other Ollama model (pick below)</span>
+              </label>
+            </div>
+
+            {#if codeEmbedOverride === 'openai'}
+              <div class="pr-kgsum-block">
+                <label for="pr-codeembed-openai-model" class="pr-kgsum-label">
+                  OpenAI embedding model
+                </label>
+                <select
+                  id="pr-codeembed-openai-model"
+                  class="pr-kgsum-select"
+                  value={codeEmbedOpenaiModel}
+                  onchange={(e) => {
+                    const t = e.currentTarget as HTMLSelectElement;
+                    void saveCodeEmbedOpenaiModel(t.value);
+                  }}
+                  disabled={codeEmbedSaving}
+                >
+                  {#each CODE_EMBED_OPENAI_MODELS as m}
+                    <option value={m.id}>{m.label}</option>
+                  {/each}
+                </select>
+              </div>
+            {/if}
+
+            {#if codeEmbedOverride === 'ollama'}
+              <div class="pr-kgsum-block">
+                <label for="pr-codeembed-ollama-model" class="pr-kgsum-label">
+                  Ollama model
+                </label>
+                {#if ollamaModelsLoading}
+                  <p class="pr-hint">Probing Ollama at {OLLAMA_URL}…</p>
+                {:else if ollamaModelsError}
+                  <p class="pr-hint pr-kgsum-warn">
+                    Couldn't reach Ollama at <code>{OLLAMA_URL}</code> ({ollamaModelsError}).
+                    <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
+                  </p>
+                {:else if ollamaModels.length === 0}
+                  <p class="pr-hint pr-kgsum-warn">
+                    No Ollama models installed.
+                    <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
+                  </p>
+                {:else}
+                  <select
+                    id="pr-codeembed-ollama-model"
+                    class="pr-kgsum-select"
+                    value={codeEmbedOllamaModel}
+                    onchange={(e) => {
+                      const t = e.currentTarget as HTMLSelectElement;
+                      void saveCodeEmbedOllamaModel(t.value);
+                    }}
+                    disabled={codeEmbedSaving}
+                  >
+                    <option value="">— Select model —</option>
+                    {#each ollamaModels as name}
+                      <option value={name}>{name}</option>
+                    {/each}
+                  </select>
+                {/if}
+              </div>
+            {/if}
+
+            {#if codeEmbedSaving}
+              <p class="pr-hint">Saving…</p>
+            {:else if codeEmbedSaved}
+              <p class="pr-hint pr-kgsum-saved">Saved!</p>
+            {/if}
+            {#if codeEmbedError}
+              <p class="pr-error">Couldn't save: {codeEmbedError}</p>
+            {/if}
+          {/if}
+        </section>
+
+        <!-- W3 / v0.2.16 (plan 0.9): re-check for legacy code-graph
+             collections. The wizard's "Dismiss for now" button sets a
+             persistent flag that suppresses re-detection on subsequent
+             launcher boots — that flag auto-resets when the user
+             re-analyzes a project, but if the user wants to force a
+             re-check WITHOUT re-running an analyzer they can flip the
+             flag back here. The wizard re-fires on the next launcher
+             start. -->
+        <section class="pr-section">
+          <!-- v0.2.91 F-24: "Code Graph" is the canonical spelling
+               (routes/codegraph/+page.svelte and the project docs both use it);
+               this heading was the lone hyphenated outlier, 249 lines from
+               "Code Graph Embeddings" under the same class and heading tier. -->
+          <h2 class="pr-section-title">Code Graph collections</h2>
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Re-check for legacy collections</strong>
+              <span class="pr-onboarding-hint">
+                Resets the dismissed-wizard flag so the legacy-collections
+                wizard re-fires on the next launcher start. Useful if you
+                dismissed the wizard once and want to verify there are no
+                new orphans from a subsequent project rename or analyzer
+                re-run.
+              </span>
+            </div>
+            <button class="pr-btn" disabled={legacyRechecking} onclick={() => void forceRecheckLegacy()}>
+              {legacyRechecking ? 'Resetting…' : 'Re-check'}
+            </button>
+          </div>
+        </section>
+
+        <!-- Local data collection (Stream 1, v0.2.20).
+             Three controls for the RL retrieval data pipeline:
+               1. Toggle per-project local logging (default ON).
+               2. Toggle upload consent (default OFF, opt-in).
+               3. Clear local cache button (irreversible).
+             All controls carry mouseover tooltips explaining the data flow. -->
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['rlLocal', 'rlUploadConsent', 'rlGlobalTelemetry'] }} aria-labelledby="pr-rl-data-title">
+          <h2 class="pr-section-title" id="pr-rl-data-title">Local data collection</h2>
+          <p class="pr-onboarding-hint">
+            The orchestrator collects retrieval-time embedding data for the optional
+            RL reranker (a paid module that learns to surface the nodes you actually
+            cite). On the free tier this data is collected <strong>locally only</strong>,
+            so if you later upgrade to Pro the model can be trained on your history.
+            Nothing leaves your machine unless you also opt in to uploads (separate toggle).
+          </p>
+          <p class="pr-onboarding-hint">
+            <strong>What is collected</strong>: KG search queries, the embeddings used
+            to rank them, the per-node scores, and (after Claude responds) which titles
+            appear in Claude's reply.
+            <strong>What is NOT collected</strong>: the full text of Claude's answers,
+            code snippets, file paths, or any token / secret values.
+          </p>
+
+          <div class="pr-rl-row">
+            <label class="pr-rl-toggle"
+                   title="When ON, the orchestrator appends every KG retrieval event to ~/.claude/retrieval_rl_data/rl_events.jsonl on this machine. Nothing is uploaded. When OFF, sets RL_LOCAL_LOGGING_DISABLED=true in this project's .claude/env and the writer becomes a no-op.">
+              <input type="checkbox" checked={!rlLocalLoggingDisabled}
+                disabled={rlLocalLoggingSaving || !$selectedProject}
+                onchange={() => void toggleRlLocalLogging()} />
+              <strong>Collect retrieval data locally</strong>
+              <small>
+                ON (default): events appended to <code>~/.claude/retrieval_rl_data/</code>.
+                OFF: writes <code>RL_LOCAL_LOGGING_DISABLED=true</code> to
+                <code>.claude/env</code> for this project.
+              </small>
+            </label>
+          </div>
+
+          <!-- v0.2.73 Concern-A/C: GLOBAL master toggles (all projects). Stored in
+               launcher.db app_state, projected into every project's env. Global OFF
+               overrides per-project; when Global ON, individual projects may still
+               opt out above. -->
+          <div class="pr-rl-row">
+            <label class="pr-rl-toggle"
+                   title="GLOBAL master switch (all projects). When ON (default), local retrieval-data collection is allowed and each project's own toggle above applies. When OFF, disables local collection for EVERY project regardless of the per-project setting — sets RL_LOCAL_LOGGING_DISABLED_GLOBAL=true in app_state, projected into every project's env.">
+              <input type="checkbox" checked={!rlLocalLoggingGlobalDisabled}
+                disabled={rlLocalLoggingGlobalSaving}
+                onchange={() => void toggleRlLocalLoggingGlobal()} />
+              <strong>Collect retrieval data locally — GLOBAL (all projects)</strong>
+              <small>
+                ON (default): allowed globally; per-project toggle above applies.
+                OFF: disables local collection for ALL projects (hard override).
+              </small>
+            </label>
+          </div>
+
+          <div class="pr-rl-row">
+            <label class="pr-rl-toggle"
+                   title="GLOBAL performance switch (all projects). When ON (default), the paid RL reranker trains live on every answer — the monitor embeds Claude's answer and computes citations to feed the online /rl_update RPC. When OFF, disables that LIVE per-answer training globally; the rerank still works and no online citation/answer-embedding is computed. Sets RL_ONLINE_TRAINING_DISABLED_GLOBAL=true in app_state, projected into every project's env.">
+              <input type="checkbox" checked={!rlOnlineTrainingGlobalDisabled}
+                disabled={rlOnlineTrainingGlobalSaving}
+                onchange={() => void toggleRlOnlineTrainingGlobal()} />
+              <strong>Enable online RL training (live per-answer signal) — GLOBAL</strong>
+              <small>
+                ON (default): live per-answer RL training active (Pro tier).
+                OFF: disables the live <code>/rl_update</code> answer-embedding +
+                citation RPC globally; rerank still works.
+              </small>
+            </label>
+          </div>
+
+          <div class="pr-rl-row">
+            <label class="pr-rl-toggle"
+                   title="When ON, locally-collected events are also published (anonymized) to the central training queue and uploaded under the upload-consent telemetry flag (consent.rl_data). When OFF (default), nothing leaves your machine.">
+              <input type="checkbox" checked={rlUploadConsent}
+                disabled={rlUploadSaving}
+                onchange={() => void toggleRlUploadConsent()} />
+              <strong>Upload anonymized retrieval data to improve the global model</strong>
+              <small>
+                OFF (default): no upload. ON: events also publish to
+                <code>~/.vibecoded/telemetry.db</code> and ship to the hub under
+                <code>consent.rl_data</code>. Query text is omitted from the upload payload.
+              </small>
+            </label>
+          </div>
+
+          <div class="pr-rl-row">
+            <button
+              class="pr-btn pr-btn-danger"
+              title="Deletes every rl_events*.jsonl file under ~/.claude/retrieval_rl_data/. The .v1.bak archives are preserved. This action cannot be undone."
+              onclick={() => void clearRlLocalCache()}
+              disabled={rlCacheClearing}
+            >
+              {rlCacheClearing ? 'Clearing…' : 'Clear local cache'}
+            </button>
+            <span class="pr-rl-hint">
+              Wipes the machine-wide <code>rl_events*.jsonl</code> training corpus.
+              Per-project <code>.claude/rl-data/</code> directories are untouched.
+            </span>
+          </div>
+        </section>
+
+        <!-- v0.2.91 WP-L (decision #22): host-wide defaults for the three dual
+             embedding / RL-logging flags. Sibling of the app_state-backed RL
+             globals above, so it lives here rather than on /preferences/modules
+             (that page is a module-enablement CATALOG, a different concept).
+
+             NOTE the precedence difference from the two "— GLOBAL (all
+             projects)" toggles immediately above: those are HARD OVERRIDES that
+             beat every per-project setting. These are DEFAULTS that any explicit
+             per-project choice beats, in both directions. The panel's own copy
+             says so in its own words — every scope-naming string in it derives
+             from its `scope` prop, so the two mounts cannot describe each other.
+             Vocabulary is kept apart deliberately: "host-wide default" here,
+             "GLOBAL (all projects)" reserved for the overrides. -->
+        <!-- No heading here on purpose: the panel renders its own, derived from
+             its `scope` prop. A wrapper heading would be a second name for the
+             same thing that this page — not the component — controls, which is
+             exactly how two mounts start describing each other wrongly. -->
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['dualFlags'] }}>
+          {#if shownPanels.dualFlags}<DualWriteFlagsPanel scope="global" />{/if}
+        </section>
+      </PrefsGroup>
+      <PrefsGroup
+        id="pr-g-ai" title="Advanced · AI usage" advanced help="ai"
+      >
+
+        <!-- v0.2.104 API-1: VCO's background `claude -p` jobs retry once with the
+             Claude API key when the subscription is out. The key itself lives in
+             Secrets (shared scope, name ANTHROPIC_API_KEY_GATEWAY); this switch
+             only decides whether a subscription quota refusal may spend it. -->
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['gatewayApiKeyFallback'] }} aria-labelledby="pr-gateway-apikey-title">
+          <h2 class="pr-section-title" id="pr-gateway-apikey-title">Claude API key for background jobs</h2>
+          <div class="pr-rl-row">
+            <label class="pr-rl-toggle"
+                   title="When ON, a VCO background claude -p job (knowledge-graph and code summaries, the post-commit KG review) refused because the Claude subscription is out of usage retries once with the Claude API key saved in Secrets → Shared as ANTHROPIC_API_KEY_GATEWAY. Billed to the Console organisation that key belongs to.">
+              <input type="checkbox" checked={gatewayApiKeyFallback}
+                disabled={gatewayApiKeyFallbackSaving}
+                onchange={() => void toggleGatewayApiKeyFallback()} />
+              <strong>Retry background jobs with the Claude API key when the subscription is out</strong>
+              <small>
+                OFF (default). ON: when the subscription is out of usage, VCO's
+                background <code>claude -p</code> jobs (knowledge-graph and code
+                summaries, the post-commit KG review) each retry their failed call
+                once with your Claude API key (Secrets → Shared,
+                <code>ANTHROPIC_API_KEY_GATEWAY</code>), passed to the job's
+                environment only; once the key serves, the rest of that run uses
+                it directly, and a key Anthropic refuses is not tried again until
+                the 5-hour quota cooldown has passed. Only the Shared slot answers
+                for this name — a project's own secret of the same name is never
+                used. The retry runs as a plain headless job, so Anthropic bills
+                it to the key; chat sessions are not affected by this switch.
+              </small>
+            </label>
+          </div>
+        </section>
+
+        <!-- v0.2.92 WP-11: the version-keyed CHAT-model context table. Editable
+             here, exported to the file the model gateway reads. Distinct from the
+             EMBEDDING-model token limits used by the chunker — different models,
+             different consumer, and deliberately opposite lookup rules. -->
+        <section class="pr-section">
+          <h2 class="pr-section-title">Chat-model context windows</h2>
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Per-model context windows the gateway advertises</strong>
+              <span class="pr-onboarding-hint">
+                Claude Code assumes a conservative window for a model id it does not
+                recognise, so a 1M-context model reads as far fuller than it is and
+                <code>/compact</code> fires early. This table — keyed by full model
+                id, because one minor version can have five times the window of the
+                previous one — is what the model gateway uses to advertise the right
+                size. Shipped with the official vendor figures and their citations;
+                editable, and your edits survive a reseed.
+              </span>
+            </div>
+            <button class="pr-btn" onclick={() => goto('/preferences/chat-model-context')}>
+              Open
+            </button>
+          </div>
+          <!-- v0.2.105: more than one of the user's Claude logins through the
+               gateway; each project picks one (Project → Identity). -->
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Claude accounts</strong>
+              <span class="pr-onboarding-hint">
+                Let the model gateway serve more than one of your Claude logins — for example your
+                personal plan and a seat on a second organisation account — and choose one per
+                project. You sign in yourself; VCO keeps only each account's name and folder, and
+                renews an added account's login before it expires.
+              </span>
+            </div>
+            <button class="pr-btn" onclick={() => goto('/preferences/accounts')}>
+              Open
+            </button>
+          </div>
+        </section>
+
+        <!-- v0.2.106 (owner ruling 2026-11-11): how long Ollama keeps a model
+             loaded after VCO last used it. Machine-wide, app_state
+             `ollama.idle_unload`, applied by the hub (it owns unloading); the
+             component carries the field, its help text and the override note. -->
+        <section class="pr-section" aria-labelledby="pr-ollama-idle-title">
+          <h2 class="pr-section-title" id="pr-ollama-idle-title">Ollama model unloading</h2>
+          <OllamaIdleUnload />
+        </section>
+        <!-- Machine-wide usage, so it lives here rather than on Home. -->
+        <section class="pr-section">
+          <SubscriptionUsageCard />
+        </section>
+
+        <!-- Artifact tool (machine-global).
+
+             In "Advanced · AI usage": it is global in the strongest sense on
+             this page — it edits Claude Code's OWN user-scope settings file
+             (`~/.claude/settings.json`), so it reaches every project AND every
+             Claude Code surface on this machine, launcher-managed or not. The
+             panel says so itself rather than relying on this placement.
+
+             No heading here on purpose — the component renders its own, next to
+             the copy that explains which two keys it writes and why both. -->
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['artifactTool'] }}>
+          {#if shownPanels.artifactTool}<ArtifactToolPanel />{/if}
+        </section>
+      </PrefsGroup>
+      <PrefsGroup
+        id="pr-g-computer" title="Advanced · This computer" advanced help="computer"
+      >
+
+        <!-- Hardware re-detection (Bug B, v0.2.5).
+             Two-stage UX: Re-detect → optional Apply reconfig. The persisted
+             snapshot is seeded at first launcher boot so the "currently
+             detected" panel renders even before the user clicks Re-detect. -->
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['hardwareSnapshot'] }}>
+          <h2 class="pr-section-title">Hardware</h2>
+          <div class="pr-hw-card">
+            <div class="pr-hw-header">
+              <div class="pr-onboarding-text">
+                <strong>Detected hardware</strong>
+                <span class="pr-onboarding-hint">
+                  Updated at install time and whenever you click Re-detect. If you upgrade
+                  your GPU or RAM, re-detect so the orchestrator's containers and models can
+                  be reconfigured to use the new resources.
+                </span>
+              </div>
+              <button
+                class="pr-btn"
+                onclick={() => void redetectHardware()}
+                disabled={hwDetecting || hwApplying}
+              >
+                {hwDetecting ? 'Detecting…' : 'Re-detect hardware'}
+              </button>
+            </div>
+
+            {#if hwDiff}
+              <div class="pr-hw-grid">
+                <div class="pr-hw-row"><span class="pr-hw-label">GPU (NVIDIA)</span>
+                  <span class="pr-hw-value">{formatHwField('has_nvidia_gpu', hwDiff.after)}</span></div>
+                <!-- v0.2.34 (Agent B): surface AMD presence next to NVIDIA so
+                     the snapshot summary covers all three vendors symmetrically. -->
+                <div class="pr-hw-row"><span class="pr-hw-label">GPU (AMD)</span>
+                  <span class="pr-hw-value">{formatHwField('has_amd_gpu', hwDiff.after)}</span></div>
+                <div class="pr-hw-row"><span class="pr-hw-label">GPU name</span>
+                  <span class="pr-hw-value">{formatHwField('gpu_name', hwDiff.after)}</span></div>
+                <!-- v0.2.68 (Defect Y): the SELECTED discrete GPU (most-capable
+                     usable card, after dropping Intel + iGPUs) + the full
+                     enumeration so an iGPU+discrete user sees "found 2, using
+                     the discrete one" rather than thinking detection is wrong. -->
+                <div class="pr-hw-row"><span class="pr-hw-label">Selected GPU</span>
+                  <span class="pr-hw-value">{formatHwField('chosen_gpu_name', hwDiff.after)}</span></div>
+                {#if (hwDiff.after.gpus ?? []).length > 1 || (hwDiff.after.gpus ?? []).some(g => g.vendor === 'intel' || g.is_integrated)}
+                  <div class="pr-hw-row"><span class="pr-hw-label">GPUs found</span>
+                    <span class="pr-hw-value">{formatHwField('gpus', hwDiff.after)}</span></div>
+                {/if}
+                <div class="pr-hw-row"><span class="pr-hw-label">Apple Silicon</span>
+                  <span class="pr-hw-value">{formatHwField('has_apple_silicon', hwDiff.after)}</span></div>
+                <div class="pr-hw-row"><span class="pr-hw-label">RAM</span>
+                  <span class="pr-hw-value">{formatHwField('ram_gb', hwDiff.after)}</span></div>
+                <!-- v0.2.34 (Agent B): VRAM was already part of the persisted
+                     snapshot since v0.2.9 (Bug K, threshold logic) but the UI
+                     didn't surface it. Adding it next to the decided mode
+                     makes the "why CUDA vs CPU" decision auditable from the
+                     Preferences card — critical for diagnosing the
+                     observed RTX 4080 SUPER bug class. -->
+                <div class="pr-hw-row"><span class="pr-hw-label">VRAM</span>
+                  <span class="pr-hw-value">{formatHwField('vram_gb', hwDiff.after)}</span></div>
+                <!-- v0.2.34 (Agent B): the DECIDED GPU mode is the field that
+                     drives container_pull's image-variant choice. Surfacing
+                     it explicitly (vs just the derived `use_gpu` boolean
+                     below) lets the user verify the install will pick the
+                     right variant BEFORE clicking Install. The
+                     observed 2026-05-25 bug had `has_nvidia_gpu:true` but
+                     `gpu_mode_decided` defaulted to Cpu because of a
+                     v0.2.20-era schema gap; this row would have made the
+                     mismatch visible at a glance. -->
+                <div class="pr-hw-row"><span class="pr-hw-label">Decided mode</span>
+                  <span class="pr-hw-value">{formatHwField('gpu_mode_decided', hwDiff.after)}</span></div>
+                <div class="pr-hw-row"><span class="pr-hw-label">Compute mode</span>
+                  <span class="pr-hw-value">{formatHwField('use_gpu', hwDiff.after)}</span></div>
+                <div class="pr-hw-row"><span class="pr-hw-label">Resource tier</span>
+                  <span class="pr-hw-value">{formatHwField('low_resource', hwDiff.after)}</span></div>
+              </div>
+            {:else}
+              <p class="pr-hw-empty">No hardware snapshot yet — click Re-detect.</p>
+            {/if}
+
+            {#if hwDiff && hwDiff.changed_fields.length > 0 && hwDiff.before}
+              <div class="pr-hw-diff">
+                <h3 class="pr-hw-diff-title">Changes since last detection</h3>
+                <ul class="pr-hw-diff-list">
+                  {#each hwDiff.changed_fields as field}
+                    <li class="pr-hw-diff-row">
+                      <span class="pr-hw-diff-field">{field}</span>
+                      <span class="pr-hw-diff-before">{formatHwField(field, hwDiff.before)}</span>
+                      <span class="pr-hw-diff-arrow">→</span>
+                      <span class="pr-hw-diff-after">{formatHwField(field, hwDiff.after)}</span>
+                    </li>
+                  {/each}
+                </ul>
+                <button
+                  class="pr-btn-primary"
+                  onclick={() => void applyHardwareReconfig()}
+                  disabled={hwApplying || hwDetecting}
+                >
+                  {hwApplying ? 'Applying…' : 'Apply reconfiguration'}
+                </button>
+                <p class="pr-onboarding-hint">
+                  Runs <code>install.py --update</code> from the known install path with
+                  flags derived from the detected hardware. Containers and models will be
+                  reconfigured — services may restart briefly.
+                </p>
+              </div>
+            {/if}
+
+            {#if hwLog.length > 0}
+              <div class="pr-hw-log">
+                <div class="pr-hw-log-header">
+                  <strong>Reconfiguration output</strong>
+                  {#if hwLastReport}
+                    <span class={hwLastReport.success ? 'pr-hw-log-ok' : 'pr-hw-log-fail'}>
+                      exit {hwLastReport.exit_code} ({hwLastReport.success ? 'ok' : 'failed'})
+                    </span>
+                  {/if}
+                </div>
+                <pre class="pr-hw-log-body">{hwLog.join('\n')}</pre>
+                {#if hwLastReport}
+                  <p class="pr-onboarding-hint">Log: <code>{hwLastReport.log_path}</code></p>
+                {/if}
+              </div>
+            {/if}
+
+            {#if hwError}<p class="pr-error">{hwError}</p>{/if}
+          </div>
+        </section>
+
+        <!-- PR-10A storage UX (v0.2.11): deep link to the per-service
+             storage picker. Adjacent to Updates because both are about
+             runtime infrastructure (container data location vs. orchestrator
+             self-update). -->
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['stateDir'] }}>
+          <h2 class="pr-section-title">Storage</h2>
+          <!-- v0.2.34 (Agent I): state-directory discoverability.
+               Read-only display of the launcher's resolved state-root
+               (`vct_root_dir()`) with a copy-to-clipboard button and a
+               tooltip documenting the `VCT_STATE_DIR` override. Surfaces
+               where the launcher's database, hub state, installed modules,
+               and per-project config live. A "Move state directory" button
+               is intentionally NOT added here — that's deferred to v0.2.35
+               (would need a migration pipeline + restart, not just a
+               resolver). -->
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>State directory</strong>
+              <span class="pr-onboarding-hint">
+                Where the launcher stores its database, hub state, installed
+                modules, and per-project config. Hover the path for details
+                on the <code>VCT_STATE_DIR</code> override.
+              </span>
+              {#if stateDirError}
+                <span class="pr-state-dir-error" role="alert">
+                  Failed to resolve state directory: {stateDirError}
+                </span>
+              {:else if stateDir}
+                <code
+                  class="pr-state-dir-value"
+                  title={'Where the launcher stores its database, hub state, installed modules, and per-project config. Defaults to ~/.vct/ on Linux/macOS, %LOCALAPPDATA%\\.vct on Windows.\n\nOverride via the VCT_STATE_DIR environment variable — useful for:\n  1. Running a dev launcher against an in-development clone without contaminating production state\n  2. Keeping launcher state on a portable USB stick next to the binary\n  3. Isolating per-test-environment state on shared machines\n\nRestart the launcher after changing the env var.'}
+                >{stateDir}</code>
+              {:else}
+                <span class="pr-onboarding-hint"><em>Resolving…</em></span>
+              {/if}
+            </div>
+            <button
+              class="pr-btn"
+              type="button"
+              onclick={() => void copyStateDir()}
+              disabled={!stateDir}
+              aria-label="Copy state directory path to clipboard"
+            >
+              {stateDirCopied ? 'Copied!' : 'Copy path'}
+            </button>
+          </div>
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Container data location</strong>
+              <span class="pr-onboarding-hint">
+                Choose named volumes (recommended) or a custom bind path for
+                Weaviate, Ollama, and code-embed data. Pre-existing volumes
+                from earlier installs can be reused in place.
+              </span>
+            </div>
+            <button class="pr-btn" onclick={() => goto('/preferences/storage')}>
+              Open
+            </button>
+          </div>
+          <!-- v0.2.16 (W4 / 0.11): advanced view of Weaviate code-graph
+               inventory, including prefixes whose project is no longer
+               registered. GUI defaults hide these; surfaced here for
+               clean-up + diagnostics. -->
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Show untracked Weaviate collections</strong>
+              <span class="pr-onboarding-hint">
+                Full inventory of code-graph data including dead-project
+                leftovers (collections whose prefix no longer matches a
+                registered project). Day-to-day surfaces hide these for
+                clarity — open this view to clean them up or reference them
+                before re-importing the project.
+              </span>
+            </div>
+            <button class="pr-btn" onclick={() => goto('/preferences/weaviate-untracked')}>
+              Open
+            </button>
+          </div>
+        </section>
+
+        <!-- v0.2.23 F2 wave 2b: Volume location. Relocated from the popover.
+             Container data location for Weaviate / Ollama / code-embed.
+             Migration is a two-step flow: dry-run plan → user confirms →
+             backend copies, verifies new bind-mounts come up healthy, then
+             removes the old volumes. On any failure the migration rolls back
+             without touching your data. -->
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['volumes'] }} aria-labelledby="pr-volumes-title">
+          <h2 class="pr-section-title" id="pr-volumes-title">Volume location</h2>
+          <p class="pr-hint">
+            Where Weaviate's vector index, Ollama's models, and the
+            code-embed cache live. Changing this safely copies all data,
+            verifies new bind-mounts come up healthy, then removes the old
+            volumes. On any failure the migration rolls back without
+            touching your data.
+          </p>
+          {#if volumesLoading}
+            <p class="pr-hint">Probing…</p>
+          {:else if volumesError}
+            <p class="pr-error">Couldn't probe: {volumesError}</p>
+          {:else if volumesConfig}
+            <ul class="pr-volumes-list">
+              {#each volumesConfig.volumes as v}
+                <li>
+                  <span class="pr-volumes-role">{v.role}</span>
+                  <code class="pr-volumes-mount">{v.mountpoint}</code>
+                  {#if v.size_human}
+                    <span class="pr-volumes-size">{v.size_human}</span>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+            <p class="pr-hint">
+              Mode: <strong>{volumesConfig.mode}</strong>
+              {#if volumesConfig.total_size_human}
+                · {volumesConfig.total_size_human} total
+              {/if}
+            </p>
+
+            {#if migrationPlan}
+              <div class="pr-volumes-confirm">
+                <p>
+                  Move <strong>{migrationPlan.total_human}</strong>
+                  from {migrationPlan.from_mode} to
+                  <code>{migrationPlan.to_path}</code>
+                  (~{Math.ceil(migrationPlan.estimated_seconds / 60)} min on local SSD)?
+                </p>
+                {#each migrationPlan.warnings as w}
+                  <p class="pr-hint pr-kgsum-warn">{w}</p>
+                {/each}
+                <div class="pr-volumes-actions">
+                  <button class="pr-btn" onclick={cancelMigration} disabled={migratingVolumes}>
+                    Cancel
+                  </button>
+                  <button
+                    class="pr-btn-primary"
+                    onclick={() => void confirmMigration()}
+                    disabled={migratingVolumes || migrationPlan.insufficient_free_space}
+                  >
+                    {migratingVolumes ? 'Migrating…' : 'Confirm migration'}
+                  </button>
+                </div>
+                {#if migratingVolumes && migrationPhaseLabel}
+                  <p class="pr-hint pr-volumes-phase">
+                    {migrationPhaseLabel}{#if migrationCopyProgress} ({migrationCopyProgress.index}/{migrationCopyProgress.total}){/if}
+                  </p>
+                {/if}
+                {#if migrationError}<p class="pr-error">{migrationError}</p>{/if}
+              </div>
+            {:else}
+              <div class="pr-volumes-input-row">
+                <input
+                  type="text"
+                  class="pr-pat-input pr-volumes-input"
+                  bind:value={migratePath}
+                  placeholder="/mnt/big-disk/vct-volumes"
+                />
+                <button class="pr-btn" onclick={() => void startMigrationDryRun()}>Change…</button>
+                <button class="pr-btn" onclick={() => void refreshVolumes()}>Refresh</button>
+              </div>
+              {#if migrationError}<p class="pr-error">{migrationError}</p>{/if}
+            {/if}
+          {/if}
+        </section>
+
+        <!-- v0.2.23 F2 wave 2b: Shared services live status. Relocated from
+             the popover. Read-only display of the per-machine Weaviate /
+             Ollama / code-embed instances every orchestrator install reuses.
+             Per-install isolation comes from KG_COLLECTION namespacing, not
+             separate containers. -->
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['services'] }} aria-labelledby="pr-services-title">
+          <h2 class="pr-section-title" id="pr-services-title">Shared services</h2>
+          <div class="pr-onboarding-row pr-services-row">
+            <div class="pr-onboarding-text">
+              <strong>Live status</strong>
+              <span class="pr-onboarding-hint">
+                Used by every orchestrator install on this machine. Per-install
+                isolation comes from separate Knowledge Graph collections
+                inside the shared Weaviate, not from separate containers.
+              </span>
+            </div>
+            <button class="pr-btn" onclick={() => void refreshServices()} disabled={servicesLoading}>
+              {servicesLoading ? 'Probing…' : 'Refresh'}
+            </button>
+          </div>
+          {#if servicesError}
+            <p class="pr-error">Couldn't probe: {servicesError}</p>
+          {:else if services}
+            <ul class="pr-services-list">
+              <li class:on={services.weaviate_url}>
+                <span class="pr-services-dot"></span>
+                <span class="pr-services-lbl">Weaviate</span>
+                <code class="pr-services-url">
+                  {services.weaviate_url ?? 'http://localhost:8081 (not running)'}
+                </code>
+              </li>
+              <li class:on={services.ollama_url}>
+                <span class="pr-services-dot"></span>
+                <span class="pr-services-lbl">Ollama</span>
+                <code class="pr-services-url">
+                  {services.ollama_url ?? 'http://localhost:11435 (not running)'}
+                </code>
+              </li>
+              <li class:on={services.code_embed_url}>
+                <span class="pr-services-dot"></span>
+                <span class="pr-services-lbl">code_embed</span>
+                <code class="pr-services-url">
+                  {services.code_embed_url ?? 'http://localhost:11440 (not running)'}
+                </code>
+              </li>
+            </ul>
+          {:else if servicesLoading}
+            <p class="pr-hint">Probing…</p>
+          {/if}
+        </section>
+
+        <!-- v0.2.106: Services — the shared auto-restart switch. ONE toggle for
+             BOTH automatic restarters (the launcher's services watcher and the
+             hub's infra watchdog); a Stop from the Services page pauses both
+             until Start, independent of this switch. -->
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['servicesWatcher'] }} aria-labelledby="pr-services-watcher-title">
+          <h2 class="pr-section-title" id="pr-services-watcher-title">Services</h2>
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Restart stopped services automatically</strong>
+              <span class="pr-onboarding-hint">
+                {servicesWatcherHint(servicesWatcher)}
+              </span>
+              {#if servicesWatcherError}
+                <span class="pr-onboarding-hint pr-startup-error">{servicesWatcherError}</span>
+              {/if}
+            </div>
+            <input
+              type="checkbox"
+              data-testid="services-watcher-enabled"
+              checked={servicesWatcher}
+              disabled={servicesWatcherBusy}
+              onchange={toggleServicesWatcher}
+            />
+          </div>
+          <!-- v0.2.107 (A-003): the machine's owed-work queue (read-only). -->
+          <OwedWorkQueue />
+        </section>
+
+        <!-- v0.2.100: module-update automatic check (opt-out). -->
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['moduleUpdateAutoCheck'] }} aria-labelledby="pr-module-updates-title">
+          <h2 class="pr-section-title" id="pr-module-updates-title">Module updates</h2>
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Check for module updates automatically</strong>
+              <span class="pr-onboarding-hint">
+                {moduleUpdateAutoCheckHint(moduleUpdateAutoCheck)}
+              </span>
+              {#if moduleUpdateAutoCheckError}
+                <span class="pr-onboarding-hint pr-startup-error">{moduleUpdateAutoCheckError}</span>
+              {/if}
+            </div>
+            <input
+              type="checkbox"
+              data-testid="module-update-auto-check"
+              checked={moduleUpdateAutoCheck}
+              disabled={moduleUpdateAutoCheckBusy}
+              onchange={toggleModuleUpdateAutoCheck}
+            />
+          </div>
+        </section>
+
+        <!--
+          v0.2.52 V52-AD — host-wide module defaults entry point.
+          Sibling to the per-project Modules panel in each project's
+          Settings tab. Affects every project without an explicit
+          per-project override.
+        -->
+        <section class="pr-section">
+          <h2 class="pr-section-title">Module defaults (host-wide)</h2>
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Toggle which modules are on by default, and edit module settings</strong>
+              <span class="pr-onboarding-hint">
+                Controls the host-wide default enable state for global-scope modules
+                (e.g. RL Reranker). Per-project overrides — set from each project's
+                Modules panel — always take precedence. New installs ship with the
+                RL Reranker disabled until enough training data accumulates. The same
+                page edits the settings that bundled and installed modules declare,
+                both machine-wide ones such as the hub's port and per-project ones such
+                as the CONTEXT_STATE.md size warning. It also shows the current value of
+                settings that are edited somewhere else.
+              </span>
+            </div>
+            <button class="pr-btn" onclick={() => goto('/preferences/modules')}>
+              Open
+            </button>
+          </div>
+        </section>
+
+        <!-- v0.2.101 (owner ruling 2026-10-05, Q4): the all-projects env
+             re-render, confirm-gated. The per-project repair stays on each
+             project's Settings tab; this is the machine-wide backfill for
+             "every project's .claude/env is stale" situations. -->
+        <section class="pr-section" aria-labelledby="pr-allenv-title">
+          <h2 class="pr-section-title" id="pr-allenv-title">Project environment</h2>
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Re-render env for all projects</strong>
+              <span class="pr-onboarding-hint">
+                Rewrites every project's .claude/env and the env block of
+                .claude/settings.json from the launcher's current settings. Asks
+                for confirmation first; can take a while (one subprocess per
+                project).
+              </span>
+            </div>
+            <button
+              class="pr-btn"
+              data-testid="re-render-all-projects-env"
+              onclick={() => void reRenderAllProjectsEnv()}
+              disabled={allProjectsEnvBusy}
+            >
+              {allProjectsEnvBusy ? 'Re-rendering…' : 'Re-render env for all projects'}
+            </button>
+          </div>
+        </section>
+
+        <!-- v0.2.91 WP-L (decision #21): machine-global diagnostic log level.
+             `logging_level` was DELETED from this page earlier in v0.2.91 for
+             having no consumer. This is not that key: it writes app_state
+             `logging.level`, which `vct_launcher_core::logging::resolve_log_level`
+             reads and `crate::logging::apply_stored_level` applies to the running
+             launcher, and which projects to `.claude/env` as VCO_LOG_LEVEL.
+             `tests/test_v0291_pref_keys_have_consumers.py` asserts that chain. -->
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['logLevel'] }} aria-labelledby="pr-loglevel-title">
+          <h2 class="pr-section-title" id="pr-loglevel-title">Diagnostic log level</h2>
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Level</strong>
+              <span class="pr-onboarding-hint">
+                How much diagnostic output the launcher, the hub and the bundled
+                hooks write. Telemetry and audit records are <strong>not</strong>
+                affected — they are data, not diagnostics, and are never
+                level-gated.
+                <br /><br />
+                Takes effect in this launcher immediately; the background hub
+                picks it up the next time it starts. Projected to each project as
+                <code>VCO_LOG_LEVEL</code> in <code>.claude/env</code>, where your
+                own <code>VCO_LOG_LEVEL</code> export still wins. MCP servers are
+                not covered — they follow your environment, or the default.
+              </span>
+            </div>
+            <div class="pr-dd">
+              <Dropdown
+                options={LOG_LEVEL_OPTIONS}
+                value={logLevel}
+                disabled={logLevelLoading || logLevelSaving}
+                ariaLabel="Diagnostic log level"
+                onChange={(v: string) => void saveLogLevel(v)}
+              />
+            </div>
+          </div>
+          {#if logLevelEnvOverride}
+            <p class="pr-hint">
+              <code>VCO_LOG_LEVEL</code> is set in this launcher's environment, so
+              it is running at <strong>{logLevelEffective}</strong> regardless of
+              the choice above. The choice is still saved and applies once the
+              variable is unset.
+            </p>
+          {/if}
+          {#if logLevelSaving}
+            <p class="pr-hint">Saving…</p>
+          {:else if logLevelSaved}
+            <p class="pr-hint pr-kgsum-saved">Saved!</p>
+          {/if}
+          {#if logLevelError}
+            <p class="pr-error">Couldn't save: {logLevelError}</p>
+          {/if}
+        </section>
+
+        <!-- Onboarding + Updates: app-level, available regardless of project state. -->
+        <section class="pr-section">
+          <h2 class="pr-section-title">Onboarding</h2>
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Re-run onboarding wizard</strong>
+              <span class="pr-onboarding-hint">
+                Walks through project setup, KG bindings, and module recommendations again.
+                Existing projects and settings won't be affected.
+              </span>
+            </div>
+            <button class="pr-btn" onclick={() => (showOnboardingConfirm = true)}>
+              Re-run wizard
+            </button>
+          </div>
+        </section>
+
+        <!-- v0.2.23 F2 wave 2b: About. Bottom of page (universal pattern). -->
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['appVersion'] }} aria-labelledby="pr-about-title">
+          <h2 class="pr-section-title" id="pr-about-title">About</h2>
+          <div class="pr-about-card">
+            <div class="pr-about-logo">
+              <div class="pr-about-logo-icon"><span>V</span></div>
+              <div>
+                <p class="pr-about-name">VCT Launcher</p>
+                <p class="pr-about-version">{appVersion ? `v${appVersion}` : ''}</p>
+              </div>
+            </div>
+            <div class="pr-about-rows">
+              <div class="pr-about-row">
+                <span class="pr-about-label">Framework</span>
+                <span class="pr-about-value">Tauri 2 + SvelteKit</span>
+              </div>
+              <div class="pr-about-row">
+                <span class="pr-about-label">Website</span>
+                <span class="pr-about-value pr-about-link">vibecodedtools.com</span>
+              </div>
+              <div class="pr-about-row">
+                <span class="pr-about-label">License</span>
+                <span class="pr-about-value">AGPL-3.0</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </PrefsGroup>
+    {/if}
   </main>
 </div>
 
@@ -4345,8 +4398,9 @@
         Removes the API key from your OS keychain and clears the recovery
         state-machine breadcrumbs (<code>openai_was_valid</code>,
         <code>openai_fallback_pending</code>). Your default embedding
-        preferences are left alone — change them via the dropdowns above
-        if you want to revert to local models.
+        preferences are left alone — change them in Advanced · Memory and
+        search → Default embedding models if you want to revert to local
+        models.
       </p>
       <div class="pr-modal-actions">
         <button class="pr-btn" onclick={() => (openaiShowClearConfirm = false)}>Cancel</button>
@@ -4490,6 +4544,11 @@
   .pr-kgsum-saved { color: rgb(0,191,166); font-weight: 500; }
 
   .pr-section { margin-top: 20px; }
+  /* Plain one-line explanation under a basic section's heading. */
+  .pr-plain { font-size: 12.5px; color: var(--color-mid, #94a3b8); margin: 0 0 8px; line-height: 1.5; }
+  .pr-plain code { background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 3px; }
+  /* Shown instead of the Advanced groups while the switch is off. */
+  .pr-hidden-hint { text-align: center; color: var(--color-mid, #94a3b8); font-size: 13px; margin: 24px 0 8px; }
   .pr-section-title { font-size: 11px; font-weight: 600; color: #888; text-transform: uppercase; letter-spacing: 0.07em; margin: 0 0 8px; }
   .pr-onboarding-row {
     display: flex; align-items: center; justify-content: space-between; gap: 16px;
