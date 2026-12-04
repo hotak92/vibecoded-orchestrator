@@ -613,6 +613,210 @@ pub struct KgNode {
     pub collection: String,
     pub excerpt: String,
     pub file_path: Option<String>,
+    /// Frontmatter `status` (active / idea / deprecated / archived). `None`
+    /// when the collection has no `status` property or the row left it empty.
+    pub status: Option<String>,
+    /// Last update as an RFC 3339 string. `None` when the collection has no
+    /// `updated_at` property or the row left it empty. Integer epoch values
+    /// (the diagrams schema) are converted.
+    pub updated_at: Option<String>,
+    /// Project ids granted per-node read access (`*` = every project), from
+    /// the `cross_project_access` property. Empty when absent.
+    pub cross_project_access: Vec<String>,
+}
+
+/// Properties a KG-shaped collection MAY carry beyond the base set. Asking
+/// Weaviate's GraphQL for a property a class does not define fails the whole
+/// query, so these are requested only after the class schema shows them
+/// (older collections, Development and Diagrams classes lack some).
+const KG_OPTIONAL_PROPS: [&str; 3] = ["status", "updated_at", "cross_project_access"];
+
+/// Property names declared by one `/v1/schema/<class>` response.
+fn schema_property_names(schema: &serde_json::Value) -> std::collections::HashSet<String> {
+    schema
+        .get("properties")
+        .and_then(|p| p.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|p| p.get("name").and_then(|n| n.as_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// How a class stores `typed_links`, which decides how GraphQL must ask
+/// for it: a scalar `text[]` is selected bare, an `object[]` (the schema
+/// `sync_knowledge_graph.py` creates) needs its sub-fields, and asking for
+/// either shape the wrong way fails the whole query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinksField {
+    Absent,
+    Text,
+    Object,
+    /// Schema unreadable: keep the pre-schema-probe behaviour (bare field).
+    Unknown,
+}
+
+/// What one collection's schema lets a node query ask for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KgClassShape {
+    optional: Vec<&'static str>,
+    links: LinksField,
+}
+
+impl KgClassShape {
+    /// Shape used when the schema cannot be read: no optional properties.
+    fn unknown() -> Self {
+        Self { optional: Vec::new(), links: LinksField::Unknown }
+    }
+}
+
+/// The class shape one `/v1/schema/<class>` response declares.
+fn kg_class_shape(schema: &serde_json::Value) -> KgClassShape {
+    let names = schema_property_names(schema);
+    let optional = KG_OPTIONAL_PROPS
+        .iter()
+        .copied()
+        .filter(|p| names.contains(*p))
+        .collect();
+    let links_type = schema
+        .get("properties")
+        .and_then(|p| p.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|p| p.get("name").and_then(|n| n.as_str()) == Some("typed_links"))
+        })
+        .and_then(|p| p.pointer("/dataType/0"))
+        .and_then(|t| t.as_str())
+        .map(str::to_ascii_lowercase);
+    let links = match links_type.as_deref() {
+        None => LinksField::Absent,
+        Some(t) if t.starts_with("object") => LinksField::Object,
+        Some(_) => LinksField::Text,
+    };
+    KgClassShape { optional, links }
+}
+
+/// Shape of `class`. Soft-fails to `KgClassShape::unknown()` when the
+/// schema cannot be read: the base query still works, the rows just carry
+/// no status / date / grants.
+async fn kg_class_shape_of(client: &reqwest::Client, base: &str, class: &str) -> KgClassShape {
+    let resp = match client.get(format!("{}/v1/schema/{}", base, class)).send().await {
+        Ok(r) if r.status().is_success() => r,
+        _ => return KgClassShape::unknown(),
+    };
+    match resp.json::<serde_json::Value>().await {
+        Ok(schema) => kg_class_shape(&schema),
+        Err(_) => KgClassShape::unknown(),
+    }
+}
+
+/// GraphQL selection set for a KG node row.
+fn kg_node_selection(shape: &KgClassShape, with_links: bool) -> String {
+    let mut fields = vec!["title", "node_type", "tags", "content", "file_path"];
+    fields.extend_from_slice(&shape.optional);
+    if with_links {
+        match shape.links {
+            LinksField::Absent => {}
+            LinksField::Text | LinksField::Unknown => fields.push("typed_links"),
+            LinksField::Object => fields.push("typed_links { relation_type target_title }"),
+        }
+    }
+    format!("{} _additional {{ id }}", fields.join(" "))
+}
+
+/// `(relation, target title)` of one typed link, in either stored shape:
+/// the string `"rel::Target"` or the object `{relation_type, target_title}`.
+fn typed_link_parts(v: &serde_json::Value) -> Option<(String, String)> {
+    let (rel, target) = match v {
+        serde_json::Value::String(raw) => {
+            let (r, t) = raw.split_once("::")?;
+            (r.trim().to_string(), t.trim().to_string())
+        }
+        serde_json::Value::Object(o) => (
+            o.get("relation_type").and_then(|x| x.as_str()).unwrap_or("relatedTo").trim().to_string(),
+            o.get("target_title").and_then(|x| x.as_str())?.trim().to_string(),
+        ),
+        _ => return None,
+    };
+    if target.is_empty() {
+        return None;
+    }
+    Some((if rel.is_empty() { "relatedTo".to_string() } else { rel }, target))
+}
+
+/// `updated_at` as RFC 3339: a non-empty string is kept as written; an
+/// integer is read as epoch seconds (or milliseconds when it is too large
+/// to be seconds).
+fn kg_updated_at_string(v: Option<&serde_json::Value>) -> Option<String> {
+    match v? {
+        serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        serde_json::Value::Number(n) => {
+            let raw = n.as_i64().or_else(|| n.as_f64().map(|f| f as i64))?;
+            if raw <= 0 {
+                return None;
+            }
+            let secs = if raw > 100_000_000_000 { raw / 1000 } else { raw };
+            chrono::DateTime::from_timestamp(secs, 0).map(|d| d.to_rfc3339())
+        }
+        _ => None,
+    }
+}
+
+/// The first message of a GraphQL `errors` array, if any.
+fn graphql_error_message(body: &serde_json::Value) -> Option<String> {
+    body.get("errors")
+        .and_then(|e| e.as_array())
+        .and_then(|a| a.first())
+        .map(|e| {
+            e.get("message")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| e.to_string())
+        })
+}
+
+fn str_array(v: Option<&serde_json::Value>) -> Vec<String> {
+    v.and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+/// One GraphQL result row as a `KgNode`; `None` when it has no id or title.
+/// The one parser behind both `kg_load_graph` and `kg_search`.
+fn kg_node_from_item(item: &serde_json::Value, collection: &str) -> Option<KgNode> {
+    let id = item.pointer("/_additional/id").and_then(|v| v.as_str()).unwrap_or("");
+    let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+    if id.is_empty() || title.is_empty() {
+        return None;
+    }
+    let status = item
+        .get("status")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    Some(KgNode {
+        id: id.to_string(),
+        title: title.to_string(),
+        node_type: item
+            .get("node_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("concept")
+            .to_string(),
+        tags: str_array(item.get("tags")),
+        collection: collection.to_string(),
+        excerpt: item
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(300)
+            .collect(),
+        file_path: item.get("file_path").and_then(|v| v.as_str()).map(str::to_string),
+        status,
+        updated_at: kg_updated_at_string(item.get("updated_at")),
+        cross_project_access: str_array(item.get("cross_project_access")),
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -682,11 +886,13 @@ pub async fn kg_load_graph(
         _ => String::new(),
     };
 
+    let shape = kg_class_shape_of(&client, &base, &collection).await;
     let q = format!(
-        "{{ Get {{ {cls}(limit: {lim}{tf}) {{ title node_type tags content file_path typed_links _additional {{ id }} }} }} }}",
+        "{{ Get {{ {cls}(limit: {lim}{tf}) {{ {sel} }} }} }}",
         cls = collection,
         lim = limit,
         tf = tag_filter_clause,
+        sel = kg_node_selection(&shape, true),
     );
     let resp = client
         .post(format!("{}/v1/graphql", &base))
@@ -697,10 +903,18 @@ pub async fn kg_load_graph(
     let body: serde_json::Value = resp.json().await.map_err(|e| format!("parse: {}", e))?;
 
     let empty_vec = vec![];
-    let items = body
+    let items = match body
         .pointer(&format!("/data/Get/{}", collection))
         .and_then(|v| v.as_array())
-        .unwrap_or(&empty_vec);
+    {
+        Some(items) => items,
+        // No rows AND a GraphQL error: say so instead of showing an empty
+        // collection that is not empty.
+        None => match graphql_error_message(&body) {
+            Some(msg) => return Err(format!("weaviate graphql: {}", msg)),
+            None => &empty_vec,
+        },
+    };
 
     let mut nodes = Vec::with_capacity(items.len());
     let mut edges = Vec::new();
@@ -709,79 +923,31 @@ pub async fn kg_load_graph(
 
     // First pass: build nodes + title -> id lookup.
     for item in items {
-        let id = item
-            .pointer("/_additional/id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let title = item
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        if id.is_empty() || title.is_empty() {
+        let Some(node) = kg_node_from_item(item, &collection) else {
             continue;
-        }
-        let node_type = item
-            .get("node_type")
-            .and_then(|v| v.as_str())
-            .unwrap_or("concept")
-            .to_string();
-        let tags: Vec<String> = item
-            .get("tags")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|t| t.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let content = item
-            .get("content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .chars()
-            .take(300)
-            .collect::<String>();
-        let file_path = item
-            .get("file_path")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-
-        title_to_id.insert(title.clone(), id.clone());
-        nodes.push(KgNode {
-            id,
-            title,
-            node_type,
-            tags,
-            collection: collection.clone(),
-            excerpt: content,
-            file_path,
-        });
+        };
+        title_to_id.insert(node.title.clone(), node.id.clone());
+        nodes.push(node);
     }
 
     // Second pass: resolve typed_links `[rel::Target]` into edges. Links
     // to titles we didn't fetch are skipped — caller can fetch the target
     // on demand if the user clicks on a "shadow" reference.
-    for (item, node) in items.iter().zip(nodes.iter()) {
-        let links: Vec<String> = item
+    // Rows are read by their own id (not zipped with `nodes`), so a skipped
+    // row cannot shift every later row's links onto the wrong node.
+    for item in items {
+        let Some(from) = kg_node_from_item(item, &collection) else {
+            continue;
+        };
+        let links = item
             .get("typed_links")
             .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|t| t.as_str().map(str::to_string))
-                    .collect()
-            })
+            .map(|a| a.iter().filter_map(typed_link_parts).collect::<Vec<_>>())
             .unwrap_or_default();
-        for raw in links {
-            // Format: "relType::Target Title"
-            let (rel, target) = match raw.split_once("::") {
-                Some((r, t)) => (r.trim().to_string(), t.trim().to_string()),
-                None => continue,
-            };
+        for (rel, target) in links {
             if let Some(target_id) = title_to_id.get(&target) {
                 edges.push(KgEdge {
-                    from_id: node.id.clone(),
+                    from_id: from.id.clone(),
                     to_id: target_id.clone(),
                     relationship_type: rel,
                 });
@@ -836,13 +1002,15 @@ pub async fn kg_search(
                 collection
             ));
         }
+        let shape = kg_class_shape_of(&client, &base, &collection).await;
         let escaped_query = query.replace('\\', "\\\\").replace('"', "\\\"");
         let q = format!(
             "{{ Get {{ {cls}(nearText: {{concepts: [\"{query}\"]}}, limit: {lim}) \
-                {{ title node_type tags content file_path _additional {{ id }} }} }} }}",
+                {{ {sel} }} }} }}",
             cls = collection,
             query = escaped_query,
             lim = limit,
+            sel = kg_node_selection(&shape, false),
         );
         let resp = client
             .post(format!("{}/v1/graphql", &base))
@@ -858,51 +1026,7 @@ pub async fn kg_search(
             .pointer(&format!("/data/Get/{}", collection))
             .and_then(|v| v.as_array())
             .unwrap_or(&empty_vec);
-        for item in items {
-            let id = item
-                .pointer("/_additional/id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let title = item
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            if id.is_empty() || title.is_empty() {
-                continue;
-            }
-            out.push(KgNode {
-                id,
-                title,
-                node_type: item
-                    .get("node_type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("concept")
-                    .to_string(),
-                tags: item
-                    .get("tags")
-                    .and_then(|v| v.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|t| t.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                collection: collection.clone(),
-                excerpt: item
-                    .get("content")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .chars()
-                    .take(300)
-                    .collect(),
-                file_path: item
-                    .get("file_path")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-            });
-        }
+        out.extend(items.iter().filter_map(|item| kg_node_from_item(item, &collection)));
     }
     Ok(out)
 }
@@ -1419,14 +1543,7 @@ pub async fn kg_ensure_node_access_schema(
         return Err(format!("schema fetch returned {}", resp.status().as_u16()));
     }
     let schema: serde_json::Value = resp.json().await.map_err(|e| format!("parse: {}", e))?;
-    let already = schema
-        .get("properties")
-        .and_then(|p| p.as_array())
-        .map(|arr| {
-            arr.iter()
-                .any(|p| p.get("name").and_then(|n| n.as_str()) == Some("cross_project_access"))
-        })
-        .unwrap_or(false);
+    let already = schema_property_names(&schema).contains("cross_project_access");
     if already {
         return Ok(false);
     }
@@ -2295,5 +2412,130 @@ mod tests {
             "user-configured peer must NOT be touched by the mutation \
              loop (F-2c invariant)",
         );
+    }
+}
+
+#[cfg(test)]
+mod kg_node_parse_tests {
+    use super::{
+        graphql_error_message, kg_class_shape, kg_node_from_item, kg_node_selection,
+        kg_updated_at_string, typed_link_parts, KgClassShape, LinksField,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn shape_lists_only_the_optional_props_the_schema_declares() {
+        let kg = json!({"properties": [
+            {"name": "title", "dataType": ["text"]},
+            {"name": "updated_at", "dataType": ["date"]},
+            {"name": "status", "dataType": ["text"]},
+            {"name": "cross_project_access", "dataType": ["text[]"]}
+        ]});
+        let shape = kg_class_shape(&kg);
+        assert_eq!(shape.optional, vec!["status", "updated_at", "cross_project_access"]);
+        assert_eq!(shape.links, LinksField::Absent);
+        let old = json!({"properties": [{"name": "title"}, {"name": "content"}]});
+        assert!(kg_class_shape(&old).optional.is_empty());
+        assert!(kg_class_shape(&json!({})).optional.is_empty());
+    }
+
+    #[test]
+    fn shape_reads_how_typed_links_are_stored() {
+        let obj = json!({"properties": [{"name": "typed_links", "dataType": ["object[]"]}]});
+        let txt = json!({"properties": [{"name": "typed_links", "dataType": ["text[]"]}]});
+        assert_eq!(kg_class_shape(&obj).links, LinksField::Object);
+        assert_eq!(kg_class_shape(&txt).links, LinksField::Text);
+    }
+
+    #[test]
+    fn selection_asks_for_links_in_the_stored_shape_and_only_when_asked() {
+        let base = "title node_type tags content file_path";
+        assert_eq!(
+            kg_node_selection(&KgClassShape::unknown(), false),
+            format!("{base} _additional {{ id }}")
+        );
+        // Unknown schema keeps the pre-probe behaviour: bare field.
+        assert_eq!(
+            kg_node_selection(&KgClassShape::unknown(), true),
+            format!("{base} typed_links _additional {{ id }}")
+        );
+        let shape = KgClassShape { optional: vec!["status", "updated_at"], links: LinksField::Object };
+        assert_eq!(
+            kg_node_selection(&shape, true),
+            format!("{base} status updated_at typed_links {{ relation_type target_title }} _additional {{ id }}")
+        );
+        let none = KgClassShape { optional: vec![], links: LinksField::Absent };
+        assert_eq!(kg_node_selection(&none, true), format!("{base} _additional {{ id }}"));
+    }
+
+    #[test]
+    fn typed_links_parse_from_both_stored_shapes() {
+        assert_eq!(
+            typed_link_parts(&json!("uses::Weaviate")),
+            Some(("uses".to_string(), "Weaviate".to_string()))
+        );
+        assert_eq!(
+            typed_link_parts(&json!({"relation_type": "extends", "target_title": " Base "})),
+            Some(("extends".to_string(), "Base".to_string()))
+        );
+        assert_eq!(
+            typed_link_parts(&json!({"target_title": "T"})),
+            Some(("relatedTo".to_string(), "T".to_string()))
+        );
+        assert_eq!(typed_link_parts(&json!("no separator")), None);
+        assert_eq!(typed_link_parts(&json!({"relation_type": "uses"})), None);
+        assert_eq!(typed_link_parts(&json!(3)), None);
+    }
+
+    #[test]
+    fn graphql_error_message_reads_the_first_error() {
+        assert_eq!(
+            graphql_error_message(&json!({"errors": [{"message": "boom"}, {"message": "x"}]})),
+            Some("boom".to_string())
+        );
+        assert_eq!(graphql_error_message(&json!({"data": {}})), None);
+    }
+
+    #[test]
+    fn node_reads_status_updated_at_and_grants() {
+        let item = json!({
+            "title": "Shared KG", "node_type": "concept", "tags": ["kg"],
+            "content": "body", "file_path": "knowledge/a.md",
+            "status": " Active ", "updated_at": "2026-11-28T10:00:00Z",
+            "cross_project_access": ["*"],
+            "_additional": {"id": "u1"}
+        });
+        let n = kg_node_from_item(&item, "C").expect("node");
+        assert_eq!(n.status.as_deref(), Some("active"));
+        assert_eq!(n.updated_at.as_deref(), Some("2026-11-28T10:00:00Z"));
+        assert_eq!(n.cross_project_access, vec!["*".to_string()]);
+        assert_eq!(n.collection, "C");
+    }
+
+    #[test]
+    fn node_tolerates_missing_optional_values() {
+        let item = json!({"title": "T", "status": null, "updated_at": "", "_additional": {"id": "u"}});
+        let n = kg_node_from_item(&item, "C").expect("node");
+        assert_eq!(n.node_type, "concept");
+        assert!(n.status.is_none());
+        assert!(n.updated_at.is_none());
+        assert!(n.cross_project_access.is_empty());
+        assert!(n.tags.is_empty());
+    }
+
+    #[test]
+    fn node_without_id_or_title_is_skipped() {
+        assert!(kg_node_from_item(&json!({"title": "T"}), "C").is_none());
+        assert!(kg_node_from_item(&json!({"_additional": {"id": "u"}}), "C").is_none());
+    }
+
+    #[test]
+    fn integer_updated_at_is_read_as_epoch_seconds_or_millis() {
+        let secs = kg_updated_at_string(Some(&json!(1_764_000_000))).unwrap();
+        let millis = kg_updated_at_string(Some(&json!(1_764_000_000_000_i64))).unwrap();
+        assert_eq!(secs, millis);
+        assert!(secs.starts_with("2025-11-24"));
+        assert!(kg_updated_at_string(Some(&json!(0))).is_none());
+        assert!(kg_updated_at_string(None).is_none());
     }
 }

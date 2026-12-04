@@ -1,5 +1,9 @@
 <script lang="ts">
-  import { selectedProject } from '$lib/stores/projects';
+  // Knowledge Graph page (approved GUI mockup, 2026-12-04): the collection
+  // picker on top, then every note of that collection with always-visible
+  // filters and five views (Kanban / List / Table / Timeline / Graph). The
+  // access dialogs (collection, one note, many notes) are owned here.
+  import { selectedProject, projects } from '$lib/stores/projects';
   import { goto } from '$app/navigation';
   import { invoke } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
@@ -13,7 +17,6 @@
   import type { AccessMode } from '$lib/types/project-state';
   import type { KgNode } from '$lib/types/project-state';
 
-  let view = $state<'list' | 'viewer'>('list');
   let activeCollection = $state<string | null>(null);
 
   // Access modal state
@@ -27,9 +30,12 @@
 
   const project = $derived($selectedProject);
 
+  function projectName(id: string): string {
+    return $projects.projects.find((p) => p.id === id)?.name ?? id;
+  }
+
   function onBrowse(c: string) {
     activeCollection = c;
-    view = 'viewer';
   }
 
   function onAccessCollection(c: string) {
@@ -118,10 +124,6 @@
     }
   }
 
-  function backToList() {
-    view = 'list';
-    activeCollection = null;
-  }
 </script>
 
 <svelte:head>
@@ -142,20 +144,28 @@
   <main class="kg-main">
     {#if !project}
       <NoProjectBanner section="this project's Knowledge Graph" />
-    {:else if view === 'list'}
-      <CollectionList
-        projectId={project.id}
-        onBrowse={onBrowse}
-        onAccess={onAccessCollection}
-      />
-    {:else if activeCollection}
-      <CollectionViewer
-        projectId={project.id}
-        collection={activeCollection}
-        onBack={backToList}
-        onShareNode={onShareNode}
-        onBulkShareNodes={onBulkShareNodes}
-      />
+    {:else}
+      {#key project.id}
+        <CollectionList
+          projectId={project.id}
+          selected={activeCollection}
+          onBrowse={onBrowse}
+          onAccess={onAccessCollection}
+        />
+        {#if activeCollection}
+          {#key activeCollection}
+            <CollectionViewer
+              projectId={project.id}
+              collection={activeCollection}
+              {projectName}
+              onShareNode={onShareNode}
+              onBulkShareNodes={onBulkShareNodes}
+            />
+          {/key}
+        {:else}
+          <p class="kg-empty">Pick a collection above to see its notes.</p>
+        {/if}
+      {/key}
     {/if}
   </main>
 
@@ -176,9 +186,9 @@
   .kg-page { min-height: 100vh; background: var(--color-bg, #0e0e16); color: var(--color-light, #e8e8ee); display: flex; flex-direction: column; }
   .kg-pageheader {
     display: flex; align-items: center; gap: 12px;
-    padding: 10px 24px; border-bottom: 1px solid rgba(255,255,255,0.06);
+    padding: 14px 24px 10px;
   }
-  .kg-pageheader h1 { font-size: 16px; margin: 0; }
+  .kg-pageheader h1 { font-size: 22px; margin: 0; }
   .kg-back {
     background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1);
     color: inherit; padding: 4px 10px; border-radius: 4px; cursor: pointer; font-size: 12px;
@@ -186,5 +196,6 @@
   .kg-project { color: #888; font-size: 12px; }
   .kg-project code { color: #c4b3ff; font-family: ui-monospace, monospace; }
   .kg-warn { color: #fa8; font-size: 12px; }
-  .kg-main { flex: 1; min-height: 0; }
+  .kg-main { flex: 1; min-height: 0; padding: 4px 24px 24px; display: flex; flex-direction: column; gap: 12px; }
+  .kg-empty { color: #888; padding: 40px; text-align: center; }
 </style>
