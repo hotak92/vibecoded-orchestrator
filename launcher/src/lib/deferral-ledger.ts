@@ -229,7 +229,7 @@ export function mountConfigError(
     return (
       'This panel was mounted for a project but no project was given, so ' +
       'there is no ledger folder to read. This is a wiring bug — the ' +
-      'orchestrator root’s ledger lives under Preferences → Update options.'
+      'orchestrator root’s ledger lives under Preferences → Updates.'
     );
   }
   return null;

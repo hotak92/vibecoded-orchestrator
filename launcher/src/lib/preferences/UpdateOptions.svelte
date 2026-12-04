@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Preferences → Update options (`/preferences?section=update-options`; the
+  // Preferences → Updates (`/preferences?section=update-options`; the
   // former /preferences/updates page, redirected). Orchestrator updates.
   //
   // v0.2.100 (WP-08, AD-1 + L3-F01/F05/F10): this page no longer runs its own
@@ -240,7 +240,7 @@
 </script>
 
 <div>
-  <h2 class="pr-section-title">Update options</h2>
+  <h2 class="pr-section-title">Updates</h2>
   <p class="pr-plain">Version details, automatic checks, pending actions and the files an update never touches.</p>
 
   <div class="upd-main">

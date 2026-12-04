@@ -8,7 +8,7 @@
   //   * `<DeferralLedgerPanel scope="project" projectId={id} />`
   //     — on that project's Settings tab, showing ONLY that project's ledger;
   //   * `<DeferralLedgerPanel scope="orchestrator_root" />`
-  //     — on Preferences → Update options, showing ONLY the orchestrator root's.
+  //     — on Preferences → Updates, showing ONLY the orchestrator root's.
   //
   // The two never merge, never aggregate, and never render the same heading:
   // every string that names a scope comes from `deferral-ledger.ts`, which
@@ -175,7 +175,7 @@
       live on each project's own Settings tab.
     {:else}
       Conditions deferred for this project only. Install-wide conditions live
-      under Preferences → Update options.
+      under Preferences → Updates.
     {/if}
     {#if view?.folder}
       <code class="dl-folder">{view.folder}</code>

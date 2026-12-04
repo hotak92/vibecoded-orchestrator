@@ -21,8 +21,9 @@ const GROUPS: readonly PrefsSectionGroup[] = [
   {
     label: 'General',
     items: [
-      { id: 'updates', label: 'Updates', keywords: ['version', 'check now', 'update now'] },
-      { id: 'update-options', label: 'Update options', keywords: ['automatic checks', 'protected paths', 'pending actions', 'deferral', 'detached head', 'retry module installs'] },
+      // One Updates entry (owner ruling 2026-12-04): the former short row and
+      // the former /preferences/updates page were two entries for one thing.
+      { id: 'update-options', label: 'Updates', keywords: ['version', 'check now', 'update now', 'automatic checks', 'protected paths', 'pending actions', 'deferral', 'detached head', 'retry module installs'] },
       { id: 'startup', label: 'Start with your computer', keywords: ['login', 'boot', 'autostart', 'hub', 'container engine'] },
       { id: 'window', label: 'Closing the window', keywords: ['tray', 'minimize', 'close button'] },
       { id: 'profile', label: 'Your name', keywords: ['profile', 'display name', 'email'] },

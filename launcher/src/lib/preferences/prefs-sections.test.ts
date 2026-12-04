@@ -8,7 +8,7 @@ describe('prefsSectionGroups', () => {
     const groups = prefsSectionGroups(false);
     expect(groups.map((g) => g.label)).toEqual(['General', 'Accounts and keys', 'Other AI providers']);
     expect(groups.some((g) => g.advanced || g.items.some((i) => i.advanced))).toBe(false);
-    expect(allSectionIds(groups)).toContain('updates');
+    expect(allSectionIds(groups)).toContain('update-options');
     expect(allSectionIds(groups)).not.toContain('hardware');
   });
 
@@ -46,7 +46,7 @@ describe('prefsHelpFor', () => {
     expect(prefsHelpFor('kg-summaries')).toBe('memory');
     expect(prefsHelpFor('chat-model-context')).toBe('ai');
     expect(prefsHelpFor('providers')).toBe('providers');
-    expect(prefsHelpFor('updates')).toBeNull();
+    expect(prefsHelpFor('update-options')).toBeNull();
     expect(prefsHelpFor('nope')).toBeNull();
   });
 });

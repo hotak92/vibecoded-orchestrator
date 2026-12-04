@@ -229,7 +229,7 @@ describe('mountConfigError (a panel that could never load says so)', () => {
   it('names the wiring bug for a project mount with no project id', () => {
     const msg = mountConfigError('project', undefined)!;
     expect(msg).toContain('no project was given');
-    expect(msg).toContain('Preferences → Update options');
+    expect(msg).toContain('Preferences → Updates');
     expect(mountConfigError('project', '')).toBe(msg);
   });
 

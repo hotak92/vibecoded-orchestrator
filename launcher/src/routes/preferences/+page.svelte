@@ -75,7 +75,6 @@
   // Every Preferences style rule (shared with the section components).
   import '$lib/preferences/prefs.css';
   import PrefsHelp from '$lib/preferences/PrefsHelp.svelte';
-  import PrefsUpdatesRow from '$lib/preferences/PrefsUpdatesRow.svelte';
   import ModelProvidersCard from '$lib/components/ModelProvidersCard.svelte';
   import SubscriptionUsageCard from '$lib/components/SubscriptionUsageCard.svelte';
   import { focusOnMount, focusTrap } from '$lib/actions/focusManagement';
@@ -2453,14 +2452,7 @@
       searchPlaceholder="Search settings"
     >
       {#snippet section(id)}
-        {#if id === 'updates'}
-      <!-- Updates: installed version, pending update and the same actions as
-           the top-bar badge (PrefsUpdatesRow); "All update options" opens
-           the Update options section (the former /preferences/updates). -->
-      <section class="pr-section">
-        <PrefsUpdatesRow />
-      </section>
-        {:else if id === 'update-options'}
+        {#if id === 'update-options'}
       <section class="pr-section">
         <UpdateOptions />
       </section>
@@ -2575,7 +2567,7 @@
           <p class="pr-hint">
             Looking for automatic update checks? They live in
             <button class="pr-link-btn" onclick={() => showSection('update-options')}>
-              Update options
+              Updates
             </button>.
           </p>
         {/if}
@@ -3040,16 +3032,14 @@
              and read by the hub's /config resolver so headless consumers
              (hooks, MCPs, scripts) see the same values shown here. -->
         <section class="pr-section">
-          <h2 class="pr-section-title">Retrieval tuning</h2>
-          <p class="pr-plain">How closely a note or piece of code must match before search shows it to Claude.</p>
+          <!-- The panel brings its own title and description. -->
+          <RetrievalTuningPanel />
           <p class="pr-hint">
             Score-driven retrieval tiers used by the pre-edit context hook and the
             <code>hybrid_search</code> / <code>semantic_graph_search</code> MCPs.
             Defaults are calibrated: change them only if you have evidence the
             floor is too tight or too loose for your corpus.
           </p>
-          <!-- The former /preferences/retrieval page, now inline. -->
-          <RetrievalTuningPanel />
         </section>
         {:else if id === 'kg-summaries'}
         <!-- v0.2.23 F2 (2026-05-21): KG Summaries — relocated from the
@@ -3997,8 +3987,7 @@
         <!-- PR-10A storage UX (v0.2.11): the per-service storage picker (the
              former /preferences/storage page). -->
         <section class="pr-section">
-          <h2 class="pr-section-title">Container data location</h2>
-          <p class="pr-plain">Where Weaviate, Ollama and code-embed keep their data on this computer.</p>
+          <!-- The card brings its own title and description. -->
           <StorageSettingsCard />
         </section>
         {:else if id === 'weaviate-untracked'}
@@ -4205,9 +4194,8 @@
           per-project override.
         -->
         <section class="pr-section">
-          <h2 class="pr-section-title">Module defaults</h2>
-          <p class="pr-plain">Which modules are on for every project unless a project says otherwise, and their settings.</p>
-          <!-- The former /preferences/modules page, now inline. -->
+          <!-- The former /preferences/modules page, now inline; each panel
+               brings its own title. -->
           <GlobalModuleTogglesPanel />
           <CoreModuleSettingsPanel />
         </section>

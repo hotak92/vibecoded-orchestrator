@@ -164,7 +164,7 @@
           <p class="popover-note">
             This clone is on a <strong>detached HEAD</strong> — it is not on a
             branch. Updates still apply, but the clone stays detached
-            afterwards. Preferences → Update options has a one-click
+            afterwards. Preferences → Updates has a one-click
             reattach.
           </p>
         {/if}
