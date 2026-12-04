@@ -880,32 +880,9 @@ pub async fn kg_load_graph(
         .await
         .unwrap_or(0) as u32;
 
-    // Build a GraphQL query to fetch the top-N nodes with tags + typed links.
-    // We intentionally request only lightweight fields (no full content) to
-    // keep the graph render fast.
-    let tag_filter_clause = match tag_filter.as_ref() {
-        Some(tags) if !tags.is_empty() => {
-            let joined = tags
-                .iter()
-                .map(|t| format!("\"{}\"", t.replace('"', "")))
-                .collect::<Vec<_>>()
-                .join(",");
-            format!(
-                ", where: {{path:[\"tags\"], operator:ContainsAny, valueText:[{}]}}",
-                joined
-            )
-        }
-        _ => String::new(),
-    };
-
     let shape = kg_class_shape_of(&client, &base, &collection).await;
-    let q = format!(
-        "{{ Get {{ {cls}(limit: {lim}{tf}) {{ {sel} }} }} }}",
-        cls = collection,
-        lim = limit,
-        tf = tag_filter_clause,
-        sel = kg_node_selection(&shape, true),
-    );
+    let tags = tag_filter.as_deref().filter(|t| !t.is_empty());
+    let q = kg_graph_query(&collection, limit, tags, &shape);
     let resp = client
         .post(format!("{}/v1/graphql", &base))
         .json(&serde_json::json!({ "query": q }))
@@ -971,8 +948,56 @@ pub async fn kg_load_graph(
         nodes,
         edges,
         total_nodes_in_collection: total,
-        truncated: total > limit,
+        truncated: kg_graph_truncated(total, items.len(), limit, tags.is_some() && kg_tag_filter_applies(&shape)),
     })
+}
+
+/// Whether the tag filter can be sent: only when the class has `tags`
+/// (asking a docs collection for it fails the whole query).
+fn kg_tag_filter_applies(shape: &KgClassShape) -> bool {
+    shape.kind.contains(&"tags")
+}
+
+/// The `kg_load_graph` GraphQL query: lightweight fields (no full content
+/// beyond the excerpt source) for the first `limit` rows, newest first when
+/// the class has `updated_at`, so a truncated load is the most recent notes
+/// rather than whatever order Weaviate returns (review F5, 2026-12-04).
+/// `tags` (non-empty) narrows to rows carrying any of them, when the class
+/// has a `tags` property. Values are JSON-escaped, which GraphQL string
+/// syntax accepts.
+fn kg_graph_query(collection: &str, limit: u32, tags: Option<&[String]>, shape: &KgClassShape) -> String {
+    let mut args = format!("limit: {}", limit);
+    if let Some(tags) = tags.filter(|t| !t.is_empty() && kg_tag_filter_applies(shape)) {
+        let joined = tags
+            .iter()
+            .map(|t| serde_json::to_string(t).unwrap_or_else(|_| "\"\"".to_string()))
+            .collect::<Vec<_>>()
+            .join(",");
+        args.push_str(&format!(
+            ", where: {{path:[\"tags\"], operator:ContainsAny, valueText:[{}]}}",
+            joined
+        ));
+    }
+    if shape.optional.contains(&"updated_at") {
+        args.push_str(", sort: [{path:[\"updated_at\"], order:desc}]");
+    }
+    format!(
+        "{{ Get {{ {cls}({args}) {{ {sel} }} }} }}",
+        cls = collection,
+        args = args,
+        sel = kg_node_selection(shape, true),
+    )
+}
+
+/// Whether more rows exist than were loaded. Unfiltered: the class count
+/// says so. Filtered: the class count is not the match count, so a full
+/// page (`returned == limit`) is the only sign that more may match.
+fn kg_graph_truncated(total: u32, returned: usize, limit: u32, filtered: bool) -> bool {
+    if filtered {
+        returned as u64 >= limit as u64
+    } else {
+        total > limit
+    }
 }
 
 #[command]
@@ -2430,8 +2455,9 @@ mod tests {
 #[cfg(test)]
 mod kg_node_parse_tests {
     use super::{
-        graphql_error_message, kg_class_shape, kg_node_from_item, kg_node_selection,
-        kg_updated_at_string, typed_link_parts, KgClassShape, LinksField, KG_KIND_PROPS,
+        graphql_error_message, kg_class_shape, kg_graph_query, kg_graph_truncated, kg_node_from_item,
+        kg_node_selection, kg_updated_at_string, typed_link_parts, KgClassShape, LinksField,
+        KG_KIND_PROPS,
     };
     use serde_json::json;
 
@@ -2478,6 +2504,36 @@ mod kg_node_parse_tests {
         );
         let none = KgClassShape { kind: KG_KIND_PROPS.to_vec(), optional: vec![], links: LinksField::Absent };
         assert_eq!(kg_node_selection(&none, true), format!("{base} _additional {{ id }}"));
+    }
+
+    /// Review F5: a truncated load is the newest notes (sort by updated_at
+    /// when the class has it), and the tag filter is sent only to a class
+    /// with `tags`, values escaped.
+    #[test]
+    fn graph_query_sorts_newest_first_and_filters_tags_when_the_class_allows() {
+        let full = KgClassShape { kind: KG_KIND_PROPS.to_vec(), optional: vec!["updated_at"], links: LinksField::Absent };
+        let q = kg_graph_query("C", 500, None, &full);
+        assert!(q.starts_with("{ Get { C(limit: 500, sort: [{path:[\"updated_at\"], order:desc}]) {"), "{q}");
+        let tags = vec!["vco".to_string(), "a\"b\\".to_string()];
+        let q = kg_graph_query("C", 10, Some(&tags), &full);
+        assert!(
+            q.contains(r#"where: {path:["tags"], operator:ContainsAny, valueText:["vco","a\"b\\"]}"#),
+            "{q}"
+        );
+        // No updated_at: no sort. No tags property: no filter. Empty list: no filter.
+        let bare = KgClassShape { kind: vec![], optional: vec![], links: LinksField::Absent };
+        let q = kg_graph_query("D", 10, Some(&tags), &bare);
+        assert!(!q.contains("sort:") && !q.contains("where:"), "{q}");
+        assert!(!kg_graph_query("C", 10, Some(&[]), &full).contains("where:"));
+    }
+
+    #[test]
+    fn graph_truncated_uses_the_page_when_filtered_and_the_count_otherwise() {
+        assert!(kg_graph_truncated(2666, 500, 500, false));
+        assert!(!kg_graph_truncated(400, 400, 500, false));
+        // Filtered: the class count says nothing about the matches.
+        assert!(!kg_graph_truncated(2666, 12, 500, true));
+        assert!(kg_graph_truncated(2666, 500, 500, true));
     }
 
     /// A docs collection (`<Project>_Development`) has no node_type, tags or

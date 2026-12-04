@@ -25,6 +25,7 @@
     formatUpdated,
     groupByMonth,
     kanbanColumns,
+    kgServerTagFilter,
     KANBAN_BY,
     NO_TAGS,
     OTHER_TAGS,
@@ -34,6 +35,7 @@
     typeColor,
     type KgFilters,
     type KgViewId,
+    withDistinctTags,
   } from './kg-view';
 
   let {
@@ -60,21 +62,32 @@
   let loading = $state(false);
   let loadError = $state<string | null>(null);
   let maxNodes = $state(500);
+  // The collection is larger than an unfiltered load (review F5): a tag
+  // filter then goes to the backend, which searches the whole collection,
+  // and the Tag list keeps the tags of the unfiltered load.
+  let collectionTruncated = $state(false);
+  let unfilteredTags = $state<string[]>([]);
 
   async function load() {
+    const tagFilter = serverTagFilter;
     loading = true;
     loadError = null;
     try {
       const graph = await invoke<KgGraph>('kg_load_graph', {
         projectId,
         collection,
-        tagFilter: null,
+        tagFilter,
         maxNodes,
       });
-      allNodes = graph.nodes;
+      // Each tag once per note: the views key their tag loops by the tag.
+      allNodes = graph.nodes.map(withDistinctTags);
       edges = graph.edges;
       total = graph.total_nodes_in_collection;
       truncated = graph.truncated;
+      if (tagFilter === null) {
+        collectionTruncated = graph.truncated;
+        unfilteredTags = distinctTags(allNodes);
+      }
     } catch (e) {
       loadError = e instanceof Error ? e.message : String(e);
       allNodes = [];
@@ -87,6 +100,7 @@
   $effect(() => {
     void collection;
     void maxNodes;
+    void serverTagKey;
     void load();
   });
 
@@ -103,12 +117,14 @@
     }
     searching = true;
     try {
-      semantic = await invoke<KgNode[]>('kg_search', {
-        projectId,
-        collections: [collection],
-        query: q,
-        limit: 100,
-      });
+      semantic = (
+        await invoke<KgNode[]>('kg_search', {
+          projectId,
+          collections: [collection],
+          query: q,
+          limit: 100,
+        })
+      ).map(withDistinctTags);
     } catch (e) {
       toast.error(e);
     } finally {
@@ -132,7 +148,15 @@
   const source = $derived(semantic ?? allNodes);
   const shown = $derived(semantic ? filterKgNodes(semantic, filters) : sortByUpdated(filterKgNodes(allNodes, filters)));
   const types = $derived(distinctTypes(source));
-  const tags = $derived(distinctTags(source));
+  // The backend sorts newest first when the collection records update dates.
+  const newestFirst = $derived(allNodes.some((n) => !!n.updated_at));
+  const serverTagFilter = $derived(kgServerTagFilter(collectionTruncated, filters.tag));
+  const serverTagKey = $derived(serverTagFilter?.[0] ?? '');
+  // While the backend filters by tag, the loaded notes all carry that tag:
+  // the list offers the tags of the unfiltered load instead.
+  const tags = $derived(
+    !semantic && serverTagFilter ? [...new Set([...unfilteredTags, ...distinctTags(source)])].sort((a, b) => a.localeCompare(b)) : distinctTags(source),
+  );
   const statuses = $derived(distinctStatuses(source));
   const grantees = $derived(distinctGrantees(source));
   const anyFilter = $derived(
@@ -319,7 +343,7 @@
     {#if semantic}
       {shown.length} of {semantic.length} closest matches for “{query.trim()}”
     {:else}
-      {shown.length} shown · {allNodes.length} loaded of {total} in <code>{collection}</code>{#if truncated} (truncated){/if}
+      {shown.length} shown · {allNodes.length} loaded of {total} in <code>{collection}</code>
     {/if}
     · Load up to
     <select bind:value={maxNodes} aria-label="Maximum notes to load">
@@ -329,6 +353,18 @@
     </select>
     <button class="cv-link" onclick={load} disabled={loading}>Reload</button>
   </p>
+
+  {#if !semantic && truncated && !loadError}
+    <p class="cv-truncated" role="status" data-testid="kg-truncated-notice">
+      {#if serverTagFilter}
+        More than {allNodes.length} notes carry #{serverTagFilter[0]}: showing {allNodes.length}{newestFirst ? ', the most recently changed' : ''}.
+      {:else}
+        Showing {newestFirst ? `the ${allNodes.length} most recently changed` : `${allNodes.length}`} of {total} notes. Views, counts and the Type and
+        Status filters cover only these; the Tag filter and “Search by meaning” search the whole collection.
+      {/if}
+      {#if maxNodes < 2000}<button class="cv-link" onclick={() => (maxNodes = 2000)}>Load up to 2000</button>{/if}
+    </p>
+  {/if}
 
   {#if loadError}
     <p class="cv-error" role="alert">Could not load this collection: {loadError}</p>
@@ -576,6 +612,7 @@
   .cv-meta { margin: 0; font-size: 12px; color: var(--color-mid); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .cv-meta code { color: #c4b3ff; }
   .cv-empty { color: var(--color-mid); padding: 40px 16px; text-align: center; }
+  .cv-truncated { margin: 0; font-size: 12px; color: #ffc846; padding: 8px 12px; border: 1px solid rgba(255,200,70,0.35); border-radius: 10px; background: rgba(255,200,70,0.07); }
   .cv-error { color: #ff8fa3; padding: 14px; border: 1px solid rgba(255,93,115,0.35); border-radius: 10px; background: rgba(255,93,115,0.08); margin: 0; }
 
   .pill { font-size: 10.5px; padding: 2px 7px; border-radius: 8px; background: rgba(255,255,255,0.07); color: #c8cfe6; white-space: nowrap; }

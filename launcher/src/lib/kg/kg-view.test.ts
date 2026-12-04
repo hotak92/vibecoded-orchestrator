@@ -19,6 +19,9 @@ import {
   kanbanColumns,
   NO_TAGS,
   OTHER_TAGS,
+  withDistinctTags,
+  collectionForProject,
+  kgServerTagFilter,
 } from './kg-view';
 
 function node(p: Partial<KgNode> & { title: string }): KgNode {
@@ -155,11 +158,54 @@ describe('kanbanColumns', () => {
       [NO_TAGS, ['b']],
     ]);
   });
+  it('F1: a note repeating a tag counts once and sits once in that column', () => {
+    const rep = [node({ title: 'r', tags: ['vco', 'hooks', 'vco'] }), node({ title: 's', tags: ['hooks'] })];
+    const cols = kanbanColumns(rep, 'tag');
+    expect(cols.map((c) => [c.key, c.nodes.map((n) => n.title)])).toEqual([
+      ['hooks', ['r', 's']],
+      ['vco', ['r']],
+    ]);
+  });
   it('by tag: tags beyond the top columns share one column', () => {
     const many = Array.from({ length: 10 }, (_, i) => node({ title: `n${i}`, tags: [`t${i}`] }));
     const cols = kanbanColumns(many, 'tag');
     expect(cols.length).toBe(9);
     expect(cols[8].key).toBe(OTHER_TAGS);
     expect(cols[8].nodes.length).toBe(2);
+  });
+});
+
+describe('withDistinctTags (F1)', () => {
+  it('drops repeated tags, keeping the first-seen order', () => {
+    expect(withDistinctTags(node({ title: 'r', tags: ['vco', 'hooks', 'vco'] })).tags).toEqual(['vco', 'hooks']);
+  });
+  it('returns the same row when nothing repeats', () => {
+    const n = node({ title: 'n', tags: ['a', 'b'] });
+    expect(withDistinctTags(n)).toBe(n);
+  });
+  it('gives a row without tags an empty list', () => {
+    expect(withDistinctTags({ ...node({ title: 'x' }), tags: undefined as unknown as string[] }).tags).toEqual([]);
+  });
+});
+
+describe('collectionForProject (M6)', () => {
+  const b = { projectId: 'p1', collection: 'P1_KG' };
+  it('shows the browsed collection in the project it was picked in', () => {
+    expect(collectionForProject(b, 'p1')).toBe('P1_KG');
+  });
+  it('shows nothing after a project switch, or with nothing browsed', () => {
+    expect(collectionForProject(b, 'p2')).toBeNull();
+    expect(collectionForProject(b, null)).toBeNull();
+    expect(collectionForProject(null, 'p1')).toBeNull();
+  });
+});
+
+describe('kgServerTagFilter (F5)', () => {
+  it('sends the tag to the backend when the collection was truncated', () => {
+    expect(kgServerTagFilter(true, 'vco')).toEqual(['vco']);
+  });
+  it('filters locally when everything is loaded or no tag is picked', () => {
+    expect(kgServerTagFilter(false, 'vco')).toBeNull();
+    expect(kgServerTagFilter(true, '')).toBeNull();
   });
 });
