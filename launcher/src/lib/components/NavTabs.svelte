@@ -128,6 +128,7 @@
   /* What the switch added: its own row, in the switch's purple. */
   .advanced-row {
     align-items: center;
+    justify-content: center;
     padding: 4px 20px;
     background: rgba(123, 95, 255, 0.14);
     border-top: 1px solid rgba(123, 95, 255, 0.45);

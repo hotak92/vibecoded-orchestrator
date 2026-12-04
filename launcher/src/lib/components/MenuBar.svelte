@@ -127,10 +127,10 @@
       class:tier-free={tier === 'free'}
       class:tier-paid={tier !== 'free'}
       onclick={() => ui.openActivation()}
-      title={tier === 'free' ? 'Activate Pro' : `Tier: ${tierLabel(tier)}`}
+      title={tier === 'free' ? 'Enter a license code for an add-on or a commercial licence' : `Tier: ${tierLabel(tier)}`}
     >
       {#if tier === 'free'}
-        Activate Pro
+        Activate license
       {:else}
         {tierLabel(tier)}
       {/if}
