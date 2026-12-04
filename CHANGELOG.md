@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Advanced pages redesigned.** Text-heavy pages use one left-menu layout (grouped sections,
+  search, one section at a time, `?section=<id>` in the URL; `launcher/src/lib/layout/`):
+  Preferences (its former sub-pages Updates, Accounts, Chat-model context, Weaviate untracked,
+  Retrieval, Storage and Modules are now sections, and their old URLs redirect), Services, the
+  project page and the glossary, now a small wiki with categories, A-Z and related terms. Hub,
+  Telemetry, Coordination and Diagnostics show headline numbers above side-by-side columns; the
+  Audit log keeps its explanation in a closed banner and shows events on a day timeline (the
+  table stays as a view). The Knowledge Graph and Code Graph pages have visible filters and a
+  view switcher (Kanban by status, list, table, timeline, graph); Projects gets a filtered list
+  with "Update all" in the header; Custom MCP servers a list with a detail panel; Secrets three
+  steps (keys, cross-project access, import) with add/edit in a side panel.
+
 - **Launcher look follows the approved GUI mockup.** Every tool has its own mascot and
   colour; Home and Store cards are centred, the "Your Library" header and the
   always-visible right column are gone, and "Details" opens a slide-in panel (X or
@@ -51,6 +63,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **"Open project" in VS Code works on Windows.** VS Code's `code` command is `code.cmd`, which
+  the launcher's bare `code` lookup never found, so it always reported "VS Code not found on PATH".
+- **The Knowledge Graph page reads collections whose `typed_links` are stored as objects.** The
+  query now asks for each property in the form the collection's schema declares, links are matched
+  to notes by id instead of by position, a query error is shown instead of an empty collection, and
+  the "Shared only" filter is applied.
 - **The "VCO isn't fully installed yet" notice no longer comes back every time the window
   regains focus after "Not now".** It returns on the next launch or after Re-check, and
   is now written in plain words ("Run the installer" / "Not now").
