@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Launcher look follows the approved GUI mockup.** Every tool has its own mascot and
+  colour; Home and Store cards are centred, the "Your Library" header and the
+  always-visible right column are gone, and "Details" opens a slide-in panel (X or
+  Esc closes it) with the same status and actions as before. "Open project" sits next
+  to the project selector. The Store lists MAO (in development), Transcrypt and
+  Coordination (coming soon). An available module (Smarter search) can be installed
+  from its Home card: Home and the Modules page share one install flow
+  (`launcher/src/lib/module-install-flow.ts`: licence gate, container-runtime check,
+  missing-secret prompt).
+- **Simpler Preferences, project page and Projects page.** With "Advanced settings" off,
+  Preferences shows General, Accounts and keys and Other AI providers; the technical
+  sections appear in three purple groups when it is on (none removed). The project page
+  shows Overview, Secrets and Settings, with technical tabs in purple when advanced.
+  Projects that could not be checked get a plain explanation with "Check again".
+- **Status bar says whether the services are running** ("All good · 3 services running",
+  or what needs attention, from the same snapshot as the Services page) and shows the
+  installed version.
+
 - **Launcher navigation moved to a tab row under the top bar.** The left sidebar is
   replaced by tabs (technical pages appear when "Advanced settings" is on; tabs wrap
   instead of clipping). The top bar shows the logo and the installed orchestrator
@@ -33,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The "VCO isn't fully installed yet" notice no longer comes back every time the window
+  regains focus after "Not now".** It returns on the next launch or after Re-check, and
+  is now written in plain words ("Run the installer" / "Not now").
 - **The `weaviate-kg` MCP server no longer times out at start-up on a busy Windows or macOS machine.** Before
   answering `initialize` it looks for stale copies of itself, and it asked psutil for the command line, environment
   and parent of every process on the machine: 42.8 s with 612 processes, longer than the client's 30 s limit, so the

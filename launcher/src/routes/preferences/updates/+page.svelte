@@ -140,7 +140,7 @@
   }
 
   /** "Check now" — the ONE check (`updater.manualCheck`), same as the
-   *  RightSidebar button, the badge's Retry and the tray item. */
+   *  details drawer's Check Update button, the badge's Retry and the tray item. */
   async function checkNow() {
     const result = await updater.manualCheck();
     // v0.2.92 (WP-13): "up to date" only from a check that completed.

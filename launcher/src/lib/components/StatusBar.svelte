@@ -53,10 +53,9 @@
     }
   }
 
-  // v0.2.43 (contributor branch feat/launcher-logo-circular-white):
-  // version string moved to the right-sidebar brand footer
-  // (RightSidebar.svelte `.rs-brand-footer`) so the statusbar
-  // is no longer a duplicate display surface.
+  // v0.2.43 moved the version string to the right-sidebar brand footer;
+  // that column was retired with the approved GUI mockup, so the version
+  // is shown here again (right end of the bar), beside the top-bar one.
   // v0.2.91 (P2-B1): the "Connected" dot was never wired to any
   // real connectivity signal (no Weaviate/Ollama/hub check backed
   // it) and always rendered, even when those services were down.

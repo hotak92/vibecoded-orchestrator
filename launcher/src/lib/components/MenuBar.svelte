@@ -10,6 +10,7 @@
   import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
   import ProjectSelector from './ProjectSelector.svelte';
+  import OpenProjectButton from './OpenProjectButton.svelte';
   // The update slot: UpdateBadge (pending update / couldn't check) or a
   // quiet "Up to date" / "Check for updates" when the badge is idle.
   import UpdateStatusControl from './UpdateStatusControl.svelte';
@@ -94,7 +95,12 @@
         {/if}
       </span>
     </a>
-    <ProjectSelector />
+    <!-- Project selector with "Open project" attached on its right (mockup):
+         the selector's right corners are squared so the two read as one. -->
+    <span class="project-combo">
+      <ProjectSelector />
+      <OpenProjectButton variant="attached" />
+    </span>
     {#if isOrchestratorSelected}
       <span class="orch-chip" aria-label="Orchestrator Project active">ORCHESTRATOR</span>
     {/if}
@@ -188,6 +194,15 @@
 </header>
 
 <style>
+  .project-combo {
+    display: inline-flex;
+    align-items: stretch;
+  }
+  .project-combo :global(.project-trigger) {
+    min-height: 40px;
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
   .menu-bar {
     position: relative;
     z-index: 100;
