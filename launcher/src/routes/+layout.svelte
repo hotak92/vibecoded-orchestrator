@@ -567,8 +567,9 @@
   <WeightsUpdatePrompt />
   <!-- Highest-priority gate: blocks the UI when the launcher binary is
        running from inside an install root that never had first-install
-       executed. Self-bypasses in developer mode and once the user has
-       acknowledged it. Mounted last so it stacks above every other modal. -->
+       executed. Self-bypasses in developer mode; after "Not now" it stays
+       closed for the rest of this launcher run (it returns on the next
+       launch or after Re-check). Mounted last so it stacks above every other modal. -->
   <InstallHealthGate />
   <Toast />
   <!-- v0.2.53 V52-AH-FE — listens for `vct-update-recovered` /

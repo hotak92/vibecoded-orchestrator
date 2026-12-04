@@ -511,6 +511,11 @@
 </script>
 
 <div class="secrets-panel">
+  <!-- Page mascot (approved GUI mockup): the secrets illustration in a
+       132 px circle with the secrets accent (#E8B923). -->
+  <div class="sp-mascot" aria-hidden="true">
+    <img src="/mascot/secrets.webp" alt="" width="132" height="132" />
+  </div>
   <h3 class="section-title">Secrets</h3>
   <p class="section-desc">
     Keys and tokens used by orchestrator modules. Values are stored in the OS
@@ -1204,6 +1209,21 @@
 </div>
 
 <style>
+  .sp-mascot {
+    width: 132px;
+    height: 132px;
+    margin: 0 auto 18px;
+    border-radius: 50%;
+    overflow: hidden;
+    border: 3px solid #e8b923;
+    box-shadow: 0 0 24px rgba(232, 185, 35, 0.33);
+  }
+  .sp-mascot img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
   .secrets-panel {
     display: flex;
     flex-direction: column;
