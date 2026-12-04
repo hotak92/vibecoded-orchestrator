@@ -41,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   settings" off, internal components are hidden (the page says how many); items that
   need attention (broken, failed, update available) always stay visible.
 - **"Advanced settings" switch in the launcher's top bar (off by default).** A new
-  user now sees only five entries in the left navigation (Home, Store, Project,
+  user now sees only five tabs (Home, Store, Projects,
   Preferences, Secrets); switching it on lists the technical pages too (Modules,
   Knowledge Graph, Code Graph, Coordination, Hub, Services, Custom MCP servers,
   Telemetry, Audit log, Glossary, module configuration pages, Admin). The pages
