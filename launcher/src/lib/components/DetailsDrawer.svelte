@@ -21,11 +21,14 @@
     label: string;
     /** Changes when the panel switches to another tool while open. */
     contentKey?: string | null;
+    /** Escape closes the panel (default). Off while a dialog opened over
+     *  the panel owns Escape (SecretsPanel's Remove confirmation). */
+    closeOnEscape?: boolean;
     onClose: () => void;
     children: Snippet;
   }
 
-  let { open, label, contentKey = null, onClose, children }: Props = $props();
+  let { open, label, contentKey = null, closeOnEscape = true, onClose, children }: Props = $props();
 
   let panel: HTMLElement | undefined = $state();
   let closeBtn: HTMLButtonElement | undefined = $state();
@@ -56,7 +59,7 @@
   });
 
   function onWindowKeydown(e: KeyboardEvent) {
-    if (!open || e.defaultPrevented || e.key !== 'Escape') return;
+    if (!open || !closeOnEscape || e.defaultPrevented || e.key !== 'Escape') return;
     e.preventDefault();
     onClose();
   }

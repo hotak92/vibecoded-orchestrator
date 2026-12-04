@@ -86,3 +86,13 @@ export function filterSecretsByKey<T extends { key: string }>(rows: readonly T[]
     return words.every((w) => k.includes(w));
   });
 }
+
+/** What Escape closes in the Secrets panel: the top layer only. The Remove
+ *  confirmation first, on every width (review M3: on narrow windows the
+ *  drawer under it closed instead); then, on wide windows, the form column
+ *  (on narrow windows the drawer owns Escape and is told not to act while
+ *  the confirmation is open). */
+export function secretsEscapeTarget(removeOpen: boolean, wide: boolean, formOpen: boolean): 'remove' | 'form' | null {
+  if (removeOpen) return 'remove';
+  return wide && formOpen ? 'form' : null;
+}
