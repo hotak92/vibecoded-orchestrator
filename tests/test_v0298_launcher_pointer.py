@@ -49,7 +49,9 @@ LAUNCHER_SRC = REPO_ROOT / "launcher" / "src"
 
 # The three files that define the secrets surface the pointers name.
 SURFACE_FILES = {
-    "sidebar": LAUNCHER_SRC / "lib" / "components" / "Sidebar.svelte",
+    # The left sidebar became the tab row (GUI redesign 2026-12-04); its
+    # entries, labels included, live in nav-items.ts.
+    "sidebar": LAUNCHER_SRC / "lib" / "nav-items.ts",
     "preferences": LAUNCHER_SRC / "routes" / "preferences" / "+page.svelte",
     "panel": LAUNCHER_SRC / "lib" / "components" / "SecretsPanel.svelte",
 }

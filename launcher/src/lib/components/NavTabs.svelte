@@ -44,6 +44,9 @@
   const isAdmin = $derived(($license.cache?.orchestrator_tier ?? 'free') === 'admin');
   // `pro`, `mao`, `enterprise` and `admin` unlock the Pro-gated links; the
   // predicate is shared with the route deny layouts (`$lib/license-gate`).
+  // This gates the LINK only: a typed URL is refused by the routes' own
+  // `routes/{coordination,hub}/+layout.svelte`, and every Tauri command those
+  // pages call re-checks the tier server-side (`dashboard::require_tier`).
   const hasPro = $derived(hasProTier($license.cache?.orchestrator_tier));
 
   const rows = $derived(

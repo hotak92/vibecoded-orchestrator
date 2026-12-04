@@ -2431,7 +2431,7 @@ mod tests {
 mod kg_node_parse_tests {
     use super::{
         graphql_error_message, kg_class_shape, kg_node_from_item, kg_node_selection,
-        kg_updated_at_string, typed_link_parts, KgClassShape, LinksField,
+        kg_updated_at_string, typed_link_parts, KgClassShape, LinksField, KG_KIND_PROPS,
     };
     use serde_json::json;
 
