@@ -54,7 +54,7 @@
       data-tip={v.icon ? (v.hint ?? v.label) : undefined}
     >
       {#if v.icon}
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           {#each VIEW_ICON_PATHS[v.icon] as d (d)}<path {d} />{/each}
         </svg>
       {:else}
@@ -67,7 +67,7 @@
 <style>
   .vs {
     display: inline-flex;
-    gap: 2px;
+    gap: 4px;
     padding: 3px;
     border: 1px solid var(--color-border);
     border-radius: 10px;
@@ -94,12 +94,29 @@
     color: var(--color-text);
     box-shadow: inset 0 -2px 0 var(--color-teal);
   }
+  /* Icon buttons are drawn as visible buttons (owner feedback 2026-12-04:
+     the bare icons were easy to miss): a light tile behind each, a
+     brighter stroke, and a filled teal tile for the view on screen. */
   .vs-btn.icon {
     position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: 6px 9px;
+    padding: 7px 10px;
+    color: #c3cbe0;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+  }
+  .vs-btn.icon:hover {
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.22);
+  }
+  .vs-btn.icon.on {
+    color: #ffffff;
+    background: rgba(var(--color-teal-rgb), 0.28);
+    border-color: var(--color-teal);
+    box-shadow: 0 0 10px rgba(var(--color-teal-rgb), 0.35);
   }
   /* Name of an icon-only view, on hover and keyboard focus. */
   .vs-btn.icon[data-tip]:hover::after,
