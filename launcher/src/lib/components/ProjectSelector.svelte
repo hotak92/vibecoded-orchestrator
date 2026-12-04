@@ -8,6 +8,7 @@
   // - Rename / Delete are inline per-row actions; delete requires a typed
   //   confirmation.
 
+  import { goto } from '$app/navigation';
   import { isOutsideClick } from '$lib/click-outside';
   import { onMount } from 'svelte';
   import { nextFrame } from '$lib/dom-async';
@@ -376,6 +377,13 @@
     open = false;
   }
 
+  // "Open" on a row: make it the active project and go to its page.
+  function handleOpen(id: string) {
+    projects.select(id);
+    open = false;
+    void goto(`/project/${encodeURIComponent(id)}`);
+  }
+
   function handleTriggerClick(e: MouseEvent) {
     e.stopPropagation();
     if (hasNoProjects) {
@@ -648,8 +656,21 @@
                     <span class="row-count">{p.module_count} module{p.module_count !== 1 ? 's' : ''}</span>
                   </span>
                 </button>
+                <div class="row-actions">
+                  <!-- Open: go into the project's page (owner ruling
+                       2026-12-04, option A). Clicking the row itself only
+                       switches the active project and keeps the page. -->
+                  <button
+                    class="row-action row-action-open"
+                    title="Open project page"
+                    aria-label="Open {p.name}"
+                    onclick={() => handleOpen(p.id)}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M5 12h14"/><path d="M13 6l6 6-6 6"/>
+                    </svg>
+                  </button>
                 {#if !isOrchestratorRoot}
-                  <div class="row-actions">
                     <button class="row-action" title="Rename" onclick={() => startRename(p)}>
                       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4z"/>
@@ -666,8 +687,8 @@
                         <path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6"/>
                       </svg>
                     </button>
-                  </div>
                 {/if}
+                </div>
               {/if}
             </div>
           {/each}
@@ -1140,6 +1161,9 @@
     border-radius: 6px;
     color: var(--color-muted);
     cursor: pointer;
+  }
+  .row-action-open {
+    color: var(--color-teal);
   }
   .row-action:hover {
     color: var(--color-text);
