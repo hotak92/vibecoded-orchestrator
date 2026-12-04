@@ -48,9 +48,11 @@ describe('labelWithCount', () => {
 });
 
 describe('secretSectionGroups', () => {
-  it('one group with the three steps, bare labels when nothing is loaded', () => {
+  it('the three steps, bare labels when nothing is loaded, then the About group', () => {
     const g = secretSectionGroups();
-    expect(g).toHaveLength(1);
+    expect(g).toHaveLength(2);
+    expect(g[1].label).toBe('About');
+    expect(g[1].items.map((i) => i.id)).toEqual(['about', 'providers']);
     expect(g[0].items.map((i) => [i.id, i.label, i.dot])).toEqual([
       ['keys', 'Keys', null],
       ['cross', 'Cross-project access', null],

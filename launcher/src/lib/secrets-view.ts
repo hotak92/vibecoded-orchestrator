@@ -15,6 +15,13 @@ export const SECRET_STEPS: { id: SecretStep; label: string; title: string; hint:
   { id: 'import', label: 'Import existing', title: '3 · Import existing', hint: 'Bring in keys already on disk' },
 ];
 
+/** Read-only info sections listed under the steps. */
+export type SecretInfo = 'about' | 'providers';
+export const SECRET_INFO: { id: SecretInfo; label: string; hint: string }[] = [
+  { id: 'about', label: 'How secrets are stored', hint: 'keychain scopes per-project shared global' },
+  { id: 'providers', label: 'Model providers', hint: 'kimi qwen glm keys model guidance claude.md' },
+];
+
 export function isSecretStep(v: unknown): v is SecretStep {
   return SECRET_STEPS.some((s) => s.id === v);
 }
@@ -59,6 +66,12 @@ export function secretSectionGroups(counts: SecretSectionCounts = {}): SectionGr
         keywords: [s.hint],
         dot: s.id === 'keys' && counts.keysAttention ? ('warn' as const) : null,
       })),
+    },
+    {
+      // What used to be two boxes above the panel on the Secrets page
+      // (owner feedback 2026-12-04: they pushed the panel down).
+      label: 'About',
+      items: SECRET_INFO.map((s) => ({ id: s.id, label: s.label, keywords: [s.hint] })),
     },
   ];
 }

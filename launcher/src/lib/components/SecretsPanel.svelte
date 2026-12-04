@@ -59,6 +59,7 @@
   } from '$lib/stores/secret-grants';
   import DetailsDrawer from './DetailsDrawer.svelte';
   import SecretsImportPanel from './SecretsImportPanel.svelte';
+  import ModelGuidanceStatus from './ModelGuidanceStatus.svelte';
   import SectionLayout from '$lib/layout/SectionLayout.svelte';
   import {
     filterSecretsByKey,
@@ -1334,7 +1335,38 @@
         </div>
       </div>
     {/if}
+  {:else if id === 'about'}
+    <!-- Formerly the intro box above the panel on the Secrets page. -->
+    <h3 class="section-title">How secrets are stored</h3>
+    <p class="section-desc">
+      Keychain entries used across your projects. Values live in the OS keychain
+      (macOS Keychain Access, Windows Credential Manager, libsecret on Linux), never
+      in plain files. Three scopes are available: per-project, shared (this user),
+      and global (this machine).
+    </p>
+    <button type="button" class="sp-link" onclick={() => (sectionSel = 'import')}>
+      Import existing secrets from <code>~/.vct-secrets/</code> →
+    </button>
+  {:else if id === 'providers'}
+    <!-- v0.2.103 (plan item 12): which model providers the keys reach and
+         when the per-project model guidance last followed them; formerly a
+         box above the panel on the Secrets page. -->
+    <ModelGuidanceStatus />
   {:else}
+    <!-- One-shot import; also where /preferences/secrets/import lands. -->
+    <details class="why sp-import-why">
+      <summary>What does importing do?</summary>
+      <p class="section-desc">
+        One-shot migration from the on-disk <code>~/.vct-secrets/shared/</code> store
+        and project <code>.env</code> files into the launcher's OS keychain. After
+        import the original files are left untouched: delete them yourself once you
+        have checked the keychain entries work.
+      </p>
+      <p class="section-desc">
+        Privacy note: the launcher never reads secret values into the UI; only keys
+        and source paths are shown. Imports happen entirely in the backend.
+      </p>
+    </details>
     <SecretsImportPanel />
   {/if}
   {/snippet}
@@ -1446,6 +1478,23 @@
 </div>
 
 <style>
+  .sp-link {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--color-teal);
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .sp-link:hover { text-decoration: underline; }
+  .sp-link code {
+    background: rgba(255, 255, 255, 0.06);
+    padding: 1px 4px;
+    border-radius: 3px;
+    font-size: 11px;
+  }
+  .sp-import-why { margin-bottom: 10px; }
   .sp-top {
     text-align: center;
     padding: 4px 4px 2px;
