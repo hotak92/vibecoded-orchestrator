@@ -39,6 +39,14 @@
   import HomeToolCard from '$lib/components/HomeToolCard.svelte';
   import DetailsDrawer from '$lib/components/DetailsDrawer.svelte';
   import ToolDetails from '$lib/components/ToolDetails.svelte';
+  import InstallPreflightRuntimeModal from '$lib/components/InstallPreflightRuntimeModal.svelte';
+  import ModuleSecretsPrompt from '$lib/components/ModuleSecretsPrompt.svelte';
+  import {
+    startModuleInstall,
+    type InstallOutcome,
+    type RuntimeAvailability,
+  } from '$lib/module-install-flow';
+  import { storeInstallDeps } from '$lib/module-install-deps';
   import { DEFAULT_ACCENT, inkOn, mascotFor } from '$lib/mascots';
   import {
     detailsActions,
@@ -54,6 +62,7 @@
     comingSoonDetail,
     displayVersion,
     filterHomeCards,
+    homeCardAction,
     homePrimaryAction,
     homeStatusLabel,
     homeStatusTone,
@@ -133,6 +142,9 @@
     // / not yet requested). The template renders `action` DISABLED while
     // this is true, rather than guessing which operation is correct.
     pending: boolean;
+    /** True for a not-installed (`available`) module: its Install runs the
+     *  shared install flow (licence gate, runtime preflight, secrets prompt). */
+    viaInstallFlow: boolean;
   }
 
   // v0.2.92: tri-state signal for "does the SELECTED project have an
@@ -159,10 +171,11 @@
       const hasRowForProject: boolean | null = installedKnownForSelectedProject
         ? $installedIds.has(entry.id)
         : null;
-      const { kindOverride, action, pending } = resolveProjectScopedAction(
-        entry.kind,
-        hasRowForProject,
-      );
+      const scoped = resolveProjectScopedAction(entry.kind, hasRowForProject);
+      const { kindOverride, pending } = scoped;
+      // An `available` module gets "Install" through the shared install
+      // flow; every other kind keeps its project-scoped action.
+      const { action, viaInstallFlow } = homeCardAction(entry.kind, scoped.action);
       // `homeStatusLabel` owns every kind → text mapping (including
       // 'available' → 'Available'); route the override THROUGH it rather
       // than hardcoding the override's display text a second time here.
@@ -186,6 +199,7 @@
         }),
         action,
         pending,
+        viaInstallFlow,
       };
     })
   );
@@ -318,6 +332,10 @@
   async function handleCardModuleAction(c: AppCard) {
     const action = c.action;
     if (!action) return;
+    if (c.viaInstallFlow) {
+      await handleCardInstall(c);
+      return;
+    }
     // v0.2.92: backstop — the button is already rendered `disabled` while
     // `c.pending` is true (see the template), but a click that somehow
     // slips through (e.g. a queued event from just before the disabled
@@ -374,6 +392,56 @@
     } finally {
       cardActionBusyId = null;
     }
+  }
+
+  // Install of a not-installed (`available`) module, from the card or the
+  // drawer: the ONE shared flow the Modules page tile uses
+  // (`$lib/module-install-flow`). This page only supplies its reactions and
+  // shares its busy state (`cardActionBusyId`) with the other actions.
+  let preflightModalOpen = $state(false);
+  let preflightAvailability = $state<RuntimeAvailability | null>(null);
+  let pendingInstall: { id: string; resume: () => Promise<InstallOutcome> } | null = null;
+  let secretsPromptModule = $state<ModuleCatalogEntry | null>(null);
+
+  const installDeps = storeInstallDeps<ModuleCatalogEntry>({
+    onNeedsProject: () => toast.error('Select a project first to install or update modules.'),
+    onNeedsActivation: () => ui.openActivation(),
+    onRuntimeMissing: (availability, resume, m) => {
+      preflightAvailability = availability;
+      pendingInstall = { id: m.id, resume };
+      preflightModalOpen = true;
+    },
+    onNeedsSecret: (m) => (secretsPromptModule = m),
+  });
+
+  async function handleCardInstall(c: AppCard) {
+    if (cardActionBusyId !== null) return;
+    cardActionBusyId = c.entry.id;
+    try {
+      await startModuleInstall(c.entry, $selectedProject?.id, installDeps);
+    } finally {
+      cardActionBusyId = null;
+    }
+  }
+
+  // The preflight modal's "Detect again → available" path: resume the
+  // install it was opened for, with the card showing it as busy.
+  async function handlePreflightProceed() {
+    const pending = pendingInstall;
+    pendingInstall = null;
+    preflightAvailability = null;
+    if (!pending) return;
+    cardActionBusyId = pending.id;
+    try {
+      await pending.resume();
+    } finally {
+      cardActionBusyId = null;
+    }
+  }
+
+  function handlePreflightCancel() {
+    pendingInstall = null;
+    preflightAvailability = null;
   }
 </script>
 
@@ -559,6 +627,21 @@
     {/if}
   </DetailsDrawer>
 </div>
+
+<!-- Same runtime-preflight modal and missing-secret prompt as the Modules
+     page (shared install flow). -->
+<InstallPreflightRuntimeModal
+  bind:open={preflightModalOpen}
+  availability={preflightAvailability}
+  onProceed={handlePreflightProceed}
+  onCancel={handlePreflightCancel}
+/>
+
+<ModuleSecretsPrompt
+  module={secretsPromptModule}
+  onClose={() => (secretsPromptModule = null)}
+  onOpenSecrets={() => ui.openSettings('secrets')}
+/>
 
 <style>
   .page {

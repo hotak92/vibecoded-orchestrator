@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   cardButtons,
+  homeCardAction,
   cardSummary,
   comingSoonDetail,
   displayVersion,
@@ -235,5 +236,37 @@ describe('cardButtons: the buttons each card shows (approved mockup)', () => {
   it('the orchestrator (dashboard) and plain cards show Details only', () => {
     expect(cardButtons('dashboard')).toEqual({ main: null, details: 'full' });
     expect(cardButtons('details')).toEqual({ main: null, details: 'full' });
+  });
+});
+
+describe('homeCardAction: an available module offers Install (approved mockup)', () => {
+  const UPDATE = { label: 'Update', method: 'update' as const };
+  const REINSTALL = { label: 'Reinstall', method: 'install' as const };
+  const FALLBACK_INSTALL = { label: 'Install', method: 'install' as const };
+
+  it('available → Install through the shared install flow, shown as Install + compact Details', () => {
+    const got = homeCardAction('available', null);
+    expect(got).toEqual({ action: { label: 'Install', method: 'install' }, viaInstallFlow: true });
+    const primary = homePrimaryAction({
+      id: 'vct-rl-reranker',
+      kind: 'available',
+      hasAction: got.action !== null,
+      orchestratorInstalled: true,
+    });
+    expect(primary).toBe('module-action');
+    expect(cardButtons(primary)).toEqual({ main: 'action', details: 'compact' });
+  });
+
+  it('broken / error / update_available keep their project-scoped action and path', () => {
+    expect(homeCardAction('update_available', UPDATE)).toEqual({ action: UPDATE, viaInstallFlow: false });
+    expect(homeCardAction('broken', REINSTALL)).toEqual({ action: REINSTALL, viaInstallFlow: false });
+    // update_available with no row for this project: the existing Install fallback, not the flow.
+    expect(homeCardAction('update_available', FALLBACK_INSTALL)).toEqual({ action: FALLBACK_INSTALL, viaInstallFlow: false });
+  });
+
+  it('no action for built-in, installed, included or coming-soon entries', () => {
+    for (const kind of ['bundled', 'installed', 'subcomponent', 'coming_soon', undefined]) {
+      expect(homeCardAction(kind, null)).toEqual({ action: null, viaInstallFlow: false });
+    }
   });
 });

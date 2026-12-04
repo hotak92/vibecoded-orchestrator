@@ -147,6 +147,34 @@ export function homePrimaryAction(input: {
 }
 
 /**
+ * The action a Home card (and its details drawer) offers.
+ *   - A project-scoped action from `resolveProjectScopedAction` (Update /
+ *     Reinstall / Retry install, or the Install fallback when the catalog says
+ *     "update" but this project has no row) wins and keeps its current path.
+ *   - Otherwise a module that is not installed yet (catalog kind `available`)
+ *     offers "Install" through the shared install flow
+ *     (`$lib/module-install-flow`: licence gate, runtime preflight, secrets
+ *     prompt), the same one the Modules page tile uses.
+ *   - Anything else: no action.
+ */
+export interface HomeCardAction {
+  action: { label: string; method: 'install' | 'update' } | null;
+  /** Run through `startModuleInstall` instead of the plain install/update. */
+  viaInstallFlow: boolean;
+}
+
+export function homeCardAction(
+  catalogKind: string | null | undefined,
+  scopedAction: { label: string; method: 'install' | 'update' } | null,
+): HomeCardAction {
+  if (scopedAction) return { action: scopedAction, viaInstallFlow: false };
+  if (catalogKind === 'available') {
+    return { action: { label: 'Install', method: 'install' }, viaInstallFlow: true };
+  }
+  return { action: null, viaInstallFlow: false };
+}
+
+/**
  * The buttons a card shows for its `HomePrimary` (the approved mockup):
  *   - `main`    → the one big button, or null when the card has none:
  *                 'action' (filled with the card's accent: install / update /
