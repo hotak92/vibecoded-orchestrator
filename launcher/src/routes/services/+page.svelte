@@ -18,12 +18,10 @@
   // decision lives in `$lib/api/service_endpoints` (vitest-pinned).
 
   import { onMount, onDestroy } from 'svelte';
-  import { page } from '$app/state';
-  import { replaceState } from '$app/navigation';
   import { invoke, listen } from '$lib/tauri';
   import { pollWhileActive } from '$lib/window-activity';
   import SectionLayout from '$lib/layout/SectionLayout.svelte';
-  import { urlWithSection } from '$lib/layout/section-nav';
+  import { mirrorSectionInUrl } from '$lib/layout/section-url';
   // PR-37 (v0.2.12): schema-health card for the Weaviate schema migrations.
   // Soft-fails to a "Weaviate not reachable" hint. Shown in the Weaviate
   // section.
@@ -106,12 +104,7 @@
    *  URL in step the way a menu click does. */
   function openSection(id: string) {
     selected = id;
-    try {
-      replaceState(urlWithSection(page.url, id), page.state);
-    } catch {
-      // Before the router is ready replaceState throws; the in-memory
-      // selection still works.
-    }
+    mirrorSectionInUrl(id);
   }
 
   // ─── Where a service runs (v0.2.97) ──────────────────────────────────

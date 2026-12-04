@@ -4,10 +4,9 @@
   // the shared SectionLayout gives the left menu (categories + search, the
   // A-Z index above it) and shows ONE term's article on the right, with
   // the term in `?section=`. Data and grouping rules: `$lib/glossary`.
-  import { page } from '$app/state';
-  import { replaceState } from '$app/navigation';
   import SectionLayout from '$lib/layout/SectionLayout.svelte';
-  import { urlWithSection, type SectionGroup } from '$lib/layout/section-nav';
+  import { mirrorSectionInUrl } from '$lib/layout/section-url';
+  import type { SectionGroup } from '$lib/layout/section-nav';
   import {
     allEntries,
     categoryOf,
@@ -34,11 +33,7 @@
   function open(key: string) {
     letter = null;
     selected = key;
-    try {
-      replaceState(urlWithSection(page.url, key), page.state);
-    } catch {
-      // Router not ready: the in-memory selection still works.
-    }
+    mirrorSectionInUrl(key);
     document.querySelector('.sl-detail')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
 

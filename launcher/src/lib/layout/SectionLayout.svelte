@@ -7,13 +7,14 @@
   //
   // The page owns the content: it renders the selected section through the
   // `section` snippet (`{#snippet section(id)}{#if id === 'x'}...{/if}{/snippet}`).
-  // The selection is mirrored in the URL (`?section=<id>`, replaceState, no
-  // history spam) so a link can open the page on one section and a reload
-  // keeps it. Search, fallback and URL rules live in `section-nav.ts`.
+  // The selection is mirrored in the URL (`?section=<id>`, a replaceState
+  // navigation, no history spam) so a link can open the page on one section,
+  // a reload keeps it, and `page.url` always names the section on screen.
+  // Search, fallback and URL rules live in `section-nav.ts`.
   import type { Snippet } from 'svelte';
   import { page } from '$app/state';
-  import { replaceState } from '$app/navigation';
-  import { dotLabel, filterSections, groupDot, groupIsOpen, resolveSection, sectionFromUrl, sectionToAdopt, urlWithSection, type SectionGroup } from './section-nav';
+  import { mirrorSectionInUrl } from './section-url';
+  import { dotLabel, filterSections, groupDot, groupIsOpen, missingRequestedSection, resolveSection, sectionFromUrl, sectionToAdopt, sectionToRestore, type SectionGroup } from './section-nav';
 
   interface Props {
     groups: SectionGroup[];
@@ -28,6 +29,11 @@
     section: Snippet<[string]>;
     /** Optional content above the menu (e.g. a mascot or a summary). */
     menuTop?: Snippet;
+    /** Shown above the section when the URL asks for a section that is not
+     *  in the menu right now (e.g. an Advanced-only one with Advanced off);
+     *  receives the requested id. Without it the fallback section is shown
+     *  silently. */
+    missingNotice?: Snippet<[string]>;
   }
 
   let {
@@ -38,6 +44,7 @@
     syncUrl = true,
     section,
     menuTop,
+    missingNotice,
   }: Props = $props();
 
   let query = $state('');
@@ -69,16 +76,21 @@
     if (adopt) selected = adopt;
   });
 
+  // A section the URL asks for but the menu does not list (Advanced off):
+  // the notice says so, and once the menu lists it (Advanced turned on) it
+  // is shown, instead of the fallback the page fell back to meanwhile.
+  const missing = $derived(syncUrl ? missingRequestedSection(groups, sectionFromUrl(page.url)) : null);
+  let wasMissing: string | null = null;
+  $effect(() => {
+    const requested = syncUrl ? sectionFromUrl(page.url) : null;
+    const restore = sectionToRestore(groups, wasMissing, requested);
+    wasMissing = missingRequestedSection(groups, requested);
+    if (restore) selected = restore;
+  });
+
   function choose(id: string) {
     selected = id;
-    if (syncUrl) {
-      try {
-        replaceState(urlWithSection(page.url, id), page.state);
-      } catch {
-        // Before the router is ready replaceState throws; the in-memory
-        // selection still works, only the URL is not updated.
-      }
-    }
+    if (syncUrl) mirrorSectionInUrl(id);
   }
 
   function onKey(e: KeyboardEvent, ids: string[], idx: number) {
@@ -139,6 +151,7 @@
     {/each}
   </nav>
   <div class="sl-detail">
+    {#if missing && missingNotice}{@render missingNotice(missing)}{/if}
     {#if current}{@render section(current)}{/if}
   </div>
 </div>

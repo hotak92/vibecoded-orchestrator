@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, it, expect } from 'vitest';
 import { allSectionIds } from '$lib/layout/section-nav';
-import { prefsSectionGroups, prefsHelpFor, prefsSectionQuery, PREFS_SUBPAGE_SECTIONS } from './prefs-sections';
+import { advancedOnlySectionLabel, prefsSectionGroups, prefsHelpFor, prefsSectionQuery, PREFS_SUBPAGE_SECTIONS } from './prefs-sections';
 
 describe('prefsSectionGroups', () => {
   it('Advanced settings off: only the basic groups, none purple', () => {
@@ -48,6 +48,17 @@ describe('prefsHelpFor', () => {
     expect(prefsHelpFor('providers')).toBe('providers');
     expect(prefsHelpFor('update-options')).toBeNull();
     expect(prefsHelpFor('nope')).toBeNull();
+  });
+});
+
+describe('advancedOnlySectionLabel', () => {
+  it('names an Advanced-only section', () => {
+    expect(advancedOnlySectionLabel('retrieval')).toBe('Retrieval tuning');
+    expect(advancedOnlySectionLabel('claude-accounts')).toBe('Claude accounts');
+  });
+  it('is null for a basic section and for an unknown id', () => {
+    expect(advancedOnlySectionLabel('update-options')).toBeNull();
+    expect(advancedOnlySectionLabel('nope')).toBeNull();
   });
 });
 

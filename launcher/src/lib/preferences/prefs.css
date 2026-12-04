@@ -86,6 +86,13 @@
 .pr-plain code { background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 3px; }
 /* Shown instead of the Advanced groups while the switch is off. */
 .pr-hidden-hint { text-align: center; color: var(--color-mid, #94a3b8); font-size: 13px; margin: 24px 0 8px; }
+/* A link asked for an Advanced-only section while the switch is off. */
+.pr-advanced-notice {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin: 0 0 16px; padding: 10px 14px; border-radius: 8px;
+  border: 1px solid rgba(168, 85, 247, 0.45); background: rgba(168, 85, 247, 0.08);
+  font-size: 13px; color: var(--color-text, #f1f5f9);
+}
 /* The section's title at the top of the detail panel. */
 .pr-section-title { font-size: 18px; font-weight: 700; color: var(--color-text, #f1f5f9); margin: 0 0 4px; }
 /* The group's "Learn more", under every section of that group. */

@@ -62,7 +62,7 @@
   // ones only with the top bar's "Advanced settings" switch.
   import { advancedMode } from '$lib/stores/advanced-mode';
   import SectionLayout from '$lib/layout/SectionLayout.svelte';
-  import { prefsSectionGroups, prefsHelpFor, prefsSectionQuery } from '$lib/preferences/prefs-sections';
+  import { advancedOnlySectionLabel, prefsSectionGroups, prefsHelpFor, prefsSectionQuery } from '$lib/preferences/prefs-sections';
   // The former Preferences sub-pages, now sections of this page.
   import UpdateOptions from '$lib/preferences/UpdateOptions.svelte';
   import ChatModelContext from '$lib/preferences/ChatModelContext.svelte';
@@ -2451,6 +2451,15 @@
       label="Preferences sections"
       searchPlaceholder="Search settings"
     >
+      {#snippet missingNotice(id)}
+        {@const label = advancedOnlySectionLabel(id)}
+        {#if label && !$advancedMode}
+          <div class="pr-advanced-notice" role="status" data-testid="prefs-advanced-notice">
+            <span>“{label}” is in Advanced settings, which are hidden.</span>
+            <button class="pr-btn" onclick={() => advancedMode.set(true)}>Turn on Advanced settings</button>
+          </div>
+        {/if}
+      {/snippet}
       {#snippet section(id)}
         {#if id === 'update-options'}
       <section class="pr-section">
@@ -3049,7 +3058,7 @@
              so changes take effect on the next summary generation without
              restarting anything. F3 adds the local Ollama dropdown next
              to the existing OpenAI model picker. -->
-        <section class="pr-section" use:lazySection={{ loaders, keys: ['kgSummary', 'ollamaModels'] }} aria-labelledby="pr-kgsum-title">
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['kgSummary', 'ollamaModels', 'openAi'] }} aria-labelledby="pr-kgsum-title">
           <h2 class="pr-section-title" id="pr-kgsum-title">KG Summaries</h2>
           <p class="pr-plain">What writes the short summary of each note and file that search shows.</p>
           <p class="pr-hint" style="margin-bottom: 10px;">
