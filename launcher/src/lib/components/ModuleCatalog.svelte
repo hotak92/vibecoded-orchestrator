@@ -26,7 +26,9 @@
     reapplyModuleDbMigrationsAction,
   } from '$lib/module-db-repair';
   import { getColorRgb, type BrandColor } from '$lib/color-rgb';
-  import DialogRoot from '$lib/components/DialogRoot.svelte';
+  import ModuleSecretsPrompt from '$lib/components/ModuleSecretsPrompt.svelte';
+  import { startModuleInstall, type InstallOutcome, type RuntimeAvailability } from '$lib/module-install-flow';
+  import { storeInstallDeps } from '$lib/module-install-deps';
   import DeprecationBanner from '$lib/components/DeprecationBanner.svelte';
   // v0.2.33 (Agent E, 2026-05-25):
   //   - L9 banner+modal for aggregated manifest-parse errors.
@@ -109,19 +111,11 @@
 
   // v0.2.35 Agent M (2026-05-26): preflight modal state. Opens when a
   // user clicks Install and the container-runtime preflight returns
-  // `available: false`. The `pendingInstallModule` is the module that
-  // would be installed once the runtime becomes available; the modal's
-  // "Detect again with success" path resumes the install against this
-  // module without the user having to re-click the catalog button.
-  interface PreflightRuntimeAvailability {
-    available: boolean;
-    detected: string | null;
-    platform: string;
-    install_url: string | null;
-  }
+  // `available: false`. The flow hands over a `resume` (kept in
+  // `pendingInstallResume` below); the modal's "Detect again with success"
+  // path calls it, so the user doesn't have to re-click the catalog button.
   let preflightModalOpen = $state(false);
-  let preflightAvailability = $state<PreflightRuntimeAvailability | null>(null);
-  let pendingInstallModule = $state<ModuleCatalogEntry | null>(null);
+  let preflightAvailability = $state<RuntimeAvailability | null>(null);
   // v0.2.33 (Agent E, L9): modal open state for the parse-error
   // detail view. Closed by default; opened from the banner click.
   let parseErrorModalOpen = $state(false);
@@ -501,88 +495,30 @@
     return palette[h % palette.length];
   }
 
+  // Install of a module that is not installed yet: the ONE shared flow
+  // (`$lib/module-install-flow`, also used by the Home card and drawer):
+  // project + licence gates, the container-runtime preflight on EVERY click
+  // (v0.2.35 Agent M; an Err = broken install, surfaced and never bypassed,
+  // v0.2.97 R12), install, reload + inspect, missing-secret prompt. This
+  // tile only supplies its UI reactions.
+  let pendingInstallResume: (() => Promise<InstallOutcome>) | null = null;
+
+  const installDeps = storeInstallDeps<ModuleCatalogEntry>({
+    onNeedsProject: () => alert('Select a project from the menu bar first.'),
+    onNeedsActivation: () => onOpenActivation(),
+    onRuntimeMissing: (availability, resume) => {
+      // Open the modal and remember how to resume, so "Detect again →
+      // available" continues the install without a second click. The
+      // install only starts once the modal calls back via Proceed.
+      preflightAvailability = availability;
+      pendingInstallResume = resume;
+      preflightModalOpen = true;
+    },
+    onNeedsSecret: (m) => (openSecretsPrompt = m),
+  });
+
   async function handleInstall(m: ModuleCatalogEntry) {
-    if (!project) {
-      alert('Select a project from the menu bar first.');
-      return;
-    }
-    // Tier check (best-effort UI gate; the Rust install also enforces).
-    if (m.license_required && !m.is_licensed) {
-      onOpenActivation();
-      return;
-    }
-
-    // v0.2.35 Agent M (2026-05-26): container-runtime preflight. Runs on
-    // EVERY install click (not gated behind a "first-time" flag) so that
-    // a user who uninstalls their runtime mid-session gets an actionable
-    // modal instead of a cryptic error deep inside `run_install`.
-    // v0.2.97 R12: every runtime-STATE answer (refused pin, nothing
-    // installed, no compose) comes back as `available: false` so the
-    // modal renders; the command returns Err in exactly ONE case — the
-    // ONE verdict could not run (missing/broken Python = broken install,
-    // loud-fail). That Err is surfaced below, never swallowed.
-    try {
-      const availability = await invoke<PreflightRuntimeAvailability>(
-        'check_container_runtime_available',
-      );
-      if (!availability.available) {
-        // Open modal + remember the module so "Detect again → available"
-        // can resume the install without a second click. We deliberately
-        // do NOT call `modules.install` here — the install only starts
-        // once the user dismisses the modal via the Proceed path.
-        preflightAvailability = availability;
-        pendingInstallModule = m;
-        preflightModalOpen = true;
-        return;
-      }
-    } catch (e) {
-      // R12-bis P3-1: Err means broken install — the message carries its
-      // own remedy. Surface it and STOP: falling through to `runInstall`
-      // would attempt the install on the same broken Python and bury
-      // this error inside a generic install failure. (A dev-browser IPC
-      // transport failure shares this path, and stopping is right there
-      // too — there is no runtime gate to bypass.)
-      toast.error(`Install blocked — runtime preflight failed: ${e}`, {
-        key: `module:${m.id}:install`,
-      });
-      return;
-    }
-
-    await runInstall(m);
-  }
-
-  // Extracted from `handleInstall` so the preflight modal's "Detect
-  // again → available" success path can call back into the install flow
-  // without re-triggering the runtime preflight (we just confirmed it).
-  async function runInstall(m: ModuleCatalogEntry) {
-    if (!project) return;
-    // Shared dedup/auto-resolve key with the bell inbox: a later success
-    // for the same module action clears the stored error.
-    const toastKey = `module:${m.id}:install`;
-    try {
-      await modules.install(project.id, m.id);
-      // The resolved row can be misleadingly clean (status='installed',
-      // last_error=null) even when the container START failed — the real
-      // failure only surfaces after the catalog recomputes `kind`. Reload
-      // both surfaces, then inspect (see detectModuleErrorAfterAction).
-      await modules.loadCatalog();
-      await modules.loadInstalled(project.id);
-      const errMsg = detectModuleErrorAfterAction(m.id, $modules.catalog, $modules.installed);
-      if (errMsg) {
-        toast.error(`${m.name}: ${errMsg}`, { key: toastKey });
-      } else {
-        toast.success(`${m.name} installed`, { key: toastKey });
-      }
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      // If the error looks like a missing-secret error from the Rust side,
-      // prompt the user to set it. Fallback to a generic alert.
-      if (msg.toLowerCase().includes('secret') || msg.toLowerCase().includes('keychain')) {
-        openSecretsPrompt = m;
-      } else {
-        toast.error(`Install failed: ${msg}`, { key: toastKey });
-      }
-    }
+    await startModuleInstall(m, project?.id, installDeps);
   }
 
   // v0.2.35 Agent M (2026-05-26): preflight modal callbacks.
@@ -592,18 +528,18 @@
   // Resume the install against the originally-clicked module.
   //
   // onCancel fires for the Cancel button, the Escape key, or a backdrop
-  // click. Discard the pending module — the user has explicitly aborted.
+  // click. Discard the pending install — the user has explicitly aborted.
   function handlePreflightProceed() {
-    const m = pendingInstallModule;
-    pendingInstallModule = null;
+    const resume = pendingInstallResume;
+    pendingInstallResume = null;
     preflightAvailability = null;
-    if (m) {
-      void runInstall(m);
+    if (resume) {
+      void resume();
     }
   }
 
   function handlePreflightCancel() {
-    pendingInstallModule = null;
+    pendingInstallResume = null;
     preflightAvailability = null;
   }
 
@@ -626,7 +562,7 @@
     const toastKey = `module:${m.id}:update`;
     try {
       await modules.update(project.id, m.id);
-      // Same caveat as runInstall: re-read catalog + installed and inspect
+      // Same caveat as the install flow: re-read catalog + installed and inspect
       // the recomputed kind — the resolved row can be misleadingly clean.
       await modules.loadCatalog();
       await modules.loadInstalled(project.id);
@@ -1401,39 +1337,12 @@
   onCancel={handlePreflightCancel}
 />
 
-<!-- Missing-secret prompt — Bug 26: native <dialog> top-layer via DialogRoot. -->
-{#if openSecretsPrompt}
-  {@const promptModule = openSecretsPrompt}
-  <DialogRoot
-    open={true}
-    width="440px"
-    onClose={() => (openSecretsPrompt = null)}
-  >
-    {#snippet header()}
-      <h2 class="secret-prompt-title">Set required secret</h2>
-    {/snippet}
-    {#snippet body()}
-      <p class="modal-desc">
-        <strong>{promptModule.name}</strong> needs a secret to be set
-        before it can run. Open Settings → Secrets to add the required key.
-      </p>
-      <div class="modal-actions">
-        <button class="btn-3d btn-3d-ghost btn-3d-sm" onclick={() => (openSecretsPrompt = null)}>
-          Cancel
-        </button>
-        <button
-          class="btn-3d btn-3d-primary btn-3d-sm"
-          onclick={() => {
-            openSecretsPrompt = null;
-            onOpenSettings();
-          }}
-        >
-          Open Secrets
-        </button>
-      </div>
-    {/snippet}
-  </DialogRoot>
-{/if}
+<!-- Missing-secret prompt (shared with the Home page). -->
+<ModuleSecretsPrompt
+  module={openSecretsPrompt}
+  onClose={() => (openSecretsPrompt = null)}
+  onOpenSecrets={onOpenSettings}
+/>
 
 <style>
   .catalog {
@@ -1996,23 +1905,4 @@
     to { transform: rotate(360deg); }
   }
 
-  /* Bug 26: backdrop / sizing / header / body now handled by DialogRoot. */
-  .secret-prompt-title {
-    font-size: 15px;
-    font-weight: 700;
-    color: var(--color-text);
-    margin: 0;
-  }
-  .modal-desc {
-    font-size: 13px;
-    color: var(--color-mid);
-    line-height: 1.5;
-    margin-bottom: 14px;
-  }
-
-  .modal-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-  }
 </style>

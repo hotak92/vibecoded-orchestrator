@@ -105,7 +105,7 @@
 
   // v0.2.83 (WP-A2 / D3): manual "Retry now" from the amber remote-check-
   // failed popover. Delegates to the ONE real check entry point in the
-  // updater store — the same flow RightSidebar's "Check Update" uses. We
+  // updater store — the same flow the details drawer's "Check Update" (CheckUpdateButton) uses. We
   // don't branch on the result here: the store's derived state
   // (remoteCheckFailed / kind) re-renders the badge to whatever the check
   // resolved to (still amber, a real update badge, or gone).

@@ -146,6 +146,65 @@ export function homePrimaryAction(input: {
   return 'details';
 }
 
+/**
+ * The action a Home card (and its details drawer) offers.
+ *   - A project-scoped action from `resolveProjectScopedAction` (Update /
+ *     Reinstall / Retry install, or the Install fallback when the catalog says
+ *     "update" but this project has no row) wins and keeps its current path.
+ *   - Otherwise a module that is not installed yet (catalog kind `available`)
+ *     offers "Install" through the shared install flow
+ *     (`$lib/module-install-flow`: licence gate, runtime preflight, secrets
+ *     prompt), the same one the Modules page tile uses.
+ *   - Anything else: no action.
+ */
+export interface HomeCardAction {
+  action: { label: string; method: 'install' | 'update' } | null;
+  /** Run through `startModuleInstall` instead of the plain install/update. */
+  viaInstallFlow: boolean;
+}
+
+export function homeCardAction(
+  catalogKind: string | null | undefined,
+  scopedAction: { label: string; method: 'install' | 'update' } | null,
+): HomeCardAction {
+  if (scopedAction) return { action: scopedAction, viaInstallFlow: false };
+  if (catalogKind === 'available') {
+    return { action: { label: 'Install', method: 'install' }, viaInstallFlow: true };
+  }
+  return { action: null, viaInstallFlow: false };
+}
+
+/**
+ * The buttons a card shows for its `HomePrimary` (the approved mockup):
+ *   - `main`    → the one big button, or null when the card has none:
+ *                 'action' (filled with the card's accent: install / update /
+ *                 repair), 'open' (quiet: open the component's page) or
+ *                 'coming-soon' (disabled).
+ *   - `details` → 'full' (Details is the only button), 'compact' (a small
+ *                 Details beside the main button) or 'none'.
+ * The orchestrator's dashboard is opened from its details drawer, so its card
+ * shows Details only.
+ */
+export interface CardButtons {
+  main: 'action' | 'open' | 'coming-soon' | null;
+  details: 'full' | 'compact' | 'none';
+}
+
+export function cardButtons(primary: HomePrimary): CardButtons {
+  switch (primary) {
+    case 'module-action':
+      return { main: 'action', details: 'compact' };
+    case 'open':
+      return { main: 'open', details: 'none' };
+    case 'coming-soon':
+      return { main: 'coming-soon', details: 'none' };
+    case 'dashboard':
+    case 'details':
+    default:
+      return { main: null, details: 'full' };
+  }
+}
+
 /** Plain status wording for a card badge. `kind` should already carry the
  *  per-project override from `resolveProjectScopedAction`. */
 export function homeStatusLabel(kind: string | null | undefined): string {

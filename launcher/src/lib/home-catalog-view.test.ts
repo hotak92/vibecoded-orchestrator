@@ -6,6 +6,8 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  cardButtons,
+  homeCardAction,
   cardSummary,
   comingSoonDetail,
   displayVersion,
@@ -215,5 +217,56 @@ describe('version and summary', () => {
     expect(cardSummary('orchestrator', 'hooks, agents, skills')).not.toBe('hooks, agents, skills');
     expect(cardSummary('some-module', '  Does a thing.  ')).toBe('Does a thing.');
     expect(cardSummary('some-module', undefined)).toBe('');
+  });
+});
+
+describe('cardButtons: the buttons each card shows (approved mockup)', () => {
+  it('a module action is the filled main button, with a compact Details beside it', () => {
+    expect(cardButtons('module-action')).toEqual({ main: 'action', details: 'compact' });
+  });
+
+  it('an included component opens its page and has no Details', () => {
+    expect(cardButtons('open')).toEqual({ main: 'open', details: 'none' });
+  });
+
+  it('a coming-soon entry has only its disabled button', () => {
+    expect(cardButtons('coming-soon')).toEqual({ main: 'coming-soon', details: 'none' });
+  });
+
+  it('the orchestrator (dashboard) and plain cards show Details only', () => {
+    expect(cardButtons('dashboard')).toEqual({ main: null, details: 'full' });
+    expect(cardButtons('details')).toEqual({ main: null, details: 'full' });
+  });
+});
+
+describe('homeCardAction: an available module offers Install (approved mockup)', () => {
+  const UPDATE = { label: 'Update', method: 'update' as const };
+  const REINSTALL = { label: 'Reinstall', method: 'install' as const };
+  const FALLBACK_INSTALL = { label: 'Install', method: 'install' as const };
+
+  it('available → Install through the shared install flow, shown as Install + compact Details', () => {
+    const got = homeCardAction('available', null);
+    expect(got).toEqual({ action: { label: 'Install', method: 'install' }, viaInstallFlow: true });
+    const primary = homePrimaryAction({
+      id: 'vct-rl-reranker',
+      kind: 'available',
+      hasAction: got.action !== null,
+      orchestratorInstalled: true,
+    });
+    expect(primary).toBe('module-action');
+    expect(cardButtons(primary)).toEqual({ main: 'action', details: 'compact' });
+  });
+
+  it('broken / error / update_available keep their project-scoped action and path', () => {
+    expect(homeCardAction('update_available', UPDATE)).toEqual({ action: UPDATE, viaInstallFlow: false });
+    expect(homeCardAction('broken', REINSTALL)).toEqual({ action: REINSTALL, viaInstallFlow: false });
+    // update_available with no row for this project: the existing Install fallback, not the flow.
+    expect(homeCardAction('update_available', FALLBACK_INSTALL)).toEqual({ action: FALLBACK_INSTALL, viaInstallFlow: false });
+  });
+
+  it('no action for built-in, installed, included or coming-soon entries', () => {
+    for (const kind of ['bundled', 'installed', 'subcomponent', 'coming_soon', undefined]) {
+      expect(homeCardAction(kind, null)).toEqual({ action: null, viaInstallFlow: false });
+    }
   });
 });
