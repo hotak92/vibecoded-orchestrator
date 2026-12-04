@@ -218,3 +218,60 @@ export function accessLabel(n: Pick<KgNode, 'cross_project_access'>): string {
   if (g > 0) return `${g} project${g === 1 ? '' : 's'}`;
   return 'private';
 }
+
+/** What the Kanban columns are: note type (default: every note has one),
+ *  status (most project notes have none, field data 2026-12-04) or tag. */
+export type KanbanBy = 'type' | 'status' | 'tag';
+export const KANBAN_BY: { id: KanbanBy; label: string }[] = [
+  { id: 'type', label: 'Type' },
+  { id: 'status', label: 'Status' },
+  { id: 'tag', label: 'Tag' },
+];
+export const NO_TAGS = 'no tags';
+export const OTHER_TAGS = 'other tags';
+/** Tag board: the most used tags get a column each, the rest share one. */
+export const KANBAN_TAG_COLUMNS = 8;
+
+export interface KanbanColumn<T> {
+  key: string;
+  nodes: T[];
+}
+
+/** Kanban columns for `by`. Status keeps `groupByStatus` (fixed four
+ *  columns). Type: one column per type, the most used first. Tag: the
+ *  `KANBAN_TAG_COLUMNS` most used tags, then OTHER_TAGS and NO_TAGS when
+ *  needed; a note with several tags appears in each of its columns. Notes
+ *  newest first everywhere. */
+export function kanbanColumns<T extends KgNode>(nodes: readonly T[], by: KanbanBy): KanbanColumn<T>[] {
+  if (by === 'status') return groupByStatus(nodes).map((c) => ({ key: c.status, nodes: c.nodes }));
+  const sorted = sortByUpdated(nodes);
+  const by_ = new Map<string, T[]>();
+  const add = (k: string, n: T) => {
+    if (!by_.has(k)) by_.set(k, []);
+    by_.get(k)!.push(n);
+  };
+  if (by === 'type') {
+    for (const n of sorted) add(n.node_type || 'concept', n);
+    return [...by_.entries()]
+      .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
+      .map(([key, ns]) => ({ key, nodes: ns }));
+  }
+  const counts = new Map<string, number>();
+  for (const n of sorted) for (const t of n.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
+  const top = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, KANBAN_TAG_COLUMNS)
+    .map(([t]) => t);
+  const topSet = new Set(top);
+  for (const n of sorted) {
+    if (n.tags.length === 0) {
+      add(NO_TAGS, n);
+      continue;
+    }
+    const hits = n.tags.filter((t) => topSet.has(t));
+    if (hits.length === 0) add(OTHER_TAGS, n);
+    for (const t of hits) add(t, n);
+  }
+  const keys = [...top.filter((t) => by_.has(t)), ...[OTHER_TAGS, NO_TAGS].filter((k) => by_.has(k))];
+  return keys.map((key) => ({ key, nodes: by_.get(key)! }));
+}

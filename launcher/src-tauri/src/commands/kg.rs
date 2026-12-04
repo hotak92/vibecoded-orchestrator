@@ -631,6 +631,12 @@ pub struct KgNode {
 /// (older collections, Development and Diagrams classes lack some).
 const KG_OPTIONAL_PROPS: [&str; 3] = ["status", "updated_at", "cross_project_access"];
 
+/// Node-kind properties every KG class has but the docs collections
+/// (`<Project>_Development`, Diagrams) do not: asking a class for a property
+/// it lacks fails the whole GraphQL query ("Cannot query field node_type"),
+/// so they too are requested only when the schema declares them.
+const KG_KIND_PROPS: [&str; 2] = ["node_type", "tags"];
+
 /// Property names declared by one `/v1/schema/<class>` response.
 fn schema_property_names(schema: &serde_json::Value) -> std::collections::HashSet<String> {
     schema
@@ -660,20 +666,24 @@ enum LinksField {
 /// What one collection's schema lets a node query ask for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct KgClassShape {
+    /// `node_type` / `tags`, when the class has them.
+    kind: Vec<&'static str>,
     optional: Vec<&'static str>,
     links: LinksField,
 }
 
 impl KgClassShape {
-    /// Shape used when the schema cannot be read: no optional properties.
+    /// Shape used when the schema cannot be read: the pre-probe query
+    /// (node kind fields asked for), no optional properties.
     fn unknown() -> Self {
-        Self { optional: Vec::new(), links: LinksField::Unknown }
+        Self { kind: KG_KIND_PROPS.to_vec(), optional: Vec::new(), links: LinksField::Unknown }
     }
 }
 
 /// The class shape one `/v1/schema/<class>` response declares.
 fn kg_class_shape(schema: &serde_json::Value) -> KgClassShape {
     let names = schema_property_names(schema);
+    let kind = KG_KIND_PROPS.iter().copied().filter(|p| names.contains(*p)).collect();
     let optional = KG_OPTIONAL_PROPS
         .iter()
         .copied()
@@ -694,7 +704,7 @@ fn kg_class_shape(schema: &serde_json::Value) -> KgClassShape {
         Some(t) if t.starts_with("object") => LinksField::Object,
         Some(_) => LinksField::Text,
     };
-    KgClassShape { optional, links }
+    KgClassShape { kind, optional, links }
 }
 
 /// Shape of `class`. Soft-fails to `KgClassShape::unknown()` when the
@@ -713,7 +723,9 @@ async fn kg_class_shape_of(client: &reqwest::Client, base: &str, class: &str) ->
 
 /// GraphQL selection set for a KG node row.
 fn kg_node_selection(shape: &KgClassShape, with_links: bool) -> String {
-    let mut fields = vec!["title", "node_type", "tags", "content", "file_path"];
+    let mut fields = vec!["title"];
+    fields.extend_from_slice(&shape.kind);
+    fields.extend_from_slice(&["content", "file_path"]);
     fields.extend_from_slice(&shape.optional);
     if with_links {
         match shape.links {
@@ -2459,13 +2471,33 @@ mod kg_node_parse_tests {
             kg_node_selection(&KgClassShape::unknown(), true),
             format!("{base} typed_links _additional {{ id }}")
         );
-        let shape = KgClassShape { optional: vec!["status", "updated_at"], links: LinksField::Object };
+        let shape = KgClassShape { kind: KG_KIND_PROPS.to_vec(), optional: vec!["status", "updated_at"], links: LinksField::Object };
         assert_eq!(
             kg_node_selection(&shape, true),
             format!("{base} status updated_at typed_links {{ relation_type target_title }} _additional {{ id }}")
         );
-        let none = KgClassShape { optional: vec![], links: LinksField::Absent };
+        let none = KgClassShape { kind: KG_KIND_PROPS.to_vec(), optional: vec![], links: LinksField::Absent };
         assert_eq!(kg_node_selection(&none, true), format!("{base} _additional {{ id }}"));
+    }
+
+    /// A docs collection (`<Project>_Development`) has no node_type, tags or
+    /// typed_links: the query must not ask for them (field report 2026-12-04:
+    /// "Cannot query field node_type on type VibeCodedOrchestrator_Development").
+    #[test]
+    fn docs_collection_query_skips_the_kind_fields_it_lacks() {
+        let dev = json!({"properties": [
+            {"name": "title", "dataType": ["text"]},
+            {"name": "content", "dataType": ["text"]},
+            {"name": "file_path", "dataType": ["text"]},
+            {"name": "status", "dataType": ["text"]},
+            {"name": "updated_at", "dataType": ["date"]}
+        ]});
+        let shape = kg_class_shape(&dev);
+        assert!(shape.kind.is_empty());
+        assert_eq!(
+            kg_node_selection(&shape, true),
+            "title content file_path status updated_at _additional { id }"
+        );
     }
 
     #[test]

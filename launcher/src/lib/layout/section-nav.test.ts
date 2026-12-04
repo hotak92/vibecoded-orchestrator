@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, it, expect } from 'vitest';
-import { dotLabel, filterSections, resolveSection, sectionFromUrl, sectionToAdopt, urlWithSection, type SectionGroup } from './section-nav';
+import { dotLabel, filterSections, groupDot, groupIsOpen, resolveSection, sectionFromUrl, sectionToAdopt, urlWithSection, type SectionGroup } from './section-nav';
 
 const G: SectionGroup[] = [
   { label: 'Memory and search', items: [{ id: 'embed', label: 'Embedding profile', keywords: ['qwen3', 'arctic'] }, { id: 'retr', label: 'Retrieval tuning' }] },
@@ -59,5 +59,23 @@ describe('sectionToAdopt', () => {
   it('keeps the selection when the value did not change or was removed', () => {
     expect(sectionToAdopt('store', 'store')).toBeNull();
     expect(sectionToAdopt('store', null)).toBeNull();
+  });
+});
+
+describe('groupIsOpen / groupDot', () => {
+  const mem = G[0];
+  const comp = G[1];
+  it('opens the group of the section on screen, and every group while searching', () => {
+    expect(groupIsOpen(comp, 'store', '', new Set())).toBe(true);
+    expect(groupIsOpen(mem, 'store', '', new Set())).toBe(false);
+    expect(groupIsOpen(mem, 'store', 'emb', new Set())).toBe(true);
+  });
+  it('keeps a group the user opened open', () => {
+    expect(groupIsOpen(mem, 'store', '', new Set(['Memory and search']))).toBe(true);
+  });
+  it('shows the most urgent dot of a group', () => {
+    expect(groupDot(comp)).toBe('warn');
+    expect(groupDot(mem)).toBeNull();
+    expect(groupDot({ label: 'x', items: [{ id: 'a', label: 'a', dot: 'warn' }, { id: 'b', label: 'b', dot: 'error' }] })).toBe('error');
   });
 });

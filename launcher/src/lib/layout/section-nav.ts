@@ -98,3 +98,27 @@ export function urlWithSection(url: URL, id: string): string {
 export function sectionToAdopt(prev: string | null, next: string | null): string | null {
   return next !== null && next !== prev ? next : null;
 }
+
+/** Whether a menu group shows its entries. The group holding the section on
+ *  screen is always open, and every group is open while searching (a match
+ *  must never hide in a closed group); otherwise only the groups the user
+ *  opened. Keeps a long menu short (owner feedback 2026-12-04: "it looks
+ *  like an endless scrolling list"). */
+export function groupIsOpen(
+  group: SectionGroup,
+  current: string | null,
+  query: string,
+  opened: ReadonlySet<string>,
+): boolean {
+  if (query.trim() !== '') return true;
+  if (current !== null && group.items.some((i) => i.id === current)) return true;
+  return opened.has(group.label);
+}
+
+/** The dot a closed group shows: its most urgent entry (error > warn), so a
+ *  problem inside a closed group stays visible. */
+export function groupDot(group: SectionGroup): 'error' | 'warn' | null {
+  if (group.items.some((i) => i.dot === 'error')) return 'error';
+  if (group.items.some((i) => i.dot === 'warn')) return 'warn';
+  return null;
+}

@@ -24,7 +24,11 @@
     filterKgNodes,
     formatUpdated,
     groupByMonth,
-    groupByStatus,
+    kanbanColumns,
+    KANBAN_BY,
+    NO_TAGS,
+    OTHER_TAGS,
+    type KanbanBy,
     sortByUpdated,
     statusOf,
     typeColor,
@@ -120,6 +124,10 @@
   // ── Filters + view ────────────────────────────────────────────────────
   let filters = $state<KgFilters>({ ...EMPTY_KG_FILTERS });
   let view = $state<KgViewId>('kanban');
+  // Kanban columns by type by default: most project notes carry no status
+  // (field data 2026-12-04), so a status board put nearly everything in
+  // "No status".
+  let kanbanBy = $state<KanbanBy>('type');
 
   const source = $derived(semantic ?? allNodes);
   const shown = $derived(semantic ? filterKgNodes(semantic, filters) : sortByUpdated(filterKgNodes(allNodes, filters)));
@@ -219,6 +227,11 @@
   function statusLabel(s: string): string {
     return s === NO_STATUS ? 'No status' : s;
   }
+  function columnLabel(key: string): string {
+    if (kanbanBy === 'status') return statusLabel(key);
+    if (kanbanBy === 'tag') return key === NO_TAGS ? 'No tags' : key === OTHER_TAGS ? 'Other tags' : `#${key}`;
+    return key;
+  }
 </script>
 
 <div class="cv">
@@ -269,6 +282,13 @@
       <button class="cv-link" onclick={resetFilters}>Reset filters</button>
     {/if}
     <span class="cv-sp"></span>
+    {#if view === 'kanban'}
+      <label class="cv-groupby">Columns by
+        <select bind:value={kanbanBy}>
+          {#each KANBAN_BY as o (o.id)}<option value={o.id}>{o.label}</option>{/each}
+        </select>
+      </label>
+    {/if}
     <ViewSwitcher views={KG_VIEWS} bind:value={view} label="Knowledge graph view" />
   </div>
 
@@ -297,9 +317,9 @@
     <p class="cv-empty">No notes match these filters. <button class="cv-link" onclick={resetFilters}>Reset filters</button></p>
   {:else if view === 'kanban'}
     <div class="kb">
-      {#each groupByStatus(shown) as col (col.status)}
-        <section class="kb-col" aria-label={`${statusLabel(col.status)}: ${col.nodes.length}`}>
-          <h3>{statusLabel(col.status)} <span class="pill">{col.nodes.length}</span></h3>
+      {#each kanbanColumns(shown, kanbanBy) as col (col.key)}
+        <section class="kb-col" aria-label={`${columnLabel(col.key)}: ${col.nodes.length}`}>
+          <h3>{columnLabel(col.key)} <span class="pill">{col.nodes.length}</span></h3>
           {#each col.nodes as n (n.id)}
             <article class="kb-card" style="--c:{typeColor(n.node_type)}" class:sel={selectedNodeIds.has(n.id)}>
               <div class="kb-head">
@@ -470,6 +490,22 @@
 <svelte:window onkeydown={(e) => { if (e.key === 'Escape') { if (openNode) openNode = null; else if (ctxId) ctxId = null; } }} />
 
 <style>
+  .cv-groupby {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-right: 8px;
+    font-size: 12px;
+    color: var(--color-mid);
+  }
+  .cv-groupby select {
+    padding: 5px 8px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border);
+    background: rgba(0, 0, 0, 0.25);
+    color: var(--color-text);
+    font: inherit;
+  }
   .cv { display: flex; flex-direction: column; gap: 10px; }
   .cv-filters {
     display: flex; flex-wrap: wrap; align-items: center; gap: 10px;

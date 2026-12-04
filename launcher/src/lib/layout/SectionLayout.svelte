@@ -13,7 +13,7 @@
   import type { Snippet } from 'svelte';
   import { page } from '$app/state';
   import { replaceState } from '$app/navigation';
-  import { dotLabel, filterSections, resolveSection, sectionFromUrl, sectionToAdopt, urlWithSection, type SectionGroup } from './section-nav';
+  import { dotLabel, filterSections, groupDot, groupIsOpen, resolveSection, sectionFromUrl, sectionToAdopt, urlWithSection, type SectionGroup } from './section-nav';
 
   interface Props {
     groups: SectionGroup[];
@@ -41,6 +41,15 @@
   }: Props = $props();
 
   let query = $state('');
+  // Groups the user opened by hand; the group of the section on screen is
+  // always open (rule in `groupIsOpen`).
+  let opened = $state<Set<string>>(new Set());
+  function toggleGroup(label: string, isOpen: boolean) {
+    const next = new Set(opened);
+    if (isOpen) next.delete(label);
+    else next.add(label);
+    opened = next;
+  }
   const shown = $derived(filterSections(groups, query));
   const current = $derived(resolveSection(groups, selected ?? (syncUrl ? sectionFromUrl(page.url) : null)));
 
@@ -80,7 +89,9 @@
     (document.getElementById(`secnav-${next}`) as HTMLElement | null)?.focus();
   }
 
-  const flatIds = $derived(shown.flatMap((g) => g.items.map((i) => i.id)));
+  const flatIds = $derived(
+    shown.filter((g) => groupIsOpen(g, current, query, opened)).flatMap((g) => g.items.map((i) => i.id)),
+  );
 </script>
 
 <div class="section-layout">
@@ -90,7 +101,22 @@
       <input class="sl-search" type="search" placeholder={searchPlaceholder} bind:value={query} aria-label={searchPlaceholder} />
     {/if}
     {#each shown as group (group.label)}
-      <div class="sl-group" class:advanced={group.advanced}>{group.label}</div>
+      {@const isOpen = groupIsOpen(group, current, query, opened)}
+      {@const gDot = isOpen ? null : groupDot(group)}
+      <div class="sl-block" class:open={isOpen}>
+      <button
+        type="button"
+        class="sl-group"
+        class:advanced={group.advanced}
+        aria-expanded={isOpen}
+        onclick={() => toggleGroup(group.label, isOpen)}
+      >
+        <span class="sl-chev" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+        <span class="sl-group-label">{group.label}</span>
+        {#if gDot}<span class="sl-dot {gDot}" role="img" aria-label={dotLabel(gDot)}></span>{/if}
+        <span class="sl-count">{group.items.length}</span>
+      </button>
+      {#if isOpen}
       {#each group.items as item (item.id)}
         <button
           id={`secnav-${item.id}`}
@@ -106,6 +132,8 @@
           {#if item.dot}<span class="sl-dot {item.dot}" role="img" aria-label={dotLabel(item.dot)}></span>{/if}
         </button>
       {/each}
+      {/if}
+      </div>
     {:else}
       <p class="sl-empty">Nothing matches “{query}”.</p>
     {/each}
@@ -144,16 +172,57 @@
     font: inherit;
     font-size: 13px;
   }
+  .sl-block {
+    margin-top: 6px;
+    border-radius: 10px;
+  }
+  .sl-block.open {
+    padding-bottom: 4px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid var(--color-border);
+  }
   .sl-group {
-    margin: 12px 8px 6px;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 10px;
+    border: none;
+    border-radius: 10px;
+    background: none;
+    font: inherit;
     font-size: 10.5px;
     font-weight: 800;
     letter-spacing: 0.12em;
     text-transform: uppercase;
     color: var(--color-mid);
+    text-align: left;
+    cursor: pointer;
+  }
+  .sl-group:hover {
+    color: var(--color-text);
+    background: rgba(255, 255, 255, 0.04);
   }
   .sl-group.advanced {
     color: #c9bcff;
+  }
+  .sl-group-label {
+    flex: 1;
+  }
+  .sl-chev {
+    width: 10px;
+    font-size: 11px;
+  }
+  .sl-count {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--color-border);
+  }
+  .sl-block .sl-item {
+    padding-left: 28px;
   }
   .sl-item {
     width: 100%;

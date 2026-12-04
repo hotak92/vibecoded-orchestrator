@@ -16,6 +16,9 @@ import {
   groupByStatus,
   sortByUpdated,
   statusOf,
+  kanbanColumns,
+  NO_TAGS,
+  OTHER_TAGS,
 } from './kg-view';
 
 function node(p: Partial<KgNode> & { title: string }): KgNode {
@@ -129,5 +132,34 @@ describe('accessLabel', () => {
     expect(accessLabel(A)).toBe('shared');
     expect(accessLabel(B)).toBe('1 project');
     expect(accessLabel(C)).toBe('private');
+  });
+});
+
+describe('kanbanColumns', () => {
+  const ns = [
+    node({ title: 'a', node_type: 'concept', tags: ['kg', 'hooks'] }),
+    node({ title: 'b', node_type: 'concept', tags: [] }),
+    node({ title: 'c', node_type: 'tool', tags: ['kg'] }),
+  ];
+  it('by type: one column per type, the most used first', () => {
+    expect(kanbanColumns(ns, 'type').map((c) => [c.key, c.nodes.length])).toEqual([['concept', 2], ['tool', 1]]);
+  });
+  it('by status keeps the fixed status board', () => {
+    expect(kanbanColumns(ns, 'status').map((c) => c.key)).toEqual(['active', 'idea', 'deprecated', 'archived', NO_STATUS]);
+  });
+  it('by tag: a note sits in each of its tag columns; untagged notes get their own column', () => {
+    const cols = kanbanColumns(ns, 'tag');
+    expect(cols.map((c) => [c.key, c.nodes.map((n) => n.title)])).toEqual([
+      ['kg', ['a', 'c']],
+      ['hooks', ['a']],
+      [NO_TAGS, ['b']],
+    ]);
+  });
+  it('by tag: tags beyond the top columns share one column', () => {
+    const many = Array.from({ length: 10 }, (_, i) => node({ title: `n${i}`, tags: [`t${i}`] }));
+    const cols = kanbanColumns(many, 'tag');
+    expect(cols.length).toBe(9);
+    expect(cols[8].key).toBe(OTHER_TAGS);
+    expect(cols[8].nodes.length).toBe(2);
   });
 });
