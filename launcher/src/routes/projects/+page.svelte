@@ -29,9 +29,10 @@
   // v0.2.92 WP-D (GUI half): per-project bundle-staleness chip + the count
   // surfaced when an orchestrator update completes.
   import BundleStalenessChip from '$lib/components/BundleStalenessChip.svelte';
+  import UncheckedProjectsNotice from '$lib/components/UncheckedProjectsNotice.svelte';
   import {
     summaryLine,
-    needsAttentionCount,
+    uncheckedNotice,
     createCensusController,
     type CensusView,
   } from '$lib/bundle-staleness';
@@ -142,8 +143,11 @@
   }
 
   const census = $derived(censusView.census);
-  const attention = $derived(needsAttentionCount(census));
   const censusSummary = $derived(summaryLine(census));
+  // Projects the census could not check (or a census that could not run):
+  // told in plain words with "Check again", never folded into the summary.
+  const unchecked = $derived(uncheckedNotice(census));
+  const staleCount = $derived(census?.determined ? (census.summary?.stale ?? 0) : 0);
 
   // v0.2.103 (owner ruling 2026-10-15, reversing the v0.2.101 P299-C3
   // routing): a plain project open — the card body — lands on the
@@ -224,6 +228,9 @@
 <UpdateAllProjectsModal bind:open={updateAllOpen} onFinished={censusCtl.updateAllFinished} />
 
 <div class="pl-page">
+  <div class="pl-mascot" aria-hidden="true">
+    <img src="/mascot/projects.webp" alt="" width="112" height="112" />
+  </div>
   <header class="pl-header">
     <button class="pl-back" onclick={() => goto('/')}>← Home</button>
     <h1>Projects</h1>
@@ -256,42 +263,53 @@
     </button>
   </header>
 
-  <!-- v0.2.92 WP-D: population-level bundle-staleness line. Promoted to a
-       call-out right after an orchestrator update completes, because that
-       is when the projects fell behind the orchestrator. Informational
-       only — the remedy is the user choosing "Update all".
+  <!-- v0.2.92 WP-D: population-level bundle-staleness line — what the
+       census PROVED (current / stale). Promoted to a call-out right after
+       an orchestrator update completes, because that is when the projects
+       fell behind the orchestrator. Informational only — the remedy for
+       stale bundles is the user choosing "Update all". Projects the census
+       could NOT check get their own plain-words notice below.
        `role="status"` makes the re-taken summary reach a screen reader
        politely; `aria-busy` marks the shown figures as about to change. -->
   {#if censusView.attempted}
-    <div
-      class="pl-census"
-      class:notice={censusView.postUpdateNotice}
-      class:undetermined={attention === null}
-      class:attention={attention !== null && attention > 0}
-      data-testid="bundle-census-summary"
-      role="status"
-      aria-busy={censusView.checking}
-    >
-      {#if censusView.postUpdateNotice}
-        <strong>Orchestrator updated.</strong>
-        Project bundles are not updated with it —
-      {/if}
-      <span>{censusSummary}</span>
-      {#if attention !== null && attention > 0}
-        <span class="pl-census-remedy">Use “Update all” to bring them forward.</span>
-      {/if}
-      {#if censusView.checking}
-        <span class="pl-census-checking">Re-checking…</span>
-      {/if}
-      {#if censusView.postUpdateNotice}
-        <button class="pl-census-dismiss" onclick={censusCtl.dismissNotice}>
-          Dismiss
-        </button>
-      {/if}
-    </div>
+    {#if censusSummary || censusView.postUpdateNotice}
+      <div
+        class="pl-census"
+        class:notice={censusView.postUpdateNotice}
+        class:attention={staleCount > 0}
+        data-testid="bundle-census-summary"
+        role="status"
+        aria-busy={censusView.checking}
+      >
+        {#if censusView.postUpdateNotice}
+          <strong>Orchestrator updated.</strong>
+          Project bundles are not updated with it.
+        {/if}
+        {#if censusSummary}<span>{censusSummary}</span>{/if}
+        {#if staleCount > 0}
+          <span class="pl-census-remedy">Use “Update all” to bring them forward.</span>
+        {/if}
+        {#if censusView.checking}
+          <span class="pl-census-checking">Re-checking…</span>
+        {/if}
+        {#if censusView.postUpdateNotice}
+          <button class="pl-census-dismiss" onclick={censusCtl.dismissNotice}>
+            Dismiss
+          </button>
+        {/if}
+      </div>
+    {/if}
+    {#if unchecked}
+      <!-- "Check again" re-runs the same census + list reload as Refresh. -->
+      <UncheckedProjectsNotice
+        notice={unchecked}
+        checking={censusView.checking || store.loading}
+        onCheckAgain={refreshAll}
+      />
+    {/if}
   {:else if censusView.checking}
     <!-- First census still running: say so, rather than rendering nothing
-         (or, worse, "could not determine" for a question not yet answered). -->
+         (or, worse, "couldn't check" for a question not yet answered). -->
     <div class="pl-census" role="status" aria-busy="true" data-testid="bundle-census-summary">
       <span class="pl-census-checking">Checking project bundles…</span>
     </div>
@@ -362,6 +380,19 @@
 
 <style>
   .pl-page { padding: 24px; max-width: 1200px; margin: 0 auto; }
+  /* Page mascot: the projects illustration in a 132 px circle with the
+     projects accent (#6C7BFF) as glow, like the Home tool cards. */
+  .pl-mascot {
+    width: 132px;
+    height: 132px;
+    margin: 0 auto 16px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: radial-gradient(circle, rgba(108, 123, 255, 0.28), rgba(108, 123, 255, 0.08) 70%, transparent);
+    box-shadow: 0 0 36px rgba(108, 123, 255, 0.35);
+  }
+  .pl-mascot img { width: 112px; height: 112px; object-fit: contain; }
   .pl-header {
     display: flex; align-items: center; gap: 12px; margin-bottom: 24px;
   }
@@ -400,9 +431,11 @@
   .pl-empty { color: #888; padding: 40px; text-align: center; }
   .pl-empty p { margin: 0 0 16px; }
 
-  /* v0.2.92 WP-D: population summary line. Three visual weights —
-     quiet (all current), amber (something needs attention), grey-dashed
-     (could not be determined; NEVER the healthy treatment). */
+  /* v0.2.92 WP-D: population summary line. Two visual weights — quiet
+     (all current) and amber (stale bundles need "Update all"). Projects
+     that could not be checked are never shown here: they get their own
+     notice (UncheckedProjectsNotice), so "could not check" can never wear
+     the healthy treatment. */
   .pl-census {
     display: flex;
     flex-wrap: wrap;
@@ -420,12 +453,6 @@
     color: rgb(255, 190, 80);
     background: rgba(255, 176, 32, 0.08);
     border-color: rgba(255, 176, 32, 0.28);
-  }
-  .pl-census.undetermined {
-    color: #b3b3b3;
-    border-style: dashed;
-    border-color: rgba(255, 255, 255, 0.28);
-    font-style: italic;
   }
   .pl-census.notice {
     border-width: 1px;

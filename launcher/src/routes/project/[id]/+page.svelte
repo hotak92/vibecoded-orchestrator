@@ -69,6 +69,17 @@
   // re-ran and `<h1>` kept the old name until a full reload while the
   // top-left selector — a store subscriber — already showed the new one.
   import { projects, liveProjectFor } from '$lib/stores/projects';
+  // Basic users see Overview / Secrets / Settings; the technical tabs appear
+  // with the top bar's "Advanced settings" switch. The rule lives in
+  // `$lib/project-tabs` (unit-tested); this page keeps the labels.
+  import { advancedMode } from '$lib/stores/advanced-mode';
+  import {
+    visibleProjectTabs,
+    resolveActiveProjectTab,
+    BASIC_PROJECT_TABS,
+    DEFAULT_PROJECT_TAB,
+    type ProjectTabId,
+  } from '$lib/project-tabs';
 
   let projectId = $derived($page.params.id);
   let project = $state<ProjectView | null>(null);
@@ -83,17 +94,10 @@
    * module gates, tab bodies) — this only fixes what is DISPLAYED.
    */
   const liveProject = $derived(liveProjectFor($projects.projects, projectId, project));
-  // PR-8 (v0.2.11): added 'identity' (project fundamentals: name, KG/code-graph
-  // collection names) and 'access' (cross-project KG read levels +
-  // code-graph grants). Position 'identity' first so it's the first
-  // thing users see after agent listings; 'access' sits right after
-  // 'permissions' (which handles intra-project permissions) so the two
-  // permission models live next to each other in the tab strip.
-  // v0.2.23 F2 (2026-05-21): added 'orchestrator_core' — visible only
-  // when the active project's host is `orchestrator_root`. Pinned to
-  // the end of the tab strip so it doesn't shift existing tab indices
-  // for muscle-memory users on normal projects.
-  let activeTab = $state<'identity' | 'agents' | 'skills' | 'packs' | 'hooks' | 'permissions' | 'mcp' | 'access' | 'secrets' | 'kg' | 'settings' | 'orchestrator_core'>('agents');
+  // The page opens on Overview (the Identity tab), the first tab every user
+  // sees. `shownTab` is what actually renders: the user's choice while that
+  // tab is visible, Overview once it is hidden (Advanced switched off).
+  let activeTab = $state<ProjectTabId>(DEFAULT_PROJECT_TAB);
 
   // v0.2.23 F2: the orchestrator-root project is treated as a special
   // project — same tab template, plus one extra "Orchestrator core"
@@ -257,19 +261,18 @@
     if (projectId) void loadProject();
   });
 
-  // v0.2.23 F2 (2026-05-21): converted from a static `const tabs` to a
-  // `$derived` so the orchestrator-only "Orchestrator core" tab can be
-  // conditionally appended for the orchestrator-root project. Normal
-  // projects see the original 9 tabs in the same order — the new tab
-  // is pinned to the END so existing muscle-memory tab indices are
-  // preserved.
-  type TabDef = { id: typeof activeTab; label: string };
-  const tabs = $derived<TabDef[]>([
-    // PR-8 (v0.2.11): Identity first — it's the project's
-    // KG_COLLECTION / CODE_GRAPH_PROJECT identity (the "who am I?" before
-    // anything else). Access is the cross-project counterpart to the
-    // intra-project Permissions tab.
-    { id: 'identity', label: 'Identity' },
+  // Every tab the page can show, in strip order: the three basic tabs first,
+  // then the technical ones. Which of them are visible is decided by
+  // `visibleProjectTabs` (Advanced switch + orchestrator-root host); the
+  // root-only "Clone integrity" tab stays pinned to the end.
+  type TabDef = { id: ProjectTabId; label: string };
+  const ALL_TABS: TabDef[] = [
+    // PR-8 (v0.2.11): Identity — the project's KG_COLLECTION /
+    // CODE_GRAPH_PROJECT identity, its name and folder. Labelled "Overview"
+    // because it is the page a basic user lands on.
+    { id: 'identity', label: 'Overview' },
+    { id: 'secrets', label: 'Secrets' },
+    { id: 'settings', label: 'Settings' },
     { id: 'agents', label: 'Agents' },
     { id: 'skills', label: 'Skills' },
     // v0.2.101: Packs — the opt-in catalogue members (install/remove
@@ -278,18 +281,18 @@
     { id: 'hooks', label: 'Hooks' },
     { id: 'permissions', label: 'Permissions' },
     { id: 'mcp', label: 'MCP servers' },
+    // Cross-project counterpart to the intra-project Permissions tab.
     { id: 'access', label: 'Cross-project access' },
-    { id: 'secrets', label: 'Secret refs' },
     { id: 'kg', label: 'KG / Codegraph' },
-    { id: 'settings', label: 'Settings' },
-    // Orchestrator-root-only tab — pinned to the end. Hosts the
-    // schema-rendered controls from the repo-root vct-module.json
-    // (previously surfaced as a duplicate "Orchestrator Core" sidebar
-    // entry). Suppressed for normal projects.
-    ...(isOrchestratorProject
-      ? [{ id: 'orchestrator_core' as const, label: 'Clone integrity' }]
-      : []),
-  ]);
+    // Orchestrator-root-only — hosts the schema-rendered controls from the
+    // repo-root vct-module.json (v0.2.23 F2).
+    { id: 'orchestrator_core', label: 'Clone integrity' },
+  ];
+  const tabCtx = $derived({ advanced: $advancedMode, isOrchestratorRoot: isOrchestratorProject });
+  const tabs = $derived(visibleProjectTabs(ALL_TABS, tabCtx));
+  const shownTab = $derived(resolveActiveProjectTab(activeTab, tabCtx));
+  /** Basic tabs keep the teal treatment; the technical ones are purple. */
+  const isAdvancedTab = (id: ProjectTabId) => !BASIC_PROJECT_TABS.includes(id);
 </script>
 
 <div class="project-page">
@@ -386,10 +389,12 @@
   {/if}
 
   <nav class="tab-nav">
-    {#each tabs as tab}
+    {#each tabs as tab (tab.id)}
       <button
         class="tab-btn"
-        class:active={activeTab === tab.id}
+        class:active={shownTab === tab.id}
+        class:tab-adv={isAdvancedTab(tab.id)}
+        aria-current={shownTab === tab.id ? 'page' : undefined}
         onclick={() => (activeTab = tab.id)}
       >{tab.label}</button>
     {/each}
@@ -398,42 +403,42 @@
   <main class="tab-content">
     {#if !project}
       <p class="loading">Loading…</p>
-    {:else if activeTab === 'identity'}
+    {:else if shownTab === 'identity'}
       <IdentityTab projectId={project.id} />
-    {:else if activeTab === 'agents'}
+    {:else if shownTab === 'agents'}
       <AgentsTab projectId={project.id} />
-    {:else if activeTab === 'skills'}
+    {:else if shownTab === 'skills'}
       <SkillsTab projectId={project.id} />
-    {:else if activeTab === 'packs'}
+    {:else if shownTab === 'packs'}
       <PacksTab projectId={project.id} />
-    {:else if activeTab === 'hooks'}
+    {:else if shownTab === 'hooks'}
       <HooksTab projectId={project.id} />
-    {:else if activeTab === 'permissions'}
+    {:else if shownTab === 'permissions'}
       <PermissionsTab projectId={project.id} />
-    {:else if activeTab === 'mcp'}
+    {:else if shownTab === 'mcp'}
       <McpTab projectId={project.id} />
-    {:else if activeTab === 'access'}
+    {:else if shownTab === 'access'}
       <CrossProjectAccessTab projectId={project.id} />
-    {:else if activeTab === 'secrets'}
+    {:else if shownTab === 'secrets'}
       <SecretsTab projectId={project.id} />
-    {:else if activeTab === 'kg'}
+    {:else if shownTab === 'kg'}
       <KgCodegraphTab projectId={project.id} />
-    {:else if activeTab === 'settings'}
+    {:else if shownTab === 'settings'}
       <!-- v0.2.22 Item #14: inlined. SettingsTab is the extracted body of
            the /project/[id]/settings route, mounted directly so users
            reach the form on a single click. The standalone route is
            still valid and delegates to the same component. -->
       <SettingsTab projectId={project.id} />
-    {:else if activeTab === 'orchestrator_core' && isOrchestratorProject}
+    {:else if shownTab === 'orchestrator_core'}
       <!-- v0.2.23 F2 (2026-05-21): the previously-separate "Orchestrator
            Core" sidebar surface now lives here, as a tab on the
            orchestrator-root project. Reuses ModuleConfigTab.svelte —
            the same renderer paid modules go through — so the controls,
            tooltips, confirm prompts, and Tauri-command wiring stay
-           single-sourced from vct-module.json. The `isOrchestratorProject`
-           guard prevents a stale activeTab=`orchestrator_core` from
-           rendering for a non-orchestrator project (defensive — the
-           tab only ever appears in `tabs` for orchestrator-root). -->
+           single-sourced from vct-module.json. `shownTab` can only be
+           `orchestrator_core` on the orchestrator root with Advanced on
+           (`resolveActiveProjectTab` falls a stale choice back to
+           Overview), so a non-root project never renders it. -->
       <OrchestratorCoreTab />
     {/if}
   </main>
@@ -506,7 +511,7 @@
     font-size: 13px;
   }
   .orch-banner-text { line-height: 1.4; }
-  .tab-nav { display: flex; padding: 0 24px; border-bottom: 1px solid rgba(255,255,255,0.06); }
+  .tab-nav { display: flex; flex-wrap: wrap; padding: 0 24px; border-bottom: 1px solid rgba(255,255,255,0.06); }
   .tab-btn {
     background: none; border: none; color: #888; padding: 12px 16px;
     cursor: pointer; font-size: 13px;
@@ -517,6 +522,12 @@
     color: #fff;
     border-bottom-color: rgb(0,191,166);
   }
+  .tab-btn:focus-visible { outline: 2px solid rgba(0,191,166,0.7); outline-offset: -2px; }
+  /* Technical tabs (shown only with "Advanced settings" on): purple, the
+     top bar's Advanced colour, so basic and technical read apart. */
+  .tab-btn.tab-adv { color: #d6ccff; }
+  .tab-btn.tab-adv:hover { color: #fff; background: rgba(123,95,255,0.12); }
+  .tab-btn.tab-adv.active { color: #fff; border-bottom-color: var(--color-purple, #7B5FFF); background: rgba(123,95,255,0.18); }
   .tab-content { max-width: 1200px; margin: 0 auto; }
   .loading { padding: 40px; text-align: center; color: #888; }
 </style>
