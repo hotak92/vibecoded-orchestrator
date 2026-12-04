@@ -85,6 +85,14 @@ export function countByFamily(ops: readonly { operation: string }[]): FamilyCoun
   return AUDIT_FAMILIES.filter((f) => counts.has(f.id)).map((f) => ({ ...f, count: counts.get(f.id)! }));
 }
 
+/** The kind chip that stays active: `kind` while the results still hold
+ *  that kind, else null ("All"). A new time range or search can drop every
+ *  event of the chosen kind; the chip must not stay on with an empty list
+ *  and no chip highlighted (review M5). */
+export function keptFamily(kind: AuditFamily | null, counts: readonly FamilyCount[]): AuditFamily | null {
+  return kind !== null && counts.some((c) => c.id === kind) ? kind : null;
+}
+
 /** Local calendar-day key `YYYY-MM-DD` for an epoch-ms timestamp. */
 export function dayKey(ms: number): string {
   const d = new Date(ms);

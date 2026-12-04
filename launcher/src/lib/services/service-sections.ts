@@ -13,6 +13,7 @@ import {
   type ServiceRuntimeState,
   type ServicesRuntimeSnapshot,
 } from '$lib/api/service_endpoints';
+import type { ModelGatewayStatus } from '$lib/types/model-gateway';
 
 /** Tone of the gateway status line (`describeStatus(gw).tone`). */
 export type GatewayTone = 'up' | 'warn' | 'down' | 'unknown';
@@ -116,6 +117,7 @@ const SERVICE_KEYWORDS: Record<string, string[]> = {
 export function buildServiceGroups(
   snapshot: ServicesRuntimeSnapshot | null,
   gatewayTone: GatewayTone,
+  gateway: ModelGatewayStatus | null = null,
 ): SectionGroup[] {
   return [
     {
@@ -150,6 +152,7 @@ export function buildServiceGroups(
           id: GATEWAY_SECTIONS.details,
           label: 'Details',
           keywords: ['gateway', 'port', 'catalog', 'accounts', 'token', 'usage'],
+          dot: gatewayDetailsDot(gateway),
         },
         {
           id: GATEWAY_SECTIONS.vscode,
@@ -164,6 +167,35 @@ export function buildServiceGroups(
       ],
     },
   ];
+}
+
+/** The three warnings the gateway's Details section shows (they were on
+ *  the always-visible gateway card before the menu layout). One rule for
+ *  the section's lines and for the menu dot. */
+export interface GatewayDetailWarnings {
+  /** A model family is served from the shipped fallback list. */
+  catalogStatic: boolean;
+  /** The Claude login is not `present`. */
+  loginMissing: boolean;
+  /** The token file is not `owner_only`. */
+  tokenNotOwnerOnly: boolean;
+}
+
+export function gatewayDetailWarnings(gw: ModelGatewayStatus | null | undefined): GatewayDetailWarnings {
+  const h = gw?.health;
+  if (!h) return { catalogStatic: false, loginMissing: false, tokenNotOwnerOnly: false };
+  return {
+    catalogStatic: Object.values(h.catalog_source ?? {}).includes('static'),
+    loginMissing: h.oauth_state !== 'present',
+    tokenNotOwnerOnly: h.token_file_permissions !== 'owner_only',
+  };
+}
+
+/** The Details entry's dot: `warn` while any of its warnings holds, so they
+ *  are not one click away with nothing pointing at them (review M1). */
+export function gatewayDetailsDot(gw: ModelGatewayStatus | null | undefined): SectionDot {
+  const w = gatewayDetailWarnings(gw);
+  return w.catalogStatic || w.loginMissing || w.tokenNotOwnerOnly ? 'warn' : null;
 }
 
 /** "3 services, 2 running, 1 needs attention" for the Overview header. */
