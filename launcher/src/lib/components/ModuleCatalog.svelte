@@ -11,6 +11,7 @@
   //   Rust backend emits a single `module://install-complete` event; we
   //   currently render a busy spinner while waiting.
 
+  import DialogRoot from '$lib/components/DialogRoot.svelte';
   import { onMount, onDestroy } from 'svelte';
   import { pollWhileActive } from '$lib/window-activity';
   import { invoke } from '@tauri-apps/api/core';
@@ -139,15 +140,10 @@
   const installed = $derived($installedIds);
 
   // Long descriptions are clamped to a few lines so one verbose module does
-  // not stretch its whole row; "Show more" expands that card only.
+  // not stretch its whole row; "Show more" opens that module alone in a
+  // centred dialog with the full text, leaving the grid untouched.
   const DESC_CLAMP_CHARS = 180;
-  let expandedDesc = $state<Set<string>>(new Set());
-  function toggleDesc(id: string) {
-    const next = new Set(expandedDesc);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    expandedDesc = next;
-  }
+  let descModule = $state<ModuleCatalogEntry | null>(null);
   const tier = $derived($license.cache?.orchestrator_tier ?? 'free');
 
   // ─── v0.2.91 decision #23 — global-scope enable state, per project ────
@@ -1067,10 +1063,10 @@
               </p>
             </div>
           </div>
-          <p class="card-desc" class:clamped={!expandedDesc.has(m.id)}>{m.description || 'No description provided.'}</p>
+          <p class="card-desc clamped">{m.description || 'No description provided.'}</p>
           {#if (m.description ?? '').length > DESC_CLAMP_CHARS}
-            <button type="button" class="desc-toggle" onclick={() => toggleDesc(m.id)} aria-expanded={expandedDesc.has(m.id)}>
-              {expandedDesc.has(m.id) ? 'Show less' : 'Show more'}
+            <button type="button" class="desc-toggle" onclick={() => (descModule = m)} aria-haspopup="dialog">
+              Show more
             </button>
           {/if}
           <!-- v0.2.100 (WP-08, F-W1-03): the backend's catalog warning (module
@@ -1359,6 +1355,21 @@
   onClose={() => (openSecretsPrompt = null)}
   onOpenSecrets={onOpenSettings}
 />
+
+{#if descModule}
+  <DialogRoot open={true} onClose={() => (descModule = null)} width="560px" ariaLabel={descModule.name}>
+    {#snippet header()}
+      <h2 class="desc-dialog-title">{descModule?.name}</h2>
+      <p class="card-meta"><span class="mono">v{descModule?.version}</span> · {descModule?.category}</p>
+    {/snippet}
+    {#snippet body()}
+      <p class="desc-dialog-text">{descModule?.description}</p>
+    {/snippet}
+    {#snippet footer()}
+      <button type="button" class="btn-3d btn-3d-sm" onclick={() => (descModule = null)}>Close</button>
+    {/snippet}
+  </DialogRoot>
+{/if}
 
 <style>
   .catalog {
@@ -1733,6 +1744,17 @@
     line-clamp: 4;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+  .desc-dialog-title {
+    margin: 0;
+    font-size: 18px;
+  }
+  .desc-dialog-text {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.6;
+    color: var(--color-light, #e8ecf8);
+    white-space: pre-line;
   }
   .desc-toggle {
     align-self: flex-start;
