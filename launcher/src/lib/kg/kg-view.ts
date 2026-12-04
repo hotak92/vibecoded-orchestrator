@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Pure rules behind the Knowledge Graph page's five views (Kanban by
+// status, List, Table, Timeline by update month, Graph) and its always-
+// visible filters. Kept free of Svelte and Tauri so every rule is unit-
+// tested (`kg-view.test.ts`); the page and `KgViews.svelte` only render.
+
+import type { KgCollectionAccess, KgNode } from '$lib/types/project-state';
+
+/** The collection the page opens on: the project's own (writable, not the
+ *  shared one), else the first readable one, else null. */
+export function defaultCollection(cols: readonly KgCollectionAccess[]): string | null {
+  const own = cols.find((c) => c.access === 'write' && !c.is_shared);
+  if (own) return own.name;
+  return cols.find((c) => c.access !== 'none')?.name ?? null;
+}
+
+/** Colour per KG node type (cards, table, graph); other types get grey. */
+export const KG_TYPE_COLORS: Record<string, string> = {
+  concept: '#7b5fff',
+  tool: '#00bfa6',
+  project: '#3aa3ff',
+  research: '#ff6f9e',
+  model: '#ffc846',
+  hardware: '#8fa0c8',
+};
+
+export function typeColor(type: string): string {
+  return KG_TYPE_COLORS[type] ?? '#8fa0c8';
+}
+
+/** The four statuses the KG frontmatter uses, in Kanban column order. */
+export const KG_STATUSES = ['active', 'idea', 'deprecated', 'archived'] as const;
+
+/** Bucket for a note whose collection or frontmatter carries no status. */
+export const NO_STATUS = 'no status';
+
+/** Bucket for a note with no (or an unreadable) update date. */
+export const NO_DATE = 'no-date';
+
+export type KgViewId = 'kanban' | 'list' | 'table' | 'timeline' | 'graph';
+
+export const KG_VIEWS: { id: KgViewId; label: string }[] = [
+  { id: 'kanban', label: 'Kanban' },
+  { id: 'list', label: 'List' },
+  { id: 'table', label: 'Table' },
+  { id: 'timeline', label: 'Timeline' },
+  { id: 'graph', label: 'Graph' },
+];
+
+export interface KgFilters {
+  /** Plain-text narrowing over title, excerpt and tags (case-insensitive). */
+  text: string;
+  /** node_type, '' = all. */
+  type: string;
+  /** One tag, '' = all. */
+  tag: string;
+  /** A status or NO_STATUS, '' = all. */
+  status: string;
+  /** '' = all; '*' = shared with every project; otherwise a project id the
+   *  note is shared with (explicitly, or through '*'). */
+  project: string;
+  /** Only notes shared with at least one other project. */
+  sharedOnly: boolean;
+}
+
+export const EMPTY_KG_FILTERS: KgFilters = {
+  text: '',
+  type: '',
+  tag: '',
+  status: '',
+  project: '',
+  sharedOnly: false,
+};
+
+/** The status a note is filed under: its own (lower-cased) or NO_STATUS. */
+export function statusOf(n: Pick<KgNode, 'status'>): string {
+  const s = (n.status ?? '').trim().toLowerCase();
+  return s === '' ? NO_STATUS : s;
+}
+
+function grantsOf(n: Pick<KgNode, 'cross_project_access'>): string[] {
+  return n.cross_project_access ?? [];
+}
+
+export function isShared(n: Pick<KgNode, 'cross_project_access'>): boolean {
+  return grantsOf(n).length > 0;
+}
+
+export function isSharedWithAll(n: Pick<KgNode, 'cross_project_access'>): boolean {
+  return grantsOf(n).includes('*');
+}
+
+/** Notes matching every active filter. */
+export function filterKgNodes<T extends KgNode>(nodes: readonly T[], f: KgFilters): T[] {
+  const words = f.text.toLowerCase().split(/\s+/).filter(Boolean);
+  return nodes.filter((n) => {
+    if (f.type && n.node_type !== f.type) return false;
+    if (f.tag && !(n.tags ?? []).includes(f.tag)) return false;
+    if (f.status && statusOf(n) !== f.status) return false;
+    if (f.sharedOnly && !isShared(n)) return false;
+    if (f.project === '*' && !isSharedWithAll(n)) return false;
+    if (f.project && f.project !== '*') {
+      const g = grantsOf(n);
+      if (!g.includes('*') && !g.includes(f.project)) return false;
+    }
+    if (words.length > 0) {
+      const hay = [n.title, n.excerpt, ...(n.tags ?? [])].join(' ').toLowerCase();
+      if (!words.every((w) => hay.includes(w))) return false;
+    }
+    return true;
+  });
+}
+
+/** Sorted distinct node types / tags / statuses present in `nodes`. */
+export function distinctTypes(nodes: readonly KgNode[]): string[] {
+  return [...new Set(nodes.map((n) => n.node_type).filter(Boolean))].sort();
+}
+
+export function distinctTags(nodes: readonly KgNode[]): string[] {
+  return [...new Set(nodes.flatMap((n) => n.tags ?? []))].sort((a, b) => a.localeCompare(b));
+}
+
+/** Statuses for the filter: the four known ones first, then any other value
+ *  found in the data, then NO_STATUS when some note lacks one. */
+export function distinctStatuses(nodes: readonly KgNode[]): string[] {
+  const seen = new Set(nodes.map(statusOf));
+  const known: string[] = KG_STATUSES.filter((s) => seen.has(s));
+  const extra = [...seen].filter((s) => s !== NO_STATUS && !known.includes(s)).sort();
+  return [...known, ...extra, ...(seen.has(NO_STATUS) ? [NO_STATUS] : [])];
+}
+
+/** Project ids notes are shared with (excluding '*'). */
+export function distinctGrantees(nodes: readonly KgNode[]): string[] {
+  return [...new Set(nodes.flatMap((n) => grantsOf(n)).filter((g) => g !== '*'))].sort();
+}
+
+export interface StatusColumn<T> {
+  status: string;
+  nodes: T[];
+}
+
+/** Kanban columns: always the four known statuses (empty ones included, so
+ *  the board keeps its shape), then a column per unknown status and a
+ *  NO_STATUS column only when some note needs it. Notes newest first. */
+export function groupByStatus<T extends KgNode>(nodes: readonly T[]): StatusColumn<T>[] {
+  const by = new Map<string, T[]>();
+  for (const s of KG_STATUSES) by.set(s, []);
+  for (const n of sortByUpdated(nodes)) {
+    const s = statusOf(n);
+    if (!by.has(s)) by.set(s, []);
+    by.get(s)!.push(n);
+  }
+  const order = [...KG_STATUSES as readonly string[]];
+  const extra = [...by.keys()].filter((s) => !order.includes(s) && s !== NO_STATUS).sort();
+  const cols = [...order, ...extra];
+  if ((by.get(NO_STATUS) ?? []).length > 0) cols.push(NO_STATUS);
+  return cols.map((status) => ({ status, nodes: by.get(status) ?? [] }));
+}
+
+/** Milliseconds of `updated_at`, or null when absent or unparseable. */
+export function updatedMs(n: Pick<KgNode, 'updated_at'>): number | null {
+  if (!n.updated_at) return null;
+  const t = Date.parse(n.updated_at);
+  return Number.isNaN(t) ? null : t;
+}
+
+/** Newest first; undated notes last, then by title. */
+export function sortByUpdated<T extends KgNode>(nodes: readonly T[]): T[] {
+  return [...nodes].sort((a, b) => {
+    const ta = updatedMs(a);
+    const tb = updatedMs(b);
+    if (ta !== null && tb !== null && ta !== tb) return tb - ta;
+    if (ta === null && tb !== null) return 1;
+    if (tb === null && ta !== null) return -1;
+    return a.title.localeCompare(b.title);
+  });
+}
+
+export interface MonthGroup<T> {
+  /** `YYYY-MM` (UTC), or NO_DATE. */
+  key: string;
+  label: string;
+  nodes: T[];
+}
+
+/** Timeline groups by update month (UTC), newest month first; undated notes
+ *  in a final "No update date" group. */
+export function groupByMonth<T extends KgNode>(nodes: readonly T[]): MonthGroup<T>[] {
+  const groups = new Map<string, MonthGroup<T>>();
+  for (const n of sortByUpdated(nodes)) {
+    const t = updatedMs(n);
+    let key = NO_DATE;
+    let label = 'No update date';
+    if (t !== null) {
+      const d = new Date(t);
+      key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      label = d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    }
+    if (!groups.has(key)) groups.set(key, { key, label, nodes: [] });
+    groups.get(key)!.nodes.push(n);
+  }
+  return [...groups.values()];
+}
+
+/** "28 Nov 2026", or '-' when there is no usable date. */
+export function formatUpdated(n: Pick<KgNode, 'updated_at'>): string {
+  const t = updatedMs(n);
+  if (t === null) return '-';
+  return new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
+/** Access label shown in the table: shared with everyone, with N projects,
+ *  or private to the collection. */
+export function accessLabel(n: Pick<KgNode, 'cross_project_access'>): string {
+  if (isSharedWithAll(n)) return 'shared';
+  const g = grantsOf(n).length;
+  if (g > 0) return `${g} project${g === 1 ? '' : 's'}`;
+  return 'private';
+}

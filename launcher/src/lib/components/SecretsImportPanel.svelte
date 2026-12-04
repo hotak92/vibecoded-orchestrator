@@ -8,11 +8,9 @@
   reads the value from disk itself when `registerSecretFromSource` is
   called.
 
-  Placement: minimal in-file stub. Drop into Preferences → "Secrets
-  import" section OR add to the secrets management page. Wiring this
-  into a real route is the v0.2.8 follow-up the launcher author can
-  pick up after seeing the Rust commands land — the Rust side is the
-  load-bearing change; the UI is plumbing.
+  Placement: step 3 ("Import existing") of SecretsPanel (approved GUI
+  mockup, 2026-12-04). One row per key found on disk, with its source and
+  an "already imported" badge.
 
   Usage example:
     <script>
@@ -80,13 +78,34 @@
     selected = new Set();
   }
 
+  /** "env_file:<path>" → { kind: "project .env", path }. Display only; the
+   *  raw descriptor is what goes back to the backend. */
+  function sourceLabel(source: string): { kind: string; path: string } {
+    const i = source.indexOf(':');
+    const prefix = i < 0 ? source : source.slice(0, i);
+    const path = i < 0 ? '' : source.slice(i + 1);
+    const kind =
+      prefix === 'env_file'
+        ? '.env file'
+        : prefix === 'vct_secrets_shared'
+          ? '~/.vct-secrets/shared'
+          : prefix;
+    return { kind, path };
+  }
+
   onMount(refresh);
 </script>
 
 <section class="secrets-import">
   <header>
-    <h3>Import existing secrets</h3>
-    <button on:click={refresh} disabled={loading}>Refresh</button>
+    <div>
+      <h3>Import existing secrets</h3>
+      <p class="sub">
+        Keys found on disk in the canonical places. Importing reads the value
+        from disk and stores it in the OS keychain; the launcher never shows it.
+      </p>
+    </div>
+    <button class="btn" on:click={refresh} disabled={loading}>Refresh</button>
   </header>
 
   {#if error}
@@ -94,13 +113,14 @@
   {/if}
 
   {#if loading}
-    <p>Scanning canonical sources&hellip;</p>
+    <p class="sub">Scanning canonical sources&hellip;</p>
   {:else if rows.length === 0}
-    <p>No importable secrets found on disk.</p>
+    <p class="sub">No importable secrets found on disk.</p>
   {:else}
     <ul class="rows">
       {#each rows as r (rowId(r))}
-        <li>
+        {@const src = sourceLabel(r.source)}
+        <li class:done={r.already_in_keychain}>
           <label>
             <input
               type="checkbox"
@@ -109,7 +129,7 @@
               on:change={() => toggle(r)}
             />
             <span class="key">{r.key}</span>
-            <span class="source">{r.source}</span>
+            <span class="source" title={src.path || r.source}>{src.kind}</span>
             {#if r.already_in_keychain}
               <span class="badge">already imported</span>
             {/if}
@@ -118,12 +138,15 @@
       {/each}
     </ul>
 
-    <button
-      on:click={importSelected}
-      disabled={importing || selected.size === 0}
-    >
-      Import selected ({selected.size})
-    </button>
+    <div class="actions">
+      <button
+        class="btn primary"
+        on:click={importSelected}
+        disabled={importing || selected.size === 0}
+      >
+        {importing ? 'Importing…' : `Import selected (${selected.size})`}
+      </button>
+    </div>
   {/if}
 
   {#if results.length > 0}
@@ -140,20 +163,38 @@
 
 <style>
   .secrets-import { display: flex; flex-direction: column; gap: 0.75rem; }
-  header { display: flex; justify-content: space-between; align-items: center; }
-  .rows { list-style: none; padding: 0; margin: 0; }
-  .rows li { padding: 0.25rem 0; }
-  .key { font-weight: 600; margin: 0 0.5rem; }
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  h3 { margin: 0 0 4px; font-size: 15px; color: var(--color-text); }
+  h4 { margin: 6px 0 0; font-size: 13px; color: var(--color-text); }
+  .sub { margin: 0; font-size: 12px; color: var(--color-mid); }
+  .rows { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+  .rows li {
+    padding: 10px 12px;
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+  }
+  .rows li.done { opacity: 0.6; }
+  .rows label { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto auto; gap: 12px; align-items: center; cursor: pointer; }
+  .key { font-weight: 600; font-family: ui-monospace, monospace; font-size: 12.5px; color: var(--color-text); overflow: hidden; text-overflow: ellipsis; }
   /* `--muted` and `--accent-soft` are defined nowhere either: the badge
      painted #eef behind the page's near-white text. */
-  .source { color: var(--color-mid); font-size: 0.85em; }
-  .badge { background: rgba(var(--color-purple-rgb), 0.18); padding: 0.1rem 0.4rem; border-radius: 0.2rem; font-size: 0.8em; margin-left: 0.5rem; }
+  .source { color: var(--color-mid); font-size: 11px; padding: 2px 8px; border-radius: 8px; background: rgba(255, 255, 255, 0.06); white-space: nowrap; }
+  .badge { background: rgba(var(--color-purple-rgb), 0.18); padding: 0.1rem 0.5rem; border-radius: 8px; font-size: 11px; white-space: nowrap; }
+  .actions { display: flex; gap: 8px; }
+  .btn {
+    padding: 6px 12px; border-radius: 8px; cursor: pointer; font: inherit; font-size: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(255, 255, 255, 0.05); color: var(--color-text);
+  }
+  .btn:disabled { opacity: 0.5; cursor: default; }
+  .btn.primary { background: var(--color-teal); border-color: var(--color-teal); color: #001a17; font-weight: 700; }
   /* v0.2.91 F-15: `--danger` and `--success` are defined NOWHERE in
      app.css, so these always painted their inline fallbacks — #c00 dark red
      and #060 dark green, hues that appear in no other surface of a
      navy/teal/purple/pink product. Repointed at the real tokens
      (launcher/src/app.css `@theme`). */
   .error { color: var(--color-pink); }
+  .results { margin: 0; padding-left: 18px; font-size: 12.5px; }
   .results li.ok { color: var(--color-teal); }
   .results li.err { color: var(--color-pink); }
 </style>
