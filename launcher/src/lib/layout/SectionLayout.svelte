@@ -13,7 +13,7 @@
   import type { Snippet } from 'svelte';
   import { page } from '$app/state';
   import { replaceState } from '$app/navigation';
-  import { filterSections, resolveSection, sectionFromUrl, urlWithSection, type SectionGroup } from './section-nav';
+  import { dotLabel, filterSections, resolveSection, sectionFromUrl, urlWithSection, type SectionGroup } from './section-nav';
 
   interface Props {
     groups: SectionGroup[];
@@ -93,7 +93,7 @@
           onkeydown={(e) => onKey(e, flatIds, flatIds.indexOf(item.id))}
         >
           <span class="sl-label">{item.label}</span>
-          {#if item.dot}<span class="sl-dot {item.dot}" aria-label={item.dot === 'ok' ? 'healthy' : item.dot === 'warn' ? 'needs attention' : 'error'}></span>{/if}
+          {#if item.dot}<span class="sl-dot {item.dot}" role="img" aria-label={dotLabel(item.dot)}></span>{/if}
         </button>
       {/each}
     {:else}
@@ -185,6 +185,9 @@
   }
   .sl-dot.error {
     background: #ff5d73;
+  }
+  .sl-dot.off {
+    background: #4a5478;
   }
   .sl-empty {
     margin: 10px 8px;

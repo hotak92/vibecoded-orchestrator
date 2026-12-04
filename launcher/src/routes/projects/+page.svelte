@@ -39,6 +39,20 @@
   import type { BundleStalenessCensus } from '$lib/types/launcher';
   import { updater } from '$lib/stores/updater';
   import { projectSetup } from '$lib/stores/project-setup';
+  import { projectSettingsUrl } from '$lib/project-tabs';
+  import { isRemovableProject } from '$lib/unregister-escape';
+  import {
+    BUNDLE_FILTER_OPTIONS,
+    EMPTY_FILTERS,
+    filterProjects,
+    filtersActive,
+    hostLabel,
+    hostOptions,
+    loadViewMode,
+    saveViewMode,
+    type ProjectListFilters,
+    type ProjectsViewMode,
+  } from '$lib/projects-list';
 
   // Declared BEFORE the effects below on purpose: `projects.load()` flips the
   // store to `loading` synchronously, so the projects-set effect's first
@@ -155,18 +169,37 @@
   // The v0.2.101 routing sent every card click to
   // `/project/<id>/settings`, which the owner found neither expected nor
   // wanted (and which stuck on "Loading…" while the v0.2.102 Settings-tab
-  // render bug was live). The explicit ⚙ Settings row action keeps the
-  // settings route through `openSettings` below.
+  // render bug was live). The explicit ⚙ Settings row action opens the
+  // Settings section through `openSettings` below.
   function open(id: string) {
     projects.select(id);
     goto(`/project/${id}`);
   }
 
   // The EXPLICIT settings entry point (the per-row ⚙ Settings button) —
-  // the only projects-list click that lands on `/project/<id>/settings`.
+  // the only projects-list click that lands on the project's Settings
+  // section (`/project/<id>?section=settings`; the old
+  // `/project/<id>/settings` URL redirects there too).
   function openSettings(id: string) {
     projects.select(id);
-    goto(`/project/${id}/settings`);
+    goto(projectSettingsUrl(id));
+  }
+
+  // ─── List view: filters + table / cards switch (GUI redesign 2026-12-04)
+  // The rules are pure in `$lib/projects-list` (unit-tested); the bundle
+  // filter reads the same `chipFor` verdict the chip shows.
+  let view = $state<ProjectsViewMode>(loadViewMode(typeof localStorage === 'undefined' ? null : localStorage));
+  let filters = $state<ProjectListFilters>({ ...EMPTY_FILTERS });
+  const shown = $derived(filterProjects(store.projects, filters, census));
+  const hosts = $derived(hostOptions(store.projects));
+
+  function setView(mode: ProjectsViewMode) {
+    view = mode;
+    saveViewMode(typeof localStorage === 'undefined' ? null : localStorage, mode);
+  }
+
+  function clearFilters() {
+    filters = { ...EMPTY_FILTERS };
   }
 
   // ─── Per-row bundle update (v0.2.101, P299-C4) ─────────────────────────
@@ -237,19 +270,6 @@
     <button class="pl-add" onclick={() => ui.openCreateProject()}>
       + Add Project
     </button>
-    <!-- 0.2.x backlog #4: power-user "Update all" button. Sequential
-         iteration; the modal shows per-project status. Disabled when
-         no projects are registered (nothing to update), and — v0.2.101 —
-         while a per-row Update is in flight (one engine turn at a time
-         from this page; the row button shows the busy state). -->
-    <button
-      class="pl-update-all"
-      onclick={() => (updateAllOpen = true)}
-      disabled={store.loading || store.projects.length === 0 || updatingId !== null}
-      title="Re-run bundle install on every registered project, sequentially"
-    >
-      ⟳ Update all
-    </button>
     <!-- Refreshes the project list AND re-takes the bundle census: a
          Refresh that left the chips as they were would repeat the stale
          "Bundle stale" lie this button is the user's remedy for. -->
@@ -260,6 +280,22 @@
       title="Reload the project list and re-check every project's bundle"
     >
       {store.loading ? 'Loading…' : 'Refresh'}
+    </button>
+    <!-- 0.2.x backlog #4: "Update all". Sequential iteration; the modal
+         shows per-project status. The header's primary action (GUI
+         redesign 2026-12-04), with the stale count when the census proved
+         some. Disabled when no projects are registered (nothing to update),
+         and — v0.2.101 — while a per-row Update is in flight (one engine
+         turn at a time from this page; the row button shows the busy
+         state). -->
+    <button
+      class="pl-update-all"
+      onclick={() => (updateAllOpen = true)}
+      disabled={store.loading || store.projects.length === 0 || updatingId !== null}
+      title="Re-run bundle install on every registered project, sequentially"
+    >
+      ⟳ Update all
+      {#if staleCount > 0}<span class="pl-update-all-count">{staleCount} stale</span>{/if}
     </button>
   </header>
 
@@ -325,8 +361,112 @@
       </button>
     </div>
   {:else}
+    <div class="pl-toolbar" role="search">
+      <input
+        class="pl-search"
+        type="search"
+        placeholder="Search by name or folder"
+        aria-label="Search projects by name or folder"
+        bind:value={filters.query}
+      />
+      <select class="pl-select" aria-label="Filter by host type" bind:value={filters.host}>
+        <option value="all">Any host type</option>
+        {#each hosts as h (h)}
+          <option value={h}>{hostLabel(h)}</option>
+        {/each}
+      </select>
+      <select class="pl-select" aria-label="Filter by bundle status" bind:value={filters.bundle}>
+        {#each BUNDLE_FILTER_OPTIONS as o (o.value)}
+          <option value={o.value}>{o.label}</option>
+        {/each}
+      </select>
+      {#if filtersActive(filters)}
+        <button class="pl-clear" onclick={clearFilters}>Clear filters</button>
+      {/if}
+      <span class="pl-count" aria-live="polite">
+        {shown.length === store.projects.length
+          ? `${store.projects.length} project${store.projects.length === 1 ? '' : 's'}`
+          : `Showing ${shown.length} of ${store.projects.length}`}
+      </span>
+      <div class="pl-view" role="group" aria-label="View">
+        <button class:on={view === 'table'} aria-pressed={view === 'table'} onclick={() => setView('table')}>List</button>
+        <button class:on={view === 'cards'} aria-pressed={view === 'cards'} onclick={() => setView('cards')}>Cards</button>
+      </div>
+    </div>
+
+    {#if shown.length === 0}
+      <div class="pl-empty">
+        <p>No project matches these filters.</p>
+        <button class="pl-clear" onclick={clearFilters}>Clear filters</button>
+      </div>
+    {:else if view === 'table'}
+      <div class="pl-table-wrap">
+        <table class="pl-table">
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">Folder</th>
+              <th scope="col">Host</th>
+              <th scope="col">Bundle</th>
+              <th scope="col"><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each shown as p (p.id)}
+              <tr class:active={active?.id === p.id} class:warn={folderMissingMap[p.id] === true}>
+                <td>
+                  <button class="pl-name" onclick={() => open(p.id)} title="Open {p.name}">{p.name}</button>
+                  {#if active?.id === p.id}<span class="pl-badge">Active</span>{/if}
+                  {#if folderMissingMap[p.id] === true}
+                    <span class="pl-missing" role="alert" title="Folder not found at {p.folder_path}. Did you move or delete it?">
+                      ⚠ Folder not found
+                    </span>
+                  {/if}
+                </td>
+                <td class="pl-path"><code title={p.folder_path}>{p.folder_path}</code></td>
+                <td class="pl-host">{hostLabel(p.host)}</td>
+                <td><BundleStalenessChip {census} projectId={p.id} /></td>
+                <td>
+                  <span class="pl-cell-actions">
+                    <button
+                      class="pl-row-update"
+                      data-testid="project-row-update"
+                      onclick={() => runRowUpdate(p.id)}
+                      disabled={updatingId !== null || updateAllOpen}
+                      title="Re-run install-bundle --update for this project (the same engine its Settings section uses)"
+                    >
+                      {updatingId === p.id ? 'Updating…' : '⟳ Update'}
+                    </button>
+                    <button
+                      class="pl-row-settings"
+                      data-testid="project-row-settings"
+                      onclick={() => openSettings(p.id)}
+                      title="Open this project's settings"
+                    >
+                      ⚙ Settings
+                    </button>
+                    {#if isRemovableProject(p)}
+                      <!-- v0.2.106: the same shared Remove flow the cards open. -->
+                      <button
+                        class="pl-row-remove"
+                        data-testid="project-row-remove"
+                        aria-label="Remove {p.name} from VCO"
+                        title="Remove {p.name} from VCO — the folder and your files stay on disk"
+                        onclick={() => (removingProject = p)}
+                      >
+                        Remove
+                      </button>
+                    {/if}
+                  </span>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {:else}
     <div class="pl-grid">
-      {#each store.projects as p (p.id)}
+      {#each shown as p (p.id)}
         <!-- The chip AND the row actions live in the grid CELL rather than
              inside ProjectCard so the card component keeps a single
              responsibility (and so every other ProjectCard call-site is
@@ -355,7 +495,7 @@
                 data-testid="project-row-update"
                 onclick={() => runRowUpdate(p.id)}
                 disabled={updatingId !== null || updateAllOpen}
-                title="Re-run install-bundle --update for this project (the same engine its Settings page uses)"
+                title="Re-run install-bundle --update for this project (the same engine its Settings section uses)"
               >
                 {updatingId === p.id ? 'Updating…' : '⟳ Update'}
               </button>
@@ -363,7 +503,7 @@
                 class="pl-row-settings"
                 data-testid="project-row-settings"
                 onclick={() => openSettings(p.id)}
-                title="Open this project's settings page"
+                title="Open this project's settings"
               >
                 ⚙ Settings
               </button>
@@ -372,10 +512,11 @@
         </div>
       {/each}
     </div>
+    {/if}
   {/if}
 </div>
 
-<!-- v0.2.106: the ONE shared Remove flow for every card on this page. -->
+<!-- v0.2.106: the ONE shared Remove flow for every card and row on this page. -->
 <ProjectRemoveFlow bind:project={removingProject} />
 
 <style>
@@ -407,17 +548,30 @@
   .pl-update-all:hover:not(:disabled) {
     background: rgba(255,255,255,0.1);
   }
-  /* 0.2.x backlog #4: distinct teal accent so the power-user action
-   * reads as an action button, not a chrome control. Matches the Add
-   * button's accent treatment. */
+  /* "Update all" is the header's primary action (GUI redesign 2026-12-04):
+   * filled teal, last in the row, with the stale count when there is one. */
   .pl-update-all {
-    border-color: rgba(0,191,166,0.3);
-    color: rgb(0,191,166);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 16px;
+    font-weight: 700;
+    background: var(--color-teal);
+    border-color: var(--color-teal);
+    color: #001a17;
+  }
+  .pl-update-all:hover:not(:disabled) {
+    background: var(--color-teal-hover);
+  }
+  .pl-update-all-count {
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: rgba(0, 26, 23, 0.2);
+    font-size: 11px;
   }
   .pl-update-all:disabled {
     opacity: 0.4;
     cursor: not-allowed;
-    color: var(--color-mid, #aaa);
   }
   .pl-add {
     border-color: rgba(0,191,166,0.4);
@@ -511,6 +665,159 @@
     opacity: 0.4;
     cursor: not-allowed;
     color: var(--color-mid, #aaa);
+  }
+
+  /* List view toolbar: search, host and bundle filters, view switch. */
+  .pl-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .pl-search {
+    flex: 1 1 240px;
+    min-width: 180px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border);
+    background: rgba(0, 0, 0, 0.25);
+    color: var(--color-text);
+    font: inherit;
+    font-size: 13px;
+  }
+  .pl-select {
+    padding: 7px 8px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg2);
+    color: var(--color-text);
+    font: inherit;
+    font-size: 13px;
+  }
+  .pl-clear {
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--color-border);
+    background: none;
+    color: var(--color-teal);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .pl-count {
+    margin-left: auto;
+    color: var(--color-mid);
+    font-size: 12px;
+  }
+  .pl-view {
+    display: inline-flex;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .pl-view button {
+    padding: 6px 12px;
+    border: none;
+    background: none;
+    color: var(--color-mid);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .pl-view button.on {
+    background: rgba(var(--color-teal-rgb), 0.14);
+    color: var(--color-text);
+  }
+  .pl-view button:focus-visible,
+  .pl-name:focus-visible {
+    outline: 2px solid var(--color-teal);
+    outline-offset: -2px;
+  }
+
+  /* List view table. */
+  .pl-table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.03);
+  }
+  .pl-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  .pl-table th {
+    text-align: left;
+    padding: 10px 12px;
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--color-mid);
+    border-bottom: 1px solid var(--color-border);
+  }
+  .pl-table td {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--color-border);
+    vertical-align: middle;
+  }
+  .pl-table tbody tr:last-child td { border-bottom: none; }
+  .pl-table tbody tr:hover { background: rgba(255, 255, 255, 0.03); }
+  .pl-table tr.active td:first-child { box-shadow: inset 3px 0 0 var(--color-teal); }
+  .pl-table tr.warn td:first-child { box-shadow: inset 3px 0 0 var(--color-pink); }
+  .pl-name {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--color-text);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: left;
+  }
+  .pl-name:hover { color: var(--color-teal); text-decoration: underline; }
+  .pl-badge {
+    margin-left: 6px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--color-teal);
+    border: 1px solid rgba(var(--color-teal-rgb), 0.4);
+  }
+  .pl-missing {
+    display: block;
+    margin-top: 3px;
+    font-size: 11px;
+    color: var(--color-pink);
+  }
+  .pl-path code {
+    display: inline-block;
+    max-width: 360px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
+    font-size: 12px;
+    color: var(--color-mid);
+  }
+  .pl-host { color: var(--color-mid); white-space: nowrap; }
+  .pl-row-remove {
+    padding: 2px 10px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 11px;
+    background: none;
+    border: 1px solid rgba(var(--color-pink-rgb), 0.35);
+    color: var(--color-pink);
+  }
+  .pl-row-remove:hover { background: rgba(var(--color-pink-rgb), 0.08); }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
   }
 
   .pl-grid {

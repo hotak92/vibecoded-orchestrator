@@ -32,10 +32,9 @@
   import IdentityTab from '$lib/project-state/IdentityTab.svelte';
   import CrossProjectAccessTab from '$lib/project-state/CrossProjectAccessTab.svelte';
   // v0.2.22 — Item #14: Settings is now an inline tab body (extracted
-  // from /project/[id]/settings into a reusable component). One click
-  // from the tab strip to the settings form, no intermediate link page.
-  // The /project/[id]/settings route still exists for direct URLs and
-  // delegates to the same component.
+  // from /project/[id]/settings into a reusable component). Since the
+  // 2026-12-04 redesign it is the "Settings" section of this page; the
+  // /project/[id]/settings URL redirects to `?section=settings`.
   import SettingsTab from '$lib/project-state/SettingsTab.svelte';
   // v0.2.23 F2 (2026-05-21): when the active project is the
   // orchestrator-root row, the per-project tab strip surfaces an extra
@@ -73,13 +72,11 @@
   // with the top bar's "Advanced settings" switch. The rule lives in
   // `$lib/project-tabs` (unit-tested); this page keeps the labels.
   import { advancedMode } from '$lib/stores/advanced-mode';
-  import {
-    visibleProjectTabs,
-    resolveActiveProjectTab,
-    BASIC_PROJECT_TABS,
-    DEFAULT_PROJECT_TAB,
-    type ProjectTabId,
-  } from '$lib/project-tabs';
+  import { projectSectionGroups, type ProjectTabId } from '$lib/project-tabs';
+  // Pattern A of the approved GUI mockup (2026-12-04): the tabs are a left
+  // menu, ONE section on the right, `?section=<id>` in the URL (so the old
+  // /project/<id>/settings route redirects to `?section=settings`).
+  import SectionLayout from '$lib/layout/SectionLayout.svelte';
 
   let projectId = $derived($page.params.id);
   let project = $state<ProjectView | null>(null);
@@ -94,10 +91,6 @@
    * module gates, tab bodies) — this only fixes what is DISPLAYED.
    */
   const liveProject = $derived(liveProjectFor($projects.projects, projectId, project));
-  // The page opens on Overview (the Identity tab), the first tab every user
-  // sees. `shownTab` is what actually renders: the user's choice while that
-  // tab is visible, Overview once it is hidden (Advanced switched off).
-  let activeTab = $state<ProjectTabId>(DEFAULT_PROJECT_TAB);
 
   // v0.2.23 F2: the orchestrator-root project is treated as a special
   // project — same tab template, plus one extra "Orchestrator core"
@@ -234,10 +227,18 @@
     }
   }
 
+  // v0.2.103 (carried over from the old standalone Settings route, which
+  // this page absorbed): a failed or empty `get_project_v2` is state,
+  // rendered inline with a Retry — never a silent, endless "Loading…". No
+  // timeout, so a slow-but-valid load is never cut off.
+  let loadError = $state<string | null>(null);
+
   async function loadProject() {
+    loadError = null;
     try {
       project = await invoke<ProjectView | null>('get_project_v2', { id: projectId });
       if (!project) {
+        loadError = `Project ${projectId} not found.`;
         toast.error(`Project ${projectId} not found`);
         return;
       }
@@ -252,6 +253,7 @@
       // project's root is repo-less + undecided (best-effort, non-blocking).
       void maybeOfferSubagentGitRepo(project.id, project.folder_path);
     } catch (e) {
+      loadError = e instanceof Error ? e.message : String(e);
       toast.error(e);
     }
   }
@@ -261,18 +263,18 @@
     if (projectId) void loadProject();
   });
 
-  // Every tab the page can show, in strip order: the three basic tabs first,
-  // then the technical ones. Which of them are visible is decided by
-  // `visibleProjectTabs` (Advanced switch + orchestrator-root host); the
-  // root-only "Clone integrity" tab stays pinned to the end.
-  type TabDef = { id: ProjectTabId; label: string };
+  // Every section the page can show, in menu order: the three basic ones
+  // first, then the technical ones. Which of them are listed is decided by
+  // `projectSectionGroups` (Advanced switch + orchestrator-root host); the
+  // root-only "Clone integrity" entry stays pinned to the end.
+  type TabDef = { id: ProjectTabId; label: string; keywords?: string[] };
   const ALL_TABS: TabDef[] = [
     // PR-8 (v0.2.11): Identity — the project's KG_COLLECTION /
     // CODE_GRAPH_PROJECT identity, its name and folder. Labelled "Overview"
     // because it is the page a basic user lands on.
-    { id: 'identity', label: 'Overview' },
-    { id: 'secrets', label: 'Secrets' },
-    { id: 'settings', label: 'Settings' },
+    { id: 'identity', label: 'Overview', keywords: ['identity', 'name', 'folder', 'collection'] },
+    { id: 'secrets', label: 'Secrets', keywords: ['keys', 'tokens', 'credentials'] },
+    { id: 'settings', label: 'Settings', keywords: ['rename', 'update bundle', 'remove', 'danger'] },
     { id: 'agents', label: 'Agents' },
     { id: 'skills', label: 'Skills' },
     // v0.2.101: Packs — the opt-in catalogue members (install/remove
@@ -289,10 +291,10 @@
     { id: 'orchestrator_core', label: 'Clone integrity' },
   ];
   const tabCtx = $derived({ advanced: $advancedMode, isOrchestratorRoot: isOrchestratorProject });
-  const tabs = $derived(visibleProjectTabs(ALL_TABS, tabCtx));
-  const shownTab = $derived(resolveActiveProjectTab(activeTab, tabCtx));
-  /** Basic tabs keep the teal treatment; the technical ones are purple. */
-  const isAdvancedTab = (id: ProjectTabId) => !BASIC_PROJECT_TABS.includes(id);
+  // A hidden section (Advanced switched off, or the root-only entry on a
+  // normal project) has no menu entry, so SectionLayout falls it back to
+  // the first entry, Overview — the rule pinned in project-tabs.test.ts.
+  const groups = $derived(projectSectionGroups(ALL_TABS, tabCtx));
 </script>
 
 <div class="project-page">
@@ -388,58 +390,66 @@
     </div>
   {/if}
 
-  <nav class="tab-nav">
-    {#each tabs as tab (tab.id)}
-      <button
-        class="tab-btn"
-        class:active={shownTab === tab.id}
-        class:tab-adv={isAdvancedTab(tab.id)}
-        aria-current={shownTab === tab.id ? 'page' : undefined}
-        onclick={() => (activeTab = tab.id)}
-      >{tab.label}</button>
-    {/each}
-  </nav>
-
   <main class="tab-content">
-    {#if !project}
+    {#if !project && loadError}
+      <div class="load-error">
+        <p>Couldn't load this project: {loadError}</p>
+        <button class="retry-btn" onclick={() => void loadProject()}>Retry</button>
+      </div>
+    {:else if !project}
       <p class="loading">Loading…</p>
-    {:else if shownTab === 'identity'}
-      <IdentityTab projectId={project.id} />
-    {:else if shownTab === 'agents'}
-      <AgentsTab projectId={project.id} />
-    {:else if shownTab === 'skills'}
-      <SkillsTab projectId={project.id} />
-    {:else if shownTab === 'packs'}
-      <PacksTab projectId={project.id} />
-    {:else if shownTab === 'hooks'}
-      <HooksTab projectId={project.id} />
-    {:else if shownTab === 'permissions'}
-      <PermissionsTab projectId={project.id} />
-    {:else if shownTab === 'mcp'}
-      <McpTab projectId={project.id} />
-    {:else if shownTab === 'access'}
-      <CrossProjectAccessTab projectId={project.id} />
-    {:else if shownTab === 'secrets'}
-      <SecretsTab projectId={project.id} />
-    {:else if shownTab === 'kg'}
-      <KgCodegraphTab projectId={project.id} />
-    {:else if shownTab === 'settings'}
-      <!-- v0.2.22 Item #14: inlined. SettingsTab is the extracted body of
-           the /project/[id]/settings route, mounted directly so users
-           reach the form on a single click. The standalone route is
-           still valid and delegates to the same component. -->
-      <SettingsTab projectId={project.id} />
-    {:else if shownTab === 'orchestrator_core'}
-      <!-- v0.2.23 F2 (2026-05-21): the previously-separate "Orchestrator
-           Core" sidebar surface now lives here, as a tab on the
-           orchestrator-root project. Reuses ModuleConfigTab.svelte —
-           the same renderer paid modules go through — so the controls,
-           tooltips, confirm prompts, and Tauri-command wiring stay
-           single-sourced from vct-module.json. `shownTab` can only be
-           `orchestrator_core` on the orchestrator root with Advanced on
-           (`resolveActiveProjectTab` falls a stale choice back to
-           Overview), so a non-root project never renders it. -->
-      <OrchestratorCoreTab />
+    {:else}
+      {@const pid = project.id}
+      <!-- A render-time throw in a section shows the error and a retry
+           instead of a blank page (v0.2.103 review R8 M2, carried over from
+           the old Settings route). -->
+      <svelte:boundary>
+        {#snippet failed(error, reset)}
+          <div class="load-error">
+            <p>This section failed to render: {error instanceof Error ? error.message : String(error)}</p>
+            <button class="retry-btn" onclick={() => reset()}>Try again</button>
+          </div>
+        {/snippet}
+      <SectionLayout {groups} label="Project sections" searchPlaceholder="Search this project">
+        {#snippet section(id)}
+          {#if id === 'identity'}
+            <IdentityTab projectId={pid} />
+          {:else if id === 'agents'}
+            <AgentsTab projectId={pid} />
+          {:else if id === 'skills'}
+            <SkillsTab projectId={pid} />
+          {:else if id === 'packs'}
+            <PacksTab projectId={pid} />
+          {:else if id === 'hooks'}
+            <HooksTab projectId={pid} />
+          {:else if id === 'permissions'}
+            <PermissionsTab projectId={pid} />
+          {:else if id === 'mcp'}
+            <McpTab projectId={pid} />
+          {:else if id === 'access'}
+            <CrossProjectAccessTab projectId={pid} />
+          {:else if id === 'secrets'}
+            <SecretsTab projectId={pid} />
+          {:else if id === 'kg'}
+            <KgCodegraphTab projectId={pid} />
+          {:else if id === 'settings'}
+            <!-- v0.2.22 Item #14: SettingsTab is the extracted body of the
+                 old /project/[id]/settings route. That URL now redirects
+                 here (`?section=settings`). -->
+            <SettingsTab projectId={pid} />
+          {:else if id === 'orchestrator_core'}
+            <!-- v0.2.23 F2 (2026-05-21): the previously-separate
+                 "Orchestrator Core" sidebar surface, as a section of the
+                 orchestrator-root project. Reuses ModuleConfigTab.svelte so
+                 the controls stay single-sourced from vct-module.json. The
+                 menu only lists it on the orchestrator root with Advanced
+                 on; any other `?section=orchestrator_core` falls back to
+                 Overview, so a non-root project never renders it. -->
+            <OrchestratorCoreTab />
+          {/if}
+        {/snippet}
+      </SectionLayout>
+      </svelte:boundary>
     {/if}
   </main>
 </div>
@@ -511,23 +521,19 @@
     font-size: 13px;
   }
   .orch-banner-text { line-height: 1.4; }
-  .tab-nav { display: flex; flex-wrap: wrap; padding: 0 24px; border-bottom: 1px solid rgba(255,255,255,0.06); }
-  .tab-btn {
-    background: none; border: none; color: #888; padding: 12px 16px;
-    cursor: pointer; font-size: 13px;
-    border-bottom: 2px solid transparent;
-  }
-  .tab-btn:hover { color: #ccc; }
-  .tab-btn.active {
-    color: #fff;
-    border-bottom-color: rgb(0,191,166);
-  }
-  .tab-btn:focus-visible { outline: 2px solid rgba(0,191,166,0.7); outline-offset: -2px; }
-  /* Technical tabs (shown only with "Advanced settings" on): purple, the
-     top bar's Advanced colour, so basic and technical read apart. */
-  .tab-btn.tab-adv { color: #d6ccff; }
-  .tab-btn.tab-adv:hover { color: #fff; background: rgba(123,95,255,0.12); }
-  .tab-btn.tab-adv.active { color: #fff; border-bottom-color: var(--color-purple, #7B5FFF); background: rgba(123,95,255,0.18); }
-  .tab-content { max-width: 1200px; margin: 0 auto; }
+  /* The left menu (SectionLayout) lists the technical sections in purple,
+     the top bar's Advanced colour, so basic and technical read apart. */
+  .tab-content { max-width: 1400px; margin: 0 auto; padding: 18px 24px 32px; }
   .loading { padding: 40px; text-align: center; color: #888; }
+  /* Brand failure accent (pink) on the error text, teal Retry. */
+  .load-error {
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    padding: 40px 16px;
+  }
+  .load-error p { margin: 0; color: var(--color-pink, #ff4fa0); text-align: center; }
+  .retry-btn {
+    background: var(--color-teal, #00bfa6); border: none; color: #001a17;
+    padding: 5px 14px; border-radius: 4px; cursor: pointer; font-size: 12px;
+    font-weight: 600;
+  }
 </style>
