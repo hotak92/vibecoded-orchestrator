@@ -38,6 +38,7 @@
   } from '$lib/bundle-staleness';
   import type { BundleStalenessCensus } from '$lib/types/launcher';
   import { updater } from '$lib/stores/updater';
+  import { externalUpdateAllRuns } from '$lib/stores/bundle-runs';
   import { projectSetup } from '$lib/stores/project-setup';
   import { projectSettingsUrl } from '$lib/project-tabs';
   import { isRemovableProject } from '$lib/unregister-escape';
@@ -151,6 +152,18 @@
   const setup = $derived($projectSetup.active);
   $effect(() => {
     censusCtl.setupObserved(setup);
+  });
+
+  // An "Update all" run finished from the post-orchestrator-update prompt
+  // (mounted in the layout) changes bundles like the page's own run does.
+  // The first observation is the baseline (the mount census covers it).
+  let seenExternalRuns: number | null = null;
+  $effect(() => {
+    const n = $externalUpdateAllRuns;
+    if (seenExternalRuns !== null && n !== seenExternalRuns) {
+      void censusCtl.updateAllFinished('completed');
+    }
+    seenExternalRuns = n;
   });
 
   function refreshAll() {
