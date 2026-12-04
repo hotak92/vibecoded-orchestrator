@@ -4,6 +4,7 @@
 // its always-visible filters. Kept free of Svelte and Tauri so they are
 // unit-tested (`codegraph-view.test.ts`); the page only renders.
 
+import type { ViewIcon } from '$lib/layout/view-icons';
 import { sumCounts } from '$lib/kg/count-display';
 
 /** One project's code graph, as `codegraph_list_projects` returns it. */
@@ -23,10 +24,10 @@ export interface CodegraphProjectSummary {
 
 export type CodegraphViewId = 'cards' | 'list' | 'table';
 
-export const CODEGRAPH_VIEWS: { id: CodegraphViewId; label: string }[] = [
-  { id: 'cards', label: 'Cards' },
-  { id: 'list', label: 'List' },
-  { id: 'table', label: 'Table' },
+export const CODEGRAPH_VIEWS: { id: CodegraphViewId; label: string; icon: ViewIcon; hint: string }[] = [
+  { id: 'cards', label: 'Cards', icon: 'cards', hint: 'Cards: one tile per project' },
+  { id: 'list', label: 'List', icon: 'list', hint: 'List: one project per row' },
+  { id: 'table', label: 'Table', icon: 'table', hint: 'Table: projects with their numbers' },
 ];
 
 export type CodegraphSort = 'name' | 'size';

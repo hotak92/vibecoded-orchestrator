@@ -139,6 +139,14 @@
     filters.type !== '' || filters.tag !== '' || filters.status !== '' || filters.project !== '' || filters.sharedOnly || filters.text !== '',
   );
 
+  // Status, Project and Shared only live behind "More filters" (owner
+  // feedback 2026-12-04: too many filters in one row); the row stays open
+  // while any of them is set, and the button counts them.
+  let moreOpen = $state(false);
+  const moreActive = $derived(
+    (filters.status !== '' ? 1 : 0) + (filters.project !== '' ? 1 : 0) + (filters.sharedOnly ? 1 : 0),
+  );
+
   function resetFilters() {
     filters = { ...EMPTY_KG_FILTERS };
   }
@@ -264,24 +272,40 @@
         {#each tags as t (t)}<option value={t}>{t}</option>{/each}
       </select>
     </label>
-    <label>Status
-      <select bind:value={filters.status}>
-        <option value="">All</option>
-        {#each statuses as s (s)}<option value={s}>{statusLabel(s)}</option>{/each}
-      </select>
-    </label>
-    <label title="Notes shared per-node with other projects">Project
-      <select bind:value={filters.project}>
-        <option value="">All visible</option>
-        <option value="*">Shared with every project</option>
-        {#each grantees as g (g)}<option value={g}>Shared with {projectName(g)}</option>{/each}
-      </select>
-    </label>
-    <label class="cv-check"><input type="checkbox" bind:checked={filters.sharedOnly} /> Shared only</label>
+    <button
+      type="button"
+      class="cv-btn cv-more"
+      aria-expanded={moreOpen}
+      onclick={() => (moreOpen = !moreOpen)}
+    >More filters{#if moreActive > 0} <span class="cv-badge">{moreActive}</span>{/if}</button>
     {#if anyFilter}
       <button class="cv-link" onclick={resetFilters}>Reset filters</button>
     {/if}
-    <span class="cv-sp"></span>
+    {#if moreOpen || moreActive > 0}
+      <div class="cv-more-row">
+        <label>Status
+          <select bind:value={filters.status}>
+            <option value="">All</option>
+            {#each statuses as s (s)}<option value={s}>{statusLabel(s)}</option>{/each}
+          </select>
+        </label>
+        <label title="Notes shared per-node with other projects">Project
+          <select bind:value={filters.project}>
+            <option value="">All visible</option>
+            <option value="*">Shared with every project</option>
+            {#each grantees as g (g)}<option value={g}>Shared with {projectName(g)}</option>{/each}
+          </select>
+        </label>
+        <label class="cv-check"><input type="checkbox" bind:checked={filters.sharedOnly} /> Shared only</label>
+      </div>
+    {/if}
+  </div>
+
+  <!-- View bar: the switcher always at the same place (left), the Kanban's
+       column choice beside it, so changing view never moves the bar
+       (owner report 2026-12-04). -->
+  <div class="cv-viewbar">
+    <ViewSwitcher views={KG_VIEWS} bind:value={view} label="Knowledge graph view" />
     {#if view === 'kanban'}
       <label class="cv-groupby">Columns by
         <select bind:value={kanbanBy}>
@@ -289,7 +313,6 @@
         </select>
       </label>
     {/if}
-    <ViewSwitcher views={KG_VIEWS} bind:value={view} label="Knowledge graph view" />
   </div>
 
   <p class="cv-meta">
@@ -513,6 +536,20 @@
     border: 1px solid var(--color-border); border-radius: 12px;
     background: rgba(255,255,255,0.03);
   }
+  .cv-more-row {
+    flex-basis: 100%;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--color-border);
+  }
+  .cv-badge {
+    display: inline-block; min-width: 16px; padding: 0 5px; margin-left: 4px;
+    border-radius: 999px; background: var(--color-teal); color: #032; font-size: 11px; font-weight: 800;
+  }
+  .cv-viewbar {
+    display: flex; align-items: center; gap: 12px;
+    margin-top: 10px;
+  }
   .cv-filters label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--color-mid); }
   .cv-filters select, .cv-meta select {
     padding: 6px 8px; border-radius: 8px; border: 1px solid var(--color-border);
@@ -526,7 +563,6 @@
     background: rgba(0,0,0,0.25); color: var(--color-text); font: inherit; font-size: 13px;
   }
   .cv-narrow { width: 150px; }
-  .cv-sp { flex: 1; }
   .cv-btn {
     background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12);
     color: inherit; padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 12px;

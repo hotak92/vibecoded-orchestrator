@@ -5,6 +5,7 @@
 // visible filters. Kept free of Svelte and Tauri so every rule is unit-
 // tested (`kg-view.test.ts`); the page and `KgViews.svelte` only render.
 
+import type { ViewIcon } from '$lib/layout/view-icons';
 import type { KgCollectionAccess, KgNode } from '$lib/types/project-state';
 
 /** The collection the page opens on: the project's own (writable, not the
@@ -40,12 +41,12 @@ export const NO_DATE = 'no-date';
 
 export type KgViewId = 'kanban' | 'list' | 'table' | 'timeline' | 'graph';
 
-export const KG_VIEWS: { id: KgViewId; label: string }[] = [
-  { id: 'kanban', label: 'Kanban' },
-  { id: 'list', label: 'List' },
-  { id: 'table', label: 'Table' },
-  { id: 'timeline', label: 'Timeline' },
-  { id: 'graph', label: 'Graph' },
+export const KG_VIEWS: { id: KgViewId; label: string; icon: ViewIcon; hint: string }[] = [
+  { id: 'kanban', label: 'Kanban', icon: 'kanban', hint: 'Kanban: notes in columns' },
+  { id: 'list', label: 'List', icon: 'list', hint: 'List: one note per row' },
+  { id: 'table', label: 'Table', icon: 'table', hint: 'Table: notes with their details' },
+  { id: 'timeline', label: 'Timeline', icon: 'timeline', hint: 'Timeline: notes by month changed' },
+  { id: 'graph', label: 'Graph', icon: 'graph', hint: 'Graph: how notes link to each other' },
 ];
 
 export interface KgFilters {

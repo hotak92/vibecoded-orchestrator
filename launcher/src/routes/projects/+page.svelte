@@ -41,6 +41,8 @@
   import { projectSetup } from '$lib/stores/project-setup';
   import { projectSettingsUrl } from '$lib/project-tabs';
   import { isRemovableProject } from '$lib/unregister-escape';
+  import ViewSwitcher from '$lib/layout/ViewSwitcher.svelte';
+  import type { ViewIcon } from '$lib/layout/view-icons';
   import {
     BUNDLE_FILTER_OPTIONS,
     EMPTY_FILTERS,
@@ -192,6 +194,12 @@
   let filters = $state<ProjectListFilters>({ ...EMPTY_FILTERS });
   const shown = $derived(filterProjects(store.projects, filters, census));
   const hosts = $derived(hostOptions(store.projects));
+
+  // The shared view switcher (icons with their name on hover).
+  const PROJECT_VIEWS: { id: ProjectsViewMode; label: string; icon: ViewIcon; hint: string }[] = [
+    { id: 'table', label: 'List', icon: 'list', hint: 'List: one project per row' },
+    { id: 'cards', label: 'Cards', icon: 'cards', hint: 'Cards: one tile per project' },
+  ];
 
   function setView(mode: ProjectsViewMode) {
     view = mode;
@@ -388,10 +396,12 @@
           ? `${store.projects.length} project${store.projects.length === 1 ? '' : 's'}`
           : `Showing ${shown.length} of ${store.projects.length}`}
       </span>
-      <div class="pl-view" role="group" aria-label="View">
-        <button class:on={view === 'table'} aria-pressed={view === 'table'} onclick={() => setView('table')}>List</button>
-        <button class:on={view === 'cards'} aria-pressed={view === 'cards'} onclick={() => setView('cards')}>Cards</button>
-      </div>
+      <ViewSwitcher
+        views={PROJECT_VIEWS}
+        value={view}
+        label="Projects view"
+        onchange={(id) => setView(id)}
+      />
     </div>
 
     {#if shown.length === 0}
@@ -709,25 +719,6 @@
     color: var(--color-mid);
     font-size: 12px;
   }
-  .pl-view {
-    display: inline-flex;
-    border: 1px solid var(--color-border);
-    border-radius: 8px;
-    overflow: hidden;
-  }
-  .pl-view button {
-    padding: 6px 12px;
-    border: none;
-    background: none;
-    color: var(--color-mid);
-    font-size: 12px;
-    cursor: pointer;
-  }
-  .pl-view button.on {
-    background: rgba(var(--color-teal-rgb), 0.14);
-    color: var(--color-text);
-  }
-  .pl-view button:focus-visible,
   .pl-name:focus-visible {
     outline: 2px solid var(--color-teal);
     outline-offset: -2px;

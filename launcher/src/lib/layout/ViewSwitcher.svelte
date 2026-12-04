@@ -3,10 +3,14 @@
   // Segmented control that picks how a page shows its data (Kanban, List,
   // Table, Timeline, Graph...). Shared by the Knowledge graph and Code graph
   // pages (approved GUI mockup, 2026-12-04). One button per view with
-  // aria-pressed; Left/Right arrows move between views.
+  // aria-pressed; Left/Right arrows move between views. A view with an
+  // `icon` shows the icon only, its name in a tooltip on hover/focus and as
+  // the button's accessible name (owner request 2026-12-04).
+  import { VIEW_ICON_PATHS, type ViewIcon } from './view-icons';
 
   interface Props {
-    views: readonly { id: T; label: string }[];
+    /** `hint`: tooltip text (defaults to the label). */
+    views: readonly { id: T; label: string; icon?: ViewIcon; hint?: string }[];
     /** Bindable: the view on screen. */
     value: T;
     /** Accessible name of the group, e.g. "Knowledge graph view". */
@@ -45,8 +49,17 @@
       tabindex={v.id === value ? 0 : -1}
       onclick={() => pick(v.id)}
       onkeydown={(e) => onKey(e, i)}
+      class:icon={!!v.icon}
+      aria-label={v.icon ? v.label : undefined}
+      data-tip={v.icon ? (v.hint ?? v.label) : undefined}
     >
-      {v.label}
+      {#if v.icon}
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          {#each VIEW_ICON_PATHS[v.icon] as d (d)}<path {d} />{/each}
+        </svg>
+      {:else}
+        {v.label}
+      {/if}
     </button>
   {/each}
 </div>
@@ -80,6 +93,47 @@
     background: rgba(var(--color-teal-rgb), 0.16);
     color: var(--color-text);
     box-shadow: inset 0 -2px 0 var(--color-teal);
+  }
+  .vs-btn.icon {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 9px;
+  }
+  /* Name of an icon-only view, on hover and keyboard focus. */
+  .vs-btn.icon[data-tip]:hover::after,
+  .vs-btn.icon[data-tip]:focus-visible::after {
+    content: attr(data-tip);
+    position: absolute;
+    top: calc(100% + 6px);
+    /* Centred under the icon, except the first (opens rightward) and the
+       last (opens leftward), so the tip never pokes past the switcher's
+       edges where a toolbar or page border cuts it (owner report
+       2026-12-04). */
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 50;
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--color-border);
+    background: #0b1330;
+    color: var(--color-text);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .vs-btn.icon:first-child:hover::after,
+  .vs-btn.icon:first-child:focus-visible::after {
+    left: 0;
+    transform: none;
+  }
+  .vs-btn.icon:last-child:hover::after,
+  .vs-btn.icon:last-child:focus-visible::after {
+    left: auto;
+    right: 0;
+    transform: none;
   }
   .vs-btn:focus-visible {
     outline: 2px solid var(--color-teal);
