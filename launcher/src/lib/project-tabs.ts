@@ -11,6 +11,8 @@
 // Pure so the rule is unit-tested without mounting the page; the page keeps
 // the tab labels and only asks this module which ids to show.
 
+import type { SectionGroup } from '$lib/layout/section-nav';
+
 export type ProjectTabId =
   | 'identity'
   | 'agents'
@@ -63,4 +65,46 @@ export function resolveActiveProjectTab(
   ctx: TabVisibilityContext,
 ): ProjectTabId {
   return isProjectTabVisible(active, ctx) ? active : DEFAULT_PROJECT_TAB;
+}
+
+/**
+ * Where the project's Settings live: the "Settings" section of the project
+ * page. The old `/project/<id>/settings` route redirects here; any other
+ * query parameter of the old URL is kept.
+ */
+export function projectSettingsUrl(projectId: string, search = ''): string {
+  const params = new URLSearchParams(search);
+  params.set('section', 'settings');
+  return `/project/${encodeURIComponent(projectId)}?${params.toString()}`;
+}
+
+/**
+ * The project page's left menu (approved GUI mockup 2026-12-04, pattern A):
+ * the visible tabs as section groups. Basic tabs first under "Project"; the
+ * technical ones, listed only with Advanced on, in a purple "Advanced"
+ * group. A hidden tab has no entry, so `resolveSection` in
+ * `$lib/layout/section-nav` falls a stale `?section=` back to the first
+ * entry, Overview — the same rule as {@link resolveActiveProjectTab}.
+ */
+export function projectSectionGroups<T extends { id: ProjectTabId; label: string; keywords?: string[] }>(
+  tabs: readonly T[],
+  ctx: TabVisibilityContext,
+): SectionGroup[] {
+  const shown = visibleProjectTabs(tabs, ctx);
+  const basic = shown.filter((t) => BASIC_PROJECT_TABS.includes(t.id));
+  // Overview leads whatever order the page declares, so the fallback target
+  // is always the first entry.
+  basic.sort((a, b) => Number(b.id === DEFAULT_PROJECT_TAB) - Number(a.id === DEFAULT_PROJECT_TAB));
+  const advanced = shown.filter((t) => !BASIC_PROJECT_TABS.includes(t.id));
+  const groups: SectionGroup[] = [
+    { label: 'Project', items: basic.map((t) => ({ id: t.id, label: t.label, keywords: t.keywords })) },
+  ];
+  if (advanced.length > 0) {
+    groups.push({
+      label: 'Advanced',
+      advanced: true,
+      items: advanced.map((t) => ({ id: t.id, label: t.label, keywords: t.keywords, advanced: true })),
+    });
+  }
+  return groups;
 }

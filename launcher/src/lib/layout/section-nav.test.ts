@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, it, expect } from 'vitest';
-import { filterSections, resolveSection, sectionFromUrl, urlWithSection, type SectionGroup } from './section-nav';
+import { dotLabel, filterSections, resolveSection, sectionFromUrl, urlWithSection, type SectionGroup } from './section-nav';
 
 const G: SectionGroup[] = [
   { label: 'Memory and search', items: [{ id: 'embed', label: 'Embedding profile', keywords: ['qwen3', 'arctic'] }, { id: 'retr', label: 'Retrieval tuning' }] },
@@ -39,5 +39,14 @@ describe('section URL', () => {
   });
   it('writes ?section= keeping other parameters', () => {
     expect(urlWithSection(new URL('http://x/p?tab=a#h'), 'embed')).toBe('/p?tab=a&section=embed#h');
+  });
+});
+
+describe('dotLabel', () => {
+  it('names every dot in words, including the grey "not running" one', () => {
+    expect(dotLabel('ok')).toBe('healthy');
+    expect(dotLabel('warn')).toBe('needs attention');
+    expect(dotLabel('error')).toBe('error');
+    expect(dotLabel('off')).toBe('not running');
   });
 });

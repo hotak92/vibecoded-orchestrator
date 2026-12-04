@@ -1,0 +1,310 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Shared styles of the Services page and its section components
+ * (`lib/services/*.svelte`). Every rule is scoped under `.services-page`, the
+ * page's root element, so importing this file (it is global CSS) touches
+ * nothing outside that page. Dark tokens from `app.css`.
+ */
+
+.services-page {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+.services-page .svc-head h1 {
+  margin: 0 0 0.25rem 0;
+  font-size: 22px;
+}
+.services-page .muted {
+  color: var(--color-mid);
+  margin: 0 0 1rem 0;
+}
+.services-page .muted.small,
+.services-page p.small {
+  font-size: 0.82rem;
+}
+.services-page .sec-title {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0 0 0.3rem;
+  font-size: 1.15rem;
+}
+.services-page .sec-sub {
+  margin: 0 0 1rem;
+  color: var(--color-mid);
+  font-size: 0.9rem;
+}
+.services-page h3 {
+  margin: 1.2rem 0 0.3rem;
+  font-size: 0.95rem;
+}
+.services-page .banner {
+  padding: 0.6rem 0.8rem;
+  border-radius: 8px;
+  margin: 0.5rem 0;
+  font-size: 0.9rem;
+}
+.services-page .banner.warn {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+.services-page .banner.error {
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+}
+.services-page .banner.info {
+  background: rgba(59, 130, 246, 0.12);
+  border: 1px solid rgba(59, 130, 246, 0.4);
+}
+.services-page .bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.9rem 0;
+}
+.services-page button {
+  padding: 0.4rem 0.9rem;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.88rem;
+}
+.services-page button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+.services-page button.primary {
+  background: rgba(var(--color-teal-rgb), 0.16);
+  border-color: rgba(var(--color-teal-rgb), 0.5);
+  color: var(--color-teal);
+}
+.services-page button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.services-page button.recover {
+  border-color: rgba(255, 79, 160, 0.5);
+  color: var(--color-pink);
+}
+.services-page .linklike {
+  background: none;
+  border: none;
+  color: var(--color-teal);
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 0;
+  font: inherit;
+}
+
+/* Status pills. `up` / `down` for a service; the gateway adds `warn` and
+   `unknown` ("could not determine" must look like neither up nor down). */
+.services-page .status {
+  display: inline-block;
+  text-transform: uppercase;
+  font-size: 0.72rem;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.services-page .status.up {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+}
+.services-page .status.down {
+  background: rgba(107, 114, 128, 0.2);
+  color: #9ca3af;
+}
+.services-page .status.warn {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+}
+.services-page .status.unknown {
+  background: rgba(123, 95, 255, 0.18);
+  color: #b7a6ff;
+}
+.services-page .tag-zombie {
+  margin-left: 0.4rem;
+  font-size: 0.7rem;
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  background: rgba(255, 79, 160, 0.18);
+  color: var(--color-pink);
+  font-weight: 600;
+}
+
+/* Label / value rows (mockup "row"). */
+.services-page .kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 0.9rem;
+}
+.services-page .kv:last-of-type {
+  border-bottom: none;
+}
+.services-page .kv-label small {
+  display: block;
+  margin-top: 0.15rem;
+  color: var(--color-mid);
+  font-size: 0.78rem;
+}
+.services-page .kv-value {
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.services-page .mono {
+  font-family: ui-monospace, monospace;
+  font-size: 0.84rem;
+  color: var(--color-mid);
+}
+
+/* Where a service runs (v0.2.97). */
+.services-page .mode-badge {
+  display: inline-block;
+  font-size: 0.78rem;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  white-space: nowrap;
+}
+.services-page .mode-badge.managed {
+  color: var(--color-teal);
+  border-color: rgba(0, 191, 166, 0.4);
+}
+.services-page .mode-badge.adopted {
+  color: var(--color-purple);
+  border-color: rgba(123, 95, 255, 0.4);
+}
+.services-page .mode-badge.external {
+  color: var(--color-mid);
+}
+.services-page .mode-badge.pending {
+  color: var(--color-pink);
+  border-color: rgba(255, 79, 160, 0.4);
+}
+/* v0.2.107: managed / foreign and the container's memory limit. */
+.services-page .ownership {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.75rem;
+  color: var(--color-mid);
+}
+.services-page .ownership.warn {
+  color: var(--color-pink);
+}
+.services-page .follows-owner {
+  max-width: 22rem;
+}
+
+/* Gateway (v0.2.92 WP-12). */
+.services-page .gw-detail {
+  margin: 0 0 0.6rem;
+  font-size: 0.9rem;
+}
+.services-page .gw-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.88rem;
+}
+.services-page .gw-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  margin: 0.5rem 0;
+}
+.services-page .gw-field select,
+.services-page .gw-model {
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.25);
+  color: inherit;
+  font-size: 0.85rem;
+}
+.services-page .gw-model.invalid {
+  border-color: var(--color-pink);
+}
+.services-page .gw-model-error {
+  flex-basis: 100%;
+  color: var(--color-pink);
+  font-size: 0.8rem;
+}
+.services-page .gw-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0.5rem 0;
+}
+.services-page .gw-meta {
+  display: grid;
+  grid-template-columns: 9rem 1fr;
+  gap: 0.35rem 0.75rem;
+  font-size: 0.85rem;
+  margin: 0.6rem 0;
+}
+.services-page .gw-meta dt {
+  color: var(--color-mid);
+}
+.services-page .gw-meta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.services-page .src {
+  margin-right: 0.4rem;
+}
+.services-page .src.static {
+  color: #fbbf24;
+}
+.services-page .src.unavailable {
+  color: #f87171;
+}
+.services-page .gw-account-warn {
+  color: #f5b942;
+}
+.services-page .gw-account-bad {
+  color: var(--color-pink);
+}
+.services-page .gw-upstream-wait-warn {
+  color: #f5b942;
+  font-weight: 600;
+}
+.services-page .gw-check {
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 0.6rem;
+  font-size: 0.78rem;
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+.services-page .gw-projects {
+  list-style: none;
+  padding: 0;
+  margin: 0.3rem 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.services-page .gw-projects li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.services-page .gw-follow-btn {
+  font-size: 0.8rem;
+  padding: 0.15rem 0.6rem;
+}

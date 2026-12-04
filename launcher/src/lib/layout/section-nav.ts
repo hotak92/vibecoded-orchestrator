@@ -6,14 +6,30 @@
 // pure rules (search, which section is shown, URL round-trip) so they are
 // unit-tested; `SectionLayout.svelte` only renders them.
 
-export type SectionDot = 'ok' | 'warn' | 'error' | null;
+/** `off`: grey, "not running" for something optional (a stopped model
+ *  gateway is a choice, not a fault). */
+export type SectionDot = 'ok' | 'warn' | 'error' | 'off' | null;
+
+/** What a screen reader hears for a dot (the colour alone says nothing). */
+export function dotLabel(dot: Exclude<SectionDot, null>): string {
+  switch (dot) {
+    case 'ok':
+      return 'healthy';
+    case 'warn':
+      return 'needs attention';
+    case 'error':
+      return 'error';
+    case 'off':
+      return 'not running';
+  }
+}
 
 export interface SectionItem {
   id: string;
   label: string;
   /** Extra words the search box also matches (e.g. the section's options). */
   keywords?: string[];
-  /** Small status dot beside the entry: needs attention, error, healthy. */
+  /** Small status dot beside the entry: healthy, needs attention, error, not running. */
   dot?: SectionDot;
   /** Shown in purple: only listed while Advanced settings is on. */
   advanced?: boolean;
