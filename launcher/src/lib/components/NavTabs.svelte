@@ -126,10 +126,15 @@
   }
 
   /* What the switch added: its own row, in the switch's purple. */
+  /* One line, never wrapped (owner ruling, 2026-12-04): tighter tabs here,
+     and on a window too narrow for them the row scrolls sideways instead. */
   .advanced-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
     align-items: center;
-    justify-content: center;
-    padding: 4px 20px;
+    justify-content: safe center;
+    padding: 4px 16px;
     background: rgba(123, 95, 255, 0.14);
     border-top: 1px solid rgba(123, 95, 255, 0.45);
   }
@@ -155,6 +160,22 @@
     border-left: 1px solid rgba(123, 95, 255, 0.35);
     margin-left: 8px;
     padding-left: 8px;
+  }
+  .advanced-row .tab-group {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
+  .advanced-row .tab-group + .tab-group {
+    margin-left: 4px;
+    padding-left: 4px;
+  }
+  .advanced-row .tab {
+    padding: 0 10px;
+    letter-spacing: 0.05em;
+  }
+  .advanced-row .row-title {
+    flex-shrink: 0;
+    margin-right: 8px;
   }
 
   .tab {
