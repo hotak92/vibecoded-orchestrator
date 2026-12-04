@@ -12,7 +12,6 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import HomeToolCard from '$lib/components/HomeToolCard.svelte';
-  import MascotCircle from '$lib/components/MascotCircle.svelte';
   import { modules } from '$lib/stores/modules';
   import { storeCardView, storeEntries } from '$lib/store-catalog';
   import { DEFAULT_ACCENT, inkOn, mascotFor } from '$lib/mascots';
@@ -35,8 +34,6 @@
     }),
   );
 
-  const storeMascot = mascotFor('store');
-
   function openInModules() {
     void goto('/modules');
   }
@@ -49,7 +46,6 @@
 <div class="page">
   <div class="main-inner">
     <header class="store-head">
-      <MascotCircle image={storeMascot?.image ?? null} accent={storeMascot?.accent ?? null} name="Store" size={132} />
       <h1 class="visually-hidden">Store</h1>
     </header>
 

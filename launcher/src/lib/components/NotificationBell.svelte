@@ -13,6 +13,7 @@
   // need a duplicate re-scan" heads-up (kg-rescan-alerts.ts), where each
   // project gets its own scan button.
 
+  import { isOutsideClick } from '$lib/click-outside';
   import { notifications, errorCount, type ErrorNotification, type NotificationAction } from '$lib/stores/notifications';
   import { toast } from '$lib/stores/toast';
   import { invoke } from '$lib/tauri';
@@ -27,6 +28,12 @@
   type BellActionCommand = 'kg_check_duplicates';
 
   let open = $state(false);
+  let wrapEl = $state<HTMLDivElement | null>(null);
+
+  // Close on a click anywhere outside the bell and its panel (shared rule).
+  function handleClickOutside(e: MouseEvent) {
+    if (open && isOutsideClick(e, wrapEl)) open = false;
+  }
   let running = $state<Record<string, boolean>>({});
   const list = $derived($notifications);
   const count = $derived($errorCount);
@@ -72,7 +79,9 @@
   }
 </script>
 
-<div class="bell-wrap">
+<svelte:window onclick={handleClickOutside} />
+
+<div class="bell-wrap" bind:this={wrapEl}>
   <button
     class="bell-btn"
     class:has-errors={count > 0}

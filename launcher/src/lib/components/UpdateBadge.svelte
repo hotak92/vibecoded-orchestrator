@@ -16,6 +16,7 @@
   // `updater.runRestart()` / `updater.openPendingConflict()` via
   // `updater.perform(action)`.
 
+  import { isOutsideClick } from '$lib/click-outside';
   import { onMount } from 'svelte';
   import { orchestrator } from '$lib/stores/orchestrator';
   import { updater, badgeCopyFor } from '$lib/stores/updater';
@@ -79,14 +80,10 @@
   });
 
   function handleClickOutside(e: MouseEvent) {
-    if (popoverOpen && wrapperEl && !wrapperEl.contains(e.target as Node)) {
+    if (popoverOpen && isOutsideClick(e, wrapperEl)) {
       popoverOpen = false;
     }
-    if (
-      amberPopoverOpen &&
-      amberWrapperEl &&
-      !amberWrapperEl.contains(e.target as Node)
-    ) {
+    if (amberPopoverOpen && isOutsideClick(e, amberWrapperEl)) {
       amberPopoverOpen = false;
     }
   }

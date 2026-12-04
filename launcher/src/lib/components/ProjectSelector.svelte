@@ -8,6 +8,7 @@
   // - Rename / Delete are inline per-row actions; delete requires a typed
   //   confirmation.
 
+  import { isOutsideClick } from '$lib/click-outside';
   import { onMount } from 'svelte';
   import { nextFrame } from '$lib/dom-async';
   import { projects, selectedProject } from '$lib/stores/projects';
@@ -358,7 +359,7 @@
     // still closes the dropdown (its dispatch-time path never contained
     // wrapperEl) — strictly better than the isConnected bail, which left
     // the dropdown open in that case.
-    if (open && wrapperEl && !e.composedPath().includes(wrapperEl)) {
+    if (open && isOutsideClick(e, wrapperEl)) {
       open = false;
     }
   }

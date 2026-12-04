@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isOutsideClick } from '$lib/click-outside';
   import { auth, currentUser } from '$lib/stores/auth';
   import { license } from '$lib/stores/license';
   import { orchestrator } from '$lib/stores/orchestrator';
@@ -59,7 +60,7 @@
   }
 
   function handleClickOutside(e: MouseEvent) {
-    if (showUserMenu && menuWrapperEl && !menuWrapperEl.contains(e.target as Node)) {
+    if (showUserMenu && isOutsideClick(e, menuWrapperEl)) {
       showUserMenu = false;
     }
   }
