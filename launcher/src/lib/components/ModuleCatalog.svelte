@@ -245,7 +245,7 @@
     await loadEnableStates();
     // v0.2.101 (Q4): which tiles owe a DB-migration repair.
     void loadDbMigrationFailures();
-    // The host-wide panel (/preferences/modules) writes the SAME cascade and
+    // The host-wide panel (Preferences → Module defaults) writes the SAME cascade and
     // fires this event. Without the listener a tile left open in another view
     // would keep showing a provenance line that is no longer true.
     tauriListen<{ project_id: string; module_id: string; enabled: boolean }>(

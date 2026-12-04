@@ -3,18 +3,17 @@
   //
   // Preferences → General → Updates. Shows the installed version and
   // whether an update is pending, and runs the SAME store actions as the
-  // top-bar badge and the Updates page (`updater.manualCheck()`,
+  // top-bar badge and Update options (`updater.manualCheck()`,
   // `updater.perform(badgeCopyFor(...).action)`); no update logic lives here.
-  // Applying an update asks first, with the Updates page's own wording,
+  // Applying an update asks first, with Update options' own wording,
   // because it restarts the launcher. Everything else about updates stays
-  // one click away on Preferences → Updates.
+  // one click away in Preferences → Update options.
 
   import { goto } from '$app/navigation';
   import { orchestrator, renderCheck } from '$lib/stores/orchestrator';
   import { updater, badgeCopyFor } from '$lib/stores/updater';
   import { updateControlState } from '$lib/update-control';
-  import { updatesRowView } from './updates-row';
-  import LearnMore from '$lib/components/LearnMore.svelte';
+  import { updatesRowView } from './updates-row';  import LearnMore from '$lib/components/LearnMore.svelte';
 
   const orch = $derived($orchestrator);
   const upd = $derived($updater);
@@ -78,7 +77,7 @@
           {upd.checking ? 'Checking…' : 'Check now'}
         </button>
       {/if}
-      <button class="ur-btn" onclick={() => goto('/preferences/updates')}>All update options</button>
+      <button class="ur-btn" onclick={() => goto('/preferences?section=update-options', { replaceState: true, noScroll: true })}>All update options</button>
     </div>
   </div>
 

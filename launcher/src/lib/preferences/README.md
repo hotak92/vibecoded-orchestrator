@@ -9,9 +9,14 @@ read.
   budgeted at `PREF_EAGER_IPC_BUDGET` (8) and *measured* by `loaders.test.ts`
   against a counting mock — today: window prefs (1), embedding catalog +
   defaults (2), the two OpenAI-key event subscriptions (2) = 5.
-- **Lazy** entries (`eager: false`) run the first time their section scrolls
-  into view (`use:lazySection`, 200 px early), then only on an explicit reload
-  (a button, a save, `loaders.refresh(key)`).
+- **Lazy** entries (`eager: false`) run the first time their section is shown
+  (`use:lazySection`; the page shows one section at a time through
+  `SectionLayout`, so this is when the user opens that menu entry), then only
+  on an explicit reload (a button, a save, `loaders.refresh(key)`).
+
+The menu itself (groups, section ids, which are Advanced) is
+`prefs-sections.ts`; a new section needs an entry there and an
+`{:else if id === '…'}` branch in the page.
 - **Slow** entries (`slow: true`: the services probe, the Ollama tags fetch)
   must never be eager — the test pins it.
 

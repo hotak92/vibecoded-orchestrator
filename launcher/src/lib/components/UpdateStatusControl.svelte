@@ -55,8 +55,8 @@
   <button
     type="button"
     class="update-quiet update-postponed"
-    onclick={() => goto('/preferences/updates')}
-    title="An update is available and you chose Later. Open Preferences → Updates to install it."
+    onclick={() => goto('/preferences?section=update-options')}
+    title="An update is available and you chose Later. Open Preferences → Update options to install it."
   >
     Update postponed
   </button>

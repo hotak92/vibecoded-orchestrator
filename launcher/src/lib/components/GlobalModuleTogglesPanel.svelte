@@ -1,7 +1,7 @@
 <!--
   v0.2.52 V52-AD — Global (host-wide) module enable/disable panel.
 
-  Mount site: /preferences/modules route. Sibling to per-project Modules
+  Mount site: Preferences → Module defaults (/preferences?section=module-defaults). Sibling to per-project Modules
   panels that surface the per-project toggle. The two surfaces share the
   same underlying `module_settings` table (via migration 034's nullable
   project_id) and the same Tauri event channel

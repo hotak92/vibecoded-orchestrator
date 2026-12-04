@@ -333,7 +333,7 @@
     // launcher boot when rl_events has >= 500 rows AND the global RL
     // reranker toggle is still `false` (the install-time default).
     // We surface a toast with a navigate-CTA; the user clicks through
-    // to /preferences/modules to flip the toggle. The toast is one-
+    // to Preferences → Module defaults to flip the toggle. The toast is one-
     // shot (Toast store dedupes on `key`) so re-firing across boots
     // doesn't spam. Suppressed when the user has dismissed via
     // localStorage flag (set when they navigate from the toast).
@@ -353,7 +353,7 @@
         );
       } catch (e) {
         // Browser mode or transient hiccup — silent skip; the user can
-        // still navigate to /preferences/modules manually.
+        // still open Preferences → Module defaults manually.
         console.debug('[layout] rl-auto-enable subscription skipped:', e);
       }
     })();

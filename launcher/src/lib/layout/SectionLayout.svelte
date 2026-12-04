@@ -13,7 +13,7 @@
   import type { Snippet } from 'svelte';
   import { page } from '$app/state';
   import { replaceState } from '$app/navigation';
-  import { filterSections, resolveSection, sectionFromUrl, urlWithSection, type SectionGroup } from './section-nav';
+  import { filterSections, resolveSection, sectionFromUrl, sectionToAdopt, urlWithSection, type SectionGroup } from './section-nav';
 
   interface Props {
     groups: SectionGroup[];
@@ -48,6 +48,16 @@
   // included), so a parent reading `selected` never sees a stale id.
   $effect(() => {
     if (current !== selected) selected = current;
+  });
+
+  // A link or `goto` to this same page with another `?section=` (the page
+  // stays mounted) switches the section shown.
+  let lastUrlSection: string | null = null;
+  $effect(() => {
+    const fromUrl = syncUrl ? sectionFromUrl(page.url) : null;
+    const adopt = sectionToAdopt(lastUrlSection, fromUrl);
+    lastUrlSection = fromUrl;
+    if (adopt) selected = adopt;
   });
 
   function choose(id: string) {

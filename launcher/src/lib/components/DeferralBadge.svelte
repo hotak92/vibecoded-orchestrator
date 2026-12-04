@@ -68,7 +68,7 @@
 
   function openLedger() {
     popoverOpen = false;
-    void goto('/preferences/updates');
+    void goto('/preferences?section=update-options');
   }
 </script>
 

@@ -388,7 +388,7 @@
       </header>
       <p class="mm-meta">{convergenceEntry.detected}</p>
       <p class="mm-meta">
-        Full entry + Dismiss: Preferences → Updates → Pending actions.
+        Full entry + Dismiss: Preferences → Update options → Pending actions.
       </p>
     </article>
   {/if}

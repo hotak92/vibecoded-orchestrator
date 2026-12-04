@@ -56,7 +56,7 @@
       // the dashboard hides collections whose prefix doesn't map to a
       // currently-tracked project (data from since-deleted projects
       // stays in Weaviate but isn't visually cluttering this view).
-      // The advanced /preferences/weaviate-untracked route surfaces
+      // Preferences → Untracked Weaviate collections (advanced) surfaces
       // the full inventory.
       summaries = await invoke<CodegraphProjectSummary[]>('codegraph_list_projects', {
         projectId: acting.id,
