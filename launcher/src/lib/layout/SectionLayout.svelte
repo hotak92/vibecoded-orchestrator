@@ -1,0 +1,210 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<script lang="ts">
+  // Pattern A of the approved GUI mockup (2026-12-04): a left menu of
+  // grouped sections with a search box, and ONE section shown on the right.
+  // Used by every text-heavy page (Preferences, Services, project page,
+  // Secrets, glossary wiki) so they look and behave the same.
+  //
+  // The page owns the content: it renders the selected section through the
+  // `section` snippet (`{#snippet section(id)}{#if id === 'x'}...{/if}{/snippet}`).
+  // The selection is mirrored in the URL (`?section=<id>`, replaceState, no
+  // history spam) so a link can open the page on one section and a reload
+  // keeps it. Search, fallback and URL rules live in `section-nav.ts`.
+  import type { Snippet } from 'svelte';
+  import { page } from '$app/state';
+  import { replaceState } from '$app/navigation';
+  import { filterSections, resolveSection, sectionFromUrl, urlWithSection, type SectionGroup } from './section-nav';
+
+  interface Props {
+    groups: SectionGroup[];
+    /** Accessible name of the menu, e.g. "Preferences sections". */
+    label: string;
+    /** Placeholder of the search box; omit to hide the search. */
+    searchPlaceholder?: string;
+    /** Bindable: the section on screen. */
+    selected?: string | null;
+    /** Mirror the selection in `?section=` (default true). */
+    syncUrl?: boolean;
+    section: Snippet<[string]>;
+    /** Optional content above the menu (e.g. a mascot or a summary). */
+    menuTop?: Snippet;
+  }
+
+  let {
+    groups,
+    label,
+    searchPlaceholder,
+    selected = $bindable(null),
+    syncUrl = true,
+    section,
+    menuTop,
+  }: Props = $props();
+
+  let query = $state('');
+  const shown = $derived(filterSections(groups, query));
+  const current = $derived(resolveSection(groups, selected ?? (syncUrl ? sectionFromUrl(page.url) : null)));
+
+  // Keep the bindable in step with what is actually on screen (fallback
+  // included), so a parent reading `selected` never sees a stale id.
+  $effect(() => {
+    if (current !== selected) selected = current;
+  });
+
+  function choose(id: string) {
+    selected = id;
+    if (syncUrl) {
+      try {
+        replaceState(urlWithSection(page.url, id), page.state);
+      } catch {
+        // Before the router is ready replaceState throws; the in-memory
+        // selection still works, only the URL is not updated.
+      }
+    }
+  }
+
+  function onKey(e: KeyboardEvent, ids: string[], idx: number) {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const next = ids[(idx + (e.key === 'ArrowDown' ? 1 : ids.length - 1)) % ids.length];
+    choose(next);
+    (document.getElementById(`secnav-${next}`) as HTMLElement | null)?.focus();
+  }
+
+  const flatIds = $derived(shown.flatMap((g) => g.items.map((i) => i.id)));
+</script>
+
+<div class="section-layout">
+  <nav class="sl-menu" aria-label={label}>
+    {#if menuTop}{@render menuTop()}{/if}
+    {#if searchPlaceholder}
+      <input class="sl-search" type="search" placeholder={searchPlaceholder} bind:value={query} aria-label={searchPlaceholder} />
+    {/if}
+    {#each shown as group (group.label)}
+      <div class="sl-group" class:advanced={group.advanced}>{group.label}</div>
+      {#each group.items as item (item.id)}
+        <button
+          id={`secnav-${item.id}`}
+          type="button"
+          class="sl-item"
+          class:on={item.id === current}
+          class:advanced={item.advanced}
+          aria-current={item.id === current ? 'page' : undefined}
+          onclick={() => choose(item.id)}
+          onkeydown={(e) => onKey(e, flatIds, flatIds.indexOf(item.id))}
+        >
+          <span class="sl-label">{item.label}</span>
+          {#if item.dot}<span class="sl-dot {item.dot}" aria-label={item.dot === 'ok' ? 'healthy' : item.dot === 'warn' ? 'needs attention' : 'error'}></span>{/if}
+        </button>
+      {/each}
+    {:else}
+      <p class="sl-empty">Nothing matches “{query}”.</p>
+    {/each}
+  </nav>
+  <div class="sl-detail">
+    {#if current}{@render section(current)}{/if}
+  </div>
+</div>
+
+<style>
+  .section-layout {
+    display: grid;
+    grid-template-columns: minmax(220px, 270px) minmax(0, 1fr);
+    gap: 18px;
+    align-items: start;
+  }
+  .sl-menu {
+    position: sticky;
+    top: 12px;
+    max-height: calc(100vh - 220px);
+    overflow-y: auto;
+    padding: 10px;
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.03);
+  }
+  .sl-search {
+    width: 100%;
+    box-sizing: border-box;
+    margin-bottom: 6px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border);
+    background: rgba(0, 0, 0, 0.25);
+    color: var(--color-text);
+    font: inherit;
+    font-size: 13px;
+  }
+  .sl-group {
+    margin: 12px 8px 6px;
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--color-mid);
+  }
+  .sl-group.advanced {
+    color: #c9bcff;
+  }
+  .sl-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    border: none;
+    border-radius: 8px;
+    background: none;
+    color: var(--color-mid);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .sl-item:hover {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--color-text);
+  }
+  .sl-item.on {
+    background: rgba(var(--color-teal-rgb), 0.12);
+    color: var(--color-text);
+    box-shadow: inset 3px 0 0 var(--color-teal);
+  }
+  .sl-item.advanced .sl-label {
+    color: #c9bcff;
+  }
+  .sl-dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--color-teal);
+  }
+  .sl-dot.warn {
+    background: #ffc857;
+  }
+  .sl-dot.error {
+    background: #ff5d73;
+  }
+  .sl-empty {
+    margin: 10px 8px;
+    font-size: 12px;
+    color: var(--color-mid);
+  }
+  .sl-detail {
+    min-width: 0;
+    padding: 20px;
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.03);
+  }
+  @media (max-width: 860px) {
+    .section-layout {
+      grid-template-columns: 1fr;
+    }
+    .sl-menu {
+      position: static;
+      max-height: none;
+    }
+  }
+</style>
