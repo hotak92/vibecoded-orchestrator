@@ -657,19 +657,6 @@
                   </span>
                 </button>
                 <div class="row-actions">
-                  <!-- Open: go into the project's page (owner ruling
-                       2026-12-04, option A). Clicking the row itself only
-                       switches the active project and keeps the page. -->
-                  <button
-                    class="row-action row-action-open"
-                    title="Open project page"
-                    aria-label="Open {p.name}"
-                    onclick={() => handleOpen(p.id)}
-                  >
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                      <path d="M5 12h14"/><path d="M13 6l6 6-6 6"/>
-                    </svg>
-                  </button>
                 {#if !isOrchestratorRoot}
                     <button class="row-action" title="Rename" onclick={() => startRename(p)}>
                       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -689,6 +676,21 @@
                     </button>
                 {/if}
                 </div>
+                <!-- Open: go into the project's page (owner ruling
+                     2026-12-04, option A). A tall zone on the right of the
+                     row (owner asked for a bigger target); clicking the
+                     rest of the row only switches the active project. -->
+                <button
+                  class="row-open"
+                  title="Open project page"
+                  aria-label="Open {p.name}"
+                  onclick={() => handleOpen(p.id)}
+                >
+                  <span class="row-open-label">Open</span>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M5 12h14"/><path d="M13 6l6 6-6 6"/>
+                  </svg>
+                </button>
               {/if}
             </div>
           {/each}
@@ -1162,8 +1164,29 @@
     color: var(--color-muted);
     cursor: pointer;
   }
-  .row-action-open {
+  .row-open {
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 76px;
+    margin-left: 4px;
+    padding: 0 12px;
+    border: none;
+    border-left: 1px solid var(--color-border);
+    border-radius: 0 6px 6px 0;
+    background: rgba(var(--color-teal-rgb), 0.08);
     color: var(--color-teal);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .row-open:hover,
+  .row-open:focus-visible {
+    background: rgba(var(--color-teal-rgb), 0.2);
+    color: #ffffff;
   }
   .row-action:hover {
     color: var(--color-text);
