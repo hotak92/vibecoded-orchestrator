@@ -55,6 +55,9 @@
   import OrchestratorUntrackedCollisionModal from '$lib/components/OrchestratorUntrackedCollisionModal.svelte';
   import OrchestratorAutostashPopModal from '$lib/components/OrchestratorAutostashPopModal.svelte';
   import { updater } from '$lib/stores/updater';
+  // After an orchestrator update: "N projects still use the previous VCO
+  // files" + one-click update of the stale ones (reuses Update all).
+  import PostUpdateProjectsPrompt from '$lib/components/PostUpdateProjectsPrompt.svelte';
   import InstallWizard from '$lib/components/InstallWizard.svelte';
   import McpDashboard from '$lib/components/McpDashboard.svelte';
   import OnboardingWizard from '$lib/components/OnboardingWizard.svelte';
@@ -550,6 +553,10 @@
       onClose={() => updater.dismissAutostashPop()}
     />
   {/if}
+  <!-- Shown once after an orchestrator update completes (also on the next
+       launch after an update that relaunched the launcher) when the bundle
+       census proves projects stale. Rules: `$lib/post-update-projects.ts`. -->
+  <PostUpdateProjectsPrompt />
   <ChangelogModal bind:open={showChangelog} />
   <ExternalServicesDialog />
   <NoContainerRuntimeDialog />
