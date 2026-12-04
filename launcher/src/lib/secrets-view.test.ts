@@ -1,10 +1,69 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, it, expect } from 'vitest';
-import { SECRET_STEPS, filterSecretsByKey } from './secrets-view';
+import {
+  SECRET_STEPS,
+  SECRETS_WIDE_MIN_PX,
+  filterSecretsByKey,
+  isSecretStep,
+  isWideSecretsLayout,
+  labelWithCount,
+  secretSectionGroups,
+} from './secrets-view';
 
 describe('SECRET_STEPS', () => {
   it('lists the three steps in order', () => {
     expect(SECRET_STEPS.map((s) => s.id)).toEqual(['keys', 'cross', 'import']);
+  });
+});
+
+describe('isSecretStep', () => {
+  it('accepts the three step ids', () => {
+    for (const id of ['keys', 'cross', 'import']) expect(isSecretStep(id)).toBe(true);
+  });
+  it('rejects anything else (stale ?section= values, null)', () => {
+    for (const v of ['Keys', 'grants', '', null, undefined, 3]) expect(isSecretStep(v)).toBe(false);
+  });
+});
+
+describe('isWideSecretsLayout', () => {
+  it('is wide from the threshold up', () => {
+    expect(isWideSecretsLayout(SECRETS_WIDE_MIN_PX)).toBe(true);
+    expect(isWideSecretsLayout(1600)).toBe(true);
+  });
+  it('is narrow below it (and before the width is known)', () => {
+    expect(isWideSecretsLayout(SECRETS_WIDE_MIN_PX - 1)).toBe(false);
+    expect(isWideSecretsLayout(0)).toBe(false);
+  });
+});
+
+describe('labelWithCount', () => {
+  it('appends a known count, zero included', () => {
+    expect(labelWithCount('Keys', 4)).toBe('Keys (4)');
+    expect(labelWithCount('Keys', 0)).toBe('Keys (0)');
+  });
+  it('keeps the bare label when the count is unknown', () => {
+    expect(labelWithCount('Keys', null)).toBe('Keys');
+    expect(labelWithCount('Keys', undefined)).toBe('Keys');
+  });
+});
+
+describe('secretSectionGroups', () => {
+  it('one group with the three steps, bare labels when nothing is loaded', () => {
+    const g = secretSectionGroups();
+    expect(g).toHaveLength(1);
+    expect(g[0].items.map((i) => [i.id, i.label, i.dot])).toEqual([
+      ['keys', 'Keys', null],
+      ['cross', 'Cross-project access', null],
+      ['import', 'Import existing', null],
+    ]);
+  });
+  it('shows the counts it is given and a warn dot on Keys only when asked', () => {
+    const g = secretSectionGroups({ keys: 7, grants: 2, keysAttention: true });
+    expect(g[0].items.map((i) => [i.id, i.label, i.dot])).toEqual([
+      ['keys', 'Keys (7)', 'warn'],
+      ['cross', 'Cross-project access (2)', null],
+      ['import', 'Import existing', null],
+    ]);
   });
 });
 

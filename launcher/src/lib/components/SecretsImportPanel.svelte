@@ -100,10 +100,13 @@
   <header>
     <div>
       <h3>Import existing secrets</h3>
-      <p class="sub">
-        Keys found on disk in the canonical places. Importing reads the value
-        from disk and stores it in the OS keychain; the launcher never shows it.
-      </p>
+      <details class="why">
+        <summary>Learn more</summary>
+        <p class="sub">
+          Keys found on disk in the canonical places. Importing reads the value
+          from disk and stores it in the OS keychain; the launcher never shows it.
+        </p>
+      </details>
     </div>
     <button class="btn" on:click={refresh} disabled={loading}>Refresh</button>
   </header>
@@ -167,9 +170,11 @@
   h3 { margin: 0 0 4px; font-size: 15px; color: var(--color-text); }
   h4 { margin: 6px 0 0; font-size: 13px; color: var(--color-text); }
   .sub { margin: 0; font-size: 12px; color: var(--color-mid); }
-  .rows { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+  .why summary { cursor: pointer; font-size: 11.5px; color: var(--color-teal); width: fit-content; }
+  .why .sub { margin-top: 4px; }
+  .rows { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
   .rows li {
-    padding: 10px 12px;
+    padding: 6px 12px;
     border: 1px solid var(--color-border);
     border-radius: 10px;
     background: rgba(255, 255, 255, 0.03);

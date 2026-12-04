@@ -1,16 +1,67 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Pure rules behind the Secrets panel layout (approved GUI mockup,
-// 2026-12-04): the three steps and the key filter. Tested in
-// `secrets-view.test.ts`. Presence/badge rules stay in `stores/secrets.ts`.
+// 2026-12-04): the three steps, the left-menu entries built from them, the
+// wide/narrow switch and the key filter. Tested in `secrets-view.test.ts`.
+// Presence/badge rules stay in `stores/secrets.ts`.
+
+import type { SectionGroup } from './layout/section-nav';
 
 export type SecretStep = 'keys' | 'cross' | 'import';
 
-export const SECRET_STEPS: { id: SecretStep; title: string; hint: string }[] = [
-  { id: 'keys', title: '1 · Keys', hint: 'View, add and edit secrets' },
-  { id: 'cross', title: '2 · Cross-project access', hint: 'Let another project read a key' },
-  { id: 'import', title: '3 · Import existing', hint: 'Bring in keys already on disk' },
+export const SECRET_STEPS: { id: SecretStep; label: string; title: string; hint: string }[] = [
+  { id: 'keys', label: 'Keys', title: '1 · Keys', hint: 'View, add and edit secrets' },
+  { id: 'cross', label: 'Cross-project access', title: '2 · Cross-project access', hint: 'Let another project read a key' },
+  { id: 'import', label: 'Import existing', title: '3 · Import existing', hint: 'Bring in keys already on disk' },
 ];
+
+export function isSecretStep(v: unknown): v is SecretStep {
+  return SECRET_STEPS.some((s) => s.id === v);
+}
+
+/** Viewport width (px) from which the panel widens past the page column and
+ *  shows the add/edit form as a column beside the key list. Below it the
+ *  panel stays in the page column and the form opens in a drawer. */
+export const SECRETS_WIDE_MIN_PX = 1100;
+
+export function isWideSecretsLayout(viewportWidth: number): boolean {
+  return viewportWidth >= SECRETS_WIDE_MIN_PX;
+}
+
+/** `Keys (3)`; the bare label when the count is not known. */
+export function labelWithCount(label: string, count: number | null | undefined): string {
+  return typeof count === 'number' && count >= 0 ? `${label} (${count})` : label;
+}
+
+export interface SecretSectionCounts {
+  /** Keys listed for the scope (and project) on screen; null = not loaded. */
+  keys?: number | null;
+  /** Grants issued + received by the picked project; null = not loaded. */
+  grants?: number | null;
+  /** A key on screen needs a look (store unreadable, copies differ). */
+  keysAttention?: boolean;
+}
+
+/** The left-menu entries of the Secrets page (SectionLayout groups): the
+ *  three steps in order, with a count where the panel already has it. */
+export function secretSectionGroups(counts: SecretSectionCounts = {}): SectionGroup[] {
+  return [
+    {
+      label: 'Secrets',
+      items: SECRET_STEPS.map((s) => ({
+        id: s.id,
+        label:
+          s.id === 'keys'
+            ? labelWithCount(s.label, counts.keys)
+            : s.id === 'cross'
+              ? labelWithCount(s.label, counts.grants)
+              : s.label,
+        keywords: [s.hint],
+        dot: s.id === 'keys' && counts.keysAttention ? ('warn' as const) : null,
+      })),
+    },
+  ];
+}
 
 /** Rows whose KEY name contains every word of `query` (case-insensitive).
  *  Only the name is matched: values are never part of a filter. */

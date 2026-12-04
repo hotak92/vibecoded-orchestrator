@@ -36,7 +36,7 @@
   //  implementation detail for v0.1.x. Listing entries flattens the
   //  visual grouping and keys solely by KEY name.
 
-  import { onMount } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import {
     secrets,
     lifecycleOf,
@@ -59,13 +59,28 @@
   } from '$lib/stores/secret-grants';
   import DetailsDrawer from './DetailsDrawer.svelte';
   import SecretsImportPanel from './SecretsImportPanel.svelte';
-  import { SECRET_STEPS, filterSecretsByKey, type SecretStep } from '$lib/secrets-view';
+  import SectionLayout from '$lib/layout/SectionLayout.svelte';
+  import {
+    filterSecretsByKey,
+    isSecretStep,
+    isWideSecretsLayout,
+    secretSectionGroups,
+    type SecretStep,
+  } from '$lib/secrets-view';
 
-  // ─── Layout (approved GUI mockup, 2026-12-04) ────────────────────
-  //  Three steps as tabs: 1 Keys (one row per key with its status
-  //  badge; add and edit open in a side drawer), 2 Cross-project access
-  //  (per-project grants), 3 Import existing (SecretsImportPanel).
-  let step = $state<SecretStep>('keys');
+  // ─── Layout (approved GUI mockup, 2026-12-04, owner feedback same day) ─
+  //  Three steps as a left menu (shared SectionLayout, pattern A; the
+  //  selection is mirrored in `?section=`): 1 Keys (one compact row per
+  //  key with its status badge), 2 Cross-project access (per-project
+  //  grants), 3 Import existing (SecretsImportPanel).
+  //  Wide windows (>= SECRETS_WIDE_MIN_PX): the panel widens past the
+  //  page's narrow column and add/edit is a column BESIDE the key list, so
+  //  it never covers the rows' buttons. Narrow windows: the panel stays in
+  //  the column and add/edit opens in the side drawer.
+  let sectionSel = $state<string | null>(null);
+  const step = $derived<SecretStep>(isSecretStep(sectionSel) ? sectionSel : 'keys');
+  let viewportWidth = $state(typeof window !== 'undefined' ? window.innerWidth : 0);
+  const wide = $derived(isWideSecretsLayout(viewportWidth));
   let keyFilter = $state('');
   let adding = $state(false);
 
@@ -170,12 +185,43 @@
     editShowValue = false;
   }
 
+  // Runs the side effects of a step change (menu click, or a link /
+  // reload carrying ?section=). Not called for the step already shown.
   function goStep(s: SecretStep) {
-    step = s;
     // Grants exist for per-project secrets only, and the grant list loads
     // for the per-project scope (see the grants $effect below).
     if (s === 'cross') scope = 'per_project';
     if (s !== 'keys') closeDrawer();
+  }
+
+  let lastStep: SecretStep = 'keys';
+  $effect(() => {
+    const s = step;
+    if (s === lastStep) return;
+    lastStep = s;
+    untrack(() => goStep(s));
+  });
+
+  // Wide layout: the form column has no X button that grabs focus like the
+  // drawer does, so move focus to the form's first field when it opens or
+  // switches to another key.
+  $effect(() => {
+    const key = adding ? '__add__' : editingKey;
+    if (!wide || !drawerOpen || key === null) return;
+    void tick().then(() => {
+      const el = document.querySelector<HTMLInputElement>(
+        adding ? '.sp-form-col input[type="text"]' : '#secret-edit-value',
+      );
+      el?.focus({ preventScroll: true });
+    });
+  });
+
+  // Escape closes the form column, like the drawer does on narrow windows
+  // (the drawer handles its own Escape; the Remove dialog keeps its own).
+  function onFormColumnKeydown(e: KeyboardEvent) {
+    if (!wide || !drawerOpen || removeConfirm || e.defaultPrevented || e.key !== 'Escape') return;
+    e.preventDefault();
+    closeDrawer();
   }
 
   // Seed the store with the orchestrator-tier license key so users
@@ -557,6 +603,21 @@
     }
   }
 
+  // Left-menu entries with the counts the panel already holds: keys listed
+  // for the scope on screen, and the picked project's grants once loaded.
+  const sectionGroups = $derived(
+    secretSectionGroups({
+      keys: scope === 'per_project' && !formProjectId ? null : visibleEntries.length,
+      grants:
+        formProjectId && scope === 'per_project' && !grantsLoading && !grantsError
+          ? grants.issued.length + grants.received.length
+          : null,
+      keysAttention: visibleEntries.some(
+        (e) => badgeOf(e) === 'unknown' || e.values_diverge === true,
+      ),
+    }),
+  );
+
   // Human-friendly project label for a grant row's project id.
   function projectLabel(id: string): string {
     const p = allProjects.find((x) => x.id === id);
@@ -564,36 +625,11 @@
   }
 </script>
 
-<div class="secrets-panel">
-  <!-- Page mascot (approved GUI mockup): the secrets illustration in a
-       132 px circle with the secrets accent (#E8B923). -->
-  <div class="sp-mascot" aria-hidden="true">
-    <img src="/mascot/secrets.webp" alt="" width="132" height="132" />
-  </div>
-  <h3 class="section-title">Secrets</h3>
-  <p class="section-desc">
-    Keys and tokens used by orchestrator modules. Values are stored in the OS
-    keychain — never in plain files.
-  </p>
+<svelte:window bind:innerWidth={viewportWidth} onkeydown={onFormColumnKeydown} />
 
-  <!-- Three steps (approved GUI mockup, 2026-12-04). -->
-  <div class="sp-steps" role="tablist" aria-label="Secrets steps">
-    {#each SECRET_STEPS as st (st.id)}
-      <button
-        type="button"
-        role="tab"
-        class="sp-step"
-        class:on={step === st.id}
-        aria-selected={step === st.id}
-        onclick={() => goStep(st.id)}
-      >
-        <b>{st.title}</b>{st.hint}
-      </button>
-    {/each}
-  </div>
-
-  <!-- Per-project: project dropdown selector + refresh (Keys step on the
-       per-project scope, and the Cross-project access step). -->
+<div class="secrets-panel" class:wide>
+  <!-- Per-project: project dropdown selector + refresh (Keys section on the
+       per-project scope, and the Cross-project access section). -->
   {#snippet projectPicker()}
     <div class="project-picker">
       <label for="secrets-project-picker" class="project-picker-label">Project</label>
@@ -625,468 +661,10 @@
     </div>
   {/snippet}
 
-  <!-- Host of the add/edit drawer (DetailsDrawer is absolutely placed). -->
-  <div class="sp-body">
-  {#if step === 'keys'}
-    <div class="keys-toolbar">
-      <!-- Scope toggle. Note `disabled={!project}` was removed for shared:
-           shared is per-USER (not per-project), so it's always usable. -->
-      <div class="scope-toggle">
-        <button
-          class="scope-btn"
-          class:active={scope === 'per_project'}
-          onclick={() => (scope = 'per_project')}
-        >
-          Per-project
-        </button>
-        <button
-          class="scope-btn"
-          class:active={scope === 'shared'}
-          onclick={() => (scope = 'shared')}
-        >
-          Shared (this user)
-        </button>
-        <button
-          class="scope-btn"
-          class:active={scope === 'global'}
-          onclick={() => (scope = 'global')}
-        >
-          Global (this machine)
-        </button>
-      </div>
-      {#if scope === 'per_project'}{@render projectPicker()}{/if}
-      <span class="sp-spacer"></span>
-      <input
-        type="search"
-        class="form-input form-input-sm keys-filter"
-        placeholder="Filter keys"
-        aria-label="Filter keys by name"
-        bind:value={keyFilter}
-        autocomplete="off"
-      />
-      <button
-        type="button"
-        class="btn-3d btn-3d-primary btn-3d-sm"
-        onclick={openAdd}
-        disabled={scope === 'per_project' && !formProjectId}
-      >
-        + Add secret
-      </button>
-    </div>
-
-    <!-- Scope description: explain semantics so the user knows what
-         lifetime each tab implies.
-         Subagent G (2026-05-08): per-project tab gets an extra line
-         calling out the env-var auto-emission contract. Closes the "GUI
-         says secret is set, but I can't actually use it" gap from the
-         user's perspective — they now understand that adding a key here
-         makes it appear as $KEY in their next Claude Code session for
-         that project. -->
-    <p class="scope-desc">
-      {#if scope === 'per_project'}
-        Tied to a specific project. Visible only to modules running in that project's context.
-        Auto-emitted as <code>$KEY</code> env vars in the project's Claude Code session
-        (no session restart needed).
-      {:else if scope === 'shared'}
-        Shared across <em>all</em> of your projects. Not visible to other users on this machine.
-      {:else}
-        Machine-wide. Visible to all users and all projects on this machine.
-      {/if}
-    </p>
-
-  {#if scope === 'per_project' && !formProjectId}
-    <div class="empty">
-      <p class="empty-text">Pick a project above to view or add per-project secrets.</p>
-    </div>
-  {:else}
-    <!-- Existing entries: one row per KEY, no module-id grouping. -->
-    {#if visibleEntries.length === 0}
-      <div class="empty">
-        <p class="empty-text">No secrets registered for this scope yet.</p>
-      </div>
-    {:else if shownEntries.length === 0}
-      <div class="empty">
-        <p class="empty-text">No key matches “{keyFilter}”.</p>
-      </div>
-    {:else}
-      <div class="entries-list">
-        {#each shownEntries as entry (entryDomKey(entry))}
-          {@const lifecycle = lifecycleOf(entry)}
-          {@const badge = badgeOf(entry)}
-          <div class="entry-row" class:row-inactive={lifecycle === 'inactive'} class:row-editing={editingKey === entryDomKey(entry)}>
-            <div class="entry-info">
-              <span class="entry-key mono">{entry.key}</span>
-              <span class="entry-meta">
-                <!-- Presence badge (v0.3.0). Derived from BOTH sanctioned
-                     stores, not from the keychain alone:
-                       set        → keychain has it and readers are ungated
-                       unset      → keychain has it, paused (value preserved)
-                       file store → no keychain entry, but this row's own
-                                    $VCT_SECRETS_DIR namespace holds it —
-                                    so `vct`, `agent_secrets.get` and
-                                    `vct_secrets_resolve.sh` all resolve it
-                       shared file→ neither the keychain nor
-                                    projects/<NAME>/ has it, but shared/
-                                    does, which is where the resolvers look
-                                    NEXT — so it still resolves, from a copy
-                                    other projects share
-                       unknown    → a store could not be read (locked
-                                    keychain / unreadable directory)
-                       not set    → no sanctioned store serves it
-                     Pre-v0.3.0 the badge read only the keychain, so the
-                     "file store" case printed "not set" for keys that
-                     worked — and users re-typed them here, forking the
-                     value across two stores exactly as CLAUDE.md warns. -->
-                {#if badge === 'set'}
-                  <span class="badge badge-set">set</span>
-                {:else if badge === 'unset'}
-                  <!-- Only reachable once BOTH tier-2 legs are known ABSENT.
-                       The resolvers fall through to the file store on
-                       `key_not_active` (and, since v0.2.101, on the
-                       distinct `key_paused`), so a paused key with a file
-                       copy still resolves and badges as the store that
-                       serves it — this branch is the case where nothing
-                       does. -->
-                  <span class="badge badge-inactive" title="Value preserved in the keychain, and readers are gated until you Reactivate. No file-store copy serves this key either, so every consumer currently sees it as unset.">unset</span>
-                {:else if badge === 'shared-opted-out'}
-                  <!-- The value is there; this project has opted out of the
-                       shared tier, so it does not reach here. Neither "set"
-                       (no consumer in this project gets it) nor "not set"
-                       (it exists, and one checkbox brings it back), and the
-                       remedy is neither Reactivate nor re-entering it. -->
-                  <span
-                    class="badge badge-shared-opted-out"
-                    title={`"Disable shared secrets for this project" is on for the project this view is showing${formProjectId ? ` (${formProjectId})` : ''}, so it does not read the shared tier at all — whatever the shared keychain bucket and ~/.vct-secrets/shared/ hold does not reach it. Nothing is paused and nothing needs re-entering: clear that checkbox in the project's Secret references tab and the key resolves again. Other projects are unaffected, and per-project and global secrets are untouched by the toggle.`}
-                  >
-                    not read here
-                  </span>
-                {:else if badge === 'file-store'}
-                  <span
-                    class="badge badge-file-store"
-                    title={`No keychain entry, but this key RESOLVES from the file store${entry.file_store_path ? ` at ${entry.file_store_path}` : ''}. vct, agent_secrets.get and vct_secrets_resolve.sh all read it. Saving here would create a SECOND copy in the keychain, which takes precedence and can then drift from the file — edit the file with 'vct set' instead unless you mean to migrate it.`}
-                  >
-                    set — file store
-                  </span>
-                {:else if badge === 'shared-file-store'}
-                  <!-- The tier-2 fall-through. A DISTINCT badge from
-                       "file store" on purpose: the copy is not this
-                       project's own, so deleting it hits every project
-                       that leans on it, and the per-project
-                       "Disable shared secrets" toggle takes it away. -->
-                  <span
-                    class="badge badge-shared-file-store"
-                    title={`No keychain entry and nothing in this project's own file-store namespace, but this key RESOLVES from the SHARED file store${entry.shared_file_store_path ? ` at ${entry.shared_file_store_path}` : ''} — the next place vct, agent_secrets.get and vct_secrets_resolve.sh look. That copy is shared with every other project on this machine: deleting it breaks them too, and turning on "Disable shared secrets" for this project stops it reaching this one.`}
-                  >
-                    set — shared file store
-                  </span>
-                {:else if badge === 'unknown'}
-                  <span
-                    class="badge badge-unknown"
-                    title="Could not read one of the stores (a locked OS keychain, or an unreadable ~/.vct-secrets). This is NOT the same as 'not set' — unlock the keychain or open the launcher and refresh before assuming the key is missing."
-                  >
-                    unknown
-                  </span>
-                {:else}
-                  <span class="badge badge-unset">not set</span>
-                {/if}
-                {#if isForked(entry)}
-                  <span
-                    class="badge"
-                    class:badge-shadow-loser={entry.values_diverge === true}
-                    class:badge-shadow-winner={entry.values_diverge !== true}
-                    title={entry.values_diverge === true
-                      ? `The keychain copy and the file-store copy${entry.file_store_path ? ` (${entry.file_store_path})` : ''} hold DIFFERENT values. The keychain wins at runtime (tier 1); the file copy is dead weight that will confuse the next reader. Reconcile them, or delete the one you do not want.`
-                      : `This key exists in BOTH the keychain and the file store${entry.file_store_path ? ` (${entry.file_store_path})` : ''}. They agree right now. Updating here changes only the keychain copy, so they will drift the moment you edit either one.`}
-                  >
-                    {entry.values_diverge === true ? '⚠ copies differ' : '⚠ also in file store'}
-                  </span>
-                {/if}
-                {#if badge === 'set' && entry.preview}
-                  <span class="entry-preview mono">{entry.preview}</span>
-                {:else if badge === 'set' && entry.sensitive}
-                  <span class="entry-preview mono">••••••••</span>
-                {/if}
-                {#if entry.sensitive}
-                  <span class="badge-hint">sensitive</span>
-                {/if}
-                <!-- 0.2.x backlog #3: shared-tab key-collision badge.
-                     Renders on EVERY row of a collision'd KEY, both the
-                     winner and the shadowed losers. Tooltip explains the
-                     resolver's `per_project > shared > global` precedence
-                     so the user sees which value is in effect at runtime. -->
-                {#if entry.is_shadowed}
-                  <!-- v0.3.0: the precedence sentence names the winning
-                       STORE too. Tier 1 (keychain) is exhausted across all
-                       three scopes before tier 2 (the file store) is
-                       consulted at all, so "the shared value wins" means
-                       something different depending on which store holds
-                       it — and the scope name alone could not say which. -->
-                  {#if entry.scope === entry.winning_scope}
-                    <span
-                      class="badge badge-shadow-winner"
-                      title={`This entry's value wins${entry.winning_store === 'file_store' ? ', from the file store' : ''}. The same KEY also exists at: ${shadowOtherScopes(entry).join(', ')}. Resolver precedence: keychain (per_project > shared > global), then the file store (projects/<NAME> > shared).`}
-                    >
-                      ⚠ shadows {shadowOtherScopes(entry).join(' + ')}
-                    </span>
-                  {:else}
-                    <span
-                      class="badge badge-shadow-loser"
-                      title={`Shadowed by the ${formatScope(entry.winning_scope)} value${entry.winning_store === 'file_store' ? ' in the file store' : ' in the keychain'} for this project. Resolver precedence: keychain (per_project > shared > global), then the file store (projects/<NAME> > shared).`}
-                    >
-                      ⚠ shadowed by {formatScope(entry.winning_scope)}
-                    </span>
-                  {/if}
-                {/if}
-              </span>
-            </div>
-            <div class="entry-actions">
-              {#if lifecycle === 'inactive'}
-                <!-- Inactive: one-click Reactivate (no value-input row).
-                     The value is still in the keychain from before Unset
-                     so we just flip the active flag. "Set as new value"
-                     is the escape hatch when the user wants to replace
-                     the saved value while currently paused. -->
-                <button
-                  class="btn-3d btn-3d-primary btn-3d-sm"
-                  onclick={() => handleReactivate(entry)}
-                  title="Re-activate using the saved value. No re-entry required."
-                  disabled={busy}
-                >
-                  Reactivate
-                </button>
-                <button
-                  class="btn-3d btn-3d-ghost btn-3d-sm"
-                  onclick={() => startEdit(entry)}
-                  title="Replace the saved value with a new one (keeps the entry; sets active)."
-                  disabled={busy}
-                >
-                  Set as new value
-                </button>
-                <!-- v0.3.0: Remove deletes the KEYCHAIN entry and the
-                     launcher's row. It cannot delete a file in
-                     $VCT_SECRETS_DIR — that file is the user's, written by
-                     `vct set`. So a row that exists ONLY because of such a
-                     file gets no Remove button: offering one would claim a
-                     removal that never happens, and the key would keep
-                     resolving afterwards. -->
-                {#if entry.has_launcher_row}
-                  <button
-                    class="btn-3d btn-3d-ghost btn-3d-sm danger"
-                    onclick={() => (removeConfirm = entry)}
-                    title="Drop this entry from the registry entirely (forgets the entry exists, deletes from keychain)."
-                    disabled={busy}
-                  >
-                    Remove
-                  </button>
-                {:else}
-                  <span
-                    class="badge-hint"
-                    title={`This entry exists only as a file${entry.file_store_path ? ` at ${entry.file_store_path}` : ''}, which the launcher does not own and will not delete. Remove it with 'vct revoke' if you want it gone.`}
-                  >
-                    file-store only
-                  </span>
-                {/if}
-              {:else}
-                <!-- Active or Empty: classic flow. The button label
-                     swaps between Update and Set based on whether the
-                     keychain has a value. Unset only appears when there
-                     is something to pause. -->
-                <!-- v0.3.0: on a row that already RESOLVES from a file,
-                     this button is the exact click that creates the
-                     divergent copy CLAUDE.md warns about — it writes the
-                     KEYCHAIN, leaving the file untouched and outranked.
-                     Say so in the tooltip rather than letting the user
-                     discover it later. Both file-backed badges qualify:
-                     the shared one even more so, since the copy the
-                     keychain entry starts shadowing is one other projects
-                     also read. -->
-                <button
-                  class="btn-3d btn-3d-primary btn-3d-sm"
-                  onclick={() => startEdit(entry)}
-                  title={badge === 'file-store' || badge === 'shared-file-store'
-                    ? `Writes a keychain entry for ${entry.key}. The ${badge === 'shared-file-store' ? 'SHARED ' : ''}file-store copy${(entry.file_store_path ?? entry.shared_file_store_path) ? ` at ${entry.file_store_path ?? entry.shared_file_store_path}` : ''} is NOT replaced or removed — you will have two copies, the keychain one will win here, and they can drift.${badge === 'shared-file-store' ? ' Every other project keeps reading the shared file, so the two will diverge silently.' : ''} To change the value in place, edit the file with 'vct set' instead.`
-                    : lifecycle === 'active'
-                      ? 'Update the stored value'
-                      : 'Set a value'}
-                >
-                  {lifecycle === 'active' ? 'Update' : 'Set'}
-                </button>
-                {#if lifecycle === 'active'}
-                  <button
-                    class="btn-3d btn-3d-ghost btn-3d-sm"
-                    onclick={() => handleUnset(entry)}
-                    title="Mark inactive. The value stays securely in your OS keychain but readers won't see it. Use to rotate tokens — pause an old one while validating a new one."
-                    disabled={busy}
-                  >
-                    Unset
-                  </button>
-                {/if}
-                <!-- v0.3.0: Remove deletes the KEYCHAIN entry and the
-                     launcher's row. It cannot delete a file in
-                     $VCT_SECRETS_DIR — that file is the user's, written by
-                     `vct set`. So a row that exists ONLY because of such a
-                     file gets no Remove button: offering one would claim a
-                     removal that never happens, and the key would keep
-                     resolving afterwards. -->
-                {#if entry.has_launcher_row}
-                  <button
-                    class="btn-3d btn-3d-ghost btn-3d-sm danger"
-                    onclick={() => (removeConfirm = entry)}
-                    title="Drop this entry from the registry entirely (forgets the entry exists, deletes from keychain)."
-                    disabled={busy}
-                  >
-                    Remove
-                  </button>
-                {:else}
-                  <span
-                    class="badge-hint"
-                    title={`This entry exists only as a file${entry.file_store_path ? ` at ${entry.file_store_path}` : ''}, which the launcher does not own and will not delete. Remove it with 'vct revoke' if you want it gone.`}
-                  >
-                    file-store only
-                  </span>
-                {/if}
-              {/if}
-            </div>
-          </div>
-        {/each}
-      </div>
-    {/if}
-  {/if}
-  {:else if step === 'cross'}
-    <!-- Cross-project grants: per-project secrets are private to the
-         owning project unless explicitly granted to another project. -->
-    <div class="keys-toolbar">{@render projectPicker()}</div>
-    {#if !formProjectId}
-      <div class="empty">
-        <p class="empty-text">Pick the project that owns the secrets to see and manage its grants.</p>
-      </div>
-    {:else}
-      <div class="grants-section">
-        <h4 class="add-title">Cross-project access</h4>
-        <p class="grants-desc">
-          A per-project secret is visible only to the owning project. Grant a
-          specific KEY to another project so a module running there can read it.
-        </p>
-
-        {#if grantsError}
-          <div class="msg msg-error">{grantsError}</div>
-        {/if}
-
-        <!-- Grants this project issued (as owner). -->
-        {#if grantsLoading}
-          <p class="grants-hint">Loading grants…</p>
-        {:else if grants.issued.length === 0}
-          <p class="grants-hint">No secrets granted to other projects yet.</p>
-        {:else}
-          <div class="grants-list">
-            {#each grants.issued as g (`${g.key}::${g.grantee_project_id}`)}
-              {@const paused = grantPaused[grantPauseKey(g.key, g.grantee_project_id)] === true}
-              <div class="grant-row" class:grant-row-paused={paused}>
-                <div class="grant-info">
-                  <span class="grant-key mono">{g.key}</span>
-                  <span class="grant-arrow">→</span>
-                  <span class="grant-grantee">{projectLabel(g.grantee_project_id)}</span>
-                  {#if paused}
-                    <span class="grant-paused-badge">paused</span>
-                  {/if}
-                  {#if g.note}
-                    <span class="grant-note">{g.note}</span>
-                  {/if}
-                </div>
-                <div class="grant-actions">
-                  <button
-                    class="btn-3d btn-3d-ghost btn-3d-sm"
-                    onclick={() => handleTogglePause(g)}
-                    disabled={grantBusy}
-                    title={paused
-                      ? 'Resume: let the grantee read this secret again'
-                      : 'Pause: block the grantee from reading this secret without revoking the grant'}
-                  >
-                    {paused ? 'Resume' : 'Pause'}
-                  </button>
-                  <button
-                    class="btn-3d btn-3d-ghost btn-3d-sm"
-                    onclick={() => handleRevokeGrant(g)}
-                    disabled={grantBusy}
-                    title="Revoke this grant"
-                  >
-                    Revoke
-                  </button>
-                </div>
-              </div>
-            {/each}
-          </div>
-        {/if}
-
-        <!-- Grants this project received (as grantee) — read-only; revoke
-             is the owner's action, done from the owner's tab. -->
-        {#if grants.received.length > 0}
-          <p class="grants-hint grants-received-hint">Granted to this project:</p>
-          <div class="grants-list">
-            {#each grants.received as g (`${g.key}::${g.owner_project_id}`)}
-              {@const paused = grantPaused[grantPauseKey(g.key, g.grantee_project_id)] === true}
-              <div class="grant-row grant-row-received" class:grant-row-paused={paused}>
-                <div class="grant-info">
-                  <span class="grant-grantee">{projectLabel(g.owner_project_id)}</span>
-                  <span class="grant-arrow">→</span>
-                  <span class="grant-key mono">{g.key}</span>
-                  {#if paused}
-                    <span class="grant-paused-badge" title="The owner paused this grant — reads will fail with key_not_active until they resume it">paused</span>
-                  {/if}
-                  {#if g.note}
-                    <span class="grant-note">{g.note}</span>
-                  {/if}
-                </div>
-              </div>
-            {/each}
-          </div>
-        {/if}
-
-        <!-- Grant form. -->
-        <div class="grant-form">
-          <input
-            type="text"
-            class="form-input form-input-sm mono"
-            placeholder="KEY to grant"
-            bind:value={grantKey}
-            autocomplete="off"
-          />
-          <select
-            class="form-input form-input-sm"
-            bind:value={grantGranteeId}
-          >
-            <option value={null}>— grant to project —</option>
-            {#each allProjects.filter((p) => p.id !== formProjectId) as p (p.id)}
-              <option value={p.id}>{p.name}</option>
-            {/each}
-          </select>
-          <input
-            type="text"
-            class="form-input form-input-sm"
-            placeholder="note (optional)"
-            bind:value={grantNote}
-            autocomplete="off"
-          />
-          <button
-            class="btn-3d btn-3d-primary btn-3d-sm"
-            onclick={handleGrant}
-            disabled={grantBusy || !formProjectId}
-          >
-            Grant
-          </button>
-        </div>
-      </div>
-    {/if}
-  {:else}
-    <SecretsImportPanel />
-  {/if}
-
-  <DetailsDrawer
-    open={drawerOpen}
-    label={adding ? 'Add secret' : `Edit secret ${editingEntry?.key ?? ''}`}
-    contentKey={adding ? '__add__' : editingKey}
-    onClose={closeDrawer}
-  >
+  <!-- The add / edit form. ONE copy of the markup: on wide windows it is
+       rendered as a column beside the key list (it never covers the rows),
+       on narrow windows inside the DetailsDrawer as before. -->
+  {#snippet editorForm()}
     {#if adding}
     <div class="add-form drawer-form">
       <h4 class="drawer-title">Add secret</h4>
@@ -1245,8 +823,529 @@
         <p class="drawer-note">The value goes to the OS keychain. Nothing is written to the project folder.</p>
       </div>
     {/if}
-  </DetailsDrawer>
-  </div>
+  {/snippet}
+
+  <!-- Page mascot (approved GUI mockup): the secrets illustration in a
+       circle with the secrets accent (#E8B923), above the section menu. -->
+  {#snippet menuTop()}
+    <div class="sp-top">
+      <div class="sp-mascot" aria-hidden="true">
+        <img src="/mascot/secrets.webp" alt="" width="88" height="88" />
+      </div>
+      <h3 class="section-title">Secrets</h3>
+      <p class="section-desc">
+        Keys and tokens used by orchestrator modules. Values are stored in the OS
+        keychain — never in plain files.
+      </p>
+    </div>
+  {/snippet}
+
+  <!-- Three steps as a left menu (approved GUI mockup, pattern A, shared
+       SectionLayout; the selection lives in ?section=). -->
+  {#snippet section(id: string)}
+  {#if id === 'keys'}
+    <!-- Host of the add/edit drawer on narrow windows (DetailsDrawer is
+         absolutely placed). -->
+    <div class="sp-body" class:sp-body-wide={wide}>
+    <div class="keys-toolbar">
+      <!-- Scope toggle. Note `disabled={!project}` was removed for shared:
+           shared is per-USER (not per-project), so it's always usable. -->
+      <div class="scope-toggle">
+        <button
+          class="scope-btn"
+          class:active={scope === 'per_project'}
+          onclick={() => (scope = 'per_project')}
+        >
+          Per-project
+        </button>
+        <button
+          class="scope-btn"
+          class:active={scope === 'shared'}
+          onclick={() => (scope = 'shared')}
+        >
+          Shared (this user)
+        </button>
+        <button
+          class="scope-btn"
+          class:active={scope === 'global'}
+          onclick={() => (scope = 'global')}
+        >
+          Global (this machine)
+        </button>
+      </div>
+      {#if scope === 'per_project'}{@render projectPicker()}{/if}
+      <span class="sp-spacer"></span>
+      <input
+        type="search"
+        class="form-input form-input-sm keys-filter"
+        placeholder="Filter keys"
+        aria-label="Filter keys by name"
+        bind:value={keyFilter}
+        autocomplete="off"
+      />
+      <button
+        type="button"
+        class="btn-3d btn-3d-primary btn-3d-sm"
+        onclick={openAdd}
+        disabled={scope === 'per_project' && !formProjectId}
+      >
+        + Add secret
+      </button>
+    </div>
+
+    <!-- Scope description: explain semantics so the user knows what
+         lifetime each tab implies. Collapsed behind "Why?" so the key list
+         starts right under the toolbar.
+         Subagent G (2026-05-08): per-project tab gets an extra line
+         calling out the env-var auto-emission contract. Closes the "GUI
+         says secret is set, but I can't actually use it" gap from the
+         user's perspective — they now understand that adding a key here
+         makes it appear as $KEY in their next Claude Code session for
+         that project. -->
+    <details class="sp-why">
+      <summary>Why this scope?</summary>
+    <p class="scope-desc">
+      {#if scope === 'per_project'}
+        Tied to a specific project. Visible only to modules running in that project's context.
+        Auto-emitted as <code>$KEY</code> env vars in the project's Claude Code session
+        (no session restart needed).
+      {:else if scope === 'shared'}
+        Shared across <em>all</em> of your projects. Not visible to other users on this machine.
+      {:else}
+        Machine-wide. Visible to all users and all projects on this machine.
+      {/if}
+    </p>
+    </details>
+
+    <div class="keys-cols" class:keys-cols-wide={wide && drawerOpen}>
+    <div class="keys-list-col">
+  {#if scope === 'per_project' && !formProjectId}
+    <div class="empty">
+      <p class="empty-text">Pick a project above to view or add per-project secrets.</p>
+    </div>
+  {:else}
+    <!-- Existing entries: one row per KEY, no module-id grouping. -->
+    {#if visibleEntries.length === 0}
+      <div class="empty">
+        <p class="empty-text">No secrets registered for this scope yet.</p>
+      </div>
+    {:else if shownEntries.length === 0}
+      <div class="empty">
+        <p class="empty-text">No key matches “{keyFilter}”.</p>
+      </div>
+    {:else}
+      <div class="entries-list">
+        {#each shownEntries as entry (entryDomKey(entry))}
+          {@const lifecycle = lifecycleOf(entry)}
+          {@const badge = badgeOf(entry)}
+          <div class="entry-row" class:row-inactive={lifecycle === 'inactive'} class:row-editing={editingKey === entryDomKey(entry)}>
+            <div class="entry-info">
+              <span class="entry-key mono" title={entry.key}>{entry.key}</span>
+              <span class="entry-meta">
+                <!-- Presence badge (v0.3.0). Derived from BOTH sanctioned
+                     stores, not from the keychain alone:
+                       set        → keychain has it and readers are ungated
+                       unset      → keychain has it, paused (value preserved)
+                       file store → no keychain entry, but this row's own
+                                    $VCT_SECRETS_DIR namespace holds it —
+                                    so `vct`, `agent_secrets.get` and
+                                    `vct_secrets_resolve.sh` all resolve it
+                       shared file→ neither the keychain nor
+                                    projects/<NAME>/ has it, but shared/
+                                    does, which is where the resolvers look
+                                    NEXT — so it still resolves, from a copy
+                                    other projects share
+                       unknown    → a store could not be read (locked
+                                    keychain / unreadable directory)
+                       not set    → no sanctioned store serves it
+                     Pre-v0.3.0 the badge read only the keychain, so the
+                     "file store" case printed "not set" for keys that
+                     worked — and users re-typed them here, forking the
+                     value across two stores exactly as CLAUDE.md warns. -->
+                {#if badge === 'set'}
+                  <span class="badge badge-set">set</span>
+                {:else if badge === 'unset'}
+                  <!-- Only reachable once BOTH tier-2 legs are known ABSENT.
+                       The resolvers fall through to the file store on
+                       `key_not_active` (and, since v0.2.101, on the
+                       distinct `key_paused`), so a paused key with a file
+                       copy still resolves and badges as the store that
+                       serves it — this branch is the case where nothing
+                       does. -->
+                  <span class="badge badge-inactive" title="Value preserved in the keychain, and readers are gated until you Reactivate. No file-store copy serves this key either, so every consumer currently sees it as unset.">unset</span>
+                {:else if badge === 'shared-opted-out'}
+                  <!-- The value is there; this project has opted out of the
+                       shared tier, so it does not reach here. Neither "set"
+                       (no consumer in this project gets it) nor "not set"
+                       (it exists, and one checkbox brings it back), and the
+                       remedy is neither Reactivate nor re-entering it. -->
+                  <span
+                    class="badge badge-shared-opted-out"
+                    title={`"Disable shared secrets for this project" is on for the project this view is showing${formProjectId ? ` (${formProjectId})` : ''}, so it does not read the shared tier at all — whatever the shared keychain bucket and ~/.vct-secrets/shared/ hold does not reach it. Nothing is paused and nothing needs re-entering: clear that checkbox in the project's Secret references tab and the key resolves again. Other projects are unaffected, and per-project and global secrets are untouched by the toggle.`}
+                  >
+                    not read here
+                  </span>
+                {:else if badge === 'file-store'}
+                  <span
+                    class="badge badge-file-store"
+                    title={`No keychain entry, but this key RESOLVES from the file store${entry.file_store_path ? ` at ${entry.file_store_path}` : ''}. vct, agent_secrets.get and vct_secrets_resolve.sh all read it. Saving here would create a SECOND copy in the keychain, which takes precedence and can then drift from the file — edit the file with 'vct set' instead unless you mean to migrate it.`}
+                  >
+                    set — file store
+                  </span>
+                {:else if badge === 'shared-file-store'}
+                  <!-- The tier-2 fall-through. A DISTINCT badge from
+                       "file store" on purpose: the copy is not this
+                       project's own, so deleting it hits every project
+                       that leans on it, and the per-project
+                       "Disable shared secrets" toggle takes it away. -->
+                  <span
+                    class="badge badge-shared-file-store"
+                    title={`No keychain entry and nothing in this project's own file-store namespace, but this key RESOLVES from the SHARED file store${entry.shared_file_store_path ? ` at ${entry.shared_file_store_path}` : ''} — the next place vct, agent_secrets.get and vct_secrets_resolve.sh look. That copy is shared with every other project on this machine: deleting it breaks them too, and turning on "Disable shared secrets" for this project stops it reaching this one.`}
+                  >
+                    set — shared file store
+                  </span>
+                {:else if badge === 'unknown'}
+                  <span
+                    class="badge badge-unknown"
+                    title="Could not read one of the stores (a locked OS keychain, or an unreadable ~/.vct-secrets). This is NOT the same as 'not set' — unlock the keychain or open the launcher and refresh before assuming the key is missing."
+                  >
+                    unknown
+                  </span>
+                {:else}
+                  <span class="badge badge-unset">not set</span>
+                {/if}
+                {#if isForked(entry)}
+                  <span
+                    class="badge"
+                    class:badge-shadow-loser={entry.values_diverge === true}
+                    class:badge-shadow-winner={entry.values_diverge !== true}
+                    title={entry.values_diverge === true
+                      ? `The keychain copy and the file-store copy${entry.file_store_path ? ` (${entry.file_store_path})` : ''} hold DIFFERENT values. The keychain wins at runtime (tier 1); the file copy is dead weight that will confuse the next reader. Reconcile them, or delete the one you do not want.`
+                      : `This key exists in BOTH the keychain and the file store${entry.file_store_path ? ` (${entry.file_store_path})` : ''}. They agree right now. Updating here changes only the keychain copy, so they will drift the moment you edit either one.`}
+                  >
+                    {entry.values_diverge === true ? '⚠ copies differ' : '⚠ also in file store'}
+                  </span>
+                {/if}
+                {#if badge === 'set' && entry.preview}
+                  <span class="entry-preview mono">{entry.preview}</span>
+                {:else if badge === 'set' && entry.sensitive}
+                  <span class="entry-preview mono">••••••••</span>
+                {/if}
+                {#if entry.sensitive}
+                  <span class="badge-hint">sensitive</span>
+                {/if}
+                <!-- 0.2.x backlog #3: shared-tab key-collision badge.
+                     Renders on EVERY row of a collision'd KEY, both the
+                     winner and the shadowed losers. Tooltip explains the
+                     resolver's `per_project > shared > global` precedence
+                     so the user sees which value is in effect at runtime. -->
+                {#if entry.is_shadowed}
+                  <!-- v0.3.0: the precedence sentence names the winning
+                       STORE too. Tier 1 (keychain) is exhausted across all
+                       three scopes before tier 2 (the file store) is
+                       consulted at all, so "the shared value wins" means
+                       something different depending on which store holds
+                       it — and the scope name alone could not say which. -->
+                  {#if entry.scope === entry.winning_scope}
+                    <span
+                      class="badge badge-shadow-winner"
+                      title={`This entry's value wins${entry.winning_store === 'file_store' ? ', from the file store' : ''}. The same KEY also exists at: ${shadowOtherScopes(entry).join(', ')}. Resolver precedence: keychain (per_project > shared > global), then the file store (projects/<NAME> > shared).`}
+                    >
+                      ⚠ shadows {shadowOtherScopes(entry).join(' + ')}
+                    </span>
+                  {:else}
+                    <span
+                      class="badge badge-shadow-loser"
+                      title={`Shadowed by the ${formatScope(entry.winning_scope)} value${entry.winning_store === 'file_store' ? ' in the file store' : ' in the keychain'} for this project. Resolver precedence: keychain (per_project > shared > global), then the file store (projects/<NAME> > shared).`}
+                    >
+                      ⚠ shadowed by {formatScope(entry.winning_scope)}
+                    </span>
+                  {/if}
+                {/if}
+              </span>
+              <span class="entry-scope">{formatScope(entry.scope)}</span>
+            </div>
+            <div class="entry-actions">
+              {#if lifecycle === 'inactive'}
+                <!-- Inactive: one-click Reactivate (no value-input row).
+                     The value is still in the keychain from before Unset
+                     so we just flip the active flag. "Set as new value"
+                     is the escape hatch when the user wants to replace
+                     the saved value while currently paused. -->
+                <button
+                  class="btn-3d btn-3d-primary btn-3d-sm"
+                  onclick={() => handleReactivate(entry)}
+                  title="Re-activate using the saved value. No re-entry required."
+                  disabled={busy}
+                >
+                  Reactivate
+                </button>
+                <button
+                  class="btn-3d btn-3d-ghost btn-3d-sm"
+                  onclick={() => startEdit(entry)}
+                  title="Replace the saved value with a new one (keeps the entry; sets active)."
+                  disabled={busy}
+                >
+                  Set as new value
+                </button>
+                <!-- v0.3.0: Remove deletes the KEYCHAIN entry and the
+                     launcher's row. It cannot delete a file in
+                     $VCT_SECRETS_DIR — that file is the user's, written by
+                     `vct set`. So a row that exists ONLY because of such a
+                     file gets no Remove button: offering one would claim a
+                     removal that never happens, and the key would keep
+                     resolving afterwards. -->
+                {#if entry.has_launcher_row}
+                  <button
+                    class="btn-3d btn-3d-ghost btn-3d-sm danger"
+                    onclick={() => (removeConfirm = entry)}
+                    title="Drop this entry from the registry entirely (forgets the entry exists, deletes from keychain)."
+                    disabled={busy}
+                  >
+                    Remove
+                  </button>
+                {:else}
+                  <span
+                    class="badge-hint"
+                    title={`This entry exists only as a file${entry.file_store_path ? ` at ${entry.file_store_path}` : ''}, which the launcher does not own and will not delete. Remove it with 'vct revoke' if you want it gone.`}
+                  >
+                    file-store only
+                  </span>
+                {/if}
+              {:else}
+                <!-- Active or Empty: classic flow. The button label
+                     swaps between Update and Set based on whether the
+                     keychain has a value. Unset only appears when there
+                     is something to pause. -->
+                <!-- v0.3.0: on a row that already RESOLVES from a file,
+                     this button is the exact click that creates the
+                     divergent copy CLAUDE.md warns about — it writes the
+                     KEYCHAIN, leaving the file untouched and outranked.
+                     Say so in the tooltip rather than letting the user
+                     discover it later. Both file-backed badges qualify:
+                     the shared one even more so, since the copy the
+                     keychain entry starts shadowing is one other projects
+                     also read. -->
+                <button
+                  class="btn-3d btn-3d-primary btn-3d-sm"
+                  onclick={() => startEdit(entry)}
+                  title={badge === 'file-store' || badge === 'shared-file-store'
+                    ? `Writes a keychain entry for ${entry.key}. The ${badge === 'shared-file-store' ? 'SHARED ' : ''}file-store copy${(entry.file_store_path ?? entry.shared_file_store_path) ? ` at ${entry.file_store_path ?? entry.shared_file_store_path}` : ''} is NOT replaced or removed — you will have two copies, the keychain one will win here, and they can drift.${badge === 'shared-file-store' ? ' Every other project keeps reading the shared file, so the two will diverge silently.' : ''} To change the value in place, edit the file with 'vct set' instead.`
+                    : lifecycle === 'active'
+                      ? 'Update the stored value'
+                      : 'Set a value'}
+                >
+                  {lifecycle === 'active' ? 'Update' : 'Set'}
+                </button>
+                {#if lifecycle === 'active'}
+                  <button
+                    class="btn-3d btn-3d-ghost btn-3d-sm"
+                    onclick={() => handleUnset(entry)}
+                    title="Mark inactive. The value stays securely in your OS keychain but readers won't see it. Use to rotate tokens — pause an old one while validating a new one."
+                    disabled={busy}
+                  >
+                    Unset
+                  </button>
+                {/if}
+                <!-- v0.3.0: Remove deletes the KEYCHAIN entry and the
+                     launcher's row. It cannot delete a file in
+                     $VCT_SECRETS_DIR — that file is the user's, written by
+                     `vct set`. So a row that exists ONLY because of such a
+                     file gets no Remove button: offering one would claim a
+                     removal that never happens, and the key would keep
+                     resolving afterwards. -->
+                {#if entry.has_launcher_row}
+                  <button
+                    class="btn-3d btn-3d-ghost btn-3d-sm danger"
+                    onclick={() => (removeConfirm = entry)}
+                    title="Drop this entry from the registry entirely (forgets the entry exists, deletes from keychain)."
+                    disabled={busy}
+                  >
+                    Remove
+                  </button>
+                {:else}
+                  <span
+                    class="badge-hint"
+                    title={`This entry exists only as a file${entry.file_store_path ? ` at ${entry.file_store_path}` : ''}, which the launcher does not own and will not delete. Remove it with 'vct revoke' if you want it gone.`}
+                  >
+                    file-store only
+                  </span>
+                {/if}
+              {/if}
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  {/if}
+    </div>
+    {#if wide && drawerOpen}
+      <!-- Only while adding / editing: the list keeps the full width the
+           rest of the time. -->
+      <aside class="sp-form-col" aria-label={adding ? 'Add secret' : `Edit secret ${editingEntry?.key ?? ''}`}>
+        <button
+          type="button"
+          class="row-action sp-form-close"
+          aria-label="Close the form"
+          title="Close (Esc)"
+          onclick={closeDrawer}
+        >✕</button>
+        {@render editorForm()}
+      </aside>
+    {/if}
+    </div>
+
+    {#if !wide}
+      <DetailsDrawer
+        open={drawerOpen}
+        label={adding ? 'Add secret' : `Edit secret ${editingEntry?.key ?? ''}`}
+        contentKey={adding ? '__add__' : editingKey}
+        onClose={closeDrawer}
+      >
+        {@render editorForm()}
+      </DetailsDrawer>
+    {/if}
+    </div>
+  {:else if id === 'cross'}
+    <!-- Cross-project grants: per-project secrets are private to the
+         owning project unless explicitly granted to another project. -->
+    <div class="keys-toolbar">{@render projectPicker()}</div>
+    {#if !formProjectId}
+      <div class="empty">
+        <p class="empty-text">Pick the project that owns the secrets to see and manage its grants.</p>
+      </div>
+    {:else}
+      <div class="grants-section">
+        <h4 class="add-title">Cross-project access</h4>
+        <details class="sp-why">
+          <summary>Why?</summary>
+          <p class="grants-desc">
+            A per-project secret is visible only to the owning project. Grant a
+            specific KEY to another project so a module running there can read it.
+          </p>
+        </details>
+
+        {#if grantsError}
+          <div class="msg msg-error">{grantsError}</div>
+        {/if}
+
+        <!-- Grants this project issued (as owner). -->
+        {#if grantsLoading}
+          <p class="grants-hint">Loading grants…</p>
+        {:else if grants.issued.length === 0}
+          <p class="grants-hint">No secrets granted to other projects yet.</p>
+        {:else}
+          <div class="grants-list">
+            {#each grants.issued as g (`${g.key}::${g.grantee_project_id}`)}
+              {@const paused = grantPaused[grantPauseKey(g.key, g.grantee_project_id)] === true}
+              <div class="grant-row" class:grant-row-paused={paused}>
+                <div class="grant-info">
+                  <span class="grant-key mono">{g.key}</span>
+                  <span class="grant-arrow">→</span>
+                  <span class="grant-grantee">{projectLabel(g.grantee_project_id)}</span>
+                  {#if paused}
+                    <span class="grant-paused-badge">paused</span>
+                  {/if}
+                  {#if g.note}
+                    <span class="grant-note">{g.note}</span>
+                  {/if}
+                </div>
+                <div class="grant-actions">
+                  <button
+                    class="btn-3d btn-3d-ghost btn-3d-sm"
+                    onclick={() => handleTogglePause(g)}
+                    disabled={grantBusy}
+                    title={paused
+                      ? 'Resume: let the grantee read this secret again'
+                      : 'Pause: block the grantee from reading this secret without revoking the grant'}
+                  >
+                    {paused ? 'Resume' : 'Pause'}
+                  </button>
+                  <button
+                    class="btn-3d btn-3d-ghost btn-3d-sm"
+                    onclick={() => handleRevokeGrant(g)}
+                    disabled={grantBusy}
+                    title="Revoke this grant"
+                  >
+                    Revoke
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
+        <!-- Grants this project received (as grantee) — read-only; revoke
+             is the owner's action, done from the owner's tab. -->
+        {#if grants.received.length > 0}
+          <p class="grants-hint grants-received-hint">Granted to this project:</p>
+          <div class="grants-list">
+            {#each grants.received as g (`${g.key}::${g.owner_project_id}`)}
+              {@const paused = grantPaused[grantPauseKey(g.key, g.grantee_project_id)] === true}
+              <div class="grant-row grant-row-received" class:grant-row-paused={paused}>
+                <div class="grant-info">
+                  <span class="grant-grantee">{projectLabel(g.owner_project_id)}</span>
+                  <span class="grant-arrow">→</span>
+                  <span class="grant-key mono">{g.key}</span>
+                  {#if paused}
+                    <span class="grant-paused-badge" title="The owner paused this grant — reads will fail with key_not_active until they resume it">paused</span>
+                  {/if}
+                  {#if g.note}
+                    <span class="grant-note">{g.note}</span>
+                  {/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
+        <!-- Grant form. -->
+        <div class="grant-form">
+          <input
+            type="text"
+            class="form-input form-input-sm mono"
+            placeholder="KEY to grant"
+            bind:value={grantKey}
+            autocomplete="off"
+          />
+          <select
+            class="form-input form-input-sm"
+            bind:value={grantGranteeId}
+          >
+            <option value={null}>— grant to project —</option>
+            {#each allProjects.filter((p) => p.id !== formProjectId) as p (p.id)}
+              <option value={p.id}>{p.name}</option>
+            {/each}
+          </select>
+          <input
+            type="text"
+            class="form-input form-input-sm"
+            placeholder="note (optional)"
+            bind:value={grantNote}
+            autocomplete="off"
+          />
+          <button
+            class="btn-3d btn-3d-primary btn-3d-sm"
+            onclick={handleGrant}
+            disabled={grantBusy || !formProjectId}
+          >
+            Grant
+          </button>
+        </div>
+      </div>
+    {/if}
+  {:else}
+    <SecretsImportPanel />
+  {/if}
+  {/snippet}
+
+  <SectionLayout
+    groups={sectionGroups}
+    label="Secrets sections"
+    bind:selected={sectionSel}
+    {menuTop}
+    {section}
+  />
 
   {#if sState.error}
     <div class="msg msg-error">{sState.error}</div>
@@ -1347,14 +1446,18 @@
 </div>
 
 <style>
+  .sp-top {
+    text-align: center;
+    padding: 4px 4px 2px;
+  }
   .sp-mascot {
-    width: 132px;
-    height: 132px;
-    margin: 0 auto 18px;
+    width: 88px;
+    height: 88px;
+    margin: 0 auto 8px;
     border-radius: 50%;
     overflow: hidden;
     border: 3px solid #e8b923;
-    box-shadow: 0 0 24px rgba(232, 185, 35, 0.33);
+    box-shadow: 0 0 18px rgba(232, 185, 35, 0.3);
   }
   .sp-mascot img {
     width: 100%;
@@ -1368,17 +1471,36 @@
     gap: 4px;
   }
 
+  /* Wide windows: break out of the page's narrow column (~830 px) to
+   * min(1400px, viewport - 64px), centred. The parent column is centred
+   * on the page, so a negative margin of half the difference centres the
+   * panel on the viewport. Margin-based on purpose: a `transform` would
+   * make this element the containing block of the position:fixed Remove
+   * confirmation overlay below. `.main-content` is overflow-x: hidden, and
+   * the width leaves 32 px a side, so the window never scrolls sideways. */
+  .secrets-panel.wide {
+    --sp-w: min(1400px, calc(100vw - 64px));
+    width: var(--sp-w);
+    max-width: none;
+    margin-left: calc((100% - var(--sp-w)) / 2);
+    box-sizing: border-box;
+    /* Opaque, so the narrow parent card's side borders do not show
+       through where the panel overhangs it. */
+    background: var(--color-bg);
+    border-radius: 12px;
+  }
+
   .section-title {
-    font-size: 18px;
+    font-size: 15px;
     font-weight: 700;
     color: var(--color-text);
-    margin-bottom: 6px;
+    margin-bottom: 4px;
   }
 
   .section-desc {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--color-mid);
-    margin-bottom: 16px;
+    margin-bottom: 6px;
   }
 
   .scope-toggle {
@@ -1421,7 +1543,7 @@
   .scope-desc {
     font-size: 11px;
     color: var(--color-muted);
-    margin-bottom: 16px;
+    margin: 4px 0 0;
     font-style: italic;
   }
 
@@ -1484,12 +1606,14 @@
     overflow: hidden;
   }
 
+  /* One line per key: name, badges, scope, actions. */
   .entry-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 10px 12px;
+    padding: 5px 10px;
+    min-height: 38px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.04);
   }
   .entry-row:last-child {
@@ -1497,14 +1621,18 @@
   }
 
   .entry-info {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
+    display: grid;
+    grid-template-columns: minmax(110px, 200px) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
     flex: 1;
     min-width: 0;
   }
 
   .entry-key {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 12px;
     font-weight: 600;
     color: var(--color-text);
@@ -1513,8 +1641,17 @@
   .entry-meta {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     flex-wrap: wrap;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .entry-scope {
+    flex: none;
+    font-size: 10.5px;
+    color: var(--color-muted);
+    white-space: nowrap;
   }
 
   .entry-preview {
@@ -1640,6 +1777,12 @@
     align-items: center;
     gap: 6px;
     flex-shrink: 0;
+  }
+  /* Compact row buttons, so a typical list fits without scrolling. */
+  .entry-actions .btn-3d-sm {
+    padding: 4px 11px;
+    font-size: 11.5px;
+    border-radius: 8px;
   }
 
   .row-action {
@@ -2010,45 +2153,68 @@
     gap: 8px;
   }
 
-  /* ── Steps + Keys toolbar + drawer (approved GUI mockup, 2026-12-04) ── */
-  .sp-steps {
-    display: flex;
-    gap: 8px;
-    margin: 6px 0 14px;
-    flex-wrap: wrap;
-  }
-  .sp-step {
-    flex: 1 1 200px;
-    text-align: left;
-    padding: 10px 14px;
-    border: 1px solid var(--color-border);
-    border-radius: 10px;
-    background: rgba(255, 255, 255, 0.03);
-    color: var(--color-mid);
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-  }
-  .sp-step b {
-    display: block;
-    color: var(--color-text);
-    font-size: 13.5px;
-    margin-bottom: 2px;
-  }
-  .sp-step:hover {
-    background: rgba(255, 255, 255, 0.05);
-  }
-  .sp-step.on {
-    border-color: var(--color-teal);
-    box-shadow: inset 0 -2px 0 var(--color-teal);
-  }
-  .sp-step:focus-visible {
-    outline: 2px solid var(--color-teal);
-    outline-offset: 2px;
-  }
+  /* ── Keys toolbar, list | form columns, drawer (approved GUI mockup,
+   *    2026-12-04) ── */
   .sp-body {
     position: relative;
     min-height: 460px;
+  }
+  /* Wide: the form is a column, no absolutely placed drawer to host. */
+  .sp-body.sp-body-wide {
+    min-height: 0;
+  }
+  .keys-cols-wide {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    gap: 14px;
+    align-items: start;
+  }
+  .keys-list-col {
+    min-width: 0;
+    container-type: inline-size;
+  }
+  /* A narrow list (the form column open on a ~1280 px window, or the
+   * narrow layout): name above the badges, and the scope label dropped
+   * (every row on screen is the same scope as the toggle above). */
+  @container (max-width: 780px) {
+    .entry-info {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 2px;
+    }
+    .entry-scope {
+      display: none;
+    }
+  }
+  .keys-list-col .entries-list,
+  .keys-list-col .empty {
+    margin-bottom: 0;
+  }
+  .sp-form-col {
+    position: sticky;
+    top: 12px;
+    padding: 16px;
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
+    background: var(--color-bg3);
+  }
+  .sp-form-close {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    color: var(--color-text);
+  }
+  .sp-why {
+    margin: 0 0 8px;
+  }
+  .sp-why summary {
+    width: fit-content;
+    cursor: pointer;
+    font-size: 11.5px;
+    color: var(--color-teal);
+  }
+  .sp-why summary:focus-visible {
+    outline: 2px solid var(--color-teal);
+    outline-offset: 2px;
   }
   .keys-toolbar {
     display: flex;
@@ -2098,6 +2264,12 @@
   }
   .drawer-form .add-row {
     flex-wrap: wrap;
+  }
+  /* Field and its small companion (eye toggle) share a line. */
+  .drawer-form .add-row .form-input {
+    flex: 1 1 160px;
+    width: auto;
+    min-width: 0;
   }
   .drawer-actions {
     display: flex;
