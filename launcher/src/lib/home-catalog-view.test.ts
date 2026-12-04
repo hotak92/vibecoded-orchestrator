@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  cardButtons,
   cardSummary,
   comingSoonDetail,
   displayVersion,
@@ -215,5 +216,24 @@ describe('version and summary', () => {
     expect(cardSummary('orchestrator', 'hooks, agents, skills')).not.toBe('hooks, agents, skills');
     expect(cardSummary('some-module', '  Does a thing.  ')).toBe('Does a thing.');
     expect(cardSummary('some-module', undefined)).toBe('');
+  });
+});
+
+describe('cardButtons: the buttons each card shows (approved mockup)', () => {
+  it('a module action is the filled main button, with a compact Details beside it', () => {
+    expect(cardButtons('module-action')).toEqual({ main: 'action', details: 'compact' });
+  });
+
+  it('an included component opens its page and has no Details', () => {
+    expect(cardButtons('open')).toEqual({ main: 'open', details: 'none' });
+  });
+
+  it('a coming-soon entry has only its disabled button', () => {
+    expect(cardButtons('coming-soon')).toEqual({ main: 'coming-soon', details: 'none' });
+  });
+
+  it('the orchestrator (dashboard) and plain cards show Details only', () => {
+    expect(cardButtons('dashboard')).toEqual({ main: null, details: 'full' });
+    expect(cardButtons('details')).toEqual({ main: null, details: 'full' });
   });
 });

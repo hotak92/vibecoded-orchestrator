@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The Store lists exactly the announced pair (Transcrypt, VCT Coordination),
-// both "Coming soon" with no action, plus any paid module the L0 catalog
-// publishes later (owner ruling 2026-11-12).
+// The Store lists the announced products (MAO in development, Transcrypt and
+// Coordination coming soon), none with an enabled action, plus any paid
+// module the L0 catalog publishes later (owner ruling 2026-11-12, extended by
+// the approved GUI mockup).
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { STORE_COMING_SOON, isStoreCatalogModule, storeEntries } from './store-catalog';
+import { STORE_COMING_SOON, isStoreCatalogModule, storeCardView, storeEntries } from './store-catalog';
+import { cardButtons } from './home-catalog-view';
+import { mascotFor } from './mascots';
 import type { ModuleCatalogEntry } from './types/launcher';
-import { renderSvelte } from './test-support/svelte-ssr';
 
 function entry(over: Partial<ModuleCatalogEntry>): ModuleCatalogEntry {
   return {
@@ -47,20 +50,25 @@ const PAID_L0 = entry({
   kind: 'available',
 });
 
-const GRID = fileURLToPath(new URL('./components/StoreGrid.svelte', import.meta.url));
-const rgbFor = () => '0, 191, 166';
-const noop = () => {};
+const ANNOUNCED = ['mao', 'transcrypt', 'vct-coordination'];
 
-describe('store catalog (owner ruling 2026-11-12)', () => {
-  it('today the store lists exactly Transcrypt and VCT Coordination, both coming soon', () => {
+describe('store catalog', () => {
+  it('today the store lists exactly MAO, Transcrypt and Coordination, none released', () => {
     const got = storeEntries(TODAY);
-    expect(got.map((e) => e.id)).toEqual(['transcrypt', 'vct-coordination']);
+    expect(got.map((e) => e.id)).toEqual(ANNOUNCED);
+    expect(got.map((e) => e.name)).toEqual(['MAO', 'Transcrypt', 'Coordination']);
+    expect(got.map((e) => e.statusLabel)).toEqual(['In development', 'Coming soon', 'Coming soon']);
     for (const e of got) {
       expect(e.availability).toBe('coming_soon');
       expect(e.catalogKind).toBe('coming_soon');
       expect(e.version).toBe('');
     }
-    expect(STORE_COMING_SOON.map((e) => e.id)).toEqual(['transcrypt', 'vct-coordination']);
+    expect(STORE_COMING_SOON.map((e) => e.id)).toEqual(ANNOUNCED);
+  });
+
+  it('every announced product has its mascot; a paid catalog module falls back to neutral', () => {
+    for (const id of ANNOUNCED) expect(mascotFor(id), id).not.toBeNull();
+    expect(mascotFor(PAID_L0.id)).toBeNull();
   });
 
   it('the RL reranker is not a store item, even if an old paid L0 record lists it as bundled/free', () => {
@@ -69,21 +77,21 @@ describe('store catalog (owner ruling 2026-11-12)', () => {
     expect(isStoreCatalogModule(freeL0)).toBe(false);
   });
 
-  it('a paid module published to L0 later still renders, after the pair', () => {
+  it('a paid module published to L0 later still renders, after the announced ones', () => {
     const got = storeEntries([...TODAY, PAID_L0]);
-    expect(got.map((e) => e.id)).toEqual(['transcrypt', 'vct-coordination', 'vct-future-paid']);
-    const paid = got[2];
+    expect(got.map((e) => e.id)).toEqual([...ANNOUNCED, 'vct-future-paid']);
+    const paid = got[3];
     expect(paid.availability).toBe('catalog');
     expect(paid.catalogKind).toBe('available');
     expect(paid.version).toBe('2.1.0');
-    expect(paid.icon).toBe('F');
+    expect(paid.statusLabel).toBe('Available');
   });
 
   it('a catalog record for an announced id never replaces its coming-soon card', () => {
     const l0Transcrypt = entry({ id: 'transcrypt', license_required: true, manifest_source: 'L0:transcrypt' });
     const got = storeEntries([l0Transcrypt]);
-    expect(got.map((e) => e.id)).toEqual(['transcrypt', 'vct-coordination']);
-    expect(got[0].availability).toBe('coming_soon');
+    expect(got.map((e) => e.id)).toEqual(ANNOUNCED);
+    expect(got[1].availability).toBe('coming_soon');
   });
 
   it('free, bundled and subcomponent records are never listed', () => {
@@ -94,32 +102,33 @@ describe('store catalog (owner ruling 2026-11-12)', () => {
   });
 });
 
-describe('StoreGrid rendering', () => {
-  it('coming-soon cards show the badge and carry no button at all', async () => {
-    const html = await renderSvelte(GRID, {
-      entries: storeEntries(TODAY),
-      rgbFor,
-      onSelect: noop,
-      onOpen: noop,
-    });
-    expect(html).toContain('Transcrypt');
-    expect(html).toContain('VCT Coordination');
-    expect(html.match(/Coming soon/g)?.length).toBe(2);
-    expect(html).not.toMatch(/<button/);
-    expect(html).not.toMatch(/\b(Get|Buy|Install|Activate)\b/);
+describe('store cards', () => {
+  it('announced products get only the disabled "Coming soon" button', () => {
+    for (const e of storeEntries(TODAY)) {
+      const view = storeCardView(e);
+      expect(view.primary).toBe('coming-soon');
+      expect(view.statusTone).toBe('muted');
+      expect(cardButtons(view.primary)).toEqual({ main: 'coming-soon', details: 'none' });
+    }
   });
 
-  it('a paid L0 card renders with its one action (open the Modules page)', async () => {
-    const html = await renderSvelte(GRID, {
-      entries: storeEntries([PAID_L0]),
-      rgbFor,
-      onSelect: noop,
-      onOpen: noop,
-    });
-    expect(html).toContain('Future Paid');
-    expect(html).toContain('v2.1.0');
-    expect(html.match(/<button/g)?.length).toBe(1);
-    expect(html).toContain('View in Modules');
-    expect(html.match(/Coming soon/g)?.length).toBe(2);
+  it('a paid L0 card gets one quiet button that opens the Modules page', () => {
+    const view = storeCardView(storeEntries([PAID_L0])[3]);
+    expect(view).toEqual({ primary: 'open', statusTone: 'available', openLabel: 'View in Modules' });
+    expect(cardButtons(view.primary)).toEqual({ main: 'open', details: 'none' });
+  });
+
+  it('the card renders "coming-soon" as a disabled button and never a buy/install verb', () => {
+    const card = readFileSync(
+      fileURLToPath(new URL('./components/HomeToolCard.svelte', import.meta.url)),
+      'utf8',
+    );
+    expect(card).toMatch(/disabled=\{buttons\.main === 'coming-soon'/);
+    const page = readFileSync(
+      fileURLToPath(new URL('../routes/store/+page.svelte', import.meta.url)),
+      'utf8',
+    );
+    expect(page).toContain('storeCardView(');
+    expect(page).not.toMatch(/\b(Buy|Activate)\b/);
   });
 });
