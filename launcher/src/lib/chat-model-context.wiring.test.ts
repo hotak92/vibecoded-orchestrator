@@ -33,7 +33,7 @@ type Node = Record<string, unknown>;
 const here = dirname(fileURLToPath(import.meta.url));
 const PANE = parse(
   readFileSync(
-    resolve(here, '../routes/preferences/chat-model-context/+page.svelte'),
+    resolve(here, './preferences/ChatModelContext.svelte'),
     'utf8',
   ),
   { modern: true },
@@ -79,7 +79,7 @@ describe('chat-model-context pane — text_only is wired (v0.2.101 G4)', () => {
     // the image-capable default. Raw source check because the text lives
     // in Text nodes, not the identifier.
     const source = readFileSync(
-      resolve(here, '../routes/preferences/chat-model-context/+page.svelte'),
+      resolve(here, './preferences/ChatModelContext.svelte'),
       'utf8',
     );
     expect(source).toContain('text only');
@@ -88,7 +88,7 @@ describe('chat-model-context pane — text_only is wired (v0.2.101 G4)', () => {
 
   it('edits the flag through draft.text_only (a user edit cannot drop it)', () => {
     const source = readFileSync(
-      resolve(here, '../routes/preferences/chat-model-context/+page.svelte'),
+      resolve(here, './preferences/ChatModelContext.svelte'),
       'utf8',
     );
     expect(source).toContain('bind:checked={draft.text_only}');
@@ -96,7 +96,7 @@ describe('chat-model-context pane — text_only is wired (v0.2.101 G4)', () => {
 
   it('the table header declares the Input column', () => {
     const source = readFileSync(
-      resolve(here, '../routes/preferences/chat-model-context/+page.svelte'),
+      resolve(here, './preferences/ChatModelContext.svelte'),
       'utf8',
     );
     expect(source).toMatch(/<th[^>]*>Input<\/th>/);
@@ -144,7 +144,7 @@ describe('TS ReseedOutcome mirrors the Rust ReseedOutcome struct', () => {
 
 describe('chat-model-context pane — the edited-vs-shipped badge is wired (OD-3)', () => {
   const PANE_SOURCE = readFileSync(
-    resolve(here, '../routes/preferences/chat-model-context/+page.svelte'),
+    resolve(here, './preferences/ChatModelContext.svelte'),
     'utf8',
   );
 

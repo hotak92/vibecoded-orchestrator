@@ -48,7 +48,7 @@ function parseSvelte(rel: string): { instance: Node; fragment: Node } {
 }
 
 const PREFS = parseSvelte('../../routes/preferences/+page.svelte');
-const UPDATES = parseSvelte('../../routes/preferences/updates/+page.svelte');
+const UPDATES = parseSvelte('./UpdateOptions.svelte');
 
 // ─── AST helpers (same idioms as q4-gui-affordances.wiring.test.ts) ────────
 

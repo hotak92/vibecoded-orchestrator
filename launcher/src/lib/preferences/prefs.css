@@ -1,0 +1,428 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Every style rule of the Preferences page (routes/preferences/+page.svelte),
+   moved out of the page's <style> so the section components under
+   lib/preferences/ share them instead of copying them. Imported by the page
+   only; every selector is a `pr-` class, a prefix no other page uses. */
+
+.pr-page { min-height: 100vh; background: var(--color-bg, #0e0e16); color: var(--color-light, #e8e8ee); }
+.pr-header { display: flex; align-items: center; gap: 12px; padding: 10px 24px; border-bottom: 1px solid rgba(255,255,255,0.06); }
+.pr-header h1 { font-size: 16px; margin: 0; }
+.pr-back { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); color: inherit; padding: 4px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; }
+.pr-empty { padding: 40px; text-align: center; color: #888; }
+.pr-main { max-width: 1240px; margin: 0 auto; padding: 16px; }
+.pr-hint { font-size: 11px; color: #888; margin: 0 0 14px; line-height: 1.5; }
+.pr-hint code { background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 3px; }
+.pr-list { list-style: none; padding: 0; margin: 0; background: rgba(255,255,255,0.03); border-radius: 6px; }
+.pr-row {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.04);
+  font-size: 12px;
+}
+.pr-row:last-child { border-bottom: none; }
+.pr-row strong { color: #ccc; font-weight: 500; }
+/* Bug 12 systemic: native <select> replaced with <Dropdown>. */
+.pr-dd { width: 260px; }
+/* v0.2.18 Commit 8: default-embedding-models section. */
+.pr-emb-warn {
+  margin: 0 0 10px; padding: 8px 12px;
+  background: rgba(255,200,80,0.08); border: 1px solid rgba(255,200,80,0.2);
+  border-radius: 4px; color: rgb(255,200,120); font-size: 11px;
+}
+.pr-link-btn {
+  background: none; border: none; color: rgb(0,191,166); cursor: pointer;
+  padding: 0; margin-left: 8px; text-decoration: underline; font-size: 11px;
+}
+
+/* v0.2.23 F2/F3/F4: KG Summaries + Code Graph Embeddings sections.
+   Boxy block layout that mirrors the rest of the page (.pr-onboarding-row
+   style: subtle border + tinted background) so the new sections don't
+   feel like a foreign body. */
+.pr-codeembed-project {
+  margin: 4px 0 8px;
+}
+.pr-codeembed-project code {
+  word-break: break-all;
+}
+.pr-kgsum-block {
+  padding: 10px 14px; background: rgba(255,255,255,0.03);
+  border: 1px solid rgba(255,255,255,0.06); border-radius: 6px;
+  margin-top: 8px;
+}
+.pr-kgsum-block-label {
+  font-size: 11px; font-weight: 600; color: #aaa;
+  margin: 0 0 6px;
+}
+.pr-kgsum-radio,
+.pr-kgsum-checkbox {
+  display: flex; align-items: center; gap: 8px;
+  padding: 3px 0; font-size: 12px; color: #ccc;
+  cursor: pointer;
+}
+.pr-kgsum-radio input,
+.pr-kgsum-checkbox input {
+  accent-color: rgb(0,191,166);
+  cursor: pointer;
+}
+.pr-kgsum-radio input:disabled,
+.pr-kgsum-checkbox input:disabled { cursor: not-allowed; }
+.pr-kgsum-radio input:disabled + span,
+.pr-kgsum-checkbox input:disabled + span { opacity: 0.55; }
+.pr-kgsum-label {
+  display: block; font-size: 11px; color: #aaa;
+  margin-bottom: 6px;
+}
+.pr-kgsum-select {
+  width: 100%; max-width: 360px;
+  background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.1);
+  color: #e8e8ee; padding: 5px 10px; border-radius: 4px; font-size: 12px;
+}
+.pr-kgsum-warn { color: rgb(255,184,74); margin-top: 4px; }
+.pr-kgsum-saved { color: rgb(0,191,166); font-weight: 500; }
+
+/* One section at a time, in SectionLayout's detail panel (pattern A). */
+.pr-section { margin: 0; }
+/* Plain one-line explanation under a basic section's heading. */
+.pr-plain { font-size: 13px; color: var(--color-mid, #94a3b8); margin: 0 0 14px; line-height: 1.5; }
+.pr-plain code { background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 3px; }
+/* Shown instead of the Advanced groups while the switch is off. */
+.pr-hidden-hint { text-align: center; color: var(--color-mid, #94a3b8); font-size: 13px; margin: 24px 0 8px; }
+/* The section's title at the top of the detail panel. */
+.pr-section-title { font-size: 18px; font-weight: 700; color: var(--color-text, #f1f5f9); margin: 0 0 4px; }
+/* The group's "Learn more", under every section of that group. */
+.pr-group-help { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--color-border, rgba(255,255,255,0.08)); }
+.pr-onboarding-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 10px 14px; background: rgba(255,255,255,0.03); border-radius: 6px;
+  border: 1px solid rgba(255,255,255,0.06);
+}
+.pr-onboarding-text { display: flex; flex-direction: column; gap: 3px; }
+.pr-onboarding-text strong { font-size: 12px; color: #ccc; font-weight: 500; }
+.pr-onboarding-hint { font-size: 11px; color: #888; max-width: 480px; line-height: 1.5; }
+.pr-btn {
+  background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1);
+  color: inherit; padding: 5px 14px; border-radius: 4px; cursor: pointer;
+  font-size: 12px; font-weight: 500; white-space: nowrap; flex-shrink: 0;
+}
+.pr-btn:hover { background: rgba(255,255,255,0.09); }
+.pr-btn-primary {
+  background: rgb(0,191,166); border: 1px solid rgb(0,191,166);
+  color: #000; padding: 5px 14px; border-radius: 4px; cursor: pointer;
+  font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+.pr-btn-primary:hover { background: rgb(0,210,183); }
+
+/* State directory (v0.2.34, Agent I) — monospace inline path display
+   with a subtle background so it visually anchors as a code value
+   even when wrapped. The cursor:help hint reminds users that the
+   `title` tooltip carries the VCT_STATE_DIR override docs. */
+.pr-state-dir-value {
+  margin-top: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: #cfcfcf;
+  background: rgba(255,255,255,0.06);
+  padding: 3px 8px;
+  border-radius: 3px;
+  word-break: break-all;
+  max-width: 480px;
+  cursor: help;
+}
+.pr-state-dir-error {
+  margin-top: 4px;
+  font-size: 11px;
+  color: rgb(255,140,140);
+  max-width: 480px;
+  line-height: 1.5;
+}
+
+/* GitHub PAT section */
+.pr-pat-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 10px 14px; background: rgba(255,255,255,0.03); border-radius: 6px;
+  border: 1px solid rgba(255,255,255,0.06);
+}
+.pr-pat-preview {
+  margin-left: 8px; font-family: ui-monospace, monospace; font-size: 11px;
+  color: #888; background: rgba(255,255,255,0.06); padding: 1px 6px; border-radius: 3px;
+}
+.pr-pat-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.pr-btn-danger {
+  background: rgba(229,77,77,0.12);
+  border: 1px solid rgba(229,77,77,0.3);
+  color: rgb(255,140,140);
+}
+.pr-btn-danger:hover { background: rgba(229,77,77,0.2); }
+/* Local data collection (Stream 1, v0.2.20) */
+.pr-rl-row {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.04);
+}
+.pr-rl-row:last-child { border-bottom: none; flex-direction: row; align-items: center; gap: 12px; }
+.pr-rl-toggle {
+  display: grid; grid-template-columns: 20px max-content 1fr;
+  gap: 6px 10px; align-items: baseline; cursor: pointer;
+}
+.pr-rl-toggle input { grid-row: 1; }
+.pr-rl-toggle strong { grid-row: 1; color: #ddd; font-size: 12px; }
+.pr-rl-toggle small {
+  grid-column: 2 / 4; grid-row: 2;
+  font-size: 11px; color: #888; line-height: 1.4;
+}
+.pr-rl-toggle code {
+  background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 3px;
+  font-size: 10.5px;
+}
+.pr-rl-hint {
+  font-size: 11px; color: #888; line-height: 1.4;
+}
+.pr-rl-hint code {
+  background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 3px;
+  font-size: 10.5px;
+}
+.pr-pat-edit {
+  margin-top: 8px; padding: 12px 14px; background: rgba(255,255,255,0.03);
+  border: 1px solid rgba(255,255,255,0.06); border-radius: 6px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.pr-pat-input {
+  background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.1);
+  color: #e8e8ee; padding: 6px 10px; border-radius: 4px; font-size: 12px;
+  font-family: ui-monospace, monospace;
+}
+.pr-pat-edit-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.pr-pat-hint { font-size: 11px; color: #888; line-height: 1.5; margin: 0; }
+.pr-pat-hint code {
+  background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 3px;
+  font-size: 10.5px;
+}
+.pr-error {
+  margin-top: 8px; padding: 8px 12px;
+  background: rgba(229,77,77,0.1); border: 1px solid rgba(229,77,77,0.25);
+  border-radius: 4px; color: rgb(255,140,140); font-size: 11px;
+}
+
+/* Confirmation modal */
+.pr-overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.55);
+  display: flex; align-items: center; justify-content: center; z-index: 9000;
+}
+.pr-modal {
+  background: #1a1a26; border: 1px solid rgba(255,255,255,0.1); border-radius: 8px;
+  padding: 20px 24px; max-width: 400px; width: 100%;
+}
+.pr-modal-title { font-size: 14px; font-weight: 600; color: #e8e8ee; margin: 0 0 10px; }
+.pr-modal-body { font-size: 12px; color: #888; line-height: 1.6; margin: 0 0 16px; }
+.pr-modal-body code {
+  background: rgba(255,255,255,0.06); padding: 1px 5px; border-radius: 3px;
+  font-size: 11px; color: #ccc;
+}
+.pr-modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
+
+/* OpenAI API key section (v0.2.18 Commit 7) */
+.pr-openai-label {
+  display: block; font-size: 11px; color: #888; margin-bottom: 4px;
+}
+.pr-openai-input-row {
+  display: flex; gap: 6px; align-items: center;
+}
+.pr-openai-input { flex: 1; min-width: 0; }
+.pr-openai-show-btn { flex-shrink: 0; }
+.pr-openai-status {
+  display: flex; align-items: flex-start; gap: 8px;
+  margin: 8px 0 0; padding: 6px 10px; border-radius: 4px;
+  font-size: 11.5px; line-height: 1.5;
+}
+.pr-openai-status code {
+  background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 3px;
+  font-size: 11px; color: #ccc;
+}
+.pr-openai-status-icon {
+  font-family: ui-monospace, monospace; font-weight: 700;
+  flex-shrink: 0; min-width: 14px; text-align: center;
+}
+/* tier: grey = idle / unvalidated / working */
+.pr-openai-status-idle,
+.pr-openai-status-unvalidated {
+  background: rgba(255,255,255,0.04);
+  border: 1px solid rgba(255,255,255,0.06);
+  color: #888;
+}
+.pr-openai-status-working {
+  background: rgba(120,180,255,0.08);
+  border: 1px solid rgba(120,180,255,0.2);
+  color: rgb(160,200,255);
+}
+/* tier: green = valid */
+.pr-openai-status-valid {
+  background: rgba(0,191,166,0.1);
+  border: 1px solid rgba(0,191,166,0.3);
+  color: rgb(120,220,180);
+}
+/* tier: yellow = previously valid, currently failing */
+.pr-openai-status-previously_valid_failing {
+  background: rgba(255,200,80,0.1);
+  border: 1px solid rgba(255,200,80,0.3);
+  color: rgb(255,210,140);
+}
+/* tier: red = invalid / error */
+.pr-openai-status-invalid,
+.pr-openai-status-error {
+  background: rgba(229,77,77,0.1);
+  border: 1px solid rgba(229,77,77,0.25);
+  color: rgb(255,140,140);
+}
+
+/* Hardware re-detection (Bug B, v0.2.5) */
+.pr-hw-card {
+  padding: 12px 14px; background: rgba(255,255,255,0.03);
+  border: 1px solid rgba(255,255,255,0.06); border-radius: 6px;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.pr-hw-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.pr-hw-empty { font-size: 11px; color: #888; margin: 0; }
+.pr-hw-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 16px; font-size: 11.5px;
+}
+.pr-hw-row { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,0.04); }
+.pr-hw-label { color: #888; }
+.pr-hw-value { color: #ccc; font-family: ui-monospace, monospace; }
+.pr-hw-diff {
+  padding: 10px 12px; background: rgba(255,200,80,0.06);
+  border: 1px solid rgba(255,200,80,0.2); border-radius: 6px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.pr-hw-diff-title { font-size: 12px; font-weight: 600; color: rgb(255,200,120); margin: 0; }
+.pr-hw-diff-list { list-style: none; padding: 0; margin: 0; font-size: 11.5px; }
+.pr-hw-diff-row {
+  display: grid; grid-template-columns: 1fr auto auto auto;
+  gap: 8px; align-items: center; padding: 3px 0;
+}
+.pr-hw-diff-field { color: #ccc; font-family: ui-monospace, monospace; }
+.pr-hw-diff-before { color: #888; font-family: ui-monospace, monospace; text-decoration: line-through; }
+.pr-hw-diff-arrow { color: #666; }
+.pr-hw-diff-after { color: rgb(0,191,166); font-family: ui-monospace, monospace; font-weight: 500; }
+.pr-hw-log {
+  padding: 10px 12px; background: rgba(0,0,0,0.4);
+  border: 1px solid rgba(255,255,255,0.06); border-radius: 6px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.pr-hw-log-header { display: flex; align-items: center; justify-content: space-between; }
+.pr-hw-log-header strong { font-size: 11.5px; color: #ccc; font-weight: 500; }
+.pr-hw-log-ok { font-size: 11px; color: rgb(120,220,180); }
+.pr-hw-log-fail { font-size: 11px; color: rgb(255,140,140); }
+.pr-hw-log-body {
+  margin: 0; padding: 8px 10px; background: rgba(0,0,0,0.4);
+  border-radius: 4px; font-family: ui-monospace, monospace; font-size: 10.5px;
+  color: #ccc; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+}
+
+/* v0.2.23 F2 wave 2b: Profile / Downloads / Shared services / Embedding
+   profile / Volume location / About — sections relocated from the now-
+   deleted user-icon Settings popover. Styling mirrors the rest of the
+   page (subtle border + tinted background) so the new sections sit
+   naturally next to the existing ones. */
+.pr-profile-block {
+  padding: 12px 14px; background: rgba(255,255,255,0.03);
+  border: 1px solid rgba(255,255,255,0.06); border-radius: 6px;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.pr-profile-field { display: flex; flex-direction: column; gap: 4px; }
+.pr-profile-label { font-size: 11px; color: #888; }
+.pr-profile-actions { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
+.pr-profile-saved { font-size: 11.5px; color: rgb(0,191,166); font-weight: 500; }
+.pr-profile-error { font-size: 11.5px; color: var(--color-pink); font-weight: 500; }
+.pr-startup-unsupported { color: var(--color-muted); font-style: italic; }
+.pr-startup-error { color: var(--color-pink); }
+
+/* Shared services list — port of .services-list from SettingsPanel. */
+.pr-services-row { align-items: flex-start; }
+.pr-services-list {
+  list-style: none; padding: 10px 14px; margin: 8px 0 0;
+  background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06);
+  border-radius: 6px; font-size: 12px;
+}
+.pr-services-list li {
+  display: flex; gap: 8px; align-items: center;
+  padding: 4px 0; color: #888;
+}
+.pr-services-list li.on { color: #ccc; }
+.pr-services-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: #555; display: inline-block; flex-shrink: 0;
+}
+.pr-services-list li.on .pr-services-dot { background: rgb(0,191,166); }
+.pr-services-lbl { min-width: 80px; font-size: 11.5px; }
+.pr-services-url {
+  font-family: ui-monospace, monospace; font-size: 11px;
+  color: #c4b3ff; background: rgba(255,255,255,0.04);
+  padding: 1px 6px; border-radius: 3px; word-break: break-all;
+}
+
+/* Embedding profile select — sized to fit the row's right column. */
+.pr-active-emb-select { max-width: 320px; }
+
+/* Volume location — port of .volumes-list / .migrate-* from SettingsPanel. */
+.pr-volumes-list {
+  list-style: none; padding: 10px 14px; margin: 8px 0;
+  background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06);
+  border-radius: 6px;
+}
+.pr-volumes-list li {
+  padding: 3px 0; color: #ccc; display: flex; gap: 8px;
+  align-items: baseline; flex-wrap: wrap; font-size: 12px;
+}
+.pr-volumes-role {
+  display: inline-block; min-width: 80px; color: #c4b3ff;
+  font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em;
+}
+.pr-volumes-mount {
+  font-family: ui-monospace, monospace; font-size: 11px;
+  background: rgba(255,255,255,0.04); padding: 1px 6px; border-radius: 3px;
+}
+.pr-volumes-size { color: #888; font-size: 11px; }
+.pr-volumes-input-row {
+  display: flex; gap: 6px; align-items: center; margin-top: 6px;
+}
+.pr-volumes-input { flex: 1; min-width: 0; }
+.pr-volumes-confirm {
+  margin-top: 8px; padding: 10px 12px;
+  border: 1px solid rgba(255,184,74,0.3); border-radius: 6px;
+  background: rgba(255,184,74,0.04);
+}
+.pr-volumes-confirm p { margin: 4px 0; font-size: 12px; color: #ddd; }
+.pr-volumes-confirm code {
+  font-family: ui-monospace, monospace; background: rgba(255,255,255,0.06);
+  padding: 1px 5px; border-radius: 3px; font-size: 11px;
+}
+.pr-volumes-actions { display: flex; gap: 8px; margin-top: 8px; }
+.pr-volumes-phase { color: rgb(160,200,255); }
+
+/* About — port of .about-* from SettingsPanel. */
+.pr-about-card {
+  padding: 14px 16px; background: rgba(255,255,255,0.03);
+  border: 1px solid rgba(255,255,255,0.06); border-radius: 6px;
+  display: flex; flex-direction: column; gap: 16px;
+}
+.pr-about-logo { display: flex; align-items: center; gap: 12px; }
+.pr-about-logo-icon {
+  width: 40px; height: 40px; border-radius: 12px;
+  display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(135deg, rgb(0,191,166), rgb(123,95,255));
+  box-shadow: 0 3px 12px rgba(0,191,166,0.2);
+}
+.pr-about-logo-icon span { color: #0e0e16; font-weight: 900; font-size: 18px; }
+.pr-about-name { font-size: 14px; font-weight: 700; color: #e8e8ee; margin: 0; }
+.pr-about-version {
+  font-size: 11px; color: #888; margin: 0;
+  font-family: ui-monospace, monospace;
+}
+.pr-about-rows { display: flex; flex-direction: column; gap: 6px; }
+.pr-about-row {
+  display: flex; justify-content: space-between;
+  padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.04);
+  font-size: 12px;
+}
+.pr-about-label { color: #888; }
+.pr-about-value { color: #ccc; font-weight: 500; }
+.pr-about-link { color: rgb(0,191,166); }

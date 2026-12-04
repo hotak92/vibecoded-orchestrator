@@ -89,3 +89,12 @@ export function urlWithSection(url: URL, id: string): string {
   next.searchParams.set('section', id);
   return `${next.pathname}${next.search}${next.hash}`;
 }
+
+/** The section a page already on screen should switch to after its URL
+ *  changed (a link or `goto` to the same page with another `?section=`, e.g.
+ *  the menu bar's "Preferences → Update options" while Preferences is open). `prev`
+ *  is the `?section=` value last seen, `next` the current one: a new,
+ *  non-empty value is adopted; anything else keeps the current selection. */
+export function sectionToAdopt(prev: string | null, next: string | null): string | null {
+  return next !== null && next !== prev ? next : null;
+}

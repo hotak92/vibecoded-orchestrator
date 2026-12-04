@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, it, expect } from 'vitest';
-import { dotLabel, filterSections, resolveSection, sectionFromUrl, urlWithSection, type SectionGroup } from './section-nav';
+import { dotLabel, filterSections, resolveSection, sectionFromUrl, sectionToAdopt, urlWithSection, type SectionGroup } from './section-nav';
 
 const G: SectionGroup[] = [
   { label: 'Memory and search', items: [{ id: 'embed', label: 'Embedding profile', keywords: ['qwen3', 'arctic'] }, { id: 'retr', label: 'Retrieval tuning' }] },
@@ -48,5 +48,16 @@ describe('dotLabel', () => {
     expect(dotLabel('warn')).toBe('needs attention');
     expect(dotLabel('error')).toBe('error');
     expect(dotLabel('off')).toBe('not running');
+  });
+});
+
+describe('sectionToAdopt', () => {
+  it('adopts a new ?section= value', () => {
+    expect(sectionToAdopt('embed', 'store')).toBe('store');
+    expect(sectionToAdopt(null, 'store')).toBe('store');
+  });
+  it('keeps the selection when the value did not change or was removed', () => {
+    expect(sectionToAdopt('store', 'store')).toBeNull();
+    expect(sectionToAdopt('store', null)).toBeNull();
   });
 });

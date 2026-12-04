@@ -57,10 +57,23 @@
   // `$lib/artifact-tool` for the decision logic and
   // `commands/artifact_tool.rs` for the merge discipline that file demands.
   import ArtifactToolPanel from '$lib/components/ArtifactToolPanel.svelte';
-  // Page layout (owner-approved mockup): plain groups for everyone, the
-  // technical sections only with the top bar's "Advanced settings" switch.
+  // Page layout (owner-approved mockup, pattern A): a left menu of grouped
+  // sections, one section shown; plain groups for everyone, the technical
+  // ones only with the top bar's "Advanced settings" switch.
   import { advancedMode } from '$lib/stores/advanced-mode';
-  import PrefsGroup from '$lib/preferences/PrefsGroup.svelte';
+  import SectionLayout from '$lib/layout/SectionLayout.svelte';
+  import { prefsSectionGroups, prefsHelpFor, prefsSectionQuery } from '$lib/preferences/prefs-sections';
+  // The former Preferences sub-pages, now sections of this page.
+  import UpdateOptions from '$lib/preferences/UpdateOptions.svelte';
+  import ChatModelContext from '$lib/preferences/ChatModelContext.svelte';
+  import ClaudeAccounts from '$lib/preferences/ClaudeAccounts.svelte';
+  import WeaviateUntracked from '$lib/preferences/WeaviateUntracked.svelte';
+  import RetrievalTuningPanel from '$lib/components/RetrievalTuningPanel.svelte';
+  import StorageSettingsCard from '$lib/components/StorageSettingsCard.svelte';
+  import GlobalModuleTogglesPanel from '$lib/components/GlobalModuleTogglesPanel.svelte';
+  import CoreModuleSettingsPanel from '$lib/components/CoreModuleSettingsPanel.svelte';
+  // Every Preferences style rule (shared with the section components).
+  import '$lib/preferences/prefs.css';
   import PrefsHelp from '$lib/preferences/PrefsHelp.svelte';
   import PrefsUpdatesRow from '$lib/preferences/PrefsUpdatesRow.svelte';
   import ModelProvidersCard from '$lib/components/ModelProvidersCard.svelte';
@@ -2402,6 +2415,17 @@
       openaiConfirm.resolve(false);
     }
   });
+
+  // The left menu: basic sections always, the purple Advanced ones only
+  // with the switch on.
+  const sectionGroups = $derived(prefsSectionGroups($advancedMode));
+
+  /** Open another section of this page (an in-section link such as
+   *  Storage's "Container data location → Open"). SectionLayout follows
+   *  the `?section=` change. */
+  function showSection(id: string) {
+    void goto(`/preferences?${prefsSectionQuery(id)}`, { replaceState: true, noScroll: true });
+  }
 </script>
 
 <svelte:head>
@@ -2415,21 +2439,32 @@
   </header>
 
   <main class="pr-main">
-    <!-- Page layout (owner-approved mockup, 2026-12): what every user needs
-         first, in three plain groups; every technical section appears below
-         only with the top bar's "Advanced settings" switch on, under purple
-         "Advanced · …" groups. Sections only MOVED here: each keeps its
-         controls, loaders and behaviour. -->
-    <PrefsGroup
-      id="pr-g-general" title="General"
+    <!-- Pattern A of the owner-approved GUI mockup (2026-12-04): a left
+         menu of grouped sections with search, ONE section on the right
+         (`?section=<id>`). The menu (groups, ids, which are Advanced) is
+         `prefsSectionGroups` in $lib/preferences/prefs-sections.ts; the
+         purple Advanced groups are listed only with the top bar's
+         "Advanced settings" switch on. Sections only MOVED here: each
+         keeps its controls, loaders and behaviour (a section's lazy
+         loaders run when it is first shown). -->
+    <SectionLayout
+      groups={sectionGroups}
+      label="Preferences sections"
+      searchPlaceholder="Search settings"
     >
+      {#snippet section(id)}
+        {#if id === 'updates'}
       <!-- Updates: installed version, pending update and the same actions as
            the top-bar badge (PrefsUpdatesRow); "All update options" opens
-           Preferences → Updates, the former content of this section. -->
+           the Update options section (the former /preferences/updates). -->
       <section class="pr-section">
         <PrefsUpdatesRow />
       </section>
-
+        {:else if id === 'update-options'}
+      <section class="pr-section">
+        <UpdateOptions />
+      </section>
+        {:else if id === 'startup'}
       <!-- Startup: two independent switches — the background hub's OS boot
            registration (login), and the launcher's own tray-only start with
            a Claude Code session / VS Code folder open (v0.2.95, R2). -->
@@ -2500,6 +2535,7 @@
           />
         </div>
       </section>
+        {:else if id === 'window'}
       <!--
         Window behaviour (v0.2.91 WP-F2).
 
@@ -2538,13 +2574,13 @@
           </ul>
           <p class="pr-hint">
             Looking for automatic update checks? They live in
-            <button class="pr-link-btn" onclick={() => goto('/preferences/updates')}>
-              Preferences → Updates
+            <button class="pr-link-btn" onclick={() => showSection('update-options')}>
+              Update options
             </button>.
           </p>
         {/if}
       </section>
-
+        {:else if id === 'profile'}
       <!-- v0.2.23 F2 wave 2b (2026-05-21): Profile. Relocated from the
            user-icon Settings popover. Display name lives in Supabase
            `profiles.name`; email is read-only here (Supabase requires its
@@ -2586,11 +2622,7 @@
           </div>
         </div>
       </section>
-    </PrefsGroup>
-    <PrefsGroup
-      id="pr-g-accounts" title="Accounts and keys (optional)"
-    >
-
+        {:else if id === 'github-token'}
       <section class="pr-section" use:lazySection={{ loaders, keys: ['pat'] }}>
         <h2 class="pr-section-title">GitHub access token</h2>
         <p class="pr-plain">
@@ -2665,7 +2697,7 @@
 
         {#if patError}<p class="pr-error">{patError}</p>{/if}
       </section>
-
+        {:else if id === 'openai'}
       <!-- OpenAI API key (v0.2.18 Commit 7).
            Symmetric to the GitHub PAT row above. Key is stored in the OS
            keychain via `register_openai_api_key`; presence + masked
@@ -2840,13 +2872,14 @@
           </p>
         </div>
       </section>
-
+        {:else if id === 'secrets'}
       <!-- Secrets (PR-4, v0.2.11). Cross-cutting OS-keychain manager;
            deep-linked from the sidebar too. The Open button takes the
            user to the dedicated route so the import sub-page stays one
            click away from the manager. -->
       <section class="pr-section">
         <h2 class="pr-section-title">Secrets</h2>
+        <p class="pr-plain">API keys and other secrets, kept in your system keychain.</p>
         <div class="pr-onboarding-row">
           <div class="pr-onboarding-text">
             <strong>Keychain manager</strong>
@@ -2862,30 +2895,23 @@
           </button>
         </div>
       </section>
-    </PrefsGroup>
-    <PrefsGroup
-      id="pr-g-providers" title="Other AI providers (optional)"
-      intro="Use models from other companies inside Claude Code. Each one needs your own subscription and key; if you don't have one, leave it off." help="providers"
-    >
-      <!-- Machine-wide, so it lives here rather than on Home. -->
-      <ModelProvidersCard />
-    </PrefsGroup>
-
-    {#if !$advancedMode}
-      <p class="pr-hidden-hint" data-testid="prefs-advanced-hint">
-        Technical settings are hidden. Turn on "Advanced settings" to see them.
-      </p>
-    {:else}
-      <PrefsGroup
-        id="pr-g-memory" title="Advanced · Memory and search" advanced help="memory"
-      >
-
+        {:else if id === 'providers'}
+      <!-- Machine-wide, so it lives here rather than on Home. The card
+           renders nothing without a model gateway, so the heading and
+           the intro are the page's. -->
+      <section class="pr-section">
+        <h2 class="pr-section-title">Other AI providers</h2>
+        <p class="pr-plain">Use models from other companies inside Claude Code. Each one needs your own subscription and key; if you don't have one, leave it off.</p>
+        <ModelProvidersCard />
+      </section>
+        {:else if id === 'embedding-profile'}
         <!-- v0.2.23 F2 wave 2b: Embedding profile (global). Relocated from
              the popover. GLOBAL ACTIVE_EMBEDDING knob, distinct from the
              per-new-project "Default embedding models" rows just below. Backed by app_state key `embedding.active_profile`; flows
              into per-project envs via ProjectEnvSettings::populate. -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['activeEmbedding'] }} aria-labelledby="pr-active-emb-title">
           <h2 class="pr-section-title" id="pr-active-emb-title">Embedding profile (global)</h2>
+          <p class="pr-plain">One model turns notes and code into searchable vectors, for every project on this computer.</p>
           <div class="pr-onboarding-row">
             <div class="pr-onboarding-text">
               <strong>Active profile</strong>
@@ -2934,7 +2960,7 @@
                with its "objects missing the vector" list. -->
           <KgEmbedStatus />
         </section>
-
+        {:else if id === 'default-embeddings'}
         <!--
           Default embedding models for new projects (v0.2.18 Commit 8).
           App-level. (v0.2.102 W6-J: the text default no longer seeds a
@@ -2947,6 +2973,7 @@
         -->
         <section class="pr-section">
           <h2 class="pr-section-title">Default embedding models</h2>
+          <p class="pr-plain">The models a new project starts with for its notes and its code.</p>
           {#if embCatalogError}
             <p class="pr-emb-warn">
               Catalog warning: {embCatalogError}
@@ -3006,7 +3033,7 @@
             </div>
           </div>
         </section>
-
+        {:else if id === 'retrieval'}
         <!-- v0.2.22 Item #13 (2026-05-20): global retrieval tuning. Five
              env-tunable thresholds (codegraph injection floor + four KG
              tier cutoffs). Stored in <vct_root_dir>/retrieval-tuning.toml
@@ -3014,31 +3041,17 @@
              (hooks, MCPs, scripts) see the same values shown here. -->
         <section class="pr-section">
           <h2 class="pr-section-title">Retrieval tuning</h2>
-          <div class="pr-onboarding-row">
-            <div class="pr-onboarding-text">
-              <strong>Codegraph + KG score thresholds</strong>
-              <span class="pr-onboarding-hint">
-                Tune the score-driven retrieval tiers used by the pre-edit
-                context hook and the <code>hybrid_search</code> /
-                <code>semantic_graph_search</code> MCPs. Five sliders:
-                codegraph injection floor + four KG verbosity tier cutoffs.
-                Defaults are calibrated — change only if you have evidence
-                the floor is too tight or too loose for your corpus.
-                <br /><br />
-                Reference:
-                <code>knowledge/concepts/score-driven-retrieval-tiers.md</code>.
-              </span>
-            </div>
-            <button
-              class="pr-btn"
-              title="Open the score-threshold sliders for KG verbosity tiers and the codegraph injection floor"
-              onclick={() => goto('/preferences/retrieval')}
-            >
-              Open
-            </button>
-          </div>
+          <p class="pr-plain">How closely a note or piece of code must match before search shows it to Claude.</p>
+          <p class="pr-hint">
+            Score-driven retrieval tiers used by the pre-edit context hook and the
+            <code>hybrid_search</code> / <code>semantic_graph_search</code> MCPs.
+            Defaults are calibrated: change them only if you have evidence the
+            floor is too tight or too loose for your corpus.
+          </p>
+          <!-- The former /preferences/retrieval page, now inline. -->
+          <RetrievalTuningPanel />
         </section>
-
+        {:else if id === 'kg-summaries'}
         <!-- v0.2.23 F2 (2026-05-21): KG Summaries — relocated from the
              user-icon Settings popover. Controls the consent gate + model
              selection for `templates/scripts/generate-kg-summary.py`. The
@@ -3048,6 +3061,7 @@
              to the existing OpenAI model picker. -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['kgSummary', 'ollamaModels'] }} aria-labelledby="pr-kgsum-title">
           <h2 class="pr-section-title" id="pr-kgsum-title">KG Summaries</h2>
+          <p class="pr-plain">What writes the short summary of each note and file that search shows.</p>
           <p class="pr-hint" style="margin-bottom: 10px;">
             LLM-written descriptions and per-chunk summaries used by
             <code>hybrid_search</code>'s <code>detail="summary"</code> tier.
@@ -3290,12 +3304,13 @@
             {/if}
           {/if}
         </section>
-
+        {:else if id === 'kg-reviewer'}
         <!-- v0.2.103 (owner ruling 2026-10-15): the post-commit KG reviewer's
              model — ONE machine-wide setting. Choices + default come from the
              Rust command (the vco_lib/kg_reviewer_config.toml table). -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['kgReviewerModel'] }} aria-labelledby="pr-kgrev-title">
           <h2 class="pr-section-title" id="pr-kgrev-title">KG commit reviewer</h2>
+          <p class="pr-plain">The model that reviews each commit and suggests knowledge to save.</p>
           {#if kgReviewerError && !kgReviewerInfo}
             <p class="pr-error">Couldn't load: {kgReviewerError}</p>
           {:else if !kgReviewerInfo}
@@ -3324,7 +3339,7 @@
             {/if}
           {/if}
         </section>
-
+        {:else if id === 'code-embeddings'}
         <!-- v0.2.23 F4 (2026-05-21): Code Graph Embeddings. Mirrors the
              KG-Summaries pattern above — same radio + consent + Ollama
              dropdown layout, different app_state keys. Read-only "detected"
@@ -3332,6 +3347,7 @@
              hardware selection). -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['codeEmbed', 'codeEmbedStatus', 'openAiEmbeddingsConsent', 'ollamaModels'] }} aria-labelledby="pr-codeembed-title">
           <h2 class="pr-section-title" id="pr-codeembed-title">Code Graph Embeddings</h2>
+          <p class="pr-plain">The model that turns code into searchable vectors for the Code Graph.</p>
           <p class="pr-hint" style="margin-bottom: 10px;">
             Choose the model code-entity embeddings (functions, classes,
             modules, APIs) should use. Defaults to the install-time detected
@@ -3538,7 +3554,7 @@
             {/if}
           {/if}
         </section>
-
+        {:else if id === 'codegraph-collections'}
         <!-- W3 / v0.2.16 (plan 0.9): re-check for legacy code-graph
              collections. The wizard's "Dismiss for now" button sets a
              persistent flag that suppresses re-detection on subsequent
@@ -3553,6 +3569,7 @@
                this heading was the lone hyphenated outlier, 249 lines from
                "Code Graph Embeddings" under the same class and heading tier. -->
           <h2 class="pr-section-title">Code Graph collections</h2>
+          <p class="pr-plain">Look again for old Code Graph data left by renamed or removed projects.</p>
           <div class="pr-onboarding-row">
             <div class="pr-onboarding-text">
               <strong>Re-check for legacy collections</strong>
@@ -3569,7 +3586,7 @@
             </button>
           </div>
         </section>
-
+        {:else if id === 'local-data'}
         <!-- Local data collection (Stream 1, v0.2.20).
              Three controls for the RL retrieval data pipeline:
                1. Toggle per-project local logging (default ON).
@@ -3578,6 +3595,7 @@
              All controls carry mouseover tooltips explaining the data flow. -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['rlLocal', 'rlUploadConsent', 'rlGlobalTelemetry'] }} aria-labelledby="pr-rl-data-title">
           <h2 class="pr-section-title" id="pr-rl-data-title">Local data collection</h2>
+          <p class="pr-plain">What VCO records on this computer about searches, to rank results better.</p>
           <p class="pr-onboarding-hint">
             The orchestrator collects retrieval-time embedding data for the optional
             RL reranker (a paid module that learns to surface the nodes you actually
@@ -3671,10 +3689,10 @@
             </span>
           </div>
         </section>
-
+        {:else if id === 'dual-flags'}
         <!-- v0.2.91 WP-L (decision #22): host-wide defaults for the three dual
              embedding / RL-logging flags. Sibling of the app_state-backed RL
-             globals above, so it lives here rather than on /preferences/modules
+             globals above, so it lives here rather than under Module defaults
              (that page is a module-enablement CATALOG, a different concept).
 
              NOTE the precedence difference from the two "— GLOBAL (all
@@ -3692,17 +3710,14 @@
         <section class="pr-section" use:lazySection={{ loaders, keys: ['dualFlags'] }}>
           {#if shownPanels.dualFlags}<DualWriteFlagsPanel scope="global" />{/if}
         </section>
-      </PrefsGroup>
-      <PrefsGroup
-        id="pr-g-ai" title="Advanced · AI usage" advanced help="ai"
-      >
-
+        {:else if id === 'api-key-fallback'}
         <!-- v0.2.104 API-1: VCO's background `claude -p` jobs retry once with the
              Claude API key when the subscription is out. The key itself lives in
              Secrets (shared scope, name ANTHROPIC_API_KEY_GATEWAY); this switch
              only decides whether a subscription quota refusal may spend it. -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['gatewayApiKeyFallback'] }} aria-labelledby="pr-gateway-apikey-title">
           <h2 class="pr-section-title" id="pr-gateway-apikey-title">Claude API key for background jobs</h2>
+          <p class="pr-plain">Lets background jobs keep running on your Claude API key when the subscription runs out.</p>
           <div class="pr-rl-row">
             <label class="pr-rl-toggle"
                    title="When ON, a VCO background claude -p job (knowledge-graph and code summaries, the post-commit KG review) refused because the Claude subscription is out of usage retries once with the Claude API key saved in Secrets → Shared as ANTHROPIC_API_KEY_GATEWAY. Billed to the Console organisation that key belongs to.">
@@ -3726,61 +3741,37 @@
             </label>
           </div>
         </section>
-
+        {:else if id === 'chat-model-context'}
         <!-- v0.2.92 WP-11: the version-keyed CHAT-model context table. Editable
              here, exported to the file the model gateway reads. Distinct from the
              EMBEDDING-model token limits used by the chunker — different models,
              different consumer, and deliberately opposite lookup rules. -->
         <section class="pr-section">
-          <h2 class="pr-section-title">Chat-model context windows</h2>
-          <div class="pr-onboarding-row">
-            <div class="pr-onboarding-text">
-              <strong>Per-model context windows the gateway advertises</strong>
-              <span class="pr-onboarding-hint">
-                Claude Code assumes a conservative window for a model id it does not
-                recognise, so a 1M-context model reads as far fuller than it is and
-                <code>/compact</code> fires early. This table — keyed by full model
-                id, because one minor version can have five times the window of the
-                previous one — is what the model gateway uses to advertise the right
-                size. Shipped with the official vendor figures and their citations;
-                editable, and your edits survive a reseed.
-              </span>
-            </div>
-            <button class="pr-btn" onclick={() => goto('/preferences/chat-model-context')}>
-              Open
-            </button>
-          </div>
-          <!-- v0.2.105: more than one of the user's Claude logins through the
-               gateway; each project picks one (Project → Identity). -->
-          <div class="pr-onboarding-row">
-            <div class="pr-onboarding-text">
-              <strong>Claude accounts</strong>
-              <span class="pr-onboarding-hint">
-                Let the model gateway serve more than one of your Claude logins — for example your
-                personal plan and a seat on a second organisation account — and choose one per
-                project. You sign in yourself; VCO keeps only each account's name and folder, and
-                renews an added account's login before it expires.
-              </span>
-            </div>
-            <button class="pr-btn" onclick={() => goto('/preferences/accounts')}>
-              Open
-            </button>
-          </div>
+          <ChatModelContext />
         </section>
-
+        {:else if id === 'claude-accounts'}
+        <!-- v0.2.105: more than one of the user's Claude logins through the
+             gateway; each project picks one (Project → Identity). The former
+             /preferences/accounts page. -->
+        <section class="pr-section">
+          <ClaudeAccounts />
+        </section>
+        {:else if id === 'ollama-unloading'}
         <!-- v0.2.106 (owner ruling 2026-11-11): how long Ollama keeps a model
              loaded after VCO last used it. Machine-wide, app_state
              `ollama.idle_unload`, applied by the hub (it owns unloading); the
              component carries the field, its help text and the override note. -->
         <section class="pr-section" aria-labelledby="pr-ollama-idle-title">
           <h2 class="pr-section-title" id="pr-ollama-idle-title">Ollama model unloading</h2>
+          <p class="pr-plain">How long a local model stays in memory after VCO last used it.</p>
           <OllamaIdleUnload />
         </section>
+        {:else if id === 'subscription-usage'}
         <!-- Machine-wide usage, so it lives here rather than on Home. -->
         <section class="pr-section">
           <SubscriptionUsageCard />
         </section>
-
+        {:else if id === 'artifact-tool'}
         <!-- Artifact tool (machine-global).
 
              In "Advanced · AI usage": it is global in the strongest sense on
@@ -3794,17 +3785,14 @@
         <section class="pr-section" use:lazySection={{ loaders, keys: ['artifactTool'] }}>
           {#if shownPanels.artifactTool}<ArtifactToolPanel />{/if}
         </section>
-      </PrefsGroup>
-      <PrefsGroup
-        id="pr-g-computer" title="Advanced · This computer" advanced help="computer"
-      >
-
+        {:else if id === 'hardware'}
         <!-- Hardware re-detection (Bug B, v0.2.5).
              Two-stage UX: Re-detect → optional Apply reconfig. The persisted
              snapshot is seeded at first launcher boot so the "currently
              detected" panel renders even before the user clicks Re-detect. -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['hardwareSnapshot'] }}>
           <h2 class="pr-section-title">Hardware</h2>
+          <p class="pr-plain">What VCO found on this computer; it decides which models can run here.</p>
           <div class="pr-hw-card">
             <div class="pr-hw-header">
               <div class="pr-onboarding-text">
@@ -3924,13 +3912,14 @@
             {#if hwError}<p class="pr-error">{hwError}</p>{/if}
           </div>
         </section>
-
+        {:else if id === 'storage'}
         <!-- PR-10A storage UX (v0.2.11): deep link to the per-service
              storage picker. Adjacent to Updates because both are about
              runtime infrastructure (container data location vs. orchestrator
              self-update). -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['stateDir'] }}>
           <h2 class="pr-section-title">Storage</h2>
+          <p class="pr-plain">Where VCO keeps its own files on this computer.</p>
           <!-- v0.2.34 (Agent I): state-directory discoverability.
                Read-only display of the launcher's resolved state-root
                (`vct_root_dir()`) with a copy-to-clipboard button and a
@@ -3980,7 +3969,7 @@
                 from earlier installs can be reused in place.
               </span>
             </div>
-            <button class="pr-btn" onclick={() => goto('/preferences/storage')}>
+            <button class="pr-btn" onclick={() => showSection('container-storage')}>
               Open
             </button>
           </div>
@@ -3999,12 +3988,26 @@
                 before re-importing the project.
               </span>
             </div>
-            <button class="pr-btn" onclick={() => goto('/preferences/weaviate-untracked')}>
+            <button class="pr-btn" onclick={() => showSection('weaviate-untracked')}>
               Open
             </button>
           </div>
         </section>
-
+        {:else if id === 'container-storage'}
+        <!-- PR-10A storage UX (v0.2.11): the per-service storage picker (the
+             former /preferences/storage page). -->
+        <section class="pr-section">
+          <h2 class="pr-section-title">Container data location</h2>
+          <p class="pr-plain">Where Weaviate, Ollama and code-embed keep their data on this computer.</p>
+          <StorageSettingsCard />
+        </section>
+        {:else if id === 'weaviate-untracked'}
+        <!-- v0.2.16 (W4 / 0.11): the full Weaviate code-graph inventory (the
+             former /preferences/weaviate-untracked page). -->
+        <section class="pr-section">
+          <WeaviateUntracked />
+        </section>
+        {:else if id === 'volumes'}
         <!-- v0.2.23 F2 wave 2b: Volume location. Relocated from the popover.
              Container data location for Weaviate / Ollama / code-embed.
              Migration is a two-step flow: dry-run plan → user confirms →
@@ -4013,6 +4016,7 @@
              without touching your data. -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['volumes'] }} aria-labelledby="pr-volumes-title">
           <h2 class="pr-section-title" id="pr-volumes-title">Volume location</h2>
+          <p class="pr-plain">Move the data of the local services to another folder or disk.</p>
           <p class="pr-hint">
             Where Weaviate's vector index, Ollama's models, and the
             code-embed cache live. Changing this safely copies all data,
@@ -4088,7 +4092,7 @@
             {/if}
           {/if}
         </section>
-
+        {:else if id === 'shared-services'}
         <!-- v0.2.23 F2 wave 2b: Shared services live status. Relocated from
              the popover. Read-only display of the per-machine Weaviate /
              Ollama / code-embed instances every orchestrator install reuses.
@@ -4096,6 +4100,7 @@
              separate containers. -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['services'] }} aria-labelledby="pr-services-title">
           <h2 class="pr-section-title" id="pr-services-title">Shared services</h2>
+          <p class="pr-plain">The local services every project uses, and whether they are running.</p>
           <div class="pr-onboarding-row pr-services-row">
             <div class="pr-onboarding-text">
               <strong>Live status</strong>
@@ -4139,13 +4144,14 @@
             <p class="pr-hint">Probing…</p>
           {/if}
         </section>
-
+        {:else if id === 'services'}
         <!-- v0.2.106: Services — the shared auto-restart switch. ONE toggle for
              BOTH automatic restarters (the launcher's services watcher and the
              hub's infra watchdog); a Stop from the Services page pauses both
              until Start, independent of this switch. -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['servicesWatcher'] }} aria-labelledby="pr-services-watcher-title">
           <h2 class="pr-section-title" id="pr-services-watcher-title">Services</h2>
+          <p class="pr-plain">Restart the local services by themselves when they stop.</p>
           <div class="pr-onboarding-row">
             <div class="pr-onboarding-text">
               <strong>Restart stopped services automatically</strong>
@@ -4167,10 +4173,11 @@
           <!-- v0.2.107 (A-003): the machine's owed-work queue (read-only). -->
           <OwedWorkQueue />
         </section>
-
+        {:else if id === 'module-updates'}
         <!-- v0.2.100: module-update automatic check (opt-out). -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['moduleUpdateAutoCheck'] }} aria-labelledby="pr-module-updates-title">
           <h2 class="pr-section-title" id="pr-module-updates-title">Module updates</h2>
+          <p class="pr-plain">Look for new versions of installed modules by itself.</p>
           <div class="pr-onboarding-row">
             <div class="pr-onboarding-text">
               <strong>Check for module updates automatically</strong>
@@ -4190,7 +4197,7 @@
             />
           </div>
         </section>
-
+        {:else if id === 'module-defaults'}
         <!--
           v0.2.52 V52-AD — host-wide module defaults entry point.
           Sibling to the per-project Modules panel in each project's
@@ -4198,33 +4205,20 @@
           per-project override.
         -->
         <section class="pr-section">
-          <h2 class="pr-section-title">Module defaults (host-wide)</h2>
-          <div class="pr-onboarding-row">
-            <div class="pr-onboarding-text">
-              <strong>Toggle which modules are on by default, and edit module settings</strong>
-              <span class="pr-onboarding-hint">
-                Controls the host-wide default enable state for global-scope modules
-                (e.g. RL Reranker). Per-project overrides — set from each project's
-                Modules panel — always take precedence. New installs ship with the
-                RL Reranker disabled until enough training data accumulates. The same
-                page edits the settings that bundled and installed modules declare,
-                both machine-wide ones such as the hub's port and per-project ones such
-                as the CONTEXT_STATE.md size warning. It also shows the current value of
-                settings that are edited somewhere else.
-              </span>
-            </div>
-            <button class="pr-btn" onclick={() => goto('/preferences/modules')}>
-              Open
-            </button>
-          </div>
+          <h2 class="pr-section-title">Module defaults</h2>
+          <p class="pr-plain">Which modules are on for every project unless a project says otherwise, and their settings.</p>
+          <!-- The former /preferences/modules page, now inline. -->
+          <GlobalModuleTogglesPanel />
+          <CoreModuleSettingsPanel />
         </section>
-
+        {:else if id === 'project-env'}
         <!-- v0.2.101 (owner ruling 2026-10-05, Q4): the all-projects env
              re-render, confirm-gated. The per-project repair stays on each
              project's Settings tab; this is the machine-wide backfill for
              "every project's .claude/env is stale" situations. -->
         <section class="pr-section" aria-labelledby="pr-allenv-title">
           <h2 class="pr-section-title" id="pr-allenv-title">Project environment</h2>
+          <p class="pr-plain">Write every project's settings files again from the launcher's settings.</p>
           <div class="pr-onboarding-row">
             <div class="pr-onboarding-text">
               <strong>Re-render env for all projects</strong>
@@ -4245,7 +4239,7 @@
             </button>
           </div>
         </section>
-
+        {:else if id === 'log-level'}
         <!-- v0.2.91 WP-L (decision #21): machine-global diagnostic log level.
              `logging_level` was DELETED from this page earlier in v0.2.91 for
              having no consumer. This is not that key: it writes app_state
@@ -4255,6 +4249,7 @@
              `tests/test_v0291_pref_keys_have_consumers.py` asserts that chain. -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['logLevel'] }} aria-labelledby="pr-loglevel-title">
           <h2 class="pr-section-title" id="pr-loglevel-title">Diagnostic log level</h2>
+          <p class="pr-plain">How much detail VCO writes to its logs.</p>
           <div class="pr-onboarding-row">
             <div class="pr-onboarding-text">
               <strong>Level</strong>
@@ -4298,10 +4293,11 @@
             <p class="pr-error">Couldn't save: {logLevelError}</p>
           {/if}
         </section>
-
+        {:else if id === 'onboarding'}
         <!-- Onboarding + Updates: app-level, available regardless of project state. -->
         <section class="pr-section">
           <h2 class="pr-section-title">Onboarding</h2>
+          <p class="pr-plain">Run the first-start wizard again.</p>
           <div class="pr-onboarding-row">
             <div class="pr-onboarding-text">
               <strong>Re-run onboarding wizard</strong>
@@ -4315,10 +4311,11 @@
             </button>
           </div>
         </section>
-
+        {:else if id === 'about'}
         <!-- v0.2.23 F2 wave 2b: About. Bottom of page (universal pattern). -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['appVersion'] }} aria-labelledby="pr-about-title">
           <h2 class="pr-section-title" id="pr-about-title">About</h2>
+          <p class="pr-plain">The version of VCO on this computer.</p>
           <div class="pr-about-card">
             <div class="pr-about-logo">
               <div class="pr-about-logo-icon"><span>V</span></div>
@@ -4343,7 +4340,16 @@
             </div>
           </div>
         </section>
-      </PrefsGroup>
+        {/if}
+        <!-- The group's own "Learn more" (formerly under its heading). -->
+        {#if prefsHelpFor(id)}<div class="pr-group-help"><PrefsHelp topic={prefsHelpFor(id)!} /></div>{/if}
+      {/snippet}
+    </SectionLayout>
+
+    {#if !$advancedMode}
+      <p class="pr-hidden-hint" data-testid="prefs-advanced-hint">
+        Technical settings are hidden. Turn on "Advanced settings" to see them.
+      </p>
     {/if}
   </main>
 </div>
@@ -4467,423 +4473,3 @@
 
 <Toast />
 
-<style>
-  .pr-page { min-height: 100vh; background: var(--color-bg, #0e0e16); color: var(--color-light, #e8e8ee); }
-  .pr-header { display: flex; align-items: center; gap: 12px; padding: 10px 24px; border-bottom: 1px solid rgba(255,255,255,0.06); }
-  .pr-header h1 { font-size: 16px; margin: 0; }
-  .pr-back { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); color: inherit; padding: 4px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; }
-  .pr-empty { padding: 40px; text-align: center; color: #888; }
-  .pr-main { max-width: 720px; margin: 0 auto; padding: 16px; }
-  .pr-hint { font-size: 11px; color: #888; margin: 0 0 14px; line-height: 1.5; }
-  .pr-hint code { background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 3px; }
-  .pr-list { list-style: none; padding: 0; margin: 0; background: rgba(255,255,255,0.03); border-radius: 6px; }
-  .pr-row {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.04);
-    font-size: 12px;
-  }
-  .pr-row:last-child { border-bottom: none; }
-  .pr-row strong { color: #ccc; font-weight: 500; }
-  /* Bug 12 systemic: native <select> replaced with <Dropdown>. */
-  .pr-dd { width: 260px; }
-  /* v0.2.18 Commit 8: default-embedding-models section. */
-  .pr-emb-warn {
-    margin: 0 0 10px; padding: 8px 12px;
-    background: rgba(255,200,80,0.08); border: 1px solid rgba(255,200,80,0.2);
-    border-radius: 4px; color: rgb(255,200,120); font-size: 11px;
-  }
-  .pr-link-btn {
-    background: none; border: none; color: rgb(0,191,166); cursor: pointer;
-    padding: 0; margin-left: 8px; text-decoration: underline; font-size: 11px;
-  }
-
-  /* v0.2.23 F2/F3/F4: KG Summaries + Code Graph Embeddings sections.
-     Boxy block layout that mirrors the rest of the page (.pr-onboarding-row
-     style: subtle border + tinted background) so the new sections don't
-     feel like a foreign body. */
-  .pr-codeembed-project {
-    margin: 4px 0 8px;
-  }
-  .pr-codeembed-project code {
-    word-break: break-all;
-  }
-  .pr-kgsum-block {
-    padding: 10px 14px; background: rgba(255,255,255,0.03);
-    border: 1px solid rgba(255,255,255,0.06); border-radius: 6px;
-    margin-top: 8px;
-  }
-  .pr-kgsum-block-label {
-    font-size: 11px; font-weight: 600; color: #aaa;
-    margin: 0 0 6px;
-  }
-  .pr-kgsum-radio,
-  .pr-kgsum-checkbox {
-    display: flex; align-items: center; gap: 8px;
-    padding: 3px 0; font-size: 12px; color: #ccc;
-    cursor: pointer;
-  }
-  .pr-kgsum-radio input,
-  .pr-kgsum-checkbox input {
-    accent-color: rgb(0,191,166);
-    cursor: pointer;
-  }
-  .pr-kgsum-radio input:disabled,
-  .pr-kgsum-checkbox input:disabled { cursor: not-allowed; }
-  .pr-kgsum-radio input:disabled + span,
-  .pr-kgsum-checkbox input:disabled + span { opacity: 0.55; }
-  .pr-kgsum-label {
-    display: block; font-size: 11px; color: #aaa;
-    margin-bottom: 6px;
-  }
-  .pr-kgsum-select {
-    width: 100%; max-width: 360px;
-    background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.1);
-    color: #e8e8ee; padding: 5px 10px; border-radius: 4px; font-size: 12px;
-  }
-  .pr-kgsum-warn { color: rgb(255,184,74); margin-top: 4px; }
-  .pr-kgsum-saved { color: rgb(0,191,166); font-weight: 500; }
-
-  .pr-section { margin-top: 20px; }
-  /* Plain one-line explanation under a basic section's heading. */
-  .pr-plain { font-size: 12.5px; color: var(--color-mid, #94a3b8); margin: 0 0 8px; line-height: 1.5; }
-  .pr-plain code { background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 3px; }
-  /* Shown instead of the Advanced groups while the switch is off. */
-  .pr-hidden-hint { text-align: center; color: var(--color-mid, #94a3b8); font-size: 13px; margin: 24px 0 8px; }
-  .pr-section-title { font-size: 11px; font-weight: 600; color: #888; text-transform: uppercase; letter-spacing: 0.07em; margin: 0 0 8px; }
-  .pr-onboarding-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 16px;
-    padding: 10px 14px; background: rgba(255,255,255,0.03); border-radius: 6px;
-    border: 1px solid rgba(255,255,255,0.06);
-  }
-  .pr-onboarding-text { display: flex; flex-direction: column; gap: 3px; }
-  .pr-onboarding-text strong { font-size: 12px; color: #ccc; font-weight: 500; }
-  .pr-onboarding-hint { font-size: 11px; color: #888; max-width: 480px; line-height: 1.5; }
-  .pr-btn {
-    background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1);
-    color: inherit; padding: 5px 14px; border-radius: 4px; cursor: pointer;
-    font-size: 12px; font-weight: 500; white-space: nowrap; flex-shrink: 0;
-  }
-  .pr-btn:hover { background: rgba(255,255,255,0.09); }
-  .pr-btn-primary {
-    background: rgb(0,191,166); border: 1px solid rgb(0,191,166);
-    color: #000; padding: 5px 14px; border-radius: 4px; cursor: pointer;
-    font-size: 12px; font-weight: 600; white-space: nowrap;
-  }
-  .pr-btn-primary:hover { background: rgb(0,210,183); }
-
-  /* State directory (v0.2.34, Agent I) — monospace inline path display
-     with a subtle background so it visually anchors as a code value
-     even when wrapped. The cursor:help hint reminds users that the
-     `title` tooltip carries the VCT_STATE_DIR override docs. */
-  .pr-state-dir-value {
-    margin-top: 4px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 11px;
-    color: #cfcfcf;
-    background: rgba(255,255,255,0.06);
-    padding: 3px 8px;
-    border-radius: 3px;
-    word-break: break-all;
-    max-width: 480px;
-    cursor: help;
-  }
-  .pr-state-dir-error {
-    margin-top: 4px;
-    font-size: 11px;
-    color: rgb(255,140,140);
-    max-width: 480px;
-    line-height: 1.5;
-  }
-
-  /* GitHub PAT section */
-  .pr-pat-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 16px;
-    padding: 10px 14px; background: rgba(255,255,255,0.03); border-radius: 6px;
-    border: 1px solid rgba(255,255,255,0.06);
-  }
-  .pr-pat-preview {
-    margin-left: 8px; font-family: ui-monospace, monospace; font-size: 11px;
-    color: #888; background: rgba(255,255,255,0.06); padding: 1px 6px; border-radius: 3px;
-  }
-  .pr-pat-actions { display: flex; gap: 6px; flex-shrink: 0; }
-  .pr-btn-danger {
-    background: rgba(229,77,77,0.12);
-    border: 1px solid rgba(229,77,77,0.3);
-    color: rgb(255,140,140);
-  }
-  .pr-btn-danger:hover { background: rgba(229,77,77,0.2); }
-  /* Local data collection (Stream 1, v0.2.20) */
-  .pr-rl-row {
-    display: flex; flex-direction: column; gap: 4px;
-    padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.04);
-  }
-  .pr-rl-row:last-child { border-bottom: none; flex-direction: row; align-items: center; gap: 12px; }
-  .pr-rl-toggle {
-    display: grid; grid-template-columns: 20px max-content 1fr;
-    gap: 6px 10px; align-items: baseline; cursor: pointer;
-  }
-  .pr-rl-toggle input { grid-row: 1; }
-  .pr-rl-toggle strong { grid-row: 1; color: #ddd; font-size: 12px; }
-  .pr-rl-toggle small {
-    grid-column: 2 / 4; grid-row: 2;
-    font-size: 11px; color: #888; line-height: 1.4;
-  }
-  .pr-rl-toggle code {
-    background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 3px;
-    font-size: 10.5px;
-  }
-  .pr-rl-hint {
-    font-size: 11px; color: #888; line-height: 1.4;
-  }
-  .pr-rl-hint code {
-    background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 3px;
-    font-size: 10.5px;
-  }
-  .pr-pat-edit {
-    margin-top: 8px; padding: 12px 14px; background: rgba(255,255,255,0.03);
-    border: 1px solid rgba(255,255,255,0.06); border-radius: 6px;
-    display: flex; flex-direction: column; gap: 8px;
-  }
-  .pr-pat-input {
-    background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.1);
-    color: #e8e8ee; padding: 6px 10px; border-radius: 4px; font-size: 12px;
-    font-family: ui-monospace, monospace;
-  }
-  .pr-pat-edit-actions { display: flex; gap: 6px; justify-content: flex-end; }
-  .pr-pat-hint { font-size: 11px; color: #888; line-height: 1.5; margin: 0; }
-  .pr-pat-hint code {
-    background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 3px;
-    font-size: 10.5px;
-  }
-  .pr-error {
-    margin-top: 8px; padding: 8px 12px;
-    background: rgba(229,77,77,0.1); border: 1px solid rgba(229,77,77,0.25);
-    border-radius: 4px; color: rgb(255,140,140); font-size: 11px;
-  }
-
-  /* Confirmation modal */
-  .pr-overlay {
-    position: fixed; inset: 0; background: rgba(0,0,0,0.55);
-    display: flex; align-items: center; justify-content: center; z-index: 9000;
-  }
-  .pr-modal {
-    background: #1a1a26; border: 1px solid rgba(255,255,255,0.1); border-radius: 8px;
-    padding: 20px 24px; max-width: 400px; width: 100%;
-  }
-  .pr-modal-title { font-size: 14px; font-weight: 600; color: #e8e8ee; margin: 0 0 10px; }
-  .pr-modal-body { font-size: 12px; color: #888; line-height: 1.6; margin: 0 0 16px; }
-  .pr-modal-body code {
-    background: rgba(255,255,255,0.06); padding: 1px 5px; border-radius: 3px;
-    font-size: 11px; color: #ccc;
-  }
-  .pr-modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
-
-  /* OpenAI API key section (v0.2.18 Commit 7) */
-  .pr-openai-label {
-    display: block; font-size: 11px; color: #888; margin-bottom: 4px;
-  }
-  .pr-openai-input-row {
-    display: flex; gap: 6px; align-items: center;
-  }
-  .pr-openai-input { flex: 1; min-width: 0; }
-  .pr-openai-show-btn { flex-shrink: 0; }
-  .pr-openai-status {
-    display: flex; align-items: flex-start; gap: 8px;
-    margin: 8px 0 0; padding: 6px 10px; border-radius: 4px;
-    font-size: 11.5px; line-height: 1.5;
-  }
-  .pr-openai-status code {
-    background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 3px;
-    font-size: 11px; color: #ccc;
-  }
-  .pr-openai-status-icon {
-    font-family: ui-monospace, monospace; font-weight: 700;
-    flex-shrink: 0; min-width: 14px; text-align: center;
-  }
-  /* tier: grey = idle / unvalidated / working */
-  .pr-openai-status-idle,
-  .pr-openai-status-unvalidated {
-    background: rgba(255,255,255,0.04);
-    border: 1px solid rgba(255,255,255,0.06);
-    color: #888;
-  }
-  .pr-openai-status-working {
-    background: rgba(120,180,255,0.08);
-    border: 1px solid rgba(120,180,255,0.2);
-    color: rgb(160,200,255);
-  }
-  /* tier: green = valid */
-  .pr-openai-status-valid {
-    background: rgba(0,191,166,0.1);
-    border: 1px solid rgba(0,191,166,0.3);
-    color: rgb(120,220,180);
-  }
-  /* tier: yellow = previously valid, currently failing */
-  .pr-openai-status-previously_valid_failing {
-    background: rgba(255,200,80,0.1);
-    border: 1px solid rgba(255,200,80,0.3);
-    color: rgb(255,210,140);
-  }
-  /* tier: red = invalid / error */
-  .pr-openai-status-invalid,
-  .pr-openai-status-error {
-    background: rgba(229,77,77,0.1);
-    border: 1px solid rgba(229,77,77,0.25);
-    color: rgb(255,140,140);
-  }
-
-  /* Hardware re-detection (Bug B, v0.2.5) */
-  .pr-hw-card {
-    padding: 12px 14px; background: rgba(255,255,255,0.03);
-    border: 1px solid rgba(255,255,255,0.06); border-radius: 6px;
-    display: flex; flex-direction: column; gap: 12px;
-  }
-  .pr-hw-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-  .pr-hw-empty { font-size: 11px; color: #888; margin: 0; }
-  .pr-hw-grid {
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px 16px; font-size: 11.5px;
-  }
-  .pr-hw-row { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,0.04); }
-  .pr-hw-label { color: #888; }
-  .pr-hw-value { color: #ccc; font-family: ui-monospace, monospace; }
-  .pr-hw-diff {
-    padding: 10px 12px; background: rgba(255,200,80,0.06);
-    border: 1px solid rgba(255,200,80,0.2); border-radius: 6px;
-    display: flex; flex-direction: column; gap: 8px;
-  }
-  .pr-hw-diff-title { font-size: 12px; font-weight: 600; color: rgb(255,200,120); margin: 0; }
-  .pr-hw-diff-list { list-style: none; padding: 0; margin: 0; font-size: 11.5px; }
-  .pr-hw-diff-row {
-    display: grid; grid-template-columns: 1fr auto auto auto;
-    gap: 8px; align-items: center; padding: 3px 0;
-  }
-  .pr-hw-diff-field { color: #ccc; font-family: ui-monospace, monospace; }
-  .pr-hw-diff-before { color: #888; font-family: ui-monospace, monospace; text-decoration: line-through; }
-  .pr-hw-diff-arrow { color: #666; }
-  .pr-hw-diff-after { color: rgb(0,191,166); font-family: ui-monospace, monospace; font-weight: 500; }
-  .pr-hw-log {
-    padding: 10px 12px; background: rgba(0,0,0,0.4);
-    border: 1px solid rgba(255,255,255,0.06); border-radius: 6px;
-    display: flex; flex-direction: column; gap: 6px;
-  }
-  .pr-hw-log-header { display: flex; align-items: center; justify-content: space-between; }
-  .pr-hw-log-header strong { font-size: 11.5px; color: #ccc; font-weight: 500; }
-  .pr-hw-log-ok { font-size: 11px; color: rgb(120,220,180); }
-  .pr-hw-log-fail { font-size: 11px; color: rgb(255,140,140); }
-  .pr-hw-log-body {
-    margin: 0; padding: 8px 10px; background: rgba(0,0,0,0.4);
-    border-radius: 4px; font-family: ui-monospace, monospace; font-size: 10.5px;
-    color: #ccc; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word;
-  }
-
-  /* v0.2.23 F2 wave 2b: Profile / Downloads / Shared services / Embedding
-     profile / Volume location / About — sections relocated from the now-
-     deleted user-icon Settings popover. Styling mirrors the rest of the
-     page (subtle border + tinted background) so the new sections sit
-     naturally next to the existing ones. */
-  .pr-profile-block {
-    padding: 12px 14px; background: rgba(255,255,255,0.03);
-    border: 1px solid rgba(255,255,255,0.06); border-radius: 6px;
-    display: flex; flex-direction: column; gap: 12px;
-  }
-  .pr-profile-field { display: flex; flex-direction: column; gap: 4px; }
-  .pr-profile-label { font-size: 11px; color: #888; }
-  .pr-profile-actions { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
-  .pr-profile-saved { font-size: 11.5px; color: rgb(0,191,166); font-weight: 500; }
-  .pr-profile-error { font-size: 11.5px; color: var(--color-pink); font-weight: 500; }
-  .pr-startup-unsupported { color: var(--color-muted); font-style: italic; }
-  .pr-startup-error { color: var(--color-pink); }
-
-  /* Shared services list — port of .services-list from SettingsPanel. */
-  .pr-services-row { align-items: flex-start; }
-  .pr-services-list {
-    list-style: none; padding: 10px 14px; margin: 8px 0 0;
-    background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06);
-    border-radius: 6px; font-size: 12px;
-  }
-  .pr-services-list li {
-    display: flex; gap: 8px; align-items: center;
-    padding: 4px 0; color: #888;
-  }
-  .pr-services-list li.on { color: #ccc; }
-  .pr-services-dot {
-    width: 8px; height: 8px; border-radius: 50%;
-    background: #555; display: inline-block; flex-shrink: 0;
-  }
-  .pr-services-list li.on .pr-services-dot { background: rgb(0,191,166); }
-  .pr-services-lbl { min-width: 80px; font-size: 11.5px; }
-  .pr-services-url {
-    font-family: ui-monospace, monospace; font-size: 11px;
-    color: #c4b3ff; background: rgba(255,255,255,0.04);
-    padding: 1px 6px; border-radius: 3px; word-break: break-all;
-  }
-
-  /* Embedding profile select — sized to fit the row's right column. */
-  .pr-active-emb-select { max-width: 320px; }
-
-  /* Volume location — port of .volumes-list / .migrate-* from SettingsPanel. */
-  .pr-volumes-list {
-    list-style: none; padding: 10px 14px; margin: 8px 0;
-    background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06);
-    border-radius: 6px;
-  }
-  .pr-volumes-list li {
-    padding: 3px 0; color: #ccc; display: flex; gap: 8px;
-    align-items: baseline; flex-wrap: wrap; font-size: 12px;
-  }
-  .pr-volumes-role {
-    display: inline-block; min-width: 80px; color: #c4b3ff;
-    font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em;
-  }
-  .pr-volumes-mount {
-    font-family: ui-monospace, monospace; font-size: 11px;
-    background: rgba(255,255,255,0.04); padding: 1px 6px; border-radius: 3px;
-  }
-  .pr-volumes-size { color: #888; font-size: 11px; }
-  .pr-volumes-input-row {
-    display: flex; gap: 6px; align-items: center; margin-top: 6px;
-  }
-  .pr-volumes-input { flex: 1; min-width: 0; }
-  .pr-volumes-confirm {
-    margin-top: 8px; padding: 10px 12px;
-    border: 1px solid rgba(255,184,74,0.3); border-radius: 6px;
-    background: rgba(255,184,74,0.04);
-  }
-  .pr-volumes-confirm p { margin: 4px 0; font-size: 12px; color: #ddd; }
-  .pr-volumes-confirm code {
-    font-family: ui-monospace, monospace; background: rgba(255,255,255,0.06);
-    padding: 1px 5px; border-radius: 3px; font-size: 11px;
-  }
-  .pr-volumes-actions { display: flex; gap: 8px; margin-top: 8px; }
-  .pr-volumes-phase { color: rgb(160,200,255); }
-
-  /* About — port of .about-* from SettingsPanel. */
-  .pr-about-card {
-    padding: 14px 16px; background: rgba(255,255,255,0.03);
-    border: 1px solid rgba(255,255,255,0.06); border-radius: 6px;
-    display: flex; flex-direction: column; gap: 16px;
-  }
-  .pr-about-logo { display: flex; align-items: center; gap: 12px; }
-  .pr-about-logo-icon {
-    width: 40px; height: 40px; border-radius: 12px;
-    display: flex; align-items: center; justify-content: center;
-    background: linear-gradient(135deg, rgb(0,191,166), rgb(123,95,255));
-    box-shadow: 0 3px 12px rgba(0,191,166,0.2);
-  }
-  .pr-about-logo-icon span { color: #0e0e16; font-weight: 900; font-size: 18px; }
-  .pr-about-name { font-size: 14px; font-weight: 700; color: #e8e8ee; margin: 0; }
-  .pr-about-version {
-    font-size: 11px; color: #888; margin: 0;
-    font-family: ui-monospace, monospace;
-  }
-  .pr-about-rows { display: flex; flex-direction: column; gap: 6px; }
-  .pr-about-row {
-    display: flex; justify-content: space-between;
-    padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.04);
-    font-size: 12px;
-  }
-  .pr-about-label { color: #888; }
-  .pr-about-value { color: #ccc; font-weight: 500; }
-  .pr-about-link { color: rgb(0,191,166); }
-</style>
