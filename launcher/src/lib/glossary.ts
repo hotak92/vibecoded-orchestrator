@@ -188,7 +188,7 @@ const entries: GlossaryEntry[] = [
     short:
       "Which embedding backend the Knowledge Graph uses — local Ollama (free) or a cloud provider.",
     body:
-      "It is chosen once for the whole machine, in Preferences → Embedding profile (global): the same choice applies to every project and to the shared Knowledge Graph. There is no per-project setting.",
+      "It is chosen once for the whole machine, in Preferences → Memory and search → Embedding profile (global), listed once “Advanced settings” is on in the top bar: the same choice applies to every project and to the shared Knowledge Graph. There is no per-project setting.",
     related: ['embedding', 'kg'],
     usedIn: [PAGE.preferences],
   },
