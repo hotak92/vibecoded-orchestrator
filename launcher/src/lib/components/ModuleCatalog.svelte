@@ -137,6 +137,17 @@
   const projectsState = $derived($projects);
   const mState = $derived($modules);
   const installed = $derived($installedIds);
+
+  // Long descriptions are clamped to a few lines so one verbose module does
+  // not stretch its whole row; "Show more" expands that card only.
+  const DESC_CLAMP_CHARS = 180;
+  let expandedDesc = $state<Set<string>>(new Set());
+  function toggleDesc(id: string) {
+    const next = new Set(expandedDesc);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    expandedDesc = next;
+  }
   const tier = $derived($license.cache?.orchestrator_tier ?? 'free');
 
   // ─── v0.2.91 decision #23 — global-scope enable state, per project ────
@@ -1056,7 +1067,12 @@
               </p>
             </div>
           </div>
-          <p class="card-desc">{m.description || 'No description provided.'}</p>
+          <p class="card-desc" class:clamped={!expandedDesc.has(m.id)}>{m.description || 'No description provided.'}</p>
+          {#if (m.description ?? '').length > DESC_CLAMP_CHARS}
+            <button type="button" class="desc-toggle" onclick={() => toggleDesc(m.id)} aria-expanded={expandedDesc.has(m.id)}>
+              {expandedDesc.has(m.id) ? 'Show less' : 'Show more'}
+            </button>
+          {/if}
           <!-- v0.2.100 (WP-08, F-W1-03): the backend's catalog warning (module
                no longer in the catalog, or versions that cannot be ordered) —
                set by `modules.rs`, never rendered before. -->
@@ -1709,6 +1725,25 @@
     color: var(--color-mid);
     line-height: 1.5;
     flex: 1;
+  }
+  .card-desc.clamped {
+    flex: 0 0 auto;
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .desc-toggle {
+    align-self: flex-start;
+    margin-top: -4px;
+    padding: 0;
+    background: none;
+    border: none;
+    color: var(--color-teal);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
   }
 
   .card-hosts {
