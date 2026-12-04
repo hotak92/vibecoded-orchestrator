@@ -480,6 +480,7 @@ interface DynamicGoto {
 }
 
 const DYNAMIC_GOTOS: DynamicGoto[] = [
+  { file: 'routes/projects/+page.svelte', expr: 'projectSettingsUrl', reason: "`/project/<id>?section=settings` built by `projectSettingsUrl` in lib/project-tabs.ts (route /project/[id], censused)" },
   { file: 'lib/stores/ui.ts', expr: 'target', reason: "openSettings: '/preferences' or '/preferences/secrets' (both literal on the line above, both censused)" },
   { file: 'lib/components/NoProjectBanner.svelte', expr: 'href', reason: "the `href = '/project'` prop default (censused); callers pass none" },
   { file: 'lib/components/module-controls/LinkControl.svelte', expr: 'control.href', reason: 'module-manifest link control, internal target' },

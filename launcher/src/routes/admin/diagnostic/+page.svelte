@@ -28,7 +28,7 @@
 
   <StatRow {stats} />
 
-  <div class="grid">
+  <div class="diag-grid">
     <section class="card">
       <h2>Module licenses <span class="count">{$license.moduleLicenses.length}</span></h2>
       {#if $license.moduleLicenses.length === 0}
@@ -72,8 +72,8 @@
   .page { padding: 24px 28px 60px; max-width: 1300px; margin: 0 auto; }
   h1 { margin: 0 0 6px; font-size: 22px; font-weight: 800; }
   .hint { color: var(--color-mid); font-size: 13px; margin: 0 0 16px; }
-  .grid { display: grid; grid-template-columns: 2fr 1fr; gap: 14px; }
-  @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+  .diag-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 14px; }
+  @media (max-width: 960px) { .diag-grid { grid-template-columns: 1fr; } }
   .card {
     padding: 16px;
     border: 1px solid var(--color-border);
