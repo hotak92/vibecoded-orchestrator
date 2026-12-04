@@ -95,7 +95,9 @@ export interface HomeViewOptions {
 }
 
 export interface HomeViewResult<T> {
-  /** Cards to render, in catalog order. */
+  /** Cards to render: everyday tools first, then the internal (Advanced)
+   *  components, each group in catalog order, so the Advanced cards sit
+   *  together at the end instead of mixed into the rows. */
   visible: T[];
   /** Cards that match the filter and search but are hidden only because
    *  "Advanced settings" is off — lets the page say so instead of leaving
@@ -108,15 +110,17 @@ export function filterHomeCards<T>(
   options: HomeViewOptions,
   pick: (item: T) => SearchableEntry & { kind: string },
 ): HomeViewResult<T> {
-  const visible: T[] = [];
+  const everyday: T[] = [];
+  const internal: T[] = [];
   let hiddenInternal = 0;
   for (const item of items) {
     const e = pick(item);
     if (!matchesFilter(e.kind, options.filter) || !matchesSearch(e, options.query)) continue;
-    if (isVisibleForMode(e.kind, options.showAdvanced)) visible.push(item);
-    else hiddenInternal += 1;
+    if (!isVisibleForMode(e.kind, options.showAdvanced)) hiddenInternal += 1;
+    else if (isInternalComponent(e.kind)) internal.push(item);
+    else everyday.push(item);
   }
-  return { visible, hiddenInternal };
+  return { visible: [...everyday, ...internal], hiddenInternal };
 }
 
 /**

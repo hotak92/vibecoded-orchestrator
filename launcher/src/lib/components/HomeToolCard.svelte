@@ -262,6 +262,11 @@
   .badge-advanced {
     color: #c9bcff;
     border-color: rgba(var(--color-purple-rgb), 0.6);
+    /* In the corner, out of the flow: an Advanced card keeps its picture,
+       title and text at the same height as every other card. */
+    position: absolute;
+    top: 12px;
+    left: 12px;
   }
 
   .card-soon-detail {

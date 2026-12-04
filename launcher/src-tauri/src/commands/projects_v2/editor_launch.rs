@@ -23,7 +23,12 @@ pub(crate) fn which_on_path(cmd: &str) -> bool {
 }
 
 pub(crate) fn launch_in_vscode(folder: &str) -> Result<(), String> {
-    let mut cmd = std::process::Command::new("code").silent();
+    // Resolve the runnable file first: on Windows `code` is `code.cmd`, which
+    // `Command::new("code")` never finds (it resolves bare names to `.exe`).
+    let program = vct_launcher_core::paths::which_spawnable("code")
+        .map(|p| p.into_os_string())
+        .unwrap_or_else(|| "code".into());
+    let mut cmd = std::process::Command::new(program).silent();
     cmd.arg(folder);
     match cmd.spawn() {
         Ok(_) => Ok(()),

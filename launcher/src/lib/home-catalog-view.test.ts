@@ -128,9 +128,9 @@ describe('filterHomeCards', () => {
     expect(r.hiddenInternal).toBe(2);
   });
 
-  it('advanced mode shows everything, in catalog order', () => {
+  it('advanced mode shows everything, the internal components grouped last', () => {
     const r = filterHomeCards(CATALOG, { filter: 'all', query: '', showAdvanced: true }, pick);
-    expect(ids(r.visible)).toEqual(ids(CATALOG));
+    expect(ids(r.visible)).toEqual(['app', 'core', 'addon', 'old', 'gone', 'later', 'memory', 'search']);
     expect(r.hiddenInternal).toBe(0);
   });
 
