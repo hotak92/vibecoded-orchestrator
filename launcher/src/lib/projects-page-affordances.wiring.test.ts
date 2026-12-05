@@ -12,7 +12,8 @@
 //   (a) card click → `/project/<id>` (the project page / default tab —
 //       owner ruling 2026-10-15, reversing the v0.2.101 P299-C3 routing
 //       that sent every card click to settings); the explicit ⚙ Settings
-//       row action keeps `/project/<id>/settings` via `openSettings()`;
+//       row action opens the Settings section via `openSettings()`
+//       (`projectSettingsUrl`, GUI redesign 2026-12-04);
 //   (b) a per-row "Update" action that runs the EXISTING per-project
 //       bundle-update engine — `projects.update()` in the store, which
 //       invokes `update_project_v2` (projects_v2.rs → the one
@@ -155,13 +156,19 @@ describe('affordance (a) — card click opens the project page; ⚙ opens settin
     }
   });
 
-  it("the page's openSettings() navigates to the per-project settings route", () => {
+  // GUI redesign 2026-12-04: Settings is a section of the project page
+  // (`/project/<id>?section=settings`; the old /settings URL redirects
+  // there). The target URL has one home, `projectSettingsUrl`.
+  it("the page's openSettings() navigates to the project's Settings section", () => {
     const fn = findFunction('openSettings');
     expect(fn, 'the page has no openSettings() handler at all').toBeTruthy();
+    const gotoArgs = [...walk(fn)]
+      .filter((n) => n.type === 'CallExpression' && isIdent(n.callee, 'goto'))
+      .map((n) => (n.arguments as Node[])[0]);
     expect(
-      templateArgsOfCalls(fn, 'goto'),
-      'openSettings() must goto(`/project/${id}/settings`)',
-    ).toContainEqual(['/project/', '/settings']);
+      gotoArgs.some((a) => a?.type === 'CallExpression' && isIdent(a.callee, 'projectSettingsUrl')),
+      'openSettings() must goto(projectSettingsUrl(id))',
+    ).toBe(true);
   });
 
   it('open() still selects the project so the store/selector follow', () => {

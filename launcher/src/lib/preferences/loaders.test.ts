@@ -182,6 +182,12 @@ describe('the registry holds every loader exactly once', () => {
       );
     }
   });
+
+  it('KG Summaries loads the OpenAI key presence itself (review F3: its consent box reads openaiPresent)', () => {
+    const m = /use:lazySection=\{\{ loaders, keys: \[([^\]]*)\] \}\} aria-labelledby="pr-kgsum-title"/.exec(PAGE);
+    expect(m, 'KG Summaries section').not.toBeNull();
+    expect(m![1]).toContain("'openAi'");
+  });
 });
 
 describe('one home for reads (grep proofs)', () => {

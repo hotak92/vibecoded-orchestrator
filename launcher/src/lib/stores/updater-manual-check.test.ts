@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // v0.2.83 (WP-A2 / D6): tests for the updater store's `manualCheck()` — the
-// ONE real update-check entry point behind RightSidebar's "Check Update"
+// ONE real update-check entry point behind the "Check Update"
 // button and the UpdateBadge amber "Retry now" button. Replaces the old
 // setTimeout fake (A-RC5).
 //
@@ -370,26 +370,33 @@ describe('remoteCheckFailed derivation (D3) via syncFromOrchestrator', () => {
   });
 });
 
-// Structural assertion (D6, A-RC5): RightSidebar's "Check Update" outcome
+// Structural assertion (D6, A-RC5): the "Check Update" button's outcome
+// (CheckUpdateButton.svelte, mounted in the Home details drawer since the
+// right sidebar was retired)
 // must come from the REAL flow (updater.manualCheck()), never a setTimeout-
 // faked "Up to date". This is the *-logic.test.ts source-text idiom used
 // elsewhere in the repo (color-rgb.test.ts, extras-orphan-listener-gate).
-describe('RightSidebar "Check Update" is wired to the real flow, not a fake', () => {
+describe('"Check Update" (CheckUpdateButton) is wired to the real flow, not a fake', () => {
   const HERE = dirname(fileURLToPath(import.meta.url)); // src/lib/stores
-  const RIGHT_SIDEBAR = resolve(
+  const CHECK_UPDATE_BUTTON = resolve(
     HERE,
     '..',
     'components',
-    'RightSidebar.svelte',
+    'CheckUpdateButton.svelte',
   );
+  const TOOL_DETAILS = resolve(HERE, '..', 'components', 'ToolDetails.svelte');
+
+  it('the details drawer mounts the button', () => {
+    expect(readFileSync(TOOL_DETAILS, 'utf-8')).toContain('<CheckUpdateButton');
+  });
 
   it('handleCheckUpdate calls updater.manualCheck()', () => {
-    const src = readFileSync(RIGHT_SIDEBAR, 'utf-8');
+    const src = readFileSync(CHECK_UPDATE_BUTTON, 'utf-8');
     expect(src).toContain('updater.manualCheck()');
   });
 
   it('does NOT set "Up to date" from a setTimeout (no faked outcome)', () => {
-    const src = readFileSync(RIGHT_SIDEBAR, 'utf-8');
+    const src = readFileSync(CHECK_UPDATE_BUTTON, 'utf-8');
     // The old fake was: setTimeout(() => { updateStatus = 'Up to date' ... }).
     // Assert no setTimeout body assigns any of the outcome literals — the
     // ONLY setTimeout that survives is the 4s auto-CLEAR (sets null), which

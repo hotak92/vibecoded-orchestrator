@@ -143,7 +143,9 @@ function unknownChip(reason: string): BundleChip {
   return {
     verdict: 'unknown',
     tone: 'unknown',
-    label: 'Bundle unknown',
+    // Plain wording: "unknown" read as "something is wrong" to users, while
+    // the honest meaning is "this project has not been checked".
+    label: 'Not checked yet',
     detail: copyFor(reason),
     reason,
   };
@@ -168,28 +170,84 @@ export function needsAttentionCount(
  * updating the orchestrator does NOT update the projects installed from
  * it).
  *
- * Names the two populations separately, exactly as the ledger entry does,
- * so a user can clear them cause by cause.
+ * Covers only what the census PROVED: current and stale bundles. Projects
+ * it could not check — and a census that could not run at all — are told
+ * by `uncheckedNotice` in plain words, so they are never folded into this
+ * line. `null` when there is nothing proven to say (the census did not run,
+ * or every project is unchecked).
  */
 export function summaryLine(
   census: BundleStalenessCensus | null | undefined,
-): string {
-  if (!census || !census.determined || !census.summary) {
-    const why = census?.error ? ` (${census.error})` : '';
-    return `Could not determine the bundle state of your projects${why}.`;
-  }
+): string | null {
+  if (!census || !census.determined || !census.summary) return null;
   const { current, stale, unknown } = census.summary;
   const total = current + stale + unknown;
   if (total === 0) {
     return 'No projects are registered, so there are no bundles to check.';
   }
-  if (stale === 0 && unknown === 0) {
+  if (stale > 0) {
+    return `${stale} stale of ${total} project bundle${total === 1 ? '' : 's'}.`;
+  }
+  if (unknown === 0) {
     return `All ${total} project bundle${total === 1 ? ' is' : 's are'} up to date.`;
   }
-  const parts: string[] = [];
-  if (stale > 0) parts.push(`${stale} stale`);
-  if (unknown > 0) parts.push(`${unknown} could not be determined`);
-  return `${parts.join(', ')} of ${total} project bundle${total === 1 ? '' : 's'}.`;
+  if (current === 0) return null;
+  return `${current} of ${total} project bundle${total === 1 ? ' is' : 's are'} up to date.`;
+}
+
+/** One project the census could not check, for the "Learn more" list. */
+export interface UncheckedProject {
+  name: string;
+  why: string;
+}
+
+/** The plain-words call-out for projects whose bundle could not be checked. */
+export interface UncheckedNotice {
+  /** How many projects; `null` when the census itself could not run. */
+  count: number | null;
+  title: string;
+  body: string;
+  /** The named projects and why each was not checked (may be empty). */
+  projects: UncheckedProject[];
+  /** The census's own error when it could not run, else null. */
+  technicalDetail: string | null;
+}
+
+const NOTHING_CHANGED = 'Nothing is broken and nothing was changed.';
+
+/**
+ * The call-out shown when some projects could not be checked — or the
+ * check could not run at all. `null` when every project was checked.
+ *
+ * "Not checked" is deliberately calm: an unknown bundle is not a broken
+ * project, and the census never writes anything.
+ */
+export function uncheckedNotice(
+  census: BundleStalenessCensus | null | undefined,
+): UncheckedNotice | null {
+  if (!census || !census.determined || !census.summary) {
+    return {
+      count: null,
+      title: "We couldn't check whether your projects are up to date",
+      body: `${NOTHING_CHANGED} Recommended: press Check again.`,
+      projects: [],
+      technicalDetail: census?.error ?? null,
+    };
+  }
+  const n = census.summary.unknown;
+  if (n <= 0) return null;
+  const one = n === 1;
+  return {
+    count: n,
+    title: `We couldn't check whether ${n} project${one ? ' is' : 's are'} up to date`,
+    body:
+      `${NOTHING_CHANGED} Recommended: press Check again. If it still can't be ` +
+      `checked, update ${one ? 'that project' : 'those projects'}.`,
+    projects: (census.projects ?? [])
+      .filter((p) => p.verdict === 'unknown')
+      .map((p) => ({ name: p.name, why: copyFor(p.reason || CENSUS_UNAVAILABLE_REASON) })),
+    technicalDetail: null,
+  };
 }
 
 /**

@@ -8,6 +8,8 @@
   // - Rename / Delete are inline per-row actions; delete requires a typed
   //   confirmation.
 
+  import { goto } from '$app/navigation';
+  import { isOutsideClick } from '$lib/click-outside';
   import { onMount } from 'svelte';
   import { nextFrame } from '$lib/dom-async';
   import { projects, selectedProject } from '$lib/stores/projects';
@@ -358,7 +360,7 @@
     // still closes the dropdown (its dispatch-time path never contained
     // wrapperEl) — strictly better than the isConnected bail, which left
     // the dropdown open in that case.
-    if (open && wrapperEl && !e.composedPath().includes(wrapperEl)) {
+    if (open && isOutsideClick(e, wrapperEl)) {
       open = false;
     }
   }
@@ -373,6 +375,13 @@
   function handleSelect(id: string) {
     projects.select(id);
     open = false;
+  }
+
+  // "Open" on a row: make it the active project and go to its page.
+  function handleOpen(id: string) {
+    projects.select(id);
+    open = false;
+    void goto(`/project/${encodeURIComponent(id)}`);
   }
 
   function handleTriggerClick(e: MouseEvent) {
@@ -647,8 +656,8 @@
                     <span class="row-count">{p.module_count} module{p.module_count !== 1 ? 's' : ''}</span>
                   </span>
                 </button>
+                <div class="row-actions">
                 {#if !isOrchestratorRoot}
-                  <div class="row-actions">
                     <button class="row-action" title="Rename" onclick={() => startRename(p)}>
                       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4z"/>
@@ -665,8 +674,23 @@
                         <path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6"/>
                       </svg>
                     </button>
-                  </div>
                 {/if}
+                </div>
+                <!-- Open: go into the project's page (owner ruling
+                     2026-12-04, option A). A tall zone on the right of the
+                     row (owner asked for a bigger target); clicking the
+                     rest of the row only switches the active project. -->
+                <button
+                  class="row-open"
+                  title="Open project page"
+                  aria-label="Open {p.name}"
+                  onclick={() => handleOpen(p.id)}
+                >
+                  <span class="row-open-label">Open</span>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M5 12h14"/><path d="M13 6l6 6-6 6"/>
+                  </svg>
+                </button>
               {/if}
             </div>
           {/each}
@@ -1139,6 +1163,30 @@
     border-radius: 6px;
     color: var(--color-muted);
     cursor: pointer;
+  }
+  .row-open {
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 76px;
+    margin-left: 4px;
+    padding: 0 12px;
+    border: none;
+    border-left: 1px solid var(--color-border);
+    border-radius: 0 6px 6px 0;
+    background: rgba(var(--color-teal-rgb), 0.08);
+    color: var(--color-teal);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .row-open:hover,
+  .row-open:focus-visible {
+    background: rgba(var(--color-teal-rgb), 0.2);
+    color: #ffffff;
   }
   .row-action:hover {
     color: var(--color-text);

@@ -3401,6 +3401,13 @@ pub struct UpdateAllOptions {
     /// quickly rather than chew through every other project first.
     #[serde(default = "default_stop_on_error")]
     pub stop_on_error: bool,
+    /// Limit the run to these project ids (the post-orchestrator-update
+    /// prompt sends the stale projects the user chose). `None` = every
+    /// registered project, exactly as before. Registry order is kept and
+    /// ids that are not registered are ignored — see
+    /// `select_update_all_rows`.
+    #[serde(default)]
+    pub project_ids: Option<Vec<String>>,
 }
 
 fn default_stop_on_error() -> bool {
@@ -3409,7 +3416,24 @@ fn default_stop_on_error() -> bool {
 
 impl Default for UpdateAllOptions {
     fn default() -> Self {
-        Self { stop_on_error: default_stop_on_error() }
+        Self { stop_on_error: default_stop_on_error(), project_ids: None }
+    }
+}
+
+/// Pure row selection for `update_all_projects`: every row when `ids` is
+/// `None`, otherwise only the rows whose id is listed, in REGISTRY order
+/// (never the caller's order, so the run reads like the Projects list).
+/// An empty list selects nothing — an explicit "none", not "all".
+pub(crate) fn select_update_all_rows<T, F>(rows: Vec<T>, ids: Option<&[String]>, id_of: F) -> Vec<T>
+where
+    F: Fn(&T) -> &str,
+{
+    match ids {
+        None => rows,
+        Some(ids) => rows
+            .into_iter()
+            .filter(|r| ids.iter().any(|id| id == id_of(r)))
+            .collect(),
     }
 }
 
@@ -3641,7 +3665,11 @@ pub async fn update_all_projects(
     // an orchestrator update is refused in turn.
     let _update_exclusion = crate::commands::embed_admission::begin_update_all_exclusion()?;
     let opts = opts.unwrap_or_default();
-    let projects = db.list_projects()?;
+    let projects = select_update_all_rows(
+        db.list_projects()?,
+        opts.project_ids.as_deref(),
+        |r| r.id.as_str(),
+    );
 
     let mut entries: Vec<UpdateAllProjectEntry> = Vec::with_capacity(projects.len());
     let mut total_succeeded: u32 = 0;
@@ -6639,6 +6667,33 @@ mod tests {
             remedy_gui: None,
             remedy_cli: None,
         }
+    }
+
+    /// `project_ids` (the post-update prompt's subset): registry order kept,
+    /// unknown ids ignored, `None` = all, an empty list = none.
+    #[test]
+    fn update_all_row_selection_keeps_registry_order_and_ignores_unknown_ids() {
+        fn id<'a>(r: &'a &'static str) -> &'a str {
+            r
+        }
+        let rows = vec!["a", "b", "c"];
+        assert_eq!(select_update_all_rows(rows.clone(), None, id), vec!["a", "b", "c"]);
+        let pick = vec!["c".to_string(), "a".to_string(), "zz".to_string()];
+        assert_eq!(select_update_all_rows(rows.clone(), Some(&pick), id), vec!["a", "c"]);
+        let none: Vec<String> = Vec::new();
+        assert!(select_update_all_rows(rows, Some(&none), id).is_empty());
+    }
+
+    #[test]
+    fn update_all_options_absent_project_ids_mean_all() {
+        let o: UpdateAllOptions = serde_json::from_str(r#"{"stop_on_error":false}"#).unwrap();
+        assert!(o.project_ids.is_none());
+        assert!(!o.stop_on_error);
+        let o: UpdateAllOptions =
+            serde_json::from_str(r#"{"project_ids":["p1","p2"]}"#).unwrap();
+        assert_eq!(o.project_ids, Some(vec!["p1".to_string(), "p2".to_string()]));
+        assert!(o.stop_on_error);
+        assert!(UpdateAllOptions::default().project_ids.is_none());
     }
 
     /// The pure decision truth table: skip = is_root && verdict == "current".
@@ -10483,7 +10538,7 @@ SHARED_KG_OPT_OUT=false\n"),
     async fn update_all_projects_empty_returns_zero_report() {
         let db = Db::open_in_memory().unwrap();
         // No projects seeded.
-        let report = run_update_all_with_db(&db, UpdateAllOptions { stop_on_error: true })
+        let report = run_update_all_with_db(&db, UpdateAllOptions { stop_on_error: true, project_ids: None })
             .await
             .unwrap();
         assert_eq!(report.total_succeeded, 0);
@@ -10514,7 +10569,7 @@ SHARED_KG_OPT_OUT=false\n"),
             ).unwrap();
         }
 
-        let report = run_update_all_with_db(&db, UpdateAllOptions { stop_on_error: true })
+        let report = run_update_all_with_db(&db, UpdateAllOptions { stop_on_error: true, project_ids: None })
             .await
             .unwrap();
 
@@ -10557,7 +10612,7 @@ SHARED_KG_OPT_OUT=false\n"),
             ).unwrap();
         }
 
-        let report = run_update_all_with_db(&db, UpdateAllOptions { stop_on_error: false })
+        let report = run_update_all_with_db(&db, UpdateAllOptions { stop_on_error: false, project_ids: None })
             .await
             .unwrap();
 

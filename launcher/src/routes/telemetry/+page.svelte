@@ -1,11 +1,19 @@
 <script lang="ts">
+  // Telemetry & Privacy in the Hub style of the approved mockup
+  // (2026-12-04): headline numbers, then Consent / Queue / Recent events
+  // side by side. Same data and actions as before: five consent flags (the
+  // first locked), the queue with Clear queue, the last 50 events.
   import { onMount } from 'svelte';
-  import { goto } from '$app/navigation';
   import { invoke, safeInvoke, isTauriRuntime } from '$lib/tauri';
   import { selectedProject } from '$lib/stores/projects';
   import { toast } from '$lib/stores/toast';
   import Toast from '$lib/components/Toast.svelte';
   import NoProjectBanner from '$lib/components/NoProjectBanner.svelte';
+  import StatRow from '$lib/layout/StatRow.svelte';
+  import BoardColumns from '$lib/layout/BoardColumns.svelte';
+  import BoardColumn from '$lib/layout/BoardColumn.svelte';
+  import Switch from '$lib/layout/Switch.svelte';
+  import { telemetryStats } from '$lib/dashboard-stats';
   import type { TelemetryStatus, TelemetryEventView, ConsentFlags } from '$lib/types/project-state';
 
   const project = $derived($selectedProject);
@@ -15,6 +23,14 @@
   let loading = $state(true);
 
   const inTauri = isTauriRuntime();
+
+  type OptInFlag = 'rl_data' | 'routing_data' | 'instinct_data' | 'hardware';
+  const OPT_IN: { key: OptInFlag; name: string; hint: string }[] = [
+    { key: 'rl_data', name: 'RL training data', hint: 'Anonymized routing decisions used to retrain the model.' },
+    { key: 'routing_data', name: 'Routing logs', hint: 'Per-request model selection + latency.' },
+    { key: 'instinct_data', name: 'Instinct pipeline', hint: 'Tool-usage patterns for the instinct learner.' },
+    { key: 'hardware', name: 'Hardware fingerprint', hint: 'OS / CPU / RAM / GPU class — for compatibility stats.' },
+  ];
 
   async function loadStatus() {
     loading = true;
@@ -59,6 +75,8 @@
     }
   }
 
+  const stats = $derived(telemetryStats(status, events));
+
   onMount(async () => {
     await Promise.all([loadStatus(), loadEvents()]);
   });
@@ -68,175 +86,162 @@
   <title>Telemetry — VCT Launcher</title>
 </svelte:head>
 
-<div class="t-page">
-  <header class="t-header">
-    <button class="t-back" onclick={() => goto('/')}>← Back</button>
-    <h1>Telemetry & Privacy</h1>
+<div class="dash">
+  <header class="dash-head">
+    <h1>Telemetry &amp; Privacy</h1>
+    <p class="sub">What this launcher may send, and what is waiting to be sent.</p>
   </header>
 
   {#if !inTauri}
-    <p class="t-empty t-placeholder">
+    <p class="placeholder">
       Telemetry settings require the desktop app. Run
       <code>npm run tauri:dev</code> from <code>launcher/</code> to view
       consent flags and queued events.
     </p>
   {:else if !project}
     <NoProjectBanner section="Telemetry consent" />
-  {:else if loading || !status}
-    <p class="t-empty">Loading…</p>
-  {:else}
-    <main class="t-main">
-      {#if status.disabled_via_env}
-        <div class="t-warn">
-          Telemetry is currently disabled by the <code>VIBECODED_TELEMETRY=false</code> env var.
-          Local consent settings are ignored until you unset it.
+  {:else if loading && !status}
+    <p class="loading">Loading…</p>
+  {/if}
+
+  {#if status?.disabled_via_env}
+    <div class="warn">
+      Telemetry is currently disabled by the <code>VIBECODED_TELEMETRY=false</code> env var.
+      Local consent settings are ignored until you unset it.
+    </div>
+  {/if}
+
+  <StatRow {stats} />
+
+  <BoardColumns columns={3}>
+    <BoardColumn
+      title="Consent"
+      empty={status ? null : { icon: '◔', title: 'Consent not loaded.', hint: 'Open this page in the desktop app with a project selected.' }}
+    >
+      <p class="hint">
+        The <em>always-on</em> channel is locked: it carries license validation pings + opaque error
+        rates and cannot be disabled. Everything else below is opt-in.
+      </p>
+      {#if status}
+        <div class="row" title="Always-on: license + error rates. Cannot be disabled.">
+          <div><strong>Always-on (locked)</strong><small>License + error rates.</small></div>
+          <Switch checked={status.consent.always_on} disabled label="Always-on (locked)" />
+        </div>
+        {#each OPT_IN as f (f.key)}
+          <div class="row">
+            <div><strong>{f.name}</strong><small>{f.hint}</small></div>
+            <Switch checked={status.consent[f.key]} label={f.name} onChange={(v) => setConsent(f.key, v)} />
+          </div>
+        {/each}
+        {#if status.consent.granted_at}
+          <p class="meta">Last updated {status.consent.granted_at}</p>
+        {/if}
+      {/if}
+    </BoardColumn>
+
+    <BoardColumn
+      title="Queue"
+      empty={status ? null : { icon: '⇪', title: 'Queue not loaded.' }}
+    >
+      {#snippet actions()}
+        <button class="btn-3d btn-3d-ghost btn-3d-sm" onclick={loadStatus} disabled={!inTauri}>Refresh</button>
+        <button class="btn-3d btn-3d-ghost btn-3d-sm danger" onclick={clearQueue} disabled={!status || status.queue_size === 0}>
+          Clear queue
+        </button>
+      {/snippet}
+      {#if status}
+        <div class="big">
+          <b>{status.queue_size}</b>
+          <span>event{status.queue_size === 1 ? '' : 's'} waiting to be sent</span>
+        </div>
+        <div class="row">
+          <div>Last upload</div>
+          <span>{status.last_upload_at ? new Date(status.last_upload_at * 1000).toLocaleString() : '-'}</span>
+        </div>
+        <div class="row">
+          <div>Last upload error</div>
+          {#if status.last_upload_error}
+            <span class="err">{status.last_upload_error}</span>
+          {:else}
+            <span class="pill ok">none</span>
+          {/if}
         </div>
       {/if}
+    </BoardColumn>
 
-      <section class="t-section">
-        <h2>Consent</h2>
-        <p class="t-hint">
-          The <em>always-on</em> channel is locked: it carries license validation pings + opaque error rates and
-          cannot be disabled. Everything else below is opt-in.
-        </p>
-
-        <label class="t-row" title="Always-on: license + error rates. Cannot be disabled.">
-          <input type="checkbox" checked={status.consent.always_on} disabled />
-          <strong>Always-on (locked)</strong>
-        </label>
-
-        <label class="t-row">
-          <input type="checkbox" checked={status.consent.rl_data}
-            onchange={(e) => setConsent('rl_data', (e.target as HTMLInputElement).checked)} />
-          <strong>RL training data</strong>
-          <small>Anonymized routing decisions used to retrain the model.</small>
-        </label>
-
-        <label class="t-row">
-          <input type="checkbox" checked={status.consent.routing_data}
-            onchange={(e) => setConsent('routing_data', (e.target as HTMLInputElement).checked)} />
-          <strong>Routing logs</strong>
-          <small>Per-request model selection + latency.</small>
-        </label>
-
-        <label class="t-row">
-          <input type="checkbox" checked={status.consent.instinct_data}
-            onchange={(e) => setConsent('instinct_data', (e.target as HTMLInputElement).checked)} />
-          <strong>Instinct pipeline</strong>
-          <small>Tool-usage patterns for the instinct learner.</small>
-        </label>
-
-        <label class="t-row">
-          <input type="checkbox" checked={status.consent.hardware}
-            onchange={(e) => setConsent('hardware', (e.target as HTMLInputElement).checked)} />
-          <strong>Hardware fingerprint</strong>
-          <small>OS / CPU / RAM / GPU class — for compatibility stats.</small>
-        </label>
-
-        {#if status.consent.granted_at}
-          <p class="t-meta">Last updated {status.consent.granted_at}</p>
-        {/if}
-      </section>
-
-      <section class="t-section">
-        <header class="t-section-h">
-          <h2>Queue</h2>
-          <div>
-            <button class="t-btn" onclick={loadStatus}>Refresh</button>
-            <button class="t-btn t-btn-warn" onclick={clearQueue} disabled={status.queue_size === 0}>
-              Clear queue
-            </button>
-          </div>
-        </header>
-        <p class="t-meta">
-          {status.queue_size} event(s) pending
-          {#if status.last_upload_at}
-            · last upload {new Date(status.last_upload_at * 1000).toLocaleString()}
-          {/if}
-        </p>
-        {#if status.last_upload_error}
-          <p class="t-warn-inline">Last upload error: {status.last_upload_error}</p>
-        {/if}
-      </section>
-
-      <section class="t-section">
-        <h2>Recent events</h2>
-        {#if events.length === 0}
-          <p class="t-empty">No events captured.</p>
-        {:else}
-          <table class="t-table">
-            <thead><tr><th>Type</th><th>Created</th><th>Sent?</th><th>Payload</th></tr></thead>
-            <tbody>
-              {#each events as e}
-                <tr>
-                  <td><code>{e.event_type}</code></td>
-                  <td><small>{new Date(e.created_at * 1000).toLocaleString()}</small></td>
-                  <td>
-                    {#if e.uploaded_at}<span class="t-ok">✓</span>
-                    {:else}<span class="t-pending">queued</span>{/if}
-                  </td>
-                  <td><code class="t-payload">{e.payload_summary}</code></td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
-      </section>
-    </main>
-  {/if}
+    <BoardColumn
+      title="Recent events"
+      count={events.length}
+      empty={events.length === 0 ? { icon: '☰', title: 'No events captured.', hint: 'Events appear here as the launcher records them, before and after they are sent.' } : null}
+    >
+      <table class="t">
+        <thead><tr><th>Type</th><th>Created</th><th>Sent</th></tr></thead>
+        <tbody>
+          {#each events as e (e.id)}
+            <tr>
+              <td>
+                <code>{e.event_type}</code>
+                {#if e.payload_summary}<small class="payload" title={e.payload_summary}>{e.payload_summary}</small>{/if}
+              </td>
+              <td class="nowrap">{new Date(e.created_at * 1000).toLocaleString()}</td>
+              <td>
+                {#if e.uploaded_at}<span class="pill ok">sent</span>
+                {:else}<span class="pill warn">queued</span>{/if}
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </BoardColumn>
+  </BoardColumns>
 </div>
 
 <Toast />
 
 <style>
-  .t-page { min-height: 100vh; background: var(--color-bg, #0e0e16); color: var(--color-light, #e8e8ee); }
-  .t-header { display: flex; align-items: center; gap: 12px; padding: 10px 24px; border-bottom: 1px solid rgba(255,255,255,0.06); }
-  .t-header h1 { font-size: 16px; margin: 0; }
-  .t-back { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); color: inherit; padding: 4px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; }
-  .t-empty { padding: 40px; text-align: center; color: #888; }
-  .t-placeholder {
-    max-width: 720px; margin: 14px auto;
-    padding: 12px 14px;
-    background: rgba(255,159,64,0.08);
-    border: 1px solid rgba(255,159,64,0.2);
-    border-radius: 8px;
-    color: #ffb066; font-size: 12px; text-align: left;
+  .dash { padding: 24px 28px 60px; max-width: 1500px; margin: 0 auto; }
+  .dash-head { margin-bottom: 16px; }
+  h1 { font-size: 22px; font-weight: 800; margin: 0 0 4px; }
+  .sub { margin: 0; font-size: 13px; color: var(--color-mid); }
+  .placeholder {
+    margin: 0 0 14px; padding: 10px 14px;
+    background: rgba(255,159,64,0.08); border: 1px solid rgba(255,159,64,0.2);
+    border-radius: 10px; color: #ffb066; font-size: 12px;
   }
-  .t-placeholder code {
-    font-family: ui-monospace, monospace; color: #c4b3ff; font-size: 11px;
-  }
-  .t-main { max-width: 720px; margin: 0 auto; padding: 28px 16px 24px; }
-  .t-warn {
+  .placeholder code, .warn code { font-family: ui-monospace, monospace; color: #c4b3ff; font-size: 11px; }
+  .loading { color: var(--color-mid); font-size: 13px; }
+  .warn {
+    margin: 0 0 14px; padding: 10px 14px;
     background: rgba(255,170,68,0.1); border: 1px solid rgba(255,170,68,0.3);
-    color: #fc6; padding: 10px 12px; border-radius: 6px; font-size: 12px; margin-bottom: 12px;
+    border-radius: 10px; color: #fc6; font-size: 12px;
   }
-  .t-warn code { background: rgba(0,0,0,0.3); padding: 1px 4px; border-radius: 3px; }
-  .t-warn-inline { color: #fa8; font-size: 11px; margin: 4px 0; }
-  .t-section { background: rgba(255,255,255,0.03); padding: 14px; border-radius: 6px; margin-bottom: 14px; }
-  .t-section h2 { font-size: 13px; margin: 0 0 8px; color: #c4b3ff; }
-  .t-section-h { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 6px; }
-  .t-hint { font-size: 11px; color: #888; margin: 0 0 10px; line-height: 1.5; }
-  .t-row {
-    display: grid; grid-template-columns: 20px max-content 1fr;
-    gap: 6px; align-items: center;
-    padding: 6px 0; font-size: 12px;
-    border-bottom: 1px solid rgba(255,255,255,0.04);
+  .hint { font-size: 12px; color: var(--color-mid); margin: 0 0 8px; line-height: 1.5; }
+  .row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 9px 0; border-bottom: 1px solid rgba(255,255,255,0.05); font-size: 13px;
   }
-  .t-row strong { color: #ccc; }
-  .t-row small { color: #888; font-size: 11px; }
-  .t-meta { font-size: 11px; color: #888; margin: 4px 0 0; }
-  .t-btn, .t-btn-warn {
-    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1);
-    color: inherit; padding: 3px 10px; border-radius: 4px; cursor: pointer; font-size: 11px;
-    margin-left: 4px;
+  .row strong { display: block; font-weight: 600; color: var(--color-text); }
+  .row small { display: block; color: var(--color-mid); font-size: 11.5px; margin-top: 2px; }
+  .row > span { color: var(--color-mid); font-size: 12px; text-align: right; }
+  .row .err { color: #ff8a8a; }
+  .meta { font-size: 11.5px; color: var(--color-mid); margin: 10px 0 0; }
+  .big { text-align: center; margin: 22px 0 14px; }
+  .big b { display: block; font-size: 46px; font-weight: 800; line-height: 1.1; }
+  .big span { font-size: 12.5px; color: var(--color-mid); }
+  .danger { color: #fc6 !important; border-color: rgba(255,170,68,0.4) !important; }
+  .t { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .t th {
+    text-align: left; color: var(--color-mid); font-weight: 600; font-size: 10.5px;
+    text-transform: uppercase; letter-spacing: 0.05em; padding: 6px 8px; border-bottom: 1px solid var(--color-border);
   }
-  .t-btn-warn { background: rgba(255,170,68,0.15); border-color: rgba(255,170,68,0.3); color: #fc6; }
-  .t-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-  .t-table { width: 100%; border-collapse: collapse; font-size: 11px; }
-  .t-table th { text-align: left; padding: 4px 8px; color: #888; font-weight: 500; border-bottom: 1px solid rgba(255,255,255,0.08); }
-  .t-table td { padding: 4px 8px; border-bottom: 1px solid rgba(255,255,255,0.04); vertical-align: top; }
-  .t-table code { font-family: ui-monospace, monospace; }
-  .t-payload { color: #888; font-size: 10px; max-width: 320px; display: inline-block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .t-ok { color: #0fc; }
-  .t-pending { color: #fc6; font-size: 10px; }
+  .t td { padding: 7px 8px; border-bottom: 1px solid rgba(255,255,255,0.04); vertical-align: top; }
+  .t code { font-family: ui-monospace, monospace; color: var(--color-teal); font-size: 11.5px; }
+  .payload {
+    display: block; color: var(--color-mid); font-size: 10.5px; max-width: 220px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .nowrap { white-space: nowrap; color: var(--color-mid); }
+  .pill { font-size: 10.5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--color-border); color: var(--color-mid); }
+  .pill.ok { color: var(--color-teal); border-color: rgba(0,191,166,0.4); }
+  .pill.warn { color: #ffc857; border-color: rgba(255,200,87,0.4); }
 </style>

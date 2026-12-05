@@ -14,7 +14,7 @@
 //!
 //! ─── Tier gate (v0.2.91, P2-B4 / plan decision #28) ──────────────────
 //!
-//! `/hub` is the second of the two `proOnly` routes in `Sidebar.svelte`,
+//! `/hub` is the second of the two `proOnly` routes in `nav-items.ts`,
 //! and pre-v0.2.91 that flag gated only the sidebar *link* — a free-tier
 //! user reaching the route by typed URL got the whole cross-app surface.
 //! The FOUR commands the `/hub` page invokes (`hub_info`,
@@ -37,7 +37,7 @@ use crate::commands::dashboard::require_tier;
 use crate::db::Db;
 
 /// Minimum orchestrator tier for the `/hub` route's command surface.
-/// Mirrors `Sidebar.svelte`'s `proOnly` flag on `/hub`; keep the two in
+/// Mirrors `nav-items.ts`'s `proOnly` flag on `/hub`; keep the two in
 /// step (`tests/test_v0291_pro_route_enforcement.py` pins it).
 const MIN_TIER: &str = "pro";
 
@@ -218,7 +218,7 @@ mod tests {
         }
     }
 
-    /// The floor must stay in step with `Sidebar.svelte`'s `proOnly`
+    /// The floor must stay in step with `nav-items.ts`'s `proOnly`
     /// flag on `/hub`.
     ///
     /// The leave-alone half — `get_hub_boot_autostart` /

@@ -36,7 +36,7 @@
   //  implementation detail for v0.1.x. Listing entries flattens the
   //  visual grouping and keys solely by KEY name.
 
-  import { onMount } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import {
     secrets,
     lifecycleOf,
@@ -57,6 +57,34 @@
     type ProjectGrants,
     type SecretGrant,
   } from '$lib/stores/secret-grants';
+  import DetailsDrawer from './DetailsDrawer.svelte';
+  import SecretsImportPanel from './SecretsImportPanel.svelte';
+  import ModelGuidanceStatus from './ModelGuidanceStatus.svelte';
+  import SectionLayout from '$lib/layout/SectionLayout.svelte';
+  import {
+    filterSecretsByKey,
+    isSecretStep,
+    isWideSecretsLayout,
+    secretSectionGroups,
+    secretsEscapeTarget,
+    type SecretStep,
+  } from '$lib/secrets-view';
+
+  // ─── Layout (approved GUI mockup, 2026-12-04, owner feedback same day) ─
+  //  Three steps as a left menu (shared SectionLayout, pattern A; the
+  //  selection is mirrored in `?section=`): 1 Keys (one compact row per
+  //  key with its status badge), 2 Cross-project access (per-project
+  //  grants), 3 Import existing (SecretsImportPanel).
+  //  Wide windows (>= SECRETS_WIDE_MIN_PX): the panel widens past the
+  //  page's narrow column and add/edit is a column BESIDE the key list, so
+  //  it never covers the rows' buttons. Narrow windows: the panel stays in
+  //  the column and add/edit opens in the side drawer.
+  let sectionSel = $state<string | null>(null);
+  const step = $derived<SecretStep>(isSecretStep(sectionSel) ? sectionSel : 'keys');
+  let viewportWidth = $state(typeof window !== 'undefined' ? window.innerWidth : 0);
+  const wide = $derived(isWideSecretsLayout(viewportWidth));
+  let keyFilter = $state('');
+  let adding = $state(false);
 
   let scope = $state<SecretScope>('per_project');
 
@@ -89,6 +117,9 @@
   let editingKey = $state<string | null>(null);
   let editValue = $state('');
   let editShowValue = $state(false);
+  // A failed Save, shown inside the edit form where the user is looking
+  // (review M2: it only reached the console and a message below the page).
+  let editError = $state<string | null>(null);
 
   // Confirm-modal state for Remove (destructive)
   let removeConfirm = $state<SecretEntry | null>(null);
@@ -125,6 +156,87 @@
   }
 
   const visibleEntries = $derived(listForScope(sState, scope, formProjectId));
+  const shownEntries = $derived(filterSecretsByKey(visibleEntries, keyFilter));
+
+  // The row being edited in the drawer (null when none, or when a scope /
+  // project switch took it off screen).
+  const editingEntry = $derived(
+    editingKey ? (visibleEntries.find((e) => entryDomKey(e) === editingKey) ?? null) : null,
+  );
+  $effect(() => {
+    if (editingKey && !editingEntry) {
+      editingKey = null;
+      editValue = '';
+      editShowValue = false;
+    }
+  });
+  const drawerOpen = $derived(adding || editingEntry !== null);
+  // Saving over a key that already resolves from a file writes a SECOND
+  // copy in the keychain (same warning as the row's Set/Update tooltip).
+  const editForksFileCopy = $derived(
+    editingEntry ? ['file-store', 'shared-file-store'].includes(badgeOf(editingEntry)) : false,
+  );
+
+  function openAdd() {
+    editingKey = null;
+    newError = null;
+    adding = true;
+  }
+
+  function closeDrawer() {
+    adding = false;
+    editingKey = null;
+    editValue = '';
+    editShowValue = false;
+    editError = null;
+  }
+
+  // Runs the side effects of a step change (menu click, or a link /
+  // reload carrying ?section=). Not called for the step already shown.
+  function goStep(s: SecretStep) {
+    // Grants exist for per-project secrets only, and the grant list loads
+    // for the per-project scope (see the grants $effect below).
+    if (s === 'cross') scope = 'per_project';
+    if (s !== 'keys') closeDrawer();
+  }
+
+  let lastStep: SecretStep = 'keys';
+  $effect(() => {
+    const s = step;
+    if (s === lastStep) return;
+    lastStep = s;
+    untrack(() => goStep(s));
+  });
+
+  // Wide layout: the form column has no X button that grabs focus like the
+  // drawer does, so move focus to the form's first field when it opens or
+  // switches to another key.
+  $effect(() => {
+    const key = adding ? '__add__' : editingKey;
+    if (!wide || !drawerOpen || key === null) return;
+    void tick().then(() => {
+      const el = document.querySelector<HTMLInputElement>(
+        adding ? '.sp-form-col input[type="text"]' : '#secret-edit-value',
+      );
+      el?.focus({ preventScroll: true });
+    });
+  });
+
+  // Escape closes the top layer only: the Remove confirmation first (on
+  // every width; review M3: on narrow windows the drawer closed under it),
+  // then the form column on wide windows (the drawer handles its own Escape
+  // on narrow ones, and is told not to while the confirmation is open).
+  function onFormColumnKeydown(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.key !== 'Escape') return;
+    const target = secretsEscapeTarget(removeConfirm !== null, wide, drawerOpen);
+    if (target === null) return;
+    e.preventDefault();
+    if (target === 'remove') {
+      if (!busy) removeConfirm = null;
+    } else {
+      closeDrawer();
+    }
+  }
 
   // Seed the store with the orchestrator-tier license key so users
   // always see "is the orchestrator license keychain entry set?". Other
@@ -252,6 +364,7 @@
       await refreshShadowState();
       newKey = '';
       newValue = '';
+      adding = false;
     } catch (e) {
       newError = e instanceof Error ? e.message : String(e);
     } finally {
@@ -262,6 +375,7 @@
   async function handleSave(e: SecretEntry) {
     if (!editValue) return;
     busy = true;
+    editError = null;
     try {
       await secrets.setValue(e, editValue);
       await refreshShadowState();
@@ -270,6 +384,7 @@
       editShowValue = false;
     } catch (err) {
       console.error('save secret failed', err);
+      editError = err instanceof Error ? err.message : String(err);
     } finally {
       busy = false;
     }
@@ -314,7 +429,9 @@
   }
 
   function startEdit(e: SecretEntry) {
+    adding = false;
     editingKey = entryDomKey(e);
+    editError = null;
     editValue = '';
     editShowValue = false;
   }
@@ -503,6 +620,21 @@
     }
   }
 
+  // Left-menu entries with the counts the panel already holds: keys listed
+  // for the scope on screen, and the picked project's grants once loaded.
+  const sectionGroups = $derived(
+    secretSectionGroups({
+      keys: scope === 'per_project' && !formProjectId ? null : visibleEntries.length,
+      grants:
+        formProjectId && scope === 'per_project' && !grantsLoading && !grantsError
+          ? grants.issued.length + grants.received.length
+          : null,
+      keysAttention: visibleEntries.some(
+        (e) => badgeOf(e) === 'unknown' || e.values_diverge === true,
+      ),
+    }),
+  );
+
   // Human-friendly project label for a grant row's project id.
   function projectLabel(id: string): string {
     const p = allProjects.find((x) => x.id === id);
@@ -510,61 +642,12 @@
   }
 </script>
 
-<div class="secrets-panel">
-  <h3 class="section-title">Secrets</h3>
-  <p class="section-desc">
-    Keys and tokens used by orchestrator modules. Values are stored in the OS
-    keychain — never in plain files.
-  </p>
+<svelte:window bind:innerWidth={viewportWidth} onkeydown={onFormColumnKeydown} />
 
-  <!-- Scope toggle. Note `disabled={!project}` was removed for shared:
-       shared is per-USER (not per-project), so it's always usable. -->
-  <div class="scope-toggle">
-    <button
-      class="scope-btn"
-      class:active={scope === 'per_project'}
-      onclick={() => (scope = 'per_project')}
-    >
-      Per-project
-    </button>
-    <button
-      class="scope-btn"
-      class:active={scope === 'shared'}
-      onclick={() => (scope = 'shared')}
-    >
-      Shared (this user)
-    </button>
-    <button
-      class="scope-btn"
-      class:active={scope === 'global'}
-      onclick={() => (scope = 'global')}
-    >
-      Global (this machine)
-    </button>
-  </div>
-
-  <!-- Scope description: explain semantics so the user knows what
-       lifetime each tab implies.
-       Subagent G (2026-05-08): per-project tab gets an extra line
-       calling out the env-var auto-emission contract. Closes the "GUI
-       says secret is set, but I can't actually use it" gap from the
-       user's perspective — they now understand that adding a key here
-       makes it appear as $KEY in their next Claude Code session for
-       that project. -->
-  <p class="scope-desc">
-    {#if scope === 'per_project'}
-      Tied to a specific project. Visible only to modules running in that project's context.
-      Auto-emitted as <code>$KEY</code> env vars in the project's Claude Code session
-      (no session restart needed).
-    {:else if scope === 'shared'}
-      Shared across <em>all</em> of your projects. Not visible to other users on this machine.
-    {:else}
-      Machine-wide. Visible to all users and all projects on this machine.
-    {/if}
-  </p>
-
-  <!-- Per-project: project dropdown selector + refresh -->
-  {#if scope === 'per_project'}
+<div class="secrets-panel" class:wide>
+  <!-- Per-project: project dropdown selector + refresh (Keys section on the
+       per-project scope, and the Cross-project access section). -->
+  {#snippet projectPicker()}
     <div class="project-picker">
       <label for="secrets-project-picker" class="project-picker-label">Project</label>
       {#if allProjects.length === 0}
@@ -593,26 +676,291 @@
         </button>
       {/if}
     </div>
-  {/if}
+  {/snippet}
 
+  <!-- The add / edit form. ONE copy of the markup: on wide windows it is
+       rendered as a column beside the key list (it never covers the rows),
+       on narrow windows inside the DetailsDrawer as before. -->
+  {#snippet editorForm()}
+    {#if adding}
+    <div class="add-form drawer-form">
+      <h4 class="drawer-title">Add secret</h4>
+      <p class="drawer-sub">
+        {formatScope(scope)}{scope === 'per_project' && formProjectId ? ` · ${projectLabel(formProjectId)}` : ''}
+      </p>
+      <div class="add-row">
+        <input
+          type="text"
+          class="form-input form-input-sm mono"
+          placeholder="KEY (e.g. OPENAI_API_KEY)"
+          bind:value={newKey}
+          autocomplete="off"
+        />
+      </div>
+      {#if sharedOnlyName}
+        <!-- R22 NIT-C: a Shared-only (slot_exclusive) name outside the Shared
+             tab. Pinned by SecretsPanel.wiring.test.ts. -->
+        <div class="msg msg-warning shared-only-hint" role="note">
+          <code>{sharedOnlyName}</code> is served from Shared only — VCO reads
+          it from Secrets → Shared, so a copy saved here is never used. Switch
+          to the Shared tab to set it.
+        </div>
+      {/if}
+      {#if scope === 'per_project'}
+        <!-- v0.2.102 (OD-4 refinement, owner 2026-10-09): the ONE dedicated
+             name a project gives VCO its own OpenAI key under. A per-project
+             `openai_api_key` (the slot's own name) is never read for VCO, so
+             the sanctioned per-project name needs to be spelled FOR the user,
+             not discovered by them. The hint copy is pinned by
+             tests/test_v02102_per_project_openai_key.py (PANEL_HINT) and
+             SecretsPanel.wiring.test.ts — change all three together. -->
+        <div class="add-row key-suggest">
+          <button
+            type="button"
+            class="chip"
+            onclick={() => {
+              newKey = 'vco_openai_api_key';
+            }}
+            disabled={busy}
+            title="Fill the KEY field with the dedicated per-project name VCO reads"
+          >VCO OpenAI key</button>
+          <span class="key-suggest-hint">
+            <code>vco_openai_api_key</code> — used by VCO's OpenAI embedding
+            slot for this project; falls back to the shared VCO key
+          </span>
+        </div>
+      {/if}
+      {#if scope === 'shared'}
+        <!-- v0.2.104: the Claude API key VCO's background `claude -p` jobs
+             retry with when the subscription is out (vco_lib/claude_cli_api_key.py
+             SECRET_KEY_NAME). Shared scope, exact name `ANTHROPIC_API_KEY_GATEWAY`
+             (historical name; the model gateway does not read it). Pinned by
+             SecretsPanel.wiring.test.ts. -->
+        <div class="add-row key-suggest">
+          <button
+            type="button"
+            class="chip"
+            onclick={() => {
+              newKey = 'ANTHROPIC_API_KEY_GATEWAY';
+            }}
+            disabled={busy}
+            title="Fill the KEY field with the name VCO's background jobs read for the Claude API key"
+          >Claude API key</button>
+          <span class="key-suggest-hint">
+            <code>ANTHROPIC_API_KEY_GATEWAY</code> — your Claude Console API key;
+            if enabled in Preferences, VCO's background <code>claude -p</code>
+            jobs (knowledge-graph and code summaries, the post-commit KG
+            review) retry with it when the subscription is out
+          </span>
+        </div>
+      {/if}
+      <div class="add-row">
+        <input
+          type="password"
+          class="form-input form-input-sm"
+          placeholder="value"
+          bind:value={newValue}
+          autocomplete="off"
+        />
+        <!-- Sensitive checkbox + tooltip (Bug 2 follow-up to PR #60).
+             Default is true — most secrets ARE sensitive. The (?) icon
+             carries the explanation as a native tooltip; same wording as
+             the inline help below for screen-readers / pointer hover. -->
+        <label class="sensitive-toggle">
+          <input type="checkbox" bind:checked={newSensitive} />
+          <span>Sensitive</span>
+          <span
+            class="help-icon"
+            title="Tokens, API keys, passwords. When checked, the launcher refuses to display the value anywhere — even masked. Uncheck only for non-secret config strings (e.g. URLs, usernames) you want to verify in audit logs."
+            aria-label="Help: what does Sensitive do?"
+            role="img"
+          >?</span>
+        </label>
+        <button
+          class="btn-3d btn-3d-primary btn-3d-sm"
+          onclick={handleAdd}
+          disabled={busy || (scope === 'per_project' && !formProjectId)}
+        >
+          Add
+        </button>
+      </div>
+      {#if newError}
+        <div class="msg msg-error">{newError}</div>
+      {/if}
+      <p class="drawer-note">The value goes to the OS keychain. Nothing is written to the project folder.</p>
+    </div>
+    {:else if editingEntry}
+      <div class="drawer-form">
+        <h4 class="drawer-title">
+          {lifecycleOf(editingEntry) === 'active' ? 'Update' : 'Set'} <span class="mono">{editingEntry.key}</span>
+        </h4>
+        <p class="drawer-sub">
+          {formatScope(editingEntry.scope)}{editingEntry.scope === 'per_project' ? ` · ${projectLabel(editingEntry.project_id)}` : ''}
+        </p>
+        {#if editForksFileCopy}
+          <div class="msg msg-warning" role="note">
+            This key already resolves from a file-store copy
+            {#if editingEntry.file_store_path ?? editingEntry.shared_file_store_path}(<code>{editingEntry.file_store_path ?? editingEntry.shared_file_store_path}</code>){/if}.
+            Saving writes a keychain entry that wins here; the file is not replaced
+            and the two can drift. To change the value in place, use <code>vct set</code>.
+          </div>
+        {/if}
+        <label class="drawer-label" for="secret-edit-value">New value</label>
+        <div class="add-row">
+          <input
+            id="secret-edit-value"
+            type={editShowValue ? 'text' : 'password'}
+            class="form-input form-input-sm"
+            bind:value={editValue}
+            placeholder="Enter value"
+            autocomplete="off"
+          />
+          <button
+            class="row-action"
+            title={editShowValue ? 'Hide' : 'Show'}
+            aria-label={editShowValue ? 'Hide the value you typed' : 'Show the value you typed'}
+            onclick={() => (editShowValue = !editShowValue)}
+            type="button"
+          >
+            {editShowValue ? '🙈' : '👁'}
+          </button>
+        </div>
+        {#if editError}
+          <div class="msg msg-error" role="alert" data-testid="secret-edit-error">Could not save: {editError}</div>
+        {/if}
+        <div class="drawer-actions">
+          <button
+            class="btn-3d btn-3d-primary btn-3d-sm"
+            onclick={() => handleSave(editingEntry)}
+            disabled={busy || !editValue}
+          >
+            Save
+          </button>
+          <button class="btn-3d btn-3d-ghost btn-3d-sm" onclick={closeDrawer} disabled={busy}>
+            Cancel
+          </button>
+        </div>
+        <p class="drawer-note">The value goes to the OS keychain. Nothing is written to the project folder.</p>
+      </div>
+    {/if}
+  {/snippet}
+
+  <!-- Page mascot (approved GUI mockup): the secrets illustration in a
+       circle with the secrets accent (#E8B923), above the section menu. -->
+  {#snippet menuTop()}
+    <div class="sp-top">
+      <div class="sp-mascot" aria-hidden="true">
+        <img src="/mascot/secrets.webp" alt="" width="88" height="88" />
+      </div>
+      <h3 class="section-title">Secrets</h3>
+      <p class="section-desc">
+        Keys and tokens used by orchestrator modules. Values are stored in the OS
+        keychain — never in plain files.
+      </p>
+    </div>
+  {/snippet}
+
+  <!-- Three steps as a left menu (approved GUI mockup, pattern A, shared
+       SectionLayout; the selection lives in ?section=). -->
+  {#snippet section(id: string)}
+  {#if id === 'keys'}
+    <!-- Host of the add/edit drawer on narrow windows (DetailsDrawer is
+         absolutely placed). -->
+    <div class="sp-body" class:sp-body-wide={wide}>
+    <div class="keys-toolbar">
+      <!-- Scope toggle. Note `disabled={!project}` was removed for shared:
+           shared is per-USER (not per-project), so it's always usable. -->
+      <div class="scope-toggle">
+        <button
+          class="scope-btn"
+          class:active={scope === 'per_project'}
+          onclick={() => (scope = 'per_project')}
+        >
+          Per-project
+        </button>
+        <button
+          class="scope-btn"
+          class:active={scope === 'shared'}
+          onclick={() => (scope = 'shared')}
+        >
+          Shared (this user)
+        </button>
+        <button
+          class="scope-btn"
+          class:active={scope === 'global'}
+          onclick={() => (scope = 'global')}
+        >
+          Global (this machine)
+        </button>
+      </div>
+      {#if scope === 'per_project'}{@render projectPicker()}{/if}
+      <span class="sp-spacer"></span>
+      <input
+        type="search"
+        class="form-input form-input-sm keys-filter"
+        placeholder="Filter keys"
+        aria-label="Filter keys by name"
+        bind:value={keyFilter}
+        autocomplete="off"
+      />
+      <button
+        type="button"
+        class="btn-3d btn-3d-primary btn-3d-sm"
+        onclick={openAdd}
+        disabled={scope === 'per_project' && !formProjectId}
+      >
+        + Add secret
+      </button>
+    </div>
+
+    <!-- Scope description: explain semantics so the user knows what
+         lifetime each tab implies. Collapsed behind "Why?" so the key list
+         starts right under the toolbar.
+         Subagent G (2026-05-08): per-project tab gets an extra line
+         calling out the env-var auto-emission contract. Closes the "GUI
+         says secret is set, but I can't actually use it" gap from the
+         user's perspective — they now understand that adding a key here
+         makes it appear as $KEY in their next Claude Code session for
+         that project. -->
+    <details class="sp-why">
+      <summary>Why this scope?</summary>
+    <p class="scope-desc">
+      {#if scope === 'per_project'}
+        Tied to a specific project. Visible only to modules running in that project's context.
+        Auto-emitted as <code>$KEY</code> env vars in the project's Claude Code session
+        (no session restart needed).
+      {:else if scope === 'shared'}
+        Shared across <em>all</em> of your projects. Not visible to other users on this machine.
+      {:else}
+        Machine-wide. Visible to all users and all projects on this machine.
+      {/if}
+    </p>
+    </details>
+
+    <div class="keys-cols" class:keys-cols-wide={wide && drawerOpen}>
+    <div class="keys-list-col">
   {#if scope === 'per_project' && !formProjectId}
     <div class="empty">
       <p class="empty-text">Pick a project above to view or add per-project secrets.</p>
     </div>
   {:else}
-    <!-- Existing entries: flat list, no module-id grouping. -->
+    <!-- Existing entries: one row per KEY, no module-id grouping. -->
     {#if visibleEntries.length === 0}
       <div class="empty">
         <p class="empty-text">No secrets registered for this scope yet.</p>
       </div>
+    {:else if shownEntries.length === 0}
+      <div class="empty">
+        <p class="empty-text">No key matches “{keyFilter}”.</p>
+      </div>
     {:else}
       <div class="entries-list">
-        {#each visibleEntries as entry (entryDomKey(entry))}
+        {#each shownEntries as entry (entryDomKey(entry))}
           {@const lifecycle = lifecycleOf(entry)}
           {@const badge = badgeOf(entry)}
-          <div class="entry-row" class:row-inactive={lifecycle === 'inactive'}>
+          <div class="entry-row" class:row-inactive={lifecycle === 'inactive'} class:row-editing={editingKey === entryDomKey(entry)}>
             <div class="entry-info">
-              <span class="entry-key mono">{entry.key}</span>
+              <span class="entry-key mono" title={entry.key}>{entry.key}</span>
               <span class="entry-meta">
                 <!-- Presence badge (v0.3.0). Derived from BOTH sanctioned
                      stores, not from the keychain alone:
@@ -735,39 +1083,10 @@
                   {/if}
                 {/if}
               </span>
+              <span class="entry-scope">{formatScope(entry.scope)}</span>
             </div>
             <div class="entry-actions">
-              {#if editingKey === entryDomKey(entry)}
-                <input
-                  type={editShowValue ? 'text' : 'password'}
-                  class="form-input form-input-inline"
-                  bind:value={editValue}
-                  placeholder="Enter value"
-                  autocomplete="off"
-                />
-                <button
-                  class="row-action"
-                  title={editShowValue ? 'Hide' : 'Show'}
-                  onclick={() => (editShowValue = !editShowValue)}
-                  type="button"
-                >
-                  {editShowValue ? '🙈' : '👁'}
-                </button>
-                <button
-                  class="btn-3d btn-3d-primary btn-3d-sm"
-                  onclick={() => handleSave(entry)}
-                  disabled={busy || !editValue}
-                >
-                  Save
-                </button>
-                <button
-                  class="btn-3d btn-3d-ghost btn-3d-sm"
-                  onclick={() => { editingKey = null; editValue = ''; }}
-                  disabled={busy}
-                >
-                  Cancel
-                </button>
-              {:else if lifecycle === 'inactive'}
+              {#if lifecycle === 'inactive'}
                 <!-- Inactive: one-click Reactivate (no value-input row).
                      The value is still in the keychain from before Unset
                      so we just flip the active flag. "Set as new value"
@@ -878,121 +1197,54 @@
         {/each}
       </div>
     {/if}
-
-    <!-- Add new -->
-    <div class="add-form">
-      <h4 class="add-title">Add secret</h4>
-      <div class="add-row">
-        <input
-          type="text"
-          class="form-input form-input-sm mono"
-          placeholder="KEY (e.g. OPENAI_API_KEY)"
-          bind:value={newKey}
-          autocomplete="off"
-        />
-      </div>
-      {#if sharedOnlyName}
-        <!-- R22 NIT-C: a Shared-only (slot_exclusive) name outside the Shared
-             tab. Pinned by SecretsPanel.wiring.test.ts. -->
-        <div class="msg msg-warning shared-only-hint" role="note">
-          <code>{sharedOnlyName}</code> is served from Shared only — VCO reads
-          it from Secrets → Shared, so a copy saved here is never used. Switch
-          to the Shared tab to set it.
-        </div>
-      {/if}
-      {#if scope === 'per_project'}
-        <!-- v0.2.102 (OD-4 refinement, owner 2026-10-09): the ONE dedicated
-             name a project gives VCO its own OpenAI key under. A per-project
-             `openai_api_key` (the slot's own name) is never read for VCO, so
-             the sanctioned per-project name needs to be spelled FOR the user,
-             not discovered by them. The hint copy is pinned by
-             tests/test_v02102_per_project_openai_key.py (PANEL_HINT) and
-             SecretsPanel.wiring.test.ts — change all three together. -->
-        <div class="add-row key-suggest">
-          <button
-            type="button"
-            class="chip"
-            onclick={() => {
-              newKey = 'vco_openai_api_key';
-            }}
-            disabled={busy}
-            title="Fill the KEY field with the dedicated per-project name VCO reads"
-          >VCO OpenAI key</button>
-          <span class="key-suggest-hint">
-            <code>vco_openai_api_key</code> — used by VCO's OpenAI embedding
-            slot for this project; falls back to the shared VCO key
-          </span>
-        </div>
-      {/if}
-      {#if scope === 'shared'}
-        <!-- v0.2.104: the Claude API key VCO's background `claude -p` jobs
-             retry with when the subscription is out (vco_lib/claude_cli_api_key.py
-             SECRET_KEY_NAME). Shared scope, exact name `ANTHROPIC_API_KEY_GATEWAY`
-             (historical name; the model gateway does not read it). Pinned by
-             SecretsPanel.wiring.test.ts. -->
-        <div class="add-row key-suggest">
-          <button
-            type="button"
-            class="chip"
-            onclick={() => {
-              newKey = 'ANTHROPIC_API_KEY_GATEWAY';
-            }}
-            disabled={busy}
-            title="Fill the KEY field with the name VCO's background jobs read for the Claude API key"
-          >Claude API key</button>
-          <span class="key-suggest-hint">
-            <code>ANTHROPIC_API_KEY_GATEWAY</code> — your Claude Console API key;
-            if enabled in Preferences, VCO's background <code>claude -p</code>
-            jobs (knowledge-graph and code summaries, the post-commit KG
-            review) retry with it when the subscription is out
-          </span>
-        </div>
-      {/if}
-      <div class="add-row">
-        <input
-          type="password"
-          class="form-input form-input-sm"
-          placeholder="value"
-          bind:value={newValue}
-          autocomplete="off"
-        />
-        <!-- Sensitive checkbox + tooltip (Bug 2 follow-up to PR #60).
-             Default is true — most secrets ARE sensitive. The (?) icon
-             carries the explanation as a native tooltip; same wording as
-             the inline help below for screen-readers / pointer hover. -->
-        <label class="sensitive-toggle">
-          <input type="checkbox" bind:checked={newSensitive} />
-          <span>Sensitive</span>
-          <span
-            class="help-icon"
-            title="Tokens, API keys, passwords. When checked, the launcher refuses to display the value anywhere — even masked. Uncheck only for non-secret config strings (e.g. URLs, usernames) you want to verify in audit logs."
-            aria-label="Help: what does Sensitive do?"
-            role="img"
-          >?</span>
-        </label>
+  {/if}
+    </div>
+    {#if wide && drawerOpen}
+      <!-- Only while adding / editing: the list keeps the full width the
+           rest of the time. -->
+      <aside class="sp-form-col" aria-label={adding ? 'Add secret' : `Edit secret ${editingEntry?.key ?? ''}`}>
         <button
-          class="btn-3d btn-3d-primary btn-3d-sm"
-          onclick={handleAdd}
-          disabled={busy || (scope === 'per_project' && !formProjectId)}
-        >
-          Add
-        </button>
-      </div>
-      {#if newError}
-        <div class="msg msg-error">{newError}</div>
-      {/if}
+          type="button"
+          class="row-action sp-form-close"
+          aria-label="Close the form"
+          title="Close (Esc)"
+          onclick={closeDrawer}
+        >✕</button>
+        {@render editorForm()}
+      </aside>
+    {/if}
     </div>
 
+    {#if !wide}
+      <DetailsDrawer
+        open={drawerOpen}
+        label={adding ? 'Add secret' : `Edit secret ${editingEntry?.key ?? ''}`}
+        contentKey={adding ? '__add__' : editingKey}
+        closeOnEscape={!removeConfirm}
+        onClose={closeDrawer}
+      >
+        {@render editorForm()}
+      </DetailsDrawer>
+    {/if}
+    </div>
+  {:else if id === 'cross'}
     <!-- Cross-project grants: per-project secrets are private to the
-         owning project unless explicitly granted to another project.
-         Only shown on the per-project tab. -->
-    {#if scope === 'per_project'}
+         owning project unless explicitly granted to another project. -->
+    <div class="keys-toolbar">{@render projectPicker()}</div>
+    {#if !formProjectId}
+      <div class="empty">
+        <p class="empty-text">Pick the project that owns the secrets to see and manage its grants.</p>
+      </div>
+    {:else}
       <div class="grants-section">
         <h4 class="add-title">Cross-project access</h4>
-        <p class="grants-desc">
-          A per-project secret is visible only to the owning project. Grant a
-          specific KEY to another project so a module running there can read it.
-        </p>
+        <details class="sp-why">
+          <summary>Why?</summary>
+          <p class="grants-desc">
+            A per-project secret is visible only to the owning project. Grant a
+            specific KEY to another project so a module running there can read it.
+          </p>
+        </details>
 
         {#if grantsError}
           <div class="msg msg-error">{grantsError}</div>
@@ -1103,7 +1355,49 @@
         </div>
       </div>
     {/if}
+  {:else if id === 'about'}
+    <!-- Formerly the intro box above the panel on the Secrets page. -->
+    <h3 class="section-title">How secrets are stored</h3>
+    <p class="section-desc">
+      Keychain entries used across your projects. Values live in the OS keychain
+      (macOS Keychain Access, Windows Credential Manager, libsecret on Linux), never
+      in plain files. Three scopes are available: per-project, shared (this user),
+      and global (this machine).
+    </p>
+    <button type="button" class="sp-link" onclick={() => (sectionSel = 'import')}>
+      Import existing secrets from <code>~/.vct-secrets/</code> →
+    </button>
+  {:else if id === 'providers'}
+    <!-- v0.2.103 (plan item 12): which model providers the keys reach and
+         when the per-project model guidance last followed them; formerly a
+         box above the panel on the Secrets page. -->
+    <ModelGuidanceStatus />
+  {:else}
+    <!-- One-shot import; also where /preferences/secrets/import lands. -->
+    <details class="why sp-import-why">
+      <summary>What does importing do?</summary>
+      <p class="section-desc">
+        One-shot migration from the on-disk <code>~/.vct-secrets/shared/</code> store
+        and project <code>.env</code> files into the launcher's OS keychain. After
+        import the original files are left untouched: delete them yourself once you
+        have checked the keychain entries work.
+      </p>
+      <p class="section-desc">
+        Privacy note: the launcher never reads secret values into the UI; only keys
+        and source paths are shown. Imports happen entirely in the backend.
+      </p>
+    </details>
+    <SecretsImportPanel />
   {/if}
+  {/snippet}
+
+  <SectionLayout
+    groups={sectionGroups}
+    label="Secrets sections"
+    bind:selected={sectionSel}
+    {menuTop}
+    {section}
+  />
 
   {#if sState.error}
     <div class="msg msg-error">{sState.error}</div>
@@ -1118,7 +1412,7 @@
       role="button"
       tabindex="-1"
       onclick={() => (removeConfirm = null)}
-      onkeydown={(e) => { if (e.key === 'Escape') removeConfirm = null; }}
+      onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); removeConfirm = null; } }}
     >
       <div
         class="confirm-card"
@@ -1204,23 +1498,78 @@
 </div>
 
 <style>
+  .sp-link {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--color-teal);
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .sp-link:hover { text-decoration: underline; }
+  .sp-link code {
+    background: rgba(255, 255, 255, 0.06);
+    padding: 1px 4px;
+    border-radius: 3px;
+    font-size: 11px;
+  }
+  .sp-import-why { margin-bottom: 10px; }
+  .sp-top {
+    text-align: center;
+    padding: 4px 4px 2px;
+  }
+  .sp-mascot {
+    width: 88px;
+    height: 88px;
+    margin: 0 auto 8px;
+    border-radius: 50%;
+    overflow: hidden;
+    border: 3px solid #e8b923;
+    box-shadow: 0 0 18px rgba(232, 185, 35, 0.3);
+  }
+  .sp-mascot img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
   .secrets-panel {
     display: flex;
     flex-direction: column;
     gap: 4px;
   }
 
+  /* Wide windows: break out of the page's narrow column (~830 px) to
+   * min(1400px, viewport - 64px), centred. The parent column is centred
+   * on the page, so a negative margin of half the difference centres the
+   * panel on the viewport. Margin-based on purpose: a `transform` would
+   * make this element the containing block of the position:fixed Remove
+   * confirmation overlay below. `.main-content` is overflow-x: hidden, and
+   * the width leaves 32 px a side, so the window never scrolls sideways. */
+  .secrets-panel.wide {
+    --sp-w: min(1400px, calc(100vw - 64px));
+    width: var(--sp-w);
+    max-width: none;
+    margin-left: calc((100% - var(--sp-w)) / 2);
+    box-sizing: border-box;
+    /* Opaque, so the narrow parent card's side borders do not show
+       through where the panel overhangs it. */
+    background: var(--color-bg);
+    border-radius: 12px;
+  }
+
   .section-title {
-    font-size: 18px;
+    font-size: 15px;
     font-weight: 700;
     color: var(--color-text);
-    margin-bottom: 6px;
+    margin-bottom: 4px;
   }
 
   .section-desc {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--color-mid);
-    margin-bottom: 16px;
+    margin-bottom: 6px;
   }
 
   .scope-toggle {
@@ -1263,7 +1612,7 @@
   .scope-desc {
     font-size: 11px;
     color: var(--color-muted);
-    margin-bottom: 16px;
+    margin: 4px 0 0;
     font-style: italic;
   }
 
@@ -1326,12 +1675,14 @@
     overflow: hidden;
   }
 
+  /* One line per key: name, badges, scope, actions. */
   .entry-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 10px 12px;
+    padding: 5px 10px;
+    min-height: 38px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.04);
   }
   .entry-row:last-child {
@@ -1339,14 +1690,18 @@
   }
 
   .entry-info {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
+    display: grid;
+    grid-template-columns: minmax(110px, 200px) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
     flex: 1;
     min-width: 0;
   }
 
   .entry-key {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 12px;
     font-weight: 600;
     color: var(--color-text);
@@ -1355,8 +1710,17 @@
   .entry-meta {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     flex-wrap: wrap;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .entry-scope {
+    flex: none;
+    font-size: 10.5px;
+    color: var(--color-muted);
+    white-space: nowrap;
   }
 
   .entry-preview {
@@ -1482,6 +1846,12 @@
     align-items: center;
     gap: 6px;
     flex-shrink: 0;
+  }
+  /* Compact row buttons, so a typical list fits without scrolling. */
+  .entry-actions .btn-3d-sm {
+    padding: 4px 11px;
+    font-size: 11.5px;
+    border-radius: 8px;
   }
 
   .row-action {
@@ -1689,12 +2059,6 @@
     font-size: 11px;
   }
 
-  .form-input-inline {
-    width: 200px;
-    padding: 6px 10px;
-    font-size: 11px;
-  }
-
   .form-input:focus {
     border-color: rgba(0, 191, 166, 0.5);
   }
@@ -1856,5 +2220,138 @@
     display: flex;
     justify-content: flex-end;
     gap: 8px;
+  }
+
+  /* ── Keys toolbar, list | form columns, drawer (approved GUI mockup,
+   *    2026-12-04) ── */
+  .sp-body {
+    position: relative;
+    min-height: 460px;
+  }
+  /* Wide: the form is a column, no absolutely placed drawer to host. */
+  .sp-body.sp-body-wide {
+    min-height: 0;
+  }
+  .keys-cols-wide {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    gap: 14px;
+    align-items: start;
+  }
+  .keys-list-col {
+    min-width: 0;
+    container-type: inline-size;
+  }
+  /* A narrow list (the form column open on a ~1280 px window, or the
+   * narrow layout): name above the badges, and the scope label dropped
+   * (every row on screen is the same scope as the toggle above). */
+  @container (max-width: 780px) {
+    .entry-info {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 2px;
+    }
+    .entry-scope {
+      display: none;
+    }
+  }
+  .keys-list-col .entries-list,
+  .keys-list-col .empty {
+    margin-bottom: 0;
+  }
+  .sp-form-col {
+    position: sticky;
+    top: 12px;
+    padding: 16px;
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
+    background: var(--color-bg3);
+  }
+  .sp-form-close {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    color: var(--color-text);
+  }
+  .sp-why {
+    margin: 0 0 8px;
+  }
+  .sp-why summary {
+    width: fit-content;
+    cursor: pointer;
+    font-size: 11.5px;
+    color: var(--color-teal);
+  }
+  .sp-why summary:focus-visible {
+    outline: 2px solid var(--color-teal);
+    outline-offset: 2px;
+  }
+  .keys-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+  .keys-toolbar .scope-toggle,
+  .keys-toolbar .project-picker {
+    margin-bottom: 0;
+  }
+  .sp-spacer {
+    flex: 1;
+  }
+  .keys-filter {
+    width: 180px;
+  }
+  .row-editing {
+    background: rgba(0, 191, 166, 0.06);
+    box-shadow: inset 3px 0 0 var(--color-teal);
+  }
+  .drawer-form {
+    margin-top: 0;
+    padding: 0;
+    background: none;
+    border: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .drawer-title {
+    margin: 2px 44px 0 0;
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--color-text);
+  }
+  .drawer-sub {
+    margin: 0 0 6px;
+    font-size: 12px;
+    color: var(--color-mid);
+  }
+  .drawer-label {
+    font-size: 11.5px;
+    color: var(--color-mid);
+    margin-top: 4px;
+  }
+  .drawer-form .add-row {
+    flex-wrap: wrap;
+  }
+  /* Field and its small companion (eye toggle) share a line. */
+  .drawer-form .add-row .form-input {
+    flex: 1 1 160px;
+    width: auto;
+    min-width: 0;
+  }
+  .drawer-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 6px;
+  }
+  .drawer-note {
+    margin: 8px 0 0;
+    padding: 8px 10px;
+    font-size: 11.5px;
+    color: #cfe3ff;
+    background: rgba(79, 168, 255, 0.08);
+    border: 1px solid rgba(79, 168, 255, 0.3);
+    border-radius: 8px;
   }
 </style>

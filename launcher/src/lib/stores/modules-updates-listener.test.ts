@@ -3,7 +3,7 @@
 //
 // v0.2.100: the `vct-module-updates-available` listener. Nothing listened to
 // the 24 h poll's event before, so what it discovered never reached the
-// screen. The store now (1) keeps the payload for the Sidebar count badge and
+// screen. The store now (1) keeps the payload for the Modules nav tab count badge and
 // (2) re-reads the catalog so the tiles' "update available" state matches.
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
@@ -94,13 +94,14 @@ describe('pure helpers', () => {
   });
 });
 
-describe('the Sidebar renders the badge from the store', () => {
-  const src = readFileSync(
-    fileURLToPath(new URL('../components/Sidebar.svelte', import.meta.url)),
-    'utf8',
-  );
+describe('the nav tabs render the badge from the store', () => {
+  // The badge moved with the navigation from the left Sidebar to the tab row:
+  // the entry is declared in `nav-items.ts`, rendered by `NavTabs.svelte`.
+  const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+  const items = read('../nav-items.ts');
+  const tabs = read('../components/NavTabs.svelte');
   it('the Modules entry is the one carrying the moduleUpdates badge', () => {
-    expect(src).toMatch(/href: '\/modules',[\s\S]{0,260}badge: 'moduleUpdates'/);
-    expect(src).toContain("item.badge === 'moduleUpdates' && $moduleUpdateCount > 0");
+    expect(items).toMatch(/href: '\/modules',[\s\S]{0,260}badge: 'moduleUpdates'/);
+    expect(tabs).toContain("item.badge === 'moduleUpdates' && $moduleUpdateCount > 0");
   });
 });

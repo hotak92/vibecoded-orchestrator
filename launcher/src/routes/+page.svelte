@@ -1,26 +1,28 @@
 <script lang="ts">
-  // Home / Library — renders the current orchestrator install's module catalog.
+  // Home — renders the current orchestrator install's module catalog.
   //
   // Source of truth: `list_module_catalog` (commands::modules in Rust). The
-  // built-in entries are launcher + orchestrator + KG + Code Graph, plus
-  // one explicit Coming-Soon entry (RL Reranker, Pro tier). The home page
-  // does not advertise modules that don't exist yet.
+  // built-in entries are launcher + orchestrator + the orchestrator's
+  // components (KG, Code Graph); every other card (available, installed,
+  // coming soon) comes from the module catalog itself. The home page does
+  // not advertise modules that don't exist yet and never adds sample cards.
   //
-  // Layout chrome (MenuBar, Sidebar, StatusBar, modals) lives in
+  // Which cards show (the "Advanced settings" switch hides internal
+  // components), the All / Installed / Available filter, search, status
+  // wording and the card buttons are decided in `$lib/home-catalog-view`;
+  // pictures and accent colours in `$lib/mascots`; each card is rendered by
+  // `HomeToolCard.svelte`. "Details" opens `DetailsDrawer` + `ToolDetails`
+  // (the drawer replaced the always-visible right column, v0.2.110 mockup).
+  //
+  // Layout chrome (MenuBar, NavTabs, StatusBar, modals) lives in
   // +layout.svelte so it persists across every route. This page is just
   // the home content.
 
   import { onMount } from 'svelte';
-  import RightSidebar from '$lib/components/RightSidebar.svelte';
   // v0.2.22 — Item #12: first-class banner when neither Podman nor
   // Docker is detected. Renders nothing when at least one runtime is
   // present, so the home page is unchanged in the happy-path case.
   import RuntimeMissingBanner from '$lib/components/RuntimeMissingBanner.svelte';
-  import SubscriptionUsageCard from '$lib/components/SubscriptionUsageCard.svelte';
-  // v0.2.105: the machine-wide per-provider switch (turn off a subscription
-  // you no longer have — its agents are parked and its model rows hidden).
-  // Self-hides on a machine with no model gateway.
-  import ModelProvidersCard from '$lib/components/ModelProvidersCard.svelte';
   import { auth } from '$lib/stores/auth';
   import { orchestrator } from '$lib/stores/orchestrator';
   import { modules, installedIds } from '$lib/stores/modules';
@@ -33,8 +35,40 @@
     resolveProjectScopedAction,
   } from '$lib/module-status-display';
   import type { ModuleCatalogAction } from '$lib/module-status-display';
-  import { getColorRgb } from '$lib/color-rgb';
   import type { ModuleCatalogEntry } from '$lib/types/launcher';
+  import HomeToolCard from '$lib/components/HomeToolCard.svelte';
+  import DetailsDrawer from '$lib/components/DetailsDrawer.svelte';
+  import ToolDetails from '$lib/components/ToolDetails.svelte';
+  import InstallPreflightRuntimeModal from '$lib/components/InstallPreflightRuntimeModal.svelte';
+  import ModuleSecretsPrompt from '$lib/components/ModuleSecretsPrompt.svelte';
+  import {
+    startModuleInstall,
+    type InstallOutcome,
+    type RuntimeAvailability,
+  } from '$lib/module-install-flow';
+  import { storeInstallDeps } from '$lib/module-install-deps';
+  import { DEFAULT_ACCENT, inkOn, mascotFor } from '$lib/mascots';
+  import {
+    detailsActions,
+    moduleActionBusyFallback,
+    moduleActionSuccessVerb,
+  } from '$lib/tool-details';
+  import { advancedMode } from '$lib/stores/advanced-mode';
+  // Every card rule (advanced visibility, filter, search, wording, which
+  // button) lives in this pure, unit-tested helper; the page only binds it.
+  import {
+    HOME_FILTERS,
+    cardSummary,
+    comingSoonDetail,
+    displayVersion,
+    filterHomeCards,
+    homeCardAction,
+    homePrimaryAction,
+    homeStatusLabel,
+    homeStatusTone,
+    isInternalComponent,
+  } from '$lib/home-catalog-view';
+  import type { HomeFilter, HomePrimary, HomeStatusTone } from '$lib/home-catalog-view';
 
   onMount(() => {
     // v0.2.32 UB2 (2026-05-23): orchestrator.checkStatus() moved up to
@@ -82,22 +116,23 @@
   const orchState = $derived($orchestrator);
   const modulesState = $derived($modules);
 
-  // Card view-model derived from the catalog. Pure presentation — colour,
-  // icon glyph, click target. No business logic, no hardcoded ids beyond
-  // mapping known categories to a colour scheme.
+  // Card view-model derived from the catalog. Pure presentation — picture,
+  // accent, wording, click target. No business logic.
   interface AppCard {
     entry: ModuleCatalogEntry;
-    color: 'teal' | 'purple' | 'pink';
-    icon: string;
-    badge: string;
-    badgeKind:
-      | 'bundled'
-      | 'installed'
-      | 'available'
-      | 'update_available'
-      | 'broken'
-      | 'subcomponent'
-      | 'coming_soon';
+    /** Mascot picture, or null for the neutral fallback circle. */
+    image: string | null;
+    /** Mascot accent (hex), or null when the entry has no mascot. */
+    accent: string | null;
+    /** Text colour readable on the card's filled button. */
+    ink: string;
+    /** Catalog kind with the per-project override applied (what the badge,
+     *  the filter and the advanced rule read). */
+    effectiveKind: string;
+    statusLabel: string;
+    statusTone: HomeStatusTone;
+    summary: string;
+    primary: HomePrimary;
     // v0.2.92: the project-aware action for this card, resolved once
     // here so the template and `handleCardModuleAction` agree on exactly
     // what clicking the button does (see `resolveProjectScopedAction`).
@@ -107,39 +142,9 @@
     // / not yet requested). The template renders `action` DISABLED while
     // this is true, rather than guessing which operation is correct.
     pending: boolean;
-  }
-
-  function colorFor(e: ModuleCatalogEntry): 'teal' | 'purple' | 'pink' {
-    if (e.id === 'vct-launcher') return 'pink';
-    if (e.id === 'orchestrator') return 'teal';
-    if (e.kind === 'subcomponent') return 'purple';
-    if (e.kind === 'coming_soon') return 'pink';
-    return 'teal';
-  }
-
-  function iconFor(e: ModuleCatalogEntry): string {
-    // First letter of the name; specific overrides for clarity.
-    if (e.id === 'vct-launcher') return 'L';
-    if (e.id === 'orchestrator') return 'O';
-    if (e.id === 'knowledge-graph') return 'K';
-    if (e.id === 'code-graph') return 'C';
-    if (e.id === 'rl-reranker') return 'R';
-    return e.name.charAt(0).toUpperCase();
-  }
-
-  function badgeFor(e: ModuleCatalogEntry): string {
-    if (e.kind === 'bundled') return 'Bundled';
-    if (e.kind === 'installed') return 'Installed';
-    if (e.kind === 'update_available') return 'Update available';
-    if (e.kind === 'broken') return 'Reinstall needed';
-    if (e.kind === 'subcomponent') return 'Included';
-    if (e.kind === 'coming_soon') {
-      const tier = (e.coming_soon_tier ?? '').toUpperCase();
-      const tierLabel = tier ? `${tier} · ` : '';
-      const target = e.coming_soon_target ? ` (${e.coming_soon_target})` : '';
-      return `${tierLabel}Coming Soon${target}`;
-    }
-    return 'Available';
+    /** True for a not-installed (`available`) module: its Install runs the
+     *  shared install flow (licence gate, runtime preflight, secrets prompt). */
+    viaInstallFlow: boolean;
   }
 
   // v0.2.92: tri-state signal for "does the SELECTED project have an
@@ -166,38 +171,115 @@
       const hasRowForProject: boolean | null = installedKnownForSelectedProject
         ? $installedIds.has(entry.id)
         : null;
-      const { kindOverride, action, pending } = resolveProjectScopedAction(
-        entry.kind,
-        hasRowForProject,
-      );
-      // `badgeFor` already owns every kind → text mapping (including
+      const scoped = resolveProjectScopedAction(entry.kind, hasRowForProject);
+      const { kindOverride, pending } = scoped;
+      // An `available` module gets "Install" through the shared install
+      // flow; every other kind keeps its project-scoped action.
+      const { action, viaInstallFlow } = homeCardAction(entry.kind, scoped.action);
+      // `homeStatusLabel` owns every kind → text mapping (including
       // 'available' → 'Available'); route the override THROUGH it rather
       // than hardcoding the override's display text a second time here.
-      const effectiveEntry = kindOverride ? { ...entry, kind: kindOverride } : entry;
+      const effectiveKind = kindOverride ?? entry.kind;
+      const mascot = mascotFor(entry.id);
       return {
         entry,
-        color: colorFor(entry),
-        icon: iconFor(entry),
-        badge: badgeFor(effectiveEntry),
-        badgeKind: entry.kind,
+        image: mascot?.image ?? null,
+        accent: mascot?.accent ?? null,
+        ink: inkOn(mascot?.accent ?? DEFAULT_ACCENT),
+        effectiveKind,
+        statusLabel: homeStatusLabel(effectiveKind),
+        statusTone: homeStatusTone(effectiveKind),
+        summary: cardSummary(entry.id, entry.description),
+        primary: homePrimaryAction({
+          id: entry.id,
+          kind: entry.kind,
+          ctaRoute: entry.cta_route,
+          hasAction: action !== null,
+          orchestratorInstalled: orchState.status === 'installed',
+        }),
         action,
         pending,
+        viaInstallFlow,
       };
     })
   );
 
-  let selectedCard = $state<AppCard | null>(null);
+  // The card whose details drawer is open. Held by id and looked up in the
+  // live `cards`, so the drawer follows status changes (install finished,
+  // project switched) instead of showing a snapshot.
+  let selectedId = $state<string | null>(null);
+  const selectedCard = $derived(
+    selectedId === null ? null : (cards.find((c) => c.entry.id === selectedId) ?? null),
+  );
 
-  function getColorVar(color: 'teal' | 'purple' | 'pink'): string {
-    if (color === 'teal') return 'var(--color-teal)';
-    if (color === 'purple') return 'var(--color-purple)';
-    return 'var(--color-pink)';
+  // Toolbar state: filter (All / Installed / Available) and search. Both are
+  // view-only — they never touch the catalog or the stores.
+  let filter = $state<HomeFilter>('all');
+  let query = $state('');
+
+  // With "Advanced settings" off, internal components (catalog kind
+  // 'subcomponent') are hidden unless they need attention; see
+  // `filterHomeCards` / `isVisibleForMode`.
+  const view = $derived(
+    filterHomeCards(cards, { filter, query, showAdvanced: $advancedMode }, (c) => ({
+      id: c.entry.id,
+      name: c.entry.name,
+      description: c.entry.description,
+      summary: c.summary,
+      kind: c.effectiveKind,
+    })),
+  );
+  const filtersActive = $derived(filter !== 'all' || query.trim() !== '');
+
+  function clearFilters() {
+    filter = 'all';
+    query = '';
+  }
+
+  // ↻ — bypass the catalog's 15-minute cache (same `forceRefresh` the
+  // Modules page's ↻ uses), then re-read this project's install rows so the
+  // Install/Update buttons are re-resolved against fresh data.
+  let refreshing = $state(false);
+
+  async function handleRefresh() {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      const ok = await modules.forceRefresh();
+      const project = $selectedProject;
+      if (project) await modules.loadInstalledSpeculative(project.id);
+      if (ok) {
+        toast.success('Catalog checked for updates');
+      } else {
+        toast.error(`Catalog refresh failed: ${$modules.error || 'the launcher could not reach the catalog.'}`);
+      }
+    } finally {
+      refreshing = false;
+    }
   }
 
   function selectCard(c: AppCard) {
-    selectedCard = selectedCard?.entry.id === c.entry.id ? null : c;
+    selectedId = selectedId === c.entry.id ? null : c.entry.id;
   }
 
+  function closeDetails() {
+    selectedId = null;
+  }
+
+  // Main card button for the 'open' and 'module-action' cases ('details'
+  // and 'dashboard' cards show Details only, see `cardButtons`).
+  function handlePrimary(c: AppCard) {
+    if (c.primary === 'open' && c.entry.cta_route) {
+      window.location.assign(c.entry.cta_route);
+    } else if (c.primary === 'module-action') {
+      void handleCardModuleAction(c);
+    } else {
+      selectCard(c);
+    }
+  }
+
+  // Click anywhere on the card (mouse shortcut; the buttons are the
+  // keyboard path).
   function handleCardAction(c: AppCard) {
     // 1. Orchestrator MCP dashboard if running.
     if (c.entry.id === 'orchestrator' && orchState.status === 'installed') {
@@ -209,27 +291,51 @@
       window.location.assign(c.entry.cta_route);
       return;
     }
-    // 3. Coming-soon: open the right sidebar with the description; the
-    //    Learn-more CTA over there can later link to a roadmap page or
-    //    waitlist form. We do NOT advance to install.
+    // 3. Everything else: open the details drawer. A coming-soon entry
+    //    shows its note there; we do NOT advance to install.
     selectCard(c);
+  }
+
+  function actionDisabledReason(c: AppCard): string | null {
+    if (!$selectedProject) return 'Select a project first';
+    if (c.pending) return "Checking this project's install status…";
+    return null;
+  }
+
+  // v0.2.92: while an install/retry/update is in flight the card (and the
+  // drawer) show a spinner with the live stage, fed by the SAME
+  // `module://install-progress` events the backend emits for both
+  // `run_install` and `run_upgrade` (installer_engine.rs): real phases, not
+  // an invented progress sequence. Falls back to a plain
+  // "Installing…"/"Updating…" before the first event arrives.
+  function busyLabel(c: AppCard): string | null {
+    if (cardActionBusyId !== c.entry.id) return null;
+    return (
+      installProgressLabel(modulesState.installProgress[c.entry.id] ?? null) ??
+      moduleActionBusyFallback(c.action)
+    );
   }
 
   // Per-card action (Reinstall / Retry / Update / Install) for actionable
   // kinds. The catalog `kind` → {label, method} mapping is centralised in
   // `resolveProjectScopedAction` (which itself wraps `moduleActionForKind` with
-  // a project-scoped override — see its docstring) so Home, RightSidebar,
-  // and ModuleCatalog stay in lockstep. install/update are per-project, so
-  // a project must be selected (the button is disabled + tooltipped
-  // otherwise). UPSERT-safe commands, so a double-click can't corrupt the
-  // row. `c.action` (not a fresh `moduleActionForKind` call) is used here
-  // so the dispatched command always matches what the button rendered.
+  // a project-scoped override — see its docstring) so Home and ModuleCatalog
+  // stay in lockstep. The card button and the details drawer both call THIS
+  // handler, so they share one busy state and one toast flow. install/update
+  // are per-project, so a project must be selected (the button is disabled +
+  // tooltipped otherwise). UPSERT-safe commands, so a double-click can't
+  // corrupt the row. `c.action` (not a fresh `moduleActionForKind` call) is
+  // used here so the dispatched command always matches what the button
+  // rendered.
   let cardActionBusyId = $state<string | null>(null);
 
-  async function handleCardModuleAction(e: MouseEvent, c: AppCard) {
-    e.stopPropagation(); // don't also toggle the right sidebar
+  async function handleCardModuleAction(c: AppCard) {
     const action = c.action;
     if (!action) return;
+    if (c.viaInstallFlow) {
+      await handleCardInstall(c);
+      return;
+    }
     // v0.2.92: backstop — the button is already rendered `disabled` while
     // `c.pending` is true (see the template), but a click that somehow
     // slips through (e.g. a queued event from just before the disabled
@@ -278,18 +384,7 @@
       if (errMsg) {
         toast.error(`${c.entry.name}: ${errMsg}`, { key: toastKey });
       } else {
-        // v0.2.92: word the success toast off `action.label`, not just
-        // `action.method` — the fresh-install fallback (no row for this
-        // project) and the broken/error Reinstall/Retry paths all share
-        // method:'install', but only the latter two are actually
-        // "re"-installs from this project's point of view.
-        const successVerb =
-          action.method === 'update'
-            ? 'updated'
-            : action.label === 'Install'
-              ? 'installed'
-              : 'reinstalled';
-        toast.success(`${c.entry.name} ${successVerb}`, { key: toastKey });
+        toast.success(`${c.entry.name} ${moduleActionSuccessVerb(action)}`, { key: toastKey });
       }
     } catch (err) {
       console.error('[home] module action threw', { module: c.entry.id, err });
@@ -297,6 +392,56 @@
     } finally {
       cardActionBusyId = null;
     }
+  }
+
+  // Install of a not-installed (`available`) module, from the card or the
+  // drawer: the ONE shared flow the Modules page tile uses
+  // (`$lib/module-install-flow`). This page only supplies its reactions and
+  // shares its busy state (`cardActionBusyId`) with the other actions.
+  let preflightModalOpen = $state(false);
+  let preflightAvailability = $state<RuntimeAvailability | null>(null);
+  let pendingInstall: { id: string; resume: () => Promise<InstallOutcome> } | null = null;
+  let secretsPromptModule = $state<ModuleCatalogEntry | null>(null);
+
+  const installDeps = storeInstallDeps<ModuleCatalogEntry>({
+    onNeedsProject: () => toast.error('Select a project first to install or update modules.'),
+    onNeedsActivation: () => ui.openActivation(),
+    onRuntimeMissing: (availability, resume, m) => {
+      preflightAvailability = availability;
+      pendingInstall = { id: m.id, resume };
+      preflightModalOpen = true;
+    },
+    onNeedsSecret: (m) => (secretsPromptModule = m),
+  });
+
+  async function handleCardInstall(c: AppCard) {
+    if (cardActionBusyId !== null) return;
+    cardActionBusyId = c.entry.id;
+    try {
+      await startModuleInstall(c.entry, $selectedProject?.id, installDeps);
+    } finally {
+      cardActionBusyId = null;
+    }
+  }
+
+  // The preflight modal's "Detect again → available" path: resume the
+  // install it was opened for, with the card showing it as busy.
+  async function handlePreflightProceed() {
+    const pending = pendingInstall;
+    pendingInstall = null;
+    preflightAvailability = null;
+    if (!pending) return;
+    cardActionBusyId = pending.id;
+    try {
+      await pending.resume();
+    } finally {
+      cardActionBusyId = null;
+    }
+  }
+
+  function handlePreflightCancel() {
+    pendingInstall = null;
+    preflightAvailability = null;
   }
 </script>
 
@@ -314,36 +459,63 @@
     </div>
 
     <div class="main-inner">
+      <h1 class="visually-hidden">Home</h1>
+
       <!-- v0.2.22 Item #12: runtime-missing banner. Self-mounts/unmounts
            based on `system.has_podman` / `system.has_docker` in the
            orchestrator store. No-op when at least one runtime exists. -->
-      <RuntimeMissingBanner />
+      <div class="wrap">
+        <RuntimeMissingBanner />
+      </div>
 
-      <!-- v0.2.97: subscription usage windows from the model gateway.
-           Self-hides when the gateway is not running. -->
-      <SubscriptionUsageCard />
-
-      <!-- v0.2.105: machine-wide per-provider on/off switch. Self-hides when
-           no model gateway (and so no vendor) is configured. -->
-      <ModelProvidersCard />
-
-      <div class="content-header">
-        <div>
-          <h1 class="content-title">Your Library</h1>
-          <p class="content-subtitle">
-            {cards.length} component{cards.length !== 1 ? 's' : ''}
-          </p>
+      <!-- One toolbar: filter, search, refresh. -->
+      <div class="toolbar wrap">
+        <div class="seg" role="group" aria-label="Show">
+          {#each HOME_FILTERS as f (f.id)}
+            <button
+              type="button"
+              class="seg-btn"
+              class:seg-on={filter === f.id}
+              aria-pressed={filter === f.id}
+              onclick={() => (filter = f.id)}
+            >
+              {f.label}
+            </button>
+          {/each}
         </div>
+        <div class="toolbar-spacer"></div>
+        <label class="search">
+          <span class="visually-hidden">Search tools</span>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <input type="search" placeholder="Search tools" bind:value={query} />
+        </label>
+        <button
+          type="button"
+          class="tool-btn"
+          aria-label="Check for updates"
+          title="Check the catalog for new versions"
+          disabled={refreshing}
+          onclick={handleRefresh}
+        >
+          <svg class:spinning={refreshing} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <path d="M21 3v6h-6" />
+          </svg>
+        </button>
       </div>
 
       {#if modulesState.loading && cards.length === 0}
-        <div class="empty-state">
+        <div class="empty-state" role="status">
+          <span class="spinner-lg" aria-hidden="true"></span>
           <p class="empty-text">Loading catalog…</p>
         </div>
       {:else if cards.length === 0}
         <div class="empty-state">
           <div class="empty-icon">
-            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
               <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
             </svg>
@@ -353,126 +525,127 @@
             Couldn't load the module catalog. Make sure the launcher is running
             and the orchestrator is reachable.
           </p>
+          {#if modulesState.error}
+            <p class="empty-error">{modulesState.error}</p>
+          {/if}
+          <button type="button" class="btn-3d btn-3d-ghost btn-3d-sm" disabled={refreshing} onclick={handleRefresh}>
+            Try again
+          </button>
+        </div>
+      {:else if view.visible.length === 0}
+        <div class="empty-state">
+          <h2 class="empty-title">Nothing matches</h2>
+          <p class="empty-text">
+            {#if view.hiddenInternal > 0}
+              {view.hiddenInternal} internal component{view.hiddenInternal !== 1 ? 's match' : ' matches'}, but
+              {view.hiddenInternal !== 1 ? 'they are' : 'it is'} hidden. Turn on Advanced settings in the top bar to see
+              {view.hiddenInternal !== 1 ? 'them' : 'it'}.
+            {:else}
+              No component matches this filter or search.
+            {/if}
+          </p>
+          {#if filtersActive}
+            <button type="button" class="btn-3d btn-3d-ghost btn-3d-sm" onclick={clearFilters}>Clear filters</button>
+          {/if}
         </div>
       {:else}
-        <div class="app-grid">
-          {#each cards as c (c.entry.id)}
-            <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div
-              class="app-card glass-card"
-              class:app-card-selected={selectedCard?.entry.id === c.entry.id}
-              class:app-card-coming-soon={c.badgeKind === 'coming_soon'}
-              onclick={() => handleCardAction(c)}
-              onkeydown={(e) => { if (e.key === 'Enter') handleCardAction(c); }}
-              role="button"
-              tabindex="0"
-            >
-              <div class="app-card-glow" style:--glow-color="rgba({getColorRgb(c.color)}, 0.5)"></div>
-              <div class="app-card-top-line" style:background="linear-gradient(90deg, transparent, {getColorVar(c.color)}, transparent)"></div>
-              <div class="app-card-icon" style:background="rgba({getColorRgb(c.color)}, 0.12)" style:border-color="rgba({getColorRgb(c.color)}, 0.25)">
-                <span style:color={getColorVar(c.color)}>{c.icon}</span>
-              </div>
-              <h3 class="app-card-name">{c.entry.name}</h3>
-              <p class="app-card-desc">{c.entry.description}</p>
-              <div class="app-card-footer">
-                <span class="app-card-version">v{c.entry.version}</span>
-                {#if c.badgeKind === 'coming_soon'}
-                  <span class="app-card-status app-card-coming-soon-badge">{c.badge}</span>
-                {:else if c.entry.id === 'orchestrator' && orchState.status === 'installed'}
-                  <button
-                    class="btn-3d btn-3d-ghost btn-3d-sm"
-                    onclick={(e) => { e.stopPropagation(); ui.openMcpDashboard(); }}
-                  >
-                    Dashboard
-                  </button>
-                {:else if c.badgeKind === 'subcomponent' && c.entry.cta_route}
-                  <button
-                    class="btn-3d btn-3d-ghost btn-3d-sm"
-                    onclick={(e) => { e.stopPropagation(); window.location.assign(c.entry.cta_route); }}
-                  >
-                    Open dashboard
-                  </button>
-                {:else if cardActionBusyId === c.entry.id}
-                  <!-- v0.2.92: in-flight install/retry/update. The field
-                       report (2026-08-31) was that this state gave NO
-                       visual feedback for ~3 real minutes (the RL Reranker
-                       image pull) — the button just showed a static "…"
-                       and the card kept showing the old version the whole
-                       time. Mirrors the exact spinner + live-stage idiom
-                       ModuleCatalog.svelte already uses on the /modules
-                       page (`status-badge status-badge-bundled` +
-                       `.spinner-sm`), fed by the SAME
-                       `module://install-progress` events the backend
-                       already emits for both `run_install` and
-                       `run_upgrade` (installer_engine.rs) — real phases
-                       ("Fetching updated source", "Running pre-upgrade
-                       step 1/2", "Applying module DB migrations", …), not
-                       an invented progress sequence. Falls back to a
-                       plain "Installing…"/"Updating…" before the first
-                       event arrives (network latency to the first emit). -->
-                  <span class="app-card-status app-card-status-busy">
-                    <span class="spinner-sm" aria-hidden="true"></span>
-                    {installProgressLabel(modulesState.installProgress[c.entry.id] ?? null) ??
-                      (c.action?.method === 'update' ? 'Updating…' : 'Installing…')}
-                  </span>
-                {:else if c.action}
-                  <!-- Actionable status (broken/error/update_available, or
-                       the project-scoped Install fallback resolved by
-                       `resolveProjectScopedAction`): expose the action button
-                       here too, not just on the /modules page. Disabled +
-                       tooltipped when no project is selected (install/
-                       update are per-project), OR while `c.pending` is
-                       true — v0.2.92: we don't yet know whether this
-                       project has an install row for the module (the
-                       store's per-project load hasn't resolved yet, or
-                       it failed), so rather than guess Update vs Install
-                       we render the un-overridden action disabled until
-                       the answer is known (CLAUDE.md "Conservative
-                       defaults on best-effort paths"). -->
-                  <button
-                    class="btn-3d btn-3d-primary btn-3d-sm"
-                    disabled={!$selectedProject || c.pending}
-                    title={!$selectedProject
-                      ? 'Select a project first'
-                      : c.pending
-                        ? "Checking this project's install status…"
-                        : ''}
-                    onclick={(e) => handleCardModuleAction(e, c)}
-                  >
-                    {c.action.label}
-                  </button>
-                {:else}
-                  <span class="app-card-status app-card-installed">{c.badge}</span>
-                {/if}
-              </div>
-            </div>
+        <div class="card-grid wrap">
+          {#each view.visible as c (c.entry.id)}
+            <!-- The module action is rendered DISABLED (with the reason as
+                 tooltip) when no project is selected — install/update are
+                 per-project — or while `c.pending` is true: we don't yet
+                 know whether this project has an install row, so rather
+                 than guess Update vs Install we wait (CLAUDE.md
+                 "Conservative defaults on best-effort paths"). -->
+            <HomeToolCard
+              name={c.entry.name}
+              image={c.image}
+              accent={c.accent}
+              ink={c.ink}
+              summary={c.summary}
+              description={c.entry.description}
+              statusLabel={c.statusLabel}
+              statusTone={c.statusTone}
+              comingSoonDetail={c.entry.kind === 'coming_soon'
+                ? comingSoonDetail(c.entry.coming_soon_tier, c.entry.coming_soon_target)
+                : null}
+              advanced={isInternalComponent(c.effectiveKind)}
+              selected={selectedId === c.entry.id}
+              primary={c.primary}
+              actionLabel={c.action?.label ?? null}
+              actionDisabledReason={actionDisabledReason(c)}
+              busyLabel={busyLabel(c)}
+              onPrimary={() => handlePrimary(c)}
+              onDetails={() => selectCard(c)}
+              onCardClick={() => handleCardAction(c)}
+            />
           {/each}
         </div>
+        {#if view.hiddenInternal > 0}
+          <p class="hidden-note">
+            {view.hiddenInternal} internal component{view.hiddenInternal !== 1 ? 's are' : ' is'} hidden.
+            Turn on Advanced settings in the top bar to show {view.hiddenInternal !== 1 ? 'them' : 'it'}.
+          </p>
+        {/if}
       {/if}
     </div>
   </div>
 
-  <!-- v0.2.33 (Agent E, L11): pass the catalog entry's `kind` straight
-       through so the right-rail Status row reads from the same source
-       as the tile badge. Pre-v0.2.33 the right-rail inferred status
-       from a static COMING_SOON_IDS lookup, which fell through to
-       "Installed" for any module not in that list — leading to the
-       user-reported drift on `vct-rl-reranker` (tile said Available,
-       right-rail said Installed). -->
-  <RightSidebar
-    selectedApp={selectedCard ? {
-      id: selectedCard.entry.id,
-      name: selectedCard.entry.name,
-      color: selectedCard.color,
-      version: selectedCard.entry.version,
-      catalogKind: selectedCard.entry.kind,
-    } : null}
-    onOpenActivation={() => ui.openActivation()}
-  />
+  <!-- Details drawer: only while a card's "Details" is open. Status comes
+       from the same effective kind as the card badge (homeStatusLabel), so
+       the two never disagree. -->
+  <DetailsDrawer
+    open={selectedCard !== null}
+    label={selectedCard ? `Details: ${selectedCard.entry.name}` : 'Details'}
+    contentKey={selectedId}
+    onClose={closeDetails}
+  >
+    {#if selectedCard}
+      <ToolDetails
+        name={selectedCard.entry.name}
+        image={selectedCard.image}
+        accent={selectedCard.accent}
+        ink={selectedCard.ink}
+        version={displayVersion(selectedCard.entry.version)}
+        statusLabel={selectedCard.statusLabel}
+        statusTone={selectedCard.statusTone}
+        summary={selectedCard.summary}
+        actions={detailsActions({
+          id: selectedCard.entry.id,
+          kind: selectedCard.effectiveKind,
+          hasAction: selectedCard.action !== null,
+        })}
+        action={selectedCard.action}
+        actionPending={selectedCard.pending}
+        actionDisabledReason={actionDisabledReason(selectedCard)}
+        busyLabel={busyLabel(selectedCard)}
+        orchestratorRunning={orchState.status === 'installed'}
+        onAction={() => selectedCard && void handleCardModuleAction(selectedCard)}
+        onOpenDashboard={() => ui.openMcpDashboard()}
+        onInstallOrchestrator={() => ui.openInstallWizard()}
+      />
+    {/if}
+  </DetailsDrawer>
 </div>
+
+<!-- Same runtime-preflight modal and missing-secret prompt as the Modules
+     page (shared install flow). -->
+<InstallPreflightRuntimeModal
+  bind:open={preflightModalOpen}
+  availability={preflightAvailability}
+  onProceed={handlePreflightProceed}
+  onCancel={handlePreflightCancel}
+/>
+
+<ModuleSecretsPrompt
+  module={secretsPromptModule}
+  onClose={() => (secretsPromptModule = null)}
+  onOpenSecrets={() => ui.openSettings('secrets')}
+/>
 
 <style>
   .page {
+    position: relative;
     display: flex;
     height: 100%;
     overflow: hidden;
@@ -538,27 +711,14 @@
   .main-inner {
     position: relative;
     z-index: 1;
-    padding: 28px 32px;
+    padding: 26px 28px;
   }
 
-  .content-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 28px;
-  }
-
-  .content-title {
-    font-size: 22px;
-    font-weight: 800;
-    color: var(--color-text);
-    letter-spacing: -0.5px;
-  }
-
-  .content-subtitle {
-    font-size: 13px;
-    color: var(--color-mid);
-    margin-top: 2px;
+  /* Toolbar and cards share one centred column, as in the mockup. */
+  .wrap {
+    max-width: 1100px;
+    margin-left: auto;
+    margin-right: auto;
   }
 
   .empty-state {
@@ -597,171 +757,168 @@
     margin-bottom: 24px;
   }
 
-  .app-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-    gap: 18px;
+  .empty-error {
+    font-size: 12px;
+    color: #ff6b6b;
+    max-width: 420px;
+    margin: -12px 0 20px;
+    overflow-wrap: anywhere;
   }
 
-  .app-card {
-    position: relative;
-    text-align: left;
-    padding: 22px;
-    cursor: pointer;
+  .spinner-lg {
+    width: 28px;
+    height: 28px;
+    margin-bottom: 14px;
+    border: 3px solid rgba(var(--color-teal-rgb), 0.2);
+    border-top-color: var(--color-teal);
+    border-radius: 50%;
+    animation: home-spin 0.8s linear infinite;
+  }
+
+  /* ─── Toolbar ─── */
+  .toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 20px;
+  }
+
+  .toolbar-spacer {
+    flex: 1;
+  }
+
+  .seg {
+    display: flex;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
     overflow: hidden;
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    font-family: inherit;
-    color: inherit;
   }
 
-  .app-card-glow {
+  .seg-btn {
+    background: none;
+    border: 0;
+    color: var(--color-mid);
+    padding: 10px 18px;
+    min-height: 40px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    transition: color 0.15s ease, background 0.15s ease;
+  }
+
+  .seg-btn:hover {
+    color: var(--color-text);
+    background: var(--color-card);
+  }
+
+  .seg-btn.seg-on {
+    background: #fff;
+    color: var(--color-bg);
+  }
+
+  .tool-btn {
+    width: 40px;
+    height: 40px;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    border: 1px solid var(--color-border);
+    background: transparent;
+    color: var(--color-mid);
+    cursor: pointer;
+  }
+
+  .tool-btn:hover:not(:disabled) {
+    border-color: var(--color-teal);
+    color: var(--color-text);
+  }
+
+  .tool-btn:disabled {
+    cursor: progress;
+  }
+
+  .spinning {
+    animation: home-spin 0.9s linear infinite;
+  }
+
+  .search {
+    position: relative;
+    display: flex;
+    align-items: center;
+    color: var(--color-mid);
+  }
+
+  .search svg {
     position: absolute;
-    top: -50%;
-    left: -50%;
-    width: 200%;
-    height: 200%;
-    background: radial-gradient(circle at center, var(--glow-color, transparent) 0%, transparent 60%);
-    opacity: 0;
-    transition: opacity 0.4s ease;
+    left: 11px;
     pointer-events: none;
   }
 
-  .app-card:hover .app-card-glow {
-    opacity: 0.06;
-  }
-
-  .app-card-selected {
-    border-color: rgba(0, 191, 166, 0.3) !important;
-    box-shadow:
-      0 0 30px rgba(0, 191, 166, 0.08),
-      0 8px 32px rgba(0, 0, 0, 0.2),
-      inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
-  }
-
-  .app-card-top-line {
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 2px;
-    opacity: 0;
-    transition: opacity 0.3s ease;
-  }
-
-  .app-card:hover .app-card-top-line {
-    opacity: 1;
-  }
-
-  .app-card-icon {
-    width: 48px;
-    height: 48px;
-    border-radius: 14px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border: 1px solid;
-    margin-bottom: 16px;
-    transition: transform 0.3s ease, box-shadow 0.3s ease;
-  }
-
-  .app-card:hover .app-card-icon {
-    transform: scale(1.08) translateY(-2px);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
-  }
-
-  .app-card-icon span {
-    font-size: 20px;
-    font-weight: 800;
-  }
-
-  .app-card-name {
-    font-size: 15px;
-    font-weight: 800;
+  .search input {
+    width: 280px;
+    max-width: 100%;
+    min-height: 40px;
+    padding: 10px 12px 10px 33px;
+    background: var(--color-bg2);
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
     color: var(--color-text);
-    margin-bottom: 6px;
+    font: inherit;
+    font-size: 13.5px;
   }
 
-  .app-card-desc {
-    font-size: 12px;
+  .search input::placeholder {
     color: var(--color-mid);
-    line-height: 1.5;
-    margin-bottom: 16px;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
+  }
+
+  .search input:focus {
+    border-color: rgba(var(--color-teal-rgb), 0.6);
+  }
+
+  .seg-btn:focus-visible,
+  .tool-btn:focus-visible,
+  .search input:focus-visible {
+    outline: 2px solid var(--color-teal);
+    outline-offset: 2px;
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
     overflow: hidden;
-  }
-
-  .app-card-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .app-card-version {
-    font-size: 11px;
-    color: var(--color-muted);
-    font-family: 'JetBrains Mono', 'Fira Code', monospace;
-  }
-
-  .app-card-status {
-    font-size: 11px;
-    font-weight: 600;
-    padding: 2px 10px;
-    border-radius: 20px;
-  }
-
-  .app-card-installed {
-    color: var(--color-teal);
-    background: rgba(0, 191, 166, 0.1);
-  }
-
-  /* v0.2.92: in-flight install/update badge. Same purple "working"
-     vocabulary as ModuleCatalog.svelte's `.status-badge-bundled` (the
-     /modules page tile) so the two surfaces read consistently — a
-     module mid-install looks the same whether the user is on the Home
-     Library grid or the Modules page. */
-  .app-card-status-busy {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--color-purple, #b29bff);
-    background: rgba(123, 95, 255, 0.12);
-    border: 1px solid rgba(123, 95, 255, 0.3);
+    clip: rect(0, 0, 0, 0);
     white-space: nowrap;
+    border: 0;
   }
 
-  .spinner-sm {
-    display: inline-block;
-    width: 10px;
-    height: 10px;
-    flex-shrink: 0;
-    border: 2px solid rgba(123, 95, 255, 0.25);
-    border-top-color: var(--color-purple, #b29bff);
-    border-radius: 50%;
-    animation: app-card-spin 0.6s linear infinite;
+  .hidden-note {
+    text-align: center;
+    font-size: 13px;
+    color: var(--color-mid);
+    margin-top: 20px;
   }
 
-  @keyframes app-card-spin {
+  /* ─── Card grid ─── */
+  /* Equal fixed-width cards (HomeToolCard sets the width) that wrap and are
+     centred, the last row included. A flex row has no grid tracks, so there
+     is no filler behind the empty cells of a short last row. */
+  .card-grid {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 18px;
+  }
+
+  @keyframes home-spin {
     to {
       transform: rotate(360deg);
     }
-  }
-
-  /* Coming-soon visual state: dimmer card, pink badge — same pattern as
-     other "not yet available" affordances elsewhere in the launcher. */
-  .app-card-coming-soon {
-    opacity: 0.78;
-  }
-
-  .app-card-coming-soon:hover {
-    opacity: 1;
-  }
-
-  .app-card-coming-soon-badge {
-    color: var(--color-pink);
-    background: rgba(255, 79, 160, 0.12);
-    border: 1px solid rgba(255, 79, 160, 0.25);
   }
 </style>

@@ -115,6 +115,36 @@ pub fn which_on_path(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// The file to hand `Command::new` to RUN the program `name` found on PATH,
+/// or `None` when there is none.
+///
+/// Differs from [`which_on_path`] on Windows only: there `CreateProcess` runs
+/// `.exe`/`.cmd`/`.bat` but resolves a bare name to `name.exe` alone, so a
+/// program shipped as a `.cmd` shim (VS Code's `code`) is "not found" by
+/// `Command::new("code")`; and an extensionless file next to the shim (VS
+/// Code's `bin/code` is a POSIX shell script) is not runnable either. So this
+/// probes only the runnable suffixes, in `.exe`, `.cmd`, `.bat` order per PATH
+/// directory. On POSIX it is [`which_on_path`].
+pub fn which_spawnable(name: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let paths = lookup_path()?;
+        for dir in std::env::split_paths(&paths) {
+            for ext in ["exe", "cmd", "bat"] {
+                let p = dir.join(format!("{name}.{ext}"));
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        which_on_path(name)
+    }
+}
+
 /// The directories every launcher PATH lookup walks ([`which_on_path`], the
 /// script ladders): the process `PATH` — unless the calling THREAD injected
 /// one with [`with_lookup_path`] (debug/test builds only).
@@ -317,6 +347,30 @@ pub fn resolve_orchestrator_script(bin: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `which_spawnable` returns the runnable shim, never the extensionless
+    /// sibling (VS Code ships both `bin/code` and `bin/code.cmd` on Windows),
+    /// and finds nothing when only an unrunnable file is present.
+    #[test]
+    fn which_spawnable_picks_the_runnable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("vct-fake-code"), b"#!/bin/sh").unwrap();
+        #[cfg(windows)]
+        {
+            let none = with_lookup_path(Some(dir.path().as_os_str()), || which_spawnable("vct-fake-code"));
+            assert!(none.is_none(), "an extensionless file is not runnable on Windows");
+            let shim = dir.path().join("vct-fake-code.cmd");
+            std::fs::write(&shim, b"@echo off").unwrap();
+            let hit = with_lookup_path(Some(dir.path().as_os_str()), || which_spawnable("vct-fake-code"));
+            assert_eq!(hit.as_deref(), Some(shim.as_path()));
+        }
+        #[cfg(not(windows))]
+        {
+            let hit = with_lookup_path(Some(dir.path().as_os_str()), || which_spawnable("vct-fake-code"));
+            assert_eq!(hit.as_deref(), Some(dir.path().join("vct-fake-code").as_path()));
+        }
+        assert!(with_lookup_path(None, || which_spawnable("vct-fake-code")).is_none());
+    }
 
     // The environment is process-wide: a test that changes it goes through
     // `test_env` (GLOBAL_ENV_MUTEX + restore-on-drop). v0.2.97 review R6:

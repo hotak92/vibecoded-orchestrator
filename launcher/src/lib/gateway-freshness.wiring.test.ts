@@ -39,7 +39,9 @@ function load(rel: string): Node {
 }
 
 const CARD = load('components/SubscriptionUsageCard.svelte');
-const SERVICES = load('../routes/services/+page.svelte');
+// GUI redesign 2026-12-04: the Services page's gateway controls moved into
+// its "Status and controls" section component.
+const SERVICES = load('services/GatewayStatusSection.svelte');
 
 /** `obj.prop` (an optional member is wrapped in a ChainExpression). */
 function isMember(n: unknown, obj: string, prop: string): boolean {

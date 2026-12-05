@@ -21,6 +21,6 @@ export function resolveModuleUpdateAutoCheck(loaded: boolean | null | undefined)
 /** Says what the switch does AND when it takes effect. */
 export function moduleUpdateAutoCheckHint(enabled: boolean): string {
   return enabled
-    ? 'Once a day the launcher checks whether the modules you installed have a newer version and shows a count on the Modules entry in the sidebar. Nothing is updated without you.'
+    ? 'Once a day the launcher checks whether the modules you installed have a newer version and shows a count on the Modules tab. Nothing is updated without you.'
     : 'The launcher will not check for module updates by itself. Use the refresh button on the Modules page to check on demand. A change takes effect at the next daily check (within an hour).';
 }
