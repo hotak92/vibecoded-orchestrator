@@ -488,6 +488,7 @@ const DYNAMIC_GOTOS: DynamicGoto[] = [
   { file: 'lib/components/ModuleCatalog.svelte', expr: 'display.cta_route', reason: 'backend `cta_route` (censused as backend routes)' },
   { file: 'routes/p/[slug]/+page.svelte', expr: 'target', reason: 'rememberedSection(): an allow-set of literal sections in the same file (censused as goto-free literals below)' },
   { file: 'routes/+layout.svelte', expr: 'path', reason: 'registerShellListeners goto adapter; its targets are the ui.ts routeTrayAction literals' },
+  { file: 'lib/layout/section-url.ts', expr: 'target', reason: 'sectionNavTarget(page.url, id): the CURRENT page with only `?section=` changed, so the route is the one already on screen' },
 ];
 
 describe('route census', () => {
