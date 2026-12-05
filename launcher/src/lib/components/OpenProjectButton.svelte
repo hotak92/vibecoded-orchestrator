@@ -5,8 +5,8 @@
   // The ONE implementation of that button: the details drawer mounts it, and
   // it is styled to sit attached to the top bar's project selector.
   //
-  // The rules (no project → disabled; one → open it; several → a picker
-  // preselected with the selected project) live in `$lib/open-project`.
+  // The rules (no project → disabled; one, or one selected → open it;
+  // several and none selected → a picker) live in `$lib/open-project`.
   //
   // variant 'attached' — 40 px teal block with square left corners, meant to
   //                      be placed right after the project selector.
@@ -16,6 +16,7 @@
   import { invoke } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
   import Dropdown from '$lib/components/Dropdown.svelte';
+  import { isOutsideClick } from '$lib/click-outside';
   import {
     launchLabel,
     launchTitle,
@@ -67,7 +68,17 @@
     }
   }
 
+  // What a click would do now, for the tooltip (the click re-plans with the
+  // last-launched memory read fresh).
+  const clickPlan = $derived(planLaunch(projectList, $selectedProject?.id, null).kind);
+
+  let rootEl = $state<HTMLDivElement | null>(null);
+
   function onLaunchClick() {
+    if (showPicker) {
+      showPicker = false; // a second click closes the picker
+      return;
+    }
     const plan = planLaunch(projectList, $selectedProject?.id, readLastLaunched(storage()));
     if (plan.kind === 'none') return; // the button is disabled, but be defensive
     if (plan.kind === 'direct') {
@@ -83,17 +94,31 @@
     showPicker = false;
     if (v) void doLaunch(v);
   }
+
+  // The picker floats over the page (top bar) and survives route changes:
+  // a click elsewhere or Escape closes it without opening anything.
+  function onWindowClick(e: MouseEvent) {
+    if (showPicker && isOutsideClick(e, rootEl)) showPicker = false;
+  }
+  function onWindowKey(e: KeyboardEvent) {
+    if (showPicker && e.key === 'Escape') showPicker = false;
+  }
 </script>
 
-<div class="open-project open-project-{variant}">
+<svelte:window onclick={onWindowClick} onkeydown={onWindowKey} />
+
+<div class="open-project open-project-{variant}" bind:this={rootEl}>
   <button
     type="button"
     class="open-btn"
     onclick={onLaunchClick}
     disabled={!hasProjects || launchState === 'starting'}
-    title={launchTitle(hasProjects)}
+    title={launchTitle(hasProjects, clickPlan)}
+    aria-expanded={clickPlan === 'pick' ? showPicker : undefined}
+    aria-label={launchLabel(launchState)}
   >
-    {launchLabel(launchState)}
+    <!-- The top bar hides this text on narrow windows (MenuBar). -->
+    <span class="open-label">{launchLabel(launchState)}</span>
     <span aria-hidden="true">↗</span>
   </button>
   {#if showPicker && projectList.length > 1}

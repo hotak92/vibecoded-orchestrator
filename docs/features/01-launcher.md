@@ -705,7 +705,9 @@ POSIX hosts no-op: the V52-AH backend probe is Windows-specific; the lock file i
 The gate now re-runs the backend probe whenever the launcher window regains focus AND exposes an explicit "Re-check" button. When the probe is triggered from focus or the manual button, a prior dismissal is IGNORED for an unhealthy install — the user explicitly came back to the launcher, so they want to know if the install is still broken. At mount-time (no `fromFocus`) a prior dismissal still suppresses the modal so the user is not re-prompted on every relaunch. Re-entry is guarded with a `rechecking` flag.
 
 ### M-P1-5: localStorage scoping by install root
-`vct.install_check_dismissed` (and three sibling flags) are now scoped by `install_root` via `getInstallScopedFlag` / `setInstallScopedFlag` from `lib/stores/install-state-store`. Two clones of the orchestrator on the same machine no longer share dismissals. Pre-v0.2.53 unscoped values are migrated transparently on first read.
+Per-clone flags (`vct.onboarding_force`, `vct.show_changelog_after_update`, `vct.update.seen_version`) are scoped by `install_root` via `getInstallScopedFlag` / `setInstallScopedFlag` from `lib/stores/install-state-store`. Two clones of the orchestrator on the same machine no longer share them. Pre-v0.2.53 unscoped values are migrated transparently on first read.
+
+The gate's own dismissal is no longer stored: its "Not now" lasts one launcher run (`lib/install-gate-decision.ts`), so `vct.install_check_dismissed` is retired and nothing reads it.
 
 ### M-P1-6: "Run installer now" button
 Inline button on the gate spawns `first-install.{sh,command,bat}` in a terminal emulator. `launchError` is surfaced inline if no terminal is available (e.g. headless Linux). State: `launchingInstaller` flag disables the button during spawn; resets in `finally`.

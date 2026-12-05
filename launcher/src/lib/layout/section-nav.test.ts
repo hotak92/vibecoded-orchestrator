@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, it, expect } from 'vitest';
-import { dotLabel, filterSections, groupDot, groupIsOpen, resolveSection, sectionFromUrl, sectionToAdopt, urlWithSection, type SectionGroup } from './section-nav';
+import {
+  dotLabel,
+  filterSections,
+  groupDot,
+  groupIsOpen,
+  missingRequestedSection,
+  resolveSection,
+  SECTION_SWITCH_STATE_KEY,
+  sectionFromUrl,
+  sectionNavTarget,
+  sectionToAdopt,
+  sectionToRestore,
+  shouldResetScroll,
+  urlWithSection,
+  type SectionGroup,
+} from './section-nav';
 
 const G: SectionGroup[] = [
   { label: 'Memory and search', items: [{ id: 'embed', label: 'Embedding profile', keywords: ['qwen3', 'arctic'] }, { id: 'retr', label: 'Retrieval tuning' }] },
@@ -59,6 +74,60 @@ describe('sectionToAdopt', () => {
   it('keeps the selection when the value did not change or was removed', () => {
     expect(sectionToAdopt('store', 'store')).toBeNull();
     expect(sectionToAdopt('store', null)).toBeNull();
+  });
+});
+
+describe('sectionNavTarget (a menu choice is a real navigation)', () => {
+  it('navigates to the chosen section, keeping other parameters', () => {
+    expect(sectionNavTarget(new URL('http://x/preferences?a=1&section=embed'), 'store')).toBe('/preferences?a=1&section=store');
+    expect(sectionNavTarget(new URL('http://x/preferences'), 'store')).toBe('/preferences?section=store');
+  });
+  it('does not navigate when the URL already names the section', () => {
+    expect(sectionNavTarget(new URL('http://x/preferences?section=store'), 'store')).toBeNull();
+  });
+  it('S1/F2: after a menu choice, a link back to the previously linked section is adopted', () => {
+    // A link opened `store`; the user then picked `embed` in the menu.
+    let url = new URL('http://x/preferences?section=store');
+    let last = sectionFromUrl(url);
+    const target = sectionNavTarget(url, 'embed');
+    expect(target).not.toBeNull();
+    url = new URL(target!, 'http://x');
+    // The navigation updates page.url, so the adopt effect records `embed`...
+    expect(sectionToAdopt(last, sectionFromUrl(url))).toBe('embed');
+    last = sectionFromUrl(url);
+    // ...and the same `store` link again switches the section (it did nothing
+    // with the shallow replaceState, which left page.url on `store`).
+    expect(sectionToAdopt(last, 'store')).toBe('store');
+  });
+});
+
+describe('shouldResetScroll', () => {
+  const mark = { [SECTION_SWITCH_STATE_KEY]: true };
+  it('keeps the scroll for an anchor and for an in-page section switch', () => {
+    expect(shouldResetScroll('#x', {}, false)).toBe(false);
+    expect(shouldResetScroll('', mark, true)).toBe(false);
+  });
+  it('resets it for any other navigation', () => {
+    expect(shouldResetScroll('', {}, true)).toBe(true); // a link to another ?section= of this page
+    expect(shouldResetScroll(null, mark, false)).toBe(true); // Back to an entry that carries the mark
+    expect(shouldResetScroll(undefined, null, false)).toBe(true);
+  });
+});
+
+describe('missingRequestedSection / sectionToRestore', () => {
+  const basic = [G[0]];
+  it('names a requested section the menu does not list, nothing otherwise', () => {
+    expect(missingRequestedSection(basic, 'store')).toBe('store');
+    expect(missingRequestedSection(G, 'store')).toBeNull();
+    expect(missingRequestedSection(basic, null)).toBeNull();
+  });
+  it('restores the requested section once the menu lists it', () => {
+    expect(sectionToRestore(G, 'store', 'store')).toBe('store');
+  });
+  it('restores nothing when it is still missing, was never missing, or the URL moved on', () => {
+    expect(sectionToRestore(basic, 'store', 'store')).toBeNull();
+    expect(sectionToRestore(G, null, 'store')).toBeNull();
+    expect(sectionToRestore(G, 'store', 'embed')).toBeNull();
   });
 });
 

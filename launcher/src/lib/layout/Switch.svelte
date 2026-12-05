@@ -8,9 +8,25 @@
     disabled?: boolean;
     /** Accessible name when there is no visible <label> around it. */
     label?: string;
-    onChange?: (checked: boolean) => void;
+    /** May return a promise (a save); the switch shows `checked` again once
+     *  it settles, so a refused save does not leave it looking changed. */
+    onChange?: (checked: boolean) => void | Promise<unknown>;
   }
   let { checked, disabled = false, label, onChange }: Props = $props();
+
+  // The parent owns the state: when the change was not applied (the save
+  // failed and `checked` did not move), the native input is put back to
+  // `checked` (review M4: it kept the toggled look while the backend
+  // refused the change).
+  async function onInputChange(e: Event) {
+    const input = e.target as HTMLInputElement;
+    try {
+      await onChange?.(input.checked);
+    } catch {
+      // The parent reports its own errors; the switch only re-syncs.
+    }
+    input.checked = checked;
+  }
 </script>
 
 <span class="sw">
@@ -21,7 +37,7 @@
     {disabled}
     aria-label={label}
     aria-checked={checked}
-    onchange={(e) => onChange?.((e.target as HTMLInputElement).checked)}
+    onchange={onInputChange}
   />
   <span class="track" aria-hidden="true"></span>
 </span>

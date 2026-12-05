@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import {
   SECRET_STEPS,
   SECRETS_WIDE_MIN_PX,
@@ -8,6 +10,7 @@ import {
   isWideSecretsLayout,
   labelWithCount,
   secretSectionGroups,
+  secretsEscapeTarget,
 } from './secrets-view';
 
 describe('SECRET_STEPS', () => {
@@ -83,5 +86,28 @@ describe('filterSecretsByKey', () => {
     const copy = [...rows];
     filterSecretsByKey(rows, 'x');
     expect(rows).toEqual(copy);
+  });
+});
+
+describe('secretsEscapeTarget (M3)', () => {
+  it('closes the Remove confirmation first, on every width', () => {
+    expect(secretsEscapeTarget(true, false, true)).toBe('remove');
+    expect(secretsEscapeTarget(true, true, true)).toBe('remove');
+  });
+  it('then the wide form column; on narrow windows the drawer handles it', () => {
+    expect(secretsEscapeTarget(false, true, true)).toBe('form');
+    expect(secretsEscapeTarget(false, false, true)).toBeNull();
+    expect(secretsEscapeTarget(false, true, false)).toBeNull();
+  });
+});
+
+describe('SecretsPanel wiring (M2, M3)', () => {
+  const src = readFileSync(fileURLToPath(new URL('./components/SecretsPanel.svelte', import.meta.url)), 'utf8');
+  it('a failed Save is shown inside the edit form', () => {
+    expect(src).toMatch(/editError = err instanceof Error \? err\.message : String\(err\)/);
+    expect(src).toContain('data-testid="secret-edit-error"');
+  });
+  it('the drawer does not take Escape while the Remove confirmation is open', () => {
+    expect(src).toContain('closeOnEscape={!removeConfirm}');
   });
 });

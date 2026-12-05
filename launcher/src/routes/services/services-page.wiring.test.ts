@@ -199,3 +199,17 @@ describe('Gateway upstream-wait wiring (v0.2.105)', () => {
     expect(props).toContain('tone');
   });
 });
+
+describe('Services page lifecycle (review M10)', () => {
+  const src = readFileSync(resolve(here, '+page.svelte'), 'utf8');
+  const mount = /onMount\(async \(\) => \{([\s\S]*?)\n {2}\}\);/.exec(src)?.[1] ?? '';
+  it('starts the poller only if the page is still mounted after the slow awaits', () => {
+    const guard = mount.indexOf('if (destroyed) return;');
+    expect(guard).toBeGreaterThan(mount.indexOf('await gateway.refreshVSCodeTargets();'));
+    expect(guard).toBeLessThan(mount.indexOf('pollWhileActive('));
+  });
+  it('drops a listener that resolved after the page was left', () => {
+    expect(mount).toContain('if (destroyed) unlisten();');
+    expect(src).toMatch(/onDestroy\(\(\) => \{\s*destroyed = true;/);
+  });
+});

@@ -99,6 +99,55 @@ export function sectionToAdopt(prev: string | null, next: string | null): string
   return next !== null && next !== prev ? next : null;
 }
 
+/** Where a section choice made ON the page should navigate: `url` with
+ *  `?section=<id>`, or null when the URL already names that section (no
+ *  navigation needed). The choice is a real (replaceState) navigation, not a
+ *  shallow `history.replaceState`, so the router's `page.url` always names
+ *  the section on screen. With the shallow form `page.url` kept the last
+ *  REAL navigation's section, and a later link to that same section was
+ *  ignored by `sectionToAdopt` (review findings S1 / F2, 2026-12-04). */
+export function sectionNavTarget(url: URL, id: string): string | null {
+  return sectionFromUrl(url) === id ? null : urlWithSection(url, id);
+}
+
+/** Key the in-page section switch puts in the navigation's page state, so
+ *  the shell's scroll-to-top-on-navigation leaves it alone (a menu click is
+ *  not a new page). */
+export const SECTION_SWITCH_STATE_KEY = 'vcoSectionSwitch';
+
+/** Whether the shell should reset its scroll after a navigation: not for an
+ *  in-page anchor (`hash`), not for an in-page section switch (same path,
+ *  marked in the page state); yes for everything else, links to another
+ *  `?section=` of the same page included (the user asked to be taken
+ *  somewhere) and a Back to a page whose history entry carries the mark. */
+export function shouldResetScroll(toHash: string | null | undefined, state: unknown, samePath: boolean): boolean {
+  if (toHash) return false;
+  const marked =
+    !!state && typeof state === 'object' && (state as Record<string, unknown>)[SECTION_SWITCH_STATE_KEY] === true;
+  return !(samePath && marked);
+}
+
+/** A section the URL asks for that is not in the menu right now (e.g. an
+ *  Advanced-only Preferences section while Advanced settings is off), or
+ *  null. The page shows a notice for it instead of silently showing the
+ *  fallback section. */
+export function missingRequestedSection(groups: readonly SectionGroup[], requested: string | null): string | null {
+  return requested !== null && !allSectionIds(groups).includes(requested) ? requested : null;
+}
+
+/** After the menu changed: the section to switch to because the URL asked
+ *  for it while it was missing and it is now listed (the user turned
+ *  Advanced settings on from the notice). `wasMissing` is the previous
+ *  `missingRequestedSection`. Anything else keeps the selection. */
+export function sectionToRestore(
+  groups: readonly SectionGroup[],
+  wasMissing: string | null,
+  requested: string | null,
+): string | null {
+  if (wasMissing === null || requested !== wasMissing) return null;
+  return allSectionIds(groups).includes(requested) ? requested : null;
+}
+
 /** Whether a menu group shows its entries. The group holding the section on
  *  screen is always open, and every group is open while searching (a match
  *  must never hide in a closed group); otherwise only the groups the user

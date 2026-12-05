@@ -3,6 +3,8 @@
   import { isAuthenticated, authLoading } from '$lib/stores/auth';
   import { goto, afterNavigate } from '$app/navigation';
   import { page } from '$app/stores';
+  import { page as appPage } from '$app/state';
+  import { shouldResetScroll } from '$lib/layout/section-nav';
   import { ui, registerShellListeners } from '$lib/stores/ui';
   import { orchestrator, startStatusPolling } from '$lib/stores/orchestrator';
   import { toast } from '$lib/stores/toast';
@@ -138,8 +140,11 @@
   // afterNavigate fires after the new page's DOM is committed; we snap the
   // container back to the top. Hash links (in-page anchors) are left alone.
   let mainEl = $state<HTMLElement | null>(null);
+  // A section chosen inside a page (SectionLayout menu) is also a navigation
+  // now, marked in the page state; it keeps the scroll (`shouldResetScroll`).
   afterNavigate((nav) => {
-    if (nav.to?.url.hash) return;
+    const samePath = !!nav.from && nav.from.url.pathname === nav.to?.url.pathname;
+    if (!shouldResetScroll(nav.to?.url.hash, appPage.state, samePath)) return;
     if (mainEl) mainEl.scrollTop = 0;
   });
 

@@ -4,6 +4,7 @@ import {
   AUDIT_FAMILIES,
   classifyOperation,
   countByFamily,
+  keptFamily,
   dayKey,
   familyInfo,
   groupByDay,
@@ -110,5 +111,16 @@ describe('groupByDay', () => {
 
   it('dayKey pads month and day', () => {
     expect(dayKey(at(2026, 3, 7, 12))).toBe('2026-03-07');
+  });
+});
+
+describe('keptFamily (M5)', () => {
+  const counts = countByFamily([{ operation: 'secret_set' }]);
+  it('keeps a kind the results still hold', () => {
+    expect(keptFamily(counts[0].id, counts)).toBe(counts[0].id);
+  });
+  it('drops a kind that is gone, and keeps All', () => {
+    expect(keptFamily(counts[0].id, [])).toBeNull();
+    expect(keptFamily(null, counts)).toBeNull();
   });
 });

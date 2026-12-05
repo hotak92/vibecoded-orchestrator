@@ -14,6 +14,7 @@
     countByFamily,
     familyInfo,
     groupByDay,
+    keptFamily,
     type AuditFamily,
   } from '$lib/audit-timeline';
 
@@ -180,6 +181,11 @@
   // but those are now first-class filter inputs, so the loss is
   // intentional.
   const kindCounts = $derived(countByFamily(events));
+  // The chosen kind is dropped once the results no longer hold it.
+  $effect(() => {
+    const kept = keptFamily(filterKind, kindCounts);
+    if (kept !== filterKind) filterKind = kept;
+  });
   const filtered = $derived(
     filterKind ? events.filter((e) => classifyOperation(e.operation) === filterKind) : events,
   );

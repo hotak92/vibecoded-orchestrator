@@ -25,6 +25,7 @@
     registerSecretFromSource,
     type ImportableSecretKey
   } from '$lib/stores/secrets';
+  import { duplicateSelectedKeys, shortSourcePath, sourceLabel } from '$lib/secrets-import-view';
 
   let rows: ImportableSecretKey[] = [];
   let selected = new Set<string>(); // keyed by `${source}::${key}`
@@ -60,7 +61,12 @@
     selected = new Set(selected);
   }
 
+  // Two ticked rows with one key would land in the one Shared slot, the
+  // last one's value winning: named, and Import waits for one per key.
+  $: duplicateKeys = duplicateSelectedKeys(rows, selected, rowId);
+
   async function importSelected(): Promise<void> {
+    if (duplicateKeys.length > 0) return;
     importing = true;
     results = [];
     for (const r of rows) {
@@ -76,21 +82,6 @@
     // Re-enumerate so the "already_in_keychain" badges refresh.
     await refresh();
     selected = new Set();
-  }
-
-  /** "env_file:<path>" → { kind: "project .env", path }. Display only; the
-   *  raw descriptor is what goes back to the backend. */
-  function sourceLabel(source: string): { kind: string; path: string } {
-    const i = source.indexOf(':');
-    const prefix = i < 0 ? source : source.slice(0, i);
-    const path = i < 0 ? '' : source.slice(i + 1);
-    const kind =
-      prefix === 'env_file'
-        ? '.env file'
-        : prefix === 'vct_secrets_shared'
-          ? '~/.vct-secrets/shared'
-          : prefix;
-    return { kind, path };
   }
 
   onMount(refresh);
@@ -132,7 +123,9 @@
               on:change={() => toggle(r)}
             />
             <span class="key">{r.key}</span>
-            <span class="source" title={src.path || r.source}>{src.kind}</span>
+            <span class="source" title={src.path || r.source}
+              >{src.kind}{#if src.path}<span class="path"> · {shortSourcePath(src.path)}</span>{/if}</span
+            >
             {#if r.already_in_keychain}
               <span class="badge">already imported</span>
             {/if}
@@ -141,11 +134,18 @@
       {/each}
     </ul>
 
+    {#if duplicateKeys.length > 0}
+      <p class="warn" role="alert" data-testid="secrets-import-duplicate">
+        {duplicateKeys.join(', ')}
+        {duplicateKeys.length === 1 ? 'is' : 'are'} ticked in more than one file. Every import goes to the
+        same Shared secret, so only one value can be kept: tick one file per key.
+      </p>
+    {/if}
     <div class="actions">
       <button
         class="btn primary"
         on:click={importSelected}
-        disabled={importing || selected.size === 0}
+        disabled={importing || selected.size === 0 || duplicateKeys.length > 0}
       >
         {importing ? 'Importing…' : `Import selected (${selected.size})`}
       </button>
@@ -185,6 +185,8 @@
   /* `--muted` and `--accent-soft` are defined nowhere either: the badge
      painted #eef behind the page's near-white text. */
   .source { color: var(--color-mid); font-size: 11px; padding: 2px 8px; border-radius: 8px; background: rgba(255, 255, 255, 0.06); white-space: nowrap; }
+  .source .path { font-family: ui-monospace, monospace; }
+  .warn { margin: 0; font-size: 12px; color: #ffc846; padding: 8px 12px; border: 1px solid rgba(255, 200, 70, 0.35); border-radius: 10px; background: rgba(255, 200, 70, 0.07); }
   .badge { background: rgba(var(--color-purple-rgb), 0.18); padding: 0.1rem 0.5rem; border-radius: 8px; font-size: 11px; white-space: nowrap; }
   .actions { display: flex; gap: 8px; }
   .btn {

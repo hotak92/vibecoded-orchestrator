@@ -3,6 +3,8 @@ import { describe, it, expect } from 'vitest';
 import type { ServiceRuntimeState, ServicesRuntimeSnapshot } from '$lib/api/service_endpoints';
 import {
   buildServiceGroups,
+  gatewayDetailsDot,
+  gatewayDetailWarnings,
   findService,
   gatewayDot,
   overviewSummary,
@@ -136,5 +138,45 @@ describe('serviceBlurb', () => {
     expect(serviceBlurb('weaviate')).toMatch(/Vector database/);
     expect(serviceBlurb('code_embed')).toMatch(/source code/);
     expect(serviceBlurb('something_else')).toBe('');
+  });
+});
+
+describe('gateway Details warnings (M1)', () => {
+  const health = {
+    ok: true,
+    service: 'vct-model-gateway',
+    version: '0.2.92',
+    port: 11436,
+    host: '127.0.0.1',
+    catalog_source: { claude: 'live' },
+    context_table_source: 'export',
+    context_table_path: null,
+    oauth_present: true,
+    oauth_state: 'present',
+    oauth_expires_in_s: null,
+    vendors: [],
+    vendor_keys_cached: [],
+    token_file_permissions: 'owner_only',
+  };
+  const gw = (h: Partial<typeof health> | null) =>
+    ({ health: h === null ? null : { ...health, ...h } }) as unknown as Parameters<typeof gatewayDetailsDot>[0];
+  it('no dot when nothing is wrong or the gateway is not answering', () => {
+    expect(gatewayDetailsDot(gw({}))).toBeNull();
+    expect(gatewayDetailsDot(gw(null))).toBeNull();
+    expect(gatewayDetailsDot(null)).toBeNull();
+  });
+  it('warn dot for each of the three warnings', () => {
+    expect(gatewayDetailsDot(gw({ catalog_source: { claude: 'static' } }))).toBe('warn');
+    expect(gatewayDetailsDot(gw({ oauth_state: 'expired' }))).toBe('warn');
+    expect(gatewayDetailsDot(gw({ token_file_permissions: 'broader' }))).toBe('warn');
+    expect(gatewayDetailWarnings(gw({ token_file_permissions: 'broader' }))).toEqual({
+      catalogStatic: false,
+      loginMissing: false,
+      tokenNotOwnerOnly: true,
+    });
+  });
+  it('the menu carries the dot on the Details entry', () => {
+    const groups = buildServiceGroups(null, 'up', gw({ oauth_state: 'absent' }));
+    expect(groups[2].items.find((i) => i.id === 'gateway-details')?.dot).toBe('warn');
   });
 });

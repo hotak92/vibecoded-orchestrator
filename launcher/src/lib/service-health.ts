@@ -5,8 +5,14 @@
 // `services_status` snapshot the Services page also reads.
 //
 // It claims "All good" only from a snapshot that positively says so: every
-// core service row (the ones with an endpoint mode) running, a container
-// runtime present, no missing endpoint, not degraded. No snapshot yet, or a
+// core service row (the ones with an endpoint mode) running, no missing
+// endpoint, not degraded. The container runtime is NOT required for that:
+// `runtime: null` only means none was detected (a stripped PATH, an engine
+// that came up after the session's cached probe, adopted external
+// endpoints), and running services are positive evidence that outranks it
+// (review S3, 2026-12-04; `services_already_running` in lifecycle.rs makes
+// the same call for the no-runtime modal). The engine line is shown only
+// when something is actually down. No snapshot yet, or a
 // failed read, renders nothing rather than a guess (an earlier always-on
 // "Connected" dot was removed for exactly that reason).
 
@@ -28,11 +34,11 @@ export function summarizeServiceHealth(
   if (core.length === 0) return null;
   const running = core.filter((s) => s.running && !s.zombie).length;
   const allRunning = running === core.length;
-  if (allRunning && snapshot.runtime && !snapshot.endpoints_missing && !snapshot.degraded) {
+  if (allRunning && !snapshot.endpoints_missing && !snapshot.degraded) {
     return { tone: 'ok', label: 'All good', detail: `${running} ${plural(running)} running` };
   }
-  if (!snapshot.runtime) {
-    return { tone: 'warn', label: 'No container engine', detail: 'Docker or Podman is not running' };
+  if (!allRunning && !snapshot.runtime) {
+    return { tone: 'warn', label: 'No container engine', detail: 'Docker or Podman was not found' };
   }
   if (snapshot.endpoints_missing) {
     return { tone: 'warn', label: 'Setup not finished', detail: `${running} of ${core.length} ${plural(core.length)} running` };

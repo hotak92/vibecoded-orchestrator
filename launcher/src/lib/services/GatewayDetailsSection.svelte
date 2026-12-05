@@ -7,11 +7,14 @@
   import { describeUpstreamInFlight, describeUsageLedger } from '$lib/api/model_gateway';
   import { gatewayAccountLines } from '$lib/api/gateway_accounts';
   import type { ModelGatewayStatus } from '$lib/types/model-gateway';
+  import { gatewayDetailWarnings } from './service-sections';
 
   let { gw }: { gw: ModelGatewayStatus | null } = $props();
 
   const gwUsageLedger = $derived(describeUsageLedger(gw));
   const gwUpstreamWait = $derived(describeUpstreamInFlight(gw));
+  // Same rule as the menu entry's warn dot.
+  const warnings = $derived(gatewayDetailWarnings(gw));
 </script>
 
 <section data-testid="gateway-details">
@@ -27,7 +30,7 @@
         {#each Object.entries(gw.health.catalog_source) as [family, source]}
           <code class="src {source}">{family}: {source}</code>
         {/each}
-        {#if Object.values(gw.health.catalog_source).includes('static')}
+        {#if warnings.catalogStatic}
           <span class="muted"
             >— a family reading <code>static</code> is being served from the shipped fallback list,
             so newly released models are missing from the picker until the live fetch succeeds.</span
@@ -44,7 +47,7 @@
       <dt>Claude login</dt>
       <dd>
         {gw.health.oauth_state}
-        {#if gw.health.oauth_state !== 'present'}
+        {#if warnings.loginMissing}
           <span class="muted"
             >— run <code>claude</code> once in a terminal and log in; the gateway reads (never
             writes) the CLI's credentials file, and Claude-family models will 401 until it is
@@ -82,7 +85,7 @@
       <dt>token file</dt>
       <dd>
         {gw.health.token_file_permissions}
-        {#if gw.health.token_file_permissions !== 'owner_only'}
+        {#if warnings.tokenNotOwnerOnly}
           <span class="muted"
             >— the gateway's token authorises proxying under your Claude login; anything but
             <code>owner_only</code> means another local account may be able to read it.</span

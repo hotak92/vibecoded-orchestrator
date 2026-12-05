@@ -31,11 +31,11 @@ describe('planLaunch', () => {
     expect(planLaunch([{ id: 'only' }], null, null)).toEqual({ kind: 'direct', projectId: 'only' });
   });
 
-  it('several projects: picker preselects the selected project first', () => {
-    expect(planLaunch(P, 'b', 'c')).toEqual({ kind: 'pick', defaultId: 'b' });
+  it('several projects, one selected: opens the selected one directly (review S2)', () => {
+    expect(planLaunch(P, 'b', 'c')).toEqual({ kind: 'direct', projectId: 'b' });
   });
 
-  it('then the last one opened, then the first', () => {
+  it('several projects, none selected: picker preselects the last one opened, then the first', () => {
     expect(planLaunch(P, null, 'c')).toEqual({ kind: 'pick', defaultId: 'c' });
     expect(planLaunch(P, null, 'gone')).toEqual({ kind: 'pick', defaultId: 'a' });
     expect(planLaunch(P, 'deleted', '')).toEqual({ kind: 'pick', defaultId: 'a' });
@@ -53,6 +53,12 @@ describe('labels', () => {
   it('explains a disabled button', () => {
     expect(launchTitle(false)).toMatch(/Create a project first/);
     expect(launchTitle(true)).toMatch(/Open the selected project/);
+  });
+
+  it('the tooltip says what the click does', () => {
+    expect(launchTitle(true, 'direct')).toMatch(/Open the selected project/);
+    expect(launchTitle(true, 'pick')).toMatch(/Pick a project to open/);
+    expect(launchTitle(false, 'pick')).toMatch(/Create a project first/);
   });
 });
 
@@ -89,5 +95,10 @@ describe('OpenProjectButton uses this helper and the real launch command', () =>
     expect(src).toContain("'launch_project_in_editor'");
     expect(src).toContain('planLaunch(');
     expect(src).toContain('rememberLastLaunched(');
+  });
+  it('the picker closes on an outside click and on Escape (review S2)', () => {
+    expect(src).toMatch(/isOutsideClick\(e, rootEl\)\) showPicker = false/);
+    expect(src).toMatch(/e\.key === 'Escape'\) showPicker = false/);
+    expect(src).toContain('<svelte:window onclick={onWindowClick} onkeydown={onWindowKey} />');
   });
 });

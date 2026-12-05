@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { allSectionIds } from '$lib/layout/section-nav';
-import { prefsSectionGroups, prefsHelpFor, prefsSectionQuery, PREFS_SUBPAGE_SECTIONS } from './prefs-sections';
+import { advancedOnlySectionLabel, prefsSectionGroups, prefsHelpFor, prefsSectionQuery, PREFS_SUBPAGE_SECTIONS } from './prefs-sections';
 
 describe('prefsSectionGroups', () => {
   it('Advanced settings off: only the basic groups, none purple', () => {
@@ -48,6 +50,32 @@ describe('prefsHelpFor', () => {
     expect(prefsHelpFor('providers')).toBe('providers');
     expect(prefsHelpFor('update-options')).toBeNull();
     expect(prefsHelpFor('nope')).toBeNull();
+  });
+});
+
+describe('shipped texts name Preferences sections that exist (review M7)', () => {
+  const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8').replace(/\\\s*\n\s*/g, '').replace(/\s+/g, ' ');
+  const groups = prefsSectionGroups(true);
+  const has = (group: string, section: string) =>
+    groups.some((g) => g.label === group && g.items.some((i) => i.label === section));
+  it.each([
+    ['../components/OnboardingWizard.svelte', 'This computer', 'Volume location'],
+    ['../glossary.ts', 'Memory and search', 'Embedding profile (global)'],
+    ['../../../src-tauri/src/quit_dialog.rs', 'General', 'Closing the window'],
+  ])('%s → %s → %s', (file, group, section) => {
+    expect(read(file)).toContain(`Preferences → ${group} → ${section}`);
+    expect(has(group, section)).toBe(true);
+  });
+});
+
+describe('advancedOnlySectionLabel', () => {
+  it('names an Advanced-only section', () => {
+    expect(advancedOnlySectionLabel('retrieval')).toBe('Retrieval tuning');
+    expect(advancedOnlySectionLabel('claude-accounts')).toBe('Claude accounts');
+  });
+  it('is null for a basic section and for an unknown id', () => {
+    expect(advancedOnlySectionLabel('update-options')).toBeNull();
+    expect(advancedOnlySectionLabel('nope')).toBeNull();
   });
 });
 

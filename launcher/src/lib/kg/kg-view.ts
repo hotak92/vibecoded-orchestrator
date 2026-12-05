@@ -16,6 +16,30 @@ export function defaultCollection(cols: readonly KgCollectionAccess[]): string |
   return cols.find((c) => c.access !== 'none')?.name ?? null;
 }
 
+/** The collection the KG page is browsing, and the project it was picked in. */
+export interface BrowsedCollection {
+  projectId: string;
+  collection: string;
+}
+
+/** The collection to show for `projectId`: the browsed one only when it was
+ *  picked in that project, so a project switch never loads the previous
+ *  project's collection with the new project id (review M6). */
+export function collectionForProject(
+  browsing: BrowsedCollection | null,
+  projectId: string | null | undefined,
+): string | null {
+  return browsing && projectId && browsing.projectId === projectId ? browsing.collection : null;
+}
+
+/** Whether the tag filter must be sent to the backend: only when the
+ *  collection is larger than what was loaded (the loaded subset cannot
+ *  answer a tag query for the whole collection; review F5). The value is
+ *  the `tagFilter` argument of `kg_load_graph`. */
+export function kgServerTagFilter(collectionTruncated: boolean, tag: string): string[] | null {
+  return collectionTruncated && tag !== '' ? [tag] : null;
+}
+
 /** Colour per KG node type (cards, table, graph); other types get grey. */
 export const KG_TYPE_COLORS: Record<string, string> = {
   concept: '#7b5fff',
@@ -116,6 +140,16 @@ export function filterKgNodes<T extends KgNode>(nodes: readonly T[], f: KgFilter
 /** Sorted distinct node types / tags / statuses present in `nodes`. */
 export function distinctTypes(nodes: readonly KgNode[]): string[] {
   return [...new Set(nodes.map((n) => n.node_type).filter(Boolean))].sort();
+}
+
+/** `n` with each tag once. Tags arrive exactly as stored, and a note can
+ *  repeat one (`tags: [vco, hooks, vco]`); the views key their tag loops by
+ *  the tag, and a repeated key throws `each_key_duplicate` in production
+ *  (review F1, 2026-12-04). The page applies this to every row it loads. */
+export function withDistinctTags<T extends KgNode>(n: T): T {
+  const tags = n.tags ?? [];
+  const once = [...new Set(tags)];
+  return once.length === tags.length && n.tags ? n : { ...n, tags: once };
 }
 
 export function distinctTags(nodes: readonly KgNode[]): string[] {
@@ -258,18 +292,22 @@ export function kanbanColumns<T extends KgNode>(nodes: readonly T[], by: KanbanB
       .map(([key, ns]) => ({ key, nodes: ns }));
   }
   const counts = new Map<string, number>();
-  for (const n of sorted) for (const t of n.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
+  // A note counts once per tag and lands once per column, even when its
+  // tags repeat one (a duplicate note id in a column breaks the keyed loop).
+  const tagsOf = (n: T) => [...new Set(n.tags ?? [])];
+  for (const n of sorted) for (const t of tagsOf(n)) counts.set(t, (counts.get(t) ?? 0) + 1);
   const top = [...counts.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, KANBAN_TAG_COLUMNS)
     .map(([t]) => t);
   const topSet = new Set(top);
   for (const n of sorted) {
-    if (n.tags.length === 0) {
+    const own = tagsOf(n);
+    if (own.length === 0) {
       add(NO_TAGS, n);
       continue;
     }
-    const hits = n.tags.filter((t) => topSet.has(t));
+    const hits = own.filter((t) => topSet.has(t));
     if (hits.length === 0) add(OTHER_TAGS, n);
     for (const t of hits) add(t, n);
   }

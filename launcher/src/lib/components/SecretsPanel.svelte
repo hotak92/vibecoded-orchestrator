@@ -66,6 +66,7 @@
     isSecretStep,
     isWideSecretsLayout,
     secretSectionGroups,
+    secretsEscapeTarget,
     type SecretStep,
   } from '$lib/secrets-view';
 
@@ -116,6 +117,9 @@
   let editingKey = $state<string | null>(null);
   let editValue = $state('');
   let editShowValue = $state(false);
+  // A failed Save, shown inside the edit form where the user is looking
+  // (review M2: it only reached the console and a message below the page).
+  let editError = $state<string | null>(null);
 
   // Confirm-modal state for Remove (destructive)
   let removeConfirm = $state<SecretEntry | null>(null);
@@ -184,6 +188,7 @@
     editingKey = null;
     editValue = '';
     editShowValue = false;
+    editError = null;
   }
 
   // Runs the side effects of a step change (menu click, or a link /
@@ -217,12 +222,20 @@
     });
   });
 
-  // Escape closes the form column, like the drawer does on narrow windows
-  // (the drawer handles its own Escape; the Remove dialog keeps its own).
+  // Escape closes the top layer only: the Remove confirmation first (on
+  // every width; review M3: on narrow windows the drawer closed under it),
+  // then the form column on wide windows (the drawer handles its own Escape
+  // on narrow ones, and is told not to while the confirmation is open).
   function onFormColumnKeydown(e: KeyboardEvent) {
-    if (!wide || !drawerOpen || removeConfirm || e.defaultPrevented || e.key !== 'Escape') return;
+    if (e.defaultPrevented || e.key !== 'Escape') return;
+    const target = secretsEscapeTarget(removeConfirm !== null, wide, drawerOpen);
+    if (target === null) return;
     e.preventDefault();
-    closeDrawer();
+    if (target === 'remove') {
+      if (!busy) removeConfirm = null;
+    } else {
+      closeDrawer();
+    }
   }
 
   // Seed the store with the orchestrator-tier license key so users
@@ -362,6 +375,7 @@
   async function handleSave(e: SecretEntry) {
     if (!editValue) return;
     busy = true;
+    editError = null;
     try {
       await secrets.setValue(e, editValue);
       await refreshShadowState();
@@ -370,6 +384,7 @@
       editShowValue = false;
     } catch (err) {
       console.error('save secret failed', err);
+      editError = err instanceof Error ? err.message : String(err);
     } finally {
       busy = false;
     }
@@ -416,6 +431,7 @@
   function startEdit(e: SecretEntry) {
     adding = false;
     editingKey = entryDomKey(e);
+    editError = null;
     editValue = '';
     editShowValue = false;
   }
@@ -809,6 +825,9 @@
             {editShowValue ? '🙈' : '👁'}
           </button>
         </div>
+        {#if editError}
+          <div class="msg msg-error" role="alert" data-testid="secret-edit-error">Could not save: {editError}</div>
+        {/if}
         <div class="drawer-actions">
           <button
             class="btn-3d btn-3d-primary btn-3d-sm"
@@ -1201,6 +1220,7 @@
         open={drawerOpen}
         label={adding ? 'Add secret' : `Edit secret ${editingEntry?.key ?? ''}`}
         contentKey={adding ? '__add__' : editingKey}
+        closeOnEscape={!removeConfirm}
         onClose={closeDrawer}
       >
         {@render editorForm()}
@@ -1392,7 +1412,7 @@
       role="button"
       tabindex="-1"
       onclick={() => (removeConfirm = null)}
-      onkeydown={(e) => { if (e.key === 'Escape') removeConfirm = null; }}
+      onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); removeConfirm = null; } }}
     >
       <div
         class="confirm-card"

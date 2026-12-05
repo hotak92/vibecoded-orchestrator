@@ -9,7 +9,7 @@
 //! ─── Tier gate (v0.2.91, P2-B4 / plan decision #28) ──────────────────
 //!
 //! `/coordination` is one of the two `proOnly` routes in
-//! `Sidebar.svelte`. Pre-v0.2.91 the ONLY thing that flag did was gate
+//! `nav-items.ts` (formerly `Sidebar.svelte`). Pre-v0.2.91 the ONLY thing that flag did was gate
 //! the sidebar *link*: a free-tier user reaching the route by typed URL,
 //! bookmark or back-button got the complete working feature, including
 //! `coordination_apply_schema`, whose own page copy warns it is
@@ -32,7 +32,7 @@ use vct_launcher_core::process::CommandExt as _;
 const MODULE_ID: &str = "vct-coordination";
 
 /// Minimum orchestrator tier for this route's whole command surface.
-/// Mirrors `Sidebar.svelte`'s `proOnly` flag on `/coordination`; keep the
+/// Mirrors `nav-items.ts`'s `proOnly` flag on `/coordination`; keep the
 /// two in step (`tests/test_v0291_pro_route_enforcement.py` pins it).
 const MIN_TIER: &str = "pro";
 
@@ -634,7 +634,7 @@ mod tests {
     }
 
     /// The floor this module gates on must stay in step with
-    /// `Sidebar.svelte`'s `proOnly` flag — a silent bump to `mao` here
+    /// `nav-items.ts`'s `proOnly` flag — a silent bump to `mao` here
     /// would lock out Pro users the sidebar still advertises the route to.
     #[test]
     fn min_tier_is_pro() {

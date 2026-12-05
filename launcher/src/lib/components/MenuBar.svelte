@@ -120,9 +120,11 @@
       <input
         type="checkbox"
         checked={$advancedMode}
+        aria-label="Advanced settings"
         onchange={(e) => advancedMode.set(e.currentTarget.checked)}
       />
-      Advanced settings
+      <span class="label-long" aria-hidden="true">Advanced settings</span>
+      <span class="label-short" aria-hidden="true">Advanced</span>
     </label>
     <BackgroundWorkIndicator />
     <NotificationBell />
@@ -135,9 +137,11 @@
       class:tier-paid={tier !== 'free'}
       onclick={() => ui.openActivation()}
       title={tier === 'free' ? 'Enter a license code for an add-on or a commercial licence' : `Tier: ${tierLabel(tier)}`}
+      aria-label={tier === 'free' ? 'Activate license' : undefined}
     >
       {#if tier === 'free'}
-        Activate license
+        <span class="label-long">Activate license</span>
+        <span class="label-short">Activate</span>
       {:else}
         {tierLabel(tier)}
       {/if}
@@ -198,6 +202,7 @@
   .project-combo {
     display: inline-flex;
     align-items: stretch;
+    min-width: 0;
   }
   .project-combo :global(.project-trigger) {
     min-height: 40px;
@@ -412,6 +417,64 @@
     border: 2px solid transparent;
     cursor: pointer;
     transition: all 0.25s ease;
+  }
+
+  /* Narrow windows (review S4: the bar needs ~1300 px in full, the window
+     opens at 1200 and may shrink to 900). The bar keeps one row (popovers
+     hang from --menu-bar-height), so it sheds width in steps instead of
+     wrapping: the ORCHESTRATOR chip (the selector already names the
+     project), the brand text, the long labels, then the Open project text. The short labels keep every control reachable. */
+  .label-short {
+    display: none;
+  }
+  @media (max-width: 1380px) {
+    .orch-chip {
+      display: none;
+    }
+  }
+  @media (max-width: 1320px) {
+    .brand-text {
+      display: none;
+    }
+    .brand {
+      padding-right: 12px;
+    }
+  }
+  @media (max-width: 1180px) {
+    .menu-bar {
+      padding: 8px 14px 0;
+      gap: 10px;
+    }
+    .menu-left {
+      gap: 10px;
+    }
+    .menu-right {
+      gap: 8px;
+    }
+    .label-long {
+      display: none;
+    }
+    .label-short {
+      display: inline;
+    }
+    .advanced-toggle {
+      padding: 0 10px;
+      gap: 7px;
+    }
+    .tier-free {
+      padding: 0 12px;
+    }
+  }
+  @media (max-width: 1000px) {
+    .project-combo :global(.open-label) {
+      display: none;
+    }
+    .project-combo :global(.open-project-attached .open-btn) {
+      padding: 0 12px;
+    }
+    .project-combo :global(.project-name) {
+      max-width: 110px;
+    }
   }
 
   .menu-avatar:hover {

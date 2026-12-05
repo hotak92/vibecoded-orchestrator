@@ -14,10 +14,14 @@
   import CollectionViewer from '$lib/kg/CollectionViewer.svelte';
   import AccessModal from '$lib/access/AccessModal.svelte';
   import { accessNoticeFor } from '$lib/kg/node-access-notice';
+  import { collectionForProject, type BrowsedCollection } from '$lib/kg/kg-view';
   import type { AccessMode } from '$lib/types/project-state';
   import type { KgNode } from '$lib/types/project-state';
 
-  let activeCollection = $state<string | null>(null);
+  // The collection being browsed belongs to the project it was picked in:
+  // after a project switch it is not opened for the new project (review M6:
+  // it was, once, before the list picked that project's default).
+  let browsing = $state<BrowsedCollection | null>(null);
 
   // Access modal state
   let modalOpen = $state(false);
@@ -29,13 +33,14 @@
   let modalNodeIds = $state<string[]>([]);
 
   const project = $derived($selectedProject);
+  const activeCollection = $derived(collectionForProject(browsing, project?.id));
 
   function projectName(id: string): string {
     return $projects.projects.find((p) => p.id === id)?.name ?? id;
   }
 
   function onBrowse(c: string) {
-    activeCollection = c;
+    if (project) browsing = { projectId: project.id, collection: c };
   }
 
   function onAccessCollection(c: string) {

@@ -8,9 +8,14 @@
 //
 //   - No projects       → the button is disabled, the tooltip says why.
 //   - One project       → a click opens it directly.
-//   - Several projects  → a click shows a picker, preselected with the
-//                         selected project, else the last one opened, else
-//                         the first; choosing one opens it.
+//   - A project selected (several projects) → a click opens it directly:
+//                         the selector beside the button is the picker
+//                         (review S2, 2026-12-04: it used to show a second
+//                         picker, while the tooltip promised the selected
+//                         project).
+//   - Several projects, none selected → a click shows a picker, preselected
+//                         with the last one opened, else the first;
+//                         choosing one opens it.
 
 /** localStorage key remembering the last project opened this way. */
 export const LAST_LAUNCHED_KEY = 'vct.last_launched_project_id';
@@ -23,10 +28,12 @@ export function launchLabel(state: LaunchState): string {
   return 'Open project';
 }
 
-export function launchTitle(hasProjects: boolean): string {
-  return hasProjects
-    ? 'Open the selected project (VS Code if installed, else terminal CLI)'
-    : 'Create a project first to launch the orchestrator';
+/** Tooltip; it describes what a click does, so it follows `planLaunch`. */
+export function launchTitle(hasProjects: boolean, plan: LaunchPlan['kind'] = 'direct'): string {
+  if (!hasProjects) return 'Create a project first to launch the orchestrator';
+  return plan === 'pick'
+    ? 'Pick a project to open (VS Code if installed, else terminal CLI)'
+    : 'Open the selected project (VS Code if installed, else terminal CLI)';
 }
 
 export type LaunchPlan =
@@ -41,10 +48,8 @@ export function planLaunch(
 ): LaunchPlan {
   if (projects.length === 0) return { kind: 'none' };
   if (projects.length === 1) return { kind: 'direct', projectId: projects[0].id };
-  const defaultId =
-    (currentId && projects.some((p) => p.id === currentId) ? currentId : null) ??
-    projects.find((p) => p.id === lastLaunchedId)?.id ??
-    projects[0].id;
+  if (currentId && projects.some((p) => p.id === currentId)) return { kind: 'direct', projectId: currentId };
+  const defaultId = projects.find((p) => p.id === lastLaunchedId)?.id ?? projects[0].id;
   return { kind: 'pick', defaultId };
 }
 

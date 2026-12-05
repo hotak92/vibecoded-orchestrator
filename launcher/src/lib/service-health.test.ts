@@ -51,8 +51,22 @@ describe('summarizeServiceHealth', () => {
     expect(summarizeServiceHealth(snap([svc('weaviate', true, { zombie: true })]))?.tone).toBe('warn');
   });
 
-  it('warns without a container engine, when setup is unfinished, or when degraded', () => {
-    expect(summarizeServiceHealth(snap([svc('weaviate', true)], { runtime: null }))?.label).toBe('No container engine');
+  it('S3: an undetected engine does not override services that run', () => {
+    const h = summarizeServiceHealth(snap([svc('weaviate', true), svc('ollama', true)], { runtime: null }));
+    expect(h).toEqual({ tone: 'ok', label: 'All good', detail: '2 services running' });
+  });
+
+  it('names the missing engine only when a service is down and no engine was found', () => {
+    expect(summarizeServiceHealth(snap([svc('weaviate', true), svc('ollama', false)], { runtime: null }))).toEqual({
+      tone: 'warn',
+      label: 'No container engine',
+      detail: 'Docker or Podman was not found',
+    });
+    // With an engine, a service down is "Needs attention", not an engine problem.
+    expect(summarizeServiceHealth(snap([svc('weaviate', false)]))?.label).toBe('Needs attention');
+  });
+
+  it('warns when setup is unfinished, or when degraded', () => {
     expect(summarizeServiceHealth(snap([svc('weaviate', true)], { endpoints_missing: true }))?.label).toBe('Setup not finished');
     expect(summarizeServiceHealth(snap([svc('weaviate', true)], { degraded: true }))?.label).toBe('Needs attention');
   });

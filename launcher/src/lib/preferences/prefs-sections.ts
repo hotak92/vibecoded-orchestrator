@@ -104,6 +104,19 @@ export function prefsSectionGroups(advanced: boolean): PrefsSectionGroup[] {
   }));
 }
 
+/** The label of an Advanced-only section, or null when `id` is a basic
+ *  section or no section at all. A link to such a section while Advanced
+ *  settings is off shows a notice naming it, instead of silently showing
+ *  the first section. */
+export function advancedOnlySectionLabel(id: string): string | null {
+  for (const g of GROUPS) {
+    if (!g.advanced) continue;
+    const it = g.items.find((i) => i.id === id);
+    if (it) return it.label;
+  }
+  return null;
+}
+
 /** The group "Learn more" shown under section `id`, if its group has one. */
 export function prefsHelpFor(id: string): PrefsHelpTopic | null {
   return GROUPS.find((g) => g.items.some((it) => it.id === id))?.help ?? null;
