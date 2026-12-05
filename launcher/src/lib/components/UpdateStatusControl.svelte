@@ -45,11 +45,12 @@
     onclick={checkNow}
     disabled={upd.checking}
     title="The last check found no update. Click to check again."
+    aria-label={upd.checking ? 'Checking…' : 'Up to date'}
   >
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <polyline points="20 6 9 17 4 12" />
     </svg>
-    {upd.checking ? 'Checking…' : 'Up to date'}
+    {#if upd.checking}Checking…{:else}<span class="label-long">Up to date</span>{/if}
   </button>
 {:else if slot === 'postponed'}
   <button
@@ -58,7 +59,7 @@
     onclick={() => goto('/preferences?section=update-options')}
     title="An update is available and you chose Later. Open Preferences → Updates to install it."
   >
-    Update postponed
+    <span class="label-long">Update postponed</span><span class="label-short">Postponed</span>
   </button>
 {:else if slot === 'check'}
   <button
@@ -68,11 +69,24 @@
     disabled={upd.checking}
     title="Not checked yet, or the result is not known. Click to check for updates now."
   >
-    {upd.checking ? 'Checking…' : 'Check for updates'}
+    {#if upd.checking}Checking…{:else}<span class="label-long">Check for updates</span><span class="label-short">Updates</span>{/if}
   </button>
 {/if}
 
 <style>
+  /* Narrow windows (review S4): shorter labels; "Up to date" keeps its tick
+     and its tooltip. Same breakpoint as the MenuBar's short labels. */
+  .label-short {
+    display: none;
+  }
+  @media (max-width: 1180px) {
+    .label-long {
+      display: none;
+    }
+    .label-short {
+      display: inline;
+    }
+  }
   .update-quiet {
     display: inline-flex;
     align-items: center;

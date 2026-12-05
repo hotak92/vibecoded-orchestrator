@@ -115,8 +115,10 @@
     disabled={!hasProjects || launchState === 'starting'}
     title={launchTitle(hasProjects, clickPlan)}
     aria-expanded={clickPlan === 'pick' ? showPicker : undefined}
+    aria-label={launchLabel(launchState)}
   >
-    {launchLabel(launchState)}
+    <!-- The top bar hides this text on narrow windows (MenuBar). -->
+    <span class="open-label">{launchLabel(launchState)}</span>
     <span aria-hidden="true">↗</span>
   </button>
   {#if showPicker && projectList.length > 1}
