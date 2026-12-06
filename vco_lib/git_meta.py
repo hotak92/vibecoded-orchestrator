@@ -63,8 +63,9 @@ codebase must read the same way to a reviewer:
   same rule that ``NOT_APPLICABLE`` is a DETERMINATE answer and never a
   success.
 
-Everything in this module is READ-ONLY plumbing: nothing fetches, writes a
-ref, takes a lock or mutates the caller's repository.
+The state helpers here are READ-ONLY plumbing. ``run_git`` is a general git
+runner: read-only callers use it for queries, and ``vco_lib.git_bootstrap`` also
+uses it for install-time writes (fetch / ref / commit) on a zip install's tree.
 """
 
 from __future__ import annotations
