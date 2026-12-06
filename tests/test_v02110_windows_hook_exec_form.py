@@ -49,6 +49,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tests.common.pwsh import quiet_flags  # noqa: E402
 from vco_lib import (  # noqa: E402
     claude_cli,
     deferral_probes,
@@ -160,8 +161,12 @@ class TestExecFormLivePwshExecution:
         assert len(matched) == 1, (event, matcher, stem)
         raw_args = matched[0]["args"]
         # Mirror Claude Code exec-form plain-string substitution (no shell!).
+        # The template argv already carries ``-NoProfile``; prepend the
+        # journal-silencing fragment so this LIVE POSIX spawn does not dump the
+        # scriptblocks to syslog (tests/common/pwsh.py). Empty on Windows.
         argv = [
             PWSH,
+            *quiet_flags(),
             *(a.replace("${CLAUDE_PROJECT_DIR}", str(proj)) for a in raw_args),
         ]
         assert PWSH is not None
@@ -857,6 +862,36 @@ class TestFinding1BundleVersionPreflight:
             if e.condition_id == doctor.CID_CLAUDE_CODE_BELOW_MIN
         ]
         assert len(entries) == 1
+
+    def test_bundle_update_unknown_version_keeps_exec_form_when_already_exec(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """M2: a project ALREADY on exec-form hooks must NOT be downgraded to
+        shell form by a version probe that merely failed/timed out (``None``).
+        Only a positive ``< 2.1.139`` answer may downgrade (v0.2.110 review)."""
+        from vco_lib import project_init
+
+        # Existing settings ARE exec form (the current Windows template).
+        folder, orch = _stage_bundle_env(tmp_path, monkeypatch, _load(WINDOWS_TPL))
+        assert claude_cli.has_exec_form_hooks(folder) is True
+        monkeypatch.setattr(claude_cli, "probe_claude_version", lambda **_kw: None)
+
+        result = project_init.install_project_bundle(
+            folder, orchestrator_root=orch, update_mode=True
+        )
+        assert not result["errors"]
+        # Kept exec form: no downgrade on an unknown probe.
+        assert claude_cli.has_exec_form_hooks(folder) is True
+        written = _load(folder / ".claude" / "settings.json")
+        for _ev, _m, h in _iter_hooks(written):
+            assert hooks_settings.is_exec_form(h), h
+            assert h["command"] == "powershell.exe", h
+        # No below-min deferral was fabricated for an unknown version.
+        entries = [
+            e for e in DeferralReport.read(folder).entries
+            if e.condition_id == doctor.CID_CLAUDE_CODE_BELOW_MIN
+        ]
+        assert entries == []
 
 
 class TestFinding2PreFileAndInterpreterCustomisationsPreserved:

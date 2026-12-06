@@ -431,8 +431,8 @@ Write-Output "after"
 # ---------------------------------------------------------------------------
 
 # v0.2.110 (lane HOOKEXEC): Windows template hooks use Claude Code exec form
-# (`"command": "powershell.exe"`, `"args": ["-NoProfile", "-NonInteractive",
-# "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/x.ps1", ...]`)
+# (`"command": "powershell.exe"`, `"args"` carrying -NoProfile, -NonInteractive,
+# -ExecutionPolicy Bypass, -File, `${CLAUDE_PROJECT_DIR}/.claude/hooks/x.ps1`)
 # so Claude Code spawns PowerShell directly with `windowsHide` and no Git Bash hop.
 _WIN_SHAPE = re.compile(
     r'^powershell\.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '
