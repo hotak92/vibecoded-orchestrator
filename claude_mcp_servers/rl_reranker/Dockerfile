@@ -58,24 +58,32 @@ WORKDIR /build
 COPY claude_mcp_servers/rl_reranker/requirements.txt /build/requirements.txt
 
 # Per-variant PyTorch wheel source. CPU and CUDA keep PyPI primary for the
-# non-torch deps (--extra-index-url). ROCm installs torch + its triton from
+# non-torch deps (--extra-index-url); torch itself is pinned to the channel's
+# local version (`+cpu` / `+cu126`) so PyPI's default CUDA 13 build cannot win.
+# ROCm installs torch + its triton from
 # the ROCm channel with --no-deps first (otherwise pip's resolver pulls the
 # PyPI CUDA-bundled torch and ~3 GB of nvidia-* wheels into an AMD image),
 # then torch's runtime deps and the non-torch deps from PyPI.
 RUN if [ "$VARIANT" = "cpu" ]; then \
         pip install --no-cache-dir --prefix=/install \
             --extra-index-url https://download.pytorch.org/whl/cpu \
+            'torch==2.11.0+cpu' ; \
+        pip install --no-cache-dir --prefix=/install \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
             -r /build/requirements.txt ; \
     elif [ "$VARIANT" = "cuda" ]; then \
         pip install --no-cache-dir --prefix=/install \
-            --extra-index-url https://download.pytorch.org/whl/cu121 \
+            --extra-index-url https://download.pytorch.org/whl/cu126 \
+            'torch==2.11.0+cu126' ; \
+        pip install --no-cache-dir --prefix=/install \
+            --extra-index-url https://download.pytorch.org/whl/cu126 \
             -r /build/requirements.txt ; \
     elif [ "$VARIANT" = "rocm" ]; then \
         pip install --no-cache-dir --prefix=/install --no-deps \
-            --index-url https://download.pytorch.org/whl/rocm6.1 \
-            torch==2.5.1 pytorch-triton-rocm==3.1.0 ; \
+            --index-url https://download.pytorch.org/whl/rocm7.2 \
+            torch==2.11.0 triton-rocm==3.6.0 ; \
         pip install --no-cache-dir --prefix=/install \
-            filelock 'networkx>=2.5,<4.0' 'jinja2>=3.1' 'sympy==1.13.1' fsspec typing-extensions \
+            filelock 'networkx>=2.5,<4.0' 'jinja2>=3.1' 'sympy>=1.13.3' fsspec typing-extensions 'setuptools<82' \
             'numpy>=1.26,<3.0' 'aiohttp>=3.13.5,<4' ; \
     else \
         echo "ERROR: unknown VARIANT '$VARIANT' (expected cpu/cuda/rocm)" >&2 ; \
