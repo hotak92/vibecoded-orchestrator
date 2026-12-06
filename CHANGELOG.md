@@ -63,8 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **The GLM implementer, reviewer and planner lanes run on GLM-5.4.** `glm-implementer`, `glm-implementer-high`,
-  `glm-reviewer` and `glm-planner` now pin `claude-gw/glm-5.4[1m]`; `glm-flash-researcher` stays on
+- **The GLM implementer, reviewer and planner lanes run on GLM-5.4.** `glm-implementer`, `glm-reviewer` and
+  `glm-planner` now pin `claude-gw/glm-5.4[1m]`; `glm-flash-researcher` stays on
   `glm-5.3-flash` (there is no GLM-5.4 Flash). The z.ai route verifies `glm-5.4` (it answers as itself) and the
   chat-model context seed carries its row (1M window, 128K output, and image input, which GLM-5.3 does not take).
   `glm-5.3` stays routable by name on both routes; because both ids belong to one model family, the picker's default
@@ -77,6 +77,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its † marker (a high-effort and a low-effort result now exist) and its note gives its effort levels and the plan
   that gives it the 1M window. GLM-5.3 stays as a row, reached by its gateway id, since no shipped agent pins it any
   more.
+- **The `-high` vendor implementer lanes are retired, and every gateway lane runs at medium effort.**
+  `glm-implementer-high` and `qwen-implementer-high` are removed; all ten
+  `templates/agents/module-gateway/` definitions (GLM, Qwen, Kimi, DeepSeek) pin `effort: medium`, `glm-reviewer`
+  included (was `high`). `sre-incident-responder` (`model: opus`) stays the only shipped definition at
+  `effort: high`. The `reach_via` entries for `glm-5.4` and `qwen4-max`, the shipped templates/README/docs and the
+  effort ratchet tests are updated to match (a re-added `-high` sibling or a lane raised back to `high` now fails).
+- **Context injection lets a just-updated KG note win a near-tie.** A node created or updated in the last 48 hours
+  sorts above an equally scored node when the scores are within 0.01; the printed score and the surface floor are
+  unchanged, and a below-floor node never displaces an above-floor one.
+- **The launcher hides the empty placeholder feature flags and adds a Privacy section without Advanced settings.**
+  The `/admin/feature-flags` nav entry is gone and the route shows an honest "No feature flags available" empty
+  state instead of three always-ON switches for flags that did nothing (the route stays reachable by URL).
+  Preferences gains a **Privacy** section in the non-advanced view (after Accounts and keys) showing the
+  telemetry-consent toggle and the installed version, both bound to the same state as the Advanced "Local data
+  collection" toggle and the About card.
+- **Docs and templates match the shipped counts and the new hook/agent model.** README states 51 automation hooks
+  (46 event-registered, 4 async, 1 unwired) and 10 machine-gated gateway agents, and a shipped-counts ratchet test
+  pins the figures. `templates/ORCHESTRATOR-CLAUDE.md.template` describes the ONCE-registered pre-Bash hook with its
+  `.claude/hooks/_lib/command-prefilter.txt` prefilter, the exec-form Windows hooks and their minimum version, the
+  `hook_timing.jsonl` log and the per-platform keychain `exit 6` remedy. `docs/PRIVACY-NOTICE.md` (new) names each
+  vendor and where it runs (Anthropic US; z.ai/Zhipu China + Singapore; Moonshot China; Alibaba Cloud/Qwen China +
+  Singapore; DeepSeek via QwenCloud, China) and states that prompt text and everything VCO injects reach the
+  answering vendor, so VCO does not promise "nothing leaves the machine". Both `CLAUDE.md` templates now require
+  naming `subagent_type` on every Agent call and committing a lane's written files on its worktree HEAD.
 
 ### Fixed
 
@@ -97,9 +121,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--help` or a concurrent run); and `vco_upstream` gets a main-only fetch refspec so the first check does not
   pull the full ancestry of every branch (the Tags fetch still fetches all tags — the remaining cost).
 
-- **The shipped qwen implementer agents no longer point at a retired model id.** `qwen-implementer` and
-  `qwen-implementer-high` pinned `claude-gw/qwen/qwen4-max-preview[1m]`, which QwenCloud retired on 2026-11-25 (the
-  vendor now routes the old id to `qwen4-max`). Both now pin the production id `claude-gw/qwen/qwen4-max[1m]`. The
+- **The shipped qwen implementer agent no longer points at a retired model id.** `qwen-implementer` pinned
+  `claude-gw/qwen/qwen4-max-preview[1m]`, which QwenCloud retired on 2026-11-25 (the vendor now routes the old id to
+  `qwen4-max`). It now pins the production id `claude-gw/qwen/qwen4-max[1m]`. The
   gateway lists `qwen4-max-preview` as retired: a slot, script or agent file that still names it is refused with
   `claude-gw/qwen/qwen4-max[1m]` as the suggestion instead of answering under a name that no longer belongs to the
   model. The chat-model context seed replaces the preview row with a `qwen4-max` row (983,616-token window, 262,144
@@ -119,6 +143,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and parent of every process on the machine: 42.8 s with 612 processes, longer than the client's 30 s limit, so the
   server showed as a failed connection while Weaviate was up. It now reads the name of every process, the command
   line of the python ones, and the environment and parent only of the actual matches.
+
+- **Hooks: one process per hook per tool call, longer timeouts and a timing log.** `pre-bash-context-inject` and the
+  wait-loop guard were registered as 46 and 22 `if`-filtered handlers; Claude Code starts one process per matching
+  handler, so a compound Bash command could start 50+ hook processes and, on a loaded Windows machine, cancelled
+  `pre-tool-use` on 58 % of calls so its checks did not apply. Every hook is now registered once per event and
+  matcher (a Bash call starts five), and those two check the command themselves against the committed table
+  `.claude/hooks/_lib/command-prefilter.txt` before starting Python; the bundle update moves an installed
+  `settings.json` to the new shape and keeps a registration you changed. Timeouts rise to 15 s for the guard hooks
+  (`pre-tool-use`, `lean-ctx-rewrite`, `pre-vercel-token-guard`, wait-loop guard; `VCO_PRE_TOOL_USE_TIMEOUT_S`
+  defaults to 15) and 10 s for `user-prompt-submit-reminder`, `agent-skill-keyword-suggest`, `diff-context-inject`,
+  `kg-update-nudge` and `context-size-check`, because a cancelled guard checks nothing. The PreToolUse and
+  UserPromptSubmit hooks and `context-size-check` now record slow and killed runs, by hook name, in
+  `hook_timing.jsonl` in the metrics directory (`VCO_HOOK_TIMING_LOG_MS` sets the threshold; the file is capped at
+  5 MiB with one rotated backup). The wait-loop guard no longer refuses a shell syntax check (`bash -n`/`sh -n`/
+  `bash -o noexec`) or a foreground poll wrapped as a whole in a literal `timeout <N>` (`0 < N <= 3600`); a loop
+  whose condition discards stderr, a partial timeout and a plain `sleep` outside a loop stay refused.
+
+- **Windows hooks launch PowerShell directly (Claude Code's exec form, no Git Bash hop).** Every hook in
+  `templates/settings.json.windows.template` now uses `"command": "powershell.exe"` with `"args": [...]`, so a hook
+  runs `claude -> powershell.exe` instead of `claude -> bash.exe -> powershell.exe`; the dead
+  `"$CLAUDE_TOOL_NAME" "$CLAUDE_USER_MESSAGE"` arguments are dropped from `pre-tool-use.ps1` and
+  `pre-vercel-token-guard.ps1` (those env vars never existed). Exec form needs Claude Code >= 2.1.139 (the release
+  that added hook `args: string[]`): installs and updates preflight `claude --version` and, below that or when it
+  cannot be verified, keep Windows hooks in the derived shell form and record a self-resolving
+  `claude_code_below_min_version` deferral with `claude update` instructions; `vco doctor` gates its check on actual
+  exec-form registrations. Bundle updates migrate an existing `.claude/settings.json` to exec form while keeping
+  user-added hooks, a custom interpreter/flags before `-File`, custom trailing arguments and user-tuned timeouts,
+  and deduplicating converged shell+exec twins; the launcher Hooks tab and `vct-hub` toggle/park/restore exec-form
+  entries byte-for-byte.
+
+- **The locked-keychain banner, its polling and its `exit 6` guidance are honest on each platform.** Keychain
+  polling no longer blocks the async runtime (`spawn_blocking`) or hides an in-flight Linux unlock, and a
+  still-locked poll no longer erases cancel/failure guidance (`launcher/src/lib/stores/keychain-lock.ts`). A Linux
+  interactive unlock no longer holds the cross-process pacing lock while the OS prompt waits, so other VCO secret
+  readers are not stalled. The launcher offers **Unlock keychain** only on Linux; macOS points to Keychain Access
+  (it had offered a launcher button with no working probe), and the shell resolver, its PowerShell sibling, the
+  SecretsPanel and the presence copy give the matching per-platform remedy. `exit 6` (`keychain_locked`) now names
+  that remedy instead of an unreachable "open launcher" instruction.
+
+- **Context injection no longer matches shell words, substitutes namesakes or ranks extra-folder rows first.** A
+  lookup key is never built from a shell builtin, a common tool name or an option flag (one table,
+  `vco_lib.inject_intent.SHELL_WORD_STOPLIST`, serves the Bash, Grep and read/edit surfaces) except when a command
+  declares its target (`grep -rn 'def find'`, `fn sort`); pre-Bash no longer answers `run` with `run_all` or treats a
+  same-named file at another depth as the named file; and `structure callers --hook-format` ranks the project's own
+  repo above an extra code folder before the 5-row cut, with a bare leaf-name match emitted only when it is
+  specific. The code-edit reminder no longer lists files under `<project>/.claude/state/` (session scratch copies).
+
+- **Telemetry retention is 30 days, enforced by `pg_cron`.** A new Supabase migration adds a daily
+  `telemetry-retention-30d` job (03:00, server time) that deletes rows where
+  `server_received_at < now() - interval '30 days'`. Re-running it is safe: it creates `pg_cron` if absent, adds the
+  canonical `server_received_at` column only when missing (backfilling from `ingested_at` only in that branch, so an
+  existing value is never overwritten), and unschedules the old job by name before scheduling so no duplicate is
+  left. The table's note no longer promises 180 days.
+
+- **The launcher bounds Chromium's on-disk cache on Windows.** `launcher/src-tauri/tauri.conf.json` sets
+  `dataDirectory: "webview"` and `additionalBrowserArgs` capping the disk cache (`--disk-cache-size=134217728`,
+  128 MiB; `--disable-gpu-shader-disk-cache`), and repeats wry's default
+  `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection` because a custom arg string replaces the default
+  instead of merging it. The new cache lives under `%LOCALAPPDATA%\main\webview`; the old
+  `%LOCALAPPDATA%\com.vibecodedtools.launcher\EBWebView` folder is not deleted by this change.
+
+- **Installer: six fixes from the non-Intel audit (P1, P2, P3, P4, P5, P7).** An Arctic install gets its own KG
+  score-tier thresholds (`_ARCTIC_TIER_THRESHOLDS`, env-tunable), so a 0.35-0.40 Arctic match is no longer dropped
+  and the "M dropped below the score gate" header counts with the same formula the per-result gate uses (P1). A
+  macOS install under a TCC-protected folder (`~/Documents`, `~/Desktop`, `~/Downloads`) prints the exit-126 remedy
+  but never blocks boot-service registration (P2). A silent install (`--yes` or non-TTY) explains and skips the
+  `brew`/`cargo`/AUR lean-ctx install instead of touching a package manager, printing the manual hint (P3). Schema
+  migrations now ask the schema owner (`vct-hub --ensure-db`) and run after the hub is deployed, fixing the first
+  `--update` that registered nothing because `launcher.db` did not exist yet; `--no-containers` still skips them
+  (P4). The launcher build message distinguishes a missing toolchain, missing `launcher/` sources and a failed
+  build, naming `cargo install tauri-cli` (P5). A `code_embed` absent from the stack marker no longer raises
+  doctor findings (P7).
+
+### Security
+
+- **The RL reranker container ships torch 2.11.0, closing CVE-2025-32434.** The reranker's `requirements.txt` pins
+  `torch==2.11.0`, and its Dockerfile moves the CUDA channel `cu121` → `cu126` and ROCm `rocm6.1` → `rocm7.2`
+  (renaming `pytorch-triton-rocm==3.1.0` to `triton-rocm==3.6.0`) with `sympy>=1.13.3` and `setuptools<82`; the
+  local-version pins (`2.11.0+cpu`, `2.11.0+cu126`) keep PyPI's CUDA-13 default build from winning the resolution.
+  CVE-2025-32434 is a `weights_only` bypass fixed in torch 2.6; `torch.load(..., weights_only=True)` is already
+  explicit, so the 2.6 default flip changes nothing here. The module version is bumped 0.3.1 → 0.3.2 so existing
+  installs are offered the rebuilt image, not only fresh ones.
 
 ## [0.2.109] - 2026-11-26
 
