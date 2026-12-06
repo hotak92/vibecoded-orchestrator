@@ -51,7 +51,7 @@ def test_data_directory_pins_the_webview_udf() -> None:
     window = _load_window()
     assert window.get("dataDirectory") == "webview", (
         "dataDirectory must pin the WebView2 user-data folder under the app "
-        "data dir (relative to appDataDir()/<label>); absent → unbounded "
+        "data dir (Tauri from_config resolves data_local_dir()/<label>/webview; Windows: %LOCALAPPDATA%\\main\\webview); absent → unbounded "
         "default EBWebView location"
     )
 
