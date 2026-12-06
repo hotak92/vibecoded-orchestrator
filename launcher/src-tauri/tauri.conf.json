@@ -17,7 +17,9 @@
         "height": 800,
         "minWidth": 900,
         "minHeight": 600,
-        "maximized": true
+        "maximized": true,
+        "dataDirectory": "webview",
+        "additionalBrowserArgs": "--disk-cache-size=134217728 --disable-gpu-shader-disk-cache --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
       }
     ],
     "security": {
