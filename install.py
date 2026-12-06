@@ -302,20 +302,60 @@ def _install_git_checkout_step(
 ) -> "GitBootstrapResult":
     """v0.2.110: turn a release-archive install into a git checkout.
 
-    A release zip is a `git archive` tree with NO `.git`, so the launcher's
-    update check reports NotApplicable forever. This installs one: `.git` +
-    an `origin` remote at the public upstream + the release tag, so the
-    ordinary launcher git update path works from then on. The mechanics live
-    in ``vco_lib.git_bootstrap`` (one home, unit-tested against local
-    remotes); this shim is the install call site and the tests' patch point.
-
-    A real ``git clone`` install already has ``.git`` and is a no-op, so this
-    is safe on every run. Never raises — the result's ``status`` says what
-    happened, and main() logs it.
+    Mechanics live in ``vco_lib.git_bootstrap`` (one home, unit-tested against
+    local remotes); this is the install call site and the tests' patch point.
+    A real clone is a no-op. Never raises — the result's ``status`` says what
+    happened and :func:`_run_git_checkout_bootstrap_step` reports it.
     """
     from vco_lib.git_bootstrap import bootstrap_git_checkout
 
     return bootstrap_git_checkout(install_path, repo_url=repo_url, tag=tag)
+
+
+def _run_git_checkout_bootstrap_step() -> None:
+    """Run the release-archive -> git-checkout step and report the outcome.
+
+    Kept out of ``main()`` so the monolith ratchet stays green (one call line
+    there). Never raises: a bootstrap failure is a log line, not an install
+    failure.
+    """
+    try:
+        boot = _install_git_checkout_step(PROJECT_ROOT)
+    except Exception as exc:  # noqa: BLE001 — never fail the install here
+        _log_install_event(
+            "git_checkout_bootstrap", "warn", f"skipped: unexpected exception: {exc}",
+        )
+        return
+    status = getattr(boot, "status", "unknown")
+    if status == "ready":
+        print(
+            f"  Release archive converted to a git checkout "
+            f"(tag {getattr(boot, 'tag', '?')})."
+        )
+        _log_install_event(
+            "git_checkout_bootstrap", "ok",
+            f"tag={getattr(boot, 'tag', '')} commit={getattr(boot, 'commit', '')}",
+        )
+    elif status == "snapshot":
+        print(
+            "  WARNING: could not adopt the release tag (not fetched, or the "
+            "archive is not that tag); the install is a local git snapshot. "
+            "The launcher's first update will need its reset-hard rescue."
+        )
+        _log_install_event(
+            "git_checkout_bootstrap", "warn",
+            f"snapshot fallback: {getattr(boot, 'detail', '')}",
+        )
+    elif status == "git_missing":
+        _log_install_event(
+            "git_checkout_bootstrap", "warn",
+            "git not found — launcher update stays NotApplicable on this install",
+        )
+    elif status not in ("already_git", "skipped"):
+        _log_install_event(
+            "git_checkout_bootstrap", "warn",
+            f"{status}: {getattr(boot, 'detail', '')}",
+        )
 
 
 def _windows_powershell_probe():
@@ -5385,52 +5425,6 @@ def main() -> int:
     # loudly with a clear message instead of half-installing.
     validate_source_repo(PROJECT_ROOT)
 
-    # v0.2.110: a release-archive install (a `git archive` tree with no
-    # `.git`) would stay permanently NotApplicable to the launcher's git
-    # update path. Convert it to a git checkout of the public upstream at the
-    # release tag BEFORE any install work — early enough that nothing this
-    # run writes (state/, .venv/, .env — all gitignored) lands in the
-    # snapshot. A real `git clone` install already has `.git` (no-op) and a
-    # host without git is skipped. Soft-fail by design: the install never
-    # depends on this succeeding.
-    try:
-        _git_boot = _install_git_checkout_step(PROJECT_ROOT)
-    except Exception as exc:  # noqa: BLE001 — never fail the install here
-        _log_install_event(
-            "git_checkout_bootstrap", "warn", f"skipped: unexpected exception: {exc}",
-        )
-    else:
-        _gb_status = getattr(_git_boot, "status", "unknown")
-        if _gb_status == "ready":
-            print(
-                f"  Release archive converted to a git checkout "
-                f"(tag {getattr(_git_boot, 'tag', '?')})."
-            )
-            _log_install_event(
-                "git_checkout_bootstrap", "ok",
-                f"tag={getattr(_git_boot, 'tag', '')} commit={getattr(_git_boot, 'commit', '')}",
-            )
-        elif _gb_status == "snapshot":
-            print(
-                "  WARNING: could not fetch the release tag from upstream; the "
-                "install is a local git snapshot. The launcher's first update "
-                "will need its reset-hard rescue."
-            )
-            _log_install_event(
-                "git_checkout_bootstrap", "warn",
-                f"snapshot fallback: {getattr(_git_boot, 'detail', '')}",
-            )
-        elif _gb_status == "git_missing":
-            _log_install_event(
-                "git_checkout_bootstrap", "warn",
-                "git not found — launcher update stays NotApplicable on this install",
-            )
-        elif _gb_status not in ("already_git", "skipped"):
-            _log_install_event(
-                "git_checkout_bootstrap", "warn",
-                f"{_gb_status}: {getattr(_git_boot, 'detail', '')}",
-            )
-
     # v0.2.49: main()-entry single-instance lock for --update runs.
     # Closes the 13-minute-deadlock pattern reported 2026-06-05 from
     # a contributor's machine where two concurrent `install.py --update`
@@ -5914,6 +5908,7 @@ def main() -> int:
         _run_desktop_icon_step(args)
         return 0
 
+    _run_git_checkout_bootstrap_step()
     # Deferral choreography (P2c-b, v0.2.75): the A-2 seed / P1 late-merge /
     # A-11 single-final-write lifecycle lives in
     # vco_lib.install_deferral_flow.InstallDeferralFlow; main() holds two

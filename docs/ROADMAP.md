@@ -28,9 +28,11 @@ repository on an up-to-date `main` — never in the copy your own VCO install ru
   misleading "cargo or rustc not on PATH" when only the `cargo tauri` subcommand is missing; the Weaviate image mirror
   shows as "unverified" (pin by digest); the doctor flags the code-embedding service when it is not in the stack; the
   install rewrites a tracked `CLAUDE.md` and leaves an untracked local build folder.
-- **Updating a zip install.** The launcher's update check does not apply to an install made from a release zip (it is
-  not a git checkout). The way it should update is an open decision (see below); until then the website must not
-  promise launcher updates for zip installs.
+- **Updating a zip install — RESOLVED (v0.2.110).** A release-zip install is no longer a dead end: `install.py`
+  converts the extracted tree into a git checkout of the public upstream at the release tag (`.git`, `origin` +
+  a main-only `vco_upstream` remote), after which the ordinary launcher git update path applies. A `git clone`
+  install is a no-op, and an un-fetchable tag or a tree that is not the tag falls back to a local snapshot. The
+  website may now describe zip installs as updatable through the launcher.
 - **The launcher's embedded browser (WebView2) wrote ~184 GB in one day on one Windows machine.** Find what it writes
   (cache, profile churn, logs, IndexedDB), cap it, and make its profile folder follow `VCT_STATE_DIR`.
 
@@ -85,8 +87,6 @@ repository on an up-to-date `main` — never in the copy your own VCO install ru
 
 ## Open decisions (owner)
 
-- **How a zip install updates:** download, verify and apply the next zip; or convert the install to a git checkout on
-  its first update; or document "download again".
 - **Lifting the `weaviate-client <4.25` cap** (4.25 refuses Weaviate older than 1.32): only once every supported update
   path moves Weaviate to the shipped version before anything uses the new client.
 - **torch update** in the RL reranker image (Dependabot).

@@ -159,7 +159,16 @@ jobs:
 
       - name: Verify the install from the zip
         shell: bash
-        run: bash scripts/smoke-install-from-zip.sh verify "$ZIP_ROOT" "$TARGET"
+        run: |
+          set -euo pipefail
+          bash scripts/smoke-install-from-zip.sh verify "$ZIP_ROOT" "$TARGET"
+          # v0.2.110: the install must have become a git checkout so the
+          # launcher's update path applies. Safe in BOTH modes — `ready` (the
+          # version's tag is published) and `snapshot` (tag not fetched / not
+          # this tag) both leave a valid .git/HEAD.
+          test -d "$ZIP_ROOT/.git" || { echo "::error::install did not produce .git; launcher updates stay NotApplicable"; exit 1; }
+          test -s "$ZIP_ROOT/.git/HEAD" || { echo "::error::.git/HEAD is missing or empty"; exit 1; }
+          git -C "$ZIP_ROOT" rev-parse --verify -q HEAD >/dev/null || { echo "::error::.git/HEAD does not resolve to a commit"; exit 1; }
 
       - name: Upload diagnostics on failure
         if: failure()
