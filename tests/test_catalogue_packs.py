@@ -48,7 +48,7 @@ FREE_AGENTS = {
 
 # ── Plan §1.2: the 8 kept gateway agents (2 retired by merge), plus the two
 # kimi-vendor lanes added in v0.2.102. v0.2.110 (owner 2026-12-06) retired the
-# the two ``-high`` implementer siblings: every vendor lane runs at medium. ──
+# two ``-high`` implementer siblings: every vendor lane runs at medium. ──
 GATEWAY_AGENTS = {
     "deepseek-implementer", "deepseek-researcher", "glm-flash-researcher",
     "glm-implementer", "glm-planner", "glm-reviewer",
