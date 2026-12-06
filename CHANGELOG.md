@@ -80,6 +80,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A release-zip install becomes a git checkout, so the launcher can update it.** The published zip is a
+  `git archive` tree with no `.git`, so the update check reported NotApplicable forever. On install, a tree that
+  is not already a clone now gets `.git`, an `origin` remote at the public upstream, and the release tag
+  (`v<version>` read from `vct-module.json`) as its HEAD on `main`; the archive's own working tree is left
+  untouched (no installed file is rewritten) and its exclusions (`tests/`, `.github/`, the other targets'
+  binaries) stay out through a sparse checkout, so the ordinary git update fast-forwards. A `git clone` install
+  is a no-op; without git, or if the tag cannot be fetched (offline, or not yet published), a local snapshot
+  commit keeps the install working instead of failing it (`vco_lib/git_bootstrap.py`).
+
 - **The shipped qwen implementer agents no longer point at a retired model id.** `qwen-implementer` and
   `qwen-implementer-high` pinned `claude-gw/qwen/qwen4-max-preview[1m]`, which QwenCloud retired on 2026-11-25 (the
   vendor now routes the old id to `qwen4-max`). Both now pin the production id `claude-gw/qwen/qwen4-max[1m]`. The
