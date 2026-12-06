@@ -117,7 +117,8 @@ def _exec_form_preflight_entry(
 
 
 def _preflight_exec_form_template(
-    template_data: dict, *, root: Optional[Path], dry_run: bool
+    template_data: dict, *, root: Optional[Path], dry_run: bool,
+    existing_data: Optional[dict] = None,
 ) -> dict:
     """Preflight Claude Code version before writing a template that contains
     exec-form hooks (v0.2.110, lane HOOKEXEC).
@@ -127,20 +128,33 @@ def _preflight_exec_form_template(
     hooks:
       * Claude Code positively ``>= 2.1.139`` -> keep exec form and (on a real
         run) clear any open ``claude_code_below_min_version`` deferral.
-      * Claude Code ``< 2.1.139`` OR unknown -> render the template's hooks
+      * Claude Code positively ``< 2.1.139`` -> render the template's hooks
         back to shell form via :func:`render_settings_hooks_as_shell_form` and
         (on a real run) emit ``claude_code_below_min_version`` with actionable
         upgrade instructions.
+      * Probe UNKNOWN (``None`` — CLI absent, timed out, or unparseable): keep
+        exec form when the project's CURRENT settings (``existing_data``) are
+        ALREADY exec form — a failed/timed-out probe must never downgrade a
+        working exec-form install back to shell form. Only a POSITIVE
+        below-min answer may downgrade. With no existing exec-form settings (a
+        fresh install) unknown falls back to shell form, the safe default that
+        cannot hang an old Claude Code.
     """
     if not claude_cli.dict_has_exec_form_hooks(template_data):
         return template_data
     version_text = claude_cli.probe_claude_version()
-    if claude_cli.supports_hook_exec_form(version_text) is True:
+    supported = claude_cli.supports_hook_exec_form(version_text)
+    if supported is True:
         if not dry_run and root is not None:
             try:
                 deferral_emit.resolve_conditions(root, [CID_CLAUDE_CODE_BELOW_MIN])
             except Exception:  # noqa: BLE001 — never block settings merge on ledger I/O
                 pass
+        return template_data
+    if supported is None and claude_cli.dict_has_exec_form_hooks(existing_data):
+        # Unknown version, but this project is already running exec-form hooks
+        # (an earlier update landed them). Do NOT downgrade on a probe that
+        # merely failed or timed out — only a positive below-min answer can.
         return template_data
     if not dry_run and root is not None:
         try:
@@ -215,19 +229,20 @@ def merge_settings_template(
     ``preflight_claude_version`` (v0.2.110, lane HOOKEXEC): set to ``True`` by
     the bundle engine (``project_init.install_project_bundle``) so a template
     containing exec-form hooks is checked against ``claude --version`` before
-    writing and rendered back to shell form (with a
-    ``claude_code_below_min_version`` deferral) when Claude Code is
-    ``< 2.1.139`` or unknown.
+    writing. A positive ``< 2.1.139`` renders the hooks back to shell form with
+    a ``claude_code_below_min_version`` deferral; an UNKNOWN probe (timeout /
+    unparseable) downgrades only when the project is NOT already exec-form, so
+    a failed probe never breaks a working exec-form install.
     """
     root = project_root if project_root is not None else target_path.parent.parent
     raw_template = json.loads(template_path.read_text(encoding="utf-8"))
-    template_data = (
-        _preflight_exec_form_template(raw_template, root=root, dry_run=dry_run)
-        if preflight_claude_version
-        else raw_template
-    )
 
     if not target_path.exists():
+        template_data = (
+            _preflight_exec_form_template(raw_template, root=root, dry_run=dry_run)
+            if preflight_claude_version
+            else raw_template
+        )
         created = fresh_settings_from_template(
             template_path, parked=parked, kept_out=kept_out,
             project_root=root, dry_run=dry_run, _template_data=template_data)
@@ -244,6 +259,16 @@ def merge_settings_template(
                                     retry_command=retry_command(root))
         return STATUS_UNPARSEABLE, None
     existing, raw = loaded
+
+    # v0.2.110 M2: the merge path KNOWS the current settings, so a failed or
+    # timed-out version probe must not downgrade an already-exec-form project
+    # back to shell form (only a positive below-min answer may).
+    template_data = (
+        _preflight_exec_form_template(
+            raw_template, root=root, dry_run=dry_run, existing_data=existing)
+        if preflight_claude_version
+        else raw_template
+    )
 
     merged = smart_merge_settings(
         existing, template_data, retired_removed=retired_removed,

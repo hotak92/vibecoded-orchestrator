@@ -9,10 +9,18 @@
 -- previous intent (deferred in 20260516_telemetry_events.sql) was 180 days;
 -- that is superseded by this file.
 --
--- DEPLOY IS A SEPARATE STEP. This file is committed here only. It is applied
--- to the Supabase project (ovpdtijpdchzlxbojhsg) only with the owner's
--- explicit OK, because it installs the pg_cron extension and schedules a
--- recurring DELETE against a live table.
+-- DEPLOY IS THE RELEASE TAG. The `supabase-deploy` job in
+-- .github/workflows/release.yml runs `supabase db push --include-all` at the
+-- tag, so tagging a release APPLIES this file to the Supabase project
+-- (ovpdtijpdchzlxbojhsg) and the 30-day retention becomes live then. The owner
+-- approved 30-day retention on 2026-12-04; this is not a separate manual step.
+--
+-- ONE PREREQUISITE (Dashboard, before the tag): `pg_cron` must be enabled on
+-- the project — Dashboard -> Database -> Extensions -> pg_cron. The
+-- `create extension if not exists pg_cron;` below installs it when the
+-- migrating role may; if it cannot, the extension must be turned on from the
+-- Dashboard first. Until pg_cron exists the schedule is not created, the
+-- 30-day job is NOT live, and re-running the file (or the next tag) applies it.
 --
 -- IDEMPOTENT / DRIFT-TOLERANT. Two things drift on the deployed DB:
 --

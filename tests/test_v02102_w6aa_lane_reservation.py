@@ -31,6 +31,7 @@ from tests.common.child_env import child_env
 from tests.common.pwsh import PWSH_BASE_FLAGS
 from vco_lib import lane_reservation as lr
 from vco_lib import project_config
+from vco_lib.hooks_settings import hook_command_text
 
 
 def _clear_resolver_caches() -> None:
@@ -592,7 +593,7 @@ def test_worktree_create_registration_never_cuts_below_the_harness_default(os_na
     doc = json.loads((REPO_ROOT / "templates" / f"settings.json.{os_name}.template")
                      .read_text(encoding="utf-8"))
     guards = [h for g in doc["hooks"]["WorktreeCreate"] for h in g["hooks"]
-              if "worktree-guard" in h.get("command", "")]
+              if "worktree-guard" in hook_command_text(h)]
     assert len(guards) == 1 and guards[0].get("timeout", 0) >= 600, guards
 
 

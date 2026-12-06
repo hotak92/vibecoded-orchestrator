@@ -35,6 +35,7 @@ import pytest
 
 from tests.common.pwsh import PWSH_BASE_FLAGS
 from vco_lib import compact_reattach as cr
+from vco_lib.hooks_settings import hook_command_text
 
 REPO = Path(__file__).resolve().parents[1]
 HOOKS = REPO / "templates" / "hooks"
@@ -625,7 +626,7 @@ def test_hook_budget_matches_the_registered_timeout():
                                encoding="utf-8"))
         timeouts = [h.get("timeout")
                     for group in data["hooks"]["PreToolUse"]
-                    for h in group["hooks"] if hook in h["command"]]
+                    for h in group["hooks"] if hook in hook_command_text(h)]
         assert timeouts == [_BUDGET_S], (os_name, timeouts)
 
 

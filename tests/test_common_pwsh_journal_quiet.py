@@ -20,6 +20,7 @@ reintroduce the journal flood.
 
 from __future__ import annotations
 
+import ast
 import json
 import shutil
 import subprocess
@@ -118,22 +119,66 @@ def test_module_flags_follow_the_resolved_binary(monkeypatch):
 
 
 def test_no_test_hand_writes_the_noprofile_literal():
-    """Ratchet: every test-side pwsh argv must go through PWSH_BASE_FLAGS.
+    """Ratchet: every test-side pwsh SPAWN argv must go through PWSH_BASE_FLAGS.
 
-    A bare ``"-NoProfile"`` literal in an argv list is how the journal
-    flood came back — the helper is the only home for the suppression
-    flags, so the literal must not reappear outside it.
+    A bare ``"-NoProfile"`` literal in an argv list handed to ``subprocess``
+    is how the journal flood came back — the helper is the only home for the
+    suppression flags, so the literal must not reappear in a spawn there.
+
+    The scan is AST-based and looks ONLY at spawn argv (a list literal passed
+    to ``subprocess.run``/``Popen``/... or assigned to a name that is), NOT at
+    every occurrence of the text: a hook TEMPLATE fixture (``"args":
+    ["-NoProfile", ...]``) or a prose comment is the shipped product under
+    test, not a test-side invocation, and cannot open the journal. Scanning
+    raw lines flagged those false positives (v0.2.110 HOOKEXEC uses exec-form
+    fixtures) while a real hand-written spawn is what the ratchet must stop.
     """
+    spawn_attrs = {"run", "Popen", "call", "check_call",
+                   "check_output", "system"}
+    literal = "-NoProfile"
+
+    def _has_literal(node: ast.AST) -> bool:
+        return (
+            isinstance(node, (ast.List, ast.Tuple))
+            and any(isinstance(e, ast.Constant) and e.value == literal
+                    for e in node.elts)
+        )
+
+    def _is_spawn(node: ast.Call) -> bool:
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else (
+            func.id if isinstance(func, ast.Name) else None)
+        return name in spawn_attrs
+
     offenders: list[str] = []
     for py in sorted(TESTS_DIR.rglob("*.py")):
         if py == Path(__file__).resolve():
             continue
         if py.relative_to(TESTS_DIR.parent).as_posix() == "tests/common/pwsh.py":
             continue
-        for lineno, line in enumerate(py.read_text(encoding="utf-8").splitlines(), 1):
-            if '"-NoProfile"' in line:
-                offenders.append(f"{py.relative_to(TESTS_DIR.parent)}:{lineno}: {line.strip()}")
+        try:
+            tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+        except SyntaxError:  # a broken file is another test's failure
+            continue
+        # Names assigned a bare list literal that carries "-NoProfile" — the
+        # "build argv, then spawn it" shape the line scan used to catch.
+        named: dict[str, int] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and _has_literal(node.value):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        named[target.id] = node.lineno
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not _is_spawn(node):
+                continue
+            args = [*node.args, *(kw.value for kw in node.keywords)]
+            for arg in args:
+                if _has_literal(arg) or (
+                        isinstance(arg, ast.Name) and arg.id in named):
+                    offenders.append(
+                        f"{py.relative_to(TESTS_DIR.parent)}:{node.lineno}: "
+                        f"spawn argv carries a literal {literal!r}")
     assert not offenders, (
-        "test-side pwsh argv must use *PWSH_BASE_FLAGS (journal-silencing), "
+        "test-side pwsh spawn argv must use *PWSH_BASE_FLAGS (journal-silencing), "
         "not a bare \"-NoProfile\" literal:\n" + "\n".join(offenders)
     )

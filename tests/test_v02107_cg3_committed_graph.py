@@ -38,6 +38,7 @@ from vco_lib import codegraph_head_catchup as chc
 from vco_lib import codegraph_path_reconcile as cpr
 from vco_lib import codegraph_root_lock as root_lock
 from vco_lib import weaviate_helpers
+from vco_lib.hooks_settings import hook_command_text
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ROUTE_LIB_SH = REPO_ROOT / "templates" / "hooks" / "_lib" / "route-touched-path.sh"
@@ -543,11 +544,11 @@ def test_the_catchup_hook_also_runs_at_session_start(flavour: str, script: str) 
                      .read_text(encoding="utf-8"))
     groups = doc["hooks"]["SessionStart"]
     matchers = sorted(g["matcher"] for g in groups
-                      if any(script in h.get("command", "") for h in g["hooks"]))
+                      if any(script in hook_command_text(h) for h in g["hooks"]))
     assert matchers == ["resume", "startup"], matchers
     for g in groups:
         for h in g["hooks"]:
-            if script in h.get("command", ""):
+            if script in hook_command_text(h):
                 assert h.get("async") is True, "a SessionStart hook never waits on an analyzer"
-    stop = [h for g in doc["hooks"]["Stop"] for h in g["hooks"] if script in h.get("command", "")]
+    stop = [h for g in doc["hooks"]["Stop"] for h in g["hooks"] if script in hook_command_text(h)]
     assert len(stop) == 1
