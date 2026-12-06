@@ -163,11 +163,11 @@ alter table public.telemetry_events enable row level security;
 
 -- ─── Retention ──────────────────────────────────────────────────────────
 --
--- Defer auto-retention to a future migration. For v0.1.0 we keep all
--- events indefinitely so the offline RL retrainer has full history.
--- Once the table grows past ~10M rows we should add a pg_cron job:
---   DELETE FROM telemetry_events WHERE server_received_at < now() - interval '180 days';
--- and bump the trainer to only consume <180-day events.
+-- Auto-retention is now handled by 20261206000000_telemetry_retention_30d.sql:
+-- a daily pg_cron job deletes events older than 30 days (owner decision
+-- 2026-12-04, "ok 30 days", to match the website privacy policy). The earlier
+-- 180-day note is superseded by that migration; this file no longer carries
+-- the schedule itself.
 
 comment on table public.telemetry_events is
   'Opt-in telemetry events from VCT orchestrator + launcher clients. ' ||
