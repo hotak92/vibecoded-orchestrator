@@ -2172,6 +2172,16 @@ def probe_code_embed_image(folder: Path, res: DoctorResolvers, ctx: dict) -> lis
     if not (root / "vco_lib" / "__init__.py").is_file():
         return []
 
+    # v0.2.110 P7: a code_embed container that is NOT part of this install's
+    # stack — `infrastructure/.env` marker CODE_EMBED_IN_STACK=false (a GPU host
+    # serving code through Ollama, or a CPU-only host) — never runs, so a
+    # "service down" / "stale" finding is noise about a service this install
+    # does not have. A pre-v0.2.102 install has NO marker (None): keep the old
+    # probe there (nothing to key on).
+    from vco_lib.compose_env import read_code_embed_in_stack  # noqa: PLC0415
+    if read_code_embed_in_stack(root / "infrastructure") is False:
+        return []
+
     state = res.resolve_code_embed_state(root)
     detail = state.to_dict() if hasattr(state, "to_dict") else {}
     if getattr(state, "verdict", code_embed_image.UNKNOWN) == code_embed_image.CURRENT:

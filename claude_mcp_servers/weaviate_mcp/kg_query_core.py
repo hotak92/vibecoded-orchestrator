@@ -694,6 +694,55 @@ _TIER_THRESHOLDS: dict[str, float] = {
     "full":         _safe_float("KG_TIER_FULL",         "0.75"),
 }
 
+# v0.2.110 P1: per-EMBEDDING-MODEL KG gate. arctic (snowflake-arctic-embed2)
+# cosine scores sit lower than qwen3's — a field query ("code graph") scored
+# 0.35-0.40, under the qwen3-calibrated min=0.42, so `detail=auto` discarded
+# every real hit while the CLI header still said "Found 3 results". The arctic
+# gate is a DOWN-SHIFTED copy of the same four tiers (env-tunable with the
+# *_ARCTIC keys); the qwen3/openai gate above is unchanged.
+_ARCTIC_TIER_THRESHOLDS: dict[str, float] = {
+    "min":          _safe_float("KG_TIER_MIN_ARCTIC",          "0.30"),
+    "single_chunk": _safe_float("KG_TIER_SINGLE_CHUNK_ARCTIC", "0.45"),
+    "three_chunks": _safe_float("KG_TIER_THREE_CHUNKS_ARCTIC", "0.56"),
+    "full":         _safe_float("KG_TIER_FULL_ARCTIC",         "0.68"),
+}
+
+
+def _is_arctic_embedding(embedding: str | None) -> bool:
+    """True when *embedding* is the arctic text model.
+
+    Accepts a profile (``arctic``), a model id
+    (``snowflake-arctic-embed2:latest``) or an empty/None value.
+    """
+    return "arctic" in (embedding or "").strip().lower()
+
+
+def resolve_tier_thresholds(embedding: str | None = None) -> dict[str, float]:
+    """The KG tier gate for the embedding that produced these scores.
+
+    ``embedding`` is a profile (``arctic``) or a model id; when omitted it is
+    read from the active-embedding env (``ACTIVE_EMBEDDING`` then
+    ``EMBEDDING_MODEL``). Only arctic gets the down-shifted gate; qwen3 and
+    OpenAI keep the calibrated ``_TIER_THRESHOLDS``.
+    """
+    if embedding is None:
+        embedding = (os.getenv("ACTIVE_EMBEDDING")
+                     or os.getenv("EMBEDDING_MODEL") or "qwen3")
+    return _ARCTIC_TIER_THRESHOLDS if _is_arctic_embedding(embedding) else _TIER_THRESHOLDS
+
+
+def count_discarded(scores, thresholds: dict[str, float] | None = None) -> tuple[int, int]:
+    """``(shown, dropped)`` for a list of scores under the tier gate.
+
+    Used by the CLI to say how many hits the gate removed instead of printing
+    "Found N results" while showing none (v0.2.110 P1).
+    """
+    t = thresholds if thresholds is not None else resolve_tier_thresholds()
+    values = list(scores)
+    dropped = sum(1 for s in values
+                  if _get_result_verbosity_by_score(s, t) == "discard")
+    return len(values) - dropped, dropped
+
 
 # Per-tier chunk window (how many chunks to assemble from a chunked node)
 _TIER_CHUNK_WINDOW: dict[str, int] = {
@@ -712,11 +761,11 @@ def _get_result_verbosity_by_score(
     Score is normalised 0..1, higher=better.
 
     ``thresholds`` (v0.2.72 P4) selects the tier gate. Default ``None`` →
-    ``_TIER_THRESHOLDS`` (the KG gate, min=0.42) — so KG callers that pass no
-    ``thresholds`` get byte-identical v0.2.71 behaviour. The CODE path passes
+    :func:`resolve_tier_thresholds` (the active embedding's KG gate: qwen3's
+    0.42, or arctic's down-shifted 0.30 — v0.2.110 P1). The CODE path passes
     ``_CODE_TIER_THRESHOLDS`` (min=0.22) so good code matches aren't discarded.
     """
-    t = thresholds if thresholds is not None else _TIER_THRESHOLDS
+    t = thresholds if thresholds is not None else resolve_tier_thresholds()
     try:
         s = float(score)
     except (TypeError, ValueError):

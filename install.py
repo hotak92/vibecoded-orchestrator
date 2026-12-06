@@ -6084,6 +6084,7 @@ def main() -> int:
         )
 
     _prior_code_model = _recorded_code_model_before_step7()  # R45 P2
+    _schema_migrations_owed = False  # v0.2.110 P4: schema migrations run after the vct-hub step
     # Step 6: Container services (restart on update to pick up config changes)
     if not args.no_containers:
         if not sysinfo.container_cmd:
@@ -6228,12 +6229,10 @@ def main() -> int:
         # tail (Ollama pulls during seed are a common 15-min-blower).
         _update_gate_flow.refresh("install_py")
 
-        # PR-24 (v0.2.12, 2026-05-16): schema-correctness migrations.
-        # Run AFTER _seed_weaviate so the collections exist before we
-        # attempt additive patches. Both scripts are idempotent and
-        # soft-fail; failures convert to deferral entries.
-        if _seed_succeeded:
-            _run_schema_migration_scripts(_deferral_report)
+        # PR-24: schema-correctness migrations; v0.2.110 P4 defers the call
+        # until after the vct-hub step (the artifact registry they write lives
+        # in launcher.db, created/migrated by the hub) — see `_schema_migrations_owed`.
+        _schema_migrations_owed = bool(_seed_succeeded)
 
         # v0.2.72 (P7): revision-gated code-graph resync. After the additive
         # `embed_revision` schema migration ran (above, inside
@@ -6636,6 +6635,9 @@ def main() -> int:
                 "deploy_vct_hub", "error",
                 f"unexpected exception: {exc}",
             )
+
+    if _schema_migrations_owed:  # v0.2.110 P4: after the hub created/migrated launcher.db
+        _run_schema_migration_scripts(_deferral_report)
 
     # v0.2.10 (Bug L2): auto-materialize the boot service so containers
     # come back up after a reboot without manual intervention. Cross-OS:
@@ -9087,8 +9089,11 @@ def _maybe_install_lean_ctx(args: argparse.Namespace) -> str | None:
       4. AUR helpers (Arch Linux).
 
     Returns the resolved binary path on success, None otherwise.
-    Auto-install runs in --yes / non-TTY contexts; real users get a
-    prompt. lean-ctx project: https://github.com/yvgude/lean-ctx
+    Only the repo-vendored prebuilt installs without a prompt. The
+    package-manager paths (which tap a third-party repo / run a network
+    build) run ONLY on an interactive yes — a --yes / non-TTY run is not
+    consent (v0.2.110 P3). lean-ctx:
+    https://github.com/yvgude/lean-ctx
     """
     # Step 1: try vendored prebuilt first. No prompt needed — the
     # binary is already in the repo, we just copy it. Silent on
@@ -9100,6 +9105,17 @@ def _maybe_install_lean_ctx(args: argparse.Namespace) -> str | None:
 
     # T1 silent (with --yes / non-TTY). T3 prompt for interactive.
     silent = bool(args.yes or not sys.stdin.isatty())
+
+    # v0.2.110 P3: a package-manager install taps a THIRD-PARTY repo
+    # (`brew tap yvgude/lean-ctx`) and/or runs a network build — a real side
+    # effect that a non-interactive / `--yes` run did NOT consent to. Only an
+    # interactive yes (below) installs; a silent run gets the manual hint the
+    # caller prints. (The vendored prebuilt copy above needs no consent — it is
+    # already in the repo.)
+    if silent:
+        print("  lean-ctx: not installing a third-party package in a "
+              "non-interactive run (run interactively, or install manually).")
+        return None
 
     has_brew = shutil.which("brew") is not None
     has_cargo = shutil.which("cargo") is not None
@@ -14035,6 +14051,26 @@ def _run_schema_migration_scripts(deferral_report: "DeferralReport") -> None:
     print("[7d/10] Running schema-correctness migrations ... ", flush=True)
     _log_install_event("7d/10", "start", "version-gated schema migrations")
 
+    # v0.2.110 P4: the artifact registry (`artifact_schema_versions`) lives in
+    # launcher.db, whose schema is owned by the hub (`vct-hub --ensure-db` /
+    # `Db::open`). This step now runs AFTER the hub start (see main()); asking
+    # the schema owner to ensure the DB here guarantees the table exists before
+    # any `register_artifact_version` write below — otherwise a first --update
+    # logged 16x False and only the NEXT run recorded them. Soft-fail: a failed
+    # ensure must never abort the install; the writes degrade as before.
+    try:
+        from vco_lib import service_reconcile as _sr  # noqa: PLC0415
+
+        _reg_ok, _reg_why = _sr.ensure_registry(PROJECT_ROOT)
+        if not _reg_ok:
+            _log_install_event(
+                "7d/10", "warn", f"launcher.db schema not ensured: {_reg_why}",
+            )
+    except Exception as _reg_exc:  # noqa: BLE001 — never abort on a registry ensure
+        _log_install_event(
+            "7d/10", "warn", f"launcher.db schema ensure raised: {_reg_exc}",
+        )
+
     # --- (3) Option A: keep the safe additive props script unconditional. ---
     # SPEC §3.1 / R1: in-place, idempotent, always exit 0. Run it directly
     # here (NOT through the version gate) so its current "always run, no-op
@@ -16141,12 +16177,37 @@ def _materialize_boot_service_linux(
     )
 
 
+def _warn_macos_tcc_protected(
+    install_path: Path,
+    home: Optional[Path] = None,
+) -> Optional[str]:
+    """Warn when the install sits under a macOS TCC-protected folder.
+
+    v0.2.110 P2: a LaunchAgent registered for a clone under
+    ``~/Documents`` / ``~/Desktop`` / ``~/Downloads`` exits 126 because macOS
+    privacy blocks launchd from executing there. The detection lives in
+    ``vco_lib.boot_service.macos_protected_install_dir`` (one home); this
+    prints the remedy and returns the folder name (or None).
+    """
+    folder = _boot_service.macos_protected_install_dir(install_path, home=home)
+    if folder is None:
+        return None
+    print(
+        f"  [!] This install is under ~/{folder}/, a macOS privacy-protected\n"
+        f"      folder. The boot LaunchAgent cannot execute there and will fail\n"
+        f"      with exit 126. Move the clone outside ~/{folder}/ (e.g.\n"
+        f"      ~/vibecoded-orchestrator) so the container stack can auto-start."
+    )
+    return folder
+
+
 def _materialize_boot_service_macos(
     install_path: Path,
     working_dir: Path,
 ) -> None:
     """macOS: render the LaunchAgent plist and bootstrap it. Thin call into
     ``vco_lib.boot_service`` (see :func:`_materialize_boot_service_linux`)."""
+    _warn_macos_tcc_protected(install_path)
     _boot_service.register_macos(
         _boot_service.container_stack_spec(
             install_path, working_dir, os_key="Darwin",
@@ -17846,9 +17907,20 @@ def _ensure_launcher_binary(
         print(f"  Rebuilt launcher binary at {p}.")
         return p
 
-    # Tier 4: caller falls back to Python JSON path.
+    # Tier 4: caller falls back to Python JSON path. v0.2.110 P5: name the
+    # REAL cause. `_try_cargo_tauri_build` returns None for a missing
+    # toolchain, a missing launcher/ source tree, AND a failed build (e.g. the
+    # `cargo tauri` subcommand not installed) — the flat "cargo or rustc not on
+    # PATH" mislabelled every one of them.
+    if not shutil.which("cargo") or not shutil.which("rustc"):
+        _why = "cargo or rustc not on PATH"
+    elif not (install_root / "launcher").is_dir():
+        _why = "the launcher/ source directory is missing"
+    else:
+        _why = ("`cargo tauri build` failed (the `tauri` subcommand may be "
+                "missing — `cargo install tauri-cli`)")
     print(
-        "  Cannot rebuild: cargo or rustc not on PATH. "
+        f"  Cannot rebuild: {_why}. "
         "Falling back to pure-Python MCP registration."
     )
     return None
