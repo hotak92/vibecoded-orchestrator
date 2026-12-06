@@ -37,7 +37,7 @@ For the launcher binary's compiled-in Rust crates, see `launcher/dist/THIRD_PART
 ### RL reranker container (`claude_mcp_servers/rl_reranker`)
 
 - **Built locally** from this repository (no third-party model weights: the trained checkpoints in `claude_mcp_servers/rl_reranker/weights/` are produced by this project).
-- **Python packages installed into the image** (`claude_mcp_servers/rl_reranker/requirements.txt`): PyTorch (BSD-3-Clause), NumPy (BSD-3-Clause), aiohttp (Apache 2.0). The ROCm variant adds pytorch-triton-rocm (MIT) and torch's runtime dependencies filelock (Unlicense), networkx (BSD-3-Clause), Jinja2 (BSD-3-Clause), SymPy (BSD-3-Clause), fsspec (BSD-3-Clause), typing-extensions (PSF-2.0).
+- **Python packages installed into the image** (`claude_mcp_servers/rl_reranker/requirements.txt`): PyTorch (BSD-3-Clause), NumPy (BSD-3-Clause), aiohttp (Apache 2.0). The ROCm variant adds triton-rocm (MIT) and torch's runtime dependencies filelock (Unlicense), networkx (BSD-3-Clause), Jinja2 (BSD-3-Clause), SymPy (BSD-3-Clause), fsspec (BSD-3-Clause), typing-extensions (PSF-2.0), setuptools (MIT).
 - **Base image:** `python:3.12-slim` (Python: PSF-2.0; Debian packages under their own licences).
 
 ## License compatibility note

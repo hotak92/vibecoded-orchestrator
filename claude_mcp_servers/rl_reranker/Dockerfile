@@ -64,6 +64,8 @@ COPY claude_mcp_servers/rl_reranker/requirements.txt /build/requirements.txt
 # the ROCm channel with --no-deps first (otherwise pip's resolver pulls the
 # PyPI CUDA-bundled torch and ~3 GB of nvidia-* wheels into an AMD image),
 # then torch's runtime deps and the non-torch deps from PyPI.
+# NOTE: rocm7.2 bundles ROCm 7.x userland — an AMD host needs an amdgpu driver
+# compatible with ROCm 7.x; smoke-test the rocm variant on a real AMD host.
 RUN if [ "$VARIANT" = "cpu" ]; then \
         pip install --no-cache-dir --prefix=/install \
             --extra-index-url https://download.pytorch.org/whl/cpu \
