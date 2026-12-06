@@ -103,6 +103,7 @@ if TYPE_CHECKING:  # pragma: no cover — typing only, never imported at runtime
     # vco_lib types this module annotates but must not import at module scope
     # (install.py runs BEFORE the venv that provides vco_lib is guaranteed).
     from vco_lib.schema_migration_runner import MigrationRunReport
+    from vco_lib.git_bootstrap import GitBootstrapResult
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -290,6 +291,70 @@ def validate_source_repo(install_path: Path) -> None:
             f"(must contain install.py + first-install.sh). "
             f"To install at a different location, clone the repo there "
             f"and re-run from that folder. Got: {install_path}"
+        )
+
+
+def _install_git_checkout_step(
+    install_path: Path,
+    *,
+    repo_url: Optional[str] = None,
+    tag: Optional[str] = None,
+) -> "GitBootstrapResult":
+    """v0.2.110: turn a release-archive install into a git checkout.
+
+    Mechanics live in ``vco_lib.git_bootstrap`` (one home, unit-tested against
+    local remotes); this is the install call site and the tests' patch point.
+    A real clone is a no-op. Never raises — the result's ``status`` says what
+    happened and :func:`_run_git_checkout_bootstrap_step` reports it.
+    """
+    from vco_lib.git_bootstrap import bootstrap_git_checkout
+
+    return bootstrap_git_checkout(install_path, repo_url=repo_url, tag=tag)
+
+
+def _run_git_checkout_bootstrap_step() -> None:
+    """Run the release-archive -> git-checkout step and report the outcome.
+
+    Kept out of ``main()`` so the monolith ratchet stays green (one call line
+    there). Never raises: a bootstrap failure is a log line, not an install
+    failure.
+    """
+    try:
+        boot = _install_git_checkout_step(PROJECT_ROOT)
+    except Exception as exc:  # noqa: BLE001 — never fail the install here
+        _log_install_event(
+            "git_checkout_bootstrap", "warn", f"skipped: unexpected exception: {exc}",
+        )
+        return
+    status = getattr(boot, "status", "unknown")
+    if status == "ready":
+        print(
+            f"  Release archive converted to a git checkout "
+            f"(tag {getattr(boot, 'tag', '?')})."
+        )
+        _log_install_event(
+            "git_checkout_bootstrap", "ok",
+            f"tag={getattr(boot, 'tag', '')} commit={getattr(boot, 'commit', '')}",
+        )
+    elif status == "snapshot":
+        print(
+            "  WARNING: could not adopt the release tag (not fetched, or the "
+            "archive is not that tag); the install is a local git snapshot. "
+            "The launcher's first update will need its reset-hard rescue."
+        )
+        _log_install_event(
+            "git_checkout_bootstrap", "warn",
+            f"snapshot fallback: {getattr(boot, 'detail', '')}",
+        )
+    elif status == "git_missing":
+        _log_install_event(
+            "git_checkout_bootstrap", "warn",
+            "git not found — launcher update stays NotApplicable on this install",
+        )
+    elif status not in ("already_git", "skipped"):
+        _log_install_event(
+            "git_checkout_bootstrap", "warn",
+            f"{status}: {getattr(boot, 'detail', '')}",
         )
 
 
@@ -5843,6 +5908,7 @@ def main() -> int:
         _run_desktop_icon_step(args)
         return 0
 
+    _run_git_checkout_bootstrap_step()
     # Deferral choreography (P2c-b, v0.2.75): the A-2 seed / P1 late-merge /
     # A-11 single-final-write lifecycle lives in
     # vco_lib.install_deferral_flow.InstallDeferralFlow; main() holds two
