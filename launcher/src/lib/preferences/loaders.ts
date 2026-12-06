@@ -15,6 +15,10 @@
 //                      The eager set is budgeted: ≤ PREF_EAGER_IPC_BUDGET IPC
 //                      calls in total (`loaders.test.ts` measures it by
 //                      running every eager loader against a counting mock).
+//                      The budget covers THESE loaders only: the section
+//                      shown first (Updates, `UpdateOptions.svelte`) makes
+//                      its own local reads when it mounts, outside this
+//                      registry, so the page as a whole makes more.
 //   * `eager: false` — runs the first time its section scrolls into view
 //                      (`lazySection` action), then again only on an explicit
 //                      reload (a button, a save, `refresh()`).
@@ -31,7 +35,8 @@ import { getVersion } from '@tauri-apps/api/app';
 import { getModuleUpdateAutoCheckEnabled } from '$lib/api/module_updates';
 import type { KgReviewerModelInfo } from './kg_reviewer_model';
 
-/** The most IPC calls the page may make at mount through eager loaders. */
+/** The most IPC calls the eager loaders may make at mount (the section on
+ *  screen, a component of its own, is not counted here). */
 export const PREF_EAGER_IPC_BUDGET = 8;
 
 // ── app_state keys the page reads here AND writes in the page ────────────

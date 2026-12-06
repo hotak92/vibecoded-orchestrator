@@ -20,6 +20,10 @@
 // compiler so a mention in a comment does not satisfy it (same shape as
 // `bundle-staleness.wiring.test.ts`). It does not prove a real DOM paints
 // the caption — `vitest.config.ts` has no component runner.
+//
+// GUI redesign 2026-12-04: the list moved, unchanged, from the Services page
+// into its "Agents and routing guidance" section
+// (`$lib/services/GatewayAgentsSection.svelte`), which this file now reads.
 
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -31,7 +35,7 @@ type Node = Record<string, unknown>;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PAGE = parse(
-  readFileSync(resolve(here, '../routes/services/+page.svelte'), 'utf8'),
+  readFileSync(resolve(here, 'services/GatewayAgentsSection.svelte'), 'utf8'),
   { modern: true },
 ) as unknown as Node;
 
@@ -91,7 +95,7 @@ describe('Services page — routing guidance is seeded from the render gate', ()
     // The handler asks the generic module clear...
     expect(calls(PAGE, 'clearProjectRoutingGuidance').length).toBeGreaterThan(0);
     const source = readFileSync(
-      resolve(here, '../routes/services/+page.svelte'),
+      resolve(here, 'services/GatewayAgentsSection.svelte'),
       'utf8',
     );
     // ...from a "Follow this machine" control that the template gates on an
@@ -114,7 +118,7 @@ describe('Services page — routing guidance is seeded from the render gate', ()
     const indeterminate = attrs.some((a) => name(a) === 'indeterminate');
     expect(indeterminate).toBe(true);
     const source = readFileSync(
-      resolve(here, '../routes/services/+page.svelte'),
+      resolve(here, 'services/GatewayAgentsSection.svelte'),
       'utf8',
     );
     expect(source).toContain("g?.mode === 'follows_machine'");

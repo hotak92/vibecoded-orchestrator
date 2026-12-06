@@ -1437,8 +1437,8 @@
               {#if volumesConfig.mode === 'detected' && volumesConfig.volumes.length > 0}
                 <p class="ow-secondary">
                   Existing volumes detected — keeping them in place. To move
-                  them later, use Settings → Preferences → Shared services →
-                  Volume location.
+                  them later, use Preferences → This computer → Volume location
+                  (turn on "Advanced settings" in the top bar to see it).
                 </p>
                 <ul class="ow-volumes-list">
                   {#each volumesConfig.volumes as v}

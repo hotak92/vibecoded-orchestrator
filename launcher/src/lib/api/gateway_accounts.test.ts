@@ -202,8 +202,8 @@ describe('wiring', () => {
     expect(calls((picker.instance as Node).content, 'projectAccountStatus').length).toBe(1);
   });
 
-  it('the Preferences page lists on mount and wires add, remove and default', () => {
-    const page = ast('../../routes/preferences/accounts/+page.svelte');
+  it('the Claude accounts section lists on mount and wires add, remove and default', () => {
+    const page = ast('../preferences/ClaudeAccounts.svelte');
     expect(onMountReaches(page, 'loadAccounts')).toBe(true);
     const all = [...walk(page)];
     for (const fn of ['addAccount', 'removeAccount', 'setDefaultAccount', 'listAccounts']) {
@@ -211,11 +211,10 @@ describe('wiring', () => {
     }
   });
 
-  it('Preferences links to the accounts page', () => {
+  it('Preferences renders the Claude accounts section, and the old route redirects to it', () => {
     const prefs = readFileSync(resolve(here, '../../routes/preferences/+page.svelte'), 'utf8');
-    const linked = calls(parse(prefs, { modern: true }), 'goto').some(
-      (c) => ((c.arguments as Node[])[0] as Node)?.value === '/preferences/accounts',
-    );
-    expect(linked).toBe(true);
+    expect(prefs).toContain('<ClaudeAccounts />');
+    const old = readFileSync(resolve(here, '../../routes/preferences/accounts/+page.svelte'), 'utf8');
+    expect(old).toContain('<PrefsSubpageRedirect from="accounts" />');
   });
 });

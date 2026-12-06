@@ -45,6 +45,9 @@ RUST_PORTS = (
 PY = REPO / "vco_lib" / "vscode_settings.py"
 TS = REPO / "launcher" / "src" / "lib" / "api" / "model_gateway.ts"
 SVELTE = REPO / "launcher" / "src" / "routes" / "services" / "+page.svelte"
+# The VS Code panel card moved out of the Services page into its own section
+# component (GUI redesign 2026-12-04, left-menu layout).
+SVELTE_VSCODE = REPO / "launcher" / "src" / "lib" / "services" / "GatewayVSCodeSection.svelte"
 TEMPLATE = REPO / "templates" / "CLAUDE.md.template"
 GATEWAY_CONFIG = REPO / "claude_mcp_servers" / "model_router" / "config.py"
 
@@ -434,7 +437,7 @@ def test_no_wp12_file_ever_assigns_a_tier_or_subagent_slot():
     languages.
     """
     offenders: list[str] = []
-    for path in (PY, RUST, TS, SVELTE, TEMPLATE):
+    for path in (PY, RUST, TS, SVELTE, SVELTE_VSCODE, TEMPLATE):
         text = path.read_text(encoding="utf-8")
         for key in SLOT_KEYS:
             for m in re.finditer(
@@ -879,7 +882,7 @@ def test_the_two_vscode_keys_are_the_names_the_extension_reads():
         "from these two, the reset either strands the panel (login prompt "
         "left suppressed) or deletes something that is not ours"
     )
-    svelte = SVELTE.read_text(encoding="utf-8")
+    svelte = SVELTE_VSCODE.read_text(encoding="utf-8")
     for key in (vs.ENV_BLOCK_KEY, vs.LOGIN_PROMPT_KEY):
         assert key in svelte, (
             f"the card tells the user it writes exactly two keys; {key} is "

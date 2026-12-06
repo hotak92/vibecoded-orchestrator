@@ -9,6 +9,14 @@
   import { safeInvoke, isTauriRuntime } from '$lib/tauri';
   import { selectedProject, projects } from '$lib/stores/projects';
   import Dropdown from '$lib/components/Dropdown.svelte';
+  import {
+    classifyOperation,
+    countByFamily,
+    familyInfo,
+    groupByDay,
+    keptFamily,
+    type AuditFamily,
+  } from '$lib/audit-timeline';
 
   interface AuditEvent {
     id: number;
@@ -30,20 +38,14 @@
   let filterText = $state('');
   let filterActor = $state('');
 
-  // Bug 9: dismissible plain-English explainer. Most users never need
-  // this tab; the explainer tells them what it's for and how to use
-  // it. Persists `vct.audit_intro_dismissed=true` in localStorage so
-  // power-users can collapse it after first read.
-  const INTRO_KEY = 'vct.audit_intro_dismissed';
-  let introDismissed = $state(false);
-  if (typeof localStorage !== 'undefined') {
-    try { introDismissed = localStorage.getItem(INTRO_KEY) === 'true'; }
-    catch {}
-  }
-  function dismissIntro() {
-    introDismissed = true;
-    try { localStorage.setItem(INTRO_KEY, 'true'); } catch {}
-  }
+  // The "What is this page for?" explainer is one closed-by-default
+  // banner line (approved mockup 2026-12-04); a native <details>, so it
+  // needs no dismiss state.
+
+  // Kind chips (client-side, over the rows the server filters returned)
+  // and the Timeline / Table view switch.
+  let filterKind = $state<AuditFamily | null>(null);
+  let view = $state<'timeline' | 'table'>('timeline');
 
   // Time-range filter. 'custom' uses customFrom/customTo (epoch ms or
   // null = open). Bounds and the search/actor filters are pushed into
@@ -178,7 +180,23 @@
   // matched against project_id / module_id / actor for the same query,
   // but those are now first-class filter inputs, so the loss is
   // intentional.
-  const filtered = $derived(events);
+  const kindCounts = $derived(countByFamily(events));
+  // The chosen kind is dropped once the results no longer hold it.
+  $effect(() => {
+    const kept = keptFamily(filterKind, kindCounts);
+    if (kept !== filterKind) filterKind = kept;
+  });
+  const filtered = $derived(
+    filterKind ? events.filter((e) => classifyOperation(e.operation) === filterKind) : events,
+  );
+  const days = $derived(groupByDay(filtered));
+
+  function dayHeading(ms: number): string {
+    return new Date(ms).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  }
+  function timeOnly(ms: number): string {
+    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
 
   // Render module column. Secrets carry a real `module_id` (sub-scope
   // for keychain key derivation), but it's not the user-meaningful
@@ -243,39 +261,33 @@
   <header class="page-header">
     <h1>Audit log</h1>
     <p class="lede">
-      Every state-changing action across your projects (project create / rename
-      / delete, secret rotations, license events, module installs, KG /
-      codegraph access changes, hook + agent toggles). Useful for compliance,
-      NDA-bound consultant work, and SOC2 deliverables.
-      Stored locally in <code>~/.vct/launcher.db</code> — see
-      <a href="https://github.com/VibeCoded-Tools/orchestrator/blob/main/launcher/docs/AUDIT.md" target="_blank" rel="noopener">docs/AUDIT.md</a>
-      for the full schema and operation list.
+      Read-only history of every state-changing action. Stored locally in <code>~/.vct/launcher.db</code>.
     </p>
   </header>
 
-  {#if !introDismissed}
-    <div class="audit-intro">
-      <button class="audit-intro-dismiss" onclick={dismissIntro} aria-label="Hide introduction">× hide</button>
-      <h3>What's this page for?</h3>
+  <details class="intro">
+    <summary><span aria-hidden="true">ℹ</span> <b>What is this page for?</b> <span class="intro-short">A read-only record of what changed, when, and by whom.</span></summary>
+    <div class="intro-body">
       <p>
-        Every time you create a project, set a secret, install a module,
-        activate a license, change KG access — that action gets logged here
-        automatically. This page is a read-only history; you can't change
-        settings from here (use Settings → Secrets, /project/&lt;id&gt;,
-        etc. for that).
+        Every state-changing action across your projects is logged here automatically: project
+        create / rename / delete, secret rotations, license events, module installs, KG /
+        codegraph access changes, hook + agent toggles. You can't change settings from here
+        (use Settings → Secrets, /project/&lt;id&gt;, etc. for that).
       </p>
       <p>Most users won't need this tab. It's useful when:</p>
       <ul>
         <li>You're a freelance consultant proving to a client what changed in their project (export to CSV)</li>
         <li>Something broke after a configuration change and you want to see when/by whom</li>
-        <li>You need a SOC2-style audit deliverable</li>
+        <li>You need a SOC2-style audit deliverable (NDA-bound consultant work, compliance)</li>
       </ul>
-      <p class="muted">
-        Tip: filter by project, by actor, by date range, or search inside
-        the operation/detail. Hit Export CSV to send to a client.
+      <p>
+        Tip: filter by project, by actor, by date range, or search inside the operation/detail; the
+        chips narrow the list to one kind of action. Hit Export CSV to send to a client. Full schema
+        and operation list:
+        <a href="https://github.com/VibeCoded-Tools/orchestrator/blob/main/launcher/docs/AUDIT.md" target="_blank" rel="noopener">docs/AUDIT.md</a>.
       </p>
     </div>
-  {/if}
+  </details>
 
   <div class="controls">
     <label>
@@ -343,7 +355,30 @@
     >
       Export CSV ({filtered.length})
     </button>
+    <div class="seg" role="group" aria-label="View">
+      <button type="button" class:on={view === 'timeline'} aria-pressed={view === 'timeline'} onclick={() => (view = 'timeline')}>Timeline</button>
+      <button type="button" class:on={view === 'table'} aria-pressed={view === 'table'} onclick={() => (view = 'table')}>Table</button>
+    </div>
   </div>
+
+  {#if kindCounts.length > 0}
+    <div class="chips" role="group" aria-label="Kind of action">
+      <button type="button" class="chip" class:on={filterKind === null} aria-pressed={filterKind === null} onclick={() => (filterKind = null)}>
+        All <b>{events.length}</b>
+      </button>
+      {#each kindCounts as k (k.id)}
+        <button
+          type="button"
+          class="chip"
+          class:on={filterKind === k.id}
+          aria-pressed={filterKind === k.id}
+          onclick={() => (filterKind = filterKind === k.id ? null : k.id)}
+        >
+          <span style:color={k.color} aria-hidden="true">{k.icon}</span>{k.label} <b>{k.count}</b>
+        </button>
+      {/each}
+    </div>
+  {/if}
 
   {#if !inTauri}
     <p class="note">
@@ -356,6 +391,34 @@
     <p class="error">{error}</p>
   {/if}
 
+  {#if view === 'timeline'}
+    {#if !loading && filtered.length === 0}
+      <p class="tl-empty">No audit events match the current filter.</p>
+    {:else}
+      <div class="tl">
+        {#each days as d (d.key)}
+          <h4>{dayHeading(d.firstMs)}</h4>
+          {#each d.events as e (e.id)}
+            {@const fam = familyInfo(classifyOperation(e.operation))}
+            {@const pc = projectCell(e.project_id)}
+            {@const mod = moduleCell(e)}
+            <div class="ev" style:--c={fam.color}>
+              <div class="ic" title={fam.label} aria-hidden="true">{fam.icon}</div>
+              <div class="bd">
+                <div class="ev-top">
+                  <code>{e.operation}</code>
+                  {#if pc.chip !== 'none'}<span class="scope-chip scope-{pc.chip}">{pc.label}</span>{/if}
+                  {#if mod !== '—'}<span class="mod-chip">{mod}</span>{/if}
+                </div>
+                <small title={e.detail}>{detailSummary(e.detail)} · by {e.actor ?? 'unknown'}</small>
+              </div>
+              <time class="tm" datetime={new Date(e.created_at).toISOString()} title={fmtTime(e.created_at)}>{timeOnly(e.created_at)}</time>
+            </div>
+          {/each}
+        {/each}
+      </div>
+    {/if}
+  {:else}
   <div class="table-wrap">
     <table>
       <thead>
@@ -394,6 +457,7 @@
       </tbody>
     </table>
   </div>
+  {/if}
 </div>
 
 <style>
@@ -417,57 +481,154 @@
     color: var(--color-mid);
   }
 
-  .audit-intro {
-    position: relative;
-    margin: 0 0 18px;
-    padding: 14px 18px;
-    background: rgba(0, 191, 166, 0.06);
-    border: 1px solid rgba(0, 191, 166, 0.18);
-    border-radius: 12px;
-    color: var(--color-text);
-  }
-  .audit-intro h3 {
-    font-size: 13px;
-    font-weight: 700;
-    color: var(--color-teal, #0fc);
-    margin: 0 0 8px;
-  }
-  .audit-intro p {
-    font-size: 13px;
-    color: var(--color-mid);
-    line-height: 1.55;
-    margin: 0 0 8px;
-  }
-  .audit-intro ul {
-    margin: 0 0 8px 0;
-    padding-left: 20px;
+  .lede code {
+    font-family: 'JetBrains Mono', 'Fira Code', monospace;
     font-size: 12px;
-    color: var(--color-mid);
-    line-height: 1.55;
   }
-  .audit-intro li {
-    margin-bottom: 3px;
+
+  .intro {
+    margin: 0 0 16px;
+    padding: 0 14px;
+    background: rgba(79, 168, 255, 0.07);
+    border: 1px solid rgba(79, 168, 255, 0.3);
+    border-radius: 10px;
+    font-size: 13px;
   }
-  .audit-intro p.muted {
-    color: var(--color-muted);
-    font-size: 12px;
-    font-style: italic;
-  }
-  .audit-intro-dismiss {
-    position: absolute;
-    top: 8px;
-    right: 10px;
-    background: none;
-    border: none;
-    color: var(--color-muted);
-    font-size: 11px;
+  .intro summary {
     cursor: pointer;
-    padding: 4px 6px;
-    border-radius: 4px;
+    padding: 10px 0;
+    color: #cfe3ff;
+    list-style: none;
+    display: flex;
+    gap: 8px;
+    align-items: center;
   }
-  .audit-intro-dismiss:hover {
+  .intro summary::-webkit-details-marker { display: none; }
+  .intro summary::after { content: '▸'; margin-left: auto; color: var(--color-mid); }
+  .intro[open] summary::after { content: '▾'; }
+  .intro summary:focus-visible { outline: 2px solid rgba(141, 180, 255, 0.7); outline-offset: 2px; border-radius: 4px; }
+  .intro-short { color: var(--color-mid); }
+  .intro-body { padding: 0 0 12px; color: var(--color-mid); line-height: 1.55; }
+  .intro-body p { margin: 0 0 8px; }
+  .intro-body ul { margin: 0 0 8px; padding-left: 20px; font-size: 12.5px; list-style: disc; }
+  .intro-body a { color: var(--color-teal); }
+
+  .seg {
+    display: inline-flex;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .seg button {
+    padding: 5px 12px;
+    background: transparent;
+    border: none;
+    color: var(--color-mid);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .seg button.on {
+    background: rgba(0, 191, 166, 0.16);
+    color: var(--color-teal);
+  }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 0 16px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 11px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--color-mid);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .chip b { color: var(--color-text); font-weight: 700; }
+  .chip.on {
+    border-color: rgba(0, 191, 166, 0.55);
+    background: rgba(0, 191, 166, 0.12);
     color: var(--color-text);
-    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .tl {
+    position: relative;
+    margin-left: 8px;
+    padding-left: 22px;
+    border-left: 2px solid rgba(255, 255, 255, 0.08);
+  }
+  .tl h4 {
+    margin: 18px 0 8px -22px;
+    padding-left: 22px;
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: #c9bcff;
+  }
+  .tl h4:first-child { margin-top: 4px; }
+  .ev {
+    position: relative;
+    display: grid;
+    grid-template-columns: 30px 1fr auto;
+    gap: 12px;
+    align-items: start;
+    padding: 10px 12px;
+    margin-bottom: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-left: 3px solid var(--c);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.025);
+  }
+  .ic {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    font-size: 13px;
+    color: var(--c);
+    background: color-mix(in srgb, var(--c) 16%, transparent);
+  }
+  .bd { min-width: 0; }
+  .ev-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .ev code {
+    font-family: 'JetBrains Mono', 'Fira Code', monospace;
+    font-size: 12px;
+    color: var(--color-teal);
+  }
+  .ev small {
+    display: block;
+    margin-top: 3px;
+    color: var(--color-mid);
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mod-chip {
+    font-size: 10.5px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    color: #8db4ff;
+    border: 1px solid rgba(79, 168, 255, 0.4);
+  }
+  .tm {
+    font-size: 11.5px;
+    color: var(--color-muted);
+    white-space: nowrap;
+  }
+  .tl-empty {
+    text-align: center;
+    padding: 28px 12px;
+    color: var(--color-muted);
+    font-size: 12px;
   }
 
   .controls {
@@ -625,6 +786,13 @@
     text-transform: uppercase;
     letter-spacing: 0.6px;
     line-height: 1.4;
+  }
+  .scope-project {
+    color: var(--color-text);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    text-transform: none;
+    letter-spacing: 0;
+    font-weight: 600;
   }
   .scope-global {
     background: rgba(196, 179, 255, 0.14);

@@ -1,13 +1,20 @@
 <script lang="ts">
+  import { isOutsideClick } from '$lib/click-outside';
   import { auth, currentUser } from '$lib/stores/auth';
   import { license } from '$lib/stores/license';
+  import { orchestrator } from '$lib/stores/orchestrator';
+  import { installedVersionLabel } from '$lib/update-control';
   import { ui } from '$lib/stores/ui';
+  import { advancedMode } from '$lib/stores/advanced-mode';
   import { selectedProject } from '$lib/stores/projects';
   import { projectColor } from '$lib/project-color';
   import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
   import ProjectSelector from './ProjectSelector.svelte';
-  import UpdateBadge from './UpdateBadge.svelte';
+  import OpenProjectButton from './OpenProjectButton.svelte';
+  // The update slot: UpdateBadge (pending update / couldn't check) or a
+  // quiet "Up to date" / "Check for updates" when the badge is idle.
+  import UpdateStatusControl from './UpdateStatusControl.svelte';
   import NotificationBell from './NotificationBell.svelte';
   // v0.2.91 WP-I: the orchestrator-ROOT deferral badge. Global chrome, so it
   // counts the global ledger only — a project's own deferrals are badged on
@@ -17,9 +24,12 @@
   import BackgroundWorkIndicator from './BackgroundWorkIndicator.svelte';
 
   // MenuBar is mounted from the root layout, so it renders on every route.
-  // Top-level navigation moved to the left Sidebar; MenuBar now hosts:
-  //   - logo + project selector (project context, never disappears)
-  //   - tier pill + update badge + user menu
+  // Top-level navigation lives in the tab row right below it
+  // (`NavTabs.svelte`); MenuBar hosts:
+  //   - brand (logo, product name, installed version) + project selector
+  //     (project context, never disappears) + the ORCHESTRATOR chip
+  //   - the Advanced-settings switch, background work, notifications,
+  //     deferrals, the update slot, tier pill and user menu
 
   let showUserMenu = $state(false);
   let menuWrapperEl: HTMLDivElement;
@@ -27,6 +37,17 @@
   const licenseState = $derived($license);
   const tier = $derived(licenseState.cache?.orchestrator_tier ?? 'free');
   const accent = $derived(projectColor($selectedProject?.id));
+  // PR-5 (v0.2.11): an ORCHESTRATOR chip beside the project selector when the
+  // selected project is the Orchestrator Project itself.
+  const isOrchestratorSelected = $derived($selectedProject?.host === 'orchestrator_root');
+  // Installed orchestrator version, or nothing (never a guessed value); see
+  // `installedVersionLabel` for the source.
+  const versionLabel = $derived(
+    installedVersionLabel(
+      $orchestrator.status === 'installed' || $orchestrator.status === 'updating',
+      $orchestrator.updateStatus?.installed_version,
+    ),
+  );
 
   onMount(() => {
     license.load();
@@ -39,7 +60,7 @@
   }
 
   function handleClickOutside(e: MouseEvent) {
-    if (showUserMenu && menuWrapperEl && !menuWrapperEl.contains(e.target as Node)) {
+    if (showUserMenu && isOutsideClick(e, menuWrapperEl)) {
       showUserMenu = false;
     }
   }
@@ -60,32 +81,67 @@
 
 <header class="menu-bar" style:--project-accent={accent}>
   <div class="accent-strip" aria-hidden="true"></div>
-  <!-- Left: Logo + project selector -->
+  <!-- Left: brand + project selector -->
   <div class="menu-left">
-    <!-- v0.2.43 (contributor branch feat/launcher-logo-circular-white):
-         brand logo moved from here to the StatusBar footer (see
-         StatusBar.svelte `.status-brand`). The Windows titlebar already
-         carries the embedded .ico icon — duplicating it here was visually
-         noisy. ProjectSelector is now the first menubar element. -->
-    <ProjectSelector />
+    <!-- The brand returned to the top-left with the tab navigation: it names
+         the product and the installed version in the one place every page
+         shares. logo-512 (not the 64 px logo.png) so it stays crisp at the
+         large-screen zoom steps. -->
+    <a class="brand" href="/" title="Home">
+      <img class="brand-logo" src="/logo-512.png" alt="" width="34" height="34" />
+      <span class="brand-text">
+        <span class="brand-name">VibeCoded Orchestrator</span>
+        {#if versionLabel}
+          <span class="brand-version">Version {versionLabel}</span>
+        {/if}
+      </span>
+    </a>
+    <!-- Project selector with "Open project" attached on its right (mockup):
+         the selector's right corners are squared so the two read as one. -->
+    <span class="project-combo">
+      <ProjectSelector />
+      <OpenProjectButton variant="attached" />
+    </span>
+    {#if isOrchestratorSelected}
+      <span class="orch-chip" aria-label="Orchestrator Project active">ORCHESTRATOR</span>
+    {/if}
   </div>
 
   <!-- Right: Notification bell + Deferral badge + Tier badge + Update badge + Avatar -->
   <div class="menu-right">
+    <!-- OFF by default: the tab row then lists only the pages a new user
+         needs. Switching it on adds the technical ones (see
+         `$lib/nav-visibility`). The choice is remembered. -->
+    <label
+      class="advanced-toggle"
+      class:on={$advancedMode}
+      title="Show the technical pages (knowledge graph, services, hub, ...)"
+    >
+      <input
+        type="checkbox"
+        checked={$advancedMode}
+        aria-label="Advanced settings"
+        onchange={(e) => advancedMode.set(e.currentTarget.checked)}
+      />
+      <span class="label-long" aria-hidden="true">Advanced settings</span>
+      <span class="label-short" aria-hidden="true">Advanced</span>
+    </label>
     <BackgroundWorkIndicator />
     <NotificationBell />
     <DeferralBadge />
-    <UpdateBadge />
+    <UpdateStatusControl />
 
     <button
       class="tier-pill"
       class:tier-free={tier === 'free'}
       class:tier-paid={tier !== 'free'}
       onclick={() => ui.openActivation()}
-      title={tier === 'free' ? 'Activate Pro' : `Tier: ${tierLabel(tier)}`}
+      title={tier === 'free' ? 'Enter a license code for an add-on or a commercial licence' : `Tier: ${tierLabel(tier)}`}
+      aria-label={tier === 'free' ? 'Activate license' : undefined}
     >
       {#if tier === 'free'}
-        Free tier — Activate Pro
+        <span class="label-long">Activate license</span>
+        <span class="label-short">Activate</span>
       {:else}
         {tierLabel(tier)}
       {/if}
@@ -143,14 +199,26 @@
 </header>
 
 <style>
+  .project-combo {
+    display: inline-flex;
+    align-items: stretch;
+    min-width: 0;
+  }
+  .project-combo :global(.project-trigger) {
+    min-height: 40px;
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
   .menu-bar {
     position: relative;
     z-index: 100;
-    height: 52px;
+    height: var(--menu-bar-height);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 20px;
+    gap: 16px;
+    /* The extra top padding keeps the content clear of the project accent strip. */
+    padding: 8px 20px 0;
     background: rgba(8, 15, 40, 0.85);
     backdrop-filter: blur(20px);
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
@@ -181,13 +249,113 @@
   .menu-left {
     display: flex;
     align-items: center;
-    gap: 20px;
+    gap: 16px;
+    min-width: 0;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-right: 16px;
+    border-right: 1px solid var(--color-border);
+    color: var(--color-text);
+    text-decoration: none;
+    flex-shrink: 0;
+  }
+  .brand:focus-visible {
+    outline: 2px solid rgba(0, 191, 166, 0.7);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  .brand-logo {
+    width: 34px;
+    height: 34px;
+    display: block;
+  }
+  .brand-text {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.2;
+  }
+  .brand-name {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+  }
+  .brand-version {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--color-mid);
+    white-space: nowrap;
+  }
+
+  /* PR-5 (v0.2.11): Orchestrator Project indicator. */
+  .orch-chip {
+    display: inline-block;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: rgba(0, 191, 166, 0.12);
+    color: var(--color-teal);
+    border: 1px solid rgba(0, 191, 166, 0.3);
+    line-height: 1.5;
+    flex-shrink: 0;
   }
 
   .menu-right {
     display: flex;
     align-items: center;
     gap: 10px;
+    flex-shrink: 0;
+  }
+
+  /* Deliberately prominent: it decides which half of the app is visible, so it
+     must be found without looking for it. Purple outline when off, filled when
+     on; the checkbox stays a real checkbox for keyboard and screen readers. */
+  .advanced-toggle {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    height: 36px;
+    padding: 0 14px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    color: var(--color-text);
+    background: rgba(123, 95, 255, 0.16);
+    border: 1.5px solid var(--color-purple);
+    border-radius: 10px;
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.15s ease, box-shadow 0.15s ease;
+  }
+  .advanced-toggle:hover {
+    background: rgba(123, 95, 255, 0.28);
+    box-shadow: 0 0 16px rgba(123, 95, 255, 0.35);
+  }
+  .advanced-toggle:focus-within {
+    outline: 2px solid var(--color-purple-hover);
+    outline-offset: 2px;
+  }
+  .advanced-toggle input {
+    accent-color: var(--color-purple);
+    width: 17px;
+    height: 17px;
+    margin: 0;
+    cursor: pointer;
+  }
+  .advanced-toggle.on {
+    background: var(--color-purple);
+    box-shadow: 0 0 18px rgba(123, 95, 255, 0.45);
+  }
+  .advanced-toggle.on input {
+    accent-color: #ffffff;
   }
 
   .tier-pill {
@@ -201,13 +369,26 @@
     transition: all 0.15s ease;
     text-transform: capitalize;
   }
+  /* The call to action: filled brand teal with the 3D bottom shade. */
   .tier-free {
-    border-color: rgba(255, 255, 255, 0.12);
-    color: var(--color-mid);
+    height: 36px;
+    padding: 0 16px;
+    font-size: 12.5px;
+    white-space: nowrap;
+    border: none;
+    border-radius: 10px;
+    color: var(--color-bg);
+    background: var(--color-teal);
+    box-shadow: 0 3px 0 0 #009982, 0 0 18px rgba(0, 191, 166, 0.35);
   }
   .tier-free:hover {
-    border-color: rgba(0, 191, 166, 0.5);
-    color: var(--color-teal);
+    background: var(--color-teal-hover);
+    transform: translateY(-1px);
+    box-shadow: 0 4px 0 0 #009982, 0 0 24px rgba(0, 191, 166, 0.5);
+  }
+  .tier-free:active {
+    transform: translateY(2px);
+    box-shadow: 0 1px 0 0 #009982;
   }
   .tier-paid {
     border-color: rgba(0, 191, 166, 0.4);
@@ -238,6 +419,64 @@
     transition: all 0.25s ease;
   }
 
+  /* Narrow windows (review S4: the bar needs ~1300 px in full, the window
+     opens at 1200 and may shrink to 900). The bar keeps one row (popovers
+     hang from --menu-bar-height), so it sheds width in steps instead of
+     wrapping: the ORCHESTRATOR chip (the selector already names the
+     project), the brand text, the long labels, then the Open project text. The short labels keep every control reachable. */
+  .label-short {
+    display: none;
+  }
+  @media (max-width: 1380px) {
+    .orch-chip {
+      display: none;
+    }
+  }
+  @media (max-width: 1320px) {
+    .brand-text {
+      display: none;
+    }
+    .brand {
+      padding-right: 12px;
+    }
+  }
+  @media (max-width: 1180px) {
+    .menu-bar {
+      padding: 8px 14px 0;
+      gap: 10px;
+    }
+    .menu-left {
+      gap: 10px;
+    }
+    .menu-right {
+      gap: 8px;
+    }
+    .label-long {
+      display: none;
+    }
+    .label-short {
+      display: inline;
+    }
+    .advanced-toggle {
+      padding: 0 10px;
+      gap: 7px;
+    }
+    .tier-free {
+      padding: 0 12px;
+    }
+  }
+  @media (max-width: 1000px) {
+    .project-combo :global(.open-label) {
+      display: none;
+    }
+    .project-combo :global(.open-project-attached .open-btn) {
+      padding: 0 12px;
+    }
+    .project-combo :global(.project-name) {
+      max-width: 110px;
+    }
+  }
+
   .menu-avatar:hover {
     border-color: rgba(255, 255, 255, 0.2);
     transform: translateY(-1px) scale(1.05);
@@ -246,7 +485,7 @@
 
   .user-menu {
     position: fixed;
-    top: 52px;
+    top: var(--menu-bar-height);
     right: 16px;
     width: 220px;
     background: rgba(13, 23, 53, 0.95);

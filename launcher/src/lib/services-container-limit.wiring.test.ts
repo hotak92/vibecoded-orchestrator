@@ -49,12 +49,19 @@ function mentions(root: unknown, name: string): boolean {
   return [...walk(root)].some((n) => isIdent(n, name));
 }
 
+// GUI redesign 2026-12-04: the former table row is now one section per
+// service (`$lib/services/ServiceSection.svelte`), fed `containerFacts` by
+// the page.
+const SECTION = parse(readFileSync(resolve(here, 'services/ServiceSection.svelte'), 'utf8'), {
+  modern: true,
+}) as unknown as Node;
+
 const fragment = PAGE.fragment;
 const script = (PAGE.instance as Node).content;
 
 describe('Services page — managed / foreign and the memory limit', () => {
-  it('each row renders ownershipLine() of the container the detector inspected', () => {
-    const line = calls(fragment, 'ownershipLine');
+  it('each service section renders ownershipLine() of the container the detector inspected', () => {
+    const line = calls(SECTION.fragment, 'ownershipLine');
     expect(line.length).toBe(1);
     const args = line[0].arguments as Node[];
     expect(isIdent(args[0], 'svc')).toBe(true);
@@ -62,6 +69,8 @@ describe('Services page — managed / foreign and the memory limit', () => {
     const inner = args[1] as Node;
     expect(inner.type === 'CallExpression' && isIdent(inner.callee, 'containerOf')).toBe(true);
     expect(isIdent((inner.arguments as Node[])[0], 'containerFacts')).toBe(true);
+    // …and the page passes its detector reply down.
+    expect(mentions(fragment, 'containerFacts')).toBe(true);
   });
 
   it('the uncapped banner is derived from the snapshot and the detector reply, and rendered', () => {

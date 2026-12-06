@@ -3,6 +3,8 @@
   import { isAuthenticated, authLoading } from '$lib/stores/auth';
   import { goto, afterNavigate } from '$app/navigation';
   import { page } from '$app/stores';
+  import { page as appPage } from '$app/state';
+  import { shouldResetScroll } from '$lib/layout/section-nav';
   import { ui, registerShellListeners } from '$lib/stores/ui';
   import { orchestrator, startStatusPolling } from '$lib/stores/orchestrator';
   import { toast } from '$lib/stores/toast';
@@ -10,7 +12,11 @@
   import { onMount } from 'svelte';
 
   import MenuBar from '$lib/components/MenuBar.svelte';
-  import Sidebar from '$lib/components/Sidebar.svelte';
+  // Primary navigation: a horizontal tab row under the MenuBar (it replaced
+  // the left Sidebar). Entries and rules live in `$lib/nav-items`.
+  import NavTabs from '$lib/components/NavTabs.svelte';
+  // Large-screen zoom steps (native webview zoom; see `$lib/ui-scale`).
+  import { startUiScale } from '$lib/ui-scale';
   import StatusBar from '$lib/components/StatusBar.svelte';
   import BrowserModeBanner from '$lib/components/BrowserModeBanner.svelte';
   // v0.2.23 F2 wave 2b (2026-05-21): SettingsPanel popover deleted.
@@ -51,6 +57,9 @@
   import OrchestratorUntrackedCollisionModal from '$lib/components/OrchestratorUntrackedCollisionModal.svelte';
   import OrchestratorAutostashPopModal from '$lib/components/OrchestratorAutostashPopModal.svelte';
   import { updater } from '$lib/stores/updater';
+  // After an orchestrator update: "N projects still use the previous VCO
+  // files" + one-click update of the stale ones (reuses Update all).
+  import PostUpdateProjectsPrompt from '$lib/components/PostUpdateProjectsPrompt.svelte';
   import InstallWizard from '$lib/components/InstallWizard.svelte';
   import McpDashboard from '$lib/components/McpDashboard.svelte';
   import OnboardingWizard from '$lib/components/OnboardingWizard.svelte';
@@ -133,8 +142,11 @@
   // afterNavigate fires after the new page's DOM is committed; we snap the
   // container back to the top. Hash links (in-page anchors) are left alone.
   let mainEl = $state<HTMLElement | null>(null);
+  // A section chosen inside a page (SectionLayout menu) is also a navigation
+  // now, marked in the page state; it keeps the scroll (`shouldResetScroll`).
   afterNavigate((nav) => {
-    if (nav.to?.url.hash) return;
+    const samePath = !!nav.from && nav.from.url.pathname === nav.to?.url.pathname;
+    if (!shouldResetScroll(nav.to?.url.hash, appPage.state, samePath)) return;
     if (mainEl) mainEl.scrollTop = 0;
   });
 
@@ -200,6 +212,9 @@
     // v0.2.106: minimised / hidden → CSS animations paused, polls skipped
     // (`lib/window-activity.ts`).
     void startWindowActivity();
+    // Large screens (4K and wider): zoom the whole webview by an approved
+    // step for the window width; re-evaluated on resize. No-op in browser mode.
+    const stopUiScale = startUiScale();
 
     // v0.2.100 (WP-08, L3-F04 / L2-F05): ONE `vct-tray-action` listener plus
     // the backend notice events that had no listener at all. Routing lives
@@ -328,7 +343,7 @@
     // launcher boot when rl_events has >= 500 rows AND the global RL
     // reranker toggle is still `false` (the install-time default).
     // We surface a toast with a navigate-CTA; the user clicks through
-    // to /preferences/modules to flip the toggle. The toast is one-
+    // to Preferences → Module defaults to flip the toggle. The toast is one-
     // shot (Toast store dedupes on `key`) so re-firing across boots
     // doesn't spam. Suppressed when the user has dismissed via
     // localStorage flag (set when they navigate from the toast).
@@ -348,7 +363,7 @@
         );
       } catch (e) {
         // Browser mode or transient hiccup — silent skip; the user can
-        // still navigate to /preferences/modules manually.
+        // still open Preferences → Module defaults manually.
         console.debug('[layout] rl-auto-enable subscription skipped:', e);
       }
     })();
@@ -375,13 +390,14 @@
       unmounted = true;
       unsub();
       stopStatusPolling();
+      stopUiScale();
       stopShellListeners?.();
       cancelFreshnessCheck();
       cancelKgRescanCheck();
     };
   });
 
-  // Routes that render outside the chrome shell (no MenuBar / Sidebar /
+  // Routes that render outside the chrome shell (no MenuBar / NavTabs /
   // StatusBar). Auth pages are the only such case today.
   const fullBleed = $derived($page.url.pathname.startsWith('/auth'));
 
@@ -443,6 +459,7 @@
          of which page they're on when install.py finishes. -->
     <LauncherRestartBanner />
     <MenuBar />
+    <NavTabs />
     <!-- v0.2.95 R7 (field report, repeat): the shell's BELOW-HEADER banner
          stack. Long-running background operations report here, in the same
          visual family as the project page's KG-sync / code-graph banners —
@@ -465,7 +482,6 @@
       <KeychainLockBanner />
     </div>
     <div class="app-body">
-      <Sidebar />
       <main class="main-content" bind:this={mainEl}>
         {@render children()}
       </main>
@@ -548,6 +564,10 @@
       onClose={() => updater.dismissAutostashPop()}
     />
   {/if}
+  <!-- Shown once after an orchestrator update completes (also on the next
+       launch after an update that relaunched the launcher) when the bundle
+       census proves projects stale. Rules: `$lib/post-update-projects.ts`. -->
+  <PostUpdateProjectsPrompt />
   <ChangelogModal bind:open={showChangelog} />
   <ExternalServicesDialog />
   <NoContainerRuntimeDialog />
@@ -565,8 +585,9 @@
   <WeightsUpdatePrompt />
   <!-- Highest-priority gate: blocks the UI when the launcher binary is
        running from inside an install root that never had first-install
-       executed. Self-bypasses in developer mode and once the user has
-       acknowledged it. Mounted last so it stacks above every other modal. -->
+       executed. Self-bypasses in developer mode; after "Not now" it stays
+       closed for the rest of this launcher run (it returns on the next
+       launch or after Re-check). Mounted last so it stacks above every other modal. -->
   <InstallHealthGate />
   <Toast />
   <!-- v0.2.53 V52-AH-FE — listens for `vct-update-recovered` /

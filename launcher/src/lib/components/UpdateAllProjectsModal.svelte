@@ -56,12 +56,21 @@
   // it the run had happened. Every `phase = 'done'` goes through
   // `finishRun`, which is what makes "reaches done ⇒ host is told" hold
   // by construction (pinned by `$lib/bundle-staleness.wiring.test.ts`).
+  //
+  // `projectIds` (optional) limits the run to those projects — the
+  // post-orchestrator-update prompt passes the stale ones the user chose.
+  // Absent = every registered project (the Projects page, unchanged).
+  // `autoStart` skips the confirm phase: the caller has already asked.
   let {
     open = $bindable<boolean>(false),
     onFinished,
+    projectIds,
+    autoStart = false,
   }: {
     open: boolean;
     onFinished?: (outcome: UpdateAllOutcome) => void;
+    projectIds?: string[];
+    autoStart?: boolean;
   } = $props();
 
   // v0.2.71 Track T-C-modal / Gap A: a model-switch (or any schema change with
@@ -94,7 +103,7 @@
   let report = $state<UpdateAllReport | null>(null);
   let runError = $state<string | null>(null);
 
-  const projectCount = $derived($projects.projects.length);
+  const projectCount = $derived(projectIds ? projectIds.length : $projects.projects.length);
 
   // ── Live per-project progress (v0.2.73) ───────────────────────────────
   //
@@ -186,6 +195,9 @@
       progress = emptyProgressState();
       background = emptyBackgroundActivity();
       teardownAllListeners();
+      // Outside the effect's tracking context: the run reads and writes
+      // state this effect must not subscribe to.
+      if (autoStart) queueMicrotask(() => void runUpdateAll());
     } else {
       teardownAllListeners();
     }
@@ -271,7 +283,11 @@
     }
 
     try {
-      const r = await projects.updateAll({ stop_on_error: stopOnError });
+      const r = await projects.updateAll(
+        projectIds
+          ? { stop_on_error: stopOnError, project_ids: [...projectIds] }
+          : { stop_on_error: stopOnError },
+      );
       report = r;
       finishRun('completed');
       // MAJOR-2: only the BOUNDARY listener is done (no more started/finished
@@ -431,7 +447,7 @@
 >
   {#snippet header()}
     <h3 class="ua-title">
-      {#if phase === 'confirm'}Update all projects{/if}
+      {#if phase === 'confirm'}{projectIds ? 'Update projects' : 'Update all projects'}{/if}
       {#if phase === 'running'}Updating projects…{/if}
       {#if phase === 'done'}Update-all report{/if}
     </h3>
@@ -441,7 +457,7 @@
     {#if phase === 'confirm'}
       <p class="ua-desc">
         Re-runs the bundle install (hooks, scripts, agents, skills, infrastructure
-        templates) on every registered project. Your <code>knowledge/</code> notes are
+        templates) on {projectIds ? 'each chosen' : 'every registered'} project. Your <code>knowledge/</code> notes are
         never overwritten. Other files you have edited are backed up to
         <code>.claude/backups/bundle-adoptions/&lt;timestamp&gt;/</code> and replaced with
         the shipped version, so your edit stays recoverable but is not what runs.

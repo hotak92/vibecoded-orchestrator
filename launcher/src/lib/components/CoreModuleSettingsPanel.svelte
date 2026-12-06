@@ -6,7 +6,7 @@
   and the installed catalog modules — listed and, where the value lives in
   module settings, editable.
 
-  Mount site: /preferences/modules, under the host-wide enable toggles.
+  Mount site: Preferences → Module defaults (/preferences?section=module-defaults), under the host-wide enable toggles.
 
   Each module also shows the HTTP APIs its manifest `provides`
   (`{ "kind": "http_api", "base_url": … }`), with the URL's placeholder

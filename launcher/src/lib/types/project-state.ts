@@ -166,6 +166,14 @@ export interface KgNode {
   collection: string;
   excerpt: string;
   file_path: string | null;
+  /** Frontmatter status (active / idea / deprecated / archived). Null or
+   *  absent when the collection has no `status` property or the note left
+   *  it empty. */
+  status?: string | null;
+  /** Last update, RFC 3339. Null or absent when unknown. */
+  updated_at?: string | null;
+  /** Project ids granted per-node read access (`*` = every project). */
+  cross_project_access?: string[];
 }
 
 export interface KgEdge {

@@ -339,8 +339,8 @@ const TRAY_NOTICE_BODY: &str = "The launcher window closed to the system tray �
                                 • Left-click the tray icon to bring the window back.\n\
                                 • Right-click the tray icon → Quit to exit for real.\n\n\
                                 Prefer the X button to quit instead? Turn off \
-                                \"Close button reduces to tray\" in Preferences → Window \
-                                behaviour. This message is shown only once.";
+                                \"Close button reduces to tray\" in Preferences → General \
+                                → Closing the window. This message is shown only once.";
 
 // ---------------------------------------------------------------------------
 // Tauri commands — the Preferences page's only write path for these prefs

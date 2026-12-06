@@ -250,6 +250,9 @@ export interface UpdateProjectResult {
  */
 export interface UpdateAllOptions {
   stop_on_error?: boolean;
+  /** Limit the run to these project ids (registry order is kept; unknown
+   *  ids are ignored). Absent = every registered project. */
+  project_ids?: string[];
 }
 
 /**
