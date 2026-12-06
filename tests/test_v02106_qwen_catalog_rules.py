@@ -321,7 +321,7 @@ class ShippedAgentPinTests(unittest.TestCase):
 
 
 class ShippedQwen4MaxPinTests(unittest.TestCase):
-    """v0.2.110: the shipped qwen implementers pin the production Qwen4-Max
+    """v0.2.110: the shipped qwen implementer pins the production Qwen4-Max
     id (v0.2.108 pinned the preview id, which the vendor retired on
     2026-11-25), and that id must resolve everywhere a pin is checked — the
     keyless static fallback, the context seed, and the router's own
@@ -338,7 +338,7 @@ class ShippedQwen4MaxPinTests(unittest.TestCase):
         return match.group(1)
 
     def test_every_shipped_qwen_implementer_pins_qwen4_max(self) -> None:
-        for name in ("qwen-implementer.md", "qwen-implementer-high.md"):
+        for name in ("qwen-implementer.md",):
             with self.subTest(agent=name):
                 self.assertEqual(self._pin(name), self.WANT)
 

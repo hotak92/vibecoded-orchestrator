@@ -38,8 +38,8 @@ Rules that are absolute:
 
 Brief shape that works for this model:
 - Give the deliverable, the exact paths, the acceptance check, and the test
-  command. Thinking mode is on by default for this model (vendor default
-  effort: high) and it writes its own chain of thought before answering, so
+  command. Thinking mode is on by default for this model (the vendor keeps it
+  on) and it writes its own chain of thought before answering, so
   do not add "think step by step" scaffolding. Do list the concrete steps of
   a multi-part deliverable and the check for each: the vendor's prompt guide
   recommends explicit steps so the model does not skip intermediate work.

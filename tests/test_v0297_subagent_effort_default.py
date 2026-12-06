@@ -32,6 +32,7 @@ AGENTS_DIR = REPO_ROOT / "templates" / "agents"
 SKILLS_DIR = REPO_ROOT / "templates" / "skills"
 PACKS_DIR = REPO_ROOT / "templates" / "packs"
 ORCH_TEMPLATE = REPO_ROOT / "templates" / "ORCHESTRATOR-CLAUDE.md.template"
+MODULE_GATEWAY_DIR = AGENTS_DIR / "module-gateway"
 
 VALID_EFFORTS = {"low", "medium", "high"}
 
@@ -39,14 +40,10 @@ VALID_EFFORTS = {"low", "medium", "high"}
 # roles only).  Keyed by frontmatter `name`, value = reason it stays at high.
 AGENTS_ALLOWED_HIGH: dict[str, str] = {
     "sre-incident-responder": "live-incident debugging under time pressure",
-    # Owner effort rulings 2026-10-07 (v0.2.102)
-    "glm-implementer-high": (
-        "the high-effort sibling for the most difficult bounded implementations"
-    ),
-    "qwen-implementer-high": (
-        "high-effort sibling for reviews and the most difficult implementations"
-    ),
-    "glm-reviewer": "THE substantive review lane on real diffs (owner 2026-10-07)",
+    # v0.2.110 (owner 2026-12-06): the vendor-gateway lanes all run at
+    # `medium` — the `-high` implementer siblings were retired and
+    # `glm-reviewer` dropped from `high`, so nothing on a Chinese vendor model
+    # is allowlisted for `high` any more. Only Claude-ready hard roles may be.
 }
 
 # Skills deliberately kept at the `high` ceiling.  Keyed by skill dir name.
@@ -115,6 +112,26 @@ def test_bundled_agents_default_to_medium() -> None:
             f"{name} ({path.relative_to(REPO_ROOT)}) pins effort `{effort}` — "
             "bundled agents ship at `medium`; `high` needs an ALLOW_HIGH entry "
             "with a reason"
+        )
+
+
+def test_no_vendor_gateway_lane_is_a_high_variant() -> None:
+    """v0.2.110 (owner 2026-12-06): every vendor-gateway lane runs at
+    ``medium``.  No ``-high`` sibling ships and no gated definition pins
+    ``high`` — a re-added sibling or a lane bumped back to ``high`` fails
+    here, and the gateway catalogue/directory-parity tests fail on the extra
+    file."""
+    paths = sorted(MODULE_GATEWAY_DIR.glob("*.md"))
+    assert paths, "templates/agents/module-gateway/ is empty"
+    for path in paths:
+        assert not path.stem.endswith("-high"), (
+            f"{path.name} is a `-high` vendor sibling — those were retired in "
+            "v0.2.110; every vendor lane runs at `medium`"
+        )
+        effort = _frontmatter(path).get("effort")
+        assert effort == "medium", (
+            f"{path.name} pins effort `{effort}` — every vendor lane ships at "
+            "`medium` (owner 2026-12-06)"
         )
 
 
