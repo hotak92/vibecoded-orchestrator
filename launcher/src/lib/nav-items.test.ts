@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import {
   buildNavGroups,
   moduleUpdatesLabel,
@@ -8,6 +10,11 @@ import {
   type NavItem,
 } from './nav-items';
 import { filterNavGroups } from './nav-visibility';
+
+const FEATURE_FLAGS_PAGE = readFileSync(
+  fileURLToPath(new URL('../routes/admin/feature-flags/+page.svelte', import.meta.url)),
+  'utf8',
+);
 
 const mod = (id: string, show?: boolean, description: string | null = null): ModuleNavItem => ({
   module_id: id,
@@ -72,6 +79,13 @@ describe('buildNavGroups', () => {
     expect(filterNavGroups(admin, false).some((g) => g.label === 'Admin')).toBe(false);
   });
 
+  it('does not link the placeholder feature-flags page (owner decision 2026-12-06)', () => {
+    const admin = buildNavGroups({ moduleNavItems: [], isAdmin: true });
+    const hrefs = admin.find((g) => g.label === 'Admin')!.items.map((i) => i.href);
+    expect(hrefs).not.toContain('/admin/feature-flags');
+    expect(hrefs).toContain('/admin/diagnostic');
+  });
+
   it('active-state rules', () => {
     const g = buildNavGroups({ moduleNavItems: [], isAdmin: false });
     expect(find(g, '/').match('/')).toBe(true);
@@ -113,5 +127,18 @@ describe('moduleUpdatesLabel', () => {
   it('pluralises', () => {
     expect(moduleUpdatesLabel(1)).toBe('1 module update available');
     expect(moduleUpdatesLabel(3)).toBe('3 module updates available');
+  });
+});
+
+describe('feature-flags page is an honest empty state (owner decision 2026-12-06)', () => {
+  it('does not render the three placeholder flags or their always-on switches', () => {
+    expect(FEATURE_FLAGS_PAGE).not.toContain('Pre-release modules in catalog');
+    expect(FEATURE_FLAGS_PAGE).not.toContain('Dev console in MCP dashboard');
+    expect(FEATURE_FLAGS_PAGE).not.toContain('License issuance test routes');
+    expect(FEATURE_FLAGS_PAGE).not.toContain('<Switch');
+  });
+
+  it('says no feature flags are available', () => {
+    expect(FEATURE_FLAGS_PAGE).toContain('No feature flags available');
   });
 });
