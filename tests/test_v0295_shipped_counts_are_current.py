@@ -83,6 +83,7 @@ def _sites() -> list[tuple[str, str]]:
             "docs/features/03-agents-skills-hooks.md",
             f"{s} skills, and {h} hooks ({r} event-registered",
         ),
+        ("docs/features/03-agents-skills-hooks.md", f"{g} machine-gated gateway agents"),
         ("docs/INSTALL_RECOVERY.md", f"enable/disable for the {h} shipped"),
         ("vct-module.json", f"Hooks: {h} hook scripts"),
         ("vct-module.json", f"Of the {h}, {r} are event-registered"),
