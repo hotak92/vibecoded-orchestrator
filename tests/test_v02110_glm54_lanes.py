@@ -12,8 +12,9 @@
   hidden; the ``all`` filter publishes both.
 * The seed row carries the vendor-stated 1M / 128K, and ``text_only`` is
   FALSE: unlike glm-5.3, GLM-5.4 takes image input (vendor model page).
-* The four GLM lanes pin ``claude-gw/glm-5.4[1m]``; the flash research lane
-  stays on ``glm-5.3-flash`` (no glm-5.4-flash exists on the endpoint).
+* The three GLM lanes (implementer, reviewer, planner) pin
+  ``claude-gw/glm-5.4[1m]``; the flash research lane stays on
+  ``glm-5.3-flash`` (no glm-5.4-flash exists on the endpoint).
 
 The expected values are WRITTEN OUT, never derived from the shipped rows.
 """
@@ -75,8 +76,8 @@ ZAI_LIVE_WITH_54 = {"data": [
 
 
 class ShippedGlmLanePinTests(unittest.TestCase):
-    def test_the_four_glm_lanes_pin_glm_5_4(self) -> None:
-        for name in ("glm-implementer.md", "glm-implementer-high.md",
+    def test_the_three_glm_lanes_pin_glm_5_4(self) -> None:
+        for name in ("glm-implementer.md",
                      "glm-reviewer.md", "glm-planner.md"):
             with self.subTest(agent=name):
                 self.assertEqual(_pin(name), f"{Z}glm-5.4{ONE_M_SUFFIX}")

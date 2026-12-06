@@ -104,7 +104,7 @@ scores = ["10", "10", "10", "10", "3", "10", "6", "10", "10", "10", "2"]
 [[row]]
 id = "glm-5.4"
 model = "GLM-5.4"
-reach_via = "glm-implementer / glm-implementer-high / glm-reviewer / glm-planner"
+reach_via = "glm-implementer / glm-reviewer / glm-planner"
 providers = ["zai"]
 scores = ["7*", "5*", "8*", "6*", "6*", "6*", "7*", "7*", "7*", "7*", "8*"]
 
@@ -188,7 +188,7 @@ scores = ["6", "6", "5*", "5", "6", "5", "6*", "7", "7", "8*", "6"]
 id = "qwen4-max"
 model = "Qwen4-Max"
 dagger = true
-reach_via = "qwen-implementer / qwen-implementer-high"
+reach_via = "qwen-implementer"
 providers = ["qwen"]
 scores = ["7", "6", "5", "6*", "3", "7", "8*", "8", "8*", "8", "6"]
 

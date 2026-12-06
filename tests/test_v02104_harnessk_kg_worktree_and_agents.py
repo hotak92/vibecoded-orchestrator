@@ -112,11 +112,9 @@ GATEWAY_AGENTS = REPO_ROOT / "templates" / "agents" / "module-gateway"
 IMPLEMENTER_LANES = (
     "deepseek-implementer",
     "glm-implementer",
-    "glm-implementer-high",
     "kimi-implementer",
     "qwen-flash-sweeper",
     "qwen-implementer",
-    "qwen-implementer-high",
 )
 COMMIT_ALLOWANCE = "`git add` and `git commit` on your worktree's current HEAD only"
 COMMIT_DETACHED = ("otherwise the detached HEAD the harness created. Never create or "
@@ -137,7 +135,7 @@ def test_every_implementer_lane_commits_on_its_own_branch():
     "you may commit" may push or reset, and a lane told only "not push"
     cannot hand its work over.
     """
-    assert len(IMPLEMENTER_LANES) >= 7
+    assert len(IMPLEMENTER_LANES) >= 5
     for name in IMPLEMENTER_LANES:
         text = (GATEWAY_AGENTS / f"{name}.md").read_text(encoding="utf-8")
         squashed = _squash(text)
