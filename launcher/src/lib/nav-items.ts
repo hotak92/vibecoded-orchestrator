@@ -242,13 +242,11 @@ export function buildNavGroups({ moduleNavItems, isAdmin }: NavGroupsInput): Nav
     groups.push({
       label: 'Admin',
       items: [
-        {
-          href: '/admin/feature-flags',
-          label: 'Feature flags',
-          advanced: true,
-          sub: 'Toggle pre-release modules and dev features',
-          match: (p) => p.startsWith('/admin/feature-flags'),
-        },
+        // Owner decision 2026-12-06: the "/admin/feature-flags" entry was
+        // removed. The route only ever showed three placeholder flags with
+        // their switches forced ON and no backend behind them — a promise
+        // the code did not keep. The route stays reachable as an honest
+        // empty state; it is no longer advertised in the navigation.
         {
           href: '/admin/diagnostic',
           label: 'Diagnostics',

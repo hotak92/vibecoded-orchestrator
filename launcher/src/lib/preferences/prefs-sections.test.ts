@@ -8,7 +8,7 @@ import { advancedOnlySectionLabel, prefsSectionGroups, prefsHelpFor, prefsSectio
 describe('prefsSectionGroups', () => {
   it('Advanced settings off: only the basic groups, none purple', () => {
     const groups = prefsSectionGroups(false);
-    expect(groups.map((g) => g.label)).toEqual(['General', 'Accounts and keys', 'Other AI providers']);
+    expect(groups.map((g) => g.label)).toEqual(['General', 'Accounts and keys', 'Privacy', 'Other AI providers']);
     expect(groups.some((g) => g.advanced || g.items.some((i) => i.advanced))).toBe(false);
     expect(allSectionIds(groups)).toContain('update-options');
     expect(allSectionIds(groups)).not.toContain('hardware');
@@ -19,16 +19,26 @@ describe('prefsSectionGroups', () => {
     expect(groups.map((g) => g.label)).toEqual([
       'General',
       'Accounts and keys',
+      'Privacy',
       'Other AI providers',
       'Memory and search',
       'AI usage',
       'This computer',
     ]);
-    for (const g of groups.slice(3)) {
+    for (const g of groups.slice(4)) {
       expect(g.advanced).toBe(true);
       expect(g.items.every((i) => i.advanced === true)).toBe(true);
     }
-    expect(groups.slice(0, 3).some((g) => g.items.some((i) => i.advanced))).toBe(false);
+    expect(groups.slice(0, 4).some((g) => g.items.some((i) => i.advanced))).toBe(false);
+  });
+
+  it('Privacy is a basic section, visible with Advanced settings off', () => {
+    const groups = prefsSectionGroups(false);
+    const privacy = groups.find((g) => g.label === 'Privacy');
+    expect(privacy).toBeTruthy();
+    expect(privacy!.advanced).toBeFalsy();
+    expect(privacy!.items.map((i) => i.id)).toContain('privacy');
+    expect(advancedOnlySectionLabel('privacy')).toBeNull();
   });
 
   it('every section id is unique', () => {
