@@ -20,7 +20,7 @@ import { parse } from 'svelte/compiler';
 import { walk, isIdent, registeredCommands } from './test-support/wiring-ast';
 
 // AST-parsing wiring tests are CPU-heavy; under CI load the default 5s timeout
-// flakes (Fabio's vitest-timeouts-under-load report). Give them headroom.
+// flakes (the vitest-timeouts-under-load report). Give them headroom.
 vi.setConfig({ testTimeout: 20000 });
 import { loadRust } from './test-support/source-census';
 
