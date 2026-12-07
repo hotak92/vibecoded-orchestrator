@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.110] - 2026-12-07
+
 ### Added
 
 - **Advanced pages redesigned.** Text-heavy pages use one left-menu layout (grouped sections,
