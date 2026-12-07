@@ -137,6 +137,43 @@ def _build_upstream(root: Path, target: str = "linux-x64") -> tuple[Path, str, s
     return src, tag_commit, main_commit
 
 
+def _safe_extractall(tar: tarfile.TarFile, dest: Path) -> None:
+    """Extract a git-archive tarball safely on every supported Python (>=3.11).
+
+    The fixture is a ``git archive`` of a controlled tag (clean relative paths),
+    but tar members are never trusted blindly. On 3.12+ (and 3.11.4+, where PEP
+    706 was backported) the built-in ``data`` filter strips traversal, links and
+    unsafe permissions. On older 3.11 we validate each member's resolved path
+    stays under ``dest`` and write regular files through ``extractfile`` (not the
+    ``extractall`` sink), skipping links and unsafe names — defence in depth that
+    also keeps the tar-extraction path free of an unfiltered ``extractall``.
+    """
+    try:
+        tar.extractall(dest, filter="data")  # type: ignore[call-arg]
+        return
+    except TypeError:  # Python < 3.11.4 has no filter argument
+        pass
+    dest_real = dest.resolve()
+    for m in tar.getmembers():
+        name = m.name.replace("\\", "/")
+        if name.startswith("/") or ".." in name.split("/"):
+            continue
+        target = (dest / m.name).resolve()
+        if not target.is_relative_to(dest_real):
+            continue
+        if m.isdir():
+            target.mkdir(parents=True, exist_ok=True)
+        elif m.isfile():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            src = tar.extractfile(m)
+            if src is None:
+                continue
+            with src, open(target, "wb") as out:
+                shutil.copyfileobj(src, out)
+        # symlinks / hardlinks / special files: skipped (a git-archive fixture
+        # of this tree has none; refusing them is the safe default).
+
+
 def _extract_archive(upstream: Path, dest: Path, target: str = "linux-x64") -> None:
     """Mirror the release zip: the tag tree minus the STAGING exclusions.
 
@@ -148,10 +185,7 @@ def _extract_archive(upstream: Path, dest: Path, target: str = "linux-x64") -> N
     with tempfile.NamedTemporaryFile(suffix=".tar") as tf:
         _git(upstream, "archive", "--format=tar", "-o", tf.name, TAG)
         with tarfile.open(tf.name) as tar:
-            try:
-                tar.extractall(dest, filter="data")  # type: ignore[call-arg]
-            except TypeError:  # Python < 3.12 has no filter argument
-                tar.extractall(dest)
+            _safe_extractall(tar, dest)
     for rel in git_bootstrap.staging_excluded_roots(target):
         shutil.rmtree(dest / rel, ignore_errors=True)
 
