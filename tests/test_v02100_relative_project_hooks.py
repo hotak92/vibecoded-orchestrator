@@ -114,10 +114,10 @@ def test_every_shipped_hook_command_is_anchored(flavour):
     for groups in data["hooks"].values():
         for group in groups:
             for item in group["hooks"]:
-                for token in invoked_script_tokens(item["command"]):
+                for token in invoked_script_tokens(item):
                     if ".claude/hooks/" in token:
                         invoked += 1
-                        assert token.startswith("${CLAUDE_PROJECT_DIR"), (flavour, item["command"])
+                        assert token.startswith("${CLAUDE_PROJECT_DIR"), (flavour, item)
     assert invoked >= 40
 
 

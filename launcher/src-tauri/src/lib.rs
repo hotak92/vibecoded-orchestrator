@@ -3422,6 +3422,9 @@ pub fn run() {
             commands::claude_env::set_claude_env_value,
             commands::kg_reviewer_model::get_kg_reviewer_model,
             commands::kg_reviewer_model::set_kg_reviewer_model,
+            // v0.2.110: keychain-lock banner — probe + OS unlock button.
+            commands::keychain_unlock::keychain_lock_status,
+            commands::keychain_unlock::keychain_unlock,
             // Secrets + settings
             commands::secrets_cmd::set_secret_v2,
             commands::secrets_cmd::clear_secret_v2,
@@ -3886,10 +3889,12 @@ pub fn run() {
         // one clean client disconnect at a controlled moment instead of an
         // abrupt process-teardown mid-op (mitigates the gnome-keyring
         // disconnect-mid-dispatch fragility). BOUNDED: the drain uses a
-        // `try_lock` with a ≤250ms deadline, so if the keychain worker is
-        // mid-op (e.g. parked on a user unlock prompt) the drain is SKIPPED and
-        // the process teardown closes the socket — exit is never stalled on a
-        // prompt. No-op on Windows / macOS.
+        // `try_lock` with a ≤900ms deadline (v0.2.110: long enough for a
+        // normally finishing in-flight op to complete first), so if the
+        // keychain worker is still mid-op past it (e.g. parked on a user
+        // unlock prompt) the drain is SKIPPED and the process teardown closes
+        // the socket — exit is never stalled on a prompt. No-op on Windows /
+        // macOS.
         .build(hidden_start_context())
         .expect("error while building tauri application")
         .run(|_app_handle, event| {

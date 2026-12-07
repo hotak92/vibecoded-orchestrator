@@ -2896,6 +2896,38 @@
           </button>
         </div>
       </section>
+        {:else if id === 'privacy'}
+      <!-- Privacy (owner decision 2026-12-06): the telemetry consent and the
+           installed binary version are basic, user-facing facts, so they live
+           in this NON-advanced section. The same state and action back the
+           Advanced "Local data collection" toggle and the "About" version, so
+           both surfaces always agree. -->
+      <section class="pr-section" use:lazySection={{ loaders, keys: ['rlUploadConsent', 'appVersion'] }} aria-labelledby="pr-privacy-title">
+        <h2 class="pr-section-title" id="pr-privacy-title">Privacy</h2>
+        <p class="pr-plain">What VCO may send off this computer, and which version is installed.</p>
+
+        <div class="pr-rl-row">
+          <label class="pr-rl-toggle"
+                 title="When ON, locally-collected events are also published (anonymized) to the central training queue and uploaded under the upload-consent telemetry flag (consent.rl_data). When OFF (default), nothing leaves your machine.">
+            <input type="checkbox" data-testid="privacy-telemetry-consent" checked={rlUploadConsent}
+              disabled={rlUploadSaving}
+              onchange={() => void toggleRlUploadConsent()} />
+            <strong>Upload anonymized retrieval data to improve the global model</strong>
+            <small>
+              OFF (default): no upload. ON: events also publish to
+              <code>~/.vibecoded/telemetry.db</code> and ship to the hub under
+              <code>consent.rl_data</code>. Query text is omitted from the upload payload.
+            </small>
+          </label>
+        </div>
+
+        <div class="pr-about-card">
+          <div class="pr-about-row">
+            <span class="pr-about-label">Installed version</span>
+            <span class="pr-about-value" data-testid="privacy-version">{appVersion ? `v${appVersion}` : '—'}</span>
+          </div>
+        </div>
+      </section>
         {:else if id === 'providers'}
       <!-- Machine-wide, so it lives here rather than on Home. The card
            renders nothing without a model gateway, so the heading and

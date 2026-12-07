@@ -41,13 +41,19 @@ choices = ["haiku", "sonnet", "opus"]
 # breaker-latched on a REAL quota/429/auth signal), the reviewer may run on a
 # gateway model of COMPARABLE capability — only when the local model gateway
 # actually serves it (the catalogue is asked, never assumed). Order: Kimi 3.1
-# Pro first (owner 2026-11-24), then GLM-5.3, then DeepSeek V4.1 Flash at high
-# effort (owner 2026-11-24: capable enough at high effort for this job). With
-# none served the review is SKIPPED with a log line, never degraded. Each row is [vendor row id, bare model id]; the
+# Pro first (owner 2026-11-24), then GLM-5.4 (v0.2.110: the GLM lanes' model;
+# the gateway's default latest-only catalogue publishes glm-5.4 and withholds
+# glm-5.3 as an older member of the same family, so a glm-5.3 rung was never
+# listed and silently died on every default install), then DeepSeek V4.1
+# Flash at high effort (owner 2026-11-24: capable enough at high effort for
+# this job). A rung must be PUBLISHED by that default catalogue — pinned by
+# tests/test_v02102_w6n_kg_reviewer_fixes.py
+# (test_f1_every_rung_is_published_by_the_default_catalogue). With none
+# served the review is SKIPPED with a log line, never degraded. Each row is [vendor row id, bare model id]; the
 # gateway spelling is derived from model_router's vendor table.
 gateway_rungs = [
     ["kimi", "k3.1-pro"],
-    ["zai", "glm-5.3"],
+    ["zai", "glm-5.4"],
     ["qwen", "deepseek-v4.1-flash-1017"],
 ]
 

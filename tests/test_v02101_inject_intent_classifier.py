@@ -31,6 +31,11 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+# `hook_context_router` is a runtime SCRIPT (claude_mcp_servers/scripts), not
+# an importable package — same sys.path contract as the parity/replay tests.
+for _p in (str(REPO_ROOT / "claude_mcp_servers" / "scripts"), str(REPO_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from vco_lib.inject_intent import (  # noqa: E402
     INTENT_EDIT,
@@ -442,6 +447,150 @@ class TestKeywordTightening:
         bi = classify_bash("grep -rn 'def ab' src/")
         assert bi.intent == INTENT_SEARCH
         assert "ab" in bi.symbols
+
+
+#: v0.2.110 INJECT 1a — a shell builtin, a common Unix tool name or an
+#: option flag is never a code-graph lookup key. The first row is the shape
+#: of the field command that injected `callers of sort`: the pattern passed
+#: the gate on an unrelated snake_case word (the `/tmp/rename_files.txt`
+#: path) and the word-wise retry then admitted the plain word `sort` from
+#: inside the command substitution.
+_FIELD_SORT_GREP = (
+    'grep -E "/($(sed \'s#.*/##; s/\\.\\(cpp\\|hpp\\|inc\\)$//\' /tmp/rename_files.txt '
+    "| sort -u | paste -sd'|'))\\.cpp\\.o$\""
+)
+#: ... and the declaration-shaped searches that MUST keep working (fix
+#: round 1, review finding 1): a real project function named like a shell
+#: word is searched as `def find` / `class test` / `fn sort` — the keyword
+#: says the word behind it is a code identifier, never a command word.
+_DECLARED_WORD_COMMANDS = [
+    ("grep -rn 'def find' src/", "find"),
+    ("grep -rn 'def test' src/", "test"),
+    ("grep -rn 'def sort' src/", "sort"),
+    ("grep -rn 'class sed' src/", "sed"),
+    ("grep -rn 'class test' src/", "test"),
+    ("rg 'fn sort' crates/", "sort"),
+    ("rg 'func find' pkg/", "find"),
+    ("grep -rn 'async def sort' src/", "sort"),
+    ("grep -n 'def sort(' tool.py", "sort"),
+]
+_SHELL_WORD_COMMANDS = [
+    _FIELD_SORT_GREP,
+    "head -40 notes.md | grep -nE 'def build|sort -u'",
+    # a word BEHIND the declared name stays a shell word (`def x | sort`)
+    "grep -nE 'def x | sort' src/",
+    "grep -n 'awk(' tool.py",
+    "find . -name '*.py' | xargs grep -H cat",
+    "sed -n '1,40p' notes.md | grep -c 'wc('",
+    # option flags: a flag is never the pattern, and a flag the pattern
+    # parser skips never leaks into the key
+    "grep -e '-rn' src/",
+    "rg -n -e '--sort=path' src/",
+    "rg --sort path src/",
+    "rg -j 4 -t py pattern src/",
+    "grep --sort=path 'sort(' src/",
+]
+
+
+class TestShellWordsAreNeverSymbols:
+    """v0.2.110 INJECT 1a (field report: pre-Bash CODE hits built from shell
+    words and flags — "sort"). A word that is a shell builtin, a common Unix
+    tool name or an option flag never becomes the exact-lookup key, on the
+    bash SEARCH segment, the Grep tool pattern and the READ/EDIT recovery
+    alike. Identifier-shaped names that merely LOOK like words stay. The ONE
+    exception (fix round 1): the word an explicit declaration names —
+    `def find`, `class test`, `fn sort` — is a real function's name."""
+
+    @pytest.mark.parametrize("cmd", _SHELL_WORD_COMMANDS)
+    def test_command_yields_no_shell_word(self, cmd: str) -> None:
+        bi = classify_bash(cmd)
+        assert not bi.symbols, (
+            f"{cmd!r} must not yield a lookup key from a shell word; got {bi.symbols}"
+        )
+
+    @pytest.mark.parametrize(("cmd", "want"), _DECLARED_WORD_COMMANDS)
+    def test_declared_word_is_still_the_key(self, cmd: str, want: str) -> None:
+        """RED pre-fix (review finding 1): `def find` was silenced with the
+        shell word it merely looks like."""
+        bi = classify_bash(cmd)
+        assert bi.intent == INTENT_SEARCH, (cmd, bi)
+        assert bi.symbols == (want,), (cmd, bi.symbols)
+
+    @pytest.mark.parametrize(
+        ("pattern", "want"),
+        [
+            # the field's `cs` command: `cs` is a value inside a sed
+            # expression; the classifier yields nothing from it (the
+            # injection that session saw came from the target-file fallback)
+            (r"s/cs\.lon_bound_slack()/cs.thr_slack()/g", ""),
+            ("class cs", "cs"),      # a two-letter identifier is still one
+            ("cs(", "cs"),
+            # an ambiguous word-wise recovery is refused whichever shape it
+            # arrives in
+            ("sort(", ""),
+            ("sort -u", ""),
+            ("x | sort", ""),
+            # ... the word a DECLARATION names is an identifier (fix round 1)
+            ("def sort", "sort"),
+            ("def test", "test"),
+            ("def find", "find"),
+            ("class test", "test"),
+            ("fn sort", "sort"),
+            ("func find", "find"),
+            ("function test", "test"),
+            ("async def sort", "sort"),
+            ("def sort(", "sort"),
+            # ... only THAT word: a shell word further along stays refused
+            ("def x | sort", ""),
+            ("def build|sort -u", ""),
+            ("sort | def", ""),      # the keyword is not leading
+            ("class Sed", "Sed"),    # case-sensitive: a different identifier
+            ("std::sort(", "std::sort"),  # a qualified name is not the tool
+            ("-n", ""),
+            ("--sort", ""),
+            ("sort -u", ""),
+            # the canonical shapes keep working
+            ("def authenticate", "authenticate"),
+            ("def foo_bar", "foo_bar"),
+            ("func main", "main"),
+        ],
+    )
+    def test_pattern(self, pattern: str, want: str) -> None:
+        assert search_symbol_for_pattern(pattern) == want
+
+    def test_field_cs_command_classifies_without_a_symbol(self, tmp_path: Path) -> None:
+        """The field's `cs` specimen end-to-end: an in-place edit whose sed
+        expression carries `cs.` yields NO command-word key (an EDIT with a
+        target only)."""
+        bi = classify_bash(
+            r"sed -i 's/cfg\.lon_bound_slack()/cfg.thr_slack()/g; "
+            r"s/cs\.lon_bound_slack()/cs.thr_slack()/g' tests/core/test_controls.cpp"
+        )
+        assert bi.intent == INTENT_EDIT
+        assert bi.symbols == ()
+
+    def test_grep_tool_surface_shares_the_rule(self) -> None:
+        """ONE HOME: the router's Grep-tool plan calls the same function."""
+        import hook_context_router as router  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
+
+        for pattern in ("sort(", "sort -u", "x | sort"):
+            plan = router._grep_plan({"tool_input": {"pattern": pattern}}, "")
+            assert plan.cg_symbols == [], pattern
+        plan = router._grep_plan({"tool_input": {"pattern": "def authenticate"}}, "")
+        assert plan.cg_symbols == [("authenticate", "")]
+
+    @pytest.mark.parametrize(
+        ("pattern", "want"),
+        [("def find", "find"), ("def test", "test"), ("def sort", "sort"),
+         ("class test", "test"), ("fn sort", "sort"), ("func find", "find")],
+    )
+    def test_grep_tool_surface_keeps_a_declared_word(self, pattern: str, want: str) -> None:
+        """RED pre-fix (fix round 1, review finding 1): the Grep tool's
+        `def find` produced no code-graph symbol."""
+        import hook_context_router as router  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
+
+        plan = router._grep_plan({"tool_input": {"pattern": pattern}}, "")
+        assert plan.cg_symbols == [(want, "")], (pattern, plan.cg_symbols)
 
 
 class TestSearchSymbolForPattern:

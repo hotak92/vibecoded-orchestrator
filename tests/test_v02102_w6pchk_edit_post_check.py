@@ -112,11 +112,13 @@ def test_coverage_table(tmp_path):
 def test_coverage_matches_the_shipped_checker_registration():
     """CHECKERS must name exactly the checkers the settings templates
     register: py-compile-check, PostToolUse, matcher ``Edit|Write``."""
+    from vco_lib.hooks_settings import hook_command_text
+
     for tmpl in ("linux", "windows"):
         data = json.loads((REPO_ROOT / "templates" / f"settings.json.{tmpl}.template")
                           .read_text(encoding="utf-8"))
         matchers = [g.get("matcher") for g in data["hooks"]["PostToolUse"]
-                    for h in g["hooks"] if "py-compile-check" in h.get("command", "")]
+                    for h in g["hooks"] if "py-compile-check" in hook_command_text(h)]
         assert matchers == ["Edit|Write"], (tmpl, matchers)
     assert [(c.name, c.tools, c.suffixes) for c in epc.CHECKERS] == [
         ("py_compile", ("Write", "Edit"), (".py",))]

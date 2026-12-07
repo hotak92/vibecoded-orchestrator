@@ -751,11 +751,13 @@ fn strict_settings_hooks(parsed: &JsonValue) -> Vec<SettingsHook> {
         for block in blocks.as_array().into_iter().flatten() {
             let matcher = block.get("matcher").and_then(|v| v.as_str()).unwrap_or("");
             for h in block.get("hooks").and_then(|v| v.as_array()).into_iter().flatten() {
-                if let Some(command) = h.get("command").and_then(|v| v.as_str()) {
+                if let Some(command) =
+                    vct_launcher_core::db::project_hooks_settings::hook_item_command_text(h)
+                {
                     out.push(SettingsHook {
                         event: event.clone(),
                         matcher: matcher.to_string(),
-                        command: command.to_string(),
+                        command,
                         timeout_s: h.get("timeout").and_then(|v| v.as_i64()),
                         item: h.clone(),
                     });
@@ -2505,6 +2507,45 @@ mod tests {
         assert_eq!(pyright.config.get("background"), Some(&serde_json::json!(true)));
         let stop = rows.iter().find(|h| h.event == "Stop").expect("Stop");
         assert_eq!(stop.matcher, "");
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
+    fn populate_hooks_keeps_exec_form_windows_hooks_distinct() {
+        let folder = scratch_dir("hooks-exec-form");
+        let claude = folder.join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        let body = serde_json::json!({
+            "hooks": {
+                "SessionStart": [{
+                    "matcher": "startup",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "powershell.exe",
+                            "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/ensure-containers.ps1"],
+                            "timeout": 15,
+                            "async": true
+                        },
+                        {
+                            "type": "command",
+                            "command": "powershell.exe",
+                            "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/context-size-check.ps1"],
+                            "timeout": 10
+                        }
+                    ]
+                }]
+            }
+        });
+        std::fs::write(claude.join("settings.json"), body.to_string()).unwrap();
+
+        let db = make_db_with_project("p1", "P");
+        let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
+        assert_eq!(report.hooks_inserted, 2, "warnings: {:?}", report.warnings);
+        let rows = db.list_project_hooks("p1").unwrap();
+        assert_eq!(rows.len(), 2, "exec-form hooks must NOT collide on bare powershell.exe");
+        assert!(rows.iter().any(|h| h.command.contains("ensure-containers.ps1")));
+        assert!(rows.iter().any(|h| h.command.contains("context-size-check.ps1")));
         std::fs::remove_dir_all(&folder).ok();
     }
 

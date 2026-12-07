@@ -27,6 +27,7 @@ Usage:
 import argparse
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -161,6 +162,15 @@ try:
         _callers_answer_truncated,
         _keep_caller_in_scope,
         _order_caller_rows,
+        # v0.2.110 INJECT 1b: the comparison forms of one stored
+        # `project_source` stamp — the same both-forms rule the caller scope
+        # uses, so "own repo vs extra code folder" cannot be judged two ways.
+        _source_forms,
+        _row_project_source,
+        # fix round 1 (review finding 3): the strict source-file identity
+        # case-folds on Windows by the same module flag the caller scope
+        # reads, so "one root, two spellings" cannot be judged two ways.
+        _CASEFOLD_PROJECT_SOURCES,
         # v0.2.92 (B1): the ONE code-graph prefix rule, shared with the MCP.
         # The underscore-PRESERVING `canonical_class_prefix` the ANALYZER
         # writes `<prefix>_Code*` with, with the MCP's runtime posture for a
@@ -1574,7 +1584,8 @@ class CodeGraphQuery:
                         hook_format: bool = False,
                         indexed_revision: bool = False,
                         source_file: Optional[str] = None,
-                        exclude_file: Optional[str] = None):
+                        exclude_file: Optional[str] = None,
+                        strict_bare_name: bool = False):
         """Structural query (dependencies, callers, etc.).
 
         v0.2.101 WP-B2: ``hook_format`` emits the compact CODE:-row block
@@ -1586,6 +1597,14 @@ class CodeGraphQuery:
         same-language identity check (cross-language only on an exact
         full_name equality — kills the WP-03b wrong-language hit class).
         All three default off: interactive CLI behaviour is unchanged.
+        ``strict_bare_name`` (v0.2.110 INJECT 2, the pre-Bash surface):
+        a bare leaf-name match is emitted only when specific — see
+        :func:`strict_bare_name_rows` — and only the target's own identity
+        counts as a ``full_name`` hit (:func:`strict_identity_rows`): a
+        token-superset sibling the tokenized read returned is another
+        entity, not the target. In hook format the matched rows are
+        also ranked own-repo-first before the row cut (INJECT 1b,
+        :func:`rank_target_rows_by_root`).
         """
         stamp = None
         if hook_format and indexed_revision:
@@ -1682,6 +1701,13 @@ class CodeGraphQuery:
                 # MATCHING rows rather than candidates, which is also what
                 # makes the truncation signal below meaningful.
                 coll = self.client.collections.get(self._coll("CodeFunction"))
+                # v0.2.110 INJECT 1b/2: the comparison forms of the project's
+                # OWN repo root, resolved once per query (a handful of stats,
+                # no hub round-trip). None = the root cannot be named, and
+                # both consumers below then leave the row order alone.
+                own_forms = (
+                    own_source_forms(_calling_project_root()) if hook_format else None
+                )
                 # The target's own row(s). `full_name` is NOT unique: a chunked
                 # function is N rows, and (live data) the same qualified name
                 # legitimately exists in several files. Collect every uuid —
@@ -1707,6 +1733,18 @@ class CodeGraphQuery:
                     tolerant_limit=TARGET_ROWS_LIMIT,
                 ))
 
+                if hook_format and strict_bare_name:
+                    # v0.2.110 INJECT 2, fix round 1: that read is EXACT
+                    # THEN TOLERANT. On an exact miss it returns whatever the
+                    # tokenized `full_name` filter matched (`run` answered by
+                    # `mod.run_all`), and a non-empty answer used to skip the
+                    # strict filter below entirely. On the pre-Bash surface
+                    # only the target's own identity counts as found; a
+                    # tolerant-only answer reads as a miss and takes the
+                    # bare-name retry, where the strict filter applies.
+                    response = SimpleNamespace(objects=strict_identity_rows(
+                        response.objects, target))
+
                 if not response.objects and hook_format:
                     # WP-B2 leaf-name fallback: injection surfaces extract
                     # enclosing symbols as BARE leaf names (`bar`, not
@@ -1718,12 +1756,26 @@ class CodeGraphQuery:
                         base_props=target_props,
                         tolerant_limit=TARGET_ROWS_LIMIT,
                     ))
+                    if response.objects and strict_bare_name:
+                        # v0.2.110 INJECT 2: on the pre-Bash surface a bare
+                        # leaf-name match must be specific (the named source
+                        # file, or the single own-repo entity of that name).
+                        response = SimpleNamespace(objects=strict_bare_name_rows(
+                            response.objects, source_file, own_forms,
+                            leaf=_caller_match_terms(target)[-1]))
 
                 if not response.objects:
                     if hook_format:
                         return
                     print(f"❌ Function '{target}' not found")
                     return
+
+                if hook_format:
+                    # v0.2.110 INJECT 1b: rank own-repo rows ahead of extra
+                    # code-folder rows BEFORE the HOOK_FORMAT_MAX_ROWS cut
+                    # (unstamped rows rank with the own repo). Ordering only.
+                    response = SimpleNamespace(objects=rank_target_rows_by_root(
+                        response.objects, own_forms))
 
                 target_uuids = {str(obj.uuid) for obj in response.objects}
                 # v0.2.105 (#512C): the roots the callee lives in. Empty (no
@@ -2213,6 +2265,208 @@ class CodeGraphQuery:
 HOOK_FORMAT_MAX_ROWS = 5
 HOOK_FORMAT_MAX_ITEMS = 5
 
+#: v0.2.110 INJECT 1b — the sort rank of a matched entity row that comes
+#: from an EXTRA CODE FOLDER (its ``project_source`` shares no form with the
+#: project's own repo root). Own-repo rows rank 0, so a stable sort lists
+#: every own-repo entity ahead of every mirror entity BEFORE the
+#: ``HOOK_FORMAT_MAX_ROWS`` cut; unstamped legacy rows rank 0 too (an absent
+#: stamp is not evidence of another root — the convention
+#: ``_keep_caller_in_scope`` already applies). Field report: about half of
+#: the pre-Bash CODE hits came from a secondary indexed root, because the
+#: rows were cut in Weaviate's return order and nothing ranked by root.
+#: Ordering only — a mirror row is demoted, never dropped.
+EXTRA_ROOT_ROW_RANK = 1
+
+
+def own_source_forms(project_root: "Optional[str | Path]") -> Optional[frozenset]:
+    """The comparison forms of the project's OWN repo root, or None.
+
+    ``None`` (no root, or none resolvable) means "own vs extra cannot be
+    judged" and every consumer leaves the row order exactly as it was."""
+    if not project_root:
+        return None
+    try:
+        return _source_forms(str(project_root))
+    except Exception:  # noqa: BLE001 — defensive: an unresolvable root is "unknown"
+        return None
+
+
+def _row_is_own_repo(row, own_forms: Optional[frozenset]) -> bool:
+    """Does this row belong to the project's own repo?
+
+    Unknown own root → True for every row (nothing can be demoted). An
+    EMPTY stamp → True (unstamped legacy row). Otherwise the row's stamp
+    must share a comparison form with the own root."""
+    if own_forms is None:
+        return True
+    src = _row_project_source(row)
+    if not src:
+        return True
+    return bool(_source_forms(src) & own_forms)
+
+
+def rank_target_rows_by_root(rows: List, own_forms: Optional[frozenset]) -> List:
+    """Stable sort: own-repo rows first, extra-code-folder rows after
+    (v0.2.110 INJECT 1b — see :data:`EXTRA_ROOT_ROW_RANK`). Never reorders
+    inside a rank, so Weaviate's relevance order survives within each."""
+    return sorted(
+        rows,
+        key=lambda row: 0 if _row_is_own_repo(row, own_forms) else EXTRA_ROOT_ROW_RANK,
+    )
+
+
+def strict_bare_name_rows(rows: List, source_file: Optional[str],
+                          own_forms: Optional[frozenset],
+                          leaf: str = "") -> List:
+    """The rows a BARE leaf-name match may emit on the pre-Bash surface
+    (``--strict-bare-name``, v0.2.110 INJECT 2).
+
+    The hook-format callers branch retries on the bare ``name`` when the
+    exact ``full_name`` misses. Injection surfaces extract bare leaf names,
+    so that retry is what makes a Read of ``foo.py`` resolve its own
+    ``bar``; but a leaf taken from a COMMAND word or from a file's first
+    public symbol is often generic (``run``, ``say``, ``fin``), and the
+    retry resolved it to a crowd of same-named functions from every root.
+    A bare match must therefore be SPECIFIC:
+
+    * a row in the ``--source-file`` the surface named — the file the model
+      is reading or searching holds that def, an exact identity in context
+      (when the own root is known and an own-repo row is among them, a
+      mirror row with the same repo-relative path is not);
+    * else the leaf resolves to exactly ONE entity (one distinct
+      ``full_name``) in the project's own repo — then the bare name is
+      unambiguous and only those rows are kept (a mirror's same-named
+      stranger is not listed under it).
+
+    Anything else yields ``[]``: nothing is injected rather than a crowd.
+    An exact ``full_name`` hit never reaches this filter — it is a
+    qualified match. With no own root known, the entity count falls back to
+    every row (stamped or not).
+
+    ``leaf`` (fix round 1): the bare ``name`` this retry asked for. The
+    ``name`` read is the SAME tokenized Weaviate read as ``full_name``, so
+    its rows can carry a longer leaf (``run`` answered by ``run_all``); a
+    row whose own ``name`` is not ``leaf`` is not the named entity and is
+    dropped first. Empty keeps every row (direct callers)."""
+    if not rows:
+        return []
+    if leaf:
+        rows = [row for row in rows if _row_leaf(row) == leaf]
+        if not rows:
+            return []
+    if source_file:
+        in_file = [
+            row for row in rows
+            if _same_named_source_file(row, source_file)
+        ]
+        if in_file:
+            if own_forms is not None:
+                own_in_file = [r for r in in_file if _row_is_own_repo(r, own_forms)]
+                if own_in_file:
+                    return own_in_file
+            return in_file
+    pool = rows if own_forms is None else [r for r in rows if _row_is_own_repo(r, own_forms)]
+    distinct = {
+        str((row.properties or {}).get("full_name") or "") for row in pool
+    }
+    return list(pool) if len(distinct) == 1 else []
+
+
+def _row_file_path(row) -> str:
+    try:
+        return str((row.properties or {}).get("file_path") or "")
+    except Exception:  # noqa: BLE001 — defensive on mocked objects
+        return ""
+
+
+def _full_name_key(full_name: str) -> str:
+    """A ``full_name`` with its qualifier separators unified: Rust's ``::``
+    and Python's ``.`` spell the same qualified name (``mod::run`` is
+    ``mod.run``), exactly as :func:`weaviate_mcp.server._caller_match_terms`
+    splits on either."""
+    return str(full_name or "").replace("::", ".")
+
+
+def strict_identity_rows(rows: List, target: str) -> List:
+    """Of the rows a ``full_name`` read returned, those that ARE ``target``
+    (``--strict-bare-name``, fix round 1, review finding 2).
+
+    The read is exact-then-tolerant: when no row's ``full_name`` equals the
+    target, Weaviate's word tokenization still answers with every row whose
+    tokens are a SUPERSET of the target's — ``run`` gets ``mod.run_all``,
+    ``mod.run`` gets ``a.mod.run``. Those are other entities. A strict
+    caller keeps a row only when its ``full_name`` is the target itself, in
+    either qualifier spelling. Order is preserved; the input is not
+    touched."""
+    wanted = _full_name_key(target)
+    if not wanted:
+        return []
+    return [
+        row for row in rows
+        if _full_name_key((row.properties or {}).get("full_name")) == wanted
+    ]
+
+
+def _row_leaf(row) -> str:
+    try:
+        return str((row.properties or {}).get("name") or "")
+    except Exception:  # noqa: BLE001 — defensive on mocked objects
+        return ""
+
+
+def _same_named_source_file(row, source_file: str) -> bool:
+    """STRICT path identity for the pre-Bash bare-name match (fix round 1,
+    review finding 3): is this row defined in the ``--source-file`` the
+    surface named?
+
+    The tolerant home (:func:`_same_source_file` → ``names_same_path``)
+    accepts a whole-segment SUFFIX on purpose, and that is right for the
+    ``--exclude-file`` filter and the reverse-imports lookup. It is wrong
+    for an identity decision: a root-level ``ingest.py`` row must not pass
+    as ``/proj/app/tools/ingest.py``. So the two paths are compared
+    EXACTLY after normalisation — POSIX separators, ``.`` / ``..`` /
+    duplicate slashes folded, case-folded on Windows (the same rule the
+    caller scope applies to ``project_source``, its module flag):
+
+    * a repo-relative ``--source-file`` is compared with the row's
+      repo-relative ``file_path``;
+    * an ABSOLUTE ``--source-file`` is compared with the row RESOLVED as
+      ``<project_source>/<file_path>`` — the root the row was walked from,
+      in each of its comparison forms (raw and realpath-resolved: a
+      symlinked root must not hide the row). A row with no stamp cannot be
+      resolved and is not in the file.
+
+    Pure + hermetically testable."""
+    file_path = _norm_source_path(_row_file_path(row))
+    if not file_path or file_path in (".", ".."):
+        return False
+    wanted = _norm_source_path(source_file)
+    if not wanted or wanted in (".", ".."):
+        return False
+    if not _is_abs_source_path(wanted):
+        return file_path == wanted
+    root = _row_project_source(row)
+    if not root:
+        return False
+    roots = set(_source_forms(root)) | {_norm_source_path(root)}
+    for form in roots:
+        if posixpath.normpath(posixpath.join(_norm_source_path(form), file_path)) == wanted:
+            return True
+    return False
+
+
+def _norm_source_path(path: str) -> str:
+    """A path in the strict comparison form: POSIX separators, normalised,
+    lower-cased on Windows (:data:`weaviate_mcp.server._CASEFOLD_PROJECT_SOURCES`)."""
+    norm = posixpath.normpath(str(path or "").replace("\\", "/"))
+    return norm.lower() if _CASEFOLD_PROJECT_SOURCES else norm
+
+
+def _is_abs_source_path(norm: str) -> bool:
+    """A normalised POSIX path that is absolute: a leading slash, or a
+    Windows drive letter (``C:/…``)."""
+    return norm.startswith("/") or bool(re.match(r"^[A-Za-z]:/", norm))
+
 
 def format_structure_hook_block(
     query_type: str,
@@ -2275,7 +2529,10 @@ def _same_source_file(a: str, b: str) -> bool:
     tool_input carried (often absolute). Delegates to the ONE home
     (``vco_lib.weaviate_exact_match.names_same_path``) — the same rule the
     MCP's reverse-imports lookup confirms with (v0.2.102 L4). Pure +
-    hermetically testable."""
+    hermetically testable. TOLERANT by design (a whole-segment suffix is
+    the same file); the one place that must not tolerate a suffix — the
+    pre-Bash bare-name identity — has its own strict variant
+    (:func:`_same_named_source_file`)."""
     return names_same_path(a, b)
 
 
@@ -2462,6 +2719,18 @@ def build_parser() -> argparse.ArgumentParser:
                                        "file is this path — the Edit surface passes the "
                                        "edited file so self-file callers are not "
                                        "re-injected (§2.1 'self-file excluded')."))
+    # v0.2.110 INJECT 2 — the pre-Bash surface passes this: a bare leaf-name
+    # match must be specific (in --source-file, or the only entity of that
+    # name in the project's own repo) instead of a crowd of same-named
+    # functions from every root.
+    structure_parser.add_argument('--strict-bare-name', action='store_true',
+                                 help=("(--hook-format, callers) emit a bare leaf-name "
+                                       "match only when it is specific: a row in "
+                                       "--source-file (that exact file), or the single "
+                                       "entity of that name in the project's own repo. "
+                                       "An exact full_name hit is unaffected; a "
+                                       "longer name the tokenized read returned in its "
+                                       "place is not a hit."))
     return parser
 
 
@@ -2536,6 +2805,7 @@ def main(argv=None):
                 indexed_revision=getattr(args, 'indexed_revision', False),
                 source_file=getattr(args, 'source_file', None),
                 exclude_file=getattr(args, 'exclude_file', None),
+                strict_bare_name=getattr(args, 'strict_bare_name', False),
             )
 
         return 0

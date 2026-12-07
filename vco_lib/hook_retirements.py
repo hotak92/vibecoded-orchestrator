@@ -111,6 +111,7 @@ from typing import Any, Optional, Tuple
 
 from vco_lib.hooks_settings import (
     anchor_hook_command,
+    hook_command_text,
     invoked_script_arguments,
     invoked_script_tokens,
 )
@@ -156,10 +157,34 @@ def normalize_command(command: str) -> str:
     return _DISABLE_GUARD_RE.sub("", collapsed).strip()
 
 
-def hook_command_key(command: str) -> str:
+#: VCO-shipped PowerShell launch prefixes — the pre-v0.2.110 shell form
+#: (``powershell -NoProfile -ExecutionPolicy Bypass -File ``) and the v0.2.110
+#: exec form (``powershell.exe -NoProfile -NonInteractive -ExecutionPolicy
+#: Bypass -File ``). Anchored at start-of-string and before a quoted VCO
+#: ``.claude/hooks/`` path so a wrapped command or custom ``pwsh`` invocation
+#: is never normalised.
+_VCO_PS_LAUNCH_RE = re.compile(
+    r"^powershell(?:\.exe)? -NoProfile(?: -NonInteractive)? "
+    r'-ExecutionPolicy Bypass -File (?="\$\{CLAUDE_PROJECT_DIR\}/\.claude/hooks/)'
+)
+_VCO_PS_CANONICAL_PREFIX = (
+    "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "
+)
+#: Dead no-op trailing arguments that pre-v0.2.110 Windows templates passed to
+#: ``pre-tool-use.ps1`` and ``pre-vercel-token-guard.ps1`` (those env vars
+#: exist nowhere in Claude Code and always expanded to empty strings; dropped
+#: when v0.2.110 moved Windows hooks to exec form).
+_VCO_PS_NOOP_TRAILING_RE = re.compile(
+    r'(?<=\.ps1") "\$CLAUDE_TOOL_NAME" "\$CLAUDE_USER_MESSAGE"$'
+)
+
+
+def hook_command_key(command: Any) -> str:
     """The key under which two spellings of ONE hook registration compare
     equal: :func:`normalize_command` of the command with its project hook
     scripts anchored (:func:`vco_lib.hooks_settings.anchor_hook_command`).
+
+    Accepts either a command string or an inner-hook dict (shell or exec form).
 
     v0.2.97: the relative ``bash .claude/hooks/x.sh`` a pre-v0.2.97 install
     (or a launcher-parked entry, or the launcher DB's mirror row) still holds
@@ -168,12 +193,26 @@ def hook_command_key(command: str) -> str:
     ``powershell … -File "${CLAUDE_PROJECT_DIR}/.claude/hooks/x.ps1"`` on
     Windows) are the same hook; so are the guard-prefixed and bare forms, and
     every anchored spelling the cycle wrote.
+
+    v0.2.110: the pre-v0.2.110 Windows shell-form spelling and the v0.2.110
+    Windows exec-form spelling (``powershell.exe -NoProfile -NonInteractive
+    -ExecutionPolicy Bypass -File ...``, with the dead ``"$CLAUDE_TOOL_NAME"
+    "$CLAUDE_USER_MESSAGE"`` trailing pair dropped) collapse to ONE key so
+    existing launcher DB mirror/parked rows, prior-shape rows, and the bundle
+    merge treat them as the same registration.
+
     Narrower than ``parked_hooks.same_hook_command`` (script basename): it is
     what the hooks editor matches a named entry by, and what the launcher's
     Hooks tab keys rows by, so it must not merge two DIFFERENT commands that
     happen to run the same script.
     """
-    return normalize_command(anchor_hook_command(command))
+    text = hook_command_text(command)
+    if not text:
+        return ""
+    key = normalize_command(anchor_hook_command(text))
+    key = _VCO_PS_LAUNCH_RE.sub(_VCO_PS_CANONICAL_PREFIX, key)
+    key = _VCO_PS_NOOP_TRAILING_RE.sub("", key)
+    return key
 
 
 @dataclass(frozen=True)
@@ -814,12 +853,12 @@ class PriorShippedShape:
             return False
         if not isinstance(hook, dict):
             return False
-        cmd = hook.get("command")
-        if not isinstance(cmd, str) or not cmd:
+        cmd = hook_command_text(hook)
+        if not cmd:
             return False
-        if vco_hook_script_identity(cmd) != self.target:
+        if vco_hook_script_identity(hook) != self.target:
             return False
-        if hook_command_key(cmd) != self.command_key:
+        if hook_command_key(hook) != self.command_key:
             return False
         rest = {k: v for k, v in hook.items() if k != "command"}
         return rest == dict(self.fields)
@@ -971,13 +1010,167 @@ def _v02102_reshape_rows() -> Tuple[PriorShippedShape, ...]:
     return tuple(rows)
 
 
+#: v0.2.110 (lane HOOKS): the if-rules v0.2.101–v0.2.109 shipped, one
+#: handler each. The rule sets only ever GREW across those releases, so the
+#: v0.2.109 lists are every rule any of them shipped (pre-bash-context-inject
+#: was matcher ``Bash`` in v0.2.101; the matcher migration moves such a group
+#: to ``Bash|PowerShell`` before a row is matched).
+_V02109_PRE_BASH_IF_RULES: Tuple[str, ...] = (
+    "Bash(cat *)", "Bash(head *)", "Bash(tail *)", "Bash(sed *)",
+    "Bash(grep *)", "Bash(rg *)", "Bash(git show*)", "Bash(git grep*)",
+    "Bash(git diff*)", "Bash(git log*)", "Bash(less *)", "Bash(more *)",
+    "Bash(diff *)", "Bash(bat *)", "Bash(nl *)", "Bash(awk *)", "Bash(ag *)",
+    "Bash(ack *)", "Bash(egrep *)", "Bash(fgrep *)", "Bash(git blame*)",
+    "Bash(perl *)", "Bash(ruby *)", "Bash(cd *)", "Bash(tee *)", "Bash(cp *)",
+    "Bash(mv *)", "Bash(echo *)", "Bash(printf *)",
+    "PowerShell(Get-Content *)", "PowerShell(Select-String *)",
+    "PowerShell(Set-Location *)", "PowerShell(Push-Location *)",
+    "PowerShell(Copy-Item *)", "PowerShell(Move-Item *)",
+    "PowerShell(Set-Content *)", "PowerShell(Add-Content *)",
+    "PowerShell(Out-File *)", "PowerShell(Tee-Object *)",
+    "PowerShell(Write-Output *)", "PowerShell(rg *)",
+    "PowerShell(git show*)", "PowerShell(git grep*)", "PowerShell(git diff*)",
+    "PowerShell(git log*)", "PowerShell(git blame*)",
+)
+_V02109_WAIT_GUARD_IF_RULES: Tuple[str, ...] = (
+    "Bash(sleep *)", "Bash(watch *)", "Bash(tail *)", "Bash(while *)",
+    "Bash(until *)", "Bash(timeout *)", "Bash(cat *)", "Bash(head *)",
+    "Bash(ls *)", "Bash(wc *)", "Bash(grep *)", "Bash(bash *)", "Bash(sh *)",
+    "Bash(source *)", "Bash(. *)", "Bash(./*)", "Bash(eval *)",
+    "Bash(coproc *)", "Bash(case *)", "Bash(true)", "Bash(:)", "Bash(echo *)",
+)
+
+
+def _v02110_reshape_rows() -> Tuple[PriorShippedShape, ...]:
+    """The v0.2.110 reshapes (lane HOOKS), per OS flavour.
+
+    * ONE process per hook per tool call: every if-rule handler of
+      ``pre-bash-context-inject`` (``Bash|PowerShell``) and of
+      ``wait-guard`` (``Bash``) becomes the template's single if-less
+      handler. Claude Code starts one process per MATCHING handler, so the
+      groups started up to 29 + 21 processes for one compound command on a
+      measured Windows machine; the hooks now prefilter the command
+      themselves (``vco_lib.hook_prefilter``). The reshape pass delivers the
+      template's handler once and drops every other rule handler (its
+      replacement is empty once the handler is present).
+    * Raised harness timeouts (shipped values are long by design; a cold
+      PowerShell under load measured 3–22 s where the hooks were cancelled):
+      the guards whose kill means an unchecked action to 15 s, the
+      prompt-time hooks to 10 s.
+    """
+    rows = []
+    flavours = (
+        ("sh", 'bash "${{CLAUDE_PROJECT_DIR:-.}}/.claude/hooks/{script}"{args}'),
+        ("ps1", 'powershell -NoProfile -ExecutionPolicy Bypass -File '
+                '"${{CLAUDE_PROJECT_DIR}}/.claude/hooks/{script}"{args}'),
+    )
+    tool_args = ' "$CLAUDE_TOOL_NAME" "$CLAUDE_USER_MESSAGE"'
+    groups = (
+        ("pre-bash-context-inject", "Bash|PowerShell", "", 10,
+         _V02109_PRE_BASH_IF_RULES),
+        ("wait-guard", "Bash", " pretooluse", 10, _V02109_WAIT_GUARD_IF_RULES),
+    )
+    for ext, cmd_fmt in flavours:
+        for stem, matcher, args, timeout, rules in groups:
+            script = f"{stem}.{ext}"
+            key = hook_command_key(cmd_fmt.format(script=script, args=args))
+            for rule in rules:
+                rows.append(PriorShippedShape(
+                    event="PreToolUse", matcher=matcher, target=script,
+                    command_key=key,
+                    fields=(("if", rule), ("timeout", timeout),
+                            ("type", "command")),
+                    shipped="v0.2.101–v0.2.109",
+                    retired_in="v0.2.110",
+                    reason=(
+                        "one handler per if rule made Claude Code start one "
+                        "process per matching rule — dozens for one compound "
+                        "command — and the security hook beside them was "
+                        "cancelled for lack of CPU; the hook now filters the "
+                        "command itself"
+                    ),
+                    replacement=(
+                        f"the current template's single {script} handler "
+                        f"(matcher {matcher}, no if rule)"
+                    ),
+                ))
+    # (event, matcher, stem, args, old timeout, shipped-in, why)
+    timeout_rows = (
+        ("PreToolUse", "*", "pre-tool-use", tool_args, 3,
+         "the security hook (SSRF guard, shell-injection scan, kill guard, "
+         "Build Anchor) answers in ~0.3 s alone but was cancelled on 58% of "
+         "the calls of a loaded Windows machine at 3 s; a cancelled run checks "
+         "nothing"),
+        ("PreToolUse", "Bash|PowerShell", "pre-vercel-token-guard", tool_args, 2,
+         "a token guard cancelled at 2 s (measured median 5 s under load) "
+         "checks nothing"),
+        ("PreToolUse", "Bash|PowerShell", "lean-ctx-rewrite", "", 5,
+         "the kill guard's runtime layer rides in this hook; cancelled at 5 s "
+         "(measured median 8.6 s under load) it checks nothing"),
+        ("PreToolUse", "PowerShell", "wait-guard", " pretooluse", 10,
+         "a guard whose kill lets the wait it judges run"),
+        ("PreToolUse", "ScheduleWakeup|CronCreate", "wait-guard", " pretooluse", 10,
+         "a guard whose kill lets the wake-up it judges run"),
+        ("UserPromptExpansion", "loop|schedule", "wait-guard", " record-expansion", 10,
+         "the /loop or /schedule unlock is lost when this recorder is killed"),
+        ("UserPromptSubmit", "", "user-prompt-submit-reminder", "", 2,
+         "a cold PowerShell run measured ~1 s alone and was cancelled at 2 s "
+         "under load"),
+        ("UserPromptSubmit", "", "agent-skill-keyword-suggest", "", 2,
+         "cancelled at 2 s under load (measured median 3.1 s)"),
+        ("UserPromptSubmit", "", "diff-context-inject", "", 3,
+         "cancelled at 3 s under load (measured median 4.1 s), losing the "
+         "CONTEXT_STATE diff"),
+        ("UserPromptSubmit", "", "kg-update-nudge", "", 4,
+         "cancelled at 4 s under load (measured median 5.1 s)"),
+        ("SessionStart", "compact", "kg-update-nudge", "", 4,
+         "cancelled at 4 s under load (measured median 5.1 s)"),
+        ("SessionStart", "startup", "context-size-check", "", 2,
+         "a 2 s bound is below a cold PowerShell start under load"),
+    )
+    for ext, cmd_fmt in flavours:
+        for event, matcher, stem, args, old, why in timeout_rows:
+            script = f"{stem}.{ext}"
+            rows.append(PriorShippedShape(
+                event=event, matcher=matcher, target=script,
+                command_key=hook_command_key(
+                    cmd_fmt.format(script=script, args=args)),
+                fields=(("timeout", old), ("type", "command")),
+                shipped="through v0.2.109",
+                retired_in="v0.2.110",
+                reason=why,
+                replacement=(
+                    f"the current template's {script} registration ({event}, "
+                    f"raised timeout)"
+                ),
+            ))
+    # The wait-guard Read handler keeps its `Read(*)` rule; only its timeout
+    # moves.
+    for ext, cmd_fmt in flavours:
+        script = f"wait-guard.{ext}"
+        rows.append(PriorShippedShape(
+            event="PreToolUse", matcher="Read", target=script,
+            command_key=hook_command_key(
+                cmd_fmt.format(script=script, args=" pretooluse")),
+            fields=(("if", "Read(*)"), ("timeout", 10), ("type", "command")),
+            shipped="v0.2.102–v0.2.109",
+            retired_in="v0.2.110",
+            reason="a guard whose kill lets the repeat it judges run",
+            replacement=(
+                f"the current template's {script} Read registration "
+                f"(same if rule, raised timeout)"
+            ),
+        ))
+    return tuple(rows)
+
+
 #: The table. One row per (event, matcher, script) shape VCO shipped and
 #: has since reshaped. ``tests/test_v02101_settings_reshape.py`` pins every
 #: row to BOTH settings templates: the template must still ship the script
 #: under the row's matcher (else the row is dead), and its shape must differ
 #: from the row (else there is nothing to reshape).
 PRIOR_SHIPPED_SHAPES: Tuple[PriorShippedShape, ...] = (
-    _v02101_reshape_rows() + _v02102_reshape_rows())
+    _v02101_reshape_rows() + _v02102_reshape_rows() + _v02110_reshape_rows())
 
 
 # ── MIGRATED matchers (v0.2.102 W5-D) ──────────────────────────────────────
@@ -1150,8 +1343,8 @@ def migrate_group_matcher(event: str, group: Any, template_matchers: Any) -> Opt
             continue
         idents = []
         for h in inner:
-            cmd = h.get("command") if isinstance(h, dict) else None
-            ident = vco_hook_script_identity(cmd) if isinstance(cmd, str) and cmd else None
+            cmd = hook_command_text(h) if isinstance(h, dict) else ""
+            ident = vco_hook_script_identity(h) if cmd else None
             if ident is None or ident not in row.targets:
                 idents = []
                 break
@@ -1289,7 +1482,7 @@ _HOOK_TOKEN_RE = re.compile(
 )
 
 
-def vco_hook_script_identity(command: str) -> Optional[str]:
+def vco_hook_script_identity(command: Any) -> Optional[str]:
     """Extract the canonical IDENTITY of a VCO-shipped hook command: the hook
     SCRIPT basename under `.claude/hooks/` (e.g. `ensure-containers.ps1`,
     `pre-tool-use.sh`), normalized across path-separator (`\\` vs `/`),
@@ -1338,7 +1531,7 @@ _ENV_PREFIX_RE = re.compile(
 _CONTROL_OP_RE = re.compile(r"(&&|\|\||;|\|)")
 
 
-def vco_hook_scripts_run(command: str) -> list[str]:
+def vco_hook_scripts_run(command: Any) -> list[str]:
     """Every ``.claude/hooks/<name>.{sh,ps1}`` script ``command`` actually
     RUNS — each one at an invocation anchor of the same walk as
     :func:`vco_hook_script_identity` (first token, after a control operator,
@@ -1351,13 +1544,14 @@ def vco_hook_scripts_run(command: str) -> list[str]:
     For REPORTING only (the duplicate-group "runs twice" warning, v0.2.106):
     unlike the identity, a wrapped form here does count, but no fold or
     rewrite decision may use this — a wrapped command is the user's."""
-    if not isinstance(command, str) or not command:
+    text = hook_command_text(command)
+    if not text:
         return []
     # Shell reading, not the identity's: quotes JOIN their neighbours
     # (``"$CLAUDE_PROJECT_DIR"/.claude/hooks/x.sh`` is one word), and a
     # control operator glued to a word (``notify-me; bash …``) still ends
     # the segment.
-    shellish = _CONTROL_OP_RE.sub(r" \1 ", command.replace('"', "").replace("'", ""))
+    shellish = _CONTROL_OP_RE.sub(r" \1 ", text.replace('"', "").replace("'", ""))
     stripped = _ENV_PREFIX_RE.sub(lambda m: m.group(1) + m.group(2), shellish)
     out: list[str] = []
     for tok in invoked_script_tokens(stripped):
@@ -1367,7 +1561,7 @@ def vco_hook_scripts_run(command: str) -> list[str]:
     return out
 
 
-def vco_hook_script_arguments(command: str) -> Optional[Tuple[str, ...]]:
+def vco_hook_script_arguments(command: Any) -> Optional[Tuple[str, ...]]:
     """The tokens that FOLLOW the invoked ``.claude/hooks/<name>.{sh,ps1}``
     script in ``command`` — its trailing ARGUMENTS — or ``None`` when the
     command invokes no such script at an anchor position.
@@ -1442,13 +1636,13 @@ def scrub_retired_registrations(user_hooks: dict) -> Tuple[dict, list]:
             kept_hooks: list = []
             dropped_any = False
             for h in entry["hooks"]:
-                cmd = h.get("command") if isinstance(h, dict) else None
+                cmd = hook_command_text(h) if isinstance(h, dict) else ""
                 match = None
-                if isinstance(cmd, str) and cmd:
+                if cmd:
                     _async = h.get("async") if isinstance(h, dict) else None
                     match = match_retired_registration(
                         event, cmd,
-                        hook_identity=vco_hook_script_identity(cmd),
+                        hook_identity=vco_hook_script_identity(h),
                         # SF-3: the scrub SEES the inner-hook dict, so the
                         # async-only rows get their positive evidence here.
                         is_async=None if not isinstance(_async, bool) else _async,
@@ -1851,10 +2045,10 @@ def _dispatcher_registration_present(project_folder: Any) -> bool:
         if not isinstance(group, dict):
             continue
         for h in group.get("hooks") or []:
-            cmd = h.get("command") if isinstance(h, dict) else None
-            if not isinstance(cmd, str) or not cmd:
+            cmd = hook_command_text(h) if isinstance(h, dict) else ""
+            if not cmd:
                 continue
-            if vco_hook_script_identity(cmd) in (
+            if vco_hook_script_identity(h) in (
                 "post-tool-use-async.sh", "post-tool-use-async.ps1",
             ):
                 return True

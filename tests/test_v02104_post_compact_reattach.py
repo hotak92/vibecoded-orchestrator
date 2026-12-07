@@ -35,6 +35,7 @@ import pytest
 
 from tests.common.pwsh import PWSH_BASE_FLAGS
 from vco_lib import compact_reattach as cr
+from vco_lib.hooks_settings import hook_command_text
 
 REPO = Path(__file__).resolve().parents[1]
 HOOKS = REPO / "templates" / "hooks"
@@ -601,7 +602,8 @@ def test_slow_scan_past_the_deadline_blocks(impl: str, tmp_path: Path):
 # budget − elapsed − 0.7 s (interpreter start + exit); under 0.2 s it skips
 # the spawn and blocks. Never an allow on exhaustion.
 
-_BUDGET_S = 3
+#: The registered pre-tool-use timeout (15 s since v0.2.110; 3 s before).
+_BUDGET_S = 15
 _MARGIN_S = 0.7
 
 
@@ -624,7 +626,7 @@ def test_hook_budget_matches_the_registered_timeout():
                                encoding="utf-8"))
         timeouts = [h.get("timeout")
                     for group in data["hooks"]["PreToolUse"]
-                    for h in group["hooks"] if hook in h["command"]]
+                    for h in group["hooks"] if hook in hook_command_text(h)]
         assert timeouts == [_BUDGET_S], (os_name, timeouts)
 
 
@@ -656,11 +658,12 @@ def test_registered_timeout_override_shrinks_the_deadline(tmp_path: Path):
 
 @pytest.mark.parametrize("impl", _SHELLS)
 @pytest.mark.parametrize("value,low,high", [
-    # Over-range: no error line on stderr, the 3 s default applies.
+    # Over-range: no error line on stderr, the registered default applies.
     ("99999999999999999999", 0.2, _BUDGET_S - _MARGIN_S),
     ("1000000", 0.2, _BUDGET_S - _MARGIN_S),
-    # Leading zero: read as DECIMAL 8 (bash would read `08` as a bad octal).
-    ("08", _BUDGET_S, 8 - _MARGIN_S),
+    # Leading zero: read as DECIMAL 8 (bash would read `08` as a bad octal;
+    # the high bound, under the 15 s default, proves the override applied).
+    ("08", 3, 8 - _MARGIN_S),
 ])
 def test_timeout_override_is_parsed_safely(impl: str, value: str, low: float,
                                            high: float, tmp_path: Path):
@@ -679,7 +682,7 @@ def test_timeout_override_is_parsed_safely(impl: str, value: str, low: float,
 
 def test_slow_prelude_hands_a_shorter_deadline(tmp_path: Path):
     # The payload decode (the hook's first python call) takes 1.2 s: the
-    # module may only get 3 − 1.2 − 0.7 = 1.1 s or less.
+    # module may only get budget − 1.2 − 0.7 s or less.
     proj = _project(tmp_path)
     f = _file(proj)
     t = _transcript(tmp_path, _boundary(), _attach("file", f))
@@ -696,15 +699,16 @@ def test_slow_prelude_hands_a_shorter_deadline(tmp_path: Path):
 def test_exhausted_budget_skips_the_check_and_blocks(impl: str,
                                                      tmp_path: Path):
     # The transcript WOULD answer "reattached", but nothing is left of the
-    # budget: bash — the payload decode took 2.2 s; pwsh (no python in its
-    # prelude) — the registered timeout is 1 s and the powershell start
+    # budget: bash — the payload decode took 2.2 s of a 3 s budget (pinned
+    # through the override since the registered timeout is 15 s); pwsh (no
+    # python in its prelude) — the timeout is 1 s and the powershell start
     # alone is over 0.1 s. No spawn, and the Write is blocked.
     proj = _project(tmp_path)
     f = _file(proj)
     t = _transcript(tmp_path, _boundary(), _attach("file", f))
     if impl == "sh":
         venv, log = _spy_venv(tmp_path, prelude_sleep=2.2)
-        env = {"VCT_VENV": str(venv)}
+        env = {"VCT_VENV": str(venv), "VCO_PRE_TOOL_USE_TIMEOUT_S": "3"}
     else:
         venv, log = _spy_venv(tmp_path)
         env = {"VCT_VENV": str(venv), "VCO_PRE_TOOL_USE_TIMEOUT_S": "1"}

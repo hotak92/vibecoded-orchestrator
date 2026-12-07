@@ -44,7 +44,7 @@ LIVE_SHAPE = (REPO_ROOT / "tests" / "fixtures" / "kg_reviewer"
 
 # v0.2.103 (owner ruling 2026-10-15): the fallback rungs are the comparable
 # NON-flash gateway models; the F-1 spelling rules are pinned on them.
-GLM = "claude-gw/glm-5.3[1m]"
+GLM = "claude-gw/glm-5.4[1m]"
 KIMI = "claude-gw/kimi/k3.1-pro[1m]"
 
 
@@ -129,14 +129,14 @@ DEEPSEEK = "claude-gw/qwen/deepseek-v4.1-flash-1017[1m]"
 
 @pytest.mark.parametrize("latched, expected", [
     (("kg_reviewer:claude-gw/kimi/k3.1-pro",), GLM),
-    (("kg_reviewer:claude-gw/kimi/k3.1-pro", "kg_reviewer:claude-gw/glm-5.3"),
+    (("kg_reviewer:claude-gw/kimi/k3.1-pro", "kg_reviewer:claude-gw/glm-5.4"),
      DEEPSEEK),
-    (("kg_reviewer:claude-gw/kimi/k3.1-pro", "kg_reviewer:claude-gw/glm-5.3",
+    (("kg_reviewer:claude-gw/kimi/k3.1-pro", "kg_reviewer:claude-gw/glm-5.4",
       "kg_reviewer:claude-gw/qwen/deepseek-v4.1-flash-1017"), None),
 ])
 def test_f1_owner_order_walks_the_namespaced_rungs(
         chain, monkeypatch, latched, expected):
-    """Kimi K3.1 Pro first (owner 2026-11-24), then GLM-5.3, then DeepSeek;
+    """Kimi K3.1 Pro first (owner 2026-11-24), then GLM-5.4, then DeepSeek;
     with all latched the walk skips."""
     rig = _Rig(chain, monkeypatch, catalogue=_live_ids())
     rig.latch("kg_reviewer:haiku")
@@ -155,9 +155,9 @@ def test_f1_plain_spelling_is_matched_and_1m_row_preferred(chain,
     (WINDOW_ROWS_BOTH minus the 1M row) still serves the rung; with both
     spellings listed the ``[1m]`` row — the shipped agents' form — wins."""
     rig = _Rig(chain, monkeypatch, catalogue=frozenset(
-        {"claude-gw/glm-5.3"}))
+        {"claude-gw/glm-5.4"}))
     rig.latch("kg_reviewer:haiku")
-    assert rig.decide()["model"] == "claude-gw/glm-5.3"
+    assert rig.decide()["model"] == "claude-gw/glm-5.4"
     rig2 = _Rig(chain, monkeypatch, catalogue=frozenset(
         {"claude-gw/kimi/k3.1-pro", KIMI}))
     rig2.latch("kg_reviewer:haiku")
@@ -187,12 +187,93 @@ def test_f1_rung_ids_derive_from_model_router_and_match_shipped_agents(
         if m:
             agent_models.add(m.group(1))
     rungs = chain.gateway_rungs()
-    assert rungs == ("claude-gw/kimi/k3.1-pro", "claude-gw/glm-5.3", "claude-gw/qwen/deepseek-v4.1-flash-1017")
+    assert rungs == ("claude-gw/kimi/k3.1-pro", "claude-gw/glm-5.4", "claude-gw/qwen/deepseek-v4.1-flash-1017")
     for (vendor_id, bare), rung in zip(chain.GATEWAY_RUNG_MODELS, rungs):
         vendor = VENDORS[vendor_id]
         assert bare in (vendor.verified_ids or ()) + (vendor.static_ids or ()), (
             vendor_id, bare)
         assert with_1m(rung) in agent_models, (rung, sorted(agent_models))
+
+
+def _default_catalogue_ids(vendor) -> frozenset:
+    """What ``GET /v1/models`` lists for ``vendor`` under the gateway's
+    DEFAULT catalogue settings (latest-only, ``[1m]`` rows only), built by
+    the real ``CatalogService.union`` — never by the chain's own spelling.
+
+    The upstream is answered with the gateway's own fallback list for the
+    vendor: the row's ``static_ids``, else its block of the shipped
+    snapshot. That list carries every generation the row knows, so the
+    default filter's "newest of each family" rule runs for real: a rung
+    whose newer family member is on the list is not listed."""
+    import asyncio
+
+    from model_router import catalog as cat
+    from model_router.context_table import load_seed
+    from model_router.vendors import ANTHROPIC_FAMILY
+    from tests.common.hosts import in_domain, url_host
+
+    listed = tuple(vendor.static_ids) or tuple(
+        entry.id for entry in cat._load_static()[vendor.vendor_id])  # noqa: SLF001
+
+    async def fetch(url, headers):
+        if in_domain(url_host(url), "anthropic.com"):
+            return {"data": []}
+        return {"data": [{"id": model_id} for model_id in listed]}
+
+    async def vendor_key(_vendor):
+        return "key"
+
+    service = cat.CatalogService(
+        vendors={vendor.vendor_id: vendor},
+        anthropic=ANTHROPIC_FAMILY,
+        fetch_json=fetch,
+        oauth_token=lambda: "tok",
+        vendor_key=vendor_key,
+        live_ttl_s=3600,
+        static_ttl_s=60,
+        clock=lambda: 100.0,
+    )
+    union = asyncio.run(service.union(table=load_seed()))
+    return frozenset(entry.id for entry in union.entries)
+
+
+def test_f1_every_rung_is_published_by_the_default_catalogue(chain):
+    """v0.2.110 fix round (M-1, HIGH): a rung is only ever chosen when the
+    gateway's catalogue LISTS it, so a rung id the DEFAULT latest-only
+    filter withholds is a rung that silently dies on every default install.
+    That is how the z.ai rung broke: glm-5.4 was published and hid glm-5.3
+    (same family) from ``/v1/models``, and the reviewer logged "not served
+    by the gateway catalogue — skipped" on every run. The invariant: every
+    rung is published under the default settings, with no knob changed."""
+    from model_router.vendors import VENDORS
+
+    dead = []
+    for (vendor_id, bare), rung in zip(chain.GATEWAY_RUNG_MODELS,
+                                       chain.gateway_rungs()):
+        ids = _default_catalogue_ids(VENDORS[vendor_id])
+        if chain._served_id(rung, ids) is None:  # noqa: SLF001
+            dead.append((vendor_id, bare, rung, sorted(ids)))
+    assert not dead, (
+        "ladder rung(s) the default latest-only catalogue does not publish "
+        f"(vendor, bare, rung, listed ids): {dead}")
+
+
+def test_f1_default_catalogue_walk_reaches_the_glm_rung(chain, monkeypatch):
+    """The same invariant end to end: with the catalogue every vendor
+    publishes by default, latching the chosen model and the Kimi rung must
+    land on the GLM rung — not skip past it to DeepSeek."""
+    from model_router.vendors import VENDORS
+
+    catalogue = frozenset().union(*(
+        _default_catalogue_ids(VENDORS[vendor_id])
+        for vendor_id, _bare in chain.GATEWAY_RUNG_MODELS))
+    rig = _Rig(chain, monkeypatch, catalogue=catalogue)
+    rig.latch("kg_reviewer:haiku")
+    rig.latch("kg_reviewer:claude-gw/kimi/k3.1-pro")
+    d = rig.decide()
+    assert d["model"] == "claude-gw/glm-5.4[1m]", (d, rig.lines)
+    assert not any("not served by the gateway catalogue" in ln
+                   for ln in rig.lines), rig.lines
 
 
 class _LiveShapeGateway(http.server.BaseHTTPRequestHandler):

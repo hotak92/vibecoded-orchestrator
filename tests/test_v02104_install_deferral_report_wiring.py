@@ -149,10 +149,12 @@ def _drive_main_to_7b(monkeypatch, tmp_path):
     # The seed half of the chain: pretend the seed succeeded (SEEDED maps
     # from any non-sentinel return).
     monkeypatch.setattr(install, "_seed_weaviate", lambda *a, **k: None)
-    # Stop right after the seed phase: the first step gated on success.
+    # Stop right after the seed phase. v0.2.110 P4 moved the schema-migration
+    # step (7d) to AFTER the hub step, so the first step after the 7b chain in
+    # this block is now `_verify_service_endpoints` — halt there.
     def _halt(_report):
         raise _Stop7b()
-    monkeypatch.setattr(install, "_run_schema_migration_scripts", _halt)
+    monkeypatch.setattr(install, "_verify_service_endpoints", _halt)
 
     # The Weaviate layer under the REAL _ensure_collections: one POPULATED
     # case-sibling of the root's folder-derived class (same fake shape as

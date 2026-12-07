@@ -225,6 +225,23 @@ EXTRACTOR_GENERATION_BUMPS: tuple[str, ...] = (
 #: is answered by appending every release, and appending charges every project
 #: with a graph one forced re-walk. Recording a non-bump costs users nothing.
 EXTRACTOR_GENERATION_NON_BUMPS: dict[str, str] = {
+    "0.2.110": (
+        "No extraction-semantics change. `git diff v0.2.109..HEAD` touches no "
+        "file of the extractor surface (analyze_code_graph.py, codegraph_* "
+        "including codegraph_defs, weaviate_mcp/{chunking,code_truncation}.py, "
+        "schema_versions.py): 0 lines. The only weaviate_mcp changes are "
+        "server.py (+5/-2, re-exporting the KG query-tier helpers) and "
+        "kg_query_core.py (+55, the Arctic retrieval-tier thresholds + "
+        "count_discarded) — the SEARCH/read path (#423 startup scan), not what "
+        "a walk extracts (same shape as the 0.2.104 entry's MCP-server case). "
+        "The cycle is the launcher GUI redesign + follow-up, the Windows hook "
+        "exec-form + keychain unlock, the installer items, the WebView2 cache "
+        "cap, zip-install→git checkout, the 30-day telemetry retention, the "
+        "rl_reranker torch 2.11 bump, the vendor-lane effort-medium switch and "
+        "docs/privacy — none an extraction rule. _CHUNKER_REVISION unchanged at "
+        "v0.2.106.1; CODEGRAPH_EMBED_REVISION unchanged at 2; "
+        "CODEGRAPH_COLLECTION_SCHEMA_VERSION unchanged at 9."
+    ),
     "0.2.95": (
         "No extraction-semantics change. `git diff v0.2.94..HEAD` across the "
         "extractor surface (analyze_code_graph.py, codegraph_{guards,"

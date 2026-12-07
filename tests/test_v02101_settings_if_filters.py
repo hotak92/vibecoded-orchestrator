@@ -5,12 +5,12 @@ registrations for the Wave-2 surfaces.
 
 Asserts, on BOTH ``templates/settings.json.{linux,windows}.template``:
 
-* the Bash PreToolUse entry is the §C1 ``if``-filtered group (one handler
-  per rule, ``timeout`` 10) — a non-matching MECHANICAL command spawns
-  nothing (probe-verified 2026-10-05,
-  ``reviews/V02101-INJECTION-KICKOFF-PROBES-2026-10-05.md``) — and its rule
-  set is EXACTLY the classifier's READ/SEARCH verb tables
-  (:class:`TestIfRulesMatchClassifier`, review S1);
+* the Bash PreToolUse entry is ONE handler (``timeout`` 10, no ``if``) —
+  v0.2.101–v0.2.109 shipped the §C1 ``if``-filtered group (one handler per
+  verb rule), and Claude Code started one process per matching rule; the
+  zero-Python prefilter now lives in the hook
+  (``tests/test_v02110_hook_prefilter.py`` pins it against the classifier's
+  verb tables, both directions);
 * Read gets a NEW PostToolUse registration (``read-context-inject``, no
   ``if`` — §C2) with ``timeout`` 10, ABOVE the router's 6 s inner budget
   (``VCO_INJECT_BUDGET_S``; the kickoff probe's root cause was a 3 s settings timeout under a 4 s
@@ -39,60 +39,8 @@ TEMPLATES = REPO_ROOT / "templates"
 LINUX = TEMPLATES / "settings.json.linux.template"
 WINDOWS = TEMPLATES / "settings.json.windows.template"
 
-#: §C1 verbatim (probe 1 verified every rule class matches on the live
-#: harness, pipelines and ``git  show`` double-space included). The tenth
-#: rule, ``Bash(git log*)``, is the wave-2 GLM review's SF-3: the classifier
-#: reads ``git log`` as READ, but without the rule that branch was
-#: unreachable from the bash surface and long ``git log`` commands lost
-#: their pre_bash outcome events. The last eleven are the v0.2.101 Opus
-#: branch review's S1: every remaining verb of the classifier's READ/SEARCH
-#: tables (less/more/diff/bat/nl/awk, ag/ack/egrep/fgrep, git blame) — the
-#: set equality with the classifier is pinned by TestIfRulesMatchClassifier.
-#: v0.2.102 (S16-8 production wiring): the write/chain-side rules the
-#: classifier's new branches need. ``perl``/``ruby`` are the grouped
-#: in-place-edit shapes (R1), ``tee``/``cp``/``mv`` the overwrite shapes the
-#: classifier has always classified EDIT, and ``cd`` exists for the R4
-#: chain re-rooting — ``cd dir && cat f`` starts with ``cd``, so without
-#: the rule the read behind it never reached the classifier either.
-#: Appended after the 21 read/search rules, brief order. W6-Z3:
-#: ``echo``/``printf`` follow — ``echo x > f`` / ``printf … > f`` are the
-#: commonest Bash writes, and the classifier always read them EDIT, but no
-#: rule started with their verb, so the CHANGELOG's "same pre-tool injection
-#: as the tool-call equivalents" was false for exactly that shape.
-V02102_RULES = [
-    "Bash(perl *)",
-    "Bash(ruby *)",
-    "Bash(cd *)",
-    "Bash(tee *)",
-    "Bash(cp *)",
-    "Bash(mv *)",
-    "Bash(echo *)",
-    "Bash(printf *)",
-]
 
-C1_IF_RULES = [
-    "Bash(cat *)",
-    "Bash(head *)",
-    "Bash(tail *)",
-    "Bash(sed *)",
-    "Bash(grep *)",
-    "Bash(rg *)",
-    "Bash(git show*)",
-    "Bash(git grep*)",
-    "Bash(git diff*)",
-    "Bash(git log*)",
-    "Bash(less *)",
-    "Bash(more *)",
-    "Bash(diff *)",
-    "Bash(bat *)",
-    "Bash(nl *)",
-    "Bash(awk *)",
-    "Bash(ag *)",
-    "Bash(ack *)",
-    "Bash(egrep *)",
-    "Bash(fgrep *)",
-    "Bash(git blame*)",
-]
+from vco_lib.hooks_settings import hook_command_text  # noqa: E402
 
 
 def _load(path: Path) -> dict:
@@ -107,8 +55,9 @@ def _hook_basenames(entry: dict) -> list[str]:
     """The hook FILE basenames a group registers, in order."""
     out = []
     for h in entry.get("hooks", []):
-        m = re.search(r"([A-Za-z0-9_-]+\.(?:sh|ps1))", h.get("command", ""))
-        out.append(m.group(1) if m else h.get("command", ""))
+        cmd = hook_command_text(h)
+        m = re.search(r"([A-Za-z0-9_-]+\.(?:sh|ps1))", cmd)
+        out.append(m.group(1) if m else cmd)
     return out
 
 
@@ -126,49 +75,34 @@ class TestSettingsRegistrations:
     def test_templates_parse_as_json(self, tpl: Path) -> None:
         _load(tpl)  # red on the base tree: raises or assertions below fail
 
-    # --- §C1: the Bash if-group -------------------------------------------
+    # --- §C1: the Bash registration (ONE handler since v0.2.110) ----------
 
-    def test_bash_pretooluse_is_the_c1_if_group(self, tpl: Path) -> None:
+    def test_bash_pretooluse_is_one_handler(self, tpl: Path) -> None:
+        """v0.2.110: the §C1 if-group (one handler per verb rule) became ONE
+        handler with no `if` — Claude Code started one process per matching
+        rule. The zero-Python prefilter moved into the hook itself
+        (_lib/command-prefilter.{sh,ps1}, pinned by
+        tests/test_v02110_hook_prefilter.py)."""
         doc = _load(tpl)
-        # v0.2.102 W5-D: the group matches Bash|PowerShell; its Bash rules
-        # come first, unchanged (the PowerShell twins are pinned in
-        # tests/test_v02102_powershell_hooks.py).
-        groups = [g for g in _groups(doc, "PreToolUse")
-                  if g.get("matcher") == "Bash|PowerShell"
-                  and any("pre-bash-context-inject" in h for h in _hook_basenames(g))]
-        assert len(groups) == 1, "exactly one Bash group hosts pre-bash-context-inject"
-        hooks = groups[0]["hooks"]
-        assert [h.get("if") for h in hooks
-                if h.get("if", "").startswith("Bash(")] == C1_IF_RULES + V02102_RULES, (
-            "the §C1 if-rules must be one handler per rule, in plan order")
-        for h in hooks:
-            # SF-1 (wave-2 GLM review): 10, not 8 — at review time the
-            # router's inner budget default was ALSO 8 s, so an 8 s harness
-            # timeout re-created the §9 root cause (cold run = startup +
-            # budget > timeout → harness kill → silently lost injection +
-            # lost state/RL-event writes). The budget is now 6 s
-            # (VCO_INJECT_BUDGET_S) and every injection surface sits ABOVE
-            # it with startup headroom: the ROUTER decides when to stop,
-            # never the harness.
-            assert h.get("timeout") == 10, (
-                "the §C1 group must sit ABOVE the router's 6 s inner budget "
-                "plus interpreter startup")
-            assert h.get("type") == "command"
-            assert "pre-bash-context-inject" in h["command"]
-            # The zero-spawn prefilter is the point: an `if`-less handler
-            # would spawn on every MECHANICAL command.
-            assert h.get("if"), "every handler in the group carries an if rule"
+        hooks = [h for g in _groups(doc, "PreToolUse")
+                 if g.get("matcher") == "Bash|PowerShell"
+                 for h in g["hooks"]
+                 if "pre-bash-context-inject" in hook_command_text(h)]
+        assert len(hooks) == 1, "pre-bash-context-inject is registered once"
+        (h,) = hooks
+        # SF-1 (wave-2 GLM review): 10, ABOVE the router's 6 s inner budget
+        # (VCO_INJECT_BUDGET_S) plus startup: the ROUTER decides when to
+        # stop, never the harness.
+        assert h.get("timeout") == 10
+        assert h.get("type") == "command"
+        assert "if" not in h, "an if rule per verb is what started N processes"
 
-    def test_no_ifless_bash_inject_handler_survives(self, tpl: Path) -> None:
-        """The OLD single no-`if` pre-bash entry must be GONE — keeping it
-        alongside the group would double-spawn every matching command."""
+    def test_pre_bash_is_registered_nowhere_else(self, tpl: Path) -> None:
         doc = _load(tpl)
-        for g in _groups(doc, "PreToolUse"):
-            if g.get("matcher") not in ("Bash", "Bash|PowerShell"):
-                continue
-            for h in g["hooks"]:
-                if "pre-bash-context-inject" in h.get("command", ""):
-                    assert h.get("if"), "every pre-bash handler carries an if rule"
+        n = sum(1 for groups in doc.get("hooks", {}).values() for g in groups
+                for h in g["hooks"]
+                if "pre-bash-context-inject" in hook_command_text(h))
+        assert n == 1
 
     # --- §C2: Read on PostToolUse -----------------------------------------
 
@@ -245,8 +179,8 @@ class TestSettingsRegistrations:
         assert m, "router budget default not found"
         budget = float(m.group(1))
         #: The router-spawning surfaces only — `diff-context-inject`
-        #: (UserPromptSubmit, timeout 3) is a legacy hook that never runs the
-        #: router and is deliberately out of scope.
+        #: (UserPromptSubmit) is a legacy hook that never runs the router and
+        #: is deliberately out of scope.
         router_hooks = ("pre-bash-context-inject", "pre-edit-context-inject",
                         "pre-write-context-inject", "read-context-inject",
                         "grep-context-inject", "agent-brief-kg-inject")
@@ -255,31 +189,26 @@ class TestSettingsRegistrations:
         for event, groups in doc.get("hooks", {}).items():
             for g in groups:
                 for h in g.get("hooks", []):
-                    cmd = h.get("command", "")
+                    cmd = hook_command_text(h)
                     if any(name in cmd for name in router_hooks):
                         seen += 1
                         assert h.get("timeout", 0) > budget, (
                             f"{event}/{g.get('matcher')}: injection hook at "
                             f"timeout {h.get('timeout')} is not above the "
                             f"router's {budget} s inner budget (SF-1)")
-        assert seen >= 10, "the sweep must cover the whole §C1 group"
+        assert seen >= len(router_hooks), "the sweep must cover every surface"
 
-    # --- SF-3 (wave-2 review): the git-log rule ------------------------------
+    # --- SF-3 (wave-2 review): the git-log word ------------------------------
 
-    def test_git_log_rule_present(self, tpl: Path) -> None:
-        """The classifier reads `git log` as READ intent; without this rule
+    def test_git_log_reaches_the_hook(self, tpl: Path) -> None:
+        """The classifier reads `git log` as READ intent; without a way in,
         that branch was unreachable and long `git log` commands produced no
-        bash_task state file / pre_bash outcome event (the RL corpus silently
-        lost rows vs the pre-redesign 500-char regime)."""
-        doc = _load(tpl)
-        groups = [g for g in _groups(doc, "PreToolUse")
-                  if g.get("matcher") == "Bash|PowerShell"
-                  and any("pre-bash-context-inject" in n
-                          for n in _hook_basenames(g))]
-        assert groups, "the §C1 bash group is missing"
-        rules = [h.get("if") for g in groups for h in g["hooks"]]
-        assert "Bash(git log*)" in rules, (
-            "SF-3: the git-log READ branch needs its zero-spawn prefilter rule")
+        bash_task state file / pre_bash outcome event. v0.2.110: the way in
+        is the prefilter table (was the `Bash(git log*)` if rule)."""
+        from vco_lib.hook_prefilter import may_match, spellings_by_hook
+        words = spellings_by_hook()["pre-bash-context-inject"]
+        assert "git log*" in words
+        assert may_match(words, "git log --oneline -5")
 
     # --- §C5: the SubagentStart snapshot hook stays registered -------------
 
@@ -295,92 +224,10 @@ class TestSettingsRegistrations:
         assert any("subagent-start-kg-inject" in n for n in names)
 
 
-def _bash_group_rules(doc: dict) -> list[str]:
-    """The Bash `if` rules of the pre-bash-context-inject group(s), in order
-    (v0.2.102 W5-D: the group matches Bash|PowerShell; its PowerShell twin
-    rules are locked by tests/test_v02102_powershell_hooks.py)."""
-    return [h.get("if") for g in _groups(doc, "PreToolUse")
-            if g.get("matcher") == "Bash|PowerShell"
-            for h in g.get("hooks", [])
-            if "pre-bash-context-inject" in h.get("command", "")
-            and h.get("if", "").startswith("Bash(")]
-
-
-def _classifier_rule_set() -> set[str]:
-    """The rule set the classifier's verb tables imply — the ONE source.
-
-    A plain verb ``v`` → ``Bash(v *)`` (the space is the word boundary:
-    ``Bash(ag *)`` must not match ``agent``); a git subcommand ``s`` →
-    ``Bash(git s*)`` (the §C1 git-rule family, probe-verified incl. double
-    spaces between ``git`` and the subcommand)."""
-    from vco_lib import inject_intent as ii
-    plain = (ii._READ_VERBS | ii._SEARCH_VERBS
-             | ii._EDIT_RULE_VERBS | ii._CHAIN_RULE_VERBS)
-    git = ii._GIT_READ_SUBS | ii._GIT_SEARCH_SUBS
-    return {f"Bash({v} *)" for v in plain} | {f"Bash(git {s}*)" for s in git}
-
-
-@pytest.mark.parametrize("tpl", [LINUX, WINDOWS], ids=["linux", "windows"])
-class TestIfRulesMatchClassifier:
-    """v0.2.101 Opus branch review S1 — two tables for one concern.
-
-    The harness spawns pre-bash-context-inject ONLY for a command matching
-    one of the group's `if` rules, so the rule list IS the reachable part of
-    the classifier. A classifier verb without a rule is a dead branch on a
-    fresh install (``git blame`` / ``ag`` classified READ/SEARCH but never
-    spawned); a rule without a verb spawns a hook that can only answer
-    MECHANICAL. JSON cannot import Python, so this is the cross-language
-    rule (C) lock: data in ``vco_lib/inject_intent.py`` (with a must-match
-    comment), the templates pinned to it in BOTH directions."""
-
-    def test_rule_set_equals_classifier_verb_tables(self, tpl: Path) -> None:
-        rules = _bash_group_rules(_load(tpl))
-        assert len(rules) == len(set(rules)), f"duplicate if rules: {rules}"
-        expected = _classifier_rule_set()
-        missing = sorted(expected - set(rules))
-        extra = sorted(set(rules) - expected)
-        assert not missing, (
-            f"classifier verbs with NO if rule (dead branch on fresh "
-            f"installs): {missing}")
-        assert not extra, (
-            f"if rules with NO classifier verb (spawn that can only answer "
-            f"MECHANICAL): {extra}")
-
-    def test_every_rule_reaches_a_live_classifier_branch(self, tpl: Path) -> None:
-        """Behavioural half: a representative command for each rule
-        classifies READ, SEARCH or EDIT — the rule names a branch that
-        answers (v0.2.102: the write-side rules answer EDIT, and ``cd``
-        answers through the chain it unlocks)."""
-        from vco_lib.inject_intent import classify_bash
-        edit_samples = {
-            "perl": 'perl -pi -e "s/a/b/" vco_lib/packs.py',
-            "ruby": "ruby -pi -e g vco_lib/packs.py",
-            "tee": "tee vco_lib/packs.py",
-            "cp": "cp vco_lib/packs.py /tmp/packs.py",
-            "mv": "mv vco_lib/packs.py /tmp/packs.py",
-            "echo": "echo 'x = 1' > vco_lib/packs.py",
-            "printf": "printf 'x = 1\\n' >> vco_lib/packs.py",
-        }
-        for rule in _bash_group_rules(_load(tpl)):
-            m = re.fullmatch(r"Bash\((git \w+|\w+)\*?(?: \*)?\)", rule)
-            assert m, f"unexpected rule shape {rule!r}"
-            verb = m.group(1)
-            if verb in edit_samples:
-                sample, want = edit_samples[verb], ("EDIT",)
-            elif verb == "cd":
-                # `cd` ALONE is MECHANICAL (pinned below) — the rule buys the
-                # chain: `cd dir && cat f` re-roots and classifies READ.
-                sample, want = "cd vco_lib && cat packs.py", ("READ",)
-            else:
-                sample = (f"{verb} build_parser" if verb in
-                          ("grep", "rg", "ag", "ack", "egrep", "fgrep",
-                           "git grep")
-                          else f"{verb} vco_lib/packs.py")
-                want = ("READ", "SEARCH")
-            intent = classify_bash(sample).intent
-            assert intent in want, (
-                f"{rule!r}: sample {sample!r} classifies {intent!r}")
-
+# v0.2.110: TestIfRulesMatchClassifier (the if rules == the classifier's verb
+# tables, both directions) is superseded by
+# tests/test_v02110_hook_prefilter.py::test_every_classifier_verb_reaches_the_table_and_back
+# — the verbs now live in the committed prefilter table, not in if rules.
 
 
 @pytest.mark.parametrize("tpl", [LINUX, WINDOWS], ids=["linux", "windows"])
@@ -391,20 +238,20 @@ class TestIfRulesMatchClassifier:
 ])
 def test_redirect_writes_reach_the_hook(tpl: Path, cmd: str) -> None:
     """W6-Z3: a redirect write that STARTS with ``echo``/``printf`` — the
-    commonest Bash write — is matched by an ``if`` rule (a ``Bash(v *)``
-    prefix glob) AND classifies EDIT, so the hook spawns and answers."""
+    commonest Bash write — passes the hook's prefilter (v0.2.110; was an
+    ``if`` rule) AND classifies EDIT, so the hook runs and answers."""
+    from vco_lib.hook_prefilter import may_match, spellings_by_hook
     from vco_lib.inject_intent import classify_bash
-    rules = _bash_group_rules(_load(tpl))
-    verbs = [m.group(1) for r in rules
-             if (m := re.fullmatch(r"Bash\((\w+) \*\)", r))]
-    assert any(cmd.startswith(v + " ") for v in verbs), (cmd, rules)
+    assert any("pre-bash-context-inject" in hook_command_text(h)
+               for g in _groups(_load(tpl), "PreToolUse") for h in g["hooks"])
+    assert may_match(spellings_by_hook()["pre-bash-context-inject"], cmd)
     assert classify_bash(cmd).intent == "EDIT"
 
 
 @pytest.mark.parametrize("cmd", ["echo hi", "printf 'done\\n'", "echo $PATH",
                                  "echo hi > /dev/null", "echo hi 2>&1"])
 def test_echo_printf_without_a_file_target_stay_mechanical(cmd: str) -> None:
-    """The ``Bash(echo *)`` / ``Bash(printf *)`` rules spawn the hook for
+    """The ``echo`` / ``printf`` prefilter words let the hook run for
     every echo, but one with no file target classifies MECHANICAL — no
     query, no producer spawn, no injection (the same contract as ``cd``)."""
     from vco_lib.inject_intent import classify_bash
@@ -412,7 +259,7 @@ def test_echo_printf_without_a_file_target_stay_mechanical(cmd: str) -> None:
     assert bi.intent == "MECHANICAL" and not bi.targets, bi
 
 def test_cd_rule_stays_cheap_cd_alone_is_mechanical() -> None:
-    """The ``Bash(cd *)`` rule must not turn navigation into injection:
+    """The ``cd`` prefilter word must not turn navigation into injection:
     ``cd /tmp && ls`` has no read/edit/search segment, classifies
     MECHANICAL and produces no query, no producer spawn, no RL event —
     the router's contract for MECHANICAL commands."""

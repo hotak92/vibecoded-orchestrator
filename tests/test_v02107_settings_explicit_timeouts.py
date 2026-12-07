@@ -41,10 +41,12 @@ def test_every_registration_has_a_timeout(os_name):
 
 @pytest.mark.parametrize("os_name", sorted(TEMPLATES))
 def test_the_never_kill_hooks_state_the_harness_default(os_name):
+    from vco_lib.hooks_settings import hook_command_text
+
     doc = json.loads(TEMPLATES[os_name].read_text(encoding="utf-8"))
     seen = 0
     for _e, h in _handlers(doc):
-        stem = h["command"].rstrip('"\\').rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        stem = hook_command_text(h).rstrip('"\\').rsplit("/", 1)[-1].rsplit(".", 1)[0]
         if stem in LONG:
             seen += 1
             assert h["timeout"] == 600, (stem, h)

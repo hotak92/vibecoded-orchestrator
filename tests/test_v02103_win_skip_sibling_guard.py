@@ -120,7 +120,12 @@ SAME_TEST_PS1 = "this test's [ps1] param"
 #: 196 -> 197 (v0.2.107 fix round): tests/test_v02107_fixcg_codegraph.py skips
 #:   the checkout-lock pid-reuse test off Linux — it reads a process start token
 #:   from /proc, a Linux-only primitive with no .ps1 sibling to name.
-NON_CONVENTION_BASELINE = 197
+#: 197 -> 198 (v0.2.110 HOOKEXEC): tests/test_v02110_hook_prefilter.py skips its
+#:   ``unreadable`` table case off non-root POSIX — it ``chmod 000``s the table
+#:   to prove fail-open, a mode-bit primitive that has no effect on Windows; the
+#:   prefilter's ps1 reader is covered by the same test's ``ps1`` param (which
+#:   runs on Windows), so there is no sibling to name for the skip.
+NON_CONVENTION_BASELINE = 198
 
 
 # -- which conditions skip on Windows --------------------------------------

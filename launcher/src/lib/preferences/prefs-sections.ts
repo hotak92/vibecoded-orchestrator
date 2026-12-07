@@ -38,6 +38,17 @@ const GROUPS: readonly PrefsSectionGroup[] = [
     ],
   },
   {
+    // Owner decision 2026-12-06: the telemetry consent and the installed
+    // binary version used to be reachable only with Advanced settings on (in
+    // "Local data collection" and "This computer → About"). They are basic
+    // user-facing facts, so this group is NOT advanced and the section is
+    // always listed.
+    label: 'Privacy',
+    items: [
+      { id: 'privacy', label: 'Privacy & telemetry', keywords: ['telemetry', 'consent', 'upload', 'version', 'installed'] },
+    ],
+  },
+  {
     label: 'Other AI providers',
     help: 'providers',
     items: [{ id: 'providers', label: 'Model providers', keywords: ['gateway', 'glm', 'qwen', 'zai'] }],

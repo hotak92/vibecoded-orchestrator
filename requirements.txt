@@ -80,7 +80,7 @@ sentence-transformers>=5.4.1
 # only sanctioned lift path is a deliberate embedder refresh (model
 # swap), not a pin bump.
 transformers>=4.40.0,<4.50.0
-# PyTorch (BSD-3-Clause) — for RL pipeline (Pro) and code embeddings (CPU fallback)
+# PyTorch (BSD-3-Clause) — for RL pipeline (included RL module) and code embeddings (CPU fallback)
 # NOTE: torch>=2.11 ships CUDA 13.0 wheels by default on PyPI. Users with
 # CUDA 12.x drivers, Volta/Pascal/Maxwell GPUs, or CPU-only systems should
 # pre-install a compatible torch wheel:

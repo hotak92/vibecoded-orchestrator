@@ -516,6 +516,14 @@ def test_no_free_slot_skips_uncached_legs_without_caching_or_warming(
         return real_run_legs(legs, leg_timeout_s=leg_timeout_s)
 
     monkeypatch.setattr(router._hds, "run_legs", spy)
+    slot_calls: list = []
+    real_query_slot = router._query_slot
+
+    def spy_slot(wait_s=None):
+        slot_calls.append(wait_s)
+        return real_query_slot(wait_s)
+
+    monkeypatch.setattr(router, "_query_slot", spy_slot)
     root = tmp_path / "proj"
     (root / ".claude" / "state").mkdir(parents=True)
 
@@ -537,9 +545,11 @@ def test_no_free_slot_skips_uncached_legs_without_caching_or_warming(
         assert router.cache_get(str(root), router.cache_key("kgi", "prompt", "busy", "3", "p")) is None
         # Leave-alone: a cache hit needs no slot and is served while both are held.
         router.cache_put(str(root), router.cache_key("kgi", "prompt", "hit", "3", "p"), "KG: Hit\n")
-        started = time.monotonic()
+        slot_calls_before = len(slot_calls)
         kg, _cg = router._run_legs(plan("hit"), "s", "p", str(root), "", time.monotonic() + 5)
-        assert kg == "KG: Hit\n" and time.monotonic() - started < 0.25
+        # A cache hit is served without acquiring or waiting for a query slot:
+        # structural proof, immune to machine load (replaces a flaky wall-clock < 0.25).
+        assert kg == "KG: Hit\n" and len(slot_calls) == slot_calls_before
     # Leave-alone: a free slot → the leg runs.
     kg, _cg = router._run_legs(plan("busy"), "s", "p", str(root), "", time.monotonic() + 5)
     assert ran == [["kg"]] and "KG: X" in kg

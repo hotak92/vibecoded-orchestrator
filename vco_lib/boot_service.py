@@ -380,6 +380,31 @@ def launchd_plist_path(spec: BootServiceSpec, home: Optional[Path] = None) -> Pa
     )
 
 
+#: macOS privacy (TCC) protected top-level folders. `launchd` cannot execute a
+#: LaunchAgent whose program/working dir is inside one unless the user grants
+#: Full Disk Access — the job exits 126.
+MACOS_TCC_PROTECTED_DIRS: tuple[str, ...] = ("Documents", "Desktop", "Downloads")
+
+
+def macos_protected_install_dir(path, home: Optional[Path] = None) -> Optional[str]:
+    """The TCC-protected folder *path* lives under, else ``None``.
+
+    Returns ``"Documents"`` / ``"Desktop"`` / ``"Downloads"`` when *path* is at
+    or below ``<home>/<folder>`` (v0.2.110 P2: a LaunchAgent for such an
+    install fails with exit 126). ``home`` is injectable for tests.
+    """
+    try:
+        root = Path(home or user_home()).resolve()
+        target = Path(path).resolve()
+    except OSError:
+        return None
+    for folder in MACOS_TCC_PROTECTED_DIRS:
+        protected = root / folder
+        if target == protected or protected in target.parents:
+            return folder
+    return None
+
+
 def linux_log_file(spec: BootServiceSpec, home: Optional[Path] = None) -> Path:
     if spec.log_file is not None:
         return spec.log_file

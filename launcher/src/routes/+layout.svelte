@@ -86,6 +86,8 @@
   import ProjectSetupBanner from '$lib/components/ProjectSetupBanner.svelte';
   // v0.2.100: interrupted-project-move banner (`list_live_project_moves_v2`).
   import ProjectMoveBanner from '$lib/components/ProjectMoveBanner.svelte';
+  // v0.2.110: locked-keychain banner + Unlock keychain button.
+  import KeychainLockBanner from '$lib/components/KeychainLockBanner.svelte';
   // PR-8 (v0.2.11 / 2026-05-15): one-time legacy-collection notice. Auto-
   // shown when (a) Weaviate has at least one ClaudeOrchestrator_<Suffix>
   // class with objects AND (b) at least one user project has a different
@@ -474,6 +476,10 @@
     <div class="shell-banners">
       <ProjectSetupBanner />
       <ProjectMoveBanner />
+      <!-- v0.2.110: locked-keychain banner + Unlock keychain button (the
+           remedy every locked-keychain hint now names). Self-polls the
+           read-only lock probe; clears on a successful unlock. -->
+      <KeychainLockBanner />
     </div>
     <div class="app-body">
       <main class="main-content" bind:this={mainEl}>

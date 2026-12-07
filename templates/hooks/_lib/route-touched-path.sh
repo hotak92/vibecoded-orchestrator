@@ -458,6 +458,12 @@ vco_route_init() {
 #   - path outside the project root (raw OR symlink-resolved) and not under
 #     an enabled extra code folder -> NOT listed: a /tmp scratch script is
 #     not "this project's work item"; a registered code folder is.
+#   - path under the project's own .claude/state/ -> NOT listed (v0.2.110
+#     INJECT 4): that tree is VCO's state and the session scratch copies
+#     (`cp src/x.py <project>/.claude/state/scratch/<lane>/x.py`,
+#     `git show rev:path > …`). Inside the project root, but a copy of a
+#     read-only file is not an edit of it — the reminder listed files the
+#     session had only READ.
 # MUST MATCH Test-VcoRouteReminderWanted in route-touched-path.ps1.
 # $1 = absolute touched path, $2 = agent_id, $3 = the enabled extra path the
 # edit sits under (empty = none). Returns 0 = list it.
@@ -469,6 +475,7 @@ _vco_route_reminder_wanted() {
     [ -z "$agent_id" ] || return 1
     [ -z "$extra_path" ] || return 0
     command -v vco_path_under_root >/dev/null 2>&1 || return 1
+    vco_path_under_root "$_VCO_ROUTE_PROJECT_ROOT/.claude/state" "$touched" && return 1
     vco_path_under_root "$_VCO_ROUTE_PROJECT_ROOT" "$touched"
 }
 

@@ -23,6 +23,14 @@ foreach ($v in 'SUPABASE_KEY','SUPABASE_URL','GITHUB_TOKEN','GH_TOKEN','OPENAI_A
 }
 }
 if ($env:VCT_DISABLE_HOOKS) { exit 0 }
+# v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
+# slow or the harness kills it (_lib/hook-timing.ps1; 15 = this hook's
+# registered timeout in seconds -- MUST MATCH both settings templates). The
+# whole hook runs inside try/finally so every exit path ends the timing.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/hook-timing.ps1")) {
+    try { . "$PSScriptRoot/_lib/hook-timing.ps1"; Start-VcoHookTiming -Hook 'pre-vercel-token-guard' -BudgetS 15 } catch { }
+}
+try {
 . "$PSScriptRoot/_lib/hook-stdin.ps1"  # UTF-8 payload read + UTF-8 output (before stderr-cap)
 # pre-vercel-token-guard.ps1
 # PreToolUse hook: Block `vercel --token=...` invocations that would leak the
@@ -97,3 +105,6 @@ keep stdout (vercel writes the deployment URL on stdout, errors on stderr).
     exit 2
 }
 exit 0
+} finally {
+    if (Get-Command Complete-VcoHookTiming -ErrorAction SilentlyContinue) { Complete-VcoHookTiming }
+}

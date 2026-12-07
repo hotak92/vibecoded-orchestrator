@@ -62,6 +62,14 @@ foreach ($k in @('SUPABASE_KEY','SUPABASE_URL','GITHUB_TOKEN','GH_TOKEN','OPENAI
 
 # 1. Global kill-switch (one switch for "turn off all VCT hook side-effects").
 if ($env:VCT_DISABLE_HOOKS) { exit 0 }
+# v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
+# slow or the harness kills it (_lib/hook-timing.ps1; 15 = this hook's
+# registered timeout in seconds -- MUST MATCH both settings templates). The
+# whole hook runs inside try/finally so every exit path ends the timing.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/hook-timing.ps1")) {
+    try { . "$PSScriptRoot/_lib/hook-timing.ps1"; Start-VcoHookTiming -Hook 'lean-ctx-rewrite' -BudgetS 15 } catch { }
+}
+try {
 . "$PSScriptRoot/_lib/hook-stdin.ps1"  # UTF-8 payload read + UTF-8 output (before stderr-cap)
 
 # Capture the PreToolUse stdin payload ONCE (reading stdin drains
@@ -349,3 +357,6 @@ $outObj = [pscustomobject]@{
 }
 Write-Output ($outObj | ConvertTo-Json -Depth 8 -Compress)
 exit 0
+} finally {
+    if (Get-Command Complete-VcoHookTiming -ErrorAction SilentlyContinue) { Complete-VcoHookTiming }
+}

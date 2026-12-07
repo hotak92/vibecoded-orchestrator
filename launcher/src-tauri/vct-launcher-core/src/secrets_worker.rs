@@ -1075,6 +1075,29 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
+    run_keychain_with_timeout_ctx_within(ctx, current_keychain_timeout(), f)
+}
+
+/// Same as [`run_keychain_with_timeout_ctx`], with an explicit CALLER budget
+/// (how long the calling thread waits for the result) instead of the default
+/// `KEYCHAIN_OP_TIMEOUT`.
+///
+/// v0.2.110: the interactive keychain UNLOCK (the launcher's "Unlock keychain"
+/// button) waits on a HUMAN at the OS dialog — up to the shared connection's
+/// 120s prompt bound — so its caller budget must outlast that bound
+/// (`KEYCHAIN_INTERACTIVE_STUCK_AFTER`), not the 10s background op timeout.
+/// The worker-side stuck threshold is unchanged (selected by `ctx`); only the
+/// caller's wait differs. A caller that gives up never cancels the op — it
+/// completes on the worker and its result is dropped, exactly as above.
+pub(crate) fn run_keychain_with_timeout_ctx_within<T, F>(
+    ctx: CallContext,
+    caller_budget: std::time::Duration,
+    f: F,
+) -> Result<T, KeychainTimeout>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
     let op_timeout = current_keychain_timeout();
     let stuck_after = match ctx {
         CallContext::Background => op_timeout,
@@ -1089,7 +1112,7 @@ where
         }),
         stuck_after,
     })?;
-    match result_rx.recv_timeout(op_timeout) {
+    match result_rx.recv_timeout(caller_budget) {
         Ok(value) => Ok(value),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(KeychainTimeout::TimedOut),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {

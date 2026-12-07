@@ -469,6 +469,18 @@ def spellings_for_bash_verbs(verbs: Sequence[str]) -> List[str]:
     return [spec.canonical for spec in _SPECS if spec.bash_verb in wanted]
 
 
+def aliases_for_bash_verbs(verbs: Sequence[str]) -> List[str]:
+    """The ALIASES (lower case, as the alias table holds them) of every
+    cmdlet whose default Bash verb is in ``verbs`` — the companion of
+    :func:`spellings_for_bash_verbs` for a reader that sees what the model
+    TYPED rather than what the harness canonicalized: the hooks' own
+    command prefilter (:mod:`vco_lib.hook_prefilter`, v0.2.110) matches
+    ``gc x`` / ``sls p`` itself, where an ``if`` rule relied on Claude
+    Code's alias canonicalization."""
+    wanted = set(verbs)
+    return [a for spec in _SPECS if spec.bash_verb in wanted for a in spec.aliases]
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # Binding
 # ═══════════════════════════════════════════════════════════════════════

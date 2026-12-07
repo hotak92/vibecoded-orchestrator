@@ -158,9 +158,11 @@ async fn run_foreground() {
     // Secret-Service connection (Linux). One clean client disconnect at a
     // controlled moment instead of an abrupt teardown mid-op — a mitigation of
     // the gnome-keyring disconnect-mid-dispatch fragility. BOUNDED: the drain
-    // uses a `try_lock` with a ≤250ms deadline, so a keychain worker mid-op
-    // (e.g. parked on a user unlock prompt) is left to the abrupt process
-    // teardown rather than stalling hub shutdown. No-op on Windows / macOS.
+    // uses a `try_lock` with a ≤900ms deadline (v0.2.110: long enough for a
+    // normally finishing in-flight op to complete first), so a keychain worker
+    // still mid-op past it (e.g. parked on a user unlock prompt) is left to the
+    // abrupt process teardown rather than stalling hub shutdown. No-op on
+    // Windows / macOS.
     vct_launcher_core::secrets::shutdown_keychain_connection();
     // F-6 (v0.2.73): pid-owned release — never remove a lockfile that a
     // NEWER hub has since claimed (stale-version takeover while we were

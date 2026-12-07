@@ -214,7 +214,14 @@ class ShippedCoverageInvariantTest(unittest.TestCase):
                 if not isinstance(entry, dict):
                     problems.append(f"{slot}: no entry for {rel}")
                     continue
-                expected_chunks = len(gen.chunk_plan(text, model_id))
+                row_texts = gen.expected_rows(text, model_id, entry)
+                if row_texts is None:
+                    problems.append(
+                        f"{slot}: {rel} split layout {entry.get('splits')!r} "
+                        f"does not describe the current chunk plan"
+                    )
+                    continue
+                expected_chunks = len(row_texts)
                 got = len(entry.get("chunks") or [])
                 if got != expected_chunks:
                     problems.append(

@@ -430,26 +430,35 @@ Write-Output "after"
 # The hook registration shape (registry test over the shipped template)
 # ---------------------------------------------------------------------------
 
+# v0.2.110 (lane HOOKEXEC): Windows template hooks use Claude Code exec form
+# (`"command": "powershell.exe"`, `"args"` carrying -NoProfile, -NonInteractive,
+# -ExecutionPolicy Bypass, -File, `${CLAUDE_PROJECT_DIR}/.claude/hooks/x.ps1`)
+# so Claude Code spawns PowerShell directly with `windowsHide` and no Git Bash hop.
 _WIN_SHAPE = re.compile(
-    r'^powershell -NoProfile -ExecutionPolicy Bypass -File '
-    r'"\$\{CLAUDE_PROJECT_DIR\}/\.claude/hooks/[A-Za-z0-9][A-Za-z0-9._-]*\.ps1"'
-    r'(?: (?:[A-Za-z0-9_-]+|"\$[A-Z_]+"))*$')
+    r'^powershell\.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '
+    r'\$\{CLAUDE_PROJECT_DIR\}/\.claude/hooks/[A-Za-z0-9][A-Za-z0-9._-]*\.ps1'
+    r'(?: [A-Za-z0-9_-]+)*$')
 
 
 def _windows_commands() -> List[str]:
+    from vco_lib.hooks_settings import hook_command_text, is_exec_form
+
     data = json.loads(WIN_TEMPLATE.read_text(encoding="utf-8"))
     out: List[str] = []
     for groups in data["hooks"].values():
         for group in groups:
             for hook in group["hooks"]:
                 if hook.get("type") == "command":
-                    out.append(hook["command"])
+                    assert is_exec_form(hook), f"expected exec form: {hook}"
+                    out.append(hook_command_text(hook))
     return out
 
 
 def test_every_windows_hook_command_has_the_windowless_shape():
     commands = _windows_commands()
-    assert len(commands) > 100
+    # v0.2.110: one handler per hook per event+matcher (the if-rule groups
+    # that made this >100 are gone); the template still registers ~58.
+    assert len(commands) > 50
     bad = [c for c in commands if not _WIN_SHAPE.match(c)]
     assert not bad, f"hook commands off the shipped shape: {bad[:5]}"
     hidden = [c for c in commands if "windowstyle" in c.lower()]
@@ -459,7 +468,7 @@ def test_every_windows_hook_command_has_the_windowless_shape():
 
 
 def test_the_shape_check_rejects_the_flashing_spelling():
-    ok = 'powershell -NoProfile -ExecutionPolicy Bypass -File "${CLAUDE_PROJECT_DIR}/.claude/hooks/x.ps1"'
+    ok = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ${CLAUDE_PROJECT_DIR}/.claude/hooks/x.ps1'
     assert _WIN_SHAPE.match(ok)
     assert _WIN_SHAPE.match(ok + " pretooluse")
     assert not _WIN_SHAPE.match(ok.replace(" -ExecutionPolicy", " -WindowStyle Hidden -ExecutionPolicy"))

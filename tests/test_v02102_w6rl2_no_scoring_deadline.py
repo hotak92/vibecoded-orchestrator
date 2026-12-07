@@ -601,9 +601,11 @@ def test_session_end_registration(os_name: str) -> None:
     """RED at 61ba87d0: no SessionEnd registration. Synchronous (an async
     hook may never run once the session exits) with a short timeout — the
     hook only spawns the detached drain."""
+    from vco_lib.hooks_settings import hook_command_text
+
     doc = json.loads(TEMPLATES[os_name].read_text(encoding="utf-8"))
     hooks = [h for g in doc["hooks"].get("SessionEnd", []) for h in g["hooks"]
-             if "stop-drain-citations" in h.get("command", "")]
+             if "stop-drain-citations" in hook_command_text(h)]
     assert len(hooks) == 1, hooks
     assert not hooks[0].get("async")
     assert 0 < hooks[0]["timeout"] <= 10

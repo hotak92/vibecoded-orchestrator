@@ -63,17 +63,19 @@ codebase must read the same way to a reviewer:
   same rule that ``NOT_APPLICABLE`` is a DETERMINATE answer and never a
   success.
 
-Everything in this module is READ-ONLY plumbing: nothing fetches, writes a
-ref, takes a lock or mutates the caller's repository.
+The state helpers here are READ-ONLY plumbing. ``run_git`` is a general git
+runner: read-only callers use it for queries, and ``vco_lib.git_bootstrap`` also
+uses it for install-time writes (fetch / ref / commit) on a zip install's tree.
 """
 
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Mapping, Optional, Sequence
 
 #: Wall-clock ceiling for ONE git invocation, seconds. Local plumbing only —
 #: nothing here touches the network, so five seconds is generous.
@@ -174,7 +176,11 @@ class HeadState:
 
 
 def run_git(
-    repo: Path, args: Sequence[str], *, timeout: int = GIT_TIMEOUT_SECONDS
+    repo: Path,
+    args: Sequence[str],
+    *,
+    timeout: int = GIT_TIMEOUT_SECONDS,
+    env: Optional[Mapping[str, str]] = None,
 ) -> tuple[Optional[int], str, str]:
     """Run read-only ``git -C <repo> <args>``. Returns ``(rc, out, err)``.
 
@@ -183,8 +189,11 @@ def run_git(
     two justify different verdicts: the first is UNKNOWN, the second is often a
     positive answer (``symbolic-ref`` exits 1 to SAY "detached").
 
-    Same contract as ``vco_lib.doctor._git``, minus the ``GIT_TERMINAL_PROMPT``
-    scrub that only the network leg needs — nothing here talks to a remote.
+    ``env`` overlays extra variables on the inherited environment for THIS
+    call. It exists so a caller that DOES reach a remote (the release-zip
+    bootstrap's ``git fetch``) can scrub ``GIT_TERMINAL_PROMPT=0`` to avoid an
+    interactive credential hang without spawning a second, near-identical git
+    runner. Local plumbing leaves it ``None`` and inherits as before.
     Decode is pinned to UTF-8 rather than left to the locale: on a Windows
     runner ``text=True`` decodes with cp1252 and a repo path holding a
     non-ASCII character would raise ``UnicodeDecodeError`` out of an arm that
@@ -198,6 +207,7 @@ def run_git(
             errors="replace",
             timeout=timeout,
             check=False,
+            env={**os.environ, **env} if env else None,
         )
     except subprocess.TimeoutExpired:
         return None, "", f"git {' '.join(args)} timed out after {timeout}s"

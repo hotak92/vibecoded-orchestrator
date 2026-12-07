@@ -42,8 +42,9 @@
 # have a valid signature for the local machine — Gatekeeper still
 # warns on first launch ("not signed by an identified developer")
 # because ad-hoc signing has no trust anchor in Apple's PKI, but
-# the binary runs cleanly after the user's one-time right-click →
-# Open bypass. See docs/macos-install.md for the user-facing first-
+# the binary runs cleanly after the user's one-time System Settings →
+# Privacy & Security → Open Anyway approval (right-click → Open no longer
+# offers a bypass since macOS 15). See docs/macos-install.md for the user-facing first-
 # launch flow. Full Developer ID + notarization remain tracked for
 # the v0.2.x follow-up patch.
 #

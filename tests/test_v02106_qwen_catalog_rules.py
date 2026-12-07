@@ -320,15 +320,16 @@ class ShippedAgentPinTests(unittest.TestCase):
                 )
 
 
-class ShippedQwen4PreviewPinTests(unittest.TestCase):
-    """v0.2.108 (owner ruling 2026-11-23): the shipped qwen implementers pin
-    the Qwen4-Max preview id, and that id must resolve everywhere a pin is
-    checked — the keyless static fallback, the context seed, and the
-    router's own validation (the check ``vco doctor`` runs over agent
-    definitions). The flash sweeper stays on qwen3.8-flash."""
+class ShippedQwen4MaxPinTests(unittest.TestCase):
+    """v0.2.110: the shipped qwen implementer pins the production Qwen4-Max
+    id (v0.2.108 pinned the preview id, which the vendor retired on
+    2026-11-25), and that id must resolve everywhere a pin is checked — the
+    keyless static fallback, the context seed, and the router's own
+    validation (the check ``vco doctor`` runs over agent definitions). The
+    flash sweeper stays on qwen3.8-flash."""
 
     PIN = re.compile(r"^model:\s*(\S+)\s*$", re.MULTILINE)
-    WANT = f"{Q}qwen4-max-preview{ONE_M_SUFFIX}"
+    WANT = f"{Q}qwen4-max{ONE_M_SUFFIX}"
 
     def _pin(self, name: str) -> str:
         path = REPO / "templates" / "agents" / "module-gateway" / name
@@ -336,8 +337,8 @@ class ShippedQwen4PreviewPinTests(unittest.TestCase):
         assert match is not None, f"no model pin in {name}"
         return match.group(1)
 
-    def test_every_shipped_qwen_implementer_pins_qwen4_max_preview(self) -> None:
-        for name in ("qwen-implementer.md", "qwen-implementer-high.md"):
+    def test_every_shipped_qwen_implementer_pins_qwen4_max(self) -> None:
+        for name in ("qwen-implementer.md",):
             with self.subTest(agent=name):
                 self.assertEqual(self._pin(name), self.WANT)
 
@@ -349,16 +350,16 @@ class ShippedQwen4PreviewPinTests(unittest.TestCase):
 
     def test_the_pin_resolves_in_the_static_fallback(self) -> None:
         vendor = VENDORS["qwen"]
-        self.assertIn("qwen4-max-preview", vendor.static_ids)
-        self.assertNotIn("qwen4-max-preview", vendor.catalog_hide_ids)
-        self.assertNotIn("qwen4-max-preview", vendor.retired_ids)
+        self.assertIn("qwen4-max", vendor.static_ids)
+        self.assertNotIn("qwen4-max", vendor.catalog_hide_ids)
+        self.assertNotIn("qwen4-max", vendor.retired_ids)
 
     def test_the_pin_resolves_in_the_context_seed(self) -> None:
-        row = load_seed().lookup("qwen4-max-preview", "qwen")
+        row = load_seed().lookup("qwen4-max", "qwen")
         self.assertIsNotNone(row)
         assert row is not None
         self.assertEqual(row.context_window, 983_616)
-        self.assertEqual(row.max_output, 393_216)
+        self.assertEqual(row.max_output, 262_144)
         self.assertTrue(row.window_1m)
         self.assertFalse(row.text_only)
 
@@ -367,7 +368,51 @@ class ShippedQwen4PreviewPinTests(unittest.TestCase):
         self.assertTrue(ok)
         decision = routing.route(self.WANT)
         assert isinstance(decision, Route)
-        self.assertEqual(decision.forward_model, "qwen4-max-preview")
+        self.assertEqual(decision.forward_model, "qwen4-max")
+
+
+class RetiredQwen4PreviewTests(unittest.TestCase):
+    """v0.2.110: ``qwen4-max-preview`` is retired (the vendor retired it on
+    2026-11-25 and routes the old id to qwen4-max). An agent file or slot
+    still naming it is refused by name — never forwarded under a name that
+    is no longer the model — with the production id as the suggestion, and
+    it keeps no seed row (the glm-5.2 precedent)."""
+
+    PREVIEW = f"{Q}qwen4-max-preview{ONE_M_SUFFIX}"
+
+    def test_the_row_retires_it_and_no_longer_declares_it(self) -> None:
+        vendor = VENDORS["qwen"]
+        self.assertIn("qwen4-max-preview", vendor.retired_ids)
+        self.assertNotIn("qwen4-max-preview", vendor.static_ids)
+        self.assertNotIn("qwen4-max-preview", vendor.catalog_hide_ids)
+
+    def test_a_request_for_it_is_refused_with_qwen4_max_suggested(self) -> None:
+        decision = routing.route(self.PREVIEW)
+        self.assertIsInstance(decision, RouteError)
+        assert isinstance(decision, RouteError)
+        self.assertEqual(decision.status, 400)
+        self.assertEqual(decision.reason, "unknown_model")
+        self.assertEqual(decision.suggestions[0], f"{Q}qwen4-max{ONE_M_SUFFIX}")
+        self.assertIn("qwen4-max[1m]", decision.message)
+
+    def test_a_config_naming_it_fails_validation_with_the_suggestion(self) -> None:
+        ok, _, suggestions = routing.validate_model_id(self.PREVIEW)
+        self.assertFalse(ok)
+        self.assertIn(f"{Q}qwen4-max{ONE_M_SUFFIX}", suggestions)
+
+    def test_a_live_list_that_still_carries_it_does_not_publish_it(self) -> None:
+        catalog = _union(
+            VENDORS["qwen"],
+            {"data": [{"id": "qwen4-max-preview"}, {"id": "qwen4-max"}]},
+            cat.CATALOG_FILTER_ALL,
+        )
+        listed = {e.id for e in catalog.entries} | set(catalog.hidden)
+        self.assertNotIn(self.PREVIEW, listed)
+        self.assertNotIn(f"{Q}qwen4-max-preview", listed)
+        self.assertIn(f"{Q}qwen4-max{ONE_M_SUFFIX}", {e.id for e in catalog.entries})
+
+    def test_it_keeps_no_seed_row(self) -> None:
+        self.assertIsNone(load_seed().lookup("qwen4-max-preview", "qwen"))
 
 
 if __name__ == "__main__":
