@@ -101,14 +101,14 @@ mcp = [
 # 0.26.0). Bump core + grammars together and re-run the parity test; never
 # float them independently.
 codegraph-ts = [
-    "tree-sitter == 0.26.0",
+    "tree-sitter == 0.27.0",
     "tree-sitter-python == 0.25.0",
     "tree-sitter-rust == 0.24.2",
     "tree-sitter-javascript == 0.25.0",
     "tree-sitter-typescript == 0.23.2",
     "tree-sitter-go == 0.25.0",
     "tree-sitter-java == 0.23.5",
-    "tree-sitter-c-sharp == 0.23.5",
+    "tree-sitter-c-sharp == 0.24.0",
     "tree-sitter-cpp == 0.23.4",
     "tree-sitter-ruby == 0.23.1",
     "tree-sitter-lua == 0.5.0",
@@ -130,12 +130,12 @@ codegraph-ts = [
 #     GitHub Releases at INSTALL time only (codegraph_parsers pre-fetches into
 #     <venv>/share/vco-codegraph-parsers); a walk never downloads.
 codegraph-ts-powershell = [
-    "tree-sitter == 0.26.0",
+    "tree-sitter == 0.27.0",
     "tree-sitter-powershell == 0.26.4",
 ]
 codegraph-ts-proto = [
-    "tree-sitter == 0.26.0",
-    "tree-sitter-language-pack == 1.21.3",
+    "tree-sitter == 0.27.0",
+    "tree-sitter-language-pack == 1.28.0",
 ]
 # Test/dev tools — mirrors requirements-dev.txt.
 test = [
