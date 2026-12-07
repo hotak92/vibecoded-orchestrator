@@ -921,19 +921,36 @@ class TestWalkerFunctionBodyPerformance:
     1500 function definitions → 5.2 s; ~2 s on this lane's machine). The
     invocation index makes it linear-ish."""
 
-    def test_1500_definitions_walk_fast(self):
-        import time
+    def test_1500_definitions_walk_fast(self, monkeypatch):
+        # Prove the index STRUCTURALLY, not by wall-clock: a timing ceiling
+        # flakes under full-suite CI load (a loaded runner walked this in
+        # 1.22 s vs the old 1.0 s bound even though the walk is unchanged).
+        # The linear property is that the per-row name scan
+        # (_row_invoked_names) runs ONCE per row in a single up-front index
+        # pass — plus at most one re-index per spliced header — never once
+        # per (definition × row). Counting those calls is load-immune and a
+        # stronger proof: a quadratic per-definition tail scan would make
+        # ~1500 × 3000 calls, not ~3000.
+        import vco_lib.bash_command_walk as bcw
 
-        from vco_lib.bash_command_walk import walk_segments
+        n_defs = 1500
+        command = "; ".join("f%d() { echo hi; }" % i for i in range(n_defs))
 
-        command = "; ".join("f%d() { echo hi; }" % i for i in range(1500))
-        start = time.perf_counter()
-        segments = walk_segments(command, _with_function_bodies=True)
-        elapsed = time.perf_counter() - start
+        real = bcw._row_invoked_names
+        calls = 0
+
+        def counting(tokens):
+            nonlocal calls
+            calls += 1
+            return real(tokens)
+
+        monkeypatch.setattr(bcw, "_row_invoked_names", counting)
+        segments = bcw.walk_segments(command, _with_function_bodies=True)
         assert len(segments) == 3000  # headers + `echo hi` bodies
-        # Generous bound: the pre-fix walk took ~2-5 s; the indexed one
-        # runs in tens of milliseconds. Slow CI stays far under this.
-        assert elapsed < 1.0, f"walker regressed to quadratic: {elapsed:.2f}s"
+        # ≤2 rows/def scanned once in the index pass + ≤1 re-index/def.
+        assert calls <= 3 * n_defs, (
+            f"walker regressed to quadratic: {calls} per-row scans for {n_defs} defs"
+        )
 
 
 class TestBusyWaitLoops:
