@@ -12,12 +12,16 @@
 // it. (`vitest.config.ts` stands up no DOM runner, so a real click is not
 // exercised.)
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { parse } from 'svelte/compiler';
 import { walk, isIdent, registeredCommands } from './test-support/wiring-ast';
+
+// AST-parsing wiring tests are CPU-heavy; under CI load the default 5s timeout
+// flakes (Fabio's vitest-timeouts-under-load report). Give them headroom.
+vi.setConfig({ testTimeout: 20000 });
 import { loadRust } from './test-support/source-census';
 
 type Node = Record<string, unknown>;
