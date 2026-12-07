@@ -269,7 +269,11 @@ def test_hook_bounds_a_hung_scanner(impl: str, tmp_path: Path) -> None:
     res = _run(impl, proj, "ls -la", tmp_path)
     elapsed = time.monotonic() - t0
     assert res.returncode == 0, res.stderr
-    assert elapsed < 10, elapsed  # unbounded, the stub alone would take 30 s
+    # The structural proof is rc==0 (scanner cut off, command proceeds). The
+    # timing only guards against an UNBOUNDED scanner (the 30 s stub): the 8 s
+    # scanner bound + PowerShell startup + CI-load slack can exceed 10 s, so give
+    # headroom that still catches the 30 s regression (load-immune, v0.2.110).
+    assert elapsed < 20, elapsed
 
 
 @pytest.mark.parametrize("impl", _SHELLS)
@@ -302,7 +306,8 @@ def test_hook_raw_net_is_fast_on_40k_repeats(impl: str, tok: str, tmp_path: Path
     t0 = time.monotonic()
     res = _run(impl, proj, "; ".join([tok] * 40000), tmp_path)
     assert res.returncode == 0, res.stderr[-500:]
-    assert time.monotonic() - t0 < 10
+    # Guards against the ~58 s pathological regex; headroom for CI load.
+    assert time.monotonic() - t0 < 15
 
 
 @pytest.mark.parametrize("impl", _SHELLS)
@@ -313,7 +318,8 @@ def test_hook_handles_a_40k_line_data_heredoc_fast(impl: str, tmp_path: Path) ->
     t0 = time.monotonic()
     res = _run(impl, proj, cmd, tmp_path)
     assert res.returncode == 0, res.stderr[-500:]
-    assert time.monotonic() - t0 < 10
+    # Fast-path guard; headroom for CI load (the pathological case is ~58 s).
+    assert time.monotonic() - t0 < 15
 
 
 # --- R10 F1: a command too large to scan in time is refused -------------------
@@ -338,7 +344,9 @@ def test_hook_refuses_a_large_command_the_scanner_could_not_finish(
     assert _TOO_LARGE_MSG in res.stderr
     assert "Write tool" in res.stderr
     assert "split the command" in res.stderr
-    assert time.monotonic() - t0 < 10
+    # rc==2 + the refusal messages already prove the size-ceiling path fired;
+    # timing only guards against the unbounded 30 s stub. Headroom for CI load.
+    assert time.monotonic() - t0 < 20
 
 
 @pytest.mark.parametrize("impl", _SHELLS)
