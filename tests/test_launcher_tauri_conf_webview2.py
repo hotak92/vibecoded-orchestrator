@@ -2,7 +2,7 @@
 # Copyright (c) 2026 VibeCoded Tools
 """Pin the launcher's WebView2 cache-limiting settings in tauri.conf.json.
 
-Fabio reported the Windows launcher (WebView2) accumulating ~184 GB of
+A Windows user reported the Windows launcher (WebView2) accumulating ~184 GB of
 cumulative disk writes. The root cause is the unbounded default WebView2
 user-data folder plus Chromium's default (uncapped) disk/shader caches.
 The fix is configuration-only, in ``launcher/src-tauri/tauri.conf.json``:
