@@ -86,6 +86,9 @@ __all__ = [
     "heal_socket",
     "runtime_reachable",
     "podman_machine_init_and_start",
+    "AMD_BACKEND_ROCM",
+    "AMD_BACKEND_VULKAN",
+    "amd_gpu_backend",
     "overlay_candidates",
     "overlay_for_provider",
 ]
@@ -717,30 +720,58 @@ def heal_socket(
 # ---------------------------------------------------------------------------
 
 
+#: The AMD GPU backends of the local model server (v0.2.111): ROCm needs the
+#: ROCm compute node, Vulkan only the DRM render nodes.
+AMD_BACKEND_ROCM = "rocm"
+AMD_BACKEND_VULKAN = "vulkan"
+
+
+def amd_gpu_backend(dev_dir: Path = Path("/dev")) -> Optional[str]:
+    """Which AMD GPU backend this host can give a container: ``"rocm"`` when
+    the ROCm compute node ``/dev/kfd`` exists, ``"vulkan"`` when only the DRM
+    render nodes (``/dev/dri``) do, ``None`` when neither (CPU). Read-only."""
+    try:
+        if (dev_dir / "kfd").exists():
+            return AMD_BACKEND_ROCM
+        if (dev_dir / "dri").is_dir():
+            return AMD_BACKEND_VULKAN
+    except OSError:
+        return None
+    return None
+
+
 def overlay_candidates(provider: Optional[ComposeProvider],
-                       gpu_vendor: Optional[str]) -> tuple[str, ...]:
+                       gpu_vendor: Optional[str], *,
+                       amd_backend: Optional[str] = None) -> tuple[str, ...]:
     """The overlay file names this provider can parse, preferred first. The
     FILE follows the label family of the engine that parses it (docker-compose
     cannot read ``podman-compose.gpu.yml``'s CDI ``devices:`` spec), never the
-    runtime's name. AMD: the canonical short name, then the legacy one."""
+    runtime's name. AMD (v0.2.111): ROCm — the canonical short name, then the
+    legacy one — and the Vulkan overlay, Vulkan FIRST on a host whose AMD
+    backend is Vulkan (no ``/dev/kfd``: ``amd_backend``, read from the host
+    by :func:`amd_gpu_backend` when not given)."""
     family = provider.label_family if provider else "unknown"
     if family == "unknown" and provider is not None:
         implied = provider_from_form(provider.form, runtime=provider.runtime)
         family = implied.label_family if implied else "docker"
     stem = "podman-compose" if family == "podman" else "docker-compose"
     if (gpu_vendor or "").lower() == "amd":
-        return (f"{stem}.rocm.yml", f"{stem}.amd-rocm.yml")
+        rocm = (f"{stem}.rocm.yml", f"{stem}.amd-rocm.yml")
+        vulkan = (f"{stem}.vulkan.yml",)
+        backend = amd_backend if amd_backend is not None else amd_gpu_backend()
+        return vulkan + rocm if backend == AMD_BACKEND_VULKAN else rocm + vulkan
     return (f"{stem}.gpu.yml",)
 
 
 def overlay_for_provider(provider: Optional[ComposeProvider], gpu_vendor: Optional[str],
-                         infra_dir: Optional[Path] = None) -> Optional[str]:
+                         infra_dir: Optional[Path] = None, *,
+                         amd_backend: Optional[str] = None) -> Optional[str]:
     """The overlay to add for ``provider``: with ``infra_dir``, the first
     candidate present there (``None`` when none is); without, the preferred
     name. ``None`` for no provider."""
     if provider is None:
         return None
-    cands = overlay_candidates(provider, gpu_vendor)
+    cands = overlay_candidates(provider, gpu_vendor, amd_backend=amd_backend)
     if infra_dir is None:
         return cands[0]
     return next((c for c in cands if (Path(infra_dir) / c).is_file()), None)

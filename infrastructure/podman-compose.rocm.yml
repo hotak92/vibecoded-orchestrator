@@ -21,7 +21,7 @@
 # disk for back-compat (install.py probes this short name first).
 #
 # AMD users with newer cards (RX 7000+, MI300+) may need to UNSET
-# HSA_OVERRIDE_GFX_VERSION. If Ollama logs "rocBLAS error: Could not
+# HSA_OVERRIDE_GFX_VERSION. If the model server logs "rocBLAS error: Could not
 # find symbol" or "no kernel image for device", remove the env line and
 # re-up.
 #
@@ -48,10 +48,12 @@
 
 services:
   ollama:
-    # Pinned to the ROCm-tagged Ollama image. Bump deliberately when the
+    # v0.2.111: the local model server's ROCm build — the SAME llama.cpp
+    # build (b13119) as the base file's CPU image, pinned by digest (runtime
+    # unverified on AMD hardware: no AMD host in the P0 spike). Bump deliberately when the
     # base compose file's CPU/CUDA image family is bumped (keep in sync
     # with docker-compose.rocm.yml).
-    image: docker.io/ollama/ollama:0.40.5-rocm
+    image: ghcr.io/ggml-org/llama.cpp:server-rocm@sha256:d7040f60a566068c334a51eda2dacf7942ebd5f807f6fd4cc43930d9bef60aa7
     devices:
       - /dev/kfd
       - /dev/dri
@@ -72,6 +74,6 @@ services:
 
   # code_embed: intentionally NOT defined in this ROCm overlay.
   # CodeSage has no ROCm build path (CUDA or CPU only); AMD hosts get
-  # the Ollama-served code embedding model instead — and Ollama itself
+  # the local-model-server code embedding model instead — and that server itself
   # is ROCm-accelerated via the block above. Mirrors the v0.2.50
   # audit-F7 rationale in docker-compose.rocm.yml.

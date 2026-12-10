@@ -10,9 +10,10 @@ request option — it is the server preset's ``c`` (registry ``context``) — an
 an over-long input is refused by the server, as ``truncate: false`` made
 Ollama do. The module keeps its name and public functions because many
 importers use them; the keep_alive helpers below are the CHAT body's
-(``vco_lib.ollama_generate``, P4) and the idle-unload policy's (P5), and
-:func:`ollama_wire_embed_body` is the Ollama-shaped body the Ollama health
-probe still sends until P6 ports it.
+(``vco_lib.ollama_generate``, P4) and the idle-unload policy's (P5). The
+functional health probe sends the embed path's own body too
+(``vco_lib.local_model_server.health.probe_request``, P2): no Ollama-shaped
+embed body remains.
 
 Split out of ``vco_lib.embedding_providers.ollama`` in v0.2.103 (Windows field
 run, finding F1). The code_embed container's Ollama backend must send the SAME
@@ -198,19 +199,6 @@ def embed_request_body(
         raise ValueError("pass exactly one of prompt= or input=")
     return embeddings_request_body(model, input)
 
-
-def ollama_wire_embed_body(model: str, *, input: str) -> dict[str, Any]:  # noqa: A002
-    """The OLLAMA ``/api/embed`` body — used ONLY by the Ollama functional
-    health probe (``vco_lib.ollama_pull.ollama_embed_verdict``) until P6 of
-    the llama.cpp migration ports that probe to the local model server and
-    deletes this function. No embed caller may use it: the embedding path
-    speaks ``/v1/embeddings`` (:func:`embed_request_body`)."""
-    return _with_keep_alive({
-        "model": model,
-        "options": {"num_ctx": _num_ctx_for_model(model)},
-        "truncate": False,
-        "input": input,
-    })
 
 #: The ``infrastructure/.env`` key that PERSISTS the container's keep_alive
 #: knob (review V02103-FINAL4 L3, coordinator ruling 2026-10-16): install

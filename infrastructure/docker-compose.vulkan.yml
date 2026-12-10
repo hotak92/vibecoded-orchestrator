@@ -1,0 +1,40 @@
+# AMD Vulkan overlay (v0.2.111) — for an AMD GPU host WITHOUT the ROCm compute
+# node (/dev/kfd absent, /dev/dri present: the amdgpu driver without ROCm).
+# Apply with:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.vulkan.yml --profile gpu up -d
+#
+# install.py picks it automatically for an AMD host that has /dev/dri but no
+# /dev/kfd (vco_lib.compose_provider.overlay_candidates); a host with
+# /dev/kfd gets the ROCm overlay instead, and a host with neither runs the
+# base file's CPU image.
+#
+# Requires (any container engine):
+#   - the amdgpu kernel driver loaded, /dev/dri/renderD* on the host
+#   - the user in the `render` and `video` groups
+#   (only the device nodes are passed in; the Vulkan userspace is the image's)
+#
+# The local model server's Vulkan build is the SAME llama.cpp build (b13119)
+# as the base file's CPU image, pinned by digest. Runtime UNVERIFIED on AMD
+# hardware (the P0 spike machine is NVIDIA-only); verify on an AMD host before
+# relying on it — `podman logs vco_ollama` must list a Vulkan device when a
+# model loads, otherwise the model runs on the CPU.
+#
+# References:
+#   - llama.cpp Docker images: https://github.com/ggml-org/llama.cpp/blob/master/docs/docker.md
+#   - Docker device access: https://docs.docker.com/reference/compose-file/services/#devices
+
+services:
+  ollama:
+    image: ghcr.io/ggml-org/llama.cpp:server-vulkan@sha256:3056c94574162f99d1d7e77f49366575bed481388d0ef56348e9b7409597dd4f
+    devices:
+      - /dev/dri
+    # Group access for the DRM render nodes, resolved by the container runtime
+    # against the host's /etc/group at start time.
+    group_add:
+      - video
+      - render
+
+  # code_embed has no AMD build path (CodeSage runs on CUDA or CPU only); AMD
+  # hosts get the local-model-server code embedding model through the "cpu"
+  # embedding profile, served by the Vulkan-accelerated service above.

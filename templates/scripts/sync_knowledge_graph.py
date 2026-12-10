@@ -7003,7 +7003,7 @@ def _emit_sync_deferral_no_backend(install_root: Path, exc: Exception) -> None:
             title="KG sync skipped: no embedding backend reachable",
             detected=(
                 "sync_knowledge_graph.py at install/seed time could not "
-                "reach any configured embedding backend (Ollama / CodeEmbed / "
+                "reach any configured embedding backend (the local model server / CodeEmbed / "
                 f"OpenAI). Error: {exc}"
             ),
             why_deferred=(

@@ -231,7 +231,7 @@ def _gpu_overlay_args(plan: Step5Plan, hooks: Step5Hooks,
     if vendor == "nvidia" and plan.runtime == "podman":
         # Podman needs the nvidia-ctk CDI spec on the host for either provider.
         hooks.ensure_cdi()
-    label = "AMD ROCm" if vendor == "amd" else "NVIDIA"
+    label = ("AMD Vulkan" if ".vulkan." in name else "AMD ROCm") if vendor == "amd" else "NVIDIA"
     print(f"  GPU overlay: {label} ({engine}: {name})")
     return ["-f", str(plan.infra_dir / name), "--profile", "gpu"]
 
@@ -352,17 +352,21 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
         plan.build_services, plan.services_to_recreate, plan.recreate_for_rebuild,
         runtime=plan.runtime, deferral_report=plan.deferral_report, rerun=_rerun_cmd(plan),
         run=hooks.run, log_event=hooks.log_event)
+    # v0.2.111: the GPU overlays swap the local model server's image, so the
+    # pre-pull and its disk check read the image of the chain compose runs.
+    gpu_overlay = Path(gpu_args[1]).name if gpu_args else None
     drop_unpullable_recreates(
         plan.services_to_recreate, runtime=plan.runtime,
         root=plan.install_root or plan.infra_dir.parent, deferral_report=plan.deferral_report,
         rerun=_rerun_cmd(plan), run=hooks.run, timeout=compose_timeout_s(),
-        log_event=hooks.log_event)
+        log_event=hooks.log_event, gpu_overlay=gpu_overlay)
     # v0.2.106: the services it STARTS too — a rate-limited registry is then
     # answered by the Docker Hub mirror before compose up hits it.
     prepull_starts(
         [s for s in plan.services_to_start if s not in plan.services_to_recreate],
         runtime=plan.runtime, root=plan.install_root or plan.infra_dir.parent,
-        run=hooks.run, timeout=compose_timeout_s(), log_event=hooks.log_event)
+        run=hooks.run, timeout=compose_timeout_s(), log_event=hooks.log_event,
+        gpu_overlay=gpu_overlay)
 
     # The argv comes from the ONE builder (v0.2.97): `--no-deps` always,
     # `--build` only for a stale code_embed image, no bare `up -d` ever (I1).

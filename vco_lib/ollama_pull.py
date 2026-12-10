@@ -1,56 +1,65 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""Ollama readiness + verified model pulls (v0.2.100 AD-6, L1-F14).
+"""Local model server readiness + verified model presence (v0.2.100 AD-6, L1-F14;
+v0.2.111 llama.cpp runtime).
 
 Moved out of ``install.py`` (``_wait_for_ollama`` / ``_pull_ollama_models``,
-which keeps thin shims) and made honest:
+which keeps thin shims) and made honest. v0.2.111: VCO's local model container
+(the ``ollama`` service row, container ``vco_ollama``, host port 11435 — names
+kept so stored rows, ledgers and user settings keep their keys) runs upstream
+llama.cpp ``llama-server`` in router mode instead of Ollama:
 
-* :func:`wait_ready` either sees Ollama answer or raises
-  :class:`OllamaNotReadyError` — it never prints ``TIMEOUT`` and lets the run
-  carry on as if the models were there;
-* :func:`pull` parses the ``/api/pull`` NDJSON stream and requires a final
-  ``{"status": "success"}``; an in-stream ``{"error": ...}`` or a stream that
-  just ends is a FAILURE (pre-0.2.100 any EOF counted as success);
-* :func:`ensure` checks ``/api/tags`` BEFORE pulling (a present model is
-  skipped with a ``present`` line — no 110-second re-pull on every update)
-  and AFTER (a pull that "succeeded" but is not listed is a failure);
-* a failed pull of an EMBEDDING model raises :class:`OllamaPullError`; the
-  caller turns it into the ``ollama_model_pull_failed`` deferral and a clean
-  non-zero exit — no traceback.
+* :func:`wait_ready` either sees the server answer ``GET /v1/models`` or
+  raises :class:`OllamaNotReadyError` — it never prints ``TIMEOUT`` and lets
+  the run carry on as if the models were there;
+* :func:`list_present` reads ``GET /v1/models``: a model is PRESENT when the
+  server lists it and could read its file — the router reads every preset
+  model's GGUF header at start and reports its ``context_length``; a model
+  whose file it could not open is listed without one (verified on build
+  b13119). A served name maps back to VCO's id through the model registry;
+* :func:`ensure` checks BEFORE (a present model is skipped with a ``present``
+  line) and AFTER (a model made present but not listed is a failure). A
+  missing model is handed to the ``provision`` step; the server itself cannot
+  download anything, and with no provisioning step a missing model is a
+  FAILURE naming where the server looks for its file;
+* a missing EMBEDDING model of the knowledge graph raises
+  :class:`OllamaPullError`; the caller turns it into the
+  ``ollama_model_pull_failed`` deferral and a clean non-zero exit — no
+  traceback.
 
-Ollama not answering at step 6 (owner answers, 2026-09-29 — :func:`install_step`):
+The server not answering at step 6 (owner answers, 2026-09-29 — :func:`install_step`):
 
-1. restart Ollama's container ONLY when VCO owns it — the service row is
+1. restart its container ONLY when VCO owns it — the service row is
    ``vco_managed`` AND the container's real compose labels name VCO's own
    project (:func:`restart_owned_ollama`: ``restart`` by name, never a
-   recreate); an adopted or foreign Ollama is reported, never touched;
+   recreate); an adopted or foreign server is reported, never touched;
 2. a bounded re-wait;
-3. still down → the update CONTINUES: model pulls and the KG seed are skipped
-   and recorded as the ``auto_retryable`` ``ollama_not_ready_at_update`` row,
-   whose retry (:func:`retry_owed_model_work`, the ``ollama_models`` handler of
-   :mod:`vco_lib.deferral_retry`) completes both once Ollama answers. The run
-   exits 0 unless something else failed.
+3. still down → the update CONTINUES: model checks and the KG seed are
+   skipped and recorded as the ``auto_retryable`` ``ollama_not_ready_at_update``
+   row, whose retry (:func:`retry_owed_model_work`, the ``ollama_models``
+   handler of :mod:`vco_lib.deferral_retry`) completes both once the server
+   answers. The run exits 0 unless something else failed.
 
 The base URL is always the caller's — the ``service_endpoints`` row (an
-adopted Ollama on another port included), never an environment default.
-HTTP goes through a tiny injectable layer so tests never reach a real Ollama.
+adopted server on another port included), never an environment default.
+HTTP goes through a tiny injectable layer so tests never reach a real server.
 """
 
 from __future__ import annotations
 
 import http.client
 import json
-import math
 import os
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Protocol, Sequence
+from typing import Any, Callable, Iterable, Mapping, Optional, Protocol, Sequence
 
 from vco_lib.embedding_pull_plan import PullPlan, code_embed_unavailable_entry
 from vco_lib.containers import runtime_command_hint
+from vco_lib.local_model_server import health as _health
 
 NOT_READY_CID = "ollama_not_ready_at_update"
 PULL_FAILED_CID = "ollama_model_pull_failed"
@@ -69,7 +78,7 @@ class OllamaStepError(RuntimeError):
 
 class OllamaNotReadyError(OllamaStepError):
     def __init__(self, url: str, timeout_s: float) -> None:
-        super().__init__(f"Ollama did not answer at {url} within {timeout_s:.0f}s")
+        super().__init__(f"The local model server did not answer at {url} within {timeout_s:.0f}s")
         self.url = url
         self.timeout_s = timeout_s
 
@@ -78,17 +87,17 @@ class OllamaNotReadyError(OllamaStepError):
 
         return DeferralEntry(
             condition_id=NOT_READY_CID,
-            title="Ollama did not answer; model setup not done",
+            title="The local model server did not answer; model setup not done",
             detected=str(self),
             why_deferred=(
-                "The models VCO uses could not be checked or pulled, and the knowledge-graph "
-                "seed was not run, because Ollama was not answering. Nothing was assumed "
-                "present. The rest of the update completed; VCO retries the model pulls and "
-                "the seed by itself once Ollama answers."
+                "The models VCO uses could not be checked, and the knowledge-graph seed was "
+                "not run, because the local model server was not answering. Nothing was "
+                "assumed present. The rest of the update completed; VCO retries the model "
+                "check and the seed by itself once the server answers."
             ),
             command_to_apply=(
-                f"Nothing to do if Ollama comes back. Otherwise check the Ollama container "
-                f"(`{runtime_command_hint('logs vco_ollama')}`) and that {self.url} "
+                f"Nothing to do if the server comes back. Otherwise check VCO's local model "
+                f"container (`{runtime_command_hint('logs vco_ollama')}`) and that {self.url} "
                 "answers; to run the owed retry now (from the install root):\n"
                 "python -m vco_lib.deferral_retry --folder ."
             ),
@@ -112,8 +121,8 @@ def model_roles(plan: PullPlan) -> dict[str, str]:
 
 
 class OllamaPullError(OllamaStepError):
-    """One or more KNOWLEDGE-GRAPH embedding models could not be pulled /
-    verified (the only load-bearing pulls — W3R-09)."""
+    """One or more KNOWLEDGE-GRAPH embedding models are not present on the
+    local model server (the only load-bearing models — W3R-09)."""
 
     def __init__(self, failed: Mapping[str, str], base_url: str,
                  roles: Optional[Mapping[str, str]] = None) -> None:
@@ -121,7 +130,7 @@ class OllamaPullError(OllamaStepError):
         self.base_url = base_url
         self.roles = dict(roles or {})
         super().__init__(
-            "Load-bearing embedding model pull(s) failed: "
+            "Load-bearing embedding model(s) missing: "
             + "; ".join(f"{m} ({self.roles.get(m, ROLE_KG)}: {why})" for m, why in self.failed.items())
             + ". The Knowledge Graph cannot work without them."
         )
@@ -130,9 +139,10 @@ class OllamaPullError(OllamaStepError):
         return pull_failed_entry(self.failed, self.base_url, self.roles)
 
 
-#: The retry command a pull-failed row prints: cross-shell (no quoting —
+#: The retry command a missing-model row prints: cross-shell (no quoting —
 #: bash, PowerShell and cmd.exe run it as written), against the row's own
-#: Ollama, pulling exactly the models this machine uses (W3R-10).
+#: server, checking exactly the models this machine uses (W3R-10) and naming
+#: each one still missing with where the server looks for its file.
 PULL_RETRY_COMMAND = "python -m vco_lib.embedding_pull_plan ensure"
 
 
@@ -143,14 +153,16 @@ def pull_failed_entry(failed: Mapping[str, str], base_url: str,
     roles = roles or {}
     return DeferralEntry(
         condition_id=PULL_FAILED_CID,
-        title="Ollama model pull failed",
+        title="A local model is missing",
         detected="; ".join(
             f"{m}{' (' + roles[m] + ')' if m in roles else ''}: {why}" for m, why in failed.items()
-        ) + f" — Ollama at {base_url}",
-        why_deferred="A model the configuration uses is not present in Ollama.",
+        ) + f" — local model server at {base_url}",
+        why_deferred=("A model the configuration uses is not present on the local model "
+                      "server, so the feature that uses it cannot run."),
         command_to_apply=(
-            "From the install root (any shell), pull exactly the models this machine uses "
-            f"against its Ollama ({base_url}):\n{PULL_RETRY_COMMAND}\n"
+            "From the install root (any shell), check exactly the models this machine uses "
+            f"against its local model server ({base_url}); it names every model still "
+            f"missing and where the server looks for its file:\n{PULL_RETRY_COMMAND}\n"
             "or re-run `python install.py --update`."
         ),
         severity="warning",
@@ -166,8 +178,6 @@ class OllamaEmbedHttp(Protocol):
 
 class OllamaHttp(OllamaEmbedHttp, Protocol):
     def get_json(self, url: str, timeout: float) -> Any: ...
-
-    def post_lines(self, url: str, payload: Mapping[str, Any], timeout: float) -> Iterable[bytes]: ...
 
 
 @dataclass(frozen=True)
@@ -194,17 +204,6 @@ class UrllibHttp:
             close = getattr(resp, "close", None)
             if close:
                 close()
-
-    def post_lines(self, url: str, payload: Mapping[str, Any], timeout: float) -> Iterator[bytes]:
-        req = urllib.request.Request(
-            url, data=json.dumps(dict(payload)).encode(),
-            headers={"Content-Type": "application/json"}, method="POST",
-        )
-        resp = urllib.request.urlopen(req, timeout=timeout)
-        try:
-            yield from resp
-        finally:
-            resp.close()
 
     def post_json(self, url: str, payload: Mapping[str, Any], timeout: float) -> EmbedHttpResponse:
         """One bounded POST, returning an error status + body for classification."""
@@ -237,11 +236,16 @@ def _http(http: Optional[OllamaHttp]) -> OllamaHttp:
 
 
 def _norm(model: str) -> str:
-    """Ollama lists an untagged model as ``<name>:latest``."""
+    """An untagged model id is ``<name>:latest`` (the Ollama-era tag form
+    VCO's model ids keep)."""
     return model if ":" in model.rsplit("/", 1)[-1] else f"{model}:latest"
 
 
 # ── readiness ───────────────────────────────────────────────────────────────
+
+#: The model listing both runtimes answer (llama-server router and Ollama):
+#: readiness and presence read it, so an adopted server is judged the same way.
+MODELS_LIST_PATH = "/v1/models"
 
 
 def wait_ready(
@@ -251,10 +255,10 @@ def wait_ready(
     poll_s: float = 2.0,
     http: Optional[OllamaHttp] = None,
 ) -> None:
-    """Return once ``GET /api/tags`` answers; raise :class:`OllamaNotReadyError`
+    """Return once ``GET /v1/models`` answers; raise :class:`OllamaNotReadyError`
     after ``timeout_s`` (bounded — a dead WSL2 port-forward cannot hang it)."""
     h = _http(http)
-    url = f"{base_url.rstrip('/')}/api/tags"
+    url = f"{base_url.rstrip('/')}{MODELS_LIST_PATH}"
     deadline = time.monotonic() + timeout_s
     while True:
         try:
@@ -267,85 +271,64 @@ def wait_ready(
         time.sleep(poll_s)
 
 
-# ── presence + pull ─────────────────────────────────────────────────────────
+# ── presence ────────────────────────────────────────────────────────────────
+
+
+def _readable(entry: Mapping[str, Any]) -> bool:
+    """Whether a ``/v1/models`` entry's file is there. A llama-server router
+    entry (``owned_by: llamacpp``) carries ``context_length`` only when the
+    router could read the model's GGUF header at start — a preset model whose
+    file is missing is listed without it (verified on build b13119). Any other
+    server lists only the models it has."""
+    if entry.get("owned_by") != "llamacpp":
+        return True
+    return isinstance(entry.get("context_length"), int)
 
 
 def list_present(base_url: str, *, http: Optional[OllamaHttp] = None) -> set[str]:
-    body = _http(http).get_json(f"{base_url.rstrip('/')}/api/tags", 10.0)
-    models = body.get("models") if isinstance(body, dict) else None
-    if not isinstance(models, list):
-        raise ValueError(f"unexpected /api/tags body from {base_url}")
+    """VCO model ids the server at ``base_url`` lists AND could read."""
+    from vco_lib.local_model_server.registry import model_id_for_served_name
+
+    body = _http(http).get_json(f"{base_url.rstrip('/')}{MODELS_LIST_PATH}", 10.0)
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, list):
+        raise ValueError(f"unexpected {MODELS_LIST_PATH} body from {base_url}")
     names: set[str] = set()
-    for m in models:
-        if isinstance(m, dict):
-            for key in ("name", "model"):
-                if isinstance(m.get(key), str):
-                    names.add(_norm(m[key]))
+    for entry in data:
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and _readable(entry):
+            names.add(_norm(model_id_for_served_name(entry["id"])))
     return names
 
 
 def verify_present(
     base_url: str, models: Sequence[str], *, http: Optional[OllamaHttp] = None
 ) -> tuple[list[str], list[str]]:
-    """``(present, missing)`` for ``models`` against ``/api/tags``."""
+    """``(present, missing)`` for ``models`` against ``/v1/models``."""
     have = list_present(base_url, http=http)
     present = [m for m in models if _norm(m) in have]
     return present, [m for m in models if _norm(m) not in have]
 
 
 class PullFailed(RuntimeError):
-    pass
+    """A missing model could not be made present (its reason is the message)."""
 
 
-def pull(base_url: str, model: str, *, http: Optional[OllamaHttp] = None,
-         timeout_s: float = 600.0) -> None:
-    """Pull one model; return only on a final ``status: success``."""
-    last = ""
-    try:
-        for raw in _http(http).post_lines(
-            f"{base_url.rstrip('/')}/api/pull", {"name": model}, timeout_s
-        ):
-            line = raw.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(obj, dict):
-                if obj.get("error"):
-                    raise PullFailed(str(obj["error"]))
-                last = str(obj.get("status") or last)
-    except urllib.error.HTTPError as exc:
-        # Keep Ollama's own reason (`{"error": "pull model manifest: file does
-        # not exist"}`), not just "HTTP Error 500" (W3R-10).
-        raise PullFailed(_http_error_reason(exc)) from exc
-    except _PROBE_ERRORS as exc:
-        raise PullFailed(str(exc)) from exc
-    if last != "success":
-        raise PullFailed(f"stream ended without success (last status: {last or 'none'})")
+#: Makes one missing model present (raises :class:`PullFailed`). The local
+#: model server cannot download anything itself; placing model files by
+#: sha256 is the provisioning step's.
+Provision = Callable[[str], None]
 
 
-def _http_error_reason(exc: "urllib.error.HTTPError") -> str:
-    """``HTTP <code>: <Ollama's error>`` — the body's ``error`` field when it
-    is JSON, else its first line (bounded), else the status alone."""
-    body = ""
-    try:
-        raw = exc.read() or b""
-        body = raw.decode("utf-8", "replace").strip()
-    except Exception:  # noqa: BLE001 — an unreadable body is not the error
-        body = ""
-    reason = ""
-    if body:
-        try:
-            obj = json.loads(body)
-            if isinstance(obj, dict) and obj.get("error"):
-                reason = str(obj["error"])
-        except ValueError:
-            pass
-        if not reason:
-            reason = body.splitlines()[0][:300]
-    return f"HTTP {exc.code}: {reason}" if reason else f"HTTP {exc.code}"
+def missing_reason(model: str) -> str:
+    """Why ``model`` is missing, naming where the server looks for its file."""
+    from vco_lib.local_model_server.preset import container_model_path
+    from vco_lib.local_model_server.registry import lookup
+
+    spec = lookup(model)
+    if spec is None:
+        return "not a model VCO's local model server serves (not in its model table)"
+    return (f"the local model server has no readable file for it "
+            f"(it reads {container_model_path(spec)} inside the container)")
 
 
 @dataclass
@@ -364,27 +347,34 @@ def ensure(
     out: Callable[[str], None] = print,
     skip_present: bool = True,
     roles: Optional[Mapping[str, str]] = None,
+    provision: Optional[Provision] = None,
 ) -> EnsureResult:
-    """Make ``models`` present: skip what ``/api/tags`` lists, pull the rest,
-    verify afterwards. Raises :class:`OllamaPullError` (after trying every
-    model) when a ``load_bearing`` one failed; other failures are returned.
-    ``skip_present=False`` (``install.py --no-resume``) pulls every model."""
+    """Make ``models`` present: skip what the server lists as readable, hand
+    the rest to ``provision``, verify afterwards. With no ``provision`` a
+    missing model fails with :func:`missing_reason`. Raises
+    :class:`OllamaPullError` (after trying every model) when a
+    ``load_bearing`` one failed; other failures are returned.
+    ``skip_present=False`` (``install.py --no-resume``) provisions every model."""
     base = base_url.rstrip("/")
     res = EnsureResult()
     try:
         present, missing = verify_present(base, models, http=http)
     except _PROBE_ERRORS as exc:
         present, missing = [], list(models)
-        out(f"  (could not list present models: {exc}; pulling all)")
-    if not skip_present:
+        out(f"  (could not list present models: {exc})")
+    if not skip_present and provision is not None:
         present, missing = [], list(models)
     for m in present:
         out(f"  {m} ... present")
     res.present = present
     for m in missing:
-        out(f"  Pulling {m} ... ")
+        if provision is None:
+            res.failed[m] = missing_reason(m)
+            out(f"  {m} ... MISSING ({res.failed[m]})")
+            continue
+        out(f"  Provisioning {m} ... ")
         try:
-            pull(base, m, http=http)
+            provision(m)
             res.pulled.append(m)
             out(f"  {m} ... OK")
         except PullFailed as exc:
@@ -395,10 +385,10 @@ def ensure(
             _p, unlisted = verify_present(base, res.pulled, http=http)
         except _PROBE_ERRORS as exc:
             unlisted = []
-            out(f"  (post-pull /api/tags check failed: {exc})")
+            out(f"  (post-provisioning {MODELS_LIST_PATH} check failed: {exc})")
         for m in unlisted:
             res.pulled.remove(m)
-            res.failed[m] = "pull reported success but /api/tags does not list it"
+            res.failed[m] = "provisioning reported success but the server does not list it as readable"
     lb = {_norm(m) for m in load_bearing}
     bad = {m: why for m, why in res.failed.items() if _norm(m) in lb}
     if bad:
@@ -413,24 +403,24 @@ def wait_ready_step(base_url: str, *, timeout_s: float, log_event: LogEvent,
                     recover: Optional[Callable[[], "tuple[str, str]"]] = None,
                     rewait_s: float = 60.0,
                     http: Optional[OllamaHttp] = None) -> Optional[OllamaNotReadyError]:
-    """install.py step 6: ``None`` once Ollama answers, else the typed error.
+    """install.py step 6: ``None`` once the local model server answers, else the typed error.
 
     Never raises for "not ready": the caller decides (install.py continues).
     ``recover`` is tried once on the first timeout — it returns
     ``(outcome, detail)`` from :func:`restart_owned_ollama`; only a
     ``restarted`` outcome earns the bounded re-wait."""
-    print("[6/10] Waiting for Ollama ... ", end="", flush=True)
-    log_event("6/10", "start", "waiting for Ollama")
+    print("[6/10] Waiting for the local model server ... ", end="", flush=True)
+    log_event("6/10", "start", "waiting for the local model server")
     try:
         wait_ready(base_url, timeout_s=timeout_s, http=http)
     except OllamaNotReadyError as exc:
         err: Optional[OllamaNotReadyError] = exc
         print("NOT READY")
         outcome, detail = recover() if recover is not None else ("none", "no recovery available")
-        print(f"  Ollama recovery: {detail}")
+        print(f"  Local model server recovery: {detail}")
         log_event("6/10", "recover", detail, data={"outcome": outcome})
         if outcome == RESTARTED:
-            print("  Waiting for Ollama again ... ", end="", flush=True)
+            print("  Waiting for the local model server again ... ", end="", flush=True)
             try:
                 wait_ready(base_url, timeout_s=rewait_s, http=http)
                 err = None
@@ -442,7 +432,7 @@ def wait_ready_step(base_url: str, *, timeout_s: float, log_event: LogEvent,
                                                         "recovery": outcome})
             return err
     print("OK")
-    log_event("6/10", "ok", "Ollama is ready", data={"url": base_url})
+    log_event("6/10", "ok", "the local model server is ready", data={"url": base_url})
     return None
 
 
@@ -452,17 +442,17 @@ def ensure_plan_step(plan: PullPlan, urls: Mapping[str, Any], report: Any,
     """install.py step 7: ensure the plan's models, report non-fatal failures +
     a down code backend into the run's deferral report; raise
     :class:`OllamaPullError` for embeddings. With ``resume`` (the default) a
-    plan whose every model ``/api/tags`` lists prints "verified, skipped"."""
-    print("[7/10] Ollama models (exactly the ones in use) ... ", flush=True)
+    plan whose every model the server lists as present prints "verified, skipped"."""
+    print("[7/10] Local models (exactly the ones in use) ... ", flush=True)
     for why in plan.rationale:
         print(f"    - {why}")
-    log_event("7/10", "start", f"ensuring {len(plan.models)} Ollama model(s)",
+    log_event("7/10", "start", f"ensuring {len(plan.models)} local model(s)",
               data={"models": list(plan.models)})
     base = str(urls["ollama_url"]).rstrip("/")
     roles = model_roles(plan)
     try:
         # Only the KNOWLEDGE GRAPH's embedders are load-bearing (W3R-09): a
-        # code-graph embedder that fails to pull is recorded and the run goes
+        # code-graph embedder that is missing is recorded and the run goes
         # on — the KG seed and the steps after this one do not depend on it.
         res = ensure(base, plan.models, load_bearing=plan.kg_embedding, skip_present=resume,
                      http=http, roles=roles)
@@ -477,7 +467,7 @@ def ensure_plan_step(plan: PullPlan, urls: Mapping[str, Any], report: Any,
             or f"code_embed at {urls.get('code_embed_url')} did not answer /health",
             vco_managed=plan.code_backend_vco_managed))
     if resume and plan.models and len(res.present) == len(plan.models):
-        print(f"[7/10] Ollama models: verified, skipped ({len(res.present)} models present)")
+        print(f"[7/10] Local models: verified, skipped ({len(res.present)} models present)")
     log_event("7/10", "warn" if res.failed else "ok",
               f"present={len(res.present)} pulled={len(res.pulled)} failed={len(res.failed)}",
               data={"failed": res.failed})
@@ -486,8 +476,8 @@ def ensure_plan_step(plan: PullPlan, urls: Mapping[str, Any], report: Any,
 
 @dataclass
 class StepOutcome:
-    """install.py steps 6+7: ``rc`` non-None = exit with it; ``owed`` = Ollama
-    was down, pulls + the KG seed are owed to the retry driver."""
+    """install.py steps 6+7: ``rc`` non-None = exit with it; ``owed`` = the server
+    was down, the model check + the KG seed are owed to the retry driver."""
 
     rc: Optional[int] = None
     owed: bool = False
@@ -497,7 +487,7 @@ def install_step(urls: Mapping[str, Any], report: Any, *, plan: Callable[[], Pul
                  log_event: LogEvent, timeout_s: float, resume: bool = True,
                  recover: Optional[Callable[[], "tuple[str, str]"]] = None,
                  http: Optional[OllamaHttp] = None) -> StepOutcome:
-    """install.py steps 6+7 (see the module docstring for the Ollama-down flow).
+    """install.py steps 6+7 (see the module docstring for the server-down flow).
 
     Every failure lands in the run ``report`` — the run's exit-path flush
     (``install_deferral_flow.flush_on_exit``) writes it, whatever the exit."""
@@ -506,8 +496,8 @@ def install_step(urls: Mapping[str, Any], report: Any, *, plan: Callable[[], Pul
     if down is not None:
         if report is not None:
             report.add_entry(down.deferral_entry())
-        print(f"  Continuing the update WITHOUT model pulls and the knowledge-graph seed; "
-              f"recorded as {NOT_READY_CID} — VCO retries both once Ollama answers.")
+        print(f"  Continuing the update WITHOUT the model check and the knowledge-graph seed; "
+              f"recorded as {NOT_READY_CID} — VCO retries both once the local model server answers.")
         return StepOutcome(owed=True)
     try:
         ensure_plan_step(plan(), urls, report, log_event=log_event, resume=resume, http=http)
@@ -661,7 +651,7 @@ def service_container_run(install_root: Path, runtime: str, service: str, row: A
     return inspect_container_run(runtime, name, run=run)
 
 
-# ── recovery: restart an OWNED Ollama container (never adopted / foreign) ──
+# ── recovery: restart VCO's OWN model container (never adopted / foreign) ──
 
 
 def restart_owned_ollama(install_root: Path, runtime: str, row: Any, *,
@@ -771,26 +761,40 @@ def code_embed_state(url: Optional[str], **kwargs: Any) -> Optional[str]:
     return code_embed_verdict(url, **kwargs)[0]
 
 
-# ── functional Ollama health + conservative healing (v0.2.111) ─────────────
+# ── functional health of the local model server + conservative healing ────
+#
+# v0.2.111: VCO's local model container (``vco_ollama``, the ``ollama``
+# service row) runs upstream llama.cpp ``llama-server`` in router mode. The
+# DECISIONS below are the Ollama-era ones, unchanged — one bounded real embed,
+# BUSY while a young container loads, a STALLED strike chain before WEDGED,
+# unload before any restart, ownership re-proved, a file lock, a 10-minute
+# rate limit and a 3-attempt budget. The EVIDENCE they read (the probe body,
+# the answer classification, the progress snapshot, the unload request) is
+# the local model server's, from its one home
+# :mod:`vco_lib.local_model_server.health`. The names keep the ``ollama``
+# prefix because the service row, the container, the hub's spawn
+# (``python -m vco_lib.ollama_pull ollama-health``), the heal marker and the
+# state files a user's install already has are keyed on it.
 
-OLLAMA_READY = "ready"
-OLLAMA_UNAVAILABLE = "unavailable"
-OLLAMA_LOAD_CRASHED = "load_crashed"
-OLLAMA_MODEL_MISSING = "model_missing"
-OLLAMA_BUSY = "busy"
-OLLAMA_STALLED = "stalled"
-OLLAMA_WEDGED = "wedged"
-OLLAMA_DRIVER_MISMATCH = "driver_mismatch"
-OLLAMA_UNKNOWN = "unknown"
+OLLAMA_READY = _health.READY
+OLLAMA_UNAVAILABLE = _health.UNAVAILABLE
+OLLAMA_LOAD_CRASHED = _health.LOAD_CRASHED
+OLLAMA_MODEL_MISSING = _health.MODEL_MISSING
+OLLAMA_BUSY = _health.BUSY
+OLLAMA_STALLED = _health.STALLED
+OLLAMA_WEDGED = _health.WEDGED
+OLLAMA_DRIVER_MISMATCH = _health.DRIVER_MISMATCH
+OLLAMA_MISCONFIGURED = _health.MISCONFIGURED
+OLLAMA_UNKNOWN = _health.UNKNOWN
 OLLAMA_RESTART_GAVE_UP_CID = "ollama_restart_gave_up"
 OLLAMA_HEAL_MARKER_REL = Path("state") / "ollama-heal.request"
 OLLAMA_WARMING_MAX_S = 30 * 60
 OLLAMA_RESTART_MIN_INTERVAL_S = 10 * 60
 OLLAMA_RESTART_MAX_ATTEMPTS = 3
-# M1 (v0.2.111 review): one timeout never earns a restart. A timeout on an old
-# container is STALLED; only this many STALLED probes in a row, each at least
-# OLLAMA_RESTART_MIN_INTERVAL_S after the last counted one and with no sign of
-# other work, confirm WEDGED. Any answer from Ollama breaks the chain.
+# M1 (v0.2.111 review): one timeout never earns a restart. A timeout (or a
+# 503) on an old container is STALLED; only this many STALLED probes in a row,
+# each at least OLLAMA_RESTART_MIN_INTERVAL_S after the last counted one and
+# with no sign of other work, confirm WEDGED. Any answer breaks the chain.
 OLLAMA_WEDGED_MIN_STRIKES = 3
 OLLAMA_PS_TIMEOUT_S = 10.0
 OLLAMA_UNLOAD_TIMEOUT_S = 30.0
@@ -801,73 +805,9 @@ WATCHDOG_PAUSE_DIR_REL = Path("state") / "watchdog-paused"
 APP_STATE_WATCHER_ENABLED = "launcher.services_watcher_enabled"
 
 
-def _ollama_body_text(body: Any) -> str:
-    text = body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body or "")
-    try:
-        parsed = json.loads(text)
-    except (ValueError, TypeError):
-        return text
-    if isinstance(parsed, dict) and parsed.get("error"):
-        return str(parsed["error"])
-    return text
-
-
-def classify_ollama_embed_response(status: int, body: Any) -> tuple[str, str]:
-    """Pure ``(verdict, why)`` classification of one ``/api/embed`` answer.
-
-    In particular HTTP 200 is not sufficient: Ollama issue #17878 returns an
-    all-zero vector. Zero and non-finite vectors are model-runner failures,
-    never embeddings that may be stored or queried with.
-    """
-    text = _ollama_body_text(body)
-    lowered = text.lower()
-    if "driver/library version mismatch" in lowered or "failed to initialize nvml" in lowered:
-        return OLLAMA_DRIVER_MISMATCH, (
-            "the NVIDIA driver was updated without a reboot: reboot the machine; "
-            "a container restart cannot fix the driver/library mismatch"
-        )
-    if status == 503 or "server busy" in lowered:
-        return OLLAMA_BUSY, "Ollama is busy or still warming the model; retry shortly"
-    # Crash markers first (L6): a 500 crash body can itself say "not found"
-    # (a missing CUDA library while loading a model), and that is a crash to
-    # heal, never a model to pull. MODEL_MISSING needs Ollama's own 404.
-    if status == 500 and any(mark in lowered for mark in (
-        "process has terminated", "segmentation fault", "core dumped", "signal:",
-    )):
-        return OLLAMA_LOAD_CRASHED, f"the Ollama model runner crashed ({text[:300]})"
-    if status == 404 and "not found" in lowered and "model" in lowered:
-        return OLLAMA_MODEL_MISSING, f"the requested model is missing ({text[:300]})"
-    if status == 200:
-        try:
-            payload = json.loads(str(body or ""))
-            vectors = payload.get("embeddings") if isinstance(payload, dict) else None
-            vector = vectors[0] if isinstance(vectors, list) and vectors else None
-            if not isinstance(vector, list) or not vector:
-                return OLLAMA_UNKNOWN, "Ollama returned HTTP 200 without an embedding vector"
-            values = [float(value) for value in vector]
-        except (ValueError, TypeError, OverflowError) as exc:
-            return OLLAMA_UNKNOWN, f"Ollama returned an unreadable embedding ({exc})"
-        if any(not math.isfinite(value) for value in values):
-            return OLLAMA_LOAD_CRASHED, "Ollama returned a non-finite embedding vector"
-        if math.hypot(*values) <= 1e-12:
-            return OLLAMA_LOAD_CRASHED, (
-                "Ollama returned an all-zero embedding vector with HTTP 200 "
-                "(Ollama issue #17878)"
-            )
-        return OLLAMA_READY, "Ollama returned a finite, non-zero embedding"
-    return OLLAMA_UNKNOWN, f"Ollama /api/embed returned HTTP {status}: {text[:300]}"
-
-
 def classify_ollama_exception(exc: BaseException) -> tuple[str, str]:
-    """Classify the adapter's structured error, never by HTTP text alone."""
-    from vco_lib.embedding_providers.ollama import OllamaInvalidEmbeddingError
-
-    if isinstance(exc, OllamaInvalidEmbeddingError):
-        return OLLAMA_LOAD_CRASHED, str(exc)
-    status = getattr(exc, "status_code", None)
-    if isinstance(status, int):
-        return classify_ollama_embed_response(status, str(exc))
-    return OLLAMA_UNAVAILABLE, str(exc)
+    """Classify the embedding backend's structured error (the query path)."""
+    return _health.classify_exception(exc)
 
 
 def nvidia_driver_mismatch(*, run: Optional[Callable[..., Any]] = None) -> bool:
@@ -884,31 +824,25 @@ def nvidia_driver_mismatch(*, run: Optional[Callable[..., Any]] = None) -> bool:
     return "driver/library version mismatch" in text or "failed to initialize nvml" in text
 
 
-def ollama_resident_models(
+def server_activity(
     base_url: str, *, http: Optional[Any] = None, timeout_s: float = OLLAMA_PS_TIMEOUT_S,
-) -> Optional[dict[str, str]]:
-    """``{name: expires_at}`` from ``GET /api/ps`` (loads nothing); ``None`` when unread.
-
-    Ollama moves a model's ``expires_at`` each time a request on it finishes
-    (the hub's lifetime reader relies on the same fact), so two readings that
-    differ prove Ollama made progress between them.
-    """
+) -> Optional[dict[str, Any]]:
+    """The progress snapshot of the server at ``base_url`` (loads nothing);
+    ``None`` when unread. See :func:`vco_lib.local_model_server.health.activity_snapshot`."""
     layer = http if http is not None else UrllibHttp()
     get_json = getattr(layer, "get_json", None)
     if get_json is None:
         return None
-    try:
-        payload = get_json(f"{base_url.rstrip('/')}/api/ps", timeout_s)
-    except _PROBE_ERRORS + (TimeoutError,):
-        return None
-    models = payload.get("models") if isinstance(payload, dict) else None
-    if not isinstance(models, list):
-        return None
-    out: dict[str, str] = {}
-    for entry in models:
-        if isinstance(entry, dict) and entry.get("name"):
-            out[str(entry["name"])] = str(entry.get("expires_at") or "")
-    return out
+    base = base_url.rstrip("/")
+    return _health.activity_snapshot(lambda path: get_json(f"{base}{path}", timeout_s))
+
+
+def _age_s(container: Optional[Callable[[], Optional[ContainerRun]]],
+           now: Optional[Callable[[], float]]) -> Optional[float]:
+    run = container() if container is not None else None
+    if run is not None and run.running and run.started_at is not None:
+        return max(0.0, (now or time.time)() - run.started_at)
+    return None
 
 
 def ollama_embed_verdict(
@@ -921,84 +855,84 @@ def ollama_embed_verdict(
     warming_max_s: float = OLLAMA_WARMING_MAX_S,
     now: Optional[Callable[[], float]] = None,
     driver_probe: Optional[Callable[[], bool]] = None,
-    resident: Optional[Callable[[], Optional[dict[str, str]]]] = None,
+    activity: Optional[Callable[[], Optional[dict[str, Any]]]] = None,
 ) -> tuple[str, str]:
-    """ONE tiny real ``POST /api/embed`` and its functional verdict.
+    """ONE tiny real ``POST /v1/embeddings`` and its functional verdict.
 
     The timeout is deliberately generous enough for a cold model load. There
-    is no retry loop. A timeout is BUSY while a young container is loading,
-    BUSY when ``/api/ps`` changed while the probe waited (Ollama finished other
-    work, so it is serving a queue, not wedged), and otherwise STALLED. STALLED
-    is never restartable by itself: ``heal_owned_ollama`` confirms WEDGED only
-    after ``OLLAMA_WEDGED_MIN_STRIKES`` spaced STALLED probes in a row.
+    is no retry loop. A timeout, or a 503, is BUSY while a young container is
+    loading, BUSY when the server's activity snapshot changed while the probe
+    waited (it finished or started other work, so it is serving a queue, not
+    wedged), and otherwise STALLED. STALLED is never restartable by itself:
+    ``heal_owned_ollama`` confirms WEDGED only after
+    ``OLLAMA_WEDGED_MIN_STRIKES`` spaced STALLED probes in a row.
     """
-    from vco_lib.ollama_embed_body import ollama_wire_embed_body
-
     mismatch = driver_probe or nvidia_driver_mismatch
     layer = http if http is not None else UrllibHttp()
-    read_ps = resident or (lambda: ollama_resident_models(base_url, http=layer))
-    before = read_ps()
-    try:
-        response = layer.post_json(
-            f"{base_url.rstrip('/')}/api/embed",
-            ollama_wire_embed_body(model, input="health"),
-            timeout_s,
+    read_activity = activity or (lambda: server_activity(base_url, http=layer))
+    before = read_activity()
+
+    def waiting(cause: str) -> tuple[str, str]:
+        age = _age_s(container, now)
+        if age is None or age <= warming_max_s:
+            return OLLAMA_BUSY, f"the local model server {cause} while it is still loading the model"
+        after = read_activity()
+        if before is not None and after is not None and after != before:
+            return OLLAMA_BUSY, (
+                f"the local model server {cause}, but it finished or started other "
+                "requests meanwhile; it is serving a queue, not wedged"
+            )
+        return OLLAMA_STALLED, (
+            f"the local model container has been running for {age / 60:.0f} min and "
+            f"{cause}, with no other progress seen"
         )
+
+    path, body = _health.probe_request(model)
+    try:
+        response = layer.post_json(f"{base_url.rstrip('/')}{path}", body, timeout_s)
     except _PROBE_ERRORS + (TimeoutError,) as exc:
         if _timed_out(exc):
-            run = container() if container is not None else None
-            age = None
-            if run is not None and run.running and run.started_at is not None:
-                age = max(0.0, (now or time.time)() - run.started_at)
-            if age is None or age <= warming_max_s:
-                return OLLAMA_BUSY, "Ollama accepted the embed but is still loading the model"
-            after = read_ps()
-            if before is not None and after is not None and after != before:
-                return OLLAMA_BUSY, (
-                    "the probe timed out but Ollama finished other requests meanwhile; "
-                    "it is serving a queue, not wedged"
-                )
-            return OLLAMA_STALLED, (
-                f"the Ollama container has been running for {age / 60:.0f} min and did "
-                f"not answer one embed within {timeout_s:.0f}s, with no other progress seen"
-            )
+            return waiting(f"did not answer one embed within {timeout_s:.0f}s")
         if mismatch():
             return OLLAMA_DRIVER_MISMATCH, (
                 "nvidia-smi reports a driver/library mismatch: reboot the machine"
             )
-        return OLLAMA_UNAVAILABLE, f"Ollama at {base_url} did not answer ({exc})"
-    state, why = classify_ollama_embed_response(
-        int(getattr(response, "status_code", 0)), getattr(response, "text", ""),
+        return OLLAMA_UNAVAILABLE, f"the local model server at {base_url} did not answer ({exc})"
+    state, why = _health.classify_embed_answer(
+        int(getattr(response, "status_code", 0)), getattr(response, "text", ""), model=model,
     )
-    if state not in (OLLAMA_READY, OLLAMA_BUSY, OLLAMA_MODEL_MISSING) and mismatch():
+    if state == OLLAMA_BUSY:
+        return waiting("answered 503 (busy or loading)")
+    if state not in (OLLAMA_READY, OLLAMA_MODEL_MISSING, OLLAMA_MISCONFIGURED) and mismatch():
         return OLLAMA_DRIVER_MISMATCH, (
             "nvidia-smi reports a driver/library mismatch: reboot the machine"
         )
     return state, why
 
 
-def unload_resident_ollama_models(
+def unload_server_models(
     base_url: str, *, http: Optional[Any] = None,
     timeout_s: float = OLLAMA_UNLOAD_TIMEOUT_S,
 ) -> list[str]:
-    """Unload every resident model the way ``ollama stop`` does; names unloaded.
+    """``POST /models/unload`` every model the server reports loaded or
+    loading; the served names it accepted.
 
-    The same request as vct-hub's ``ollama_lifetime::send_unload``: ``POST
-    /api/generate`` with the model, no prompt and ``keep_alive: 0``. Observed
-    live: a model load that hung while another embedding model was resident
-    (after a client disconnected mid-load) cleared with this unload, with no
-    restart. Soft-fail: an unreadable ``/api/ps`` or a refused unload yields
+    The router's own unload: the child exits and its memory is released, no
+    container restart. It is what clears a load that hung while another model
+    was resident (the field case the Ollama-era ``keep_alive: 0`` unload
+    answered). Soft-fail: an unreadable ``/models`` or a refused unload yields
     fewer names, never an exception.
     """
     layer = http if http is not None else UrllibHttp()
-    names = ollama_resident_models(base_url, http=layer) or {}
+    base = base_url.rstrip("/")
+    try:
+        names = _health.models_to_unload(layer.get_json(f"{base}/models", OLLAMA_PS_TIMEOUT_S))
+    except _PROBE_ERRORS + (TimeoutError,):
+        return []
     done: list[str] = []
-    for name in sorted(names):
+    for name in names:
         try:
-            response = layer.post_json(
-                f"{base_url.rstrip('/')}/api/generate",
-                {"model": name, "keep_alive": 0}, timeout_s,
-            )
+            response = layer.post_json(f"{base}{_health.UNLOAD_PATH}", {"model": name}, timeout_s)
         except _PROBE_ERRORS + (TimeoutError,):
             continue
         if 200 <= int(getattr(response, "status_code", 0)) < 300:
@@ -1094,18 +1028,20 @@ def ollama_restart_gave_up_entry(attempts: int, why: str) -> Any:
 
     return DeferralEntry(
         condition_id=OLLAMA_RESTART_GAVE_UP_CID,
-        title="Ollama still cannot embed after automatic restarts",
-        detected=(f"VCO made {attempts} bounded restart attempts for its own Ollama "
-                  f"container, but the functional embed probe still fails: {why[:500]}"),
+        title="The local model server still cannot embed after automatic restarts",
+        detected=(f"VCO made {attempts} bounded restart attempts for its own local model "
+                  f"container (vco_ollama), but the functional embed probe still fails: "
+                  f"{why[:500]}"),
         why_deferred=(
-            "The container answers liveness probes but its model runner does not produce "
-            "a usable embedding. VCO stopped automatic attempts rather than restart-looping."
+            "The container answers liveness probes but does not produce a usable "
+            "embedding. VCO stopped automatic attempts rather than restart-looping."
         ),
         command_to_apply=(
-            f"Inspect `{runtime_command_hint('logs --tail 50 vco_ollama')}`. If the model "
-            f"runner crashed, run `{runtime_command_hint('restart vco_ollama')}` once and "
-            "check the next embedding request. For an NVIDIA driver/library version "
-            "mismatch, reboot the machine instead. A healthy embed probe clears this row."
+            f"Inspect `{runtime_command_hint('logs --tail 50 vco_ollama')}`. If a model "
+            f"failed to load or crashed, run `{runtime_command_hint('restart vco_ollama')}` "
+            "once and check the next embedding request. For an NVIDIA driver/library "
+            "version mismatch, reboot the machine instead. A healthy embed probe clears "
+            "this row."
         ),
         severity="warning",
     )
@@ -1115,7 +1051,7 @@ _STALL_KEYS = ("stall_strikes", "last_stall_at")
 
 
 def _clear_stall_strikes(vct_root: Optional[Path]) -> None:
-    """Any answer from Ollama breaks a STALLED chain. Best effort, never raises."""
+    """Any answer from the server breaks a STALLED chain. Best effort, never raises."""
     from vco_lib.atomic import LockTimeout, exclusive_file_lock
 
     lock = _vct_root(vct_root) / "state" / "ollama-health.lock"
@@ -1159,7 +1095,7 @@ def heal_owned_ollama(
     confirmed only at ``min_strikes`` STALLED probes in a row, each at least
     ``min_interval_s`` after the last counted one, and any other answer clears
     the strikes. Before a restart the resident models are unloaded
-    (``unload``, the ``keep_alive: 0`` request) and the model probed again
+    (``unload``, the router's ``POST /models/unload``) and the model probed again
     (``reprobe``); a READY answer then ends it with no restart. Ownership is
     proved again by ``restart_owned_ollama`` immediately before the verb. A
     state file that cannot be persisted blocks the attempt, so an I/O failure
@@ -1190,7 +1126,7 @@ def heal_owned_ollama(
     if not enabled:
         return done("auto_restart_disabled", "the user disabled automatic service restarts")
     if is_paused:
-        return done("paused", "Ollama has the shared watchdog pause marker; left alone")
+        return done("paused", "the local model service has the shared watchdog pause marker; left alone")
     if verdict not in (OLLAMA_LOAD_CRASHED, OLLAMA_WEDGED, OLLAMA_STALLED):
         action = "reboot_required" if verdict == OLLAMA_DRIVER_MISMATCH else "not_restartable"
         return done(action, why)
@@ -1209,7 +1145,7 @@ def heal_owned_ollama(
                 last_stall = state.get("last_stall_at")
                 if last_stall is not None and clock - float(last_stall) < min_interval_s:
                     return done("stall_suspected", (
-                        f"Ollama stalled again within {int(min_interval_s)}s of the last "
+                        f"The local model server stalled again within {int(min_interval_s)}s of the last "
                         f"counted stall; still {strikes}/{min_strikes}, left alone"
                     ))
                 strikes += 1
@@ -1226,7 +1162,7 @@ def heal_owned_ollama(
                 logged_verdict = OLLAMA_WEDGED
             attempts = int(state.get("attempts", 0) or 0)
             if attempts >= max_attempts:
-                detail = f"automatic Ollama healing gave up after {attempts} restart attempts"
+                detail = f"automatic local-model healing gave up after {attempts} restart attempts"
                 try:
                     from vco_lib.deferral_emit import emit
 
@@ -1269,7 +1205,7 @@ def heal_owned_ollama(
             )
             return done(outcome, detail)
     except LockTimeout:
-        return done("busy", "another Ollama health worker holds the heal lock; left alone")
+        return done("busy", "another local-model health worker holds the heal lock; left alone")
 
 
 def ollama_health_for_machine(
@@ -1317,7 +1253,7 @@ def ollama_health_for_machine(
         vct_root=vct_root,
         auto_restart=auto_restart_enabled(db),
         paused=ollama_paused(vct_root),
-        unload=lambda: unload_resident_ollama_models(base, http=http),
+        unload=lambda: unload_server_models(base, http=http),
         reprobe=probe,
     )
     if consume_marker:
@@ -1360,7 +1296,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 def ensure_for_machine(plan: PullPlan, root: Path, *, launcher_db: Optional[Path] = None,
                        wait_s: float = 30.0, quiet: bool = False,
                        http: Optional[OllamaHttp] = None) -> dict[str, Any]:
-    """Ensure ``plan`` on this machine's Ollama (the service_endpoints row)."""
+    """Ensure ``plan`` on this machine's local model server (the service_endpoints row)."""
     from vco_lib import service_endpoints
     from vco_lib.deferral_emit import emit, resolve_conditions
 
@@ -1398,14 +1334,14 @@ def retry_owed_model_work(folder: Path, *, seed: Callable[[], bool],
                           launcher_db: Optional[Path] = None, wait_s: float = 15.0,
                           http: Optional[OllamaHttp] = None,
                           out: Callable[[str], None] = print) -> "tuple[str, str]":
-    """Complete what a run that found Ollama down skipped: the machine's model
-    pulls, then the KG seed. ``(DONE | BLOCKED | RETRY_FAILED, detail)``.
+    """Complete what a run that found the local model server down skipped: the machine's model
+    check, then the KG seed. ``(DONE | BLOCKED | RETRY_FAILED, detail)``.
 
     Clears ``ollama_not_ready_at_update`` / ``ollama_model_pull_failed`` ONLY on
-    proven success — every planned model listed by ``/api/tags`` AND ``seed()``
+    proven success — every planned model listed as present (``/v1/models``) AND ``seed()``
     True, which the caller answers with PROOF, not an exit code (the retry
     handler: the KG sync ran AND left no ``kg_sync_no_embedding_backend`` row).
-    Ollama still down → ``BLOCKED``, rows untouched for the next retry."""
+    The server still down → ``BLOCKED``, rows untouched for the next retry."""
     from vco_lib import service_endpoints
     from vco_lib.deferral_emit import emit, resolve_conditions
     from vco_lib.embedding_pull_plan import PlanUnavailable, plan_from_machine
@@ -1428,9 +1364,9 @@ def retry_owed_model_work(folder: Path, *, seed: Callable[[], bool],
         emit(folder, exc.deferral_entry())
         return RETRY_FAILED, str(exc)
     except _PROBE_ERRORS as exc:
-        return RETRY_FAILED, f"/api/tags could not be read after the pulls ({exc})"
+        return RETRY_FAILED, f"{MODELS_LIST_PATH} could not be read after the model check ({exc})"
     if res.failed or missing:
-        failed = dict(res.failed) or {m: "not listed by /api/tags" for m in missing}
+        failed = dict(res.failed) or {m: missing_reason(m) for m in missing}
         resolve_conditions(folder, (NOT_READY_CID,))
         emit(folder, pull_failed_entry(failed, base, model_roles(pp)))
         return RETRY_FAILED, "model(s) still missing: " + ", ".join(failed)

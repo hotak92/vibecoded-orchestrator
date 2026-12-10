@@ -410,7 +410,11 @@ def _overlay_name(runtime: str, gpu_vendor: Optional[str]) -> str:
     """The overlay name the recipe recreates with (display only — the
     SELECTION rule stays in :mod:`vco_lib.compose_provider`)."""
     stem = "podman-compose" if runtime == "podman" else "docker-compose"
-    return f"{stem}.rocm.yml" if _vendor(gpu_vendor) == "amd" else f"{stem}.gpu.yml"
+    if _vendor(gpu_vendor) != "amd":
+        return f"{stem}.gpu.yml"
+    from vco_lib.compose_provider import AMD_BACKEND_VULKAN, amd_gpu_backend  # noqa: PLC0415
+
+    return f"{stem}.vulkan.yml" if amd_gpu_backend() == AMD_BACKEND_VULKAN else f"{stem}.rocm.yml"
 
 
 def _recipe(runtime: str, container: str, gpu_vendor: Optional[str],
