@@ -77,6 +77,11 @@ citing_nodes_max_bytes = 2097152
 # (each listed with its stat and its diff; the coalesced diffs share one
 # `diff_max_chars` budget); the rest stay queued for the next pass.
 coalesced_max = 8
+# v0.2.111: the reviewer is handed the working-context files
+# (.claude/context/) that go with the commit as input - those it changed and
+# those modified since its parent was committed, newest first, at most this
+# many (`kg_reviewer_prompt.context_files`).
+context_files_max = 20
 
 [guard]
 # Subject prefix of the reviewer's own commits. The hook's reviewer never

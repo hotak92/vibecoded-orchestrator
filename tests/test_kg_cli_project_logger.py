@@ -377,14 +377,18 @@ class ProcessDocumentsChunkingImportTests(unittest.TestCase):
     SCRIPT = "templates/scripts/process_documents.py"
 
     def test_imports_chunking_from_package(self) -> None:
+        """v0.2.111: process_documents.py no longer chunks anything (the
+        unified sync indexes documents/, through the chunker it imports from
+        the PACKAGE); the rule now reads: no chunking import here at all,
+        and the package import where the chunking lives."""
+        import re
+
         src = (REPO_ROOT / self.SCRIPT).read_text(encoding="utf-8")
-        self.assertIn(
-            "from weaviate_mcp.chunking import chunk_text",
-            src,
-            "process_documents.py must import chunk_text from the "
-            "weaviate_mcp.chunking PACKAGE (the identity hazard is the module "
-            "path, not which names ride on it)",
-        )
+        self.assertIsNone(
+            re.search(r"^\s*from \S*chunking import ", src, re.MULTILINE))
+        sync = (REPO_ROOT / "templates/scripts/sync_knowledge_graph.py").read_text(
+            encoding="utf-8")
+        self.assertIn("from weaviate_mcp.chunking import", sync)
 
     def test_no_toplevel_chunking_import(self) -> None:
         import re

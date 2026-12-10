@@ -148,8 +148,11 @@ vco_bash_write_prefilter() {
     # Past this point the command shows no write of its own. It is worth
     # parsing only if it NAMES a scanned directory and could have written
     # into it opaquely.
+    # v0.2.111: the scanned directories are knowledge/ plus the folders the
+    # Development collection indexes. MUST MATCH
+    # vco_lib.bash_write_targets.SCAN_MENTIONS and the .ps1 list.
     case "$c" in
-        *knowledge/*|*docs/*) ;;
+        *knowledge/*|*docs/*|*documents/*|*.claude/context/*) ;;
         *) return 1 ;;
     esac
     case "$t" in

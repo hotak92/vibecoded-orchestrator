@@ -273,6 +273,12 @@ def development_class_definition(name: str) -> dict:
             # any missing prop automatically (see `_schema_delta`).
             {"name": "status", "dataType": ["text"]},
             {"name": "content_hash", "dataType": ["text"]},
+            # v0.2.111 (context-index lane): which indexed folder a row came
+            # from — `doc` (docs/), `document` (documents/), `context`
+            # (.claude/context/); `vco_lib.dev_doc_index` is its one home.
+            # Existing classes gain it through the same additive patch_props
+            # action (and the sync's own additive leg) — no re-embed.
+            {"name": "doc_kind", "dataType": ["text"]},
         ],
     }
 

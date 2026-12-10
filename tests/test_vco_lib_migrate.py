@@ -114,6 +114,9 @@ def _at_target_dev() -> dict:
             # at-target Dev collections.
             {"name": "status", "dataType": ["text"]},
             {"name": "content_hash", "dataType": ["text"]},
+            # v0.2.111: `doc_kind` (which indexed folder a row came from).
+            # A class without it gets the additive patch_props action.
+            {"name": "doc_kind", "dataType": ["text"]},
         ],
     }
 

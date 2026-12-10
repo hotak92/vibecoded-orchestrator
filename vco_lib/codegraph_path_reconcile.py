@@ -332,6 +332,10 @@ def reconcile_core(
     deleter: Callable[[Any, "list[tuple[str, str]]"], "tuple[int, int]"] = _delete_rows_by_id,
     empty_listing: bool = False,
     leave_alone: Optional[Callable[[str], bool]] = None,
+    source_prop: Optional[str] = "project_source",
+    row_guard: Optional[Callable[[dict], bool]] = None,
+    guard_props: Sequence[str] = (),
+    call_site: str = "codegraph_path_reconcile",
 ) -> ReconcileResult:
     """THE orphan reconcile: indexed paths of ONE root minus its present paths.
 
@@ -355,6 +359,14 @@ def reconcile_core(
     absent path under an empty/unlistable subdirectory is kept (M3,
     :func:`under_unlistable_dir`). ``leave_alone(rel)`` rows are never judged
     (H4: ``.claude/**`` of a walk whose ``.claude`` choice was a guess).
+
+    v0.2.111 (context-index lane) — the same core serves the knowledge-graph
+    side's path-keyed collections, which carry no ``project_source``:
+    ``source_prop=None`` reads the path property alone and treats every row
+    as this root's (the caller has already proved the collection is this
+    project's own); ``row_guard(props)`` — fed the extra ``guard_props`` —
+    leaves a row unjudged when it returns False; ``call_site`` names the
+    caller in the cursor's undeterminable log line.
     """
     from vco_lib.codegraph_cursor import CursorUndeterminable, iter_class
 
@@ -367,23 +379,33 @@ def reconcile_core(
     result = ReconcileResult("ok")
     plan: "list[tuple[Any, list[tuple[str, str]]]]" = []
     indexed: "set[str]" = set()
+    guarded: "set[str]" = set()
+    wanted = [p for p in (source_prop, *guard_props) if p]
     for coll, path_prop in collections:
         rows: "list[tuple[str, str]]" = []
         try:
             for obj in iter_class(
-                coll, "codegraph_path_reconcile",
-                return_properties=[path_prop, "project_source"],
+                coll, call_site,
+                return_properties=[path_prop, *wanted],
             ):
                 props = getattr(obj, "properties", None) or {}
                 raw = str(props.get(path_prop) or "")
                 result.rows_listed += 1
-                if not raw or not source_is_owned(
-                        props.get("project_source"), sources, strict=strict):
+                if not raw:
+                    continue
+                if source_prop and not source_is_owned(
+                        props.get(source_prop), sources, strict=strict):
                     continue
                 rel = rel_posix(raw, root)
                 if rel is None:  # outside this root: never judged from here
                     continue
                 if leave_alone is not None and leave_alone(rel):
+                    continue
+                if row_guard is not None and not row_guard(props):
+                    # Counted as indexed (it is evidence the root is the
+                    # right one) but never judged.
+                    indexed.add(rel)
+                    guarded.add(rel)
                     continue
                 rows.append((str(obj.uuid), rel))
                 indexed.add(rel)
@@ -401,6 +423,7 @@ def reconcile_core(
     if absent and absent == indexed:
         result.outcome = "all_paths_missing"
         return result
+    absent -= guarded
     if tracked is not None:
         kept = {rel for rel in absent if rel in tracked}
         result.kept_committed = len(kept)

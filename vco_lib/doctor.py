@@ -5140,6 +5140,13 @@ def _weaviate_entry(finding: Finding):
     return _rg.doctor_entry(finding)
 
 
+def probe_legacy_document_chunks(folder: Path, res: DoctorResolvers, ctx: dict) -> list[Finding]:
+    """Shim — the probe lives in :mod:`vco_lib.legacy_document_chunks` (v0.2.111)."""
+    from vco_lib import legacy_document_chunks as _ldc  # noqa: PLC0415
+
+    return _ldc.probe(folder, res, ctx)
+
+
 PROBES: dict = {
     "mcp_commands_spawnable": (probe_mcp_commands_spawnable, (SCOPE_FULL, SCOPE_BOOT)),
     "launcher_binary_fresh": (probe_launcher_binary_fresh, (SCOPE_FULL,)),
@@ -5264,6 +5271,11 @@ PROBES: dict = {
     # bootstrap_envelope's claude_cli version when injected; no-op on POSIX
     # projects without exec-form hooks.
     "claude_code_version": (probe_claude_code_version, (SCOPE_FULL,)),
+    # v0.2.111 (context-index lane): full-only, one GET /v1/schema. Names the
+    # retired `DocumentChunks` class (process_documents' old target) when it
+    # exists, with the exact delete command — never drops it. No registered
+    # condition (only the user's choice clears it), so never at boot.
+    "legacy_document_chunks": (probe_legacy_document_chunks, (SCOPE_FULL,)),
 }
 
 

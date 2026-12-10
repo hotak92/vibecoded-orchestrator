@@ -24,22 +24,26 @@ behaviour, never to a skipped sync.
 
 What the sync ingests (``templates/scripts/sync_knowledge_graph.py``):
 ``KNOWLEDGE_ROOT.rglob("*.md")`` minus the excluded meta files
-(:data:`vco_lib.kg_sync_drift.EXCLUDED_SYNC_BASENAMES`), and
-``DOCS_ROOT.rglob("*.md")``. ``rglob`` does not skip dot-prefixed names, so
+(:data:`vco_lib.kg_sync_drift.EXCLUDED_SYNC_BASENAMES`), and the files the
+Development collection indexes. ``rglob`` does not skip dot-prefixed names, so
 neither does :func:`is_synced_kg_path` (v0.2.107 U-5: it used to, and was
 therefore narrower than the sync — a node under a ``.dir/`` was ingested but
 never stated as changed). Sidecars such as ``.node_formats.json`` or
 ``.node_embeddings.README.txt`` stay out because they are not ``.md``.
 
-The sync script has no importable selection predicate (its walk is inline,
-behind a module-level hub resolution and a ``weaviate`` import), so this is a
-MIRROR of it, locked by ``tests/test_v02107_update_all_gating.py`` against
+The knowledge leg is a MIRROR of the sync's inline walk, locked by
+``tests/test_v02107_update_all_gating.py`` against
 :func:`vco_lib.kg_sync_drift._collect_candidate_nodes` — the drift probe's
 own mirror of the same walk — over a tree that includes dot paths. MUST MATCH
-``sync_knowledge_graph.py::sync_all_nodes`` / ``sync_all_docs``. One
-deliberate difference: the ``.md`` suffix is matched case-insensitively here
-(``rglob`` is case-sensitive on POSIX, insensitive on Windows); stating a
-change the POSIX sync then skips costs one redundant sync, never a missed one.
+``sync_knowledge_graph.py::sync_all_nodes``. One deliberate difference: the
+``.md`` suffix is matched case-insensitively here (``rglob`` is
+case-sensitive on POSIX, insensitive on Windows); stating a change the POSIX
+sync then skips costs one redundant sync, never a missed one.
+
+The docs leg is no mirror since v0.2.111: it CALLS the sync's own predicate,
+:func:`vco_lib.dev_doc_index.classify_rel` (docs/, documents/ and
+.claude/context/ — so the ``.claude/context/templates/*.reference.md`` copies
+a bundle update writes never queue a sync: that folder is excluded there).
 """
 
 from __future__ import annotations
@@ -62,26 +66,24 @@ CONTENT_CHANGING_BUCKETS: tuple[str, ...] = (
     "orphan-deleted",
 )
 
-_SYNCED_ROOTS = ("knowledge", "docs")
-
-
 def is_synced_kg_path(rel: str) -> bool:
     """True iff ``rel`` (project-relative) is a file the KG sync ingests."""
     norm = str(rel).replace("\\", "/")
     while norm.startswith("./"):
         norm = norm[2:]
     parts = [p for p in norm.split("/") if p]
-    if len(parts) < 2 or parts[0] not in _SYNCED_ROOTS:
+    if len(parts) < 2:
         return False
+    if parts[0] != "knowledge":
+        from vco_lib.dev_doc_index import classify_rel
+
+        return classify_rel("/".join(parts)) is not None
     name = parts[-1]
     if not name.lower().endswith(".md"):
         return False
-    if parts[0] == "knowledge":
-        from vco_lib.kg_sync_drift import EXCLUDED_SYNC_BASENAMES
+    from vco_lib.kg_sync_drift import EXCLUDED_SYNC_BASENAMES
 
-        if name in EXCLUDED_SYNC_BASENAMES:
-            return False
-    return True
+    return name not in EXCLUDED_SYNC_BASENAMES
 
 
 def kg_changed_paths(actions: Mapping[str, Iterable[str]] | None) -> list[str]:

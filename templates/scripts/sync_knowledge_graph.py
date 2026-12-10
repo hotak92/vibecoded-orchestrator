@@ -449,6 +449,12 @@ from vco_lib.containers import runtime_command_hint as _runtime_command_hint  # 
 # skips — otherwise archived nodes (which never get a stored content_hash) are
 # re-listed as "changed" on every update. Import, not a second copy.
 from vco_lib.kg_node_status import is_archived_node as _is_archived_node_shared  # noqa: E402 — same import-order constraint as the group above
+# v0.2.111 (context-index lane): WHICH files the Development collection
+# indexes (docs/ + documents/ + .claude/context/, their doc_kind, the PDF
+# text) has ONE home, and the removed/moved/archived rows leave through the
+# ONE orphan core (`vco_lib.codegraph_path_reconcile.reconcile_core`).
+from vco_lib import dev_doc_index as _dev_docs  # noqa: E402 — same import-order constraint as the group above
+from vco_lib import doc_row_reconcile as _doc_rows  # noqa: E402 — same import-order constraint as the group above
 # The STORAGE-LAYER content signature (the ``content_hash`` every row
 # carries): sha256 of the node minus its frontmatter ``updated:`` line, so a
 # timestamp-only edit hashes identically (v0.2.14) and an unchanged file is
@@ -2621,6 +2627,23 @@ def ensure_dev_collection_exists(server: WeaviateMCPServer) -> bool:
 
         if server.client.collections.exists(DEV_COLLECTION_NAME):
             print(f"✓ Dev collection '{DEV_COLLECTION_NAME}' exists")
+            # v0.2.111: the additive leg for `doc_kind` (which folder a row
+            # came from). Added in place — no row is re-embedded; a class
+            # that cannot take it keeps syncing without the property.
+            try:
+                coll = server.client.collections.get(DEV_COLLECTION_NAME)
+                declared = {p.name for p in coll.config.get().properties}
+                if "doc_kind" not in declared:
+                    try:
+                        coll.config.add_property(
+                            Property(name="doc_kind", data_type=DataType.TEXT))
+                        print("  Adding property: doc_kind")
+                    except Exception as add_err:  # noqa: BLE001
+                        if not _property_already_exists(add_err):
+                            raise
+            except Exception as mig_err:  # noqa: BLE001 — additive, never fatal
+                print(f"  ⚠️  Could not add `doc_kind` to '{DEV_COLLECTION_NAME}' "
+                      f"({mig_err}); rows sync without it")
             return True
 
         # v0.2.18: pull the 5-slot named-vector catalog from the canonical
@@ -2680,6 +2703,9 @@ def ensure_dev_collection_exists(server: WeaviateMCPServer) -> bool:
                 # diff doesn't loop.
                 Property(name="status", data_type=DataType.TEXT),
                 Property(name="content_hash", data_type=DataType.TEXT),
+                # v0.2.111: which indexed folder a row came from
+                # (`vco_lib.dev_doc_index`: doc / document / context).
+                Property(name="doc_kind", data_type=DataType.TEXT),
                 # Chunking support
                 Property(name="chunk_num", data_type=DataType.INT),
                 Property(name="total_chunks", data_type=DataType.INT),
@@ -3454,7 +3480,9 @@ def _split_rows_heal_reason(
 
 
 def sync_doc(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
-    """Sync a single docs/ file to the development collection.
+    """Sync a single indexed file (docs/, documents/ or .claude/context/ —
+    `vco_lib.dev_doc_index`) to the development collection, tagged with its
+    `doc_kind`. A PDF is indexed by its extracted text.
 
     Mirrors `sync_node` minus the KG-specific concerns (no frontmatter
     parsing, no WikiLink resolution, no
@@ -3495,34 +3523,55 @@ def sync_doc(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
     start_time = time.time()
 
     try:
+        # v0.2.111: WHICH files this collection holds is decided by the one
+        # home (`vco_lib.dev_doc_index`): docs/ (doc), documents/ (document,
+        # .md + .pdf) and .claude/context/ (context, minus VCO's own files).
+        target = _dev_docs.classify(PROJECT_ROOT, file_path)
         if not file_path.exists():
+            if _PRUNE_MISSING and target is not None:
+                # The file is gone: its rows go too (the --prune-missing
+                # contract the KG side already had).
+                removed = _delete_doc_by_file_path(server, target.rel)
+                print(f"🧹 {target.rel}: file gone — removed {removed} row(s)")
+                return SyncOutcome(OUTCOME_EXCLUDED_SKIPPED, target.rel,
+                                   f"file gone — {removed} row(s) removed")
             print(f"❌ File not found: {file_path}")
             return SyncOutcome(
                 OUTCOME_FAILED,
                 _relative_file_path(file_path),
                 "file not found",
             )
-
-        # Same archive-skip logic as KG (path contains 'archive/' segment).
-        archived, reason = _is_archived_node(file_path)
-        if archived:
-            print(f"⊘ Skipping archived doc: {reason}")
-            # v0.2.70 FIX #1: delete by file_path (unique), NOT by title — a
-            # title-scoped delete here removed any active doc sharing this
-            # archived doc's synthesized title during a --all docs run.
-            try:
-                fp_value = _relative_file_path(file_path)
-                removed = _delete_doc_by_file_path(server, fp_value)
-                if removed:
-                    print(f"  ↳ Removed {removed} prior dev entry(ies) for '{fp_value}'")
-            except Exception as e:
-                print(f"  ↳ Could not remove prior dev entry: {e}")
+        if target is None:
             return SyncOutcome(
-                OUTCOME_ARCHIVED_SKIPPED, fp_value, f"archived doc: {reason}"
-            )
+                OUTCOME_EXCLUDED_SKIPPED, _relative_file_path(file_path),
+                "not an indexed document (excluded file or unlisted type)")
 
-        content = file_path.read_text(encoding="utf-8")
+        # Same archive predicate as the KG (`vco_lib.kg_node_status`), on the
+        # PROJECT-RELATIVE path: an `archive/` segment here, or (below, once
+        # the text is read) a frontmatter `status` archived/deprecated/
+        # superseded. v0.2.70 FIX #1: rows are deleted by file_path (unique),
+        # NOT by title — a title-scoped delete removed any active doc sharing
+        # this archived doc's synthesized title during a --all docs run.
+        reason = _dev_docs.archived_reason(target, None)
+        if reason:
+            return _skip_archived_doc(server, target, reason)
+
+        try:
+            content = _dev_docs.read_document_text(file_path)
+        except _dev_docs.DocumentTextUnavailable as unreadable:
+            if unreadable.broken_install:
+                print(f"❌ {target.rel}: {unreadable.reason}", file=sys.stderr)
+                return SyncOutcome(OUTCOME_FAILED, target.rel, unreadable.reason)
+            removed = _delete_doc_by_file_path(server, target.rel)
+            print(f"⊘ {target.rel}: {unreadable.reason}"
+                  + (f" (removed {removed} prior row(s))" if removed else ""))
+            return SyncOutcome(OUTCOME_EXCLUDED_SKIPPED, target.rel,
+                               unreadable.reason)
+        reason = _dev_docs.archived_reason(target, content)
+        if reason:
+            return _skip_archived_doc(server, target, reason)
         doc_data = parse_doc_file(content, file_path)
+        doc_data["doc_kind"] = target.kind
 
         print(f"🔄 Syncing doc: {doc_data['title']}")
 
@@ -3574,6 +3623,12 @@ def sync_doc(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
                 DEV_COLLECTION_NAME, _CHUNK_PROPS - _declared_props
             )
         _base_return_props += _truncation_record_ask(_declared_props)
+        # v0.2.111: `doc_kind` is written (and read back for the skip path's
+        # repair) only where the class declares it — an older class keeps
+        # syncing without it until its additive migration ran.
+        _kind_declared = bool(_declared_props) and "doc_kind" in _declared_props
+        if _kind_declared:
+            _base_return_props.append("doc_kind")
 
         # Pull existing objects WITH vectors so we can verify the active
         # slot is populated. `include_vector=True` returns `obj.vector` as
@@ -3755,6 +3810,8 @@ def sync_doc(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
                         f"in {active_slot or '<no-slot>'} "
                         f"({elapsed*1000:.0f} ms)"
                     )
+                    if _kind_declared:
+                        _stamp_doc_kind(coll, existing, target.kind)
                     return SyncOutcome(
                         OUTCOME_EMBED_SKIPPED,
                         doc_data["file_path"],
@@ -3822,6 +3879,8 @@ def sync_doc(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
                 # skips — writing the same value here keeps that invariant.
                 "content_hash": current_content_hash,
             }
+            if _kind_declared:
+                data_obj["doc_kind"] = target.kind
             # W3: per-row truncation record (the shared stamper derives BOTH
             # properties from the ONE atomic capture).
             data_obj.update(
@@ -3843,6 +3902,11 @@ def sync_doc(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
             print(f"   ✓ Stored doc as single chunk (vectors={sorted(last_slots)})")
         else:
             print(f"   ✓ Stored {_total_rows} chunks (vectors={sorted(last_slots)})", flush=True)
+        # v0.2.111: a LONG documents/ file (more than one chunk) also gets
+        # its KG summary node — the behaviour process_documents.py kept,
+        # now fed by this one path. Soft-fail: the rows above are written.
+        if target.kind == _dev_docs.KIND_DOCUMENT and not _plan.is_single:
+            _refresh_document_summary(server, doc_data, content, _total_rows)
         return SyncOutcome(OUTCOME_SYNCED, doc_data["file_path"])
     except Exception as e:
         import traceback
@@ -3882,28 +3946,170 @@ def _delete_doc_by_file_path(server: WeaviateMCPServer, file_path_value: str) ->
         return 0
 
 
+def _skip_archived_doc(server: WeaviateMCPServer, target, reason: str
+                       ) -> "SyncOutcome":
+    """An archived indexed file: its own rows go, and so do the rows it left
+    under the path it had before it was moved into an archive folder."""
+    print(f"⊘ Skipping archived doc: {reason}")
+    try:
+        removed = _delete_doc_by_file_path(server, target.rel)
+        if removed:
+            print(f"  ↳ Removed {removed} prior dev entry(ies) for '{target.rel}'")
+    except Exception as e:
+        print(f"  ↳ Could not remove prior dev entry: {e}")
+    _archived_move_cleanup(server, DEV_COLLECTION_NAME, target.rel, "")
+    return SyncOutcome(OUTCOME_ARCHIVED_SKIPPED, target.rel,
+                       f"archived doc: {reason}")
+
+
+def _stamp_doc_kind(coll, rows, kind: str) -> None:
+    """Embed-skip path: give rows written before v0.2.111 (or under another
+    folder's kind) their `doc_kind` in place — a property patch, no
+    re-embed. Soft-fail: the next sync tries again."""
+    for obj in rows or []:
+        if (getattr(obj, "properties", None) or {}).get("doc_kind") == kind:
+            continue
+        try:
+            coll.data.update(uuid=obj.uuid, properties={"doc_kind": kind})
+        except Exception as e:  # noqa: BLE001
+            print(f"   (doc_kind not stamped: {e})")
+            return
+
+
+def _refresh_document_summary(server: WeaviateMCPServer, doc_data: Dict,
+                              content: str, rows: int) -> None:
+    """The KG summary node of a long ``documents/`` file (process_documents'
+    kept behaviour), then a KG sync of every node it wrote. Never fails the
+    document's own sync."""
+    try:
+        import process_documents as _pd  # beside this script in every bundle
+
+        written = _pd.refresh_summary_node(
+            server, kg_collection=COLLECTION_NAME, title=doc_data["title"],
+            content=content, rel_path=doc_data["file_path"], chunk_count=rows,
+            knowledge_root=KNOWLEDGE_ROOT)
+    except Exception as e:  # noqa: BLE001 — the document's rows are written
+        print(f"   ⚠️  Document summary node not refreshed: {e}")
+        return
+    for node in written:
+        sync_node(server, Path(node))
+
+
+#: v0.2.111: archived files met during a whole-tree walk, as
+#: ``(collection, rel, content_hash)`` — the walk runs ONE moved-into-archive
+#: cleanup at its end instead of a collection scan per archived file. ``None``
+#: outside a walk (each file is cleaned up when it is synced).
+_ARCHIVE_BATCH: "Optional[List[Tuple[str, str, str]]]" = None
+
+
+def _archived_move_cleanup(server: WeaviateMCPServer, collection_name: str,
+                           rel: str, content_hash: str) -> None:
+    if _ARCHIVE_BATCH is not None:
+        _ARCHIVE_BATCH.append((collection_name, rel, content_hash))
+        return
+    _run_archived_move_cleanup(server, collection_name, [(rel, content_hash)])
+
+
+def _archived_kg_move_cleanup(server: WeaviateMCPServer, file_path: Path) -> None:
+    """The KG side of :func:`_archived_move_cleanup` for an archived node
+    (its content_hash is what the shared-identity class requires)."""
+    try:
+        signature = _content_signature_excluding_updated(
+            file_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        signature = ""
+    _archived_move_cleanup(server, COLLECTION_NAME,
+                           _relative_file_path(file_path), signature)
+
+
+def _run_archived_move_cleanup(server: WeaviateMCPServer, collection_name: str,
+                               items: "List[Tuple[str, str]]") -> None:
+    """Remove the rows archived files left under their pre-move paths
+    (`vco_lib.doc_row_reconcile.remove_archived_move_rows`). Only on this
+    project's own collection (the registered-owner gate); on a KG class that
+    is also the shared one, a row must carry an archived file's exact
+    content_hash. Soft-fail, never changes the exit code."""
+    if not collection_name or not items:
+        return
+    try:
+        from vco_lib.collection_repair import (
+            collection_owner_refusal,
+            is_shared_identity_collection,
+        )
+
+        refusal = collection_owner_refusal(PROJECT_ROOT, collection_name)
+        if refusal:
+            print(f"  ↳ moved-into-archive cleanup skipped: {refusal}")
+            return
+        hashes = None
+        if collection_name == COLLECTION_NAME and is_shared_identity_collection(
+                COLLECTION_NAME, SHARED_COLLECTION_NAME, PROJECT_ROOT):
+            hashes = {h for _rel, h in items if h}
+        coll = server.client.collections.get(collection_name)
+        result = _doc_rows.remove_archived_move_rows(
+            coll, PROJECT_ROOT, [rel for rel, _h in items], require_hashes=hashes)
+    except Exception as e:  # noqa: BLE001 — best-effort cleanup
+        print(f"  ↳ moved-into-archive cleanup skipped: {e}")
+        return
+    if result.deleted:
+        print(f"  ↳ Removed {result.deleted} row(s) left under the old path of "
+              f"{len(items)} archived file(s) ({collection_name})")
+    elif result.outcome not in ("ok", "nothing_archived"):
+        print(f"  ↳ moved-into-archive cleanup: {result.line()}")
+
+
+def _sweep_dev_orphans(server: WeaviateMCPServer) -> None:
+    """End of a docs walk: rows of files deleted, moved out of the indexed
+    folders or archived leave the Development collection
+    (`vco_lib.doc_row_reconcile.sweep_development_collection`, the ONE orphan
+    core). Registered-owner gate as every prune; soft-fail."""
+    try:
+        from vco_lib.collection_repair import collection_owner_refusal
+
+        refusal = collection_owner_refusal(PROJECT_ROOT, DEV_COLLECTION_NAME)
+        if refusal:
+            print(f"🧹 Docs orphan sweep skipped: {refusal}")
+            return
+        coll = server.client.collections.get(DEV_COLLECTION_NAME)
+        result = _doc_rows.sweep_development_collection(coll, PROJECT_ROOT)
+    except Exception as e:  # noqa: BLE001 — best-effort cleanup, never fatal
+        print(f"⚠️  Docs orphan sweep failed (non-fatal): {e}")
+        return
+    print(f"🧹 Docs orphan sweep: {result.line()}")
+
+
 def sync_all_docs(server: WeaviateMCPServer) -> "SyncTally":
-    """Walk DOCS_ROOT and sync every .md to the dev collection."""
+    """Walk every indexed folder (`vco_lib.dev_doc_index`: docs/,
+    documents/, .claude/context/) into the dev collection, then sweep the
+    rows whose file left them."""
+    global _ARCHIVE_BATCH
     tally = SyncTally()
     if not DEV_COLLECTION_NAME:
         print("ℹ️  DEVELOPMENT_COLLECTION not set — skipping dev sync")
         return tally
-    if not DOCS_ROOT.exists():
-        print(f"ℹ️  No docs/ at {DOCS_ROOT} — skipping")
+    if not _dev_docs.any_root_exists(PROJECT_ROOT):
+        print("ℹ️  No docs/, documents/ or .claude/context/ — skipping")
         return tally
-    md_files = list(DOCS_ROOT.rglob("*.md"))
-    total = len(md_files)
-    print(f"📚 Found {total} markdown files in docs/")
+    files = [path for path, _target in _dev_docs.iter_candidates(PROJECT_ROOT)]
+    total = len(files)
+    print(f"📚 Found {total} files in docs/, documents/ and .claude/context/")
     _emit_sync_event("start", f"syncing docs: {total} nodes")
     # v0.2.70 FIX C: running "doc M/N" counter (flush=True), same rationale as
     # sync_all_nodes — visibility for a long re-embed, no watchdog/timeout.
-    for idx, md in enumerate(sorted(md_files), start=1):
-        print(f"[{idx}/{total}] {md.name}", flush=True)
-        tally.add(sync_doc(server, md))
-        _heartbeat_note_node(idx, total, "docs", tally)
-        print(f"  → progress: {idx}/{total} docs processed "
-              f"({tally.succeeded} ok, {tally.failed} failed, "
-              f"{tally.skipped} skipped)", flush=True)
+    # Moved-into-archive cleanups are not run per file here: the orphan
+    # sweep below covers every one of them in a single pass.
+    _ARCHIVE_BATCH = []
+    try:
+        for idx, path in enumerate(files, start=1):
+            print(f"[{idx}/{total}] {path.name}", flush=True)
+            tally.add(sync_doc(server, path))
+            _heartbeat_note_node(idx, total, "docs", tally)
+            print(f"  → progress: {idx}/{total} docs processed "
+                  f"({tally.succeeded} ok, {tally.failed} failed, "
+                  f"{tally.skipped} skipped)", flush=True)
+    finally:
+        _ARCHIVE_BATCH = None
+    _sweep_dev_orphans(server)
     _emit_sync_event(
         "ok",
         f"synced docs: {total} nodes ({tally.succeeded} ok, "
@@ -4699,6 +4905,10 @@ def sync_node(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
                     print(f"  ↳ Removed {removed} prior Weaviate entry(ies) for '{fp_value}'")
             except Exception as e:
                 print(f"  ↳ Could not remove prior Weaviate entry: {e}")
+            # v0.2.111: and the rows it left under the path it had BEFORE it
+            # was moved into the archive folder (they used to linger until a
+            # confirmation-gated sweep). Only an explained move is judged.
+            _archived_kg_move_cleanup(server, file_path)
             # Wave-2 review F8: an archived `scope: shared` node's SHARED
             # rows are never auto-deleted (collision class — see the
             # `_node_scope` contract block); surface the persistence with
@@ -4757,6 +4967,7 @@ def sync_node(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
                     print(f"  ↳ Removed {removed} prior Weaviate entry(ies) for '{fp_value}'")
             except Exception as e:
                 print(f"  ↳ Could not remove prior Weaviate entry: {e}")
+            _archived_kg_move_cleanup(server, file_path)
             # Wave-2 review F8: same shared-rows visibility as the
             # path-based archive branch above — an archived `scope: shared`
             # node's shared rows persist by design (never auto-deleted);
@@ -5461,14 +5672,24 @@ def sync_all_nodes(server: WeaviateMCPServer) -> "SyncTally":
     # for "appears hung" is visibility, NOT a watchdog/timeout. Pure feedback:
     # no timer, no kill. Per-chunk heartbeats inside sync_node remain the
     # finer-grained signal for big single nodes.
-    for idx, md_file in enumerate(sorted(md_files), start=1):
-        print(f"[{idx}/{total}] {md_file.name}", flush=True)
-        tally.add(sync_node(server, md_file))
-        _heartbeat_note_node(idx, total, "knowledge", tally)
-        print(f"  → progress: {idx}/{total} nodes processed "
-              f"({tally.succeeded} ok, {tally.failed} failed, "
-              f"{tally.skipped} skipped)", flush=True)
-        print()  # Blank line between nodes
+    # v0.2.111: archived nodes met on the way are cleaned up ONCE, after the
+    # walk (one collection scan for all of them, not one per node).
+    global _ARCHIVE_BATCH
+    _ARCHIVE_BATCH = []
+    try:
+        for idx, md_file in enumerate(sorted(md_files), start=1):
+            print(f"[{idx}/{total}] {md_file.name}", flush=True)
+            tally.add(sync_node(server, md_file))
+            _heartbeat_note_node(idx, total, "knowledge", tally)
+            print(f"  → progress: {idx}/{total} nodes processed "
+                  f"({tally.succeeded} ok, {tally.failed} failed, "
+                  f"{tally.skipped} skipped)", flush=True)
+            print()  # Blank line between nodes
+        batch = [(rel, h) for coll, rel, h in _ARCHIVE_BATCH
+                 if coll == COLLECTION_NAME]
+    finally:
+        _ARCHIVE_BATCH = None
+    _run_archived_move_cleanup(server, COLLECTION_NAME, batch)
 
     _emit_sync_event(
         "ok",
@@ -5636,10 +5857,13 @@ def _classify_sync_target(raw: str) -> Tuple[Path, bool, bool]:
         except ValueError:
             return False
 
+    # v0.2.111: "in docs" means any folder the Development collection
+    # indexes (`vco_lib.dev_doc_index`: docs/, documents/, .claude/context/),
+    # judged with the same location-first rule.
     loc_in_knowledge = _under(loc, KNOWLEDGE_ROOT)
-    loc_in_docs = _under(loc, DOCS_ROOT)
+    loc_in_docs = _dev_docs.classify(PROJECT_ROOT, loc) is not None
     res_in_knowledge = _under(resolved, KNOWLEDGE_ROOT)
-    res_in_docs = _under(resolved, DOCS_ROOT)
+    res_in_docs = _dev_docs.classify(PROJECT_ROOT, resolved) is not None
 
     in_knowledge = loc_in_knowledge or res_in_knowledge
     in_docs = loc_in_docs or res_in_docs
@@ -6426,16 +6650,16 @@ def _print_usage(stream=None) -> None:
     if stream is None:
         stream = sys.stdout
     print("Usage: sync_knowledge_graph.py <file_path>", file=stream)
-    print("       sync_knowledge_graph.py --all              (knowledge/ + docs/)", file=stream)
-    print("       sync_knowledge_graph.py --all-docs         (docs/ only)", file=stream)
+    print("       sync_knowledge_graph.py --all              (knowledge/ + the docs folders)", file=stream)
+    print("       sync_knowledge_graph.py --all-docs         (docs/, documents/, .claude/context/ only)", file=stream)
     print("       sync_knowledge_graph.py --check-drift      (detect unsynced nodes, never repairs)", file=stream)
     print("       sync_knowledge_graph.py --refresh-node-formats  (.node_formats.json summaries only)", file=stream)
     print("       sync_knowledge_graph.py <f1> <f2> ...      (explicit file list)", file=stream)
     print("       (any form accepts --project-root <path> to pin the target project)", file=stream)
     print("       (any form accepts --rechunk to force the chunk-plan comparison even", file=stream)
     print("        with no revision crossing pending — repairs stale chunk boundaries)", file=stream)
-    print("       (a file list accepts --prune-missing: a knowledge/ target that no longer", file=stream)
-    print("        exists has its Weaviate rows removed instead of failing)", file=stream)
+    print("       (a file list accepts --prune-missing: a knowledge/ or docs-folder target", file=stream)
+    print("        that no longer exists has its Weaviate rows removed instead of failing)", file=stream)
     print("Exit codes: 0 clean · 1 per-node/per-doc failures · 2 usage error or refused root", file=stream)
 
 
@@ -6532,7 +6756,9 @@ def main():
 
     Routes by path:
       - file under knowledge/  → sync_node (KG collection)
-      - file under docs/       → sync_doc (development collection)
+      - file under docs/, documents/ or .claude/context/
+                               → sync_doc (development collection;
+                                 vco_lib.dev_doc_index decides)
       - --all                  → sync_all_nodes + sync_all_docs
       - --all-docs             → sync_all_docs only (dev collection bootstrap)
 
@@ -6589,11 +6815,12 @@ def main():
     # the silent wrong-tree run this converts into a diagnosable failure.
     # Exit 2 (distinct from exit 1 = per-node sync failures).
     if sys.argv[1] in ("--all", "--all-docs"):
-        if not KNOWLEDGE_ROOT.is_dir() and not DOCS_ROOT.is_dir():
+        if not KNOWLEDGE_ROOT.is_dir() and not _dev_docs.any_root_exists(PROJECT_ROOT):
             print(
                 f"❌ Resolved project root '{PROJECT_ROOT}' "
                 f"(source: {_PROJECT_ROOT_SOURCE}) contains neither "
-                f"'knowledge/' nor a docs root ('{DOCS_ROOT}') — refusing to "
+                f"'knowledge/' nor an indexed docs folder ('{DOCS_ROOT}', "
+                f"documents/, .claude/context/) — refusing to "
                 f"run a tree sync against it. If this is the wrong project, "
                 f"pass --project-root <path> (or fix the env channel named "
                 f"above).",
@@ -6866,14 +7093,16 @@ def main():
                     # the bare "not in knowledge/ or docs/" message was
                     # undiagnosable when the root itself was misrouted.
                     print(
-                        f"ℹ️  {raw}: not under knowledge/ or docs/ of project "
-                        f"root '{PROJECT_ROOT}' "
+                        f"ℹ️  {raw}: not under knowledge/ or an indexed docs "
+                        f"folder (docs/, documents/, .claude/context/) of "
+                        f"project root '{PROJECT_ROOT}' "
                         f"(source: {_PROJECT_ROOT_SOURCE}) — skipping"
                     )
                     outcome = SyncOutcome(
                         OUTCOME_EXCLUDED_SKIPPED,
                         to_posix_rel(raw),
-                        "not under knowledge/ or docs/ of the resolved project root",
+                        "not under knowledge/ or an indexed docs folder of the "
+                        "resolved project root",
                     )
                 tally.add(outcome)
 

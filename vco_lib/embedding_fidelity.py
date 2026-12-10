@@ -90,8 +90,8 @@ Wiring status — read this before crediting the module
   (query vectors only since v0.2.106), splits and floor refusals from
   ``_embed_whole_on_overflow`` (the one-vector document embeds outside a row
   writer). ``vco_lib/embed_split.py`` records the ROW splits of the row
-  writers (kg-sync, the MCP store, the sidecar builder, ``process_documents``,
-  the code-graph analyzer) and their floor refusals. A ladder or a recursion is recorded ONCE per
+  writers (kg-sync, ``documents/`` included since v0.2.111, the MCP store,
+  the sidecar builder, the code-graph analyzer) and their floor refusals. A ladder or a recursion is recorded ONCE per
   input, with its outcome; every call is a dict update and no IO, so it is
   safe on a per-chunk path and the single summary row lands at process exit.
 

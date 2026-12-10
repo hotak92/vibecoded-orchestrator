@@ -95,13 +95,14 @@ Per-project verbose documentation collection (e.g. `ClaudeOrchestrator_developme
 **`semantic_graph_search` excludes the dev collection** since docs have no WikiLinks — graph traversal can't find useful neighbours there. `hybrid_search` does include it.
 
 **Sync behaviour** (`.claude/scripts/sync_knowledge_graph.py`):
-- `docs/*.md` edits route to `sync_doc()` (dev collection)
+- Edits under the three indexed folders route to `sync_doc()` (dev collection), each row tagged with `doc_kind` (shown as the result's type in searches): `docs/**/*.md` → `doc`, `documents/**/*.{md,pdf}` → `document` (PDF text through `pypdf`), `.claude/context/**/*.md` → `context` — minus the files VCO itself writes there (`UPDATE_DEFERRED*`, `CONTEXT_STATE_*`, `pre-compact-snapshot.md`, `EMBEDDING_FAILURES.md`, `pruned-context-summary.md`, `templates/`). One home decides: `vco_lib/dev_doc_index.py`; the edit hooks read its rendered table `_lib/dev-doc-roots.txt`.
 - `knowledge/*.md` edits route to `sync_node()` (KG collection)
-- Files under any `archive/` directory or with frontmatter `status: archived`/`deprecated` are skipped on sync AND removed from Weaviate if they were previously indexed.
+- Files under any `archive/` (`.archive/`, `_archive/`) directory or with frontmatter `status: archived`/`deprecated`/`superseded` are skipped on sync AND removed from Weaviate if they were previously indexed. A file MOVED into an archive folder also loses the rows stored under its old path (the old name, or that name behind a `-`/`_` date prefix, must be gone from disk).
+- Every docs walk (`--all`, `--all-docs`) ends with an orphan sweep of the dev collection: rows of files deleted, moved out of the indexed folders or archived are removed (`vco_lib/doc_row_reconcile.py`, through the shared orphan core).
 - The `--all-docs` CLI flag bootstraps the dev collection in one pass (used at install time).
 
-### `DocumentChunks` collection
-Stores chunks from files dropped in `documents/`. Created on demand by `process_documents.py`. Properties: `content`, `chunk_number`, `total_chunks`, `token_count`, `source_id`, `metadata_json`, `created_at`.
+### `DocumentChunks` collection (retired v0.2.111)
+`process_documents.py` used to write `documents/` into this class; no search read it. `documents/` now goes to the Development collection. An existing class is never dropped by VCO: `vco doctor` (`legacy_document_chunks`) names it with the exact delete command.
 
 ### Multi-collection fan-out in `hybrid_search`
 `hybrid_search` searches `KG_COLLECTION`, `SHARED_KG_COLLECTION` (if set), and `DEVELOPMENT_COLLECTION` (if set) in parallel, merges results, and deduplicates by `file_path`. Agent callers never need to manage routing.
@@ -301,11 +302,11 @@ Validates and auto-corrects node frontmatter against the formal vocabulary: cano
 
 ## Document Ingestion
 
-### `documents/` folder ingestion script
-Files placed in `documents/` (markdown or PDF) can be ingested via `python .claude/scripts/process_documents.py <file>` or `--all`. There is no auto-trigger hook in the default `.claude/settings.json`; previous versions wired a `PostToolUse Write(documents/**)` hook but that wiring was removed. Run the script manually or wire it in a project-local settings overlay.
+### `documents/` folder
+Files placed in `documents/` (Markdown or PDF) are indexed like `docs/`: on Edit/Write, from a CLI write (`post-bash-file-sync`), and in every `kg-sync --all` / `--all-docs`, into the Development collection with `doc_kind: document`. `python .claude/scripts/process_documents.py <file>` / `--all` run the same sync by hand.
 
 ### `process_documents.py`
-Full ingestion pipeline: (1) chunk content to 800–2000 tokens, (2) store chunks in `DocumentChunks` Weaviate collection, (3) create or update a KG node with a document summary, (4) link the document node to relevant existing nodes via WikiLinks, (5) maintain bidirectional links.
+Fed by that sync: a document longer than one chunk also gets a KG summary node under `knowledge/{research,concepts,tools}/` (by its `documents/<paper|reference|…>/` folder) with a generated summary, `relatedTo` links to the nearest existing nodes, and a backlink in each of them. Only the part between the `<!-- vco-document-summary -->` markers is ever rewritten; a node at that path without the markers is left alone.
 
 ---
 

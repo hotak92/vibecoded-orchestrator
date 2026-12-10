@@ -177,7 +177,9 @@ def _resolve_kg_collection() -> str:
 
 
 KNOWLEDGE_COLLECTION = _resolve_kg_collection()
-DOCUMENTS_COLLECTION = "DocumentChunks"
+# v0.2.111: the `DocumentChunks` constant that stood here is retired with the
+# class itself (documents/ is indexed in the Development collection now;
+# vco_lib.legacy_document_chunks names a leftover class in `vco doctor`).
 
 # v0.2.54 Track D (P0-2): shared-KG hazard detection. Canonical name +
 # legacy aliases mirror vco_lib/project_init.py (_SHARED_KG_NAME,

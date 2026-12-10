@@ -102,12 +102,14 @@ def test_the_predicate_agrees_with_the_syncs_own_walk(tmp_path):
 
 
 def test_the_sync_script_still_walks_with_plain_rglob():
-    """The mirror above is of THIS walk; a filter added to the sync must be
-    added to ``is_synced_kg_path`` (and to the drift probe) too."""
+    """The knowledge mirror above is of THIS walk; a filter added to the sync
+    must be added to ``is_synced_kg_path`` (and to the drift probe) too.
+    v0.2.111: the docs walk is no mirror any more — both sides call
+    ``vco_lib.dev_doc_index``."""
     text = (_REPO / "templates" / "scripts" / "sync_knowledge_graph.py").read_text(
         encoding="utf-8")
     assert 'md_files = list(KNOWLEDGE_ROOT.rglob("*.md"))' in text
-    assert 'md_files = list(DOCS_ROOT.rglob("*.md"))' in text
+    assert "_dev_docs.iter_candidates(PROJECT_ROOT)" in text
 
 
 def test_readme_only_update_states_no_kg_change():

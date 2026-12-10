@@ -99,6 +99,7 @@ import summary_backends as _sb  # noqa: E402 — sibling in .claude/scripts/
 # silent fallback to an unguarded reviewer.
 try:
     from vco_lib import kg_reviewer_guard as _guard  # noqa: E402
+    from vco_lib import kg_reviewer_archive as _archive  # noqa: E402
     from vco_lib import kg_reviewer_model as _model  # noqa: E402
     from vco_lib import kg_reviewer_pending as _pending  # noqa: E402
     from vco_lib import kg_reviewer_prompt as _prompt  # noqa: E402
@@ -851,6 +852,11 @@ def _review_pass(args: argparse.Namespace, log: Callable[[str], None],
         else:
             log("commit skipped: the run's writes could not be attributed "
                 "to the reviewer")
+        # v0.2.111: the ARCHIVE / DELETE requests of the reviewer's answer
+        # (rule 14 of the prompt) — carried out here, checked, committed.
+        if writes is not None and exit_code == 0:
+            archive_superseded(root, snap, stdout, commit, model, started,
+                               log, resync=_guard.resync_with(root, log))
         # v0.2.105 L-KGREV (brief item 3): whatever the review left
         # uncommitted is surfaced to the session once -- not once per prompt.
         # The ledger lives in vco_lib.kg_reviewer_pending; the row rides the
@@ -863,6 +869,35 @@ def _review_pass(args: argparse.Namespace, log: Callable[[str], None],
     finally:
         snap.cleanup()
     return exit_code
+
+
+def archive_superseded(root: Path, snap: Any, stdout: str, commit: Any,
+                       model: str, started: float, log: Callable[[str], None],
+                       resync: "Optional[Callable[..., None]]" = None) -> Any:
+    """Carry out the run's ARCHIVE / DELETE requests
+    (:mod:`vco_lib.kg_reviewer_archive`): move/delete what passes the checks,
+    commit the tracked ones as one reviewer commit, then re-sync every
+    touched path so the archived files' rows leave Weaviate. Never raises —
+    a failure is logged and the review still counts."""
+    try:
+        result = parse_run_result(stdout) or {}
+        directives = _archive.parse_directives(str(result.get("result") or ""))
+        if not directives:
+            return None
+        outcome = _archive.execute(root, directives,
+                                   dirty_before=snap.dirty_before,
+                                   run_started=started, log=log)
+        block = (_guard.commit_block_reason(snap, outcome.staged, True)
+                 if outcome.staged else None)
+        _archive.commit(root, outcome, block=block, short=commit.short,
+                        subject=commit.subject, model=model, log=log)
+        touched = outcome.touched()
+        if touched and resync is not None:
+            resync(touched)
+        return outcome
+    except Exception as exc:  # noqa: BLE001 — never fail the review on it
+        log(f"archive requests not carried out: {exc}")
+        return None
 
 
 #: The most passes ONE backend process runs: its own commit plus coalesced

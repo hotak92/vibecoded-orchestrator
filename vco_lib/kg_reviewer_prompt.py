@@ -21,7 +21,11 @@ edited an ADR and minted duplicate/stale status nodes from a partial diff):
   never raise an evidence level (CONFIRMED/VERIFIED/TESTED/...) or cite a
   run/commit as evidence unless that wording is in a source read (field
   2026-10-16; both rules are also enforced by the guard);
-* KG only — ``docs/`` is never edited;
+* KG only — ``docs/`` is never edited (v0.2.111: the reviewer may ASK for
+  superseded documents in every monitored folder to be archived — rule 14;
+  the backend carries the requests out, :mod:`vco_lib.kg_reviewer_archive`);
+* the working-context files (``.claude/context/``) that go with the commit
+  are listed as input (:func:`context_files`, v0.2.111);
 * skip trivial/cosmetic/test-only commits; when unsure, write nothing.
 
 Source tracking (v0.2.103, after a field defect: a node summarised a report
@@ -91,7 +95,7 @@ from vco_lib.kg_reviewer_model import config
 
 __all__ = ["CommitInfo", "collect_commit", "changed_paths",
            "PathCiters", "CitingScan", "citing_nodes", "build_prompt",
-           "foldable_sections", "coalesced_max"]
+           "foldable_sections", "coalesced_max", "context_files"]
 
 
 @dataclass(frozen=True)
@@ -453,6 +457,60 @@ def foldable_sections(project_root: Path, entries: "Tuple[PathCiters, ...]",
     return out
 
 
+def context_files(project_root: Path, commit: "CommitInfo",
+                  also: "Tuple[CommitInfo, ...]" = ()) -> "Tuple[List[str], int]":
+    """The working-context files (``.claude/context/``) that go with this
+    commit — ``(paths, more)``, newest first, capped at ``[prompt]
+    context_files_max`` (``more`` = how many the cap left out).
+
+    v0.2.111 (context-index lane): agents keep plans, reviews and handoffs
+    there, so the reviewer reads them as INPUT. Two sources, one rule (a
+    file the Development collection indexes as ``context`` —
+    :mod:`vco_lib.dev_doc_index` — not archived, still on disk):
+
+    * the context files the commit(s) changed (a project that tracks them);
+    * the context files modified since the first parent was committed (the
+      usual case: the folder is not tracked, so git cannot say what went
+      with the commit). A root commit has no such window — tracked only.
+    """
+    from vco_lib import dev_doc_index as _ddi
+
+    def _wanted(rel: str) -> bool:
+        target = _ddi.classify_rel(rel)
+        return (target is not None and target.kind == _ddi.KIND_CONTEXT
+                and not _ddi.archived_reason(target, None)
+                and (project_root / rel).is_file())
+
+    found: Dict[str, float] = {}
+    for c in (commit,) + tuple(also):
+        try:
+            for rel in changed_paths(project_root, c.sha):
+                if _wanted(rel):
+                    found[rel] = (project_root / rel).stat().st_mtime
+        except (RuntimeError, OSError):
+            continue
+    since: Optional[float] = None
+    if commit.parent:
+        try:
+            since = float(_git(project_root, "log", "-1", "--format=%ct",
+                               commit.parent).strip())
+        except (RuntimeError, ValueError):
+            since = None
+    if since is not None:
+        for path, target in _ddi.iter_candidates(project_root):
+            if target.kind != _ddi.KIND_CONTEXT or not _wanted(target.rel):
+                continue
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue
+            if mtime > since:
+                found[target.rel] = mtime
+    cap = int(config()["prompt"].get("context_files_max", 20))
+    ordered = sorted(found, key=lambda r: (-found[r], r))
+    return ordered[:cap], max(0, len(ordered) - cap)
+
+
 def _inline(path: str) -> str:
     """A path rendered so it cannot inject prompt structure: control
     characters and line/paragraph separators - newlines, U+0085, U+2028,
@@ -510,7 +568,8 @@ def build_prompt(commit: CommitInfo, project_root: Path,
                  today: Optional[str] = None,
                  also: "Tuple[CommitInfo, ...]" = (),
                  scan: Optional[CitingScan] = None,
-                 foldable: "Optional[Dict[str, List[ReplaceableSection]]]" = None
+                 foldable: "Optional[Dict[str, List[ReplaceableSection]]]" = None,
+                 context: "Optional[Tuple[List[str], int]]" = None,
                  ) -> str:
     """The reviewer prompt for ``commit``. ``today`` (``YYYY-MM-DD``) is the
     date the locked-node "Proposed change" heading must carry.
@@ -620,6 +679,21 @@ def build_prompt(commit: CommitInfo, project_root: Path,
             "carries a proven reviewer section. Rule 8's append branch "
             "applies everywhere.")
     also_block = _also_block(also)
+    # v0.2.111: the working-context files that go with this commit (INPUT).
+    if context is None:
+        context = context_files(project_root, commit, also)
+    ctx_paths, ctx_more = context
+    if ctx_paths:
+        context_block = (
+            "These working notes under .claude/context/ (plans, reviews, "
+            "handoffs) were changed with this commit or since its parent "
+            "was committed, newest first. Read them in step 2 - they say "
+            "what was decided and what superseded what:\n"
+            + "\n".join(f"- `{_inline(p)}`" for p in ctx_paths)
+            + (f"\n- (+{ctx_more} older ones not listed)" if ctx_more else ""))
+    else:
+        context_block = ("No working-context file (.claude/context/) goes "
+                         "with this commit.")
     return f"""You are the post-commit knowledge-graph (KG) reviewer for this project.
 Your ONLY job: keep the KG nodes under {knowledge}/ accurate for what this commit
 changed. You never edit anything outside {knowledge}/ - not docs/, not code,
@@ -641,12 +715,21 @@ not configuration. Edits elsewhere are blocked and reverted.
 ## Reviewer Status sections this pass may fold
 {fold_block}
 
+## Working-context files that go with this commit
+{context_block}
+
 ## Procedure - research FIRST, then write
 1. Decide whether this commit needs any KG change at all. Skip trivial,
    cosmetic, formatting, typo, dependency-bump and test-only commits: finish
    with "no KG change" and write nothing.
 2. For each topic the commit touches, run hybrid_search to find the existing
-   nodes on it.
+   nodes on it. Read every file listed under "Working-context files that go
+   with this commit": they are this project's working notes and often say
+   what changed and what it replaced. They can be stale or still in
+   progress - check their dates, prefer the newest - and a fact you write
+   from one still needs rule 6's verbatim source (a Read of that file
+   counts). hybrid_search also returns docs/, documents/ and .claude/context/
+   files (their type is doc / document / context).
 3. Read the FULL current text of every node you might change BEFORE editing
    it (Read the file under {knowledge}/). Never edit a node you have not read.
 4. Read the files the diff references - the full files, not only the diff
@@ -738,7 +821,8 @@ not configuration. Edits elsewhere are blocked and reverted.
    rule 8 is not a status-tracking node: it records one concrete change,
    with its source, inside the node that already owns the topic.)
 10. Keep each existing node's YAML frontmatter exactly as it is; you may only
-    add or update its `updated:` field. Never delete a node.
+    add or update its `updated:` field. Never delete a node with your tools
+    (rule 14 is the only way to ask for a deletion).
     Existing node text is APPEND-AND-ANNOTATE ONLY: the stored information
     must survive. Add new facts after the existing text. When something is
     superseded, keep the original line and mark it IN PLACE, e.g.
@@ -756,6 +840,23 @@ not configuration. Edits elsewhere are blocked and reverted.
     shared-KG writes, no other tool, no symlinked paths.
 13. When unsure about any of this, write nothing. An unchanged KG is always
     better than a wrong one.
+14. ARCHIVE superseded documents in the monitored folders - docs/,
+    documents/, .claude/context/ and {knowledge}/. When this commit (or a
+    newer file you read) makes a document or node obsolete - a plan that was
+    replaced, a handoff that was picked up, a design another one superseded -
+    archive it: after your run the backend moves it into the archive/
+    subfolder of its own folder, it leaves the search index, and the move is
+    committed for the user to see. You cannot move files: put one line per
+    file in your final answer, exactly
+    ARCHIVE: <project-relative path> | superseded by: <path or commit>
+    For {knowledge}/ nodes: prefer updating the node (rules 8 and 10);
+    archive it only when it is superseded; ask for deletion only when a
+    named successor node already holds every still-valid fact of it:
+    DELETE: knowledge/<path>.md | successor: knowledge/<path>.md
+    Never archive or delete a LOCKED node (rule 11), a file you did not read
+    in full, or anything you are not sure is superseded. Requests are
+    carried out without confirmation; a file the user is editing is skipped.
 
 Finish with a short list of the nodes you changed or created (or "no KG
-change") and, for each, the source that justified it."""
+change") and, for each, the source that justified it, then the ARCHIVE /
+DELETE lines (if any)."""

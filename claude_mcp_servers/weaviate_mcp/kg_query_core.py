@@ -1630,7 +1630,14 @@ def _format_obj(obj, collection_name: str, distance: float | None = None) -> dic
         _full_content_sha = ""
     return {
         "title": title,
-        "node_type": obj.properties.get("node_type") or _default_node_type,
+        # v0.2.111: a Development row names the folder it came from
+        # (`doc_kind`: doc / document / context — vco_lib.dev_doc_index), so a
+        # result says whether it is documentation, a document or a working
+        # note; rows written before v0.2.111 carry none and stay "doc".
+        "node_type": (obj.properties.get("node_type")
+                      or (obj.properties.get("doc_kind")
+                          if _default_node_type == "doc" else None)
+                      or _default_node_type),
         "content": content[:300] + "..." if len(content) > 300 else content,
         # v0.2.102 W4-G: says the display `content` above is a PREVIEW, so the
         # tier renderer never labels it the whole node (`coverage: complete`)
