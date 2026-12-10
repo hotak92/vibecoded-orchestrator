@@ -254,9 +254,20 @@ _hub_stale_env_fallback_token() {
 #      answer in time, or answered any other 5xx). The KEY STATE IS UNKNOWN;
 #      retry shortly. NOT an absence — `vct set` could fork a divergent copy
 #      (see die_miss).
-#   1  soft-fail — no curl / no hub (connection refused) / no token / any
-#      OTHER non-200. Treat as "hub couldn't answer"; caller falls back to
-#      the file-store hint.
+#   5  answered NOT ACTIVE (v0.2.111) — a 404 whose body code is
+#      `key_not_active`: the hub positively answered that the key is not
+#      active for PROJECT (not declared, not granted, or not present in the
+#      keychain). An access decision, NOT a confirmed absence — `vct set`
+#      would route around the owner's matrix (see die_miss).
+#   6  answered ABSENT (v0.2.111) — a 200 whose body carries NO value for the
+#      key (empty / `{}` / `null`): the hub answered and positively holds no
+#      value. The ONLY case where `vct set` is suggested, and only for a
+#      file-store-only workflow (see die_miss).
+#   1  UNANSWERED — no curl / no hub (connection refused) / no token / a
+#      shared-scope name (not probed) / any non-200 without a recognised
+#      key-state code. The key state is UNKNOWN; the keychain MAY hold the
+#      key, so the caller points at the resolver, never `vct set` (see
+#      die_miss).
 # Bounded (connect 2 s, read _VCT_HUB_PROBE_READ_TIMEOUT_S), localhost-only,
 # token off argv (`--header @-`).
 #
@@ -430,6 +441,12 @@ _hub_has_key_once() {
     if [ "$status" = "404" ]; then
         case "$body" in
             *'"code":"key_paused"'*) return 3 ;;
+            # v0.2.111 (H3): the hub's absent-class answer is an ACCESS
+            # decision (not declared / not granted / not present), never a
+            # confirmed absence — `vct set` would route around the owner's
+            # matrix. Signal it distinctly (5) so die_miss points at the
+            # launcher's Secrets panel instead.
+            *'"code":"key_not_active"'*) return 5 ;;
         esac
     fi
     if [ "$status" = "503" ]; then
@@ -445,9 +462,12 @@ _hub_has_key_once() {
         5??) return 4 ;;
     esac
     [ "$status" = "200" ] || return 1
-    # A 200 with an empty/absent value for the key is NOT a hit.
+    # A 200 with an empty/absent value for the key is NOT a hit — it is the
+    # hub positively answering "no value" (v0.2.111 code 6, confirmed
+    # absence). Any OTHER non-200 without a recognised key-state code stays
+    # code 1 (UNANSWERED): a bare 404 proves nothing about the key.
     case "$body" in
-        ""|"{}"|"null") return 1 ;;
+        ""|"{}"|"null") return 6 ;;
     esac
     # The value is present in the body — the hub has it. We do NOT parse or
     # print the value (this CLI never resolves keychain values).
@@ -456,7 +476,7 @@ _hub_has_key_once() {
 
 # Emit the correct miss diagnostic for a file-store miss on `verb` and exit `code`.
 #
-# Four outcomes from the hub probe:
+# Six outcomes from the hub probe (v0.2.111 H3 split the old soft-fail):
 #   * confirmed HIT (0)          → point at the RESOLVER (the keychain has
 #                                  it; `vct set` would fork a divergent copy).
 #   * reachable-but-refused (2)  → key state UNKNOWN (v0.2.77 flip: the probe
@@ -472,7 +492,21 @@ _hub_has_key_once() {
 #                                  shadow a deliberate owner pause (P3-1
 #                                  defect class). Point at the launcher's
 #                                  resume surface instead.
-#   * soft-fail (1)              → hub couldn't answer → classic `vct set` hint.
+#   * answered NOT ACTIVE (5)    → the hub positively answered `key_not_active`
+#                                  (v0.2.111): not declared / not granted / not
+#                                  present. An ACCESS decision, not a confirmed
+#                                  absence. Withhold `vct set` (it would route
+#                                  around the owner's matrix); point at the
+#                                  launcher's Secrets panel.
+#   * answered ABSENT (6)        → a 200 with no value (v0.2.111): the hub
+#                                  positively holds no value. The ONLY case
+#                                  that suggests `vct set`, and only for a
+#                                  file-store-only workflow (stated as such).
+#   * UNANSWERED (1)             → no hub / no token / refused connection /
+#                                  shared scope / an unrecognised non-200.
+#                                  The keychain MAY hold the key → point at
+#                                  the resolver, NEVER the classic `vct set`
+#                                  hint (the pre-v0.2.111 defect).
 #
 # CREDENTIAL-SHAPED KEY (name-shape guard): a `vct get --key <the token>` typo
 # is the read-side twin of the `vct set` swap. The read paths do NOT fail
@@ -519,7 +553,28 @@ project=$project key=$key — retry in a few seconds, or resolve it via \
 '.claude/scripts/vct_secrets_resolve.sh <project_folder> $key' (or vco_lib.agent_secrets.get('$key')). \
 Do NOT 'vct set' it blindly — that risks a second, divergent copy on disk."
     fi
-    die_code "$code" "$verb: secret not found — project=$project key=$key. Fix: vct set --project $project --key $key"
+    if [ "$probe" -eq 5 ]; then
+        die_code "$code" "$verb: not in the file store, and the hub says project=$project key=$key is \
+NOT ACTIVE for this project (not declared, not granted, or not present in the launcher keychain). \
+The owner grants it in the launcher's Secrets panel — do NOT 'vct set' a copy: that would route \
+around the owner's access decision."
+    fi
+    if [ "$probe" -eq 6 ]; then
+        die_code "$code" "$verb: not in the file store, and the hub confirmed the launcher keychain \
+does NOT hold project=$project key=$key. File-store-only workflow? Fix: vct set --project $project --key $key \
+— but a key added in the launcher's Secrets panel lives in the keychain instead: resolve that via \
+'.claude/scripts/vct_secrets_resolve.sh <project_folder> $key' (or vco_lib.agent_secrets.get('$key')), \
+never by storing a copy."
+    fi
+    # UNANSWERED (probe 1, v0.2.111 H3): the keychain could not be checked, so
+    # it MAY already hold the key. Point at the resolver — never the classic
+    # `vct set` hint, which forks a divergent copy of a key the owner may have
+    # saved in the launcher GUI.
+    die_code "$code" "$verb: not in the file store, and the launcher keychain could not be checked \
+(no hub running, no token, connection refused, or a shared-scope name is not probed). The keychain MAY \
+already hold project=$project key=$key — resolve it via \
+'.claude/scripts/vct_secrets_resolve.sh <project_folder> $key' (or vco_lib.agent_secrets.get('$key')). \
+Do NOT 'vct set' it blindly — that risks a second, divergent copy on disk."
 }
 
 # ---------- Credential-shaped NAME guard ----------

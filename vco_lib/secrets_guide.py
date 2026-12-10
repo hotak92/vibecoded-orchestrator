@@ -19,7 +19,7 @@ Every command and exit code below is shipped code and is pinned against that
 code by ``tests/test_v02111_secrets_guide.py``:
 
 * ``templates/scripts/vct_secrets_resolve.sh`` / ``.ps1`` — the arguments and
-  the exit codes 3 / 6 / 7 (read from the scripts' own arms in the test);
+  the exit codes 1 / 3 / 6 / 7 (read from the scripts' own arms in the test);
 * ``tools/vct-secrets/vct`` — ``list`` / ``exec`` read the file store only;
 * ``vco_lib.agent_secrets`` — ``get`` / ``exec_with_secrets`` (hub first);
 * ``templates/scripts/bash_security.py`` — blocks the env-scraping commands
@@ -43,7 +43,7 @@ Two stores, two readers:
 
 Prefer injection over printing: `vct exec --project <NAME> --secret KEY=ENV_VAR -- cmd args` (file-store keys) or `exec_with_secrets([...], secrets={{"KEY": "ENV_VAR"}}, project="<project-folder>")` (both stores) puts the value only in the child's environment.
 
-If the resolver exits non-zero: **3** = the key is not active for this project or is paused — the owner's decision, changed in the launcher's Secrets panel, never by storing a copy; **6** = the OS keychain is locked or unreadable — ask the user to unlock it (on Linux, the launcher's **Unlock keychain** button), then retry; **7** = the secret store is busy — retry in a few seconds, the key may well exist. For any other miss, tell the user the exact key name you looked for instead of giving up silently.
+If the resolver exits non-zero: **1** = vct-hub is unreachable — the launcher is not running (or VCO was just updated): start or restart the launcher, then retry; **3** = the key is not active for this project or is paused — the owner's decision, changed in the launcher's Secrets panel, never by storing a copy; **6** = the OS keychain is locked or unreadable — ask the user to unlock it (on Linux, the launcher's **Unlock keychain** button; on macOS, Keychain Access), then retry; **7** = the secret store is busy — retry in a few seconds, the key may well exist. For any other miss, tell the user the exact key name you looked for instead of giving up silently.
 """
 
 

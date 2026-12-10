@@ -38,6 +38,7 @@ PROJECT_TEMPLATE = TEMPLATES / "CLAUDE.md.template"
 ROOT_TEMPLATE = TEMPLATES / "ORCHESTRATOR-CLAUDE.md.template"
 RESOLVER_SH = TEMPLATES / "scripts" / "vct_secrets_resolve.sh"
 RESOLVER_PS1 = TEMPLATES / "scripts" / "vct_secrets_resolve.ps1"
+GATE = REPO_ROOT / "scripts" / "check-pre-tag-privacy.sh"
 
 KEY = "SECRETS_GUIDE"
 HEADING = "## Secrets — read BEFORE any credential-bearing operation"
@@ -211,13 +212,27 @@ class TestExitCodes:
             assert _MEANING[label] in sentence, (
                 f"{script.name} returns {code} for {label}; the guide says: {sentence!r}")
 
-    def test_the_three_codes_are_distinct(self):
+    def test_the_exit_codes_are_distinct(self):
         """3 / 6 / 7 tell an agent three different things to do; two of them
-        collapsing into one number would make the guide's advice ambiguous."""
+        collapsing into one number would make the guide's advice ambiguous.
+        v0.2.111 (L7): exit 1 (hub unreachable) joined them, so the guide now
+        documents four distinct codes."""
         codes = _arm_exit_codes(RESOLVER_SH.read_text(encoding="utf-8"))
         assert len({codes["key_not_active"], codes["keychain_locked"],
                     codes["keychain_unavailable"]}) == 3
-        assert len(re.findall(r"\*\*\d+\*\* = ", _guide())) == 3
+        assert len(re.findall(r"\*\*\d+\*\* = ", _guide())) == 4
+
+    def test_exit_one_means_hub_unreachable_per_the_resolvers(self):
+        """L7: exit 1 (hub unreachable) is the most common miss, so it earns
+        its own clause. The guide's **1** sentence must carry the meaning the
+        resolver scripts themselves document for exit 1."""
+        sentence = _exit_sentence(_guide(), 1)
+        assert "unreachable" in sentence, sentence
+        sh = RESOLVER_SH.read_text(encoding="utf-8")
+        ps1 = RESOLVER_PS1.read_text(encoding="utf-8")
+        assert "1=hub unreachable" in sh, "sh resolver exit-1 contract"
+        assert re.search(r"(?m)^#\s*1\s+hub unreachable", ps1), \
+            "ps1 resolver exit-1 contract"
 
 
 # ---------------------------------------------------------------------------
@@ -289,13 +304,51 @@ def _secrets_section(text: str) -> str:
     return text[at:at + len(HEADING) + end.start()] if end else text[at:]
 
 
+def _gate_name_patterns() -> list:
+    """The private-NAME patterns Gate 21 enforces, READ from the gate script
+    (``scripts/check-pre-tag-privacy.sh``) — never restated here, so this test
+    cannot itself spell a private name and fail the gate it guards (H2).
+
+    Two name sources in the gate, each returned as ``(regex, case_insensitive)``:
+      * every ``check_pattern "<desc>" "<regex>"`` leak pattern (Track C/D
+        project / marker names);
+      * the ``bare_name_re="\\b(A|B|C)\\b"`` bug-reporter alternation, which
+        the gate greps case-insensitively (``-i``).
+
+    The gate's ``known_names_blocklist`` home-dir PATH patterns are deliberately
+    NOT checked here: a rendered document embeds the LIVE orchestrator root
+    (``/home/<user>/...`` on the author's machine, ``/home/runner/...`` in CI) —
+    a runtime substitution, not a shipped literal. Home-dir path leaks are Gate
+    21's job on the TRACKED tree, where the root is the ``{{ORCHESTRATOR_ROOT}}``
+    placeholder; this test file itself carries no such literal (it reads the
+    patterns at runtime).
+    """
+    src = GATE.read_text(encoding="utf-8")
+    pats = []
+    # Track C/D leak patterns: the SECOND quoted arg of each check_pattern call.
+    for m in re.finditer(
+            r'(?m)^check_pattern\s+"(?:[^"\\]|\\.)*"\s+"((?:[^"\\]|\\.)*)"', src):
+        pats.append((m.group(1), False))
+    # Bare bug-reporter names (the gate's -i track).
+    m = re.search(r'(?m)^bare_name_re="((?:[^"\\]|\\.)*)"', src)
+    assert m, "gate's bare_name_re not found — the gate's shape changed"
+    pats.append((m.group(1), True))
+    assert pats, "no gate name patterns extracted"
+    return pats
+
+
 class TestShape:
     def test_no_private_name_ships(self, tmp_path):
-        """Gate 21: examples are neutral."""
-        texts = [_guide(), _render_project(tmp_path)]
-        for name in ("Fabio", "Luciano", "Lucas", "ARTup", "SimRacing"):
+        """Gate 21: the rendered guide and documents carry no private name.
+        The blocklist is read from the gate script, so this test tracks the
+        gate as it grows and never spells a name itself (H2)."""
+        texts = [_guide(), _render_project(tmp_path),
+                 _secrets_section(_render_root(tmp_path).text)]
+        for pattern, ci in _gate_name_patterns():
+            flags = re.IGNORECASE if ci else 0
             for text in texts:
-                assert name not in text, name
+                assert not re.search(pattern, text, flags), (
+                    f"Gate 21 pattern {pattern!r} matched the rendered text")
 
     def test_the_example_key_is_neutral_and_env_shaped(self):
         assert "MYPROJECT_API_TOKEN" in _guide()
