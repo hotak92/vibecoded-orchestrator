@@ -2494,10 +2494,11 @@ class EmbeddingService:
         """Map of backend id → why it's not reachable. Used in error path."""
         errors: dict[str, str] = {}
         if not self.ollama.is_reachable():
+            from vco_lib.embed_outage import ollama_remedy
+
             errors["ollama"] = (
                 f"Ollama at {self.ollama_url} did not respond to GET /api/tags. "
-                f"Is the container running? "
-                f"`{runtime_command_hint('start vco_ollama')}`."
+                f"{ollama_remedy(self.text_model_id)}"
             )
         if not self.codeembed.is_reachable():
             errors["codeembed"] = (

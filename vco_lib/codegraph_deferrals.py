@@ -190,6 +190,7 @@ def emit_no_backend(install_root: Path, exc: BaseException) -> bool:
     install.py's own deferral finalize was live.
     """
     from vco_lib.deferral_emit import DeferralEntry, emit
+    from vco_lib.embed_outage import ollama_remedy
 
     return emit(Path(install_root), DeferralEntry(
         condition_id="code_graph_no_embedding_backend",
@@ -206,8 +207,9 @@ def emit_no_backend(install_root: Path, exc: BaseException) -> bool:
             "diagnostic written by EmbeddingService."
         ),
         command_to_apply=(
-            "# Restart embedding services then re-run analysis:\n"
-            f"{runtime_command_hint('start vco_code_embed vco_ollama')}\n"
+            "# Restore the embedding backend named by the error, then re-run analysis:\n"
+            f"# If CodeEmbed is stopped: {runtime_command_hint('start vco_code_embed')}\n"
+            f"{ollama_remedy('the configured models', exc=exc)}\n"
             ".claude/scripts/code-graph-analyze . --project <name>"
         ),
         severity="warning",
@@ -230,9 +232,11 @@ def _service_hint(slot: str) -> tuple[str, str]:
             "# to store one (value on stdin — never in argv or shell history):\n"
             "#   printf %s \"$KEY\" | vct set --shared --key openai_api_key",
         )
+    from vco_lib.embed_outage import ollama_remedy
+
     return (
         "Ollama (vco_ollama container on port 11435)",
-        runtime_command_hint("start vco_ollama"),
+        ollama_remedy("the configured model"),
     )
 
 

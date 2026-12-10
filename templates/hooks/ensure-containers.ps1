@@ -757,6 +757,12 @@ $recovered = $script:recovered
 # changed something or could not (`--quiet`: applied, failed, or unreadable).
 & $RunPy -m vco_lib.weaviate_memory ensure-foreign-limit --quiet 2>$null | ForEach-Object { Write-Output $_ }
 
+# v0.2.111: /api/tags can stay green while every model load crashes. Run ONE
+# bounded real embed probe, detached like the rest of this session-start work;
+# the Python verb owns the verdict, ownership, toggle, pause and rate gates.
+# MUST MATCH ensure-containers.sh.
+Start-VcoDetachedProcess -FilePath $RunPy -ArgumentList @('-m', 'vco_lib.ollama_pull', 'ollama-health', '--json') -WorkingDirectory $RepoRoot
+
 if ($started -gt 0) { Write-Output "Started $started container(s) via $Runtime" }
 if ($recovered -gt 0) { Write-Output "Recovered $recovered zombie container(s) via $Runtime" }
 exit 0

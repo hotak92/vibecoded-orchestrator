@@ -43,6 +43,8 @@ common embedding-model name fragments).
 
 from __future__ import annotations
 
+import logging
+import math
 from typing import Any
 
 import requests
@@ -101,6 +103,48 @@ def looks_like_embedding_model(name: str) -> bool:
     """Return True if `name` looks like an Ollama embedding model."""
     lowered = name.lower()
     return any(hint in lowered for hint in _EMBEDDING_MODEL_HINTS)
+
+
+_LOG = logging.getLogger(__name__)
+
+
+class OllamaHTTPError(RuntimeError):
+    """A non-2xx Ollama response with its status available structurally."""
+
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class OllamaInvalidEmbeddingError(RuntimeError):
+    """Ollama answered 200 but returned a vector that would poison a graph.
+
+    Ollama issue #17878 is an all-zero vector with HTTP 200. NaN and infinity
+    are equally unusable. The health classifier treats this as a model-runner
+    crash: the transport is alive, but the answer is not an embedding.
+    """
+
+
+def _validated_embedding(values: list[Any], model: str) -> list[float]:
+    """The ONE validation gate for every Ollama vector (write and query).
+
+    Called after each modern, batch and legacy response parse. Returning from
+    this function is the only way the adapter returns an embedding, so a zero
+    or non-finite vector can never reach a write or a query by another path.
+    """
+    vector = [float(value) for value in values]
+    reason = ""
+    if any(not math.isfinite(value) for value in vector):
+        reason = "non-finite"
+    elif math.hypot(*vector) <= 1e-12:
+        reason = "all-zero"
+    if reason:
+        _LOG.error("Ollama model %s returned a %s embedding vector; rejecting it", model, reason)
+        raise OllamaInvalidEmbeddingError(
+            f"Ollama model {model} returned a {reason} embedding vector; "
+            "the model runner is unhealthy (Ollama issue #17878)"
+        )
+    return vector
 
 
 class OllamaAdapter:
@@ -222,9 +266,10 @@ class OllamaAdapter:
             return self._embed_legacy(model, text, num_ctx)
 
         if response.status_code != 200:
-            raise RuntimeError(
+            raise OllamaHTTPError(
                 f"Ollama /api/embed returned HTTP {response.status_code}: "
-                f"{response.text[:500]}"
+                f"{response.text[:500]}",
+                status_code=response.status_code,
             )
 
         try:
@@ -244,7 +289,7 @@ class OllamaAdapter:
             raise RuntimeError(
                 f"Ollama /api/embed returned malformed embeddings: {payload!r}"
             )
-        return [float(x) for x in first]
+        return _validated_embedding(first, model)
 
     def embed_batch(
         self,
@@ -293,9 +338,10 @@ class OllamaAdapter:
             return [self._embed_legacy(model, t, num_ctx) for t in texts]
 
         if response.status_code != 200:
-            raise RuntimeError(
+            raise OllamaHTTPError(
                 f"Ollama /api/embed returned HTTP {response.status_code}: "
-                f"{response.text[:500]}"
+                f"{response.text[:500]}",
+                status_code=response.status_code,
             )
 
         try:
@@ -322,7 +368,7 @@ class OllamaAdapter:
                     f"Ollama /api/embed returned malformed embedding at "
                     f"index {i}: {vec!r}"
                 )
-            result.append([float(x) for x in vec])
+            result.append(_validated_embedding(vec, model))
         return result
 
     # ---- legacy fallback ----------------------------------------------------
@@ -363,9 +409,10 @@ class OllamaAdapter:
             ) from exc
 
         if response.status_code != 200:
-            raise RuntimeError(
+            raise OllamaHTTPError(
                 f"Ollama /api/embeddings returned HTTP {response.status_code}: "
-                f"{response.text[:500]}"
+                f"{response.text[:500]}",
+                status_code=response.status_code,
             )
 
         try:
@@ -380,4 +427,4 @@ class OllamaAdapter:
             raise RuntimeError(
                 f"Ollama /api/embeddings returned no embedding: {payload!r}"
             )
-        return [float(x) for x in vec]
+        return _validated_embedding(vec, model)

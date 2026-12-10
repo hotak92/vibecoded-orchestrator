@@ -39,6 +39,8 @@
 //! idle.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -50,7 +52,9 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
+use tokio::process::Command;
 
+use vct_launcher_core::process::CommandExt as _;
 use vct_launcher_core::services::ollama_lifetime as lt;
 use vct_launcher_core::services::service_endpoints;
 
@@ -378,10 +382,95 @@ pub async fn send_unload(base: &str, model: &str) -> Result<(), String> {
     Ok(())
 }
 
+// MUST MATCH vco_lib.ollama_pull.OLLAMA_HEAL_MARKER_REL. Rust only checks for
+// the marker; the functional probe and every heal decision stay in Python (A).
+const OLLAMA_HEALTH_MARKER_REL: &str = "state/ollama-heal.request";
+const OLLAMA_HEALTH_TIMEOUT: Duration = Duration::from_secs(360);
+static OLLAMA_HEALTH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+fn ollama_health_should_run(marker: bool, watcher: bool, paused: bool) -> bool {
+    marker && watcher && !paused
+}
+
+fn ollama_health_command(python: &Path, root: &Path) -> Command {
+    let mut cmd = Command::new(python).silent();
+    cmd.arg("-m")
+        .arg("vco_lib.ollama_pull")
+        .arg("ollama-health")
+        .arg("--consume-marker")
+        .arg("--json")
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    cmd
+}
+
+struct OllamaHealthInFlight;
+
+impl Drop for OllamaHealthInFlight {
+    fn drop(&mut self) {
+        OLLAMA_HEALTH_IN_FLIGHT.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Consume the query-written marker through the ONE Python health/heal CLI.
+/// No probe or restart decision is mirrored in Rust. The atomic guard keeps a
+/// cold model load plus a possible restart from spawning overlapping children.
+fn spawn_ollama_health(api: &OllamaLifetimeApi) {
+    let marker = vct_launcher_core::paths::vct_root_dir().join(OLLAMA_HEALTH_MARKER_REL);
+    if !ollama_health_should_run(
+        marker.exists(),
+        crate::infra_watchdog::watcher_enabled(&api.db),
+        crate::infra_watchdog::is_service_paused("ollama"),
+    ) {
+        return;
+    }
+    if OLLAMA_HEALTH_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _in_flight = OllamaHealthInFlight;
+    let Some(python) = vct_launcher_core::python_resolve::resolve_python_for_vco_lib() else {
+        tracing::warn!("[vct-hub] ollama health: no Python for vco_lib; marker left for the next tick");
+        return;
+    };
+    let Some(root) = vct_launcher_core::orchestrator_manifest::orchestrator_install_root() else {
+        tracing::warn!("[vct-hub] ollama health: no orchestrator root; marker left for the next tick");
+        return;
+    };
+    tokio::spawn(async move {
+        let _in_flight = _in_flight;
+        let result = tokio::time::timeout(
+            OLLAMA_HEALTH_TIMEOUT,
+            ollama_health_command(&python, &root).output(),
+        )
+        .await;
+        match result {
+            Ok(Ok(out)) if out.status.success() => tracing::info!(
+                "[vct-hub] ollama health: {}",
+                String::from_utf8_lossy(&out.stdout).trim()
+            ),
+            Ok(Ok(out)) => tracing::warn!(
+                "[vct-hub] ollama health CLI failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            Ok(Err(e)) => tracing::warn!("[vct-hub] ollama health CLI could not run: {e}"),
+            Err(_) => tracing::warn!("[vct-hub] ollama health CLI timed out"),
+        }
+    });
+}
+
 /// One reading + the unloads it makes due. Returns the poll interval to
 /// sleep before the next one. Never fails: an unreachable Ollama is recorded
 /// and retried next tick.
 pub async fn tick(api: &OllamaLifetimeApi, now: i64) -> u64 {
+    tick_with_health(api, now, spawn_ollama_health).await
+}
+
+async fn tick_with_health<F>(api: &OllamaLifetimeApi, now: i64, health: F) -> u64
+where
+    F: FnOnce(&OllamaLifetimeApi) + Send,
+{
     let idle = api.idle();
     let poll = poll_secs(idle.secs);
     let caller_ka_ms = (lt::table().caller_keep_alive_secs * 1000) as i64;
@@ -436,6 +525,7 @@ pub async fn tick(api: &OllamaLifetimeApi, now: i64) -> u64 {
             error: result.err(),
         });
     }
+    health(api);
     poll
 }
 
@@ -840,5 +930,35 @@ mod tests {
             !["/api/generate", "/api/embed", "/api/embeddings", "/api/chat"].contains(&path),
             "{path} would load a model just to probe"
         );
+    }
+
+    #[test]
+    fn functional_health_marker_honours_the_shared_gates() {
+        assert!(ollama_health_should_run(true, true, false));
+        assert!(!ollama_health_should_run(false, true, false), "no marker, no subprocess");
+        assert!(!ollama_health_should_run(true, false, false), "user disabled auto-restart");
+        assert!(!ollama_health_should_run(true, true, true), "shared pause marker");
+    }
+
+    #[test]
+    fn functional_health_uses_the_python_ssot_cli() {
+        let cmd = ollama_health_command(std::path::Path::new("/venv/python"), std::path::Path::new("/repo"));
+        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["-m", "vco_lib.ollama_pull", "ollama-health", "--consume-marker", "--json"]);
+        assert_eq!(cmd.as_std().get_current_dir(), Some(std::path::Path::new("/repo")));
+    }
+
+    #[tokio::test]
+    async fn tick_invokes_the_functional_health_consumer_once() {
+        let fake = Fake::default();
+        let base = spawn_fake(fake).await;
+        let api = api_for(&base);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        tick_with_health(&api, now_ms(), move |_| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })
+        .await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

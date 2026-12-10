@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Ollama health now means “can embed”, not merely “is running”.** A bounded real embedding probe
+  detects a crashed or wedged model runner, a missing or busy model, and an NVIDIA driver/library
+  mismatch. When a query fails, VCO records a heal request for the hub; the hub and a detached
+  session-start probe can restart only VCO's own Ollama container for a crash or wedge, with the
+  existing auto-restart/pause controls, a ten-minute rate limit and a give-up deferral. Remedies now
+  distinguish start, restart, model pull, retry and reboot instead of always suggesting `start`.
+  All-zero and NaN/infinite embedding vectors are rejected loudly on both writes and queries
+  (including Ollama's HTTP-200 all-zero failure, issue #17878), so they cannot poison an index or a
+  search; they are treated as model-runner crashes for healing and logging.
+
 ## [0.2.110] - 2026-12-07
 
 ### Added
