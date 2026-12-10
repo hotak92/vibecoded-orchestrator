@@ -385,7 +385,10 @@ pub async fn send_unload(base: &str, model: &str) -> Result<(), String> {
 // MUST MATCH vco_lib.ollama_pull.OLLAMA_HEAL_MARKER_REL. Rust only checks for
 // the marker; the functional probe and every heal decision stay in Python (A).
 const OLLAMA_HEALTH_MARKER_REL: &str = "state/ollama-heal.request";
-const OLLAMA_HEALTH_TIMEOUT: Duration = Duration::from_secs(360);
+// The Python verb may run a cold-load probe (180 s), unload the resident
+// models, probe again and restart the container: bound it generously (owner
+// rule: timeouts are very long by design; dev-GPU speed must not set them).
+const OLLAMA_HEALTH_TIMEOUT: Duration = Duration::from_secs(1200);
 static OLLAMA_HEALTH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 fn ollama_health_should_run(marker: bool, watcher: bool, paused: bool) -> bool {
@@ -402,7 +405,11 @@ fn ollama_health_command(python: &Path, root: &Path) -> Command {
         .current_dir(root)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::piped())
+        // A timed-out probe must not outlive its in-flight guard: without
+        // this the child keeps running orphaned while the next tick starts a
+        // second one.
+        .kill_on_drop(true);
     cmd
 }
 
@@ -946,6 +953,38 @@ mod tests {
         let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args, ["-m", "vco_lib.ollama_pull", "ollama-health", "--consume-marker", "--json"]);
         assert_eq!(cmd.as_std().get_current_dir(), Some(std::path::Path::new("/repo")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_timed_out_health_child_is_killed_not_orphaned() {
+        use std::os::unix::fs::PermissionsExt;
+        // The SAME builder the hub spawns with, pointed at a long sleeper: when
+        // the timeout drops the output future, the child must be gone.
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let script = dir.path().join("sleeper.sh");
+        std::fs::write(&script, format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n", pid_file.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut cmd = ollama_health_command(&script, dir.path());
+        let timed_out = tokio::time::timeout(Duration::from_millis(1500), cmd.output()).await;
+        assert!(timed_out.is_err(), "the sleeper must outlive the short timeout");
+        let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let mut alive = true;
+        for _ in 0..50 {
+            // Gone, or a zombie (killed, waiting for tokio's orphan reaper).
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            let state = stat.rsplit(") ").next().and_then(|rest| rest.chars().next());
+            if stat.is_empty() || state == Some('Z') {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if alive {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(!alive, "the timed-out health child {pid} is still running");
     }
 
     #[tokio::test]

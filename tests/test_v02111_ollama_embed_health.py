@@ -8,8 +8,12 @@ Ollama, NVIDIA driver, container runtime or Weaviate.
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import sqlite3
+import subprocess
 import sys
+import time
 import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
@@ -111,6 +115,11 @@ def _verbs(rt):
         (500, '{"error":"signal: killed"}', "load_crashed"),
         (500, DRIVER, "driver_mismatch"),
         (500, '{"error":"something else"}', "unknown"),
+        # L6: a crash body that says "not found" is a crash, not a pull.
+        (500, '{"error":"llama runner process has terminated: libcuda.so.1 not found '
+              'while loading model"}', "load_crashed"),
+        (500, '{"error":"model weights not found in cache"}', "unknown"),
+        (404, "404 page not found", "unknown"),
     ],
 )
 def test_response_classification_is_pure(status, body, expected):
@@ -151,16 +160,38 @@ def test_unreachable_and_cold_or_wedged_loads_are_distinguished():
     )
     assert state == op.OLLAMA_BUSY
 
-    wedged = FakeEmbedHttp(exc=TimeoutError("never answers"))
+    stalled = FakeEmbedHttp(exc=TimeoutError("never answers"))
     state, _ = op.ollama_embed_verdict(
         BASE,
         QWEN,
-        http=wedged,
+        http=stalled,
         container=lambda: op.ContainerRun(exists=True, running=True, started_at=0.0),
         now=lambda: 100_000.0,
         driver_probe=lambda: False,
+        resident=lambda: {QWEN: "2026-12-10T10:00:00Z"},
     )
-    assert state == op.OLLAMA_WEDGED
+    # M1: one timeout is a strike (STALLED), never WEDGED by itself.
+    assert state == op.OLLAMA_STALLED
+
+
+def test_a_timeout_while_ollama_finishes_other_work_is_busy_not_stalled():
+    """M1 leave-alone: an old container serving a long queue times the probe out,
+    but /api/ps moves while the probe waits, so it is BUSY and never a strike."""
+    readings = iter([
+        {"jina": "2026-12-10T10:00:00Z"},
+        {"jina": "2026-12-10T10:03:00Z"},
+    ])
+    state, why = op.ollama_embed_verdict(
+        BASE,
+        QWEN,
+        http=FakeEmbedHttp(exc=TimeoutError("queue")),
+        container=lambda: op.ContainerRun(exists=True, running=True, started_at=0.0),
+        now=lambda: 100_000.0,
+        driver_probe=lambda: False,
+        resident=lambda: next(readings),
+    )
+    assert state == op.OLLAMA_BUSY
+    assert "serving a queue" in why
 
 
 def test_host_driver_mismatch_is_detected_without_a_container_restart_hint():
@@ -443,19 +474,93 @@ def test_zero_vector_query_is_loud_load_crash_and_writes_only_a_marker(
     assert (tmp_path / "state" / "ollama-heal.request").is_file()
 
 
-def test_session_start_probe_is_detached_on_both_os_siblings():
-    sh = (REPO_ROOT / "templates/hooks/ensure-containers.sh").read_text()
-    ps1 = (REPO_ROOT / "templates/hooks/ensure-containers.ps1").read_text()
-    assert "-m vco_lib.ollama_pull ollama-health --json" in sh
-    assert "& )" in sh
-    assert "'vco_lib.ollama_pull', 'ollama-health', '--json'" in ps1
-    assert "Start-VcoDetachedProcess" in ps1
+def _hook_tail(path: Path, start: str, end: str) -> str:
+    text = path.read_text()
+    head = text.index(start)
+    return text[head:text.index(end, head)]
+
+
+def _stub_python(tmp_path: Path) -> tuple[Path, Path]:
+    out = tmp_path / "spawned.txt"
+    stub = tmp_path / "stub-python"
+    stub.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{out}'\n")
+    stub.chmod(0o755)
+    return stub, out
+
+
+def _wait_for(path: Path, timeout_s: float = 20.0) -> str:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if path.is_file() and path.read_text().strip():
+            return path.read_text()
+        time.sleep(0.1)
+    return ""
+
+
+_PROBE_ARGV = "-m\nvco_lib.ollama_pull\nollama-health\n--json\n"
+
+
+@pytest.mark.skipif(not shutil.which("pwsh") or os.name == "nt", reason="needs POSIX pwsh")
+def test_ps1_session_start_tail_really_spawns_the_probe_on_the_resolved_path(tmp_path):
+    """H1: run the hook's tail (the resolved-runtime path, where nothing above
+    has loaded _lib/resolve-powershell.ps1) under pwsh with a stub $RunPy."""
+    from tests.common.pwsh import PWSH_BASE_FLAGS
+
+    hooks = REPO_ROOT / "templates" / "hooks"
+    tail = _hook_tail(hooks / "ensure-containers.ps1",
+                      "# v0.2.111: /api/tags can stay green",
+                      "if ($started -gt 0)")
+    stub, out = _stub_python(tmp_path)
+    script = tmp_path / "tail.ps1"
+    script.write_text(
+        f"$ScriptDir = '{hooks}'\n$RunPy = '{stub}'\n$RepoRoot = '{tmp_path}'\n" + tail
+    )
+    env = {**os.environ, "VCT_STATE_DIR": str(tmp_path / "vct"), "HOME": str(tmp_path)}
+    proc = subprocess.run(
+        [shutil.which("pwsh") or "pwsh", *PWSH_BASE_FLAGS, "-NonInteractive", "-File",
+         str(script)],
+        capture_output=True, text=True, timeout=120, env=env, cwd=str(tmp_path),
+    )
+    assert "not recognized" not in proc.stderr, proc.stderr
+    assert proc.returncode == 0, proc.stderr
+    assert _wait_for(out) == _PROBE_ARGV
+
+
+def test_sh_session_start_tail_really_spawns_the_probe(tmp_path):
+    tail = _hook_tail(REPO_ROOT / "templates" / "hooks" / "ensure-containers.sh",
+                      "# v0.2.111: /api/tags can stay green",
+                      'if [ "$started" -gt 0 ]')
+    stub, out = _stub_python(tmp_path)
+    proc = subprocess.run(
+        ["bash", "-c", f"RUN_PY='{stub}'\n" + tail],
+        capture_output=True, text=True, timeout=60, cwd=str(tmp_path),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert _wait_for(out) == _PROBE_ARGV
 
 
 def test_rust_marker_path_matches_the_python_writer():
     rust = (REPO_ROOT / "launcher/src-tauri/vct-hub/src/ollama_lifetime.rs").read_text()
     assert 'OLLAMA_HEALTH_MARKER_REL: &str = "state/ollama-heal.request"' in rust
     assert op.OLLAMA_HEAL_MARKER_REL.as_posix() == "state/ollama-heal.request"
+
+
+def test_pause_dir_matches_the_rust_home():
+    """L5 (rule C lock): the Python pause path mirrors watchdog_pause::pause_dir."""
+    rust = (REPO_ROOT / "launcher/src-tauri/vct-launcher-core/src/services/"
+            "watchdog_pause.rs").read_text()
+    body = rust[rust.index("pub fn pause_dir()"):]
+    body = body[:body.index("}")]
+    joined = [part.split('"')[1] for part in body.split(".join(")[1:]]
+    assert joined == list(op.WATCHDOG_PAUSE_DIR_REL.parts) == ["state", "watchdog-paused"]
+
+
+def test_ollama_paused_reads_the_shared_pause_marker(tmp_path):
+    assert op.ollama_paused(tmp_path) is False
+    marker = tmp_path / "state" / "watchdog-paused" / "ollama"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("")
+    assert op.ollama_paused(tmp_path) is True
 
 
 def test_give_up_condition_is_registered_with_a_paired_clear_probe():
@@ -466,3 +571,149 @@ def test_give_up_condition_is_registered_with_a_paired_clear_probe():
     assert condition["class"] == "action_required"
     assert condition["clear_probe"] == "paired-resolution"
     assert condition["owner"] == "vco_lib.ollama_pull"
+
+
+# ── M1: a timeout alone never restarts; unload before any restart ───────────
+
+
+class _Heal:
+    """One machine's heal state across several probes, with a movable clock."""
+
+    def __init__(self, tmp_path, *, reprobe=None):
+        (tmp_path / "infrastructure").mkdir(exist_ok=True)
+        (tmp_path / "infrastructure" / "docker-compose.yml").write_text("services: {}\n")
+        self.tmp = tmp_path
+        self.clock = 100_000.0
+        self.rt = Runtime()
+        self.events = []
+        self.reprobe_answer = reprobe or (op.OLLAMA_STALLED, "still stalled")
+
+    def unload(self):
+        self.events.append("unload")
+        return [QWEN]
+
+    def reprobe(self):
+        self.events.append("reprobe")
+        return self.reprobe_answer
+
+    def __call__(self, verdict, *, wait=None):
+        self.clock += op.OLLAMA_RESTART_MIN_INTERVAL_S + 1 if wait is None else wait
+        return op.heal_owned_ollama(
+            verdict, "probe said so", self.tmp, "podman", _row(),
+            run=self.rt,
+            find=lambda _s, runtime: "vco_ollama",
+            identity=lambda _n, _r: _c.ComposeIdentity(project="infrastructure"),
+            vct_root=self.tmp / "vct",
+            now=lambda: self.clock,
+            auto_restart=True,
+            unload=self.unload,
+            reprobe=self.reprobe,
+        )
+
+
+def test_busy_queue_on_an_old_container_never_restarts(tmp_path):
+    """Leave-alone: old container + timeout while /api/ps moves → BUSY → no restart,
+    however many session starts probe it."""
+    heal = _Heal(tmp_path)
+    for _ in range(op.OLLAMA_WEDGED_MIN_STRIKES + 2):
+        readings = iter([{"jina": "t0"}, {"jina": "t1"}])
+        verdict, _ = op.ollama_embed_verdict(
+            BASE, QWEN,
+            http=FakeEmbedHttp(exc=TimeoutError("long queue")),
+            container=lambda: op.ContainerRun(exists=True, running=True, started_at=0.0),
+            now=lambda: heal.clock,
+            driver_probe=lambda: False,
+            resident=lambda: next(readings),
+        )
+        action, _ = heal(verdict)
+        assert action == "not_restartable"
+    assert "restart" not in _verbs(heal.rt)
+    assert heal.events == []
+
+
+def test_one_stall_is_a_strike_and_never_a_restart(tmp_path):
+    heal = _Heal(tmp_path)
+    action, detail = heal(op.OLLAMA_STALLED)
+    assert action == "stall_suspected"
+    assert f"1/{op.OLLAMA_WEDGED_MIN_STRIKES}" in detail
+    assert heal.rt.calls == [] and heal.events == []
+
+
+def test_stalls_closer_than_the_rate_interval_do_not_add_strikes(tmp_path):
+    heal = _Heal(tmp_path)
+    heal(op.OLLAMA_STALLED)
+    for _ in range(op.OLLAMA_WEDGED_MIN_STRIKES + 2):
+        action, _ = heal(op.OLLAMA_STALLED, wait=60)
+        assert action == "stall_suspected"
+    assert heal.rt.calls == [] and heal.events == []
+
+
+def test_any_answer_between_stalls_breaks_the_chain(tmp_path):
+    heal = _Heal(tmp_path)
+    for _ in range(op.OLLAMA_WEDGED_MIN_STRIKES - 1):
+        heal(op.OLLAMA_STALLED)
+    heal(op.OLLAMA_BUSY)
+    action, detail = heal(op.OLLAMA_STALLED)
+    assert action == "stall_suspected" and f"1/{op.OLLAMA_WEDGED_MIN_STRIKES}" in detail
+    assert heal.rt.calls == []
+
+
+def test_confirmed_wedge_unloads_first_and_skips_the_restart_when_that_clears_it(tmp_path):
+    heal = _Heal(tmp_path, reprobe=(op.OLLAMA_READY, "finite non-zero"))
+    for _ in range(op.OLLAMA_WEDGED_MIN_STRIKES - 1):
+        assert heal(op.OLLAMA_STALLED)[0] == "stall_suspected"
+    action, detail = heal(op.OLLAMA_STALLED)
+    assert action == "unloaded"
+    assert QWEN in detail
+    assert heal.events == ["unload", "reprobe"]
+    assert "restart" not in _verbs(heal.rt)
+    record = json.loads(
+        (tmp_path / "vct" / "logs" / "ollama-health.log").read_text().splitlines()[-1]
+    )
+    assert record["verdict"] == op.OLLAMA_WEDGED and record["action"] == "unloaded"
+    # The chain is cleared: the next stall starts again from one.
+    assert heal(op.OLLAMA_STALLED)[1].startswith("stall 1/")
+
+
+def test_confirmed_wedge_restarts_once_only_when_the_unload_did_not_clear_it(tmp_path):
+    heal = _Heal(tmp_path)
+    for _ in range(op.OLLAMA_WEDGED_MIN_STRIKES - 1):
+        heal(op.OLLAMA_STALLED)
+    action, _ = heal(op.OLLAMA_STALLED)
+    assert action == op.RESTARTED
+    assert heal.events == ["unload", "reprobe"]
+    assert _verbs(heal.rt).count("restart") == 1
+
+
+def test_a_load_crash_is_also_unloaded_before_any_restart(tmp_path):
+    heal = _Heal(tmp_path, reprobe=(op.OLLAMA_READY, "ok"))
+    action, _ = heal(op.OLLAMA_LOAD_CRASHED)
+    assert action == "unloaded"
+    assert "restart" not in _verbs(heal.rt)
+    heal.reprobe_answer = (op.OLLAMA_LOAD_CRASHED, "crashed again")
+    action, _ = heal(op.OLLAMA_LOAD_CRASHED)
+    assert action == op.RESTARTED
+    assert heal.events == ["unload", "reprobe", "unload", "reprobe"]
+
+
+class _UnloadHttp:
+    def __init__(self, models):
+        self.models = models
+        self.posts = []
+
+    def get_json(self, url, timeout):
+        assert url == BASE + "/api/ps"
+        return {"models": [{"name": m, "expires_at": "x"} for m in self.models]}
+
+    def post_json(self, url, payload, timeout):
+        self.posts.append((url, dict(payload)))
+        return SimpleNamespace(status_code=200, text="{}")
+
+
+def test_unload_sends_the_ollama_stop_request_for_every_resident_model():
+    http = _UnloadHttp(["jina", QWEN])
+    assert op.unload_resident_ollama_models(BASE, http=http) == sorted(["jina", QWEN])
+    assert http.posts == [
+        (BASE + "/api/generate", {"model": "jina", "keep_alive": 0}),
+        (BASE + "/api/generate", {"model": QWEN, "keep_alive": 0}),
+    ]

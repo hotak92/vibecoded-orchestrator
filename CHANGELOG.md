@@ -13,7 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   detects a crashed or wedged model runner, a missing or busy model, and an NVIDIA driver/library
   mismatch. When a query fails, VCO records a heal request for the hub; the hub and a detached
   session-start probe can restart only VCO's own Ollama container for a crash or wedge, with the
-  existing auto-restart/pause controls, a ten-minute rate limit and a give-up deferral. Remedies now
+  existing auto-restart/pause controls, a ten-minute rate limit and a give-up deferral. A slow
+  answer alone never restarts it: a probe that times out while Ollama finishes other work counts
+  as busy, and a wedge is assumed only after three timed-out probes in a row, at least ten minutes
+  apart. Before any restart VCO first unloads the resident models (as `ollama stop` does) and
+  probes again, and it restarts only if Ollama still cannot embed. Remedies now
   distinguish start, restart, model pull, retry and reboot instead of always suggesting `start`.
   All-zero and NaN/infinite embedding vectors are rejected loudly on both writes and queries
   (including Ollama's HTTP-200 all-zero failure, issue #17878), so they cannot poison an index or a
