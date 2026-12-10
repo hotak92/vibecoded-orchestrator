@@ -546,6 +546,13 @@ clear_probe = "paired-resolution"
 emit_surfaces = ["ledger"]
 notes = "v0.2.102 (W5-A, P299-B3 / OD-13 a): the hub watchdog exhausted its crash-loop budget (MAX_CONSECUTIVE_FAILURES failed heals in a row) for a VCO-managed service and stopped retrying. Until v0.2.102 that was one tracing::error! line nobody sees. The row names each given-up service with the attempt count, the last error and a remedy (start it by hand / `python install.py --update`; the pause marker silences it). Kept true by its emitter: `infra_watchdog::record_gave_up` rewrites the row when the set of given-up services changes and resolves it (`deferral_bridge::resolve_deferral_conditions`) once none is given up — the next verified heal, or the service observed running again (external recovery), including the hub's first tick after a restart. NOT install.py-owned (W1R-15 precedent): an update must not drop a give-up whose service is still down."
 
+[conditions.ollama_restart_gave_up]
+class = "action_required"
+owner = "vco_lib.ollama_pull"
+clear_probe = "paired-resolution"
+emit_surfaces = ["ledger"]
+notes = "v0.2.111: Ollama answers liveness probes but its model runner crashes, wedges, or returns zero/non-finite embeddings, and VCO's bounded automatic restarts of its OWN container did not restore a usable embed. Emitted only after the configured attempt budget is spent; the state file prevents restart loops. `heal_owned_ollama` resolves the row on a later finite, non-zero embed. Foreign/adopted Ollama containers, the shared pause marker, the user's auto-restart toggle, driver mismatch, a missing model and a busy model never reach the restart verb."
+
 [conditions.services_stop_incomplete]
 class = "action_required"
 owner = "vct-launcher (commands/lifecycle.rs)"

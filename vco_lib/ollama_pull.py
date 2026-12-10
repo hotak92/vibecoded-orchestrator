@@ -40,6 +40,8 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
+import os
 import time
 import urllib.error
 import urllib.request
@@ -158,10 +160,24 @@ def pull_failed_entry(failed: Mapping[str, str], base_url: str,
 # ── HTTP layer (injectable) ─────────────────────────────────────────────────
 
 
-class OllamaHttp(Protocol):
+class OllamaEmbedHttp(Protocol):
+    def post_json(self, url: str, payload: Mapping[str, Any], timeout: float) -> Any: ...
+
+
+class OllamaHttp(OllamaEmbedHttp, Protocol):
     def get_json(self, url: str, timeout: float) -> Any: ...
 
     def post_lines(self, url: str, payload: Mapping[str, Any], timeout: float) -> Iterable[bytes]: ...
+
+
+@dataclass(frozen=True)
+class EmbedHttpResponse:
+    status_code: int
+    text: str
+
+
+#: Bound on an ERROR body kept for classification / messages (never on a success body).
+_ERROR_BODY_MAX = 4000
 
 
 class UrllibHttp:
@@ -189,6 +205,31 @@ class UrllibHttp:
             yield from resp
         finally:
             resp.close()
+
+    def post_json(self, url: str, payload: Mapping[str, Any], timeout: float) -> EmbedHttpResponse:
+        """One bounded POST, returning an error status + body for classification."""
+        req = urllib.request.Request(
+            url, data=json.dumps(dict(payload)).encode(),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        try:
+            resp = urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            try:
+                raw = exc.read()
+            finally:
+                exc.close()
+            return EmbedHttpResponse(exc.code, raw.decode("utf-8", "replace")[:_ERROR_BODY_MAX])
+        try:
+            raw = resp.read()
+            status = int(getattr(resp, "status", 200))
+        finally:
+            resp.close()
+        # A SUCCESS body is returned whole: it carries the embedding the
+        # classifier must parse (a 1024-dim vector is ~20 KB of JSON). Only an
+        # error body is bounded — it is read for its message, never parsed.
+        text = raw.decode("utf-8", "replace")
+        return EmbedHttpResponse(status, text if 200 <= status < 300 else text[:_ERROR_BODY_MAX])
 
 
 def _http(http: Optional[OllamaHttp]) -> OllamaHttp:
@@ -730,6 +771,589 @@ def code_embed_state(url: Optional[str], **kwargs: Any) -> Optional[str]:
     return code_embed_verdict(url, **kwargs)[0]
 
 
+# ── functional Ollama health + conservative healing (v0.2.111) ─────────────
+
+OLLAMA_READY = "ready"
+OLLAMA_UNAVAILABLE = "unavailable"
+OLLAMA_LOAD_CRASHED = "load_crashed"
+OLLAMA_MODEL_MISSING = "model_missing"
+OLLAMA_BUSY = "busy"
+OLLAMA_STALLED = "stalled"
+OLLAMA_WEDGED = "wedged"
+OLLAMA_DRIVER_MISMATCH = "driver_mismatch"
+OLLAMA_UNKNOWN = "unknown"
+OLLAMA_RESTART_GAVE_UP_CID = "ollama_restart_gave_up"
+OLLAMA_HEAL_MARKER_REL = Path("state") / "ollama-heal.request"
+OLLAMA_WARMING_MAX_S = 30 * 60
+OLLAMA_RESTART_MIN_INTERVAL_S = 10 * 60
+OLLAMA_RESTART_MAX_ATTEMPTS = 3
+# M1 (v0.2.111 review): one timeout never earns a restart. A timeout on an old
+# container is STALLED; only this many STALLED probes in a row, each at least
+# OLLAMA_RESTART_MIN_INTERVAL_S after the last counted one and with no sign of
+# other work, confirm WEDGED. Any answer from Ollama breaks the chain.
+OLLAMA_WEDGED_MIN_STRIKES = 3
+OLLAMA_PS_TIMEOUT_S = 10.0
+OLLAMA_UNLOAD_TIMEOUT_S = 30.0
+# MUST MATCH watchdog_pause::pause_dir (launcher/src-tauri/vct-launcher-core/
+# src/services/watchdog_pause.rs), relative to the vct root. Locked by
+# tests/test_v02111_ollama_embed_health.py::test_pause_dir_matches_the_rust_home.
+WATCHDOG_PAUSE_DIR_REL = Path("state") / "watchdog-paused"
+APP_STATE_WATCHER_ENABLED = "launcher.services_watcher_enabled"
+
+
+def _ollama_body_text(body: Any) -> str:
+    text = body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body or "")
+    try:
+        parsed = json.loads(text)
+    except (ValueError, TypeError):
+        return text
+    if isinstance(parsed, dict) and parsed.get("error"):
+        return str(parsed["error"])
+    return text
+
+
+def classify_ollama_embed_response(status: int, body: Any) -> tuple[str, str]:
+    """Pure ``(verdict, why)`` classification of one ``/api/embed`` answer.
+
+    In particular HTTP 200 is not sufficient: Ollama issue #17878 returns an
+    all-zero vector. Zero and non-finite vectors are model-runner failures,
+    never embeddings that may be stored or queried with.
+    """
+    text = _ollama_body_text(body)
+    lowered = text.lower()
+    if "driver/library version mismatch" in lowered or "failed to initialize nvml" in lowered:
+        return OLLAMA_DRIVER_MISMATCH, (
+            "the NVIDIA driver was updated without a reboot: reboot the machine; "
+            "a container restart cannot fix the driver/library mismatch"
+        )
+    if status == 503 or "server busy" in lowered:
+        return OLLAMA_BUSY, "Ollama is busy or still warming the model; retry shortly"
+    # Crash markers first (L6): a 500 crash body can itself say "not found"
+    # (a missing CUDA library while loading a model), and that is a crash to
+    # heal, never a model to pull. MODEL_MISSING needs Ollama's own 404.
+    if status == 500 and any(mark in lowered for mark in (
+        "process has terminated", "segmentation fault", "core dumped", "signal:",
+    )):
+        return OLLAMA_LOAD_CRASHED, f"the Ollama model runner crashed ({text[:300]})"
+    if status == 404 and "not found" in lowered and "model" in lowered:
+        return OLLAMA_MODEL_MISSING, f"the requested model is missing ({text[:300]})"
+    if status == 200:
+        try:
+            payload = json.loads(str(body or ""))
+            vectors = payload.get("embeddings") if isinstance(payload, dict) else None
+            vector = vectors[0] if isinstance(vectors, list) and vectors else None
+            if not isinstance(vector, list) or not vector:
+                return OLLAMA_UNKNOWN, "Ollama returned HTTP 200 without an embedding vector"
+            values = [float(value) for value in vector]
+        except (ValueError, TypeError, OverflowError) as exc:
+            return OLLAMA_UNKNOWN, f"Ollama returned an unreadable embedding ({exc})"
+        if any(not math.isfinite(value) for value in values):
+            return OLLAMA_LOAD_CRASHED, "Ollama returned a non-finite embedding vector"
+        if math.hypot(*values) <= 1e-12:
+            return OLLAMA_LOAD_CRASHED, (
+                "Ollama returned an all-zero embedding vector with HTTP 200 "
+                "(Ollama issue #17878)"
+            )
+        return OLLAMA_READY, "Ollama returned a finite, non-zero embedding"
+    return OLLAMA_UNKNOWN, f"Ollama /api/embed returned HTTP {status}: {text[:300]}"
+
+
+def classify_ollama_exception(exc: BaseException) -> tuple[str, str]:
+    """Classify the adapter's structured error, never by HTTP text alone."""
+    from vco_lib.embedding_providers.ollama import OllamaInvalidEmbeddingError
+
+    if isinstance(exc, OllamaInvalidEmbeddingError):
+        return OLLAMA_LOAD_CRASHED, str(exc)
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return classify_ollama_embed_response(status, str(exc))
+    return OLLAMA_UNAVAILABLE, str(exc)
+
+
+def nvidia_driver_mismatch(*, run: Optional[Callable[..., Any]] = None) -> bool:
+    """Detect NVML's reboot-pending mismatch; every other result is negative."""
+    import subprocess
+
+    try:
+        result = (run or subprocess.run)(
+            ["nvidia-smi"], capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    text = f"{getattr(result, 'stdout', '') or ''}\n{getattr(result, 'stderr', '') or ''}".lower()
+    return "driver/library version mismatch" in text or "failed to initialize nvml" in text
+
+
+def ollama_resident_models(
+    base_url: str, *, http: Optional[Any] = None, timeout_s: float = OLLAMA_PS_TIMEOUT_S,
+) -> Optional[dict[str, str]]:
+    """``{name: expires_at}`` from ``GET /api/ps`` (loads nothing); ``None`` when unread.
+
+    Ollama moves a model's ``expires_at`` each time a request on it finishes
+    (the hub's lifetime reader relies on the same fact), so two readings that
+    differ prove Ollama made progress between them.
+    """
+    layer = http if http is not None else UrllibHttp()
+    get_json = getattr(layer, "get_json", None)
+    if get_json is None:
+        return None
+    try:
+        payload = get_json(f"{base_url.rstrip('/')}/api/ps", timeout_s)
+    except _PROBE_ERRORS + (TimeoutError,):
+        return None
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models, list):
+        return None
+    out: dict[str, str] = {}
+    for entry in models:
+        if isinstance(entry, dict) and entry.get("name"):
+            out[str(entry["name"])] = str(entry.get("expires_at") or "")
+    return out
+
+
+def ollama_embed_verdict(
+    base_url: str,
+    model: str,
+    *,
+    timeout_s: float = 180.0,
+    http: Optional[OllamaEmbedHttp] = None,
+    container: Optional[Callable[[], Optional[ContainerRun]]] = None,
+    warming_max_s: float = OLLAMA_WARMING_MAX_S,
+    now: Optional[Callable[[], float]] = None,
+    driver_probe: Optional[Callable[[], bool]] = None,
+    resident: Optional[Callable[[], Optional[dict[str, str]]]] = None,
+) -> tuple[str, str]:
+    """ONE tiny real ``POST /api/embed`` and its functional verdict.
+
+    The timeout is deliberately generous enough for a cold model load. There
+    is no retry loop. A timeout is BUSY while a young container is loading,
+    BUSY when ``/api/ps`` changed while the probe waited (Ollama finished other
+    work, so it is serving a queue, not wedged), and otherwise STALLED. STALLED
+    is never restartable by itself: ``heal_owned_ollama`` confirms WEDGED only
+    after ``OLLAMA_WEDGED_MIN_STRIKES`` spaced STALLED probes in a row.
+    """
+    from vco_lib.ollama_embed_body import embed_request_body
+
+    mismatch = driver_probe or nvidia_driver_mismatch
+    layer = http if http is not None else UrllibHttp()
+    read_ps = resident or (lambda: ollama_resident_models(base_url, http=layer))
+    before = read_ps()
+    try:
+        response = layer.post_json(
+            f"{base_url.rstrip('/')}/api/embed",
+            embed_request_body(model, input="health"),
+            timeout_s,
+        )
+    except _PROBE_ERRORS + (TimeoutError,) as exc:
+        if _timed_out(exc):
+            run = container() if container is not None else None
+            age = None
+            if run is not None and run.running and run.started_at is not None:
+                age = max(0.0, (now or time.time)() - run.started_at)
+            if age is None or age <= warming_max_s:
+                return OLLAMA_BUSY, "Ollama accepted the embed but is still loading the model"
+            after = read_ps()
+            if before is not None and after is not None and after != before:
+                return OLLAMA_BUSY, (
+                    "the probe timed out but Ollama finished other requests meanwhile; "
+                    "it is serving a queue, not wedged"
+                )
+            return OLLAMA_STALLED, (
+                f"the Ollama container has been running for {age / 60:.0f} min and did "
+                f"not answer one embed within {timeout_s:.0f}s, with no other progress seen"
+            )
+        if mismatch():
+            return OLLAMA_DRIVER_MISMATCH, (
+                "nvidia-smi reports a driver/library mismatch: reboot the machine"
+            )
+        return OLLAMA_UNAVAILABLE, f"Ollama at {base_url} did not answer ({exc})"
+    state, why = classify_ollama_embed_response(
+        int(getattr(response, "status_code", 0)), getattr(response, "text", ""),
+    )
+    if state not in (OLLAMA_READY, OLLAMA_BUSY, OLLAMA_MODEL_MISSING) and mismatch():
+        return OLLAMA_DRIVER_MISMATCH, (
+            "nvidia-smi reports a driver/library mismatch: reboot the machine"
+        )
+    return state, why
+
+
+def unload_resident_ollama_models(
+    base_url: str, *, http: Optional[Any] = None,
+    timeout_s: float = OLLAMA_UNLOAD_TIMEOUT_S,
+) -> list[str]:
+    """Unload every resident model the way ``ollama stop`` does; names unloaded.
+
+    The same request as vct-hub's ``ollama_lifetime::send_unload``: ``POST
+    /api/generate`` with the model, no prompt and ``keep_alive: 0``. Observed
+    live: a model load that hung while another embedding model was resident
+    (after a client disconnected mid-load) cleared with this unload, with no
+    restart. Soft-fail: an unreadable ``/api/ps`` or a refused unload yields
+    fewer names, never an exception.
+    """
+    layer = http if http is not None else UrllibHttp()
+    names = ollama_resident_models(base_url, http=layer) or {}
+    done: list[str] = []
+    for name in sorted(names):
+        try:
+            response = layer.post_json(
+                f"{base_url.rstrip('/')}/api/generate",
+                {"model": name, "keep_alive": 0}, timeout_s,
+            )
+        except _PROBE_ERRORS + (TimeoutError,):
+            continue
+        if 200 <= int(getattr(response, "status_code", 0)) < 300:
+            done.append(name)
+    return done
+
+
+def _vct_root(vct_root: Optional[Path] = None) -> Path:
+    if vct_root is not None:
+        return Path(vct_root)
+    from vco_lib.paths import vct_root_dir
+
+    return vct_root_dir()
+
+
+def ollama_heal_marker_path(vct_root: Optional[Path] = None) -> Path:
+    return _vct_root(vct_root) / OLLAMA_HEAL_MARKER_REL
+
+
+def request_ollama_heal(exc: BaseException, *, vct_root: Optional[Path] = None,
+                        model: str = "") -> bool:
+    """Write the query-path heal request marker; never spawn or restart here."""
+    state, why = classify_ollama_exception(exc)
+    if getattr(exc, "status_code", None) != 500 and state != OLLAMA_LOAD_CRASHED:
+        return False
+    path = ollama_heal_marker_path(vct_root)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(path.name + f".tmp.{os.getpid()}")
+        temp.write_text(json.dumps({"verdict": state, "why": why[:1000], "model": model}) + "\n")
+        temp.replace(path)
+        return True
+    except OSError:
+        return False
+
+
+def auto_restart_enabled(launcher_db: Optional[Path] = None) -> bool:
+    """The hub's existing Preferences toggle; absent/unreadable means enabled."""
+    from vco_lib.launcher_db_writer import read_app_state_key
+    from vco_lib.paths import launcher_db_path
+
+    raw = read_app_state_key(Path(launcher_db) if launcher_db else launcher_db_path(),
+                             APP_STATE_WATCHER_ENABLED)
+    return str(raw or "").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def ollama_paused(vct_root: Optional[Path] = None) -> bool:
+    """The SAME pause marker the hub and launcher watchdogs consume."""
+    return (_vct_root(vct_root) / WATCHDOG_PAUSE_DIR_REL / "ollama").exists()
+
+
+def _heal_state_path(vct_root: Optional[Path]) -> Path:
+    return _vct_root(vct_root) / "state" / "ollama-health.json"
+
+
+def _read_heal_state(vct_root: Optional[Path]) -> dict[str, Any]:
+    try:
+        value = json.loads(_heal_state_path(vct_root).read_text())
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_heal_state(vct_root: Optional[Path], state: Mapping[str, Any]) -> None:
+    path = _heal_state_path(vct_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + f".tmp.{os.getpid()}")
+    temp.write_text(json.dumps(dict(state), sort_keys=True) + "\n")
+    temp.replace(path)
+
+
+def _log_ollama_health(vct_root: Optional[Path], verdict: str, why: str,
+                       action: str, detail: str) -> None:
+    from datetime import datetime, timezone
+
+    path = _vct_root(vct_root) / "logs" / "ollama-health.log"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "verdict": verdict,
+                "why": why[:1000],
+                "action": action,
+                "detail": detail[:1000],
+            }) + "\n")
+    except OSError:
+        pass
+
+
+def ollama_restart_gave_up_entry(attempts: int, why: str) -> Any:
+    from vco_lib.deferral_report import DeferralEntry
+
+    return DeferralEntry(
+        condition_id=OLLAMA_RESTART_GAVE_UP_CID,
+        title="Ollama still cannot embed after automatic restarts",
+        detected=(f"VCO made {attempts} bounded restart attempts for its own Ollama "
+                  f"container, but the functional embed probe still fails: {why[:500]}"),
+        why_deferred=(
+            "The container answers liveness probes but its model runner does not produce "
+            "a usable embedding. VCO stopped automatic attempts rather than restart-looping."
+        ),
+        command_to_apply=(
+            f"Inspect `{runtime_command_hint('logs --tail 50 vco_ollama')}`. If the model "
+            f"runner crashed, run `{runtime_command_hint('restart vco_ollama')}` once and "
+            "check the next embedding request. For an NVIDIA driver/library version "
+            "mismatch, reboot the machine instead. A healthy embed probe clears this row."
+        ),
+        severity="warning",
+    )
+
+
+_STALL_KEYS = ("stall_strikes", "last_stall_at")
+
+
+def _clear_stall_strikes(vct_root: Optional[Path]) -> None:
+    """Any answer from Ollama breaks a STALLED chain. Best effort, never raises."""
+    from vco_lib.atomic import LockTimeout, exclusive_file_lock
+
+    lock = _vct_root(vct_root) / "state" / "ollama-health.lock"
+    try:
+        with exclusive_file_lock(lock, timeout_s=1.0):
+            state = _read_heal_state(vct_root)
+            if not any(key in state for key in _STALL_KEYS):
+                return
+            for key in _STALL_KEYS:
+                state.pop(key, None)
+            _write_heal_state(vct_root, state)
+    except (LockTimeout, OSError):
+        pass
+
+
+def heal_owned_ollama(
+    verdict: str,
+    why: str,
+    install_root: Path,
+    runtime: str,
+    row: Any,
+    *,
+    vct_root: Optional[Path] = None,
+    auto_restart: Optional[bool] = None,
+    paused: Optional[bool] = None,
+    now: Optional[Callable[[], float]] = None,
+    min_interval_s: float = OLLAMA_RESTART_MIN_INTERVAL_S,
+    max_attempts: int = OLLAMA_RESTART_MAX_ATTEMPTS,
+    min_strikes: int = OLLAMA_WEDGED_MIN_STRIKES,
+    run: Optional[Callable[..., Any]] = None,
+    find: Optional[Callable[..., Optional[str]]] = None,
+    identity: Optional[Callable[..., Any]] = None,
+    unload: Optional[Callable[[], list[str]]] = None,
+    reprobe: Optional[Callable[[], tuple[str, str]]] = None,
+) -> tuple[str, str]:
+    """Apply the functional-health decision, with every destructive gate explicit.
+
+    Only LOAD_CRASHED (including zero/non-finite vectors) and a CONFIRMED
+    WEDGED can earn a restart. A STALLED probe (one timeout on an old
+    container, no other progress seen) is a strike, never a restart: WEDGED is
+    confirmed only at ``min_strikes`` STALLED probes in a row, each at least
+    ``min_interval_s`` after the last counted one, and any other answer clears
+    the strikes. Before a restart the resident models are unloaded
+    (``unload``, the ``keep_alive: 0`` request) and the model probed again
+    (``reprobe``); a READY answer then ends it with no restart. Ownership is
+    proved again by ``restart_owned_ollama`` immediately before the verb. A
+    state file that cannot be persisted blocks the attempt, so an I/O failure
+    cannot turn into an unbounded restart loop. The machine wrapper
+    ``ollama_health_for_machine`` always passes ``unload`` and ``reprobe``.
+    """
+    install_root = Path(install_root)
+    enabled = auto_restart_enabled() if auto_restart is None else auto_restart
+    is_paused = ollama_paused(vct_root) if paused is None else paused
+    clock = (now or time.time)()
+    logged_verdict = verdict
+
+    def done(action: str, detail: str) -> tuple[str, str]:
+        _log_ollama_health(vct_root, logged_verdict, why, action, detail)
+        return action, detail
+
+    if verdict == OLLAMA_READY:
+        try:
+            _heal_state_path(vct_root).unlink(missing_ok=True)
+            from vco_lib.deferral_emit import resolve_conditions
+
+            resolve_conditions(install_root, (OLLAMA_RESTART_GAVE_UP_CID,))
+        except OSError:
+            pass
+        return done(OLLAMA_READY, why)
+    if verdict != OLLAMA_STALLED:
+        _clear_stall_strikes(vct_root)
+    if not enabled:
+        return done("auto_restart_disabled", "the user disabled automatic service restarts")
+    if is_paused:
+        return done("paused", "Ollama has the shared watchdog pause marker; left alone")
+    if verdict not in (OLLAMA_LOAD_CRASHED, OLLAMA_WEDGED, OLLAMA_STALLED):
+        action = "reboot_required" if verdict == OLLAMA_DRIVER_MISMATCH else "not_restartable"
+        return done(action, why)
+
+    from vco_lib.atomic import LockTimeout, exclusive_file_lock
+
+    lock = _vct_root(vct_root) / "state" / "ollama-health.lock"
+    try:
+        # The hub and the session-start probe are separate processes. Serialize
+        # the strike count + rate read + ownership check + state write +
+        # restart so they cannot both pass the same ten-minute window check.
+        with exclusive_file_lock(lock, timeout_s=1.0):
+            state = _read_heal_state(vct_root)
+            if verdict == OLLAMA_STALLED:
+                strikes = int(state.get("stall_strikes", 0) or 0)
+                last_stall = state.get("last_stall_at")
+                if last_stall is not None and clock - float(last_stall) < min_interval_s:
+                    return done("stall_suspected", (
+                        f"Ollama stalled again within {int(min_interval_s)}s of the last "
+                        f"counted stall; still {strikes}/{min_strikes}, left alone"
+                    ))
+                strikes += 1
+                state.update({"stall_strikes": strikes, "last_stall_at": clock})
+                try:
+                    _write_heal_state(vct_root, state)
+                except OSError as exc:
+                    return done("state_error", f"could not record the stall: {exc}")
+                if strikes < min_strikes:
+                    return done("stall_suspected", (
+                        f"stall {strikes}/{min_strikes}: one timeout is not proof of a "
+                        "wedge (a long embed queue looks the same); left alone"
+                    ))
+                logged_verdict = OLLAMA_WEDGED
+            attempts = int(state.get("attempts", 0) or 0)
+            if attempts >= max_attempts:
+                detail = f"automatic Ollama healing gave up after {attempts} restart attempts"
+                try:
+                    from vco_lib.deferral_emit import emit
+
+                    emit(install_root, ollama_restart_gave_up_entry(attempts, why),
+                         keep_first_detected=True)
+                except OSError:
+                    pass
+                return done("gave_up", detail)
+            last = float(state.get("last_restart_at", 0.0) or 0.0)
+            if clock - last < min_interval_s:
+                remaining = max(0, int(min_interval_s - (clock - last)))
+                return done("rate_limited", f"another restart is allowed in about {remaining}s")
+
+            ownership, name, ownership_detail = service_container(
+                install_root, runtime, "ollama", row, run=run, find=find, identity=identity,
+            )
+            if ownership != OWNED:
+                return done(ownership, ownership_detail)
+            if unload is not None:
+                unloaded = unload()
+                if reprobe is not None:
+                    again, again_why = reprobe()
+                    if again == OLLAMA_READY:
+                        try:
+                            _heal_state_path(vct_root).unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        return done("unloaded", (
+                            "unloading the resident model(s) "
+                            f"{', '.join(unloaded) or '(none listed)'} cleared it; no restart"
+                        ))
+                    why = f"{why}; after unloading {', '.join(unloaded) or 'nothing'}: {again_why}"
+            new_state = {"last_restart_at": clock, "attempts": attempts + 1}
+            try:
+                _write_heal_state(vct_root, new_state)
+            except OSError as exc:
+                return done("state_error", f"refused an unrecorded restart: {exc}")
+            outcome, detail = restart_owned_ollama(
+                install_root, runtime, row, run=run, find=find, identity=identity,
+            )
+            return done(outcome, detail)
+    except LockTimeout:
+        return done("busy", "another Ollama health worker holds the heal lock; left alone")
+
+
+def ollama_health_for_machine(
+    *,
+    install_root: Optional[Path] = None,
+    launcher_db: Optional[Path] = None,
+    vct_root: Optional[Path] = None,
+    timeout_s: float = 180.0,
+    consume_marker: bool = False,
+    http: Optional[OllamaEmbedHttp] = None,
+) -> dict[str, Any]:
+    """The CLI's machine probe + heal; all policy remains in this Python home."""
+    from vco_lib import containers, service_endpoints
+    from vco_lib.embedding_service import resolve_active_text_model_id
+    from vco_lib.paths import launcher_db_path
+
+    marker = ollama_heal_marker_path(vct_root)
+    marker_model = ""
+    if consume_marker and not marker.exists():
+        return {"skipped": "no_marker"}
+    if consume_marker:
+        try:
+            request = json.loads(marker.read_text())
+            marker_model = str(request.get("model") or "") if isinstance(request, dict) else ""
+        except (OSError, ValueError):
+            marker_model = ""
+    root = Path(install_root or os.environ.get("VCT_ORCHESTRATOR_ROOT")
+                or Path(__file__).resolve().parents[1])
+    db = Path(launcher_db) if launcher_db else launcher_db_path()
+    rows = service_endpoints.load_rows(db)
+    row = rows.get("ollama")
+    base = service_endpoints.render_url("ollama", row)
+    model = marker_model or resolve_active_text_model_id()
+    resolution = containers.resolve(install_root=root, probe_compose=False)
+    runtime = resolution.runtime or ""
+    run = lambda: service_container_run(root, runtime, "ollama", row)  # noqa: E731
+    def probe() -> tuple[str, str]:
+        return ollama_embed_verdict(
+            base, model, timeout_s=timeout_s, http=http, container=run,
+        )
+
+    verdict, why = probe()
+    action, detail = heal_owned_ollama(
+        verdict, why, root, runtime, row,
+        vct_root=vct_root,
+        auto_restart=auto_restart_enabled(db),
+        paused=ollama_paused(vct_root),
+        unload=lambda: unload_resident_ollama_models(base, http=http),
+        reprobe=probe,
+    )
+    if consume_marker:
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return {
+        "verdict": verdict, "why": why, "action": action, "detail": detail,
+        "model": model, "ollama_url": base,
+    }
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    health = sub.add_parser("ollama-health", help="one functional embed probe and guarded heal")
+    health.add_argument("--json", action="store_true")
+    health.add_argument("--consume-marker", action="store_true")
+    health.add_argument("--timeout", type=float, default=180.0)
+    health.add_argument("--folder", type=Path)
+    args = parser.parse_args(argv)
+    if args.command == "ollama-health":
+        result = ollama_health_for_machine(
+            install_root=args.folder, timeout_s=args.timeout,
+            consume_marker=args.consume_marker,
+        )
+        print(json.dumps(result, sort_keys=True) if args.json else
+              f"{result.get('verdict', 'skipped')}: {result.get('why', result.get('skipped', ''))}; "
+              f"{result.get('action', '')}: {result.get('detail', '')}")
+        return 0
+    return 2
+
+
 # ── launcher dual-flag toggle (python -m vco_lib.embedding_pull_plan ensure) ─
 
 
@@ -833,3 +1457,7 @@ def clear_code_embed_outage(folder: Path, *, launcher_db: Optional[Path] = None,
         return BLOCKED, why or "no code_embed URL is configured"
     resolve_conditions(Path(folder), (CODE_EMBED_UNAVAILABLE_CID,))
     return DONE, why
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

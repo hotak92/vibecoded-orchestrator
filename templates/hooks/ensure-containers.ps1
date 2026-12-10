@@ -757,6 +757,31 @@ $recovered = $script:recovered
 # changed something or could not (`--quiet`: applied, failed, or unreadable).
 & $RunPy -m vco_lib.weaviate_memory ensure-foreign-limit --quiet 2>$null | ForEach-Object { Write-Output $_ }
 
+# v0.2.111: /api/tags can stay green while every model load crashes. Run ONE
+# bounded real embed probe, detached like the rest of this session-start work;
+# the Python verb owns the verdict, ownership, toggle, pause and rate gates.
+# MUST MATCH ensure-containers.sh.
+# The spawn helper lives in _lib/resolve-powershell.ps1, which the earlier
+# dot-source loads only on the unresolved-runtime branch (that branch exits
+# before this point), so load it here on the resolved path. A damaged hooks
+# folder that lacks it falls back to a plain hidden Start-Process, as the
+# engine-start block above does.
+$OllamaHealthPsLib = Join-Path $ScriptDir "_lib\resolve-powershell.ps1"
+if (-not (Get-Command Start-VcoDetachedProcess -ErrorAction SilentlyContinue) -and (Test-Path $OllamaHealthPsLib)) {
+    try { . $OllamaHealthPsLib } catch { }
+}
+$OllamaHealthArgs = @('-m', 'vco_lib.ollama_pull', 'ollama-health', '--json')
+if (Get-Command Start-VcoDetachedProcess -ErrorAction SilentlyContinue) {
+    Start-VcoDetachedProcess -FilePath $RunPy -ArgumentList $OllamaHealthArgs -WorkingDirectory $RepoRoot
+} else {
+    try {
+        $startArgs = @{ FilePath = $RunPy; ArgumentList = $OllamaHealthArgs
+                        WorkingDirectory = $RepoRoot; WindowStyle = 'Hidden' }
+        if ($IsWindows -eq $false) { $startArgs.Remove('WindowStyle') }
+        Start-Process @startArgs | Out-Null
+    } catch { }
+}
+
 if ($started -gt 0) { Write-Output "Started $started container(s) via $Runtime" }
 if ($recovered -gt 0) { Write-Output "Recovered $recovered zombie container(s) via $Runtime" }
 exit 0

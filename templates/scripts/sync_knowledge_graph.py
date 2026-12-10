@@ -6996,6 +6996,7 @@ def _emit_sync_deferral_no_backend(install_root: Path, exc: Exception) -> None:
         # than restated: it moved out of ~/.claude in W7 and four shipped
         # scripts kept printing the old location.
         from vco_lib.embedding_fidelity import failures_jsonl_display_path
+        from vco_lib.embed_outage import ollama_remedy
 
         entry = DeferralEntry(
             condition_id=_SYNC_NO_BACKEND_CID,
@@ -7018,9 +7019,9 @@ def _emit_sync_deferral_no_backend(install_root: Path, exc: Exception) -> None:
                 "per-backend diagnostic written by EmbeddingService."
             ),
             command_to_apply=(
-                "# Restart embedding services then re-run the seed:\n"
-                # v0.2.100 WP-18B: the detected runtime, never a literal.
-                f"{_runtime_command_hint('start vco_ollama vco_code_embed')}\n"
+                "# Restore the embedding backend named by the error, then re-run the seed:\n"
+                f"# If CodeEmbed is stopped: {_runtime_command_hint('start vco_code_embed')}\n"
+                f"{ollama_remedy('the configured models', exc=exc)}\n"
                 "python templates/scripts/sync_knowledge_graph.py --all"
             ),
             severity="warning",

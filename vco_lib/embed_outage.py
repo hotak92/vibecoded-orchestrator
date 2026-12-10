@@ -76,8 +76,43 @@ def _hint(args: str) -> str:
         return f"podman {args}"
 
 
+def ollama_remedy(model: str, *, state: Optional[str] = None,
+                  exc: Optional[BaseException] = None) -> str:
+    """The state-correct Ollama remedy shared by every failure surface."""
+    if state is None:
+        if exc is not None:
+            from vco_lib.ollama_pull import classify_ollama_exception
+
+            state, _ = classify_ollama_exception(exc)
+        else:
+            from vco_lib.ollama_pull import OLLAMA_UNAVAILABLE
+
+            state = OLLAMA_UNAVAILABLE
+    from vco_lib import ollama_pull as op
+
+    if state == op.OLLAMA_DRIVER_MISMATCH:
+        return ("Remedy: reboot the machine — the NVIDIA driver was updated without a "
+                "reboot and its kernel module no longer matches the userspace library; "
+                "a container restart cannot fix this.")
+    if state == op.OLLAMA_MODEL_MISSING:
+        return (f"Remedy: pull the missing model {model} with "
+                "`python -m vco_lib.embedding_pull_plan ensure`.")
+    if state in (op.OLLAMA_LOAD_CRASHED, op.OLLAMA_WEDGED):
+        return ("The model runner is crashing, wedged, or returning unusable vectors; VCO "
+                "automatically restarts its own container when auto-restart is enabled. "
+                f"Remedy: `{_hint('restart ' + OLLAMA_CONTAINER)}` (logs: "
+                f"`{_hint('logs --tail 50 ' + OLLAMA_CONTAINER)}`).")
+    if state == op.OLLAMA_BUSY:
+        return "Remedy: Retry shortly; Ollama is busy or still loading the model."
+    if state == op.OLLAMA_UNKNOWN:
+        return (f"Remedy: inspect `{_hint('logs --tail 50 ' + OLLAMA_CONTAINER)}` and "
+                "`vco doctor`; the container answered, but did not produce a usable embedding.")
+    return f"Remedy: `{_hint('start ' + OLLAMA_CONTAINER)}`."
+
+
 def code_backend_unavailable_message(model: str, code_embed_url: str,
-                                     ollama_url: Optional[str] = None) -> str:
+                                     ollama_url: Optional[str] = None, *,
+                                     state: Optional[str] = None) -> str:
     """The loud text for a code-embedding backend that does not answer —
     worded for where ``model`` is SERVED from (vco_lib.code_embed_serving)."""
     from vco_lib.code_embed_serving import (
@@ -100,10 +135,9 @@ def code_backend_unavailable_message(model: str, code_embed_url: str,
                 "the code graph is never queried with a different embedding model.")
     where = ollama_url or os.environ.get("OLLAMA_URL", "the configured OLLAMA_URL")
     return (f"Code-embedding backend unavailable: Ollama ({OLLAMA_CONTAINER}) serving "
-            f"{model} does not answer at {where} (or lacks the model); "
-            f"{watchdog_state(OLLAMA_CONTAINER)}. Remedy: wait for the restart, or "
-            f"`{_hint('start ' + OLLAMA_CONTAINER)}`, then `ollama pull {model}` if it is "
-            "missing. The code graph is never queried with a different embedding model.")
+            f"{model} cannot produce an embedding at {where}; "
+            f"{watchdog_state(OLLAMA_CONTAINER)}. {ollama_remedy(model, state=state)} "
+            "The code graph is never queried with a different embedding model.")
 
 
 def _is_openai_text_model(model: str) -> bool:
@@ -113,7 +147,8 @@ def _is_openai_text_model(model: str) -> bool:
     return "openai" in _resolve_text_slot(str(model or ""))[0]
 
 
-def text_backend_unavailable_message(model: str, ollama_url: Optional[str] = None) -> str:
+def text_backend_unavailable_message(model: str, ollama_url: Optional[str] = None, *,
+                                     state: Optional[str] = None) -> str:
     """The same for the KG text embedder."""
     if _is_openai_text_model(model):
         return (f"KG embedding backend unavailable: OpenAI ({model}) did not answer. "
@@ -121,8 +156,8 @@ def text_backend_unavailable_message(model: str, ollama_url: Optional[str] = Non
                 "different embedding model.")
     where = ollama_url or os.environ.get("OLLAMA_URL", "the configured OLLAMA_URL")
     return (f"KG embedding backend unavailable: Ollama ({OLLAMA_CONTAINER}) serving {model} "
-            f"does not answer at {where}; {watchdog_state(OLLAMA_CONTAINER)}. Remedy: "
-            f"`{_hint('start ' + OLLAMA_CONTAINER)}`. The KG is never queried with a "
+            f"cannot produce an embedding at {where}; {watchdog_state(OLLAMA_CONTAINER)}. "
+            f"{ollama_remedy(model, state=state)} The KG is never queried with a "
             "different embedding model.")
 
 
@@ -192,6 +227,14 @@ def query_unavailable(scheme: str, svc=None, exc: Optional[BaseException] = None
         )
     model = str(getattr(svc, "code_model_id" if code else "text_model_id", "") or "")
     container = _container_for(scheme, model)
+    ollama_state = None
+    if container == OLLAMA_CONTAINER and exc is not None:
+        from vco_lib.ollama_pull import classify_ollama_exception, request_ollama_heal
+
+        ollama_state, _ = classify_ollama_exception(exc)
+        # The query path records the need for a functional probe. It never
+        # spawns a healer and never restarts a container inline.
+        request_ollama_heal(exc, model=model)
     if busy_secs is not None:
         where = (f"{container or 'OpenAI'} serving {model}" if model
                  else "the embedding backend")
@@ -204,8 +247,10 @@ def query_unavailable(scheme: str, svc=None, exc: Optional[BaseException] = None
         message = f"{exc} The {graph} is {NO_SWITCH_MARK}."
     else:
         ollama = getattr(svc, "ollama_url", None)
-        base = (code_backend_unavailable_message(model, getattr(svc, "code_embed_url", ""), ollama)
-                if code else text_backend_unavailable_message(model, ollama))
+        base = (code_backend_unavailable_message(
+                    model, getattr(svc, "code_embed_url", ""), ollama, state=ollama_state)
+                if code else text_backend_unavailable_message(
+                    model, ollama, state=ollama_state))
         message = base + (f" Cause: {exc}" if exc is not None else "")
     return EmbeddingBackendUnavailable(message, scheme=scheme, model=model, container=container)
 
