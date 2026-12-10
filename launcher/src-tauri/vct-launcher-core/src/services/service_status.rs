@@ -90,7 +90,13 @@ pub struct ServicesRuntimeSnapshot {
 pub fn health_path(service: CoreService) -> &'static str {
     match service {
         CoreService::Weaviate => "/v1/meta",
-        CoreService::Ollama => "/api/tags",
+        // v0.2.111: the `ollama` service is VCO's local model server (llama.cpp
+        // llama-server, router mode). `/v1/models` is its model listing, loads
+        // nothing, and an adopted Ollama answers it too. MUST MATCH
+        // vco_lib/service_detection.py `_HEALTH_PATHS` and
+        // vco_lib/service_adoption.py `HEALTH_PATHS` (pinned by
+        // tests/test_v02111_local_models_runtime.py).
+        CoreService::Ollama => "/v1/models",
         CoreService::CodeEmbed => "/health",
     }
 }
@@ -149,7 +155,7 @@ mod tests {
         let mut row = ServiceEndpointRow::new("ollama", EndpointMode::AdoptedExternal, "gpu.lan", 11434);
         row.confirmed_by_user = true;
         let s = service_state(CoreService::Ollama, Some(row.clone()));
-        assert_eq!(s.url, "http://gpu.lan:11434/api/tags");
+        assert_eq!(s.url, "http://gpu.lan:11434/v1/models");
         assert_eq!(s.port, 11434);
         assert_eq!(s.mode, Some(EndpointMode::AdoptedExternal));
         assert!(s.externally_managed);

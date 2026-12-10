@@ -27,7 +27,7 @@
 //!   that is not VCO. That model is shown as held by its caller and Ollama's
 //!   own timer applies — the explicit override wins over the hub.
 //! * **Reading never loads.** `/api/ps` lists what is resident; it loads
-//!   nothing. The service probes (`/api/tags`,
+//!   nothing. The service probes (`/v1/models`,
 //!   `vct_launcher_core::services::service_status::health_path`) do not load
 //!   a model either.
 //!
@@ -934,7 +934,16 @@ mod tests {
         use vct_launcher_core::services::service_endpoints::CoreService;
         let path = vct_launcher_core::services::service_status::health_path(CoreService::Ollama);
         assert!(
-            !["/api/generate", "/api/embed", "/api/embeddings", "/api/chat"].contains(&path),
+            ![
+                "/api/generate",
+                "/api/embed",
+                "/api/embeddings",
+                "/api/chat",
+                "/v1/embeddings",
+                "/v1/chat/completions",
+                "/models/load"
+            ]
+            .contains(&path),
             "{path} would load a model just to probe"
         );
     }

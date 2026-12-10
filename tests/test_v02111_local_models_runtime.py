@@ -1,0 +1,443 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 VibeCoded Tools
+"""v0.2.111 P2 — VCO's local model server runs llama.cpp ``llama-server``.
+
+Pins: the router preset is generated from the model registry (one home) and
+the committed file matches it; the compose service and every GPU overlay run
+the pinned llama.cpp images with the preset and the Ollama store mounted
+read-only; the liveness / presence / inventory readers speak the router's
+``/v1/models``; the functional health evidence (probe body, classifier,
+progress snapshot, unload) is llama-server's; the AMD overlay falls back to
+Vulkan without ROCm; the disk guard sizes a first pull of the new repository.
+
+No test contacts a real server, container runtime or Weaviate.
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+import re
+import sys
+import urllib.error
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tests.common.fake_llama_server import FakeModel, fake_llama_server  # noqa: E402
+from vco_lib import compose_image_prepull as prepull  # noqa: E402
+from vco_lib import compose_provider as cp  # noqa: E402
+from vco_lib import ollama_pull as op  # noqa: E402
+from vco_lib import service_adoption as sa  # noqa: E402
+from vco_lib import service_detection as sd  # noqa: E402
+from vco_lib import service_lifecycle as sl  # noqa: E402
+from vco_lib.local_model_server import health  # noqa: E402
+from vco_lib.local_model_server import preset as ps  # noqa: E402
+from vco_lib.local_model_server import registry  # noqa: E402
+
+INFRA = REPO_ROOT / "infrastructure"
+QWEN = "qwen3-embedding:0.6b"
+JINA = "unclemusclez/jina-embeddings-v2-base-code:latest"
+DIGEST = re.compile(r"^ghcr\.io/ggml-org/llama\.cpp:(server(?:-[a-z]+)?)@sha256:[0-9a-f]{64}$")
+
+
+def _compose(name: str) -> dict:
+    return yaml.safe_load((INFRA / name).read_text(encoding="utf-8"))
+
+
+def _service(name: str) -> dict:
+    return _compose(name)["services"]["ollama"]
+
+
+# ── the preset: generated from the registry, committed, never hand-written ──
+
+
+def test_the_committed_preset_is_the_registry_rendering():
+    assert ps.PRESET_FILE.read_text(encoding="utf-8") == ps.render_preset()
+    assert ps.main(["check"]) == 0
+
+
+def test_a_stale_preset_file_is_reported(tmp_path, capsys):
+    stale = tmp_path / "local-models.ini"
+    stale.write_text(ps.render_preset().replace("c = 10240", "c = 2048"), encoding="utf-8")
+    assert ps.main(["check", "--file", str(stale)]) == 1
+    assert "stale" in capsys.readouterr().err
+
+
+def _sections(text: str) -> dict[str, dict[str, str]]:
+    out: dict[str, dict[str, str]] = {}
+    current = None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith(";"):
+            continue
+        if line.startswith("["):
+            current = out.setdefault(line.strip("[]"), {})
+        elif current is not None:
+            key, _, value = line.partition("=")
+            current[key.strip()] = value.strip()
+    return out
+
+
+def test_every_registry_row_is_one_section_with_its_window_and_flags():
+    sections = _sections(ps.render_preset())
+    assert sections["*"]["fit"] == "off", "the window must never float with free memory"
+    for spec in registry.load_registry():
+        sec = sections[spec.served_as]
+        assert sec["model"] == ps.container_model_path(spec)
+        assert sec["c"] == str(spec.context)
+        assert sec["np"] == "1" and sec["n-gpu-layers"] == "99"
+        if spec.is_embedding:
+            # A pooled embedding must fit ONE ubatch: b = ub = c (review L1).
+            assert sec["embeddings"] == "true"
+            assert sec["b"] == sec["ub"] == sec["c"]
+            assert sec["pooling"] == spec.pooling
+            assert "reasoning" not in sec
+        else:
+            assert "embeddings" not in sec
+            # Server half of "no thinking where VCO needs none" (P0 §4.4).
+            assert sec["reasoning"] == "off"
+            assert sec["temp"] == "1"
+
+
+def test_embedders_read_the_ollama_blob_of_the_same_bytes_and_chat_reads_models():
+    for spec in registry.load_registry():
+        path = ps.container_model_path(spec)
+        if spec.source.startswith("ollama-blob:"):
+            assert path == f"/root/.ollama/models/blobs/sha256-{spec.sha256}"
+        else:
+            assert path == f"/models/{spec.file}"
+
+
+def test_an_unknown_source_or_sampling_key_is_a_broken_install():
+    spec = registry.lookup("qwen3.5:9b")
+    assert spec is not None
+    with pytest.raises(RuntimeError):
+        ps.container_model_path(dataclasses.replace(spec, source="s3:bucket/x"))
+    with pytest.raises(RuntimeError):
+        ps._section(dataclasses.replace(spec, sampling={"min_p": 0.1}))
+
+
+def test_sleep_idle_is_the_callers_fail_safe_from_the_lifetime_table(tmp_path):
+    table = tmp_path / "t.toml"
+    table.write_text('caller_keep_alive = "1h30m"\n')
+    assert ps.sleep_idle_seconds(table) == 5400
+    assert _sections(ps.render_preset())["*"]["sleep-idle-seconds"] == str(ps.sleep_idle_seconds())
+    for good, secs in (("45m", 2700), ("90s", 90), ("2h", 7200)):
+        assert ps.duration_seconds(good) == secs
+    for bad in ("", "45", "-5m", "m", "5x", "0s"):
+        with pytest.raises(ValueError):
+            ps.duration_seconds(bad)
+
+
+# ── compose: the service, every overlay, and the constants they share ───────
+
+
+def test_the_service_runs_the_pinned_router_with_the_preset_and_a_read_only_store():
+    svc = _service("docker-compose.yml")
+    m = DIGEST.match(svc["image"])
+    assert m and m.group(1) == "server", svc["image"]
+    assert svc["container_name"] == "vco_ollama"
+    cmd = svc["command"]
+    assert cmd[cmd.index("--models-preset") + 1] == ps.PRESET_CONTAINER_PATH
+    assert cmd[cmd.index("--port") + 1] == str(ps.CONTAINER_PORT)
+    assert svc["ports"] == [f"${{OLLAMA_PORT:-11435}}:{ps.CONTAINER_PORT}"]
+    assert f"${{VCT_OLLAMA_DATA_SOURCE:-ollama_data}}:{ps.OLLAMA_STORE_MOUNT}:ro" in svc["volumes"]
+    assert f"./local-models.ini:{ps.PRESET_CONTAINER_PATH}:ro" in svc["volumes"]
+    assert not any(str(k).startswith("OLLAMA_") for k in (svc.get("environment") or {}))
+    assert sa.CONTAINER_MOUNT_TARGETS["ollama"] == ps.OLLAMA_STORE_MOUNT
+    assert sd.CONTAINER_PORTS["ollama"] == ps.CONTAINER_PORT
+
+
+@pytest.mark.parametrize(("overlay", "variant"), [
+    ("docker-compose.gpu.yml", "server-cuda"),
+    ("podman-compose.gpu.yml", "server-cuda"),
+    ("docker-compose.rocm.yml", "server-rocm"),
+    ("podman-compose.rocm.yml", "server-rocm"),
+    ("docker-compose.amd-rocm.yml", "server-rocm"),
+    ("podman-compose.amd-rocm.yml", "server-rocm"),
+    ("docker-compose.vulkan.yml", "server-vulkan"),
+    ("podman-compose.vulkan.yml", "server-vulkan"),
+])
+def test_every_gpu_overlay_swaps_in_the_matching_llama_cpp_image(overlay, variant):
+    svc = _service(overlay)
+    m = DIGEST.match(svc["image"])
+    assert m and m.group(1) == variant, svc["image"]
+    devices = " ".join(svc.get("devices") or []) + json.dumps(svc.get("deploy") or {})
+    assert ("nvidia" in devices) if variant == "server-cuda" else ("/dev/dri" in devices)
+    if variant == "server-rocm":
+        assert "/dev/kfd" in devices
+    if variant == "server-vulkan":
+        assert "/dev/kfd" not in devices, "Vulkan is the overlay for a host WITHOUT ROCm"
+
+
+def test_no_compose_file_still_runs_ollama_and_every_pin_has_a_disk_size():
+    pins = set()
+    for path in sorted(INFRA.glob("*compose*.yml")):
+        text = path.read_text(encoding="utf-8")
+        assert "ollama/ollama" not in text, path.name
+        svc = ((yaml.safe_load(text) or {}).get("services") or {}).get("ollama") or {}
+        if "image" in svc:
+            pins.add(svc["image"].split("@", 1)[0])
+    assert pins == set(prepull.NOMINAL_IMAGE_BYTES), pins
+
+
+def test_the_liveness_path_is_one_value_in_python_and_rust():
+    rust = (REPO_ROOT / "launcher/src-tauri/vct-launcher-core/src/services/service_status.rs").read_text()
+    m = re.search(r'CoreService::Ollama => "([^"]+)"', rust)
+    assert m is not None
+    assert sd._HEALTH_PATHS["ollama"] == sa.HEALTH_PATHS["ollama"] == m.group(1) == op.MODELS_LIST_PATH
+
+
+# ── AMD: ROCm with the compute node, Vulkan without it ──────────────────────
+
+
+def test_amd_backend_follows_the_host_device_nodes(tmp_path):
+    assert cp.amd_gpu_backend(tmp_path) is None
+    (tmp_path / "dri").mkdir()
+    assert cp.amd_gpu_backend(tmp_path) == cp.AMD_BACKEND_VULKAN
+    (tmp_path / "kfd").write_text("")
+    assert cp.amd_gpu_backend(tmp_path) == cp.AMD_BACKEND_ROCM
+
+
+def test_an_amd_host_without_rocm_gets_the_vulkan_overlay_first():
+    prov = cp.provider_from_form("standalone", runtime="podman")
+    assert cp.overlay_for_provider(prov, "amd", INFRA, amd_backend="vulkan") == "podman-compose.vulkan.yml"
+    assert cp.overlay_for_provider(prov, "amd", INFRA, amd_backend="rocm") == "podman-compose.rocm.yml"
+    assert cp.overlay_candidates(prov, "nvidia") == ("podman-compose.gpu.yml",)
+
+
+# ── pre-pull: the overlay's image, and a disk estimate for a new repository ─
+
+
+def test_the_pin_read_for_a_gpu_chain_is_the_overlays_image():
+    base = sa.pinned_image("ollama", REPO_ROOT) or ""
+    cuda = sa.pinned_image("ollama", REPO_ROOT, gpu_overlay="docker-compose.gpu.yml") or ""
+    vulkan = prepull.pinned_for_overlay("podman-compose.vulkan.yml")("ollama", REPO_ROOT) or ""
+    assert base.split("@")[0].endswith(":server")
+    assert cuda.split("@")[0].endswith(":server-cuda")
+    assert vulkan.split("@")[0].endswith(":server-vulkan")
+
+
+def test_a_first_pull_of_the_new_repository_is_sized_from_the_recorded_size(tmp_path):
+    cuda = _service("docker-compose.gpu.yml")["image"]
+
+    def run(argv, **_kw):
+        if argv[1:3] == ["image", "ls"]:
+            return SimpleNamespace(returncode=0, stdout="docker.io/ollama/ollama:0.40.5 abc\n", stderr="")
+        if argv[1] == "info":
+            return SimpleNamespace(returncode=0, stdout=str(tmp_path), stderr="")
+        return SimpleNamespace(returncode=0, stdout="10700000000", stderr="")
+
+    short = prepull.pull_space_shortfall("ollama", "podman", cuda, run=run,
+                                         free=lambda _p: 3 * 1024 ** 3)
+    assert short is not None and short.need_bytes > prepull.NOMINAL_IMAGE_BYTES[cuda.split("@")[0]]
+    assert prepull.pull_space_shortfall("ollama", "podman", cuda, run=run,
+                                        free=lambda _p: 50 * 1024 ** 3) is None
+
+
+# ── presence: the router lists a model it cannot read without a window ─────
+
+
+def test_presence_counts_only_models_whose_file_the_router_could_read():
+    models = (FakeModel("qwen3-embedding-0.6b", 1024, 10240),
+              FakeModel("qwen3.5-9b", 0, 8192, status="unloaded", readable=False))
+    with fake_llama_server(models) as fake:
+        op.wait_ready(fake.url, timeout_s=5)
+        present, missing = op.verify_present(fake.url, [QWEN, "qwen3.5:9b"])
+        assert (present, missing) == ([QWEN], ["qwen3.5:9b"])
+        assert fake.ollama_wire_calls() == []
+        lines: list[str] = []
+        res = op.ensure(fake.url, [QWEN, "qwen3.5:9b"], out=lines.append)
+        assert res.present == [QWEN]
+        assert "/models/Qwen3.5-9B-Q4_K_M.gguf" in res.failed["qwen3.5:9b"]
+        with pytest.raises(op.OllamaPullError):
+            op.ensure(fake.url, ["qwen3.5:9b"], load_bearing=["qwen3.5:9b"], out=lines.append)
+
+
+def test_a_provisioning_step_is_called_for_a_missing_model_only():
+    calls: list[str] = []
+    models = (FakeModel("qwen3-embedding-0.6b", 1024, 10240),
+              FakeModel("jina-embeddings-v2-base-code", 768, 2048, readable=False))
+    with fake_llama_server(models) as fake:
+        def provision(model):
+            calls.append(model)
+            fake.models["jina-embeddings-v2-base-code"].readable = True
+
+        res = op.ensure(fake.url, [QWEN, JINA], out=lambda _l: None, provision=provision)
+    assert calls == [JINA] and res.pulled == [JINA] and not res.failed
+
+
+def test_an_ollama_listing_is_still_read_as_present():
+    body = {"object": "list", "data": [{"id": "qwen3-embedding:0.6b", "owned_by": "library"}]}
+    assert health.readable_models(body) == frozenset({QWEN})
+    assert health.readable_models({"models": []}) is None
+
+
+def test_the_recreate_inventory_is_the_readable_model_set():
+    body = {"data": [
+        {"id": "qwen3-embedding-0.6b", "owned_by": "llamacpp", "context_length": 32768},
+        {"id": "qwen3.5-9b", "owned_by": "llamacpp"},
+    ]}
+    seen = []
+
+    def fetch(url, _timeout):
+        seen.append(url)
+        return body
+
+    assert sl._ollama_models(11435, fetch) == frozenset({QWEN})
+    assert seen == ["http://localhost:11435/v1/models"]
+
+
+def test_detection_recognises_vcos_llama_server_and_maps_served_names():
+    body = json.dumps({"data": [
+        {"id": "qwen3-embedding-0.6b", "owned_by": "llamacpp", "context_length": 32768}]})
+
+    def fetch(url, _timeout):
+        assert url.endswith("/v1/models")
+        return sd.HttpResponse(200, body)
+
+    probe = sd.probe_endpoint("ollama", "http://localhost:11435", fetch=fetch)
+    assert probe.is_service and probe.vco_markers == (QWEN,)
+    assert "llama-server" in probe.detail
+    llama_container = SimpleNamespace(labels={}, image="ghcr.io/ggml-org/llama.cpp:server-cuda",
+                                      name="something_else")
+    assert sd.service_of_container(llama_container) == "ollama"  # type: ignore[arg-type]
+
+
+# ── functional health on llama-server evidence (review M2) ─────────────────
+
+
+@pytest.mark.parametrize(("status", "body", "expected"), [
+    (200, {"data": [{"embedding": [0.1, 0.2], "index": 0}]}, health.READY),
+    (200, {"data": [{"embedding": [0.0, 0.0], "index": 0}]}, health.LOAD_CRASHED),
+    (200, '{"data": [{"embedding": [NaN], "index": 0}]}', health.LOAD_CRASHED),
+    (200, {"data": []}, health.UNKNOWN),
+    (503, {"error": {"code": 503, "message": "Loading model", "type": "unavailable_error"}}, health.BUSY),
+    (500, {"error": {"code": 500, "message": "model name=qwen3-embedding-0.6b failed to load",
+                     "type": "server_error"}}, health.LOAD_CRASHED),
+    (500, {"error": {"code": 500, "message": "Failed to initialize NVML: Driver/library version mismatch",
+                     "type": "server_error"}}, health.DRIVER_MISMATCH),
+    (500, {"error": {"code": 500, "message": "something else", "type": "server_error"}}, health.UNKNOWN),
+    (400, {"error": {"code": 400, "message": "model 'nope' not found",
+                     "type": "invalid_request_error"}}, health.MODEL_MISSING),
+    (400, {"error": {"code": 400, "message": "request (12002 tokens) exceeds the available context "
+                     "size (10240 tokens)", "type": "exceed_context_size_error"}}, health.MISCONFIGURED),
+    (404, {"error": {"code": 404, "message": "File Not Found", "type": "not_found_error"}}, health.UNKNOWN),
+])
+def test_llama_server_answers_are_classified(status, body, expected):
+    text = body if isinstance(body, str) else json.dumps(body)
+    assert health.classify_embed_answer(status, text, model=QWEN)[0] == expected
+
+
+def test_a_raised_backend_error_is_classified_on_structure():
+    from vco_lib.local_model_server import llamacpp
+    from vco_lib.local_model_server.provider import (
+        InvalidEmbeddingError,
+        LocalModelUnreachable,
+    )
+
+    crash = llamacpp.http_error(500, '{"error":{"message":"model name=x failed to load",'
+                                     '"type":"server_error"}}', model=QWEN)
+    overflow = llamacpp.http_error(400, '{"error":{"message":"too long",'
+                                        '"type":"exceed_context_size_error"}}', model=QWEN)
+    assert op.classify_ollama_exception(crash)[0] == health.LOAD_CRASHED
+    assert op.classify_ollama_exception(overflow)[0] == health.MISCONFIGURED
+    assert op.classify_ollama_exception(InvalidEmbeddingError("zero"))[0] == health.LOAD_CRASHED
+    assert op.classify_ollama_exception(LocalModelUnreachable("refused"))[0] == health.UNAVAILABLE
+
+
+def test_the_probe_is_one_v1_embedding_with_the_embed_paths_own_body():
+    with fake_llama_server() as fake:
+        state, _ = op.ollama_embed_verdict(fake.url, QWEN, timeout_s=30, driver_probe=lambda: False)
+        assert state == health.READY
+        assert fake.paths("POST") == ["/v1/embeddings"]
+        assert fake.bodies("/v1/embeddings") == [{"model": "qwen3-embedding-0.6b", "input": "health"}]
+        assert fake.ollama_wire_calls() == []
+
+
+def test_the_activity_snapshot_never_asks_an_unloaded_model_for_its_slots():
+    models = (FakeModel("qwen3-embedding-0.6b", 1024, 10240),
+              FakeModel("jina-embeddings-v2-base-code", 768, 2048, status="unloaded"),
+              FakeModel("snowflake-arctic-embed2", 1024, 4096, status="sleeping"))
+    with fake_llama_server(models) as fake:
+        before = op.server_activity(fake.url)
+        assert before == {"qwen3-embedding-0.6b": ("loaded", ((0, 0, False),)),
+                          "jina-embeddings-v2-base-code": ("unloaded", None),
+                          "snowflake-arctic-embed2": ("sleeping", None)}
+        assert [p for p in fake.paths("GET") if p.startswith("/slots")] == [
+            "/slots?model=qwen3-embedding-0.6b"]
+        op.ollama_embed_verdict(fake.url, QWEN, driver_probe=lambda: False)
+        assert op.server_activity(fake.url) != before, "a served task is progress"
+
+
+class _Http:
+    """Embed answers from a script; GET from a fake server's listing."""
+
+    def __init__(self, answers, get=None):
+        self.answers = list(answers)
+        self.get = get
+
+    def post_json(self, url, payload, timeout):
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return SimpleNamespace(status_code=answer[0], text=json.dumps(answer[1]))
+
+    def get_json(self, url, timeout):
+        if self.get is None:
+            raise urllib.error.URLError("no listing")
+        return self.get(url)
+
+
+BUSY_503 = (503, {"error": {"code": 503, "message": "Loading model", "type": "unavailable_error"}})
+
+
+def _old():
+    return op.ContainerRun(exists=True, running=True, started_at=0.0)
+
+
+def test_a_503_is_busy_on_a_young_container_and_a_strike_on_an_old_one():
+    young = op.ollama_embed_verdict(
+        "http://x", QWEN, http=_Http([BUSY_503]), driver_probe=lambda: False,
+        container=lambda: op.ContainerRun(exists=True, running=True, started_at=900.0),
+        now=lambda: 1_000.0, activity=lambda: None)
+    assert young[0] == health.BUSY
+    old = op.ollama_embed_verdict(
+        "http://x", QWEN, http=_Http([BUSY_503]), driver_probe=lambda: False,
+        container=_old, now=lambda: 100_000.0, activity=lambda: {"q": ("loading", None)})
+    assert old[0] == health.STALLED, "a 503 alone on an old container is a strike, never a restart"
+
+
+def test_progress_while_waiting_is_busy_never_a_strike():
+    readings = iter([{"q": ("loaded", ((0, 4, True),))}, {"q": ("loaded", ((0, 9, True),))}])
+    state, why = op.ollama_embed_verdict(
+        "http://x", QWEN, http=_Http([TimeoutError("queue")]), driver_probe=lambda: False,
+        container=_old, now=lambda: 100_000.0, activity=lambda: next(readings))
+    assert state == health.BUSY and "serving a queue" in why
+
+
+def test_the_unload_asks_the_router_to_unload_loaded_and_loading_models_only():
+    models = (FakeModel("qwen3-embedding-0.6b", 1024, 10240),
+              FakeModel("jina-embeddings-v2-base-code", 768, 2048, status="loading"),
+              FakeModel("snowflake-arctic-embed2", 1024, 4096, status="unloaded"))
+    with fake_llama_server(models) as fake:
+        assert op.unload_server_models(fake.url) == ["jina-embeddings-v2-base-code",
+                                                     "qwen3-embedding-0.6b"]
+        assert fake.bodies("/models/unload") == [{"model": "jina-embeddings-v2-base-code"},
+                                                 {"model": "qwen3-embedding-0.6b"}]
+    assert op.unload_server_models("http://127.0.0.1:9") == []
+
+
+def test_the_misconfigured_remedy_names_the_preset_not_a_pull():
+    from vco_lib import embed_outage as eo
+
+    text = eo.ollama_remedy(QWEN, state=health.MISCONFIGURED)
+    assert "local-models.ini" in text and "pull" not in text.lower()
+    missing = eo.ollama_remedy(QWEN, state=health.MODEL_MISSING)
+    assert "embedding_pull_plan ensure" in missing and "Ollama" not in missing

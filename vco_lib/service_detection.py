@@ -141,7 +141,8 @@ _CODE_EMBED_BODY_MARKERS: tuple[str, ...] = ("codesage", "code_embed")
 #: image reference, so registry prefixes and tags do not matter).
 _IMAGE_REPOS: dict[str, tuple[str, ...]] = {
     "weaviate": ("semitechnologies/weaviate",),
-    "ollama": ("ollama/ollama",),
+    # v0.2.111: VCO's own `ollama` service runs llama.cpp's llama-server.
+    "ollama": ("ollama/ollama", "ggml-org/llama.cpp"),
 }
 _COMPOSE_SERVICE_LABELS: tuple[str, ...] = (
     "com.docker.compose.service", "io.podman.compose.service",
@@ -151,9 +152,14 @@ _COMPOSE_SERVICE_LABELS: tuple[str, ...] = (
 #: even though its compose project is not the installer's.
 _LEGACY_VCO_COMPOSE_DIRS: tuple[str, ...] = ("claude_mcp_servers",)
 
+#: v0.2.111: the `ollama` service is VCO's local model server (llama-server in
+#: router mode); ``/v1/models`` is its model listing AND an Ollama answer, so
+#: a foreign Ollama is still recognised. MUST MATCH
+#: ``vco_lib.service_adoption.HEALTH_PATHS`` and the launcher's
+#: ``service_status::health_path`` (pinned by tests/test_v02111_local_models_runtime.py).
 _HEALTH_PATHS: dict[str, str] = {
     "weaviate": "/v1/.well-known/ready",
-    "ollama": "/api/tags",
+    "ollama": "/v1/models",
     "code_embed": "/health",
 }
 
@@ -528,13 +534,20 @@ def probe_endpoint(service: str, base_url: str, *, fetch: FetchFn, timeout: floa
     if health is None:
         return Probe(service, base, detail="nothing answers")
     if service == "ollama":
-        tags = _json(health)
-        if not isinstance(tags, dict) or not isinstance(tags.get("models"), list):
-            return Probe(service, base, answered=answered, detail="answers, but not as Ollama")
-        models = [str(m.get("name", "")) for m in tags["models"] if isinstance(m, dict)]
+        from vco_lib.local_model_server.registry import model_id_for_served_name
+
+        listing = _json(health)
+        data = listing.get("data") if isinstance(listing, dict) else None
+        if not isinstance(data, list):
+            return Probe(service, base, answered=answered,
+                         detail="answers, but not as a local model server")
+        entries = [m for m in data if isinstance(m, dict) and isinstance(m.get("id"), str)]
+        llama = any(m.get("owned_by") == "llamacpp" for m in entries)
+        # A served name maps back to VCO's model id; an Ollama id already is one.
+        models = [model_id_for_served_name(m["id"]) for m in entries]
         return Probe(service, base, answered=True, is_service=True,
                      vco_markers=ollama_vco_markers(models),
-                     detail=f"ollama; {len(models)} model(s)")
+                     detail=f"{'llama-server' if llama else 'ollama'}; {len(models)} model(s)")
     body = (health.body or "").lower()
     ours = answered and any(m in body for m in _CODE_EMBED_BODY_MARKERS)
     return Probe(service, base, answered=answered, is_service=ours,

@@ -1597,10 +1597,13 @@ def _bootstrap_build_envelope(root: Path) -> dict:
     # Endpoints — NEW-4 SSOT: weaviate health is `/v1/.well-known/ready`;
     # built by _bootstrap_weaviate_endpoints() from the env-resolved base.
     weaviate_endpoints = _bootstrap_weaviate_endpoints()
+    # v0.2.111: the `ollama` service is VCO's local model server (llama.cpp
+    # llama-server, router mode) on the same port; it lists models at
+    # /v1/models and answers liveness at /health (it has no pull endpoint).
     ollama_endpoints = {
         "base": "http://localhost:11435",
-        "tags": "http://localhost:11435/api/tags",
-        "pull": "http://localhost:11435/api/pull",
+        "models": "http://localhost:11435/v1/models",
+        "health": "http://localhost:11435/health",
     }
     code_embed_endpoints = {
         "base": "http://localhost:11440",
@@ -11041,8 +11044,9 @@ def _detect_existing_services(weaviate_port: int = DEFAULT_WEAVIATE_PORT,
         "weaviate_url": _probe_http(
             f"http://localhost:{weaviate_port}/v1/.well-known/ready"
         ),
+        # v0.2.111: the local model server's listing (an Ollama answers it too).
         "ollama_url": _probe_http(
-            f"http://localhost:{ollama_port}/api/tags"
+            f"http://localhost:{ollama_port}/v1/models"
         ),
         "code_embed_url": _probe_http(
             f"http://localhost:{code_embed_port}/health"

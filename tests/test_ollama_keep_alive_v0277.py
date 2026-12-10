@@ -117,12 +117,16 @@ def test_embed_requests_carry_no_keep_alive_since_llamacpp(override):
 
 
 def test_compose_default_not_eviction_prone():
-    """The shipped Ollama compose default must not be the 30s that evicts the
-    embedding model between injections."""
-    compose = (REPO_ROOT / "claude_mcp_servers" / "compose.yaml").read_text("utf-8")
-    assert 'OLLAMA_KEEP_ALIVE: "30s"' not in compose, (
-        "compose OLLAMA_KEEP_ALIVE reverted to the eviction-prone 30s default"
-    )
-    assert 'OLLAMA_KEEP_ALIVE: "10m"' in compose, (
-        "compose OLLAMA_KEEP_ALIVE should follow the 10m default (v0.2.102 W4-E)"
-    )
+    """The shipped server-side idle release must not be one that evicts the
+    embedding model between injections. v0.2.111: the local model server is
+    llama-server, whose idle release is the router preset's
+    ``sleep-idle-seconds`` (the callers' fail-safe), read by BOTH compose
+    files — the Ollama-era ``OLLAMA_KEEP_ALIVE`` env is gone."""
+    from vco_lib.local_model_server import preset
+
+    for name in ("claude_mcp_servers/compose.yaml", "infrastructure/docker-compose.yml"):
+        compose = (REPO_ROOT / name).read_text("utf-8")
+        assert "OLLAMA_KEEP_ALIVE" not in compose, f"{name}: an Ollama-era server env survived"
+        assert "local-models.ini:/etc/vco/local-models.ini:ro" in compose, name
+    assert preset.sleep_idle_seconds() >= 600, "an idle release under 10 min evicts between injections"
+    assert f"sleep-idle-seconds = {preset.sleep_idle_seconds()}" in preset.PRESET_FILE.read_text("utf-8")

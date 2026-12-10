@@ -1768,7 +1768,7 @@ mod services_lifecycle_tests {
         let states: Vec<ServiceRuntimeState> =
             machine_rows_from_disk().into_iter().map(|(s, r)| service_state(s, r)).collect();
         let ollama = states.iter().find(|s| s.name == "ollama").unwrap();
-        assert_eq!(ollama.url, "http://gpu.lan:11434/api/tags");
+        assert_eq!(ollama.url, "http://gpu.lan:11434/v1/models");
         assert!(ollama.externally_managed);
         // No row on this harness state dir → the sentinel, never 8081.
         let weaviate = states.iter().find(|s| s.name == "weaviate").unwrap();

@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""v0.2.100 AD-6 / L1-F14 — verified Ollama pulls and a wait that can fail.
+"""v0.2.100 AD-6 / L1-F14 — verified model presence and a wait that can fail.
 
-Everything runs against :class:`FakeOllama` (the injectable HTTP layer) — no
-test here can reach a real Ollama.
+v0.2.111: the local model server is llama.cpp's router; presence is read from
+``/v1/models`` and a missing model goes to the provisioning step (the server
+cannot download). Everything runs against :class:`FakeOllama` (the injectable
+HTTP layer) — no test here can reach a real server.
 """
 
 from __future__ import annotations
@@ -30,87 +32,107 @@ GEMMA = "gemma4:e4b"
 
 
 class FakeOllama:
-    """A scripted Ollama: ``present`` models in /api/tags, per-model pull streams."""
+    """A scripted local model server (v0.2.111: llama-server's router):
+    ``present`` models are listed by ``/v1/models`` with the ``context_length``
+    the router reports for a file it could read; every other registry model is
+    listed WITHOUT one (a preset model whose file is missing). ``outcomes``
+    scripts the provisioning step per model: an Exception / an error string
+    fails it, anything else (default) makes the model present unless
+    ``list_after_provision`` is False."""
 
-    def __init__(self, present=(), streams: Mapping[str, list] | None = None,
-                 ready: bool = True, list_after_pull: bool = True) -> None:
+    def __init__(self, present=(), outcomes: Mapping[str, Any] | None = None,
+                 ready: bool = True, list_after_provision: bool = True) -> None:
         self.present = set(present)
-        self.streams = dict(streams or {})
+        self.outcomes = dict(outcomes or {})
         self.ready = ready
-        self.list_after_pull = list_after_pull
+        self.list_after_provision = list_after_provision
         self.pulled: list[str] = []
         self.gets: list[str] = []
 
     def get_json(self, url: str, timeout: float) -> Any:
+        from vco_lib.local_model_server.registry import load_registry, served_name
+
         self.gets.append(url)
         if not self.ready:
             raise OSError("connection refused")
-        assert url == f"{BASE}/api/tags", url
-        return {"models": [{"name": m} for m in sorted(self.present)]}
+        assert url == f"{BASE}/v1/models", url
+        data = [{"id": spec.served_as, "owned_by": "llamacpp", "status": {"value": "unloaded"}}
+                for spec in load_registry()]
+        for entry in data:
+            if any(served_name(m) == entry["id"] for m in self.present):
+                entry["context_length"] = 8192
+        listed = {e["id"] for e in data}
+        data += [{"id": m, "owned_by": "llamacpp", "context_length": 8192}
+                 for m in sorted(self.present) if served_name(m) not in listed]
+        return {"object": "list", "data": data}
 
-    def post_lines(self, url: str, payload: Mapping[str, Any], timeout: float):
-        assert url == f"{BASE}/api/pull", url
-        model = payload["name"]
+    def provision(self, model: str) -> None:
         self.pulled.append(model)
-        lines = self.streams.get(model, [{"status": "pulling manifest"}, {"status": "success"}])
-        for obj in lines:
-            if isinstance(obj, Exception):
-                raise obj
-            yield (json.dumps(obj) + "\n").encode()
-        if self.list_after_pull and lines and lines[-1] == {"status": "success"}:
+        outcome = self.outcomes.get(model)
+        if isinstance(outcome, Exception):
+            raise op.PullFailed(str(outcome))
+        if isinstance(outcome, str):
+            raise op.PullFailed(outcome)
+        if self.list_after_provision:
             self.present.add(model if ":" in model else f"{model}:latest")
 
 
-def test_present_models_are_skipped_not_repulled():
+def test_present_models_are_skipped_not_reprovisioned():
     fake = FakeOllama(present={QWEN, GEMMA})
     lines: list[str] = []
-    res = op.ensure(BASE, [QWEN, GEMMA], load_bearing=[QWEN], http=fake, out=lines.append)
+    res = op.ensure(BASE, [QWEN, GEMMA], load_bearing=[QWEN], http=fake, out=lines.append,
+                    provision=fake.provision)
     assert fake.pulled == []
     assert res.present == [QWEN, GEMMA] and res.pulled == []
     assert f"  {QWEN} ... present" in lines
 
 
-def test_missing_model_is_pulled_and_verified_after():
+def test_missing_model_is_provisioned_and_verified_after():
     fake = FakeOllama(present={QWEN})
-    res = op.ensure(BASE, [QWEN, ARCTIC], load_bearing=[QWEN, ARCTIC], http=fake, out=lambda _s: None)
+    res = op.ensure(BASE, [QWEN, ARCTIC], load_bearing=[QWEN, ARCTIC], http=fake,
+                    out=lambda _s: None, provision=fake.provision)
     assert fake.pulled == [ARCTIC] and res.pulled == [ARCTIC]
-    assert fake.gets.count(f"{BASE}/api/tags") == 2  # before AND after
+    assert fake.gets.count(f"{BASE}/v1/models") == 2  # before AND after
 
 
-def test_stream_without_success_is_a_failure():
-    fake = FakeOllama(streams={ARCTIC: [{"status": "pulling manifest"}, {"status": "downloading"}]})
+def test_a_missing_model_with_no_provisioning_step_names_where_the_server_looks():
+    """The server cannot download: without a provisioning step a missing model
+    FAILS (never "present"), naming the file the router reads."""
+    fake = FakeOllama(present={QWEN})
+    res = op.ensure(BASE, [QWEN, GEMMA], load_bearing=[QWEN], http=fake, out=lambda _s: None)
+    assert res.present == [QWEN] and fake.pulled == []
+    assert "/models/gemma-4-E4B-it-Q4_K_M.gguf" in res.failed[GEMMA]
+
+
+def test_a_failed_provisioning_is_a_failure():
+    fake = FakeOllama(outcomes={ARCTIC: "file does not exist"})
     with pytest.raises(op.OllamaPullError) as ei:
-        op.ensure(BASE, [ARCTIC], load_bearing=[ARCTIC], http=fake, out=lambda _s: None)
-    assert "without success" in ei.value.failed[ARCTIC]
-
-
-def test_in_stream_error_is_a_failure():
-    fake = FakeOllama(streams={ARCTIC: [{"status": "pulling manifest"},
-                                        {"error": "pull model manifest: file does not exist"},
-                                        {"status": "success"}]})
-    with pytest.raises(op.OllamaPullError) as ei:
-        op.ensure(BASE, [ARCTIC], load_bearing=[ARCTIC], http=fake, out=lambda _s: None)
+        op.ensure(BASE, [ARCTIC], load_bearing=[ARCTIC], http=fake, out=lambda _s: None,
+                  provision=fake.provision)
     assert "file does not exist" in ei.value.failed[ARCTIC]
 
 
 def test_success_but_not_listed_afterwards_is_a_failure():
-    fake = FakeOllama(list_after_pull=False)
+    fake = FakeOllama(list_after_provision=False)
     with pytest.raises(op.OllamaPullError) as ei:
-        op.ensure(BASE, [QWEN], load_bearing=[QWEN], http=fake, out=lambda _s: None)
-    assert "/api/tags" in ei.value.failed[QWEN]
+        op.ensure(BASE, [QWEN], load_bearing=[QWEN], http=fake, out=lambda _s: None,
+                  provision=fake.provision)
+    assert "does not list it as readable" in ei.value.failed[QWEN]
 
 
 def test_inference_failure_is_returned_not_raised_and_all_models_attempted():
-    fake = FakeOllama(streams={GEMMA: [OSError("reset")]})
-    res = op.ensure(BASE, [GEMMA, QWEN], load_bearing=[QWEN], http=fake, out=lambda _s: None)
+    fake = FakeOllama(outcomes={GEMMA: OSError("reset")})
+    res = op.ensure(BASE, [GEMMA, QWEN], load_bearing=[QWEN], http=fake, out=lambda _s: None,
+                    provision=fake.provision)
     assert fake.pulled == [GEMMA, QWEN]
     assert set(res.failed) == {GEMMA} and res.pulled == [QWEN]
 
 
 def test_embedding_failure_raised_after_attempting_the_rest():
-    fake = FakeOllama(streams={QWEN: [OSError("reset")]})
+    fake = FakeOllama(outcomes={QWEN: OSError("reset")})
     with pytest.raises(op.OllamaPullError) as ei:
-        op.ensure(BASE, [QWEN, GEMMA], load_bearing=[QWEN], http=fake, out=lambda _s: None)
+        op.ensure(BASE, [QWEN, GEMMA], load_bearing=[QWEN], http=fake, out=lambda _s: None,
+                  provision=fake.provision)
     assert fake.pulled == [QWEN, GEMMA]
     assert set(ei.value.failed) == {QWEN}
     assert ei.value.deferral_entry().condition_id == "ollama_model_pull_failed"
@@ -158,7 +180,7 @@ def _ledger_ids(folder: Path) -> list[str]:
 def test_install_step_embedding_pull_failure_exits_1_with_deferral(monkeypatch, tmp_path, capsys):
     from vco_lib.deferral_report import DeferralReport
 
-    _install_env(monkeypatch, tmp_path, FakeOllama(streams={QWEN: [{"error": "no space left"}]}),
+    _install_env(monkeypatch, tmp_path, FakeOllama(),
                  PullPlan(embedding=(QWEN,), inference=()))
     report = DeferralReport()
     rc = install._ollama_models_step({}, object(), report)
@@ -171,12 +193,12 @@ def test_install_step_embedding_pull_failure_exits_1_with_deferral(monkeypatch, 
 def test_install_step_success_and_nonfatal_reports(monkeypatch, tmp_path):
     from vco_lib.deferral_report import DeferralReport
 
-    fake = FakeOllama(present={QWEN}, streams={GEMMA: [{"status": "downloading"}]})
+    fake = FakeOllama(present={QWEN})
     _install_env(monkeypatch, tmp_path, fake,
                  PullPlan(embedding=(QWEN,), inference=(GEMMA,), code_backend_unavailable=True))
     report = DeferralReport()
     assert install._ollama_models_step({}, object(), report) is None
-    assert fake.pulled == [GEMMA]
+    assert fake.pulled == []  # the server cannot download; the chat model is reported missing
     assert report.has_condition("ollama_model_pull_failed")
     assert report.has_condition("code_embed_backend_unavailable")
     assert _ledger_ids(tmp_path) == []  # non-fatal: the run's own final write carries them
@@ -190,7 +212,7 @@ def test_ensure_for_machine_uses_the_row_url_and_records_failure(monkeypatch, tm
 
     monkeypatch.setattr(service_endpoints, "machine_service_urls",
                         lambda _db=None: {"ollama_url": BASE})
-    fake = FakeOllama(present={QWEN}, streams={ARCTIC: [{"error": "manifest unknown"}]})
+    fake = FakeOllama(present={QWEN})
     out = op.ensure_for_machine(PullPlan(embedding=(QWEN, ARCTIC), inference=()), tmp_path,
                                 quiet=True, http=fake)
     assert not out["ok"] and out["deferral"] == "ollama_model_pull_failed"
@@ -367,7 +389,7 @@ def test_service_container_run_uses_the_rows_name():
 def test_a_code_embedder_pull_failure_is_recorded_not_fatal(monkeypatch):
     jina = "jina/jina-embeddings-v2-base-code"
     plan = PullPlan(embedding=(QWEN, jina), inference=(), code_embedding=(jina,))
-    fake = FakeOllama(present={QWEN}, streams={jina: [{"error": "disk full"}]})
+    fake = FakeOllama(present={QWEN})
     from vco_lib.deferral_report import DeferralReport
 
     report = DeferralReport()
@@ -381,7 +403,7 @@ def test_a_code_embedder_pull_failure_is_recorded_not_fatal(monkeypatch):
 def test_a_kg_embedder_pull_failure_still_aborts_and_says_so():
     jina = "jina/jina-embeddings-v2-base-code"
     plan = PullPlan(embedding=(QWEN, jina), inference=(), code_embedding=(jina,))
-    fake = FakeOllama(streams={QWEN: [{"error": "disk full"}]})
+    fake = FakeOllama()
     with pytest.raises(op.OllamaPullError) as ei:
         op.ensure_plan_step(plan, {"ollama_url": BASE}, None,
                             log_event=lambda *a, **k: None, http=fake)
@@ -404,22 +426,6 @@ def test_the_pull_failed_command_runs_in_every_shell(tmp_path, capsys):
     rc = epp.main([verb, "--json", "--root", str(tmp_path),
                    "--launcher-db", str(tmp_path / "absent.db")])
     assert rc == 1 and json.loads(capsys.readouterr().out)["ok"] is False
-
-
-def test_an_http_error_keeps_ollamas_reason():
-    import io
-    import urllib.error
-
-    class Err:
-        def post_lines(self, url, payload, timeout):
-            raise urllib.error.HTTPError(
-                url, 500, "Internal Server Error", None,  # type: ignore[arg-type]
-                io.BytesIO(b'{"error":"pull model manifest: file does not exist"}'))
-            yield b""  # pragma: no cover
-
-    with pytest.raises(op.PullFailed) as ei:
-        op.pull(BASE, "nope:1b", http=Err())  # type: ignore[arg-type]
-    assert str(ei.value) == "HTTP 500: pull model manifest: file does not exist"
 
 
 def test_the_code_embed_retry_clears_only_when_it_answers(monkeypatch, tmp_path):

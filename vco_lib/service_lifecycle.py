@@ -431,26 +431,30 @@ def _weaviate_classes(port: int, fetch: FetchJsonFn) -> Optional[frozenset[str]]
     return frozenset(str(c["class"]) for c in classes if isinstance(c, dict) and c.get("class"))
 
 
+#: The local model server's model listing (v0.2.111: llama-server's router
+#: and an Ollama both answer it).
+_MODELS_LIST_PATH = "/v1/models"
+
+
 def _ollama_models(port: int, fetch: FetchJsonFn) -> Optional[frozenset[str]]:
-    """The model names ``/api/tags`` lists on *port*; ``None`` when it cannot
-    be read (not answering, not JSON, no model list)."""
-    body = fetch(f"http://localhost:{port}/api/tags", 5.0)
-    if not isinstance(body, dict):
-        return None
-    models = body.get("models")
-    if models is None:
-        models = []  # an Ollama with no models installed
-    if not isinstance(models, list):
-        return None
-    return frozenset(str(m["name"]) for m in models if isinstance(m, dict) and m.get("name"))
+    """The VCO model ids the local model server on *port* lists AND can read
+    (:func:`vco_lib.local_model_server.health.readable_models` — a preset
+    model whose file the server cannot open does not count, so a recreate
+    that lost the model store shows up as a changed list); ``None`` when it
+    cannot be read (not answering, not JSON, no model list)."""
+    from vco_lib.local_model_server.health import readable_models  # noqa: PLC0415
+
+    return readable_models(fetch(f"http://localhost:{port}{_MODELS_LIST_PATH}", 5.0))
 
 
 #: What proves a recreate kept the data, per service: the set of names it
 #: lists before the recreate must be the set it lists after (the "same
-#: inventory before/after" check — Weaviate's classes, Ollama's models;
-#: code-embed's proof is the health window instead).
+#: inventory before/after" check — Weaviate's classes, the local model
+#: server's readable models; code-embed's proof is the health window instead).
 _INVENTORY_LABEL: dict[str, str] = {"weaviate": "class list", "ollama": "model list"}
-_INVENTORY_PATH: dict[str, str] = {"weaviate": "/v1/schema", "ollama": "/api/tags"}
+#: Who the inventory belongs to, as a message names it.
+_INVENTORY_OWNER: dict[str, str] = {"weaviate": "Weaviate", "ollama": "The local model server"}
+_INVENTORY_PATH: dict[str, str] = {"weaviate": "/v1/schema", "ollama": _MODELS_LIST_PATH}
 
 
 def _service_inventory(service: str, port: int, fetch: FetchJsonFn) -> Optional[frozenset[str]]:
@@ -470,12 +474,12 @@ def _inventory_problem(service: str, port: int, before: Optional[frozenset[str]]
     since *before*; else why it is not."""
     after = _service_inventory(service, port, fetch)
     if after is None:
-        return (f"{service.capitalize()}'s {_INVENTORY_LABEL[service]} "
+        return (f"{_INVENTORY_OWNER[service]}'s {_INVENTORY_LABEL[service]} "
                 f"({_INVENTORY_PATH[service]} on :{port}) could not be read")
     if before is not None and after != before:
         missing = ", ".join(sorted(before - after)) or "none"
         added = ", ".join(sorted(after - before)) or "none"
-        return (f"{service.capitalize()}'s {_INVENTORY_LABEL[service]} changed across the "
+        return (f"{_INVENTORY_OWNER[service]}'s {_INVENTORY_LABEL[service]} changed across the "
                 f"recreate (missing: {missing}; new: {added})")
     return ""
 
@@ -484,8 +488,9 @@ def _answer_problem(row: "_se.EndpointRow", fetch: FetchJsonFn, tcp_open: TcpOpe
                     inventory_before: Optional[frozenset[str]]) -> str:
     """Why *row*'s service does not (yet) answer as itself on the row's
     port — ``""`` when it does. Weaviate: ready, gRPC reachable, and the
-    SAME class list as before the recreate. Ollama: ``/api/tags`` answering
-    AND the same model list as before. code-embed: ``/health`` with the model
+    SAME class list as before the recreate. The local model server:
+    ``/v1/models`` answering AND the same readable models as before.
+    code-embed: ``/health`` with the model
     loaded (an EMPTY cache would still be downloading — the window is the
     proof the cache came along)."""
     service, port = row.service, row.port
@@ -498,8 +503,8 @@ def _answer_problem(row: "_se.EndpointRow", fetch: FetchJsonFn, tcp_open: TcpOpe
             return f"Weaviate's gRPC port :{grpc} is not reachable"
         return _inventory_problem(service, port, inventory_before, fetch)
     if service == "ollama":
-        if fetch(f"{base}/api/tags", 2.0) is None:
-            return f"Ollama did not answer /api/tags on :{port}"
+        if fetch(f"{base}{_MODELS_LIST_PATH}", 2.0) is None:
+            return f"the local model server did not answer {_MODELS_LIST_PATH} on :{port}"
         return _inventory_problem(service, port, inventory_before, fetch)
     body = fetch(f"{base}/health", 2.0)
     if isinstance(body, dict) and body.get("status") == "ok" and body.get("model_loaded", True):
@@ -709,7 +714,7 @@ def migrate_managed_service(
                             if live_port.isdecimal() else None)
         if inventory_before is None:
             return refuse(
-                f"{service.capitalize()}'s {_INVENTORY_LABEL[service]} could not be read on "
+                f"{_INVENTORY_OWNER[service]}'s {_INVENTORY_LABEL[service]} could not be read on "
                 f":{live_port or '?'} — without it the recreate could not be verified"
             )
     canonical = _containers.canonical_name(service)

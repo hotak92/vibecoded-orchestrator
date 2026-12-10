@@ -18,7 +18,7 @@ PINS = {"weaviate": "cr.weaviate.io/semitechnologies/weaviate:1.37.18",
         "ollama": "docker.io/ollama/ollama:0.40.5"}
 
 
-def _pinned(svc, root):
+def _pinned(svc, root, gpu_overlay=None):
     return PINS.get(svc)
 
 
@@ -148,3 +148,30 @@ def test_step5_recreates_as_planned_when_the_image_pulls(tmp_path, monkeypatch):
     assert outcome == isu.OK
     assert "weaviate" in w.compose_calls[0]
     assert pp.CID_PULL_FAILED not in w.ledger.cids
+
+
+def test_step5_checks_the_image_of_the_overlay_compose_runs(tmp_path, monkeypatch):
+    """v0.2.111: the GPU overlays swap the local model server's image, so the
+    pre-pull and its disk check must read the pin of the chain compose runs —
+    the overlay step 5 composes with, never the base file's CPU image."""
+    seen: list = []
+
+    def pinned(svc, root, gpu_overlay=None):
+        seen.append((svc, gpu_overlay))
+        return PINS.get(svc)
+
+    monkeypatch.setattr("vco_lib.service_adoption.pinned_image", pinned)
+    w = World(tmp_path)
+    w.plan.services_to_recreate = ["ollama"]
+    world_run = w.run
+    fake = FakeRuntime(present={PINS["ollama"]})
+
+    def run(argv, **kw):
+        if argv[1:3] == ["image", "inspect"] or argv[1] == "pull":
+            return fake(argv)
+        return world_run(argv, **kw)
+
+    outcome, _ = w.go(run=run)
+    assert outcome == isu.OK
+    overlay = next(a for a in w.compose_calls[0] if a.endswith(".gpu.yml"))
+    assert seen and all(o == Path(overlay).name for _s, o in seen), seen

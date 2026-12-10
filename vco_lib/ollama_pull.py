@@ -274,30 +274,14 @@ def wait_ready(
 # ── presence ────────────────────────────────────────────────────────────────
 
 
-def _readable(entry: Mapping[str, Any]) -> bool:
-    """Whether a ``/v1/models`` entry's file is there. A llama-server router
-    entry (``owned_by: llamacpp``) carries ``context_length`` only when the
-    router could read the model's GGUF header at start — a preset model whose
-    file is missing is listed without it (verified on build b13119). Any other
-    server lists only the models it has."""
-    if entry.get("owned_by") != "llamacpp":
-        return True
-    return isinstance(entry.get("context_length"), int)
-
-
 def list_present(base_url: str, *, http: Optional[OllamaHttp] = None) -> set[str]:
-    """VCO model ids the server at ``base_url`` lists AND could read."""
-    from vco_lib.local_model_server.registry import model_id_for_served_name
-
+    """VCO model ids the server at ``base_url`` lists AND could read
+    (:func:`vco_lib.local_model_server.health.readable_models`)."""
     body = _http(http).get_json(f"{base_url.rstrip('/')}{MODELS_LIST_PATH}", 10.0)
-    data = body.get("data") if isinstance(body, dict) else None
-    if not isinstance(data, list):
+    names = _health.readable_models(body)
+    if names is None:
         raise ValueError(f"unexpected {MODELS_LIST_PATH} body from {base_url}")
-    names: set[str] = set()
-    for entry in data:
-        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and _readable(entry):
-            names.add(_norm(model_id_for_served_name(entry["id"])))
-    return names
+    return {_norm(name) for name in names}
 
 
 def verify_present(
@@ -438,8 +422,11 @@ def wait_ready_step(base_url: str, *, timeout_s: float, log_event: LogEvent,
 
 def ensure_plan_step(plan: PullPlan, urls: Mapping[str, Any], report: Any,
                      *, log_event: LogEvent, resume: bool = True,
-                     http: Optional[OllamaHttp] = None) -> EnsureResult:
-    """install.py step 7: ensure the plan's models, report non-fatal failures +
+                     http: Optional[OllamaHttp] = None,
+                     provision: Optional[Provision] = None) -> EnsureResult:
+    """install.py step 7: ensure the plan's models (``provision`` makes a
+    missing one present — none yet: model files are placed by sha256 in the
+    provisioning phase of the llama.cpp migration), report non-fatal failures +
     a down code backend into the run's deferral report; raise
     :class:`OllamaPullError` for embeddings. With ``resume`` (the default) a
     plan whose every model the server lists as present prints "verified, skipped"."""
@@ -455,7 +442,7 @@ def ensure_plan_step(plan: PullPlan, urls: Mapping[str, Any], report: Any,
         # code-graph embedder that is missing is recorded and the run goes
         # on — the KG seed and the steps after this one do not depend on it.
         res = ensure(base, plan.models, load_bearing=plan.kg_embedding, skip_present=resume,
-                     http=http, roles=roles)
+                     http=http, roles=roles, provision=provision)
     except OllamaPullError as exc:
         log_event("7/10", "error", str(exc), data={"failed": exc.failed})
         raise

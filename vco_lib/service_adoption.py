@@ -1152,7 +1152,7 @@ FetchFn = Callable[[str, float], Optional[int]]
 
 HEALTH_PATHS: dict[str, str] = {
     "weaviate": "/v1/.well-known/ready",
-    "ollama": "/api/tags",
+    "ollama": "/v1/models",  # v0.2.111: llama-server and Ollama both answer it
     "code_embed": "/health",
 }
 

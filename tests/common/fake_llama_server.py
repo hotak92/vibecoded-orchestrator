@@ -13,7 +13,16 @@ shape verified against build b13119 in the P0 spike:
   ``400 {"error": {"code": 400, "message": "the request exceeds the available
   context size, try increasing it", "type": "exceed_context_size_error"}}``.
 * ``GET /health`` → ``200 {"status": "ok"}``.
-* ``GET /models`` → ``{"data": [{"id", "status": {"value": "loaded"|...}}]}``.
+* ``GET /models`` and ``GET /v1/models`` → ``{"data": [{"id", "object":
+  "model", "owned_by": "llamacpp", "status": {"value": "loaded"|...},
+  "context_length": n}]}`` — ``context_length`` only for a model whose file
+  the router could read (``FakeModel.readable``), as b13119 reports it.
+* ``GET /slots?model=<name>`` → ``[{"id": 0, "id_task": n, "is_processing":
+  b}]`` for a LOADED model (``id_task`` counts the embed requests it served);
+  any other status answers the way the router does — by trying to load it,
+  which this fake refuses with 500 so a test sees the forbidden call.
+* ``POST /models/unload`` ``{"model"}`` → ``{"success": true}`` and the model
+  becomes ``unloaded``.
 * Anything else (``/api/embed``, ``/api/embeddings``, ``/api/tags``) → 404, and
   RECORDED — so a test can assert no Ollama-wire call was made.
 
@@ -47,6 +56,8 @@ class FakeModel:
     dim: int
     window: int
     status: str = "loaded"
+    readable: bool = True
+    tasks: int = 0
 
 
 #: Defaults mirror the registry's served names, dims and windows.
@@ -102,15 +113,44 @@ class FakeLlamaServer:
             self.requests.append((method, path, body))
             if self.fail_next:
                 return self.fail_next.pop(0)
-        if method == "GET" and path == "/health":
+        route, _, query = path.partition("?")
+        if method == "GET" and route == "/health":
             return 200, {"status": "ok"}
-        if method == "GET" and path == "/models":
-            return 200, {"data": [
-                {"id": m.served_as, "status": {"value": m.status}} for m in self.models.values()
-            ]}
-        if method == "POST" and path == "/v1/embeddings":
+        if method == "GET" and route in ("/models", "/v1/models"):
+            return 200, {"object": "list", "data": [self._listing(m) for m in self.models.values()]}
+        if method == "GET" and route == "/slots":
+            return self._slots(query)
+        if method == "POST" and route == "/models/unload":
+            model = self.models.get(str((body or {}).get("model")))
+            if model is None:
+                return 400, {"error": {"code": 400, "message": "model not found",
+                                       "type": "invalid_request_error"}}
+            model.status = "unloaded"
+            return 200, {"success": True}
+        if method == "POST" and route == "/v1/embeddings":
             return self._embeddings(body)
         return 404, {"error": {"code": 404, "message": "File Not Found", "type": "not_found_error"}}
+
+    @staticmethod
+    def _listing(m: FakeModel) -> dict[str, Any]:
+        entry: dict[str, Any] = {"id": m.served_as, "object": "model", "owned_by": "llamacpp",
+                                 "status": {"value": m.status}}
+        if m.readable:
+            entry["context_length"] = m.window
+        return entry
+
+    def _slots(self, query: str) -> tuple[int, Any]:
+        from urllib.parse import parse_qs
+
+        name = (parse_qs(query).get("model") or [""])[0]
+        model = self.models.get(name)
+        if model is None:
+            return 400, {"error": {"code": 400, "message": "model name is missing from the request",
+                                   "type": "invalid_request_error"}}
+        if model.status != "loaded":
+            return 500, {"error": {"code": 500, "message": f"model name={name} failed to load",
+                                   "type": "server_error"}}
+        return 200, [{"id": 0, "id_task": model.tasks, "is_processing": False}]
 
     def _embeddings(self, body: Any) -> tuple[int, Any]:
         if not isinstance(body, dict):
@@ -124,6 +164,7 @@ class FakeLlamaServer:
         if not isinstance(inputs, list) or not all(isinstance(t, str) for t in inputs):
             return 400, {"error": {"code": 400, "message": "\"input\" must be a string or a list of strings",
                                    "type": "invalid_request_error"}}
+        model.tasks += 1
         tokens = [count_tokens(t) for t in inputs]
         if any(n > model.window for n in tokens):
             return 400, OVERFLOW_BODY

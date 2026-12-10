@@ -77,23 +77,24 @@ def test_keep_alive_default_is_the_shared_caller_value():
     assert ollama_mod._keep_alive() == "45m"  # v0.2.106: 10m until the hub took over unloading
 
 
-def test_compose_ollama_keep_alive_and_queue():
-    infra = (
-        _REPO_ROOT / "infrastructure" / "docker-compose.yml"
-    ).read_text("utf-8")
-    mcp_compose = (
-        _REPO_ROOT / "claude_mcp_servers" / "compose.yaml"
-    ).read_text("utf-8")
-    for name, text in (("infrastructure", infra), ("compose.yaml", mcp_compose)):
-        assert 'OLLAMA_KEEP_ALIVE: "24h"' not in text, (
-            f"{name}: a stale 24h keep_alive default survived"
-        )
-        assert 'OLLAMA_KEEP_ALIVE: "10m"' in text, (
-            f"{name}: OLLAMA_KEEP_ALIVE must be the 10m default"
-        )
-        assert 'OLLAMA_MAX_QUEUE: "1000"' in text, (
-            f"{name}: OLLAMA_MAX_QUEUE must be >=1000 (owner: never lower)"
-        )
+def test_the_server_side_idle_release_and_one_copy_per_model():
+    """v0.2.111: the local model server is llama-server. The Ollama-era
+    server env (``OLLAMA_KEEP_ALIVE`` 10m backstop, ``OLLAMA_MAX_QUEUE``
+    1000) is superseded by the router preset: every model releases its memory
+    after the callers' fail-safe idle time (``sleep-idle-seconds``, never a
+    24h pin), runs ONE slot (one copy, one FIFO queue — llama-server queues
+    excess requests instead of answering 503 at a cap)."""
+    from vco_lib.local_model_server import preset
+
+    text = preset.PRESET_FILE.read_text("utf-8")
+    assert f"sleep-idle-seconds = {preset.sleep_idle_seconds()}" in text
+    assert preset.sleep_idle_seconds() < 24 * 3600
+    for name in ("infrastructure/docker-compose.yml", "claude_mcp_servers/compose.yaml"):
+        compose = (_REPO_ROOT / name).read_text("utf-8")
+        assert "OLLAMA_KEEP_ALIVE" not in compose and "OLLAMA_MAX_QUEUE" not in compose, name
+        assert "local-models.ini" in compose, f"{name}: the router must read the preset"
+    sections = [s for s in text.split("\n[") if not s.startswith("*]") and "model = " in s]
+    assert sections and all("\nnp = 1\n" in s for s in sections)
 
 
 def test_canonical_env_targets_not_24h():

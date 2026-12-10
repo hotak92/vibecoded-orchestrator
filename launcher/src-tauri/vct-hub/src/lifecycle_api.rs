@@ -649,7 +649,7 @@ mod tests {
         // (name, port, url, mode, container, externally_managed)
         for (name, port, url, mode, container, external) in [
             ("weaviate", 18081u64, "http://localhost:18081/v1/meta", Some("adopted_container"), Some("their_weaviate"), true),
-            ("ollama", 11434, "http://gpu.lan:11434/api/tags", Some("adopted_external"), None, true),
+            ("ollama", 11434, "http://gpu.lan:11434/v1/models", Some("adopted_external"), None, true),
             ("code_embed", 21440, "http://127.0.0.1:21440/health", Some("vco_managed"), Some("vco_code_embed"), false),
             ("model_gateway", 11436, "http://127.0.0.1:11436/health", None, None, false),
         ] {

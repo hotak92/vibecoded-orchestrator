@@ -56,6 +56,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   service are now checked too: an all-zero or NaN/infinite vector is rejected on writes and
   queries. The code-embed container gives a batch 30 s per text instead of 30 s per request, and
   a timeout or connection failure there is reported as the usual 502 with the reason.
+- **VCO's local model container now runs llama.cpp instead of Ollama.** The `vco_ollama` container
+  keeps its name, its port (11435) and its place in the launcher, but runs upstream llama.cpp
+  `llama-server` in router mode, pinned by digest: the CPU build by default, the CUDA build on NVIDIA,
+  the ROCm build on AMD with ROCm, and a new Vulkan overlay for AMD graphics cards without ROCm
+  (the AMD builds are not yet tested on AMD hardware). Every model's settings come from one generated
+  file, `infrastructure/local-models.ini`, built from VCO's model table: embedding models get their
+  full window in one batch, chat models have thinking turned off, and an idle model releases its
+  memory after 45 minutes. The embedding models are read straight from the existing Ollama model
+  store, mounted read-only — the same files, so nothing is downloaded and nothing is re-embedded.
+  Readiness, the "is this model present" check, the launcher's service status and service detection
+  read the server's `/v1/models` list. The health check that can restart the container now judges
+  llama-server's own answers (a model that fails to load, a refused window, a zero vector), unloads
+  models through the server before any restart, and its messages no longer mention Ollama. Before
+  an update downloads the new image it checks that the image fits on the disk, using the image's
+  recorded size when no copy is present yet. Not yet included: downloading the chat models, the
+  existing-install switch-over, and the launcher's Ollama pages, which follow in this release.
 
 ### Fixed
 

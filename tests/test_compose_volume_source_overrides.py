@@ -79,10 +79,15 @@ class ComposeVolumeOverrideTests(unittest.TestCase):
         services = doc["services"]
         for service, (dest, key, resolved) in DEFAULTS.items():
             mounts = config_mounts(services[service], doc.get("volumes") or {})
+            # v0.2.111: the local model server also binds its generated
+            # router preset (read-only config, not data).
+            extra = {"/etc/vco/local-models.ini"} if service == "ollama" else set()
             self.assertEqual(
-                set(mounts), {dest},
+                set(mounts), {dest} | extra,
                 f"{service}: default mount destinations changed",
             )
+            for path in extra:
+                self.assertEqual(mounts[path].kind, "bind")
             m = mounts[dest]
             self.assertEqual(m.kind, "volume")
             self.assertEqual(m.source, resolved)

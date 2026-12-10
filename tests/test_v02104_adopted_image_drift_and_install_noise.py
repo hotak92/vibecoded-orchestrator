@@ -93,7 +93,8 @@ def test_image_drift_is_an_older_version_of_the_same_repository(live, pinned, ex
 
 
 def test_the_pinned_image_is_read_from_the_shipped_compose():
-    assert sa.pinned_image("ollama", REPO) == "docker.io/ollama/ollama:0.40.5"
+    # v0.2.111: the local model server, llama.cpp's CPU build pinned by digest.
+    assert (sa.pinned_image("ollama", REPO) or "").startswith("ghcr.io/ggml-org/llama.cpp:server@sha256:")
     assert (sa.pinned_image("weaviate", REPO) or "").startswith("cr.weaviate.io/semitechnologies/weaviate:")
 
 
@@ -423,7 +424,7 @@ def test_a_rocm_container_is_handed_over_under_the_rocm_overlay_and_image(tmp_pa
     names = [Path(f).name for f in files]
     assert "docker-compose.rocm.yml" in names
     assert "docker-compose.gpu.yml" not in names
-    assert _merged_ollama_image(files).endswith("-rocm")
+    assert _merged_ollama_image(files).startswith("ghcr.io/ggml-org/llama.cpp:server-rocm@")
 
 
 def test_an_nvidia_container_is_still_handed_over_under_the_nvidia_overlay(tmp_path):
@@ -435,7 +436,7 @@ def test_an_nvidia_container_is_still_handed_over_under_the_nvidia_overlay(tmp_p
     names = [Path(f).name for f in files]
     assert "docker-compose.gpu.yml" in names
     assert "docker-compose.rocm.yml" not in names
-    assert not _merged_ollama_image(files).endswith("-rocm")
+    assert _merged_ollama_image(files).startswith("ghcr.io/ggml-org/llama.cpp:server-cuda@")
 
 
 def test_a_cpu_container_is_handed_over_with_no_gpu_overlay(tmp_path):

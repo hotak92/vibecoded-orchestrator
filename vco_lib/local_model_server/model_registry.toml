@@ -119,7 +119,7 @@ batch = 4096
 pooling = "cls"
 embd_normalize = 2
 tier = "kg-text-secondary"
-finalise = "P3: load the reused blob in the router and prove pooling + cosine parity against the Ollama vectors before arctic ships"
+finalise = "P3: the reused Ollama blob does NOT load on llama.cpp b13119 (P2 smoke 2026-12-10: 'invalid gguf type for tokenizer.ggml.precompiled_charsmap'); arctic needs an upstream-loadable GGUF, and since those are different bytes, an owner decision on re-embedding the arctic2_embed slot, before it ships"
 
 # ── Chat models (re-provisioned from Hugging Face; Ollama blobs do not load) ─
 

@@ -90,6 +90,7 @@ __all__ = [
     "classify_exception",
     "models_to_unload",
     "probe_request",
+    "readable_models",
 ]
 
 # Verdicts. The VALUES are the strings the Ollama-era health layer wrote into
@@ -194,7 +195,7 @@ def classify_exception(exc: BaseException) -> tuple[str, str]:
     if isinstance(exc, LocalModelHTTPError):
         if exc.context_overflow:
             return MISCONFIGURED, str(exc)
-        return classify_embed_answer(exc.status_code, _wire_body(str(exc)))
+        return classify_embed_answer(int(exc.status_code or 0), _wire_body(str(exc)))
     if isinstance(exc, MalformedResponseError):
         return UNKNOWN, str(exc)
     if isinstance(exc, LocalModelUnreachable):
@@ -253,6 +254,31 @@ def activity_snapshot(get_json: Callable[[str], Any]) -> Optional[dict[str, Any]
                 slots = None
         snapshot[name] = (status, slots)
     return snapshot
+
+
+def _readable(entry: Mapping[str, Any]) -> bool:
+    """Whether a ``/v1/models`` entry's FILE is there. A llama-server router
+    entry (``owned_by: llamacpp``) carries ``context_length`` only when the
+    router could read the model's GGUF header at start — a preset model whose
+    file is missing is listed without it (verified on build b13119). Any
+    other server lists only the models it has."""
+    if entry.get("owned_by") != "llamacpp":
+        return True
+    length = entry.get("context_length")
+    return isinstance(length, int) and not isinstance(length, bool)
+
+
+def readable_models(payload: Any) -> Optional[frozenset[str]]:
+    """VCO model ids a ``GET /v1/models`` (or ``/models``) body lists AND
+    could read; ``None`` when the body is not a model listing. A served name
+    maps back to VCO's id through the registry; any other id (an Ollama tag)
+    is kept as it is."""
+    from vco_lib.local_model_server.registry import model_id_for_served_name
+
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        return None
+    return frozenset(model_id_for_served_name(e["id"]) for e in _models(payload) if _readable(e))
 
 
 def models_to_unload(payload: Any) -> list[str]:
