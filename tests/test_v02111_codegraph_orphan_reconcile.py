@@ -16,7 +16,6 @@ from types import SimpleNamespace
 from tests.test_v02107_cg3_committed_graph import _Coll, _project, _uid
 from vco_lib import codegraph_path_reconcile as cpr
 from vco_lib import doctor
-from vco_lib import project_config
 from vco_lib import weaviate_helpers
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -385,7 +384,7 @@ def test_explicit_source_cli_purges_the_named_root_only(
     calls = []
     monkeypatch.setattr(csp, "purge_rows_for_project_source", lambda prefix, source: (
         calls.append((prefix, source)) or {"counts": {"P_CodeFunction": 4}, "failures": 0}))
-    monkeypatch.setattr(project_config, "resolve", lambda _root: SimpleNamespace(
+    monkeypatch.setattr("vco_lib.project_config.resolve", lambda _root: SimpleNamespace(
         code_graph_collection_prefix="P"))
     monkeypatch.setattr(csp._cr, "primary_sources_for", lambda _root: {tmp_path.as_posix()})
     assert csp.main([
@@ -408,7 +407,7 @@ def test_explicit_source_cli_never_purges_the_projects_own_root(
     calls = []
     monkeypatch.setattr(csp, "purge_rows_for_project_source", lambda prefix, source: (
         calls.append((prefix, source)) or {"counts": {}, "failures": 0}))
-    monkeypatch.setattr(project_config, "resolve", lambda _root: SimpleNamespace(
+    monkeypatch.setattr("vco_lib.project_config.resolve", lambda _root: SimpleNamespace(
         code_graph_collection_prefix="P"))
     monkeypatch.setattr(csp._cr, "primary_sources_for", lambda _root: {tmp_path.as_posix()})
     csp.main(["--project-root", str(tmp_path), "--source", tmp_path.as_posix(), "--json"])
@@ -424,7 +423,7 @@ def test_explicit_source_cli_never_purges_the_projects_own_root(
 def test_doctor_reports_an_unexpected_source_and_its_exact_fix(tmp_path: Path, monkeypatch) -> None:
     from vco_lib import codegraph_source_purge as csp
 
-    monkeypatch.setattr(project_config, "resolve", lambda _root: SimpleNamespace(
+    monkeypatch.setattr("vco_lib.project_config.resolve", lambda _root: SimpleNamespace(
         code_graph_collection_prefix="P",
         code_graph_extra_paths=(),
     ))
@@ -456,7 +455,7 @@ def test_doctor_reports_an_unexpected_source_and_its_exact_fix(tmp_path: Path, m
 def test_doctor_is_ok_when_every_source_is_an_enabled_root(tmp_path: Path, monkeypatch) -> None:
     from vco_lib import codegraph_source_purge as csp
 
-    monkeypatch.setattr(project_config, "resolve", lambda _root: SimpleNamespace(
+    monkeypatch.setattr("vco_lib.project_config.resolve", lambda _root: SimpleNamespace(
         code_graph_collection_prefix="P",
         code_graph_extra_paths=(SimpleNamespace(path="/srv/extra", enabled=True),),
     ))
@@ -824,7 +823,7 @@ def test_an_explicit_purge_refuses_a_still_enabled_folder_unless_for_disable(
     calls = []
     monkeypatch.setattr(csp, "purge_rows_for_project_source", lambda prefix, source: (
         calls.append(source) or {"counts": {"P_CodeFunction": 2}, "failures": 0}))
-    monkeypatch.setattr(project_config, "resolve", lambda _root: _enabled_cfg(real.as_posix()))
+    monkeypatch.setattr("vco_lib.project_config.resolve", lambda _root: _enabled_cfg(real.as_posix()))
     monkeypatch.setattr(csp._cr, "primary_sources_for", lambda _root: {"/proj"})
     import io
     from contextlib import redirect_stdout
@@ -854,7 +853,7 @@ def test_the_doctor_treats_a_differently_spelled_enabled_folder_as_enabled(
     real.mkdir()
     link = tmp_path / "link_extra"
     link.symlink_to(real, target_is_directory=True)
-    monkeypatch.setattr(project_config, "resolve", lambda _root: _enabled_cfg(link.as_posix()))
+    monkeypatch.setattr("vco_lib.project_config.resolve", lambda _root: _enabled_cfg(link.as_posix()))
     monkeypatch.setattr(csp, "count_rows_by_project_source", lambda _prefix: {
         str(tmp_path): 3, real.as_posix(): 9})
     monkeypatch.setattr(csp._cr, "primary_sources_for", lambda _root: {str(tmp_path)})
