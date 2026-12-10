@@ -29,6 +29,8 @@ one patch point serves both modules.
 CLI (the launcher's Remove/Disable flow calls it — rule A, one home)::
 
     python -m vco_lib.codegraph_source_purge --project-root DIR [--force] --json
+    python -m vco_lib.codegraph_source_purge --project-root DIR --source ROOT \
+        [--for-disable] --json
 """
 
 from __future__ import annotations
@@ -79,6 +81,28 @@ def _posix_form(src: str) -> str:
     A-LOW-1). Every source spelling in this module is compared in this one
     form."""
     return str(src).replace("\\", "/")
+
+
+def source_forms(src: str) -> "set[str]":
+    """Every row form one root can carry: as written and ``Path.resolve()``d,
+    both in :func:`_posix_form` (the analyzer stamps the RESOLVED path, the
+    GUI stores the canonicalised one — a retargeted symlink or a Windows
+    prefix spelling would make an exact string compare miss). Pure."""
+    text = str(src).strip()
+    if not text:
+        return set()
+    return {_posix_form(text)} | {_posix_form(f) for f in _reconcile.primary_sources(Path(text))}
+
+
+def enabled_extra_forms(cfg: object) -> "set[str]":
+    """The :func:`source_forms` of every ENABLED code folder in ``cfg``
+    (a resolved project config) — the one comparison the doctor and the
+    explicit purge share (v0.2.111 L8)."""
+    out: "set[str]" = set()
+    for extra in getattr(cfg, "code_graph_extra_paths", ()) or ():
+        if getattr(extra, "enabled", False):
+            out |= source_forms(str(getattr(extra, "path", "") or ""))
+    return out
 
 
 def prune_orphan_interactions(
@@ -583,6 +607,7 @@ def purge_explicit_sources(
     resolve: Optional[Callable[[str], object]] = None,
     purge: Optional[Callable[[str, str], dict]] = None,
     log: Optional[Callable[[str], None]] = None,
+    for_disable: bool = False,
 ) -> dict[str, dict]:
     """Purge EXACTLY the named ``project_source`` roots (the launcher's
     Disable/Remove, ``vco doctor``'s printed remedy).
@@ -592,6 +617,12 @@ def purge_explicit_sources(
     when they cannot be determined every source is refused (a guess could
     empty the live project). Each refusal is a failure plus a ``SKIP_PREFIX``
     line, so the CLI reports ``refused`` and the launcher keeps the folder row.
+
+    A source that is (after resolve, :func:`source_forms`) a currently
+    ENABLED code folder is refused too, unless ``for_disable`` — set only by
+    the launcher's Disable/Remove, which purges BEFORE it flips the row
+    (v0.2.111 L8: a doctor remedy computed from a differently spelled path
+    must never empty a folder that is still in use).
     """
     if resolve is None:
         from vco_lib import project_config
@@ -620,9 +651,15 @@ def purge_explicit_sources(
         primary = None
     if primary is None:
         return _refuse("the project folder's own row forms are unknown — nothing purged")
+    enabled = set() if for_disable else enabled_extra_forms(cfg)
     for src in wanted:
+        why = ""
         if src in primary:
             why = f"{src} is this project's own folder, not a code folder — kept"
+        elif source_forms(src) & enabled:
+            why = (f"{src} is a code folder that is still enabled — kept "
+                   "(disable or remove it in the launcher to purge its rows)")
+        if why:
             say(f"{SKIP_PREFIX}: {why}")
             outcomes[src] = {"counts": {}, "failures": 1, "error": why}
             continue
@@ -661,13 +698,18 @@ def main(argv: "Optional[list[str]]" = None) -> int:
                         help=("purge EXACTLY this project_source (repeatable). "
                               "An explicit user/doctor remedy; unlike the ordinary "
                               "sweep it does not need a hub 'gone' row"))
+    parser.add_argument("--for-disable", action="store_true",
+                        help=("with --source: the launcher's Disable/Remove, which purges "
+                              "BEFORE it flips the folder row — an enabled folder is "
+                              "otherwise refused"))
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     root = Path(args.project_root)
     state_dir = Path(args.state_dir) if args.state_dir else root / ".claude" / "state"
     lines: list[str] = []
     if args.source:
-        outcomes = purge_explicit_sources(str(root), args.source, log=lines.append)
+        outcomes = purge_explicit_sources(
+            str(root), args.source, log=lines.append, for_disable=args.for_disable)
     else:
         outcomes = purge_gone_extra_paths(
             str(root), state_dir, log=lines.append, force=args.force)

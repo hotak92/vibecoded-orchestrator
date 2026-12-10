@@ -633,3 +633,230 @@ def test_the_head_catchup_hands_its_analyzer_to_the_daily_sweep(
     assert out == "up_to_date"
     assert len(seen) == 1
     assert seen[0][1] == {"analyzer": "/x/analyze.py", "python": "/x/python"}
+
+
+# ── v0.2.111 fix round: H4 (.claude), M3 (subtrees), L8 (enabled purge), L11 ──
+
+
+def _dot_claude_walk(tmp_path: Path):
+    """``_walk_stub`` plus a live ``.claude/hooks/h.py`` and a deleted
+    ``.claude/hooks/gone.py``, both with rows in all five collections."""
+    inst, root, attrs, analyzed = _walk_stub(tmp_path)
+    hook = root / ".claude" / "hooks" / "h.py"
+    hook.parent.mkdir(parents=True)
+    hook.write_text("def h():\n    return 1\n")
+    inst._analyze_python_file = lambda f, _root: analyzed.append(f.relative_to(root).as_posix())
+    src = root.as_posix()
+    for n, (attr, prop) in enumerate(attrs.items()):
+        coll = getattr(inst, attr)
+        coll.seed(_uid(500 + n * 10 + 1), **{prop: ".claude/hooks/h.py", "project_source": src})
+        coll.seed(_uid(500 + n * 10 + 2), **{prop: ".claude/hooks/gone.py", "project_source": src})
+    return inst, root, attrs, analyzed
+
+
+def _snapshot(inst, attrs) -> "dict[str, str]":
+    """uid → path of every seeded row of this root (a delete pops the row)."""
+    return {uid: row[prop] for attr, prop in attrs.items()
+            for uid, row in getattr(inst, attr).rows.items()
+            if row.get("project_source") != "/srv/other"}
+
+
+def _deleted_paths(inst, attrs, snap) -> "set[str]":
+    return {snap[uid] for attr in attrs for uid in getattr(inst, attr).deleted}
+
+
+def test_an_opted_in_primary_walked_with_the_extras_change_argv_keeps_its_claude_rows(
+    tmp_path: Path,
+) -> None:
+    """H4 (LEAVE-ALONE + ACT): the primary+extras re-index argv the launcher
+    builds (``reindex_walk_args`` — `.claude` flag from the project's setting)
+    walks an opted-in user project `.claude`-ON and EXPLICIT: the live hook
+    keeps its rows, only the deleted file's rows go."""
+    module = _load_analyzer()
+    inst, root, attrs, analyzed = _dot_claude_walk(tmp_path)
+    args = module._build_arg_parser().parse_args([
+        str(root), "--project", "Acme", "--json-progress",
+        "--index-dot-claude", "--prune-stale",
+    ])
+    cpr.apply_index_dot_claude(inst, args.index_dot_claude, root, module._resolve_index_dot_claude)
+    assert inst.index_dot_claude is True and inst.index_dot_claude_explicit is True
+    snap = _snapshot(inst, attrs)
+    stats = inst.analyze_repository(root, incremental=False)
+    assert ".claude/hooks/h.py" in analyzed
+    assert _deleted_paths(inst, attrs, snap) == {"src/gone.py", ".claude/hooks/gone.py"}, stats
+
+
+def test_a_walk_without_an_explicit_claude_flag_never_deletes_claude_rows(
+    tmp_path: Path,
+) -> None:
+    """H4 belt and braces (LEAVE-ALONE): a bare / autodetected walk of a user
+    project (no `.claude` flag: the pre-fix extras-change argv, the HEAD
+    catch-up, the resync driver) does not list `.claude`, and still keeps
+    every `.claude` row — a guess is never a licence to delete."""
+    module = _load_analyzer()
+    inst, root, attrs, analyzed = _dot_claude_walk(tmp_path)
+    cpr.apply_index_dot_claude(inst, None, root, module._resolve_index_dot_claude)
+    assert inst.index_dot_claude is False and inst.index_dot_claude_explicit is False
+    snap = _snapshot(inst, attrs)
+    inst.analyze_repository(root, incremental=False)
+    assert not any(p.startswith(".claude/") for p in analyzed)
+    assert _deleted_paths(inst, attrs, snap) == {"src/gone.py"}
+
+
+def test_an_explicit_no_claude_walk_removes_the_claude_rows(tmp_path: Path) -> None:
+    """H4 (ACT): the owner's explicit OFF choice is authoritative — the walk
+    that does not index `.claude` removes its rows."""
+    module = _load_analyzer()
+    inst, root, attrs, _analyzed = _dot_claude_walk(tmp_path)
+    cpr.apply_index_dot_claude(inst, False, root, module._resolve_index_dot_claude)
+    snap = _snapshot(inst, attrs)
+    inst.analyze_repository(root, incremental=False)
+    assert _deleted_paths(inst, attrs, snap) == {
+        "src/gone.py", ".claude/hooks/h.py", ".claude/hooks/gone.py"}
+
+
+def test_the_head_catchup_unscoped_walks_carry_no_claude_flag() -> None:
+    """H4: the catch-up cannot read the launcher's `.claude` setting, so its
+    full / incremental walks pass no flag (the analyzer's autodetect gives
+    the same walk, and its reconcile keeps `.claude` rows). Scoped batches
+    keep the flag — they never reconcile."""
+    from vco_lib import codegraph_head_catchup as chc
+
+    assert chc.UNSCOPED_WALK_DOT_FLAG is None
+    full = chc.build_full_argv("/p", "A", chc.UNSCOPED_WALK_DOT_FLAG)
+    inc = chc.build_incremental_argv("/p", "A", "a" * 40, chc.UNSCOPED_WALK_DOT_FLAG)
+    assert not any("dot-claude" in a for a in full + inc), (full, inc)
+
+
+def test_an_orchestrator_clone_extra_is_synced_and_swept_with_the_same_files(
+    tmp_path: Path,
+) -> None:
+    """H4: an extra that LOOKS like the orchestrator clone (``vco_lib/`` +
+    ``.claude/``) is synced through the shared argv with an explicit
+    ``--no-index-dot-claude`` — so the sync walk lists exactly what the daily
+    ``reconcile_root`` sweep (``index_dot_claude=False``) lists, and no
+    `.claude` row is added by one only to be deleted by the other."""
+    from vco_lib import codegraph_extras_refresh as cer
+
+    module = _load_analyzer()
+    extra = tmp_path / "clone"
+    for rel in ("vco_lib/x.py", ".claude/hooks/h.py", "src/a.py"):
+        p = extra / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x = 1\n")
+    assert module._looks_like_orchestrator_root(extra)
+    args = module._build_arg_parser().parse_args(
+        cer.build_extra_sync_argv(str(extra), "Acme", False, None, str(tmp_path / "proj")))
+    inst = module.CodeGraphAnalyzer.__new__(module.CodeGraphAnalyzer)
+    cpr.apply_index_dot_claude(inst, args.index_dot_claude, extra, module._resolve_index_dot_claude)
+    assert inst.index_dot_claude is False and inst.index_dot_claude_explicit is True
+    sync_walk = {p.relative_to(extra).as_posix() for p in module.list_files_for_reconcile(
+        extra, index_dot_claude=inst.index_dot_claude)}
+    sweep = {p.relative_to(extra).as_posix() for p in module.list_files_for_reconcile(
+        extra, index_dot_claude=False)}
+    assert sync_walk == sweep
+    assert not any(p.startswith(".claude/") for p in sync_walk), sync_walk
+
+
+def test_an_incremental_walk_keeps_the_rows_of_unchanged_files(tmp_path: Path) -> None:
+    """L11 (LEAVE-ALONE): an ``--incremental`` walk that re-parses nothing
+    (no file changed) judges against the PRE-filter discovery — the unchanged
+    file keeps its rows and is not re-embedded; only the vanished file goes."""
+    inst, root, attrs, analyzed = _walk_stub(tmp_path)
+    inst._filter_changed_files = lambda _repo, _files, since_commit=None: []
+    snap = _snapshot(inst, attrs)
+    stats = inst.analyze_repository(root, incremental=True)
+    assert analyzed == []
+    assert stats["path_reconcile_outcomes"] == {root.as_posix(): "ok"}
+    assert _deleted_paths(inst, attrs, snap) == {"src/gone.py"}
+
+
+def test_a_subtree_that_lists_nothing_authorises_no_delete_there(tmp_path: Path) -> None:
+    """M3 (LEAVE-ALONE + ACT): under a non-git root, rows under a nested
+    mount point with nothing mounted (an empty directory) and under an
+    unreadable directory are kept; a deleted file beside live ones and a
+    folder deleted outright are still removed."""
+    import os
+
+    root = _project(tmp_path, files=("src/a.py", "locked/inner/z.py"))
+    (root / "mnt").mkdir()  # the mount point, nothing mounted
+    funcs = _Coll("P_CodeFunction")
+    paths = {
+        1: "src/a.py", 2: "src/gone.py", 3: "mnt/share/b.py",
+        4: "locked/inner/z.py", 5: "old/deleted.py",
+    }
+    for n, p in paths.items():
+        funcs.seed(_uid(n), file_path=p, project_source=root.as_posix())
+    locked = root / "locked"
+    os.chmod(locked, 0)
+    try:
+        res = cpr.reconcile_root_collections(
+            [(funcs, "file_path")], root,
+            lister=lambda _root: {"src/a.py"},  # the unreadable subtree lists nothing
+            committed=lambda _r: (cpr.NOT_GIT, None),
+        )
+    finally:
+        os.chmod(locked, 0o755)
+    assert res.outcome == "ok", res
+    assert set(funcs.deleted) == {_uid(2), _uid(5)}, res
+    assert res.kept_unlistable == 2
+
+
+def _enabled_cfg(*paths: str):
+    return SimpleNamespace(
+        code_graph_collection_prefix="P",
+        code_graph_extra_paths=tuple(SimpleNamespace(path=p, enabled=True) for p in paths),
+    )
+
+
+def test_an_explicit_purge_refuses_a_still_enabled_folder_unless_for_disable(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """L8: the explicit purge compares RESOLVED forms — a symlinked spelling
+    of an enabled code folder is refused (LEAVE-ALONE) unless the launcher's
+    Disable/Remove passes ``--for-disable`` (ACT)."""
+    from vco_lib import codegraph_source_purge as csp
+
+    real = tmp_path / "real_extra"
+    real.mkdir()
+    link = tmp_path / "link_extra"
+    link.symlink_to(real, target_is_directory=True)
+    calls = []
+    monkeypatch.setattr(csp, "purge_rows_for_project_source", lambda prefix, source: (
+        calls.append(source) or {"counts": {"P_CodeFunction": 2}, "failures": 0}))
+    monkeypatch.setattr(project_config, "resolve", lambda _root: _enabled_cfg(real.as_posix()))
+    monkeypatch.setattr(csp._cr, "primary_sources_for", lambda _root: {"/proj"})
+    import io
+    from contextlib import redirect_stdout
+
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        csp.main(["--project-root", "/proj", "--source", link.as_posix(), "--json"])
+    reply = json.loads(buf.getvalue())
+    assert calls == [] and reply["failures"] == 1 and "still enabled" in reply["refused"]
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        csp.main(["--project-root", "/proj", "--source", link.as_posix(),
+                  "--for-disable", "--json"])
+    reply = json.loads(buf.getvalue())
+    assert calls == [link.as_posix()] and reply["refused"] is None
+
+
+def test_the_doctor_treats_a_differently_spelled_enabled_folder_as_enabled(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """L8: rows stamped with the RESOLVED path of an enabled folder whose
+    stored path is a symlink are not polluters — the doctor never prints a
+    purge for a folder in use."""
+    from vco_lib import codegraph_source_purge as csp
+
+    real = tmp_path / "real_extra"
+    real.mkdir()
+    link = tmp_path / "link_extra"
+    link.symlink_to(real, target_is_directory=True)
+    monkeypatch.setattr(project_config, "resolve", lambda _root: _enabled_cfg(link.as_posix()))
+    monkeypatch.setattr(csp, "count_rows_by_project_source", lambda _prefix: {
+        str(tmp_path): 3, real.as_posix(): 9})
+    monkeypatch.setattr(csp._cr, "primary_sources_for", lambda _root: {str(tmp_path)})
+    fn, _scopes = doctor.PROBES["codegraph_source_polluters"]
+    assert [f.status for f in fn(tmp_path, doctor.DoctorResolvers(), {})] == [doctor.STATUS_OK]

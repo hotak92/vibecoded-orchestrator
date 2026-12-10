@@ -55,7 +55,20 @@ The guards that make a delete possible at all (each one tested both ways):
   authorises no delete in that class;
 * a git work tree whose committed tree cannot be read (git cannot run, no
   HEAD, an error) deletes NOTHING (``git_unknown``). A folder that is not a
-  git work tree keeps the disk-only rule.
+  git work tree keeps the disk-only rule;
+* per SUBTREE (v0.2.111 M3): an absent path whose nearest still-existing
+  parent directory (below the root) is empty or cannot be listed — a nested
+  mount point with nothing mounted, a share that went away, a subtree that
+  became unreadable — is kept (:func:`under_unlistable_dir`). A folder that
+  is really deleted is gone from disk and is still judged;
+* ``.claude/**`` rows are judged only when the walk's ``.claude`` choice was
+  passed EXPLICITLY (the launcher's per-project setting, v0.2.111 H4): a
+  root-autodetected value is a guess, never a licence to delete.
+
+Outcome wording: "no longer source" always means absent from the present set
+AND — in a git work tree — no longer committed. A committed file that merely
+left the analyzer's view keeps its rows until the commit removing it is
+caught up (the safe direction).
 
 The root is the PROJECT folder the analyzer walked, never the toplevel of a
 repository it is nested in: the rows' paths are relative to that folder
@@ -114,6 +127,9 @@ class ReconcileResult:
     failures: int = 0
     #: Absent paths kept because HEAD's tree still has them (L-1).
     kept_committed: int = 0
+    #: Absent paths kept because their nearest existing directory is empty
+    #: or unlistable — a nested mount / unreadable subtree (M3).
+    kept_unlistable: int = 0
     unreadable: "list[str]" = field(default_factory=list)
 
     def line(self) -> str:
@@ -122,6 +138,7 @@ class ReconcileResult:
             f"path-reconcile: outcome={self.outcome} rows={self.rows_listed} "
             f"paths={self.distinct_paths} absent={self.absent_paths} "
             f"kept_committed={self.kept_committed} "
+            f"kept_unlistable={self.kept_unlistable} "
             f"deleted={self.deleted} failures={self.failures}{extra}"
         )
 
@@ -229,6 +246,61 @@ def analyzer_file_snapshot(
     return AnalyzerFileSnapshot(paths=paths, fingerprint=fingerprint)
 
 
+def apply_index_dot_claude(
+    analyzer: Any, cli_value: Optional[bool], repo_path: Path,
+    resolve: Callable[[Optional[bool], Path], bool],
+) -> None:
+    """Set an analyzer's `.claude` gate from the CLI tri-state (the analyzer
+    ``main``'s one call; ``resolve`` = its ``_resolve_index_dot_claude``):
+    the resolved value, and whether the CALLER chose it
+    (``index_dot_claude_explicit``, v0.2.111 H4). A root-autodetected value
+    is a guess about a choice that lives in the launcher, so only an explicit
+    one lets :func:`reconcile_walked_roots` judge ``.claude/**`` rows."""
+    analyzer.index_dot_claude = resolve(cli_value, repo_path)
+    analyzer.index_dot_claude_explicit = cli_value is not None
+
+
+def is_dot_claude(rel: str) -> bool:
+    """True for a root-relative POSIX path inside the root's ``.claude/``."""
+    return rel == ".claude" or rel.startswith(".claude/")
+
+
+def under_unlistable_dir(
+    root: Path, rel: str, cache: "Optional[dict[str, bool]]" = None,
+) -> bool:
+    """True when ``rel`` (absent) lies under a directory that still exists
+    below ``root`` but lists NOTHING — empty or unreadable (v0.2.111 M3).
+
+    The nearest existing ancestor is found walking up from the file's
+    parent. An empty one is a nested mount point with nothing mounted (or a
+    share that went away); one that raises on listing is an unreadable
+    subtree. Either way the listing cannot tell deleted code from invisible
+    code, so its rows are kept. When the nearest existing ancestor is the
+    root itself the subtree is really gone (a deleted folder) and the path
+    stays judgeable — the root-level guards cover the root.
+    """
+    memo = cache if cache is not None else {}
+    parts = rel.split("/")[:-1]
+    for depth in range(len(parts), 0, -1):
+        sub = "/".join(parts[:depth])
+        if sub in memo:
+            return memo[sub]
+        directory = root / sub
+        try:
+            if not directory.is_dir():
+                continue
+        except OSError:
+            continue
+        try:
+            with os.scandir(directory) as it:
+                verdict = next(it, None) is None
+        except OSError:
+            verdict = True
+        memo[sub] = verdict
+        return verdict
+    return False
+
+
 def _delete_rows_by_id(
     coll: Any, rows: "list[tuple[str, str]]"
 ) -> "tuple[int, int]":
@@ -259,6 +331,7 @@ def reconcile_core(
     committed: Callable[[Path], "tuple[str, Optional[set[str]]]"] = committed_tree,
     deleter: Callable[[Any, "list[tuple[str, str]]"], "tuple[int, int]"] = _delete_rows_by_id,
     empty_listing: bool = False,
+    leave_alone: Optional[Callable[[str], bool]] = None,
 ) -> ReconcileResult:
     """THE orphan reconcile: indexed paths of ONE root minus its present paths.
 
@@ -277,7 +350,11 @@ def reconcile_core(
     a non-empty index), ``all_paths_missing`` (a moved or replaced root, not
     deleted code) and, per class, an undeterminable cursor (``partial``, never
     "empty"). In a git work tree a path absent from disk but still in HEAD is
-    kept (L-1): the graph follows commits.
+    kept (L-1): the graph follows commits — so a committed file that left the
+    analyzer's view keeps its rows until the deleting commit is caught up. An
+    absent path under an empty/unlistable subdirectory is kept (M3,
+    :func:`under_unlistable_dir`). ``leave_alone(rel)`` rows are never judged
+    (H4: ``.claude/**`` of a walk whose ``.claude`` choice was a guess).
     """
     from vco_lib.codegraph_cursor import CursorUndeterminable, iter_class
 
@@ -306,6 +383,8 @@ def reconcile_core(
                 rel = rel_posix(raw, root)
                 if rel is None:  # outside this root: never judged from here
                     continue
+                if leave_alone is not None and leave_alone(rel):
+                    continue
                 rows.append((str(obj.uuid), rel))
                 indexed.add(rel)
         except CursorUndeterminable:
@@ -326,6 +405,10 @@ def reconcile_core(
         kept = {rel for rel in absent if rel in tracked}
         result.kept_committed = len(kept)
         absent -= kept
+    memo: "dict[str, bool]" = {}
+    hidden = {rel for rel in absent if under_unlistable_dir(root, rel, memo)}
+    result.kept_unlistable = len(hidden)
+    absent -= hidden
     for coll, rows in plan:
         doomed = [(uid, rel) for uid, rel in rows if rel in absent]
         if not doomed:
@@ -369,11 +452,13 @@ def reconcile_root_collections(
     strict: bool = True,
     committed: Callable[[Path], "tuple[str, Optional[set[str]]]"] = committed_tree,
     deleter: Callable[[Any, "list[tuple[str, str]]"], "tuple[int, int]"] = _delete_rows_by_id,
+    leave_alone: Optional[Callable[[str], bool]] = None,
 ) -> ReconcileResult:
     """ONE root through :func:`reconcile_core`, the present set being the
     ANALYZER'S OWN file listing (``lister``): a file that vanished, moved,
-    was renamed or left the analyzer's view loses its rows; unchanged files
-    are never re-embedded. ``strict`` (default) = an extra root; the primary
+    was renamed or left the analyzer's view loses its rows — unless, in a git
+    work tree, it is still committed (kept until the deleting commit is
+    caught up); unchanged files are never re-embedded. ``strict`` (default) = an extra root; the primary
     passes ``False`` so its unstamped legacy rows are judged too.
 
     The listing is taken BEFORE any collection is read: a missing root is
@@ -393,7 +478,7 @@ def reconcile_root_collections(
     return reconcile_core(
         collections, root, present=lambda idx: idx & current,
         sources=primary_sources(root), strict=strict, committed=committed,
-        deleter=deleter, empty_listing=not current,
+        deleter=deleter, empty_listing=not current, leave_alone=leave_alone,
     )
 
 
@@ -408,7 +493,11 @@ def reconcile_walked_roots(
     walk's OWN finders discovered BEFORE the incremental filter, so unchanged
     files are neither re-parsed, re-embedded nor mistaken for deleted ones.
 
-    A language-filtered walk judges nothing (it did not list every file). No
+    A language-filtered walk judges nothing (it did not list every file).
+    ``.claude/**`` rows are judged only when the walk's ``.claude`` flag was
+    EXPLICIT (``analyzer.index_dot_claude_explicit``, v0.2.111 H4): a bare or
+    autodetected run does not know the launcher's per-project choice, and an
+    opted-in project's ``.claude`` rows must never fall to a guess. No
     parser or embedding call happens here. Unreadable/failed collections are
     folded into the analyzer's ``_prune_failures`` (the partial-build
     accounting); a guarded refusal is reported, never counted as a failure
@@ -428,6 +517,7 @@ def reconcile_walked_roots(
         if getattr(analyzer, attr, None) is not None
     ]
     primary_strict = bool(getattr(analyzer, "_strict_source", False))
+    guessed = not bool(getattr(analyzer, "index_dot_claude_explicit", False))
     for n, source_root in enumerate(source_roots):
         key = Path(source_root).as_posix()
         paths = current_paths_by_root.get(key, set())
@@ -435,6 +525,7 @@ def reconcile_walked_roots(
             res = reconcile_root_collections(
                 targets, Path(source_root), lister=lambda _root, p=paths: p,
                 strict=primary_strict or n > 0,  # extras never judge unstamped rows
+                leave_alone=is_dot_claude if guessed else None,
             )
         except Exception as exc:  # noqa: BLE001 — cleanup never wedges the walk
             print(f"⚠️  path-reconcile failed for {key}: {exc}", file=sys.stderr)

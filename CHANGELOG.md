@@ -13,21 +13,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose exact `project_source` is neither the project folder nor an enabled code folder, and prints a
   ready-to-run cleanup command for each one (`… -m vco_lib.codegraph_source_purge --project-root …
   --source … --json`, with this install's own interpreter). The `--source` mode refuses the project's
-  own folder.
+  own folder and any folder that is still enabled (compared after resolving symlinks, like the
+  census), so a remedy can never empty a folder in use; only the launcher's Disable/Remove may purge
+  an enabled folder, which it does just before it switches the folder off.
 
 ### Changed
 
 - **Deleted, moved and renamed code leaves the graph.** One path-set reconciliation covers the project
   and every enabled code folder, git or not, across all five code collections: every whole-folder walk
   ends with it, the daily background sweep and the code-folder refresh run it too. It compares the
-  graph with the analyzer's own file list, removes only paths that are no longer source, leaves other
-  folders and projects untouched, and never re-embeds unchanged files. A missing or unmounted folder,
-  an empty or unreadable file list, or a folder whose every path vanished deletes nothing. Code
+  graph with the analyzer's own file list and removes the paths that are no longer source — in a git
+  repository, unless the file is still committed (its entries go when the commit deleting it is
+  indexed). It leaves other folders and projects untouched and never re-embeds unchanged files. A
+  missing or unmounted folder, an empty or unreadable file list, a folder whose every path vanished,
+  or a subfolder that still exists but lists nothing (an empty mount point, an unreadable directory)
+  deletes nothing there. Entries under `.claude/` are removed only by a walk that was told the
+  project's `.claude` choice: every launcher walk now passes it (the code-folder re-index after an
+  add/disable/enable/remove did not, and would have deleted the `.claude` entries of a project that
+  indexes them), code-folder syncs always say "off", and a walk without the choice keeps them. Code
   folders that are not git repositories are re-indexed when their file list (path, size, modification
   time) changes.
 - **Disable and Remove really remove a code folder from the graph.** The launcher deletes that
   folder's code-graph entries from every code collection before it changes the folder's row, and keeps
-  the folder enabled/present if the deletion fails. Re-enabling re-indexes the folder from scratch;
+  the folder enabled/present if the deletion fails. Disable now asks first, like Remove: its
+  confirmation says the folder's entries are deleted and that re-enabling re-computes every
+  embedding. Re-enabling re-indexes the folder from scratch;
   every add/disable/enable/remove resets the background sweeps' cost stamps. On the project's Overview
   tab each folder has a clearly labelled **Remove code folder** button whose confirmation says only
   graph entries are deleted (files on disk are untouched), and the panel explains that Disable also

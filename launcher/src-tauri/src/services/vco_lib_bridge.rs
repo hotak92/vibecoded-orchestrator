@@ -707,7 +707,9 @@ pub fn codegraph_source_purge(
 }
 
 /// Purge ONE explicitly named source before a Disable/Remove mutation. Rule A:
-/// the same Python CLI and exact-source deletion as the background sweep.
+/// the same Python CLI and exact-source deletion as the background sweep;
+/// `--for-disable` marks the Disable/Remove caller (the only one allowed to
+/// purge a folder that is still enabled).
 pub fn codegraph_source_purge_source(
     root: Option<&Path>,
     project_folder: &str,
@@ -730,7 +732,10 @@ fn codegraph_source_purge_impl(
         .arg("--force")
         .arg("--json");
     if let Some(source) = source {
-        cmd.arg("--source").arg(source);
+        // `--for-disable`: this purge runs BEFORE the Disable/Remove flips the
+        // row, so the folder is still enabled; without the flag the CLI refuses
+        // an enabled folder (v0.2.111 L8 — the doctor's remedy never passes it).
+        cmd.arg("--source").arg(source).arg("--for-disable");
     }
     let folder = Path::new(project_folder);
     let done = run_vco_lib_collect(cmd, &python, root, folder, "", VCO_LIB_PURGE_TIMEOUT)?;

@@ -32,6 +32,7 @@
   // v0.2.102 W6-AA: user-visible wording ("Add code folder") lives in one home.
   import {
     CODE_FOLDER,
+    disableConfirm,
     disabledTitle,
     purgedToast,
     reenabledTitle,
@@ -375,6 +376,9 @@
   async function clickToggleEnabled(row: ExtraPath) {
     if (rowBusy[row.path]) return;
     const newEnabled = !row.enabled;
+    // v0.2.111 M4: Disable deletes the folder's embeddings — confirm first,
+    // like Remove. Enabling needs no confirm (it only adds).
+    if (!newEnabled && !confirm(disableConfirm(row.path))) return;
     setRowBusy(row.path, true);
     try {
       await setExtraPathEnabled(projectId, row.path, newEnabled);

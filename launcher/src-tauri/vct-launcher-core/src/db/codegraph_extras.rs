@@ -395,6 +395,10 @@ pub fn extra_path_sync_args(
         // analyzer must never delete a row it cannot prove is this path's
         // (a legacy row with an empty `project_source` is the primary's).
         "--as-extra-path".to_string(),
+        // v0.2.111 H4: an extra never indexes its own `.claude/` — explicit,
+        // so the analyzer's orchestrator-clone autodetect cannot add rows the
+        // multi-root walk and the daily sweep (both `.claude` OFF) delete.
+        "--no-index-dot-claude".to_string(),
     ];
     if let Some(root) = primary_root.filter(|r| !r.is_empty()) {
         args.push("--primary-root".to_string());

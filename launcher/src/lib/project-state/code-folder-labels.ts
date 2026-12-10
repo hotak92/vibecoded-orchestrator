@@ -71,6 +71,19 @@ export function removeConfirm(path: string): string {
   );
 }
 
+/** v0.2.111 M4: the confirm() text before DISABLING a folder. Disable deletes
+ *  every code-graph entry of the folder (embeddings are costly to rebuild),
+ *  so it says so and names the re-embed cost of re-enabling. */
+export function disableConfirm(path: string): string {
+  return (
+    `Disable code folder '${path}'?\n\n` +
+    "This folder's code-graph entries will be deleted from every code " +
+    'collection. Files on disk are untouched. Re-enabling re-indexes the ' +
+    'folder and re-computes every embedding, which can take a long time ' +
+    'on a large folder.'
+  );
+}
+
 /** v0.2.105: the success toast after Remove / Disable. The removed-extras
  *  purge deletes rows only when the hub positively knows the folder was
  *  removed or disabled; when it could not (or only partly), the toast says

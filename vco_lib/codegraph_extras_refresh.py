@@ -102,7 +102,12 @@ def build_extra_sync_argv(
     """
     # --as-extra-path: the analyzer's repo_path IS an extra path here, so its
     # deletes must never judge a row it cannot prove is this path's (v0.2.100).
-    argv = [path, "--project", prefix, "--json-progress", "--as-extra-path"]
+    # --no-index-dot-claude (v0.2.111 H4): an extra never indexes its own
+    # `.claude/` — explicit, so an orchestrator-clone extra is not walked
+    # `.claude`-ON by the analyzer's autodetect and then swept OFF by the
+    # multi-root walk / `reconcile_root` (add-then-delete churn).
+    argv = [path, "--project", prefix, "--json-progress", "--as-extra-path",
+            "--no-index-dot-claude"]
     if primary_root:
         argv += ["--primary-root", primary_root]
     if incremental:

@@ -1426,6 +1426,7 @@ class CodeGraphAnalyzer:
         # root-autodetect). Read by every `_find_*_files` via
         # `_ignore_dirs_for(lang, self.index_dot_claude)`.
         self.index_dot_claude: bool = False
+        self.index_dot_claude_explicit: bool = False  # v0.2.111 H4: see _path_rec.apply_index_dot_claude
 
         # v0.2.92 — EXTRACTOR-GENERATION force re-walk: bypass the per-FILE
         # gate in `_get_existing_module` ONLY, leaving every per-object gate
@@ -6587,9 +6588,7 @@ def main():
     # wins (the launcher always passes one); a bare run falls back to
     # root-autodetect so the orchestrator clone still indexes its own
     # `.claude/` while user projects exclude the generated tooling.
-    analyzer.index_dot_claude = _resolve_index_dot_claude(
-        args.index_dot_claude, repo_path
-    )
+    _path_rec.apply_index_dot_claude(analyzer, args.index_dot_claude, repo_path, _resolve_index_dot_claude)
     # v0.2.92: CLI flag OR its env transport (ONE resolver, in vco_lib).
     analyzer.force_rewalk = _extractor_gen.resolve_force_rewalk(args.force_rewalk) or _cem_plan.rewalk or args.revision_heal  # a fill visits every row
     analyzer.revision_heal = bool(args.revision_heal)  # the listed files all own owed rows

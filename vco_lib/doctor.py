@@ -4972,11 +4972,10 @@ def probe_codegraph_source_polluters(folder: Path, res: DoctorResolvers, ctx: di
         if primary is None:
             return [Finding(probe="codegraph_source_polluters", status=STATUS_UNKNOWN,
                             summary="the primary project_source forms could not be determined")]
-        enabled = {
-            csp._posix_form(str(getattr(extra, "path", "") or ""))
-            for extra in getattr(cfg, "code_graph_extra_paths", ())
-            if getattr(extra, "enabled", False)
-        }
+        # Resolved forms on both sides (v0.2.111 L8): the analyzer stamps
+        # `Path.resolve()`, so a symlinked or differently spelled enabled
+        # folder is still an enabled root, never a polluter.
+        enabled = csp.enabled_extra_forms(cfg)
         counts = csp.count_rows_by_project_source(prefix)
     except Exception as exc:  # noqa: BLE001 — unknown is never a false all-clear
         return [Finding(probe="codegraph_source_polluters", status=STATUS_UNKNOWN,
@@ -4984,10 +4983,10 @@ def probe_codegraph_source_polluters(folder: Path, res: DoctorResolvers, ctx: di
     if counts is None:
         return [Finding(probe="codegraph_source_polluters", status=STATUS_UNKNOWN,
                         summary="code-graph source census could not list every collection")]
-    allowed = set(primary) | enabled
+    allowed = {csp._posix_form(f) for f in primary} | enabled
     polluters = {
         source: count for source, count in counts.items()
-        if source and source not in allowed and count > 0
+        if source and count > 0 and not (csp.source_forms(source) & allowed)
     }
     if not polluters:
         return [Finding(probe="codegraph_source_polluters", status=STATUS_OK,

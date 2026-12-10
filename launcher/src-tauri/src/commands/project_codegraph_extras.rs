@@ -904,6 +904,42 @@ pub async fn sync_project_codegraph_extra_path(
 
 // ─── Reindex (project repo + all enabled extras in one shot) ────────────
 
+/// The analyzer argv (after the script) of the primary + extras re-index:
+/// the project folder first, every enabled extra as `--extra-path`, the
+/// project's resolved `.claude` flag, then `--prune-stale` when asked.
+///
+/// v0.2.111 H4: the `.claude` flag was missing here, so the analyzer
+/// autodetected OFF for a user project and the walk-end orphan reconcile
+/// deleted every `.claude` row of a project that had opted in — at every
+/// add / enable / disable / remove of a code folder. `dot_flag` comes from
+/// `codegraph_settings::index_dot_claude_arg` (None = setting unreadable →
+/// no flag → the analyzer leaves `.claude` rows alone).
+pub(crate) fn reindex_walk_args(
+    folder: &str,
+    prefix: &str,
+    extras: &[String],
+    prune_stale: bool,
+    dot_flag: Option<&str>,
+) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        folder.to_string(),
+        "--project".to_string(),
+        prefix.to_string(),
+        "--json-progress".to_string(),
+    ];
+    for path in extras {
+        args.push("--extra-path".to_string());
+        args.push(path.clone());
+    }
+    if let Some(flag) = dot_flag {
+        args.push(flag.to_string());
+    }
+    if prune_stale {
+        args.push("--prune-stale".to_string());
+    }
+    args
+}
+
 /// Re-analyze the project's own repo PLUS every enabled extra in a
 /// SINGLE analyzer invocation. Used after add / remove / enabled-
 /// toggle so the prune-stale sweep sees the full union of visited
@@ -962,22 +998,14 @@ pub async fn reindex_project_codegraph_after_extras_change(
     .await
     .map_err(|e| format!("overlap check: {}", e))??;
 
-    // Build args: primary path first, then every --extra-path entry.
-    let mut args: Vec<String> = vec![
-        project.folder_path.clone(),
-        "--project".to_string(),
-        prefix.clone(),
-        "--json-progress".to_string(),
-    ];
+    // Build args: primary path first, then every --extra-path entry, plus
+    // the project's resolved `.claude` flag (v0.2.111 H4).
+    let extra_list: Vec<String> = extras.iter().map(|e| e.path.clone()).collect();
+    let dot_flag =
+        crate::commands::codegraph_settings::index_dot_claude_arg(&db, &project_id);
+    let args = reindex_walk_args(&project.folder_path, &prefix, &extra_list, prune_stale, dot_flag);
     let mut paths: Vec<String> = vec![project.folder_path.clone()];
-    for e in &extras {
-        args.push("--extra-path".to_string());
-        args.push(e.path.clone());
-        paths.push(e.path.clone());
-    }
-    if prune_stale {
-        args.push("--prune-stale".to_string());
-    }
+    paths.extend(extra_list.iter().cloned());
 
     // v0.2.105: Remove / Disable → purge the rows of the folders the hub
     // POSITIVELY reports removed or disabled, BEFORE the walk (the scoped
@@ -1567,6 +1595,27 @@ mod tests {
         assert!(err.contains("empty"), "got: {}", err);
         let err = canonicalise_for_storage("   ").unwrap_err();
         assert!(err.contains("empty"), "got: {}", err);
+    }
+
+    // ─── v0.2.111 H4: the re-index carries the project's `.claude` flag ──
+
+    #[test]
+    fn reindex_walk_args_carry_the_projects_dot_claude_flag() {
+        let extras = vec!["/srv/clone".to_string()];
+        let on = reindex_walk_args("/p", "Acme", &extras, true, Some("--index-dot-claude"));
+        assert_eq!(
+            on,
+            vec![
+                "/p", "--project", "Acme", "--json-progress", "--extra-path", "/srv/clone",
+                "--index-dot-claude", "--prune-stale",
+            ]
+        );
+        let off = reindex_walk_args("/p", "Acme", &extras, false, Some("--no-index-dot-claude"));
+        assert!(off.iter().any(|a| a == "--no-index-dot-claude"), "{off:?}");
+        assert!(!off.iter().any(|a| a == "--prune-stale"), "{off:?}");
+        // Setting unreadable → no flag at all (the analyzer keeps `.claude` rows).
+        let none = reindex_walk_args("/p", "Acme", &extras, false, None);
+        assert!(!none.iter().any(|a| a.contains("dot-claude")), "{none:?}");
     }
 
     // ─── v0.2.103: walk single-flight claim ──────────────────────────────

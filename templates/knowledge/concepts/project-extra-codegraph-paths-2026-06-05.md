@@ -128,16 +128,24 @@ commits, so an extra folder is re-indexed by its own HEAD moves.
   mutates the launcher row only when every delete succeeded; failure leaves the
   row enabled/present. A background sweep handles older/manual DB changes, and
   the doctor's exact source census prints an explicit `--source` remedy for
-  leftovers (`--source` refuses the project's own folder). Disable clears the
-  old commit baseline; re-enable re-indexes.
+  leftovers (`--source` refuses the project's own folder, and any still-enabled
+  folder — compared in resolved form — unless the launcher's Disable/Remove
+  passes `--for-disable`). Disable asks first (its confirmation names the
+  re-embed cost), clears the old commit baseline; re-enable re-indexes.
 - Since v0.2.111 `vco_lib.codegraph_path_reconcile` is the ONE orphan core for
   every root and all five code collections (`reconcile_core`: indexed paths
   of one root minus its present paths). Whole-root walks reconcile their own
   discovered files; the HEAD catch-up's daily sweep and the extras refresh use
   the analyzer's `--list-files` mode (the primary is listed WITH `.claude`, a
   superset, because the per-project `.claude` choice lives in the launcher).
-  Missing/unreadable roots, zero/undeterminable listings and all-missing path
-  sets delete nothing. Unchanged files are not parsed or re-embedded.
+  Missing/unreadable roots, zero/undeterminable listings, all-missing path
+  sets and subfolders that exist but list nothing (empty mount point,
+  unreadable directory) delete nothing; in a git root a still-committed file
+  keeps its rows. `.claude/**` rows are judged only by a walk given an
+  EXPLICIT `.claude` flag — every launcher walk passes the project's setting,
+  extra syncs pass `--no-index-dot-claude`, and a flagless walk (HEAD
+  catch-up, resync driver, bare CLI) keeps them. Unchanged files are not
+  parsed or re-embedded.
 - Filtered (narrowed) reads cannot use the cursor (Weaviate refuses `after`
   with `where`) and must keep `offset + limit` within QUERY_MAXIMUM_RESULTS
   (10,000): `codegraph_resync._fetch_narrowed_rows` stays inside that window

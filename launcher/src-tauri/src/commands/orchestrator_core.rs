@@ -491,6 +491,10 @@ pub async fn code_graph_reanalyze_current(
         .arg(&identity)
         .arg("--incremental")
         .arg("--prune-stale");
+    // v0.2.111 H4: the project's `.claude` choice, explicit (the ONE helper).
+    if let Some(flag) = crate::commands::codegraph_settings::index_dot_claude_arg(&db, &project_id) {
+        cmd.arg(flag);
+    }
 
     let started = std::time::Instant::now();
     let output = cmd
@@ -549,6 +553,10 @@ pub async fn code_graph_prune_stale(
         .arg("--project")
         .arg(&identity)
         .arg("--prune-stale");
+    // v0.2.111 H4: the project's `.claude` choice, explicit (the ONE helper).
+    if let Some(flag) = crate::commands::codegraph_settings::index_dot_claude_arg(&db, &project_id) {
+        cmd.arg(flag);
+    }
 
     let started = std::time::Instant::now();
     let output = cmd
