@@ -547,7 +547,13 @@ function Get-VcoRouteDocKind {
     $abs = $Path.Replace('\', '/')
     $rootFwd = $root.Replace('\', '/')
     $rel = ""
-    if ($abs.StartsWith($rootFwd + '/', [StringComparison]::Ordinal)) {
+    # The project-root prefix is compared the way the filesystem compares
+    # names: case-insensitively on Windows (`c:\proj` and `C:\Proj` are one
+    # folder; `vco_lib.dev_doc_index.project_rel` agrees there), exactly on
+    # every other OS. Same rule as Find-VcoProjectRoot (_lib/project-root.ps1).
+    # The folder / exclude matching below stays case-exact (the table's rule).
+    $rootCmp = if ($IsWindows -or $env:OS -eq 'Windows_NT') { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+    if ($abs.StartsWith($rootFwd + '/', $rootCmp)) {
         $rel = $abs.Substring($rootFwd.Length + 1)
     }
     $leaf = $abs.Substring($abs.LastIndexOf('/') + 1)

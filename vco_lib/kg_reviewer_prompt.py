@@ -845,13 +845,16 @@ not configuration. Edits elsewhere are blocked and reverted.
     newer file you read) makes a document or node obsolete - a plan that was
     replaced, a handoff that was picked up, a design another one superseded -
     archive it: after your run the backend moves it into the archive/
-    subfolder of its own folder, it leaves the search index, and the move is
-    committed for the user to see. You cannot move files: put one line per
-    file in your final answer, exactly
+    subfolder of its own folder and it leaves the search index. Every
+    request and its outcome is reported to the user's session; a move of a
+    file git tracks is also committed, while a file git does not track is
+    moved without a commit (git cannot show it). You cannot move files: put
+    one line per file in your final answer, exactly
     ARCHIVE: <project-relative path> | superseded by: <path or commit>
     For {knowledge}/ nodes: prefer updating the node (rules 8 and 10);
     archive it only when it is superseded; ask for deletion only when a
-    named successor node already holds every still-valid fact of it:
+    named successor node already holds every still-valid fact of it (only
+    a node git tracks can be deleted; archive any other):
     DELETE: knowledge/<path>.md | successor: knowledge/<path>.md
     Never archive or delete a LOCKED node (rule 11), a file you did not read
     in full, or anything you are not sure is superseded. Requests are

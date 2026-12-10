@@ -884,13 +884,22 @@ def archive_superseded(root: Path, snap: Any, stdout: str, commit: Any,
         directives = _archive.parse_directives(str(result.get("result") or ""))
         if not directives:
             return None
-        outcome = _archive.execute(root, directives,
-                                   dirty_before=snap.dirty_before,
-                                   run_started=started, log=log)
+        # The commit check runs BEFORE any tracked file is touched (a blocked
+        # commit leaves nothing staged), and once more before committing.
+        outcome = _archive.execute(
+            root, directives, dirty_before=snap.dirty_before,
+            run_started=started, log=log,
+            commit_block=lambda paths: _guard.commit_block_reason(snap, paths, True))
         block = (_guard.commit_block_reason(snap, outcome.staged, True)
                  if outcome.staged else None)
         _archive.commit(root, outcome, block=block, short=commit.short,
                         subject=commit.subject, model=model, log=log)
+        # Every request's outcome reaches the session once (the reviewer's
+        # alert row, `_pending.surface` below in `run`), and the
+        # session-start line until then.
+        _pending.record_archive_events(
+            root, outcome.events({d.rel: d.action for d in directives}),
+            short=commit.short)
         touched = outcome.touched()
         if touched and resync is not None:
             resync(touched)

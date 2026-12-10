@@ -15,11 +15,14 @@ Development collection, which ``hybrid_search`` does read).
 What this module still owns, now fed by that sync: the per-document KG
 SUMMARY NODE for a long document (one that does not fit in one chunk) —
 
-1. a 2-3 sentence summary from the machine's generation model,
+1. a 2-3 sentence summary from the shared summary ladder
+   (``summary_backends.call_llm``; no summary -> no node written),
 2. a node under ``knowledge/{research,concepts,tools}/`` (by the document's
    first ``documents/<type>/`` folder: ``paper``, ``reference``, else a
    guide), linked to the most related existing nodes,
-3. a backlink in each of those nodes.
+3. a backlink in each of those nodes — never in a locked, ``scope:
+   shared`` or curated (shipped) node; a locked summary node is not
+   refreshed either.
 
 The node's generated part sits between ``<!-- vco-document-summary -->``
 markers and is the only part a later refresh rewrites; a file at that path
@@ -185,7 +188,6 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from vco_lib.weaviate_helpers import weaviate_url_default  # noqa: E402 - must follow the sys.path bootstrap above that makes this module importable
 
 WEAVIATE_URL = weaviate_url_default()
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11435")
 
 DOCUMENTS_ROOT = PROJECT_ROOT / "documents"
 KNOWLEDGE_ROOT = PROJECT_ROOT / "knowledge"
@@ -202,48 +204,27 @@ _TYPE_FOLDERS = {
 _DEFAULT_TYPE_FOLDER = ("tools", "tool")
 
 
-def generate_document_summary(server, title: str, content: str) -> str:
-    """
-    Generate a concise summary using Ollama
+def generate_document_summary(server, title: str, content: str) -> Optional[str]:
+    """A 2-3 sentence summary of the document, or ``None`` when no tier of
+    the shared summary ladder answered.
 
-    Returns summary (2-3 sentences)
-    """
-    # v0.2.102 W4-G: the ONE generate-body builder owns the load-time
-    # options (shared num_ctx → one resident copy of the model across
-    # every VCO caller) and the shared keep_alive policy. The MODEL is the
-    # machine's generation model as the KG-summary ladder resolves it
-    # (`summary_backends.OLLAMA_DEFAULT_MODEL`, `KG_SUMMARY_OLLAMA_MODEL`
-    # overrides) — never a second, hard-coded model resident beside it.
-    # Imported OUTSIDE the best-effort try below: a missing vco_lib or
-    # ladder is a broken install and must fail loudly, not degrade to the
-    # default summary. The ladder ships beside this script in every bundle.
+    v0.2.111 (round-2 L2-M4): the summary goes through the ONE summary home,
+    ``summary_backends.call_llm`` — the same ladder ``generate-kg-summary.py``
+    uses (claude CLI, cloud vendor tiers, the local runtime with its VRAM /
+    code-graph-walk guard and the user's "local summary model off" switch,
+    then the opt-in API tiers). The direct ``/api/generate`` post this used
+    before bypassed the ladder and fell back to a placeholder sentence on any
+    failure; now a failure is ``None`` and the caller writes no node, so a
+    summary node never carries a placeholder. ``server`` is unused (kept for
+    the caller's signature).
+
+    ``summary_backends`` is imported OUTSIDE the soft-fail below: it ships
+    beside this script in every bundle, so a failed import is a broken
+    install and must fail loudly."""
     import summary_backends as _sb  # pyright: ignore[reportMissingImports]
-    from vco_lib.ollama_generate import generate_request_body
 
-    # v0.2.103 R2 (L-5): this direct Ollama post used to bypass the local
-    # tier's VRAM / code-graph-walk guard entirely — the same OOM path the
-    # guard exists to close. Deferred (walk active, model not resident and
-    # free VRAM below the model-derived floor) → the generic fallback
-    # summary, same as any other generation failure here.
-    # v0.2.106: the user turned the local summary model off — it was never
-    # pulled, so do not ask Ollama for it.
-    if _sb.local_summary_model_off():
-        return f"Document about {title}"
-    try:
-        if _sb._ollama_local_deferred() is not None:
-            print("  ⚠️  Local model deferred (VRAM / code-graph walk) — "
-                  "using the default summary")
-            return f"Document about {title}"
-    except Exception:
-        pass  # a failed guard probe must not break document processing
-
-    try:
-        import requests
-
-        # Use first 3000 characters for summary
-        sample = content[:3000]
-
-        prompt = f"""Summarize this document in 2-3 clear sentences. Focus on the main topic and key insights.
+    sample = content[:3000]
+    prompt = f"""Summarize this document in 2-3 clear sentences. Focus on the main topic and key insights.
 
 Document Title: {title}
 
@@ -251,27 +232,14 @@ Content:
 {sample}
 
 Summary:"""
-
-        response = requests.post(
-            f"{OLLAMA_URL}/api/generate",
-            json=generate_request_body(
-                _sb.OLLAMA_DEFAULT_MODEL,
-                prompt=prompt,
-                options={"temperature": 0.3, "num_predict": 150},
-            ),
-            timeout=30
-        )
-
-        if response.status_code == 200:
-            summary = response.json()["response"].strip()
-            return summary
-        else:
-            print("  ⚠️  Failed to generate summary, using default")
-            return f"Document about {title}"
-
-    except Exception as e:
-        print(f"  ⚠️  Summary generation failed: {e}")
-        return f"Document about {title}"
+    try:
+        text = _sb.call_llm(prompt, label="document-summary")
+    except Exception as e:  # noqa: BLE001 - no tier answered: no summary node
+        print(f"  ⚠️  Document summary not generated ({e}) - no summary node "
+              f"written or refreshed for '{title}'")
+        return None
+    text = (text or "").strip()
+    return text or None
 
 
 def find_relevant_nodes(
@@ -366,6 +334,10 @@ def create_knowledge_node(
             print(f"  ⊘ {node_path.name}: an existing node without the summary "
                   "markers — not overwritten")
             return None
+        locked = _lock_reason(current)
+        if locked:
+            print(f"  ⊘ {node_path.name}: locked node ({locked}) — not refreshed")
+            return None
         head, rest = current.split(SUMMARY_BEGIN, 1)
         _old, tail = rest.split(SUMMARY_END, 1)
         updated = head + block + tail
@@ -410,10 +382,72 @@ def _node_title(content: str) -> Optional[str]:
     return None
 
 
+def _lock_reason(text: str) -> Optional[str]:
+    """Why a node is LOCKED (``None`` = not), by the KG reviewer's one lock
+    rule (``vco_lib.kg_reviewer_guard.text_lock_reason``: locked tags, types,
+    statuses and body markers, ``vco_lib/kg_reviewer_config.toml``)."""
+    from vco_lib.kg_reviewer_guard import text_lock_reason
+
+    return text_lock_reason(text)
+
+
+def _is_shared_scope(text: str) -> bool:
+    """True when the node declares ``scope: shared`` (its rows live in the
+    cross-project shared collection — not this sync's to edit)."""
+    if not text.startswith("---"):
+        return False
+    front = text.split("\n---", 1)[0]
+    return re.search(r"(?mi)^scope:\s*['\"]?shared['\"]?\s*$", front) is not None
+
+
+def _curated_rels(knowledge_root: Path) -> "Optional[set]":
+    """The knowledge-relative paths of VCO's curated (shipped) nodes, from
+    the shipped provenance registry ``templates/knowledge/.curated_hashes.json``
+    (``vco_lib.knowledge_residue.load_curated_registry``); ``None`` when it
+    cannot be read. ``knowledge_root`` is unused (kept for symmetry)."""
+    from vco_lib import knowledge_residue as _kr
+
+    root = _resolve_orchestrator_root()
+    if root is None:
+        return None
+    registry = _kr.load_curated_registry(
+        root / "templates" / "knowledge" / _kr.REGISTRY_BASENAME)
+    return set(registry) if registry is not None else None
+
+
+def backlink_refusal(node_file: Path, content: str, knowledge_root: Path,
+                     curated: "Optional[set]") -> Optional[str]:
+    """Why ``node_file`` must not get a backlink (``None`` = it may):
+    a LOCKED node, a ``scope: shared`` node, or a curated node VCO ships
+    (on the orchestrator root a backlink would make it "modified"). With
+    the curated registry unreadable (``curated is None``) no node is
+    provably not curated, so every node is refused."""
+    locked = _lock_reason(content)
+    if locked:
+        return f"locked ({locked})"
+    if _is_shared_scope(content):
+        return "scope: shared"
+    if curated is None:
+        return "the curated-node registry cannot be read"
+    try:
+        rel = node_file.relative_to(knowledge_root).as_posix()
+    except ValueError:
+        return "outside knowledge/"
+    if rel in curated:
+        return "a curated node VCO ships"
+    return None
+
+
 def update_linked_nodes(relevant_titles: List[str], new_node_title: str,
-                        knowledge_root: Path = KNOWLEDGE_ROOT) -> List[Path]:
+                        knowledge_root: Path = KNOWLEDGE_ROOT,
+                        curated: "Optional[set] | bool" = True) -> List[Path]:
     """Add a backlink to the new summary node in each related node; returns
-    the nodes changed (the caller re-syncs them)."""
+    the nodes changed (the caller re-syncs them). A node
+    :func:`backlink_refusal` refuses is left untouched. ``curated`` is a
+    test seam (``True`` = read the shipped registry)."""
+    if curated is True:
+        curated = _curated_rels(knowledge_root)
+    curated_set = curated if isinstance(curated, set) else None
     changed: List[Path] = []
     wanted = set(relevant_titles)
     for node_file in sorted(knowledge_root.rglob("*.md")):
@@ -428,6 +462,10 @@ def update_linked_nodes(relevant_titles: List[str], new_node_title: str,
             continue
         wanted.discard(title)
         if f"[[{new_node_title}]]" in content or f"::{new_node_title}]]" in content:
+            continue
+        refused = backlink_refusal(node_file, content, knowledge_root, curated_set)
+        if refused:
+            print(f"  ⊘ No backlink in {title}: {refused}")
             continue
         line = f"- [[{new_node_title}]] - Related document"
         if "## Related Documents" in content:
@@ -446,9 +484,13 @@ def refresh_summary_node(server, *, kg_collection: str, title: str,
                          knowledge_root: Path = KNOWLEDGE_ROOT) -> List[Path]:
     """The unified sync's hook for a long ``documents/`` file whose rows
     were just written: summary, node, backlinks. Returns every node written
-    (the caller syncs them into the KG)."""
+    (the caller syncs them into the KG). Nothing is written when the
+    summary ladder gave no summary, the node is locked, or (per backlink)
+    the related node is locked, shared or curated."""
     document_type = document_type_for(rel_path)
     summary = generate_document_summary(server, title, content)
+    if summary is None:
+        return []  # no tier answered: no node is created or refreshed
     relevant = find_relevant_nodes(server, kg_collection, title, content)
     node = create_knowledge_node(title, summary, rel_path, document_type,
                                  relevant, chunk_count, knowledge_root)

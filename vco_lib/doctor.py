@@ -5273,7 +5273,8 @@ PROBES: dict = {
     "claude_code_version": (probe_claude_code_version, (SCOPE_FULL,)),
     # v0.2.111 (context-index lane): full-only, one GET /v1/schema. Names the
     # retired `DocumentChunks` class (process_documents' old target) when it
-    # exists, with the exact delete command — never drops it. No registered
+    # exists AND has that script's schema, with the exact delete command —
+    # never drops it; a foreign class of that name gets no command. No registered
     # condition (only the user's choice clears it), so never at boot.
     "legacy_document_chunks": (probe_legacy_document_chunks, (SCOPE_FULL,)),
 }

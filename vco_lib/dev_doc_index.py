@@ -50,6 +50,27 @@ Archived files (:mod:`vco_lib.kg_node_status`: an ``archive`` /
 ``archived`` / ``deprecated`` / ``superseded``) are not indexed in any
 folder, and their rows are removed — the same predicate the KG uses.
 
+The renamed docs folder (``DEV_DOCS_ROOT``)
+-----------------------------------------
+``DEV_DOCS_ROOT`` renames ``docs/`` (a relative folder, or an absolute one
+outside the project). Its source of truth is PERSISTED: the project's
+Claude Code settings ``env`` (``.claude/settings.json``, overlaid by
+``.claude/settings.local.json`` — :func:`vco_lib.claude_settings_env.read_settings_env`,
+the one reader). Every caller reads that same value: the sync and the
+orphan sweep read the files themselves (:func:`effective_env`,
+:func:`resolve_docs_root`), so a launcher update, an install or a terminal
+``kg-sync --all`` sees the same folder as a Claude Code session; the edit
+hooks receive it in their environment, which Claude Code fills from that
+same ``env`` block.
+
+A value set only in a process's environment still steers what THAT run
+indexes (the v0.2.70 behaviour), but it is not the project's persisted
+choice — so when it differs from the persisted value, or a settings file
+cannot be read, the orphan sweep is not positively resolved and deletes
+nothing (:func:`resolve_docs_root`; the sync logs one line). Without that
+rule a run that lacked the variable treated ``docs/`` as the root and
+deleted every row of the renamed folder.
+
 Readers (rule B of the repo's A>B>C rule)
 -----------------------------------------
 * the sync script (``templates/scripts/sync_knowledge_graph.py``) imports
@@ -145,6 +166,85 @@ def _posix(rel: str) -> str:
     return text
 
 
+#: The env var that renames ``docs/`` (the ``docs`` root's override).
+DOCS_ROOT_ENV = "DEV_DOCS_ROOT"
+
+
+@dataclass(frozen=True)
+class DocsRootResolution:
+    """What :func:`resolve_docs_root` decided."""
+
+    #: the docs folder (POSIX; relative or absolute), ``None`` when it is
+    #: not positively resolved — the orphan sweep then deletes nothing.
+    folder: Optional[str]
+    #: ``settings`` (persisted value), ``default`` (nothing persisted) or
+    #: ``unresolved``.
+    source: str
+    #: why it is unresolved (``""`` when resolved).
+    reason: str = ""
+
+
+def _clean_folder(value: str) -> str:
+    return _posix(value).rstrip("/")
+
+
+def persisted_docs_root(project_root: Path) -> "tuple[bool, str, str]":
+    """``(readable, value, why)`` — the project's persisted
+    ``DEV_DOCS_ROOT`` (``""`` = not set: ``docs``), read from the Claude
+    Code settings ``env`` (:mod:`vco_lib.claude_settings_env`). ``readable``
+    is False when a settings file exists but cannot be parsed, or the value
+    is not a string: the persisted choice is then unknown."""
+    from vco_lib.claude_settings_env import SETTINGS_ENV_FILES, read_settings_env
+    from vco_lib.jsonc_edit import load_object
+
+    root = Path(project_root)
+    for rel in SETTINGS_ENV_FILES:
+        path = root / rel
+        if path.exists() and load_object(path) is None:
+            return False, "", f"{rel} cannot be read"
+    value = read_settings_env(root).get(DOCS_ROOT_ENV)
+    if value is None:
+        return True, "", ""
+    if not isinstance(value, str):
+        return False, "", f"{DOCS_ROOT_ENV} in the settings env is not a string"
+    return True, _clean_folder(value.strip()), ""
+
+
+def resolve_docs_root(project_root: Path,
+                      env: Optional[Mapping[str, str]] = None) -> DocsRootResolution:
+    """The docs folder the orphan sweep may judge rows by — only when it is
+    POSITIVELY the project's persisted choice (see the module docstring):
+    the settings are readable, and the process's own ``DEV_DOCS_ROOT`` is
+    either unset or the same value."""
+    env = os.environ if env is None else env
+    readable, persisted, why = persisted_docs_root(project_root)
+    if not readable:
+        return DocsRootResolution(None, "unresolved", why)
+    ambient = _clean_folder(str(env.get(DOCS_ROOT_ENV, "") or "").strip())
+    if ambient and ambient != persisted:
+        return DocsRootResolution(
+            None, "unresolved",
+            f"{DOCS_ROOT_ENV}={ambient!r} in this process is not the project's "
+            f"persisted value ({persisted or 'unset, i.e. docs'!r}); persist it "
+            f"in the `env` block of .claude/settings.json")
+    if persisted:
+        return DocsRootResolution(persisted, "settings")
+    return DocsRootResolution("docs", "default")
+
+
+def effective_env(project_root: Path,
+                  env: Optional[Mapping[str, str]] = None) -> "dict[str, str]":
+    """``env`` (default ``os.environ``) with ``DEV_DOCS_ROOT`` filled from
+    the project's persisted settings when the process does not set it — the
+    env every function below reads when given a project root and no env."""
+    base = dict(os.environ if env is None else env)
+    if not str(base.get(DOCS_ROOT_ENV, "") or "").strip():
+        readable, persisted, _why = persisted_docs_root(project_root)
+        if readable and persisted:
+            base[DOCS_ROOT_ENV] = persisted
+    return base
+
+
 def root_rel(root: DocRoot, env: Optional[Mapping[str, str]] = None) -> str:
     """The folder ``root`` names in this environment: its override env var
     when set to a RELATIVE folder, else its default. An absolute override is
@@ -209,7 +309,10 @@ def classify(project_root: Path, path: "Path | str",
 
     An ABSOLUTE ``DEV_DOCS_ROOT`` outside the project is honoured too: a
     file under it is a ``doc`` whose stored ``file_path`` is its absolute
-    POSIX path (what the sync always stored for such a folder)."""
+    POSIX path (what the sync always stored for such a folder). ``env``
+    defaults to :func:`effective_env` (the persisted docs folder)."""
+    if env is None:
+        env = effective_env(project_root)
     rel = project_rel(project_root, path)
     if rel is not None:
         target = classify_rel(rel, env)
@@ -229,6 +332,8 @@ def classify(project_root: Path, path: "Path | str",
 def root_dirs(project_root: Path, env: Optional[Mapping[str, str]] = None
               ) -> "List[tuple[DocRoot, Path]]":
     """Every root with its directory in this project (existing or not)."""
+    if env is None:
+        env = effective_env(project_root)
     out = []
     for root in ROOTS:
         folder = root_rel(root, env)
@@ -247,6 +352,8 @@ def iter_candidates(project_root: Path, env: Optional[Mapping[str, str]] = None
     ``(absolute path, target)``. Archived files ARE yielded (the sync skips
     them and removes their rows); excluded files and unlisted extensions are
     not."""
+    if env is None:
+        env = effective_env(project_root)
     for root, folder in root_dirs(project_root, env):
         if not folder.is_dir():
             continue
@@ -280,6 +387,8 @@ def indexable_listing(project_root: Path, env: Optional[Mapping[str, str]] = Non
     every candidate that is not archived. The orphan sweep's present set —
     a row whose path is not here is removed. Raises ``OSError`` only when a
     root cannot be walked at all (the caller then deletes nothing)."""
+    if env is None:
+        env = effective_env(project_root)
     out: Set[str] = set()
     for path, target in iter_candidates(project_root, env):
         text: Optional[str] = None

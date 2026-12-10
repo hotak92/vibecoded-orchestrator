@@ -73,7 +73,7 @@ import time
 import yaml
 from pathlib import Path
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Mapping
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Mapping
 import uuid
 
 # VCO-REWIRE-BEGIN: orchestrator-root-resolution
@@ -999,7 +999,13 @@ DEV_COLLECTION_NAME = _RESOLVED_DEV_COLLECTION
 # value may be a bare subdirectory name (joined under PROJECT_ROOT) or an
 # absolute path. Empty / unset → the historical ``docs/`` default, so existing
 # projects are unaffected.
-_dev_docs_root_env = os.getenv("DEV_DOCS_ROOT", "").strip()
+# v0.2.111 (round-2 L2-M5): the value is the PROJECT's persisted one — its
+# Claude Code settings `env` (`vco_lib.dev_doc_index.effective_env`) — when
+# this process does not set it, so a launcher / install / terminal run sees
+# the same folder as a Claude Code session. Display only here; every walk
+# and classification goes through `_dev_docs`, which applies the same rule.
+_dev_docs_root_env = str(_dev_docs.effective_env(PROJECT_ROOT).get(
+    _dev_docs.DOCS_ROOT_ENV, "") or "").strip()
 if _dev_docs_root_env:
     _dev_docs_candidate = Path(_dev_docs_root_env)
     DOCS_ROOT = (
@@ -4014,12 +4020,13 @@ def _archived_kg_move_cleanup(server: WeaviateMCPServer, file_path: Path) -> Non
     """The KG side of :func:`_archived_move_cleanup` for an archived node
     (its content_hash is what the shared-identity class requires)."""
     try:
-        signature = _content_signature_excluding_updated(
-            file_path.read_text(encoding="utf-8"))
+        hashes = sorted(_doc_rows.archived_node_hashes(
+            file_path.read_text(encoding="utf-8")))
     except (OSError, UnicodeDecodeError):
-        signature = ""
-    _archived_move_cleanup(server, COLLECTION_NAME,
-                           _relative_file_path(file_path), signature)
+        hashes = [""]
+    for signature in hashes:  # one item per accepted hash, same path
+        _archived_move_cleanup(server, COLLECTION_NAME,
+                               _relative_file_path(file_path), signature)
 
 
 def _run_archived_move_cleanup(server: WeaviateMCPServer, collection_name: str,
@@ -4071,7 +4078,8 @@ def _sweep_dev_orphans(server: WeaviateMCPServer) -> None:
             print(f"🧹 Docs orphan sweep skipped: {refusal}")
             return
         coll = server.client.collections.get(DEV_COLLECTION_NAME)
-        result = _doc_rows.sweep_development_collection(coll, PROJECT_ROOT)
+        result = _doc_rows.sweep_development_collection(
+            coll, PROJECT_ROOT, log=lambda line: print(f"🧹 {line}"))
     except Exception as e:  # noqa: BLE001 — best-effort cleanup, never fatal
         print(f"⚠️  Docs orphan sweep failed (non-fatal): {e}")
         return
@@ -4264,6 +4272,7 @@ def _delete_node_by_file_path(
     only_content_hash: "Optional[str]" = None,
     on_kept: "Optional[Callable[[int], None]]" = None,
     collection: "Optional[str]" = None,
+    only_content_hashes: "Optional[Set[str]]" = None,
 ) -> int:
     """Remove all Weaviate entries (incl. chunks) for a specific file_path.
 
@@ -4304,22 +4313,33 @@ def _delete_node_by_file_path(
     from — ``None`` (every pre-L-2 caller) means ``COLLECTION_NAME``. The
     prune's shared arm passes ``SHARED_COLLECTION_NAME``; no other caller
     changes.
+
+    ``only_content_hashes`` (v0.2.111 round 2) is the same narrowing with a
+    SET of accepted hashes (an archived ``scope: shared`` node's rows: its
+    archived text or the text before the archiving status line); combined
+    with ``only_content_hash`` the two are united. An empty set deletes
+    nothing.
     """
+    allowed: "Optional[Set[str]]" = None
+    if only_content_hash is not None or only_content_hashes is not None:
+        allowed = set(only_content_hashes or ())
+        if only_content_hash is not None:
+            allowed.add(only_content_hash)
     try:
         coll = server.client.collections.get(collection or COLLECTION_NAME)
         existing = _fetch_exact_path_rows(
             coll,
             _file_path_filter(file_path_value),
             file_path_value,
-            return_properties=(["file_path"] if only_content_hash is None
+            return_properties=(["file_path"] if allowed is None
                                else ["file_path", "content_hash"]),
         )
         n = 0
         kept = 0
         for obj in existing:
-            if (only_content_hash is not None
+            if (allowed is not None
                     and (obj.properties or {}).get("content_hash")
-                    != only_content_hash):
+                    not in allowed):
                 kept += 1
                 continue
             coll.data.delete_by_id(obj.uuid)
@@ -4660,6 +4680,59 @@ def _finish_shared_scope_write(server: "WeaviateMCPServer", fp_value: str) -> No
         )
 
 
+def _remove_archived_shared_rows(server: "WeaviateMCPServer", fp_value: str,
+                                 text: str) -> int:
+    """An archived ``scope: shared`` node's rows leave the SHARED collection
+    too (v0.2.111 round 2, owner ruling: archived documents disappear from
+    Weaviate, shared-scope knowledge nodes included).
+
+    Only rows PROVABLY this node's go: ``file_path`` is not
+    project-qualified in the shared store, so a sibling project's
+    ``scope: shared`` node can sit at the same path. A row is removed only
+    when its ``content_hash`` is one of
+    :func:`vco_lib.doc_row_reconcile.archived_node_hashes` (this node's
+    archived text, or that text before its archiving status line) — the
+    exact-path rows here, and through
+    :func:`vco_lib.doc_row_reconcile.remove_archived_move_rows` the rows it
+    left under the path it had before it was moved into an archive folder.
+    Anything kept is named by :func:`_notice_leftover_shared_rows`.
+
+    Not run when there is no distinct shared collection (on the orchestrator
+    root the one class is cleaned by the archived-node branch itself, its
+    move cleanup hash-scoped), when shared writes are disabled for this
+    project (this sync never embedded there; the notice names any row), or
+    when the shared class does not exist. Returns the rows removed;
+    soft-fail."""
+    if not SHARED_COLLECTION_NAME or SHARED_COLLECTION_NAME == COLLECTION_NAME:
+        return 0
+    if _resolve_shared_kg_write_disabled():
+        print(f"  ↳ shared collection '{SHARED_COLLECTION_NAME}' not cleaned for "
+              f"'{fp_value}': shared KG writes are disabled for this project")
+        _notice_leftover_shared_rows(server, fp_value)
+        return 0
+    if not _shared_class_exists(server):
+        return 0
+    hashes = _doc_rows.archived_node_hashes(text)
+    errors: List[Exception] = []
+    removed = _delete_node_by_file_path(
+        server, fp_value, on_error=errors.append,
+        only_content_hashes=hashes, collection=SHARED_COLLECTION_NAME)
+    if errors:
+        print(f"  ↳ shared rows of '{fp_value}' could not be removed: {errors[0]}")
+    try:
+        coll = server.client.collections.get(SHARED_COLLECTION_NAME)
+        moved = _doc_rows.remove_archived_move_rows(
+            coll, PROJECT_ROOT, [fp_value], require_hashes=hashes)
+        removed += moved.deleted
+    except Exception as e:  # noqa: BLE001 — best-effort cleanup
+        print(f"  ↳ shared moved-into-archive cleanup skipped: {e}")
+    if removed:
+        print(f"  ↳ Removed {removed} row(s) of the archived shared node "
+              f"'{fp_value}' from '{SHARED_COLLECTION_NAME}'")
+    _notice_leftover_shared_rows(server, fp_value)
+    return removed
+
+
 def _notice_leftover_shared_rows(server: "WeaviateMCPServer", fp_value: str) -> None:
     """Leftover-shared-rows notice (NO delete — conservative gate).
 
@@ -4909,22 +4982,19 @@ def sync_node(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
             # was moved into the archive folder (they used to linger until a
             # confirmation-gated sweep). Only an explained move is judged.
             _archived_kg_move_cleanup(server, file_path)
-            # Wave-2 review F8: an archived `scope: shared` node's SHARED
-            # rows are never auto-deleted (collision class — see the
-            # `_node_scope` contract block); surface the persistence with
-            # the one-line leftover-rows notice instead of staying silent.
-            # Frontmatter isn't parsed on this path — sniff the scope key,
-            # soft-fail (any read/parse error ⇒ no notice).
+            # v0.2.111 round 2 (owner ruling): an archived `scope: shared`
+            # node's SHARED rows leave too — only the rows provably its own
+            # (`_remove_archived_shared_rows`: content-hash match; a sibling
+            # project's same-path row stays, and is named). Frontmatter isn't
+            # parsed on this path — sniff the scope key; soft-fail.
             try:
-                fm, _fm_body = parse_frontmatter(
-                    file_path.read_text(encoding="utf-8")
-                )
+                _archived_text = file_path.read_text(encoding="utf-8")
+                fm, _fm_body = parse_frontmatter(_archived_text)
                 if _node_scope(fm or {})[0] == "shared":
-                    _notice_leftover_shared_rows(
-                        server, _relative_file_path(file_path)
-                    )
-            except Exception:
-                pass
+                    _remove_archived_shared_rows(
+                        server, _relative_file_path(file_path), _archived_text)
+            except Exception as e:  # noqa: BLE001 — never fails the node
+                print(f"  ↳ shared rows of the archived node not checked: {e}")
             return SyncOutcome(
                 OUTCOME_ARCHIVED_SKIPPED,
                 _relative_file_path(file_path),
@@ -4968,19 +5038,18 @@ def sync_node(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
             except Exception as e:
                 print(f"  ↳ Could not remove prior Weaviate entry: {e}")
             _archived_kg_move_cleanup(server, file_path)
-            # Wave-2 review F8: same shared-rows visibility as the
-            # path-based archive branch above — an archived `scope: shared`
-            # node's shared rows persist by design (never auto-deleted);
-            # say so instead of staying silent.
+            # v0.2.111 round 2: same shared-rows removal as the path-based
+            # archive branch above (hash-matched rows only).
             try:
                 if _node_scope(node_data)[0] == "shared":
-                    _notice_leftover_shared_rows(
+                    _remove_archived_shared_rows(
                         server,
                         node_data.get("file_path")
                         or _relative_file_path(file_path),
+                        content,
                     )
-            except Exception:
-                pass
+            except Exception as e:  # noqa: BLE001 — never fails the node
+                print(f"  ↳ shared rows of the archived node not checked: {e}")
             return SyncOutcome(
                 OUTCOME_FRONTMATTER_SKIPPED,
                 node_data.get("file_path") or _relative_file_path(file_path),

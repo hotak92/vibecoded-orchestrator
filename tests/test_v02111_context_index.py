@@ -363,7 +363,8 @@ def test_moved_into_archive_leaves_unexplained_and_present_rows(tmp_path):
     coll = _Coll("P_KnowledgeGraph")
     other = coll.seed(1, file_path="knowledge/other/foo.md")
     unexplained = coll.seed(2, file_path="knowledge/concepts/never-archived.md")
-    shared_twin = coll.seed(3, file_path="knowledge/x/foo.md", content_hash="theirs")
+    shared_twin = coll.seed(3, file_path="knowledge/concepts/foo.md",
+                            content_hash="theirs")
     coll.seed(9, file_path="knowledge/concepts/live.md")
     _write(tmp_path, "knowledge/concepts/live.md")
 
@@ -544,9 +545,11 @@ def test_legacy_class_is_named_never_dropped():
     from vco_lib.weaviate_helpers import ProbeResult
 
     present = ldc.probe(Path("."), None, {}, weaviate_url="http://w:1",
-                        listing=lambda: ProbeResult.present(["DocumentChunks", "X"], what="c"))
+                        listing=lambda: ProbeResult.present(["DocumentChunks", "X"], what="c"),
+                        schema=lambda: _VCO_DC_SCHEMA)
     assert present[0].status == "problem"
-    assert present[0].command == "curl -X DELETE http://w:1/v1/schema/DocumentChunks"
+    assert present[0].command == ldc.drop_command("http://w:1")
+    assert present[0].command.endswith(" -X DELETE http://w:1/v1/schema/DocumentChunks")
     absent = ldc.probe(Path("."), None, {}, weaviate_url="http://w:1",
                        listing=lambda: ProbeResult.present(["X"], what="c"))
     assert absent[0].status == "ok" and not absent[0].command
@@ -670,3 +673,356 @@ def test_prompt_lists_context_files_and_the_archive_rule(repo):
     assert "`.claude/context/plans/fresh.md`" in prompt
     assert "ARCHIVE: <project-relative path> | superseded by:" in prompt
     assert "DELETE: knowledge/<path>.md | successor: knowledge/<path>.md" in prompt
+    # Round 2 (L2-M2): the prompt no longer promises a commit for every move.
+    assert "committed for the user to see" not in prompt
+    assert "reported to the user's session" in prompt
+
+
+# ── 7. round-2 review fixes (V02111-ROUND2-OPUS-REVIEW, lane 2) ───────────
+
+_VCO_DC_SCHEMA = {"class": "DocumentChunks", "properties": [
+    {"name": n} for n in ("content", "chunk_number", "total_chunks", "token_count",
+                          "source_id", "source_title", "source_path",
+                          "document_type", "created_at")]}
+
+
+def _ldc_probe(schema):
+    from vco_lib.weaviate_helpers import ProbeResult
+
+    return ldc.probe(Path("."), None, {}, weaviate_url="http://w:1",
+                     listing=lambda: ProbeResult.present(["DocumentChunks"], what="c"),
+                     schema=schema)
+
+
+def test_m1_foreign_document_chunks_gets_no_destructive_command():
+    """L2-M1 RED before: any class NAMED DocumentChunks got the DELETE command."""
+    foreign = _ldc_probe(lambda: {"class": "DocumentChunks",
+                                  "properties": [{"name": "text"}, {"name": "page"}]})
+    assert foreign[0].status == "ok" and not foreign[0].command
+    unreadable = _ldc_probe(lambda: (_ for _ in ()).throw(RuntimeError("HTTP 500")))
+    assert unreadable[0].status == "unknown" and not unreadable[0].command
+    vco = _ldc_probe(lambda: _VCO_DC_SCHEMA)
+    assert vco[0].status == "problem" and "DELETE" in vco[0].command
+
+
+def test_l3_drop_command_works_in_windows_powershell():
+    """L2-L3 RED before: `curl -X` is Invoke-WebRequest in PowerShell 5.1."""
+    assert ldc.drop_command("http://w:1", windows=True).startswith("curl.exe -X DELETE ")
+    assert ldc.drop_command("http://w:1", windows=False).startswith("curl -X DELETE ")
+
+
+@pytest.mark.skipif(not _PWSH, reason="pwsh required")
+def test_m3_powershell_root_prefix_is_case_insensitive_on_windows(tmp_path):
+    """L2-M3 RED before: an Ordinal root compare lost every doc sync when the
+    path's case differed from the project root's (Windows drive letters)."""
+    root = tmp_path / "Proj"
+    rels = sorted(CORPUS)
+    lines = [f'. "{ROUTE_PS1}"',
+             f'$script:VcoRouteHooksDir = "{HOOKS_DIR}"',
+             f'$script:VcoRouteProjectRoot = "{root}"']
+    for rel in rels:
+        other_case = str(tmp_path / "pROJ" / rel)
+        lines.append(f'$k = Get-VcoRouteDocKind -Path "{other_case}"; '
+                     f'Write-Output ("[" + $k + "]")')
+    env = {k: v for k, v in os.environ.items() if k != "DEV_DOCS_ROOT"}
+    env["OS"] = "Windows_NT"   # the helper's Windows test (as project-root.ps1)
+    out = subprocess.run([_PWSH, "-NoProfile", "-Command", "\n".join(lines)],
+                         capture_output=True, text=True, timeout=120, env=env)
+    got = [ln.strip()[1:-1] or None for ln in out.stdout.splitlines()
+           if ln.strip().startswith("[")]
+    assert dict(zip(rels, got)) == CORPUS, out.stderr
+    # ...and on a case-sensitive OS a differently-cased root is another folder.
+    env.pop("OS")
+    out = subprocess.run([_PWSH, "-NoProfile", "-Command", "\n".join(lines)],
+                         capture_output=True, text=True, timeout=120, env=env)
+    got = [ln.strip()[1:-1] or None for ln in out.stdout.splitlines()
+           if ln.strip().startswith("[")]
+    assert set(got) == {None}, out.stderr
+
+
+def _settings(root: Path, env: dict, name: str = "settings.json") -> None:
+    import json
+
+    path = root / ".claude" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"env": env}), encoding="utf-8")
+
+
+def test_m5_sweep_reads_the_persisted_docs_root(tmp_path, monkeypatch):
+    """L2-M5 RED before: a run without DEV_DOCS_ROOT in its env deleted every
+    row of the renamed docs folder."""
+    monkeypatch.delenv("DEV_DOCS_ROOT", raising=False)
+    _settings(tmp_path, {"DEV_DOCS_ROOT": "documentation"})
+    _write(tmp_path, "documentation/a.md")
+    _write(tmp_path, ".claude/context/p.md")
+    coll = _Coll("P_Development")
+    keep = coll.seed(1, file_path="documentation/a.md")
+    ctx = coll.seed(2, file_path=".claude/context/p.md")
+    gone = coll.seed(3, file_path="documentation/deleted.md")
+    res = drr.sweep_development_collection(coll, tmp_path)
+    assert res.outcome == "ok", res
+    assert coll.deleted == [gone] and {keep, ctx} <= set(coll.rows)
+    # every caller sees the same folder
+    assert ddi.effective_env(tmp_path, {})["DEV_DOCS_ROOT"] == "documentation"
+    assert ddi.classify(tmp_path, tmp_path / "documentation" / "b.md", None).kind == "doc"
+
+
+def test_m5_sweep_does_nothing_when_the_docs_root_is_not_positively_resolved(tmp_path):
+    """LEAVE-ALONE: an ambient value that is not the persisted one, or an
+    unreadable settings file, deletes nothing (with a log line)."""
+    _write(tmp_path, "docs/a.md")
+    _write(tmp_path, ".claude/context/p.md")
+    coll = _Coll("P_Development")
+    coll.seed(1, file_path="docs/a.md")
+    coll.seed(2, file_path="docs/deleted.md")
+    logs: list = []
+    res = drr.sweep_development_collection(coll, tmp_path,
+                                           env={"DEV_DOCS_ROOT": "documentation"},
+                                           log=logs.append)
+    assert res.outcome == drr.DOCS_ROOT_UNRESOLVED and coll.deleted == []
+    assert logs and "documentation" in logs[0]
+    (tmp_path / ".claude").mkdir(exist_ok=True)
+    (tmp_path / ".claude" / "settings.json").write_text("{not json", encoding="utf-8")
+    res = drr.sweep_development_collection(coll, tmp_path, env={})
+    assert res.outcome == drr.DOCS_ROOT_UNRESOLVED and coll.deleted == []
+    # the persisted value and the ambient one agree -> resolved
+    _settings(tmp_path, {"DEV_DOCS_ROOT": "docs"})
+    _settings(tmp_path, {}, "settings.local.json")
+    res = drr.sweep_development_collection(coll, tmp_path, env={"DEV_DOCS_ROOT": "docs"})
+    assert res.outcome == "ok" and len(coll.deleted) == 1
+
+
+def test_l1_move_is_explained_only_by_the_same_folders_archive(tmp_path):
+    """L2-L1 RED before: archiving kg-index.md "explained" every missing
+    index.md anywhere."""
+    coll = _Coll("P_KnowledgeGraph")
+    elsewhere = coll.seed(1, file_path="knowledge/b/index.md")
+    own = coll.seed(2, file_path="knowledge/a/index.md")
+    coll.seed(3, file_path="knowledge/b/keep.md")
+    _write(tmp_path, "knowledge/a/archive/kg-index.md")
+    _write(tmp_path, "knowledge/a/archive/index.md")
+    _write(tmp_path, "knowledge/b/keep.md")
+    drr.remove_archived_move_rows(coll, tmp_path, ["knowledge/a/archive/kg-index.md",
+                                                   "knowledge/a/archive/index.md"])
+    assert coll.deleted == [own] and elsewhere in coll.rows
+    archived = ["knowledge/a/archive/kg-index.md"]
+    assert not drr.move_explained("knowledge/b/index.md", archived)
+    assert not drr.move_explained("knowledge/a/index.md", ["knowledge/z/archive/index.md"])
+    assert drr.move_explained("knowledge/a/kg-index.md", archived)
+    assert drr.move_explained("knowledge/a/plan.md", ["knowledge/a/_archive/2026-12-10-plan.md"])
+    assert drr.move_explained("top.md", ["archive/top.md"])
+
+
+# L2-M4: the summary node goes through the ladder, respects locks, and
+# backlinks never touch locked / shared / curated nodes.
+
+
+def test_m4_document_summary_goes_through_the_shared_ladder(tmp_path, monkeypatch):
+    """RED before: a direct Ollama /api/generate post, and a placeholder
+    "Document about X" node when it failed."""
+    pd = _pd()
+    import summary_backends as sb
+
+    prompts: list = []
+    monkeypatch.setattr(sb, "call_llm",
+                        lambda prompt, **kw: prompts.append((prompt, kw)) or " Summary. ")
+    assert pd.generate_document_summary(None, "T", "body") == "Summary."
+    assert prompts and "Document Title: T" in prompts[0][0]
+
+    def _down(prompt, **kw):
+        raise RuntimeError("no backend available")
+
+    monkeypatch.setattr(sb, "call_llm", _down)
+    assert pd.generate_document_summary(None, "T", "body") is None
+    kr = tmp_path / "knowledge"
+    out = pd.refresh_summary_node(None, kg_collection="K", title="Paper",
+                                  content="x", rel_path="documents/paper/p.pdf",
+                                  chunk_count=3, knowledge_root=kr)
+    assert out == [] and not kr.exists(), "no node with a placeholder summary"
+    src = (REPO_ROOT / "templates" / "scripts" / "process_documents.py").read_text()
+    body = src[src.index("def generate_document_summary"):src.index("def find_relevant_nodes")]
+    assert "requests" not in body and 'f"Document about' not in src
+
+
+def test_m4_backlinks_skip_locked_shared_and_curated_nodes(tmp_path):
+    pd = _pd()
+    kr = tmp_path / "knowledge"
+    _write(kr, "concepts/plain.md", "---\ntitle: Plain\n---\n# Plain\n")
+    locked = _write(kr, "concepts/adr.md", "---\ntitle: Adr\ntags: [decision]\n---\n# A\n")
+    shared = _write(kr, "concepts/sh.md", "---\ntitle: Sh\nscope: shared\n---\n# S\n")
+    curated = _write(kr, "concepts/cur.md", "---\ntitle: Cur\n---\n# C\n")
+    before = {p: p.read_text() for p in (locked, shared, curated)}
+    changed = pd.update_linked_nodes(["Plain", "Adr", "Sh", "Cur"], "Doc", kr,
+                                     curated={"concepts/cur.md"})
+    assert changed == [kr / "concepts" / "plain.md"]
+    assert all(p.read_text() == t for p, t in before.items())
+    # an unreadable curated registry refuses every backlink
+    _write(kr, "concepts/plain2.md", "---\ntitle: Plain2\n---\n# P\n")
+    assert pd.update_linked_nodes(["Plain2"], "Doc", kr, curated=None) == []
+
+
+def test_m4_locked_summary_node_is_not_refreshed(tmp_path):
+    pd = _pd()
+    kr = tmp_path / "knowledge"
+    node = pd.create_knowledge_node("Paper", "first", "documents/paper/p.pdf", "paper",
+                                    [], 3, kr, today="2026-12-10")
+    node.write_text(node.read_text().replace("tags: [", "tags: [decision, "))
+    text = node.read_text()
+    assert pd.create_knowledge_node("Paper", "second", "documents/paper/p.pdf", "paper",
+                                    [], 3, kr) is None
+    assert node.read_text() == text
+
+
+# Owner ruling: an archived `scope: shared` node's SHARED rows leave too.
+
+
+def test_archived_node_hashes_cover_the_pre_archive_text():
+    from vco_lib.knowledge_residue import content_signature_excluding_updated as sig
+
+    before = "---\ntitle: N\nstatus: active\n---\n# N\nbody\n"
+    absent = "---\ntitle: N\n---\n# N\nbody\n"
+    after = "---\ntitle: N\nstatus: archived\n---\n# N\nbody\n"
+    hashes = drr.archived_node_hashes(after)
+    assert {sig(before), sig(absent), sig(after)} <= hashes
+    assert sig("---\ntitle: N\n---\n# N\nother\n") not in hashes
+
+
+def test_archived_shared_node_rows_leave_the_shared_collection(tmp_path, monkeypatch):
+    """RED before: the shared rows stayed, with only a notice."""
+    from vco_lib.knowledge_residue import content_signature_excluding_updated as sig
+
+    mod = _load_sync(tmp_path, monkeypatch)
+    shared = _SyncColl("Shared_KG", ["file_path", "content_hash"])
+    own = _SyncColl("T_KnowledgeGraph", ["file_path", "content_hash"])
+    monkeypatch.setattr(mod, "SHARED_COLLECTION_NAME", "Shared_KG")
+    monkeypatch.setattr(mod, "COLLECTION_NAME", "T_KnowledgeGraph")
+    monkeypatch.delenv("SHARED_KG_WRITE_DISABLED", raising=False)
+    monkeypatch.delenv("SHARED_KG_OPT_OUT", raising=False)
+    server = SimpleNamespace(text_vector_slot="qwen3_embed", client=SimpleNamespace(
+        collections=SimpleNamespace(
+            get=lambda n: shared if n == "Shared_KG" else own,
+            exists=lambda n: True)))
+    live = "---\ntitle: N\nscope: shared\n---\n# N\nbody\n"
+    archived = live.replace("scope: shared\n", "scope: shared\nstatus: archived\n")
+    mine = shared.seed(1, file_path="knowledge/c/n.md", content_hash=sig(live))
+    sibling = shared.seed(2, file_path="knowledge/c/n.md", content_hash="theirs")
+    moved = shared.seed(3, file_path="knowledge/c/m.md", content_hash=sig(live))
+    other_dir = shared.seed(4, file_path="knowledge/x/m.md", content_hash=sig(live))
+    _write(tmp_path, "knowledge/c/archive/m.md", archived)
+    removed = mod._remove_archived_shared_rows(server, "knowledge/c/n.md", archived)
+    assert removed == 1 and mine in shared.deleted
+    assert sibling in shared.rows, "a sibling project's same-path row stays"
+    removed = mod._remove_archived_shared_rows(server, "knowledge/c/archive/m.md", archived)
+    assert removed == 1 and moved in shared.deleted and other_dir in shared.rows
+    # shared writes disabled: this project never embedded there -> untouched
+    monkeypatch.setenv("SHARED_KG_WRITE_DISABLED", "true")
+    assert mod._remove_archived_shared_rows(server, "knowledge/c/n.md", archived) == 0
+    assert sibling in shared.rows
+
+
+# L2-M2: every archive act is visible, nothing is left staged.
+
+
+def _staged(repo: Path) -> str:
+    return _git(repo, "diff", "--cached", "--name-only")
+
+
+def _age(repo: Path, *rels: str) -> None:
+    t = time.time() - 60
+    for rel in rels:
+        os.utime(repo / rel, (t, t))
+
+
+def test_m2_blocked_commit_moves_no_tracked_file(repo):
+    """RED before: tracked moves were staged, then the blocked commit left
+    them in the user's index."""
+    ctx = _write(repo, ".claude/context/plans/p.md")
+    _age(repo, "docs/old-design.md", ".claude/context/plans/p.md")
+    logs: list = []
+    out = kra.execute(repo, kra.parse_directives(
+        "ARCHIVE: docs/old-design.md | superseded by: x\n"
+        "ARCHIVE: .claude/context/plans/p.md | superseded by: y\n"),
+        dirty_before={}, run_started=time.time(), log=logs.append,
+        commit_block=lambda paths: "HEAD moved")
+    assert (repo / "docs/old-design.md").is_file() and _staged(repo) == ""
+    assert "HEAD moved" in dict(out.refused)["docs/old-design.md"]
+    assert not ctx.exists() and out.untracked == [".claude/context/plans/p.md"]
+
+
+def test_m2_failed_commit_is_rolled_back(repo):
+    _age(repo, "docs/old-design.md", "knowledge/concepts/old.md")
+    logs: list = []
+    out = kra.execute(repo, kra.parse_directives(
+        "ARCHIVE: docs/old-design.md | superseded by: x\n"
+        "DELETE: knowledge/concepts/old.md | successor: knowledge/concepts/new.md\n"),
+        dirty_before={}, run_started=time.time(), log=logs.append)
+    assert _staged(repo)
+    hook = repo / ".git" / "hooks" / "pre-commit"     # the user's hook refuses
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    assert kra.commit(repo, out, block=None, short="abc", subject="s", model="m",
+                      log=logs.append) is None
+    assert _staged(repo) == "" and _git(repo, "status", "--porcelain") == ""
+    assert (repo / "knowledge/concepts/old.md").is_file()
+    assert {r for r, _ in out.rolled_back} == {"docs/old-design.md",
+                                              "knowledge/concepts/old.md"}
+
+
+def test_m2_a_roll_back_that_cannot_run_is_reported_not_silent(repo):
+    """An index.lock fails the commit AND the roll-back: what stays staged
+    is named in the session record, never silent."""
+    from vco_lib import kg_reviewer_pending as kp
+
+    _age(repo, "docs/old-design.md")
+    out = kra.execute(repo, kra.parse_directives(
+        "ARCHIVE: docs/old-design.md | superseded by: x\n"),
+        dirty_before={}, run_started=time.time(), log=lambda _m: None)
+    (repo / ".git" / "index.lock").write_text("")
+    try:
+        kra.commit(repo, out, block=None, short="abc", subject="s", model="m",
+                   log=lambda _m: None)
+    finally:
+        (repo / ".git" / "index.lock").unlink()
+    events = out.events({"docs/old-design.md": "ARCHIVE"})
+    assert [e["outcome"] for e in events] == [kp.ARCHIVE_LEFT_STAGED]
+    kp.record_archive_events(repo, events, short="abc")
+    assert "left staged" in kp.status_line(repo)
+
+
+def test_m2_untracked_node_is_never_deleted(repo):
+    _write(repo, "knowledge/concepts/loose.md", "---\ntitle: L\n---\n# L\n")
+    _age(repo, "knowledge/concepts/loose.md")
+    out = kra.execute(repo, kra.parse_directives(
+        "DELETE: knowledge/concepts/loose.md | successor: knowledge/concepts/new.md\n"),
+        dirty_before={}, run_started=time.time(), log=lambda _m: None)
+    assert "not tracked" in dict(out.refused)["knowledge/concepts/loose.md"]
+    assert (repo / "knowledge/concepts/loose.md").is_file()
+
+
+def test_m2_every_outcome_reaches_the_session_once(repo, monkeypatch):
+    from vco_lib import kg_reviewer_pending as kp
+
+    _write(repo, ".claude/context/plans/p.md")
+    _age(repo, "docs/old-design.md", ".claude/context/plans/p.md")
+    directives = kra.parse_directives(
+        "ARCHIVE: docs/old-design.md | superseded by: x\n"
+        "ARCHIVE: .claude/context/plans/p.md | superseded by: y\n"
+        "ARCHIVE: src/nope.md | superseded by: z\n")
+    out = kra.execute(repo, directives, dirty_before={}, run_started=time.time(),
+                      log=lambda _m: None)
+    kra.commit(repo, out, block=None, short="abc", subject="s", model="m",
+               log=lambda _m: None)
+    assert kp.record_archive_events(
+        repo, out.events({d.rel: d.action for d in directives}), short="abc") == 3
+    line = kp.status_line(repo)
+    assert "docs/old-design.md" in line and "not committed" in line \
+        and "src/nope.md refused" in line
+    filed: list = []
+    import vco_lib.agent_alerts as aa
+
+    monkeypatch.setattr(aa, "append_alert", lambda *a: filed.append(a) or "id")
+    assert kp.surface(repo, "sess", None) is True
+    assert "kg-reviewer archive requests (3)" in filed[0][-1]
+    assert kp.surface(repo, "sess", None) is False, "delivered once"
+    assert kp.status_line(repo) == ""

@@ -705,7 +705,10 @@ def test_isolation_verdict_is_cached_across_processes(sb, monkeypatch,
 def test_document_summaries_respect_the_vram_guard(monkeypatch):
     """process_documents' direct Ollama post used to bypass the VRAM /
     code-graph-walk guard entirely — the same OOM path the guard exists to
-    close. Deferred → the generic fallback summary, no Ollama request."""
+    close. Since v0.2.111 round 2 it asks the summary ladder, whose local
+    tier is deferred by that guard: with only the local tier and the guard
+    deferring, no Ollama request is made and no summary (None) is returned —
+    the caller then writes no node, never a placeholder."""
     _p = str(_REPO_ROOT / "templates" / "scripts")
     if _p not in sys.path:
         sys.path.insert(0, _p)
@@ -714,10 +717,15 @@ def test_document_summaries_respect_the_vram_guard(monkeypatch):
 
     monkeypatch.setattr(sb_mod, "_ollama_local_deferred",
                         lambda *a, **k: "only 100 MB VRAM free")
-    posts: list = []
-    import requests
-    monkeypatch.setattr(requests, "post",
-                        lambda *a, **k: posts.append(a) or _FakeResponse({}))
-    out = pd.generate_document_summary(None, "Title", "content")
-    assert out == "Document about Title"
-    assert posts == [], "a deferred local model must not be called"
+    calls: list = []
+    monkeypatch.setattr(sb_mod, "call_ollama",
+                        lambda *a, **k: calls.append(a) or "never")
+
+    def _ladder_local_only(prompt, **kw):
+        if sb_mod._ollama_local_deferred() is not None:
+            raise RuntimeError("no backend available")
+        return sb_mod.call_ollama(prompt)
+
+    monkeypatch.setattr(sb_mod, "call_llm", _ladder_local_only)
+    assert pd.generate_document_summary(None, "Title", "content") is None
+    assert calls == [], "a deferred local model must not be called"
