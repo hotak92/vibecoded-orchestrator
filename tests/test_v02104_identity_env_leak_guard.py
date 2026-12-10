@@ -175,6 +175,31 @@ def test_isolated_process_state_restores_env_modules_path_and_cwd(tmp_path, monk
     assert os.getcwd() == cwd_before
 
 
+def test_restoring_a_submodule_restores_the_parent_packages_attribute(monkeypatch):
+    """v0.2.111: a block that re-imports ``pkg.child`` must not leave the
+    parent's ``child`` attribute on its copy once ``sys.modules`` is restored
+    — ``import pkg.child as c`` (attribute) and ``import_module("pkg.child")``
+    (``sys.modules``) must name ONE object again (the split-brain behind the
+    nine combined-run ``weaviate_mcp.server`` failures). A child the block
+    created and evicted loses its attribute too."""
+    pkg = types.ModuleType("_r3iso_pkg")
+    pkg.__path__ = []
+    orig_child = types.ModuleType("_r3iso_pkg.child")
+    setattr(pkg, "child", orig_child)
+    monkeypatch.setitem(sys.modules, "_r3iso_pkg", pkg)
+    monkeypatch.setitem(sys.modules, "_r3iso_pkg.child", orig_child)
+    with isolated_process_state(modules=("_r3iso_pkg.*",)):
+        fresh = types.ModuleType("_r3iso_pkg.child")
+        sys.modules["_r3iso_pkg.child"] = fresh
+        setattr(pkg, "child", fresh)  # what a real re-import does to the parent
+        new = types.ModuleType("_r3iso_pkg.extra")
+        sys.modules["_r3iso_pkg.extra"] = new
+        setattr(pkg, "extra", new)
+    assert sys.modules["_r3iso_pkg.child"] is orig_child
+    assert getattr(pkg, "child") is orig_child, "the parent attribute names the restored module"
+    assert "_r3iso_pkg.extra" not in sys.modules and not hasattr(pkg, "extra")
+
+
 def test_isolated_process_state_leaves_unlisted_modules_alone(monkeypatch):
     """Leave-alone: a module outside *modules* (or a look-alike name) that the
     block imports stays imported — only the named families are rolled back."""

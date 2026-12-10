@@ -255,21 +255,22 @@ def build_scoped_argv(
 
 
 def build_incremental_argv(
-    root: str, prefix: str, since: Optional[str], dot_flag: str
+    root: str, prefix: str, since: Optional[str], dot_flag: Optional[str]
 ) -> list[str]:
     """Analyzer argv for the analyzer's own incremental walk.
 
     ``since`` set → restrict to ``<since>..HEAD`` (and prune the entities of
     deleted/renamed files, ``--since-commit`` is what enables that prune).
     ``since`` None → the analyzer's default ``HEAD~1..HEAD`` bound.
+    ``dot_flag`` None → no ``.claude`` flag (see :data:`UNSCOPED_WALK_DOT_FLAG`).
     """
     argv = [root, "--project", prefix, "--json-progress", "--incremental"]
     if since:
         argv += ["--since-commit", since]
-    return argv + [dot_flag]
+    return argv + ([dot_flag] if dot_flag else [])
 
 
-def build_full_argv(root: str, prefix: str, dot_flag: str) -> list[str]:
+def build_full_argv(root: str, prefix: str, dot_flag: Optional[str]) -> list[str]:
     """Analyzer argv for ONE full (non-incremental) walk of ``root``.
 
     The converging fallback for a baseline that cannot be diffed (no
@@ -277,9 +278,21 @@ def build_full_argv(root: str, prefix: str, dot_flag: str) -> list[str]:
     then record HEAD — the only route that PROVES the new baseline. An
     ``--incremental HEAD~1..HEAD`` walk here (the pre-fix shape) indexed one
     commit's worth of files, recorded nothing and re-ran every interval
-    forever (review M3).
+    forever (review M3). ``dot_flag`` None → no ``.claude`` flag.
     """
-    return [root, "--project", prefix, "--json-progress", dot_flag]
+    return [root, "--project", prefix, "--json-progress"] + ([dot_flag] if dot_flag else [])
+
+
+#: The ``.claude`` flag of the catch-up's UNSCOPED walks (full / incremental):
+#: none. This process cannot read the launcher's per-project ``.claude``
+#: setting, only the heuristic (:func:`index_dot_claude_flag`) — which is
+#: exactly the analyzer's own autodetect, so the walk is the same. Leaving the
+#: flag out tells the analyzer the choice was a GUESS, and its walk-end orphan
+#: reconcile then never deletes ``.claude/**`` rows (v0.2.111 H4): an explicit
+#: ``--no-index-dot-claude`` here deleted every ``.claude`` row of a user
+#: project that opted in, at every catch-up. Scoped batches keep the flag —
+#: they never run the orphan reconcile.
+UNSCOPED_WALK_DOT_FLAG: Optional[str] = None
 
 
 # ── Recording the new baseline (hub = the single launcher.db writer) ─────
@@ -504,13 +517,11 @@ def _run_walk(
         try:
             with walk_claim(prefix):
                 if full:
-                    argv = build_full_argv(
-                        project_root, prefix, index_dot_claude_flag(project_root)
-                    )
+                    argv = build_full_argv(project_root, prefix, UNSCOPED_WALK_DOT_FLAG)
                     range_desc = f"full walk → {head[:12]}"
                 else:
                     argv = build_incremental_argv(
-                        project_root, prefix, since, index_dot_claude_flag(project_root)
+                        project_root, prefix, since, UNSCOPED_WALK_DOT_FLAG
                     )
                     range_desc = f"{since or 'HEAD~1'}..{head[:12]}"
                 log(f"{label}: walk {project_root} prefix={prefix} {range_desc}")
@@ -772,13 +783,15 @@ def catchup(
     # for a project without a git HEAD. Skipped while another analyzer run
     # holds this checkout ("busy" — it retries at the next catch-up).
     if outcome != "busy":
-        reconcile = deps.reconcile
-        if reconcile is None:
-            from vco_lib.codegraph_path_reconcile import reconcile_if_due as reconcile
         try:
             # The PROJECT folder, never the repository toplevel: the rows'
             # paths are relative to the folder the analyzer walked (M-2).
-            reconcile(root, prefix, state_dir, log)
+            if deps.reconcile is not None:
+                deps.reconcile(root, prefix, state_dir, log)
+            else:  # v0.2.111: the analyzer's own listing is the present set
+                from vco_lib.codegraph_path_reconcile import reconcile_if_due
+
+                reconcile_if_due(root, prefix, state_dir, log, analyzer=analyzer, python=python)
         except Exception as exc:  # noqa: BLE001 — the reconcile never fails the catch-up
             log(f"path-reconcile: ERROR unexpected: {exc!r}")
     return outcome

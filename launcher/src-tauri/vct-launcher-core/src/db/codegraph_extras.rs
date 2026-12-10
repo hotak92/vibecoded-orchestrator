@@ -28,10 +28,9 @@
 //!   * Rows are keyed by (project_id, path) — a path can be an extra
 //!     for multiple projects, but each (project, path) pair appears at
 //!     most once. The PRIMARY KEY enforces this.
-//!   * `enabled = 0` keeps the row for history (preserves label +
-//!     last_indexed_* timestamps) while telling every consumer to treat
-//!     it as absent. Filtering happens at read time; mutators don't
-//!     auto-prune disabled rows.
+//!   * `enabled = 0` keeps only the launcher row (label + display history);
+//!     the command layer PURGES that root's code-graph objects. Re-enable
+//!     re-indexes from scratch because disable clears `last_indexed_commit`.
 //!   * `last_indexed_at` / `last_indexed_commit` are updated by the
 //!     Tauri analyzer-dispatch flow (single dedicated mutator
 //!     `update_last_indexed`). Pure-DB readers (`list_extras`) return
@@ -72,8 +71,7 @@ pub struct CodegraphExtraPathRow {
     /// `--since-commit` for incremental analyze of this single path.
     pub last_indexed_commit: Option<String>,
     /// `true` = active (resolver includes it, hooks match against it).
-    /// `false` = soft-disabled (kept for history; treated as absent
-    /// by every consumer).
+    /// `false` = not in the graph (its objects were purged; re-enable re-indexes).
     pub enabled: bool,
 }
 
@@ -82,6 +80,31 @@ pub struct CodegraphExtraPathRow {
 // ═══════════════════════════════════════════════════════════════════════
 
 impl Db {
+    /// Invalidate every file-based cost gate after an extras membership change.
+    /// Best-effort by design: a stamp left behind can only delay a later sweep;
+    /// the mutation itself has already committed and is returned to the caller.
+    fn invalidate_codegraph_reconcile_stamps(&self, project_id: &str) {
+        let folder = match self.get_project(project_id) {
+            Ok(Some(project)) => project.folder_path,
+            _ => return,
+        };
+        let state = std::path::Path::new(&folder).join(".claude/state");
+        let entries = match std::fs::read_dir(state) {
+            Ok(entries) => entries,
+            Err(_) => return,
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_stamp = (name.starts_with("codegraph_extra_keep_") && name.ends_with(".json"))
+                || (name.starts_with("codegraph_extra_refresh_") && name.ends_with(".ts"))
+                || (name.starts_with("codegraph_extra_nongit_") && name.ends_with(".json"))
+                || (name.starts_with("codegraph_path_reconcile") && name.ends_with(".ts"));
+            if is_stamp && entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
     /// List every extra-path row for a project, newest-first by `added_at`.
     /// Returns ALL rows (enabled + disabled) — filtering disabled is the
     /// caller's responsibility because (a) the GUI wants to show disabled
@@ -233,6 +256,7 @@ impl Db {
                 )
                 .map_err(|e| format!("add_codegraph_extra: {}", e))?;
         }
+        self.invalidate_codegraph_reconcile_stamps(project_id);
         Ok(CodegraphExtraPathRow {
             project_id: project_id.to_string(),
             path: path.to_string(),
@@ -253,22 +277,27 @@ impl Db {
         path: &str,
     ) -> Result<usize, String> {
         let guard = self.lock();
-        guard
+        let removed = guard
             .execute(
                 "DELETE FROM project_codegraph_extra_paths
                  WHERE project_id = ?1 AND path = ?2",
                 params![project_id, path],
             )
-            .map_err(|e| format!("remove_codegraph_extra: {}", e))
+            .map_err(|e| format!("remove_codegraph_extra: {}", e))?;
+        drop(guard);
+        if removed > 0 {
+            self.invalidate_codegraph_reconcile_stamps(project_id);
+        }
+        Ok(removed)
     }
 
     /// Toggle a row's `enabled` flag. Returns the number of rows
     /// updated (0 = row absent; 1 = flipped). The caller maps 0 to
     /// "row not found" at the command layer.
     ///
-    /// `last_indexed_*` columns are preserved across the toggle so
-    /// disabled rows retain their history (re-enabling a row leaves
-    /// `--since-commit` workable from the pre-disable SHA).
+    /// `last_indexed_at` is display history. Disable clears
+    /// `last_indexed_commit`: the objects were purged, so re-enabling must
+    /// rebuild from a full walk rather than diff against an empty graph.
     pub fn set_codegraph_extra_enabled(
         &self,
         project_id: &str,
@@ -276,14 +305,21 @@ impl Db {
         enabled: bool,
     ) -> Result<usize, String> {
         let guard = self.lock();
-        guard
+        let updated = guard
             .execute(
                 "UPDATE project_codegraph_extra_paths
-                 SET enabled = ?1
+                 SET enabled = ?1,
+                     last_indexed_commit = CASE
+                         WHEN ?1 = 0 THEN NULL ELSE last_indexed_commit END
                  WHERE project_id = ?2 AND path = ?3",
                 params![enabled as i32, project_id, path],
             )
-            .map_err(|e| format!("set_codegraph_extra_enabled: {}", e))
+            .map_err(|e| format!("set_codegraph_extra_enabled: {}", e))?;
+        drop(guard);
+        if updated > 0 {
+            self.invalidate_codegraph_reconcile_stamps(project_id);
+        }
+        Ok(updated)
     }
 
     /// Record a successful analyze pass for a single extra path.
@@ -359,6 +395,10 @@ pub fn extra_path_sync_args(
         // analyzer must never delete a row it cannot prove is this path's
         // (a legacy row with an empty `project_source` is the primary's).
         "--as-extra-path".to_string(),
+        // v0.2.111 H4: an extra never indexes its own `.claude/` — explicit,
+        // so the analyzer's orchestrator-clone autodetect cannot add rows the
+        // multi-root walk and the daily sweep (both `.claude` OFF) delete.
+        "--no-index-dot-claude".to_string(),
     ];
     if let Some(root) = primary_root.filter(|r| !r.is_empty()) {
         args.push("--primary-root".to_string());
@@ -746,25 +786,72 @@ mod tests {
     }
 
     #[test]
-    fn set_enabled_preserves_last_indexed_columns() {
+    fn disable_clears_the_commit_baseline_for_a_full_reindex() {
         let db = make_db_with_project("p1", "Acme");
         db.add_codegraph_extra("p1", "/opt/x", None).unwrap();
         db.update_codegraph_extra_last_indexed("p1", "/opt/x", 1_700_000_000_000, Some("abc123"))
             .unwrap();
 
-        // Disable → last_indexed_* must survive.
+        // The timestamp is display history, but the commit cannot survive a
+        // purge: re-enable must not incrementally diff from a graph that is empty.
         db.set_codegraph_extra_enabled("p1", "/opt/x", false).unwrap();
         let row = db.get_codegraph_extra("p1", "/opt/x").unwrap().unwrap();
         assert!(!row.enabled);
         assert_eq!(row.last_indexed_at, Some(1_700_000_000_000));
-        assert_eq!(row.last_indexed_commit.as_deref(), Some("abc123"));
+        assert_eq!(row.last_indexed_commit, None);
 
-        // Re-enable → still survives.
         db.set_codegraph_extra_enabled("p1", "/opt/x", true).unwrap();
         let row = db.get_codegraph_extra("p1", "/opt/x").unwrap().unwrap();
         assert!(row.enabled);
         assert_eq!(row.last_indexed_at, Some(1_700_000_000_000));
-        assert_eq!(row.last_indexed_commit.as_deref(), Some("abc123"));
+        assert_eq!(row.last_indexed_commit, None);
+    }
+
+    #[test]
+    fn every_mutation_invalidates_the_reconcile_and_purge_stamps() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Db::open_in_memory().unwrap();
+        let slug = db.generate_unique_slug("Acme").unwrap();
+        db.insert_project(
+            "p1",
+            "Acme",
+            &temp.path().to_string_lossy(),
+            ProjectHost::Base,
+            &slug,
+        )
+        .unwrap();
+        let state = temp.path().join(".claude/state");
+        std::fs::create_dir_all(&state).unwrap();
+        let names = [
+            "codegraph_extra_keep_hash.json",
+            "codegraph_extra_refresh_hash.ts",
+            "codegraph_extra_nongit_hash.json",
+            "codegraph_path_reconcile.ts",
+            "codegraph_path_reconcile_hash.ts",
+        ];
+        let plant = || {
+            for name in names {
+                std::fs::write(state.join(name), "owed").unwrap();
+            }
+        };
+        let assert_cleared = || {
+            for name in names {
+                assert!(!state.join(name).exists(), "{name} survived a mutation");
+            }
+        };
+
+        plant();
+        db.add_codegraph_extra("p1", "/opt/x", None).unwrap();
+        assert_cleared();
+        plant();
+        db.set_codegraph_extra_enabled("p1", "/opt/x", false).unwrap();
+        assert_cleared();
+        plant();
+        db.set_codegraph_extra_enabled("p1", "/opt/x", true).unwrap();
+        assert_cleared();
+        plant();
+        db.remove_codegraph_extra("p1", "/opt/x").unwrap();
+        assert_cleared();
     }
 
     // ─── Remove ─────────────────────────────────────────────────────────

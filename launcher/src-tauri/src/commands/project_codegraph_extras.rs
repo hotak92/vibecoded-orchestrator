@@ -206,6 +206,61 @@ pub struct SyncOutcome {
     pub purge_note: Option<String>,
 }
 
+/// Gate a Disable/Remove DB mutation on a COMPLETE explicit-source purge.
+/// Anything less is an error: the row stays enabled/present, which honestly
+/// describes objects that are still queryable. Returns the deleted row count.
+fn checked_explicit_purge(
+    result: Result<serde_json::Value, String>,
+) -> Result<u64, String> {
+    let reply = result?;
+    let failures = reply.get("failures").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    if failures > 0 {
+        return Err(format!(
+            "the code-folder purge is partial ({} failure(s)); the folder was left enabled/present",
+            failures
+        ));
+    }
+    if let Some(reason) = reply
+        .get("refused")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        return Err(format!(
+            "the code-folder purge was refused ({}); the folder was left enabled/present",
+            reason
+        ));
+    }
+    Ok(reply
+        .get("purged")
+        .and_then(serde_json::Value::as_object)
+        .map(|m| m.values().filter_map(serde_json::Value::as_u64).sum())
+        .unwrap_or(0))
+}
+
+async fn purge_source_before_mutation(
+    db: &Db,
+    project_id: &str,
+    path: &str,
+) -> Result<u64, String> {
+    let project = db
+        .get_project(project_id)?
+        .ok_or_else(|| format!("project {} not found", project_id))?;
+    let root = crate::services::vco_lib_bridge::resolve_orchestrator_root(db);
+    let folder = project.folder_path;
+    let source = path.to_string();
+    tokio::task::spawn_blocking(move || {
+        checked_explicit_purge(
+            crate::services::vco_lib_bridge::codegraph_source_purge_source(
+                root.as_deref(),
+                &folder,
+                &source,
+            ),
+        )
+    })
+    .await
+    .map_err(|e| format!("the code-folder purge could not run: {}", e))?
+}
+
 /// v0.2.105: the removed-extras purge step of a reindex. Runs `purge` ONLY
 /// for a `prune_stale` reindex (the GUI's Remove / Disable flows) — since the
 /// stale prune is scoped to the roots a walk visits, a removed or disabled
@@ -644,12 +699,10 @@ pub async fn add_project_codegraph_extra_path(
 /// the row doesn't exist (returns Ok with no error so the GUI doesn't
 /// have to handle "nothing to delete" specially).
 ///
-/// Audit log: `codegraph_extra_path_removed` — v0.2.105: this audit row is
-/// the POSITIVE knowledge the removed-extras purge needs (the hub lists the
-/// path in `code_graph_extra_paths_gone` only with it). The caller (GUI) is
-/// expected to follow this with `reindex_project_codegraph_after_extras_change`
-/// (prune_stale=true), whose purge step drops the removed path's entries
-/// from Weaviate.
+/// The explicit-source purge runs BEFORE the DELETE. A partial/failed purge
+/// returns an error and leaves the row present; success writes
+/// `codegraph_extra_path_purged`, then the row and its removal audit entry.
+/// The GUI's follow-up reindex reconciles the remaining enabled roots.
 #[command]
 pub async fn remove_project_codegraph_extra_path(
     project_id: String,
@@ -662,6 +715,15 @@ pub async fn remove_project_codegraph_extra_path(
     let lock = locks.get(&project_id);
     let _guard = lock.lock().await;
 
+    if db.get_codegraph_extra(&project_id, &path)?.is_some() {
+        let purged = purge_source_before_mutation(db.inner(), &project_id, &path).await?;
+        let _ = db.audit(
+            "codegraph_extra_path_purged",
+            Some(&project_id),
+            None,
+            &serde_json::json!({ "path": path, "enabled": false, "purged_rows": purged }),
+        );
+    }
     let _ = db.remove_codegraph_extra(&project_id, &path)?;
 
     let _ = db.audit(
@@ -678,6 +740,10 @@ pub async fn remove_project_codegraph_extra_path(
 
 /// Toggle the `enabled` flag for one extra-path row.
 ///
+/// Disable purges FIRST and flips the flag only after a complete purge;
+/// failure keeps the row enabled. Enable starts a full rebuild because the DB
+/// mutator cleared the old commit baseline when the objects were purged.
+///
 /// Audit log: `codegraph_extra_path_enabled_toggled` with `{path, enabled}`.
 /// Returns an error if the row doesn't exist (vs `remove_*`'s soft-success
 /// pattern — toggling a non-existent row is a programming error, not a
@@ -693,6 +759,21 @@ pub async fn set_project_codegraph_extra_path_enabled(
     let lock = locks.get(&project_id);
     let _guard = lock.lock().await;
 
+    let existing = db
+        .get_codegraph_extra(&project_id, &path)?
+        .ok_or_else(|| format!(
+            "no extra-path row for project '{}' at '{}'",
+            project_id, path
+        ))?;
+    if !enabled && existing.enabled {
+        let purged = purge_source_before_mutation(db.inner(), &project_id, &path).await?;
+        let _ = db.audit(
+            "codegraph_extra_path_purged",
+            Some(&project_id),
+            None,
+            &serde_json::json!({ "path": path, "enabled": false, "purged_rows": purged }),
+        );
+    }
     let n = db.set_codegraph_extra_enabled(&project_id, &path, enabled)?;
     if n == 0 {
         return Err(format!(
@@ -823,6 +904,42 @@ pub async fn sync_project_codegraph_extra_path(
 
 // ─── Reindex (project repo + all enabled extras in one shot) ────────────
 
+/// The analyzer argv (after the script) of the primary + extras re-index:
+/// the project folder first, every enabled extra as `--extra-path`, the
+/// project's resolved `.claude` flag, then `--prune-stale` when asked.
+///
+/// v0.2.111 H4: the `.claude` flag was missing here, so the analyzer
+/// autodetected OFF for a user project and the walk-end orphan reconcile
+/// deleted every `.claude` row of a project that had opted in — at every
+/// add / enable / disable / remove of a code folder. `dot_flag` comes from
+/// `codegraph_settings::index_dot_claude_arg` (None = setting unreadable →
+/// no flag → the analyzer leaves `.claude` rows alone).
+pub(crate) fn reindex_walk_args(
+    folder: &str,
+    prefix: &str,
+    extras: &[String],
+    prune_stale: bool,
+    dot_flag: Option<&str>,
+) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        folder.to_string(),
+        "--project".to_string(),
+        prefix.to_string(),
+        "--json-progress".to_string(),
+    ];
+    for path in extras {
+        args.push("--extra-path".to_string());
+        args.push(path.clone());
+    }
+    if let Some(flag) = dot_flag {
+        args.push(flag.to_string());
+    }
+    if prune_stale {
+        args.push("--prune-stale".to_string());
+    }
+    args
+}
+
 /// Re-analyze the project's own repo PLUS every enabled extra in a
 /// SINGLE analyzer invocation. Used after add / remove / enabled-
 /// toggle so the prune-stale sweep sees the full union of visited
@@ -881,22 +998,14 @@ pub async fn reindex_project_codegraph_after_extras_change(
     .await
     .map_err(|e| format!("overlap check: {}", e))??;
 
-    // Build args: primary path first, then every --extra-path entry.
-    let mut args: Vec<String> = vec![
-        project.folder_path.clone(),
-        "--project".to_string(),
-        prefix.clone(),
-        "--json-progress".to_string(),
-    ];
+    // Build args: primary path first, then every --extra-path entry, plus
+    // the project's resolved `.claude` flag (v0.2.111 H4).
+    let extra_list: Vec<String> = extras.iter().map(|e| e.path.clone()).collect();
+    let dot_flag =
+        crate::commands::codegraph_settings::index_dot_claude_arg(&db, &project_id);
+    let args = reindex_walk_args(&project.folder_path, &prefix, &extra_list, prune_stale, dot_flag);
     let mut paths: Vec<String> = vec![project.folder_path.clone()];
-    for e in &extras {
-        args.push("--extra-path".to_string());
-        args.push(e.path.clone());
-        paths.push(e.path.clone());
-    }
-    if prune_stale {
-        args.push("--prune-stale".to_string());
-    }
+    paths.extend(extra_list.iter().cloned());
 
     // v0.2.105: Remove / Disable → purge the rows of the folders the hub
     // POSITIVELY reports removed or disabled, BEFORE the walk (the scoped
@@ -1488,6 +1597,27 @@ mod tests {
         assert!(err.contains("empty"), "got: {}", err);
     }
 
+    // ─── v0.2.111 H4: the re-index carries the project's `.claude` flag ──
+
+    #[test]
+    fn reindex_walk_args_carry_the_projects_dot_claude_flag() {
+        let extras = vec!["/srv/clone".to_string()];
+        let on = reindex_walk_args("/p", "Acme", &extras, true, Some("--index-dot-claude"));
+        assert_eq!(
+            on,
+            vec![
+                "/p", "--project", "Acme", "--json-progress", "--extra-path", "/srv/clone",
+                "--index-dot-claude", "--prune-stale",
+            ]
+        );
+        let off = reindex_walk_args("/p", "Acme", &extras, false, Some("--no-index-dot-claude"));
+        assert!(off.iter().any(|a| a == "--no-index-dot-claude"), "{off:?}");
+        assert!(!off.iter().any(|a| a == "--prune-stale"), "{off:?}");
+        // Setting unreadable → no flag at all (the analyzer keeps `.claude` rows).
+        let none = reindex_walk_args("/p", "Acme", &extras, false, None);
+        assert!(!none.iter().any(|a| a.contains("dot-claude")), "{none:?}");
+    }
+
     // ─── v0.2.103: walk single-flight claim ──────────────────────────────
 
     #[test]
@@ -1822,6 +1952,19 @@ mod tests {
 
     /// v0.2.105 ACT: a Remove / Disable reindex (`prune_stale`) runs the
     /// removed-extras purge and reports its row count.
+    #[test]
+    fn explicit_purge_must_finish_before_the_mutation() {
+        assert_eq!(checked_explicit_purge(Ok(serde_json::json!({
+            "purged": {"/extra": 7}, "failures": 0, "refused": null,
+        }))).unwrap(), 7);
+        let partial = checked_explicit_purge(Ok(serde_json::json!({
+            "purged": {"/extra": 7}, "failures": 2, "refused": null,
+        }))).unwrap_err();
+        assert!(partial.contains("2"), "{partial}");
+        assert!(checked_explicit_purge(Err("Weaviate unavailable".into()))
+            .unwrap_err().contains("Weaviate unavailable"));
+    }
+
     #[test]
     fn reindex_purge_step_runs_for_prune_stale() {
         let called = std::cell::Cell::new(false);

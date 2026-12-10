@@ -26,6 +26,7 @@ export const CODE_FOLDER = {
   listAria: 'Code folders',
   pickerTitle: 'Select a code folder',
   disabledAria: 'This code folder is currently disabled',
+  disableHelp: 'Disable removes this folder’s entries from the code graph; re-enable to re-index them.',
 } as const;
 
 /** ExtrasDisambiguationModal: the picked folder is itself a launcher
@@ -64,9 +65,22 @@ export function removedTitle(projectName: string): string {
 export function removeConfirm(path: string): string {
   return (
     `Remove code folder '${path}' from this project?\n\n` +
-    'Codegraph entries originally sourced from this folder will be ' +
-    'pruned in the follow-up re-sync. Isolated subagents can no longer ' +
-    'get worktrees there.'
+    "This folder's code-graph entries will be deleted from every code " +
+    'collection. Files on disk are untouched. Re-adding the folder ' +
+    're-indexes it. Isolated subagents can no longer get worktrees there.'
+  );
+}
+
+/** v0.2.111 M4: the confirm() text before DISABLING a folder. Disable deletes
+ *  every code-graph entry of the folder (embeddings are costly to rebuild),
+ *  so it says so and names the re-embed cost of re-enabling. */
+export function disableConfirm(path: string): string {
+  return (
+    `Disable code folder '${path}'?\n\n` +
+    "This folder's code-graph entries will be deleted from every code " +
+    'collection. Files on disk are untouched. Re-enabling re-indexes the ' +
+    'folder and re-computes every embedding, which can take a long time ' +
+    'on a large folder.'
   );
 }
 

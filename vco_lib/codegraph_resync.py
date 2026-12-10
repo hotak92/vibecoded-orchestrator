@@ -596,8 +596,16 @@ _TRANSIENT_STATE_MARKER = _SHARED_TRANSIENT_STATE_MARKER
 # ---------------------------------------------------------------------------
 
 #: Narrowed-read paging for ``delete_file_rows_exact(narrow_filter=...)``.
+#: A FILTERED read cannot use the UUID cursor (Weaviate rejects ``after``
+#: combined with ``where``), so it pages by offset - and Weaviate refuses any
+#: page whose ``offset + limit`` exceeds QUERY_MAXIMUM_RESULTS (default
+#: 10,000; the live "query maximum results exceeded" failure on a 70k-row
+#: source purge, which asked for offset 10,000). The narrowed read therefore
+#: stays INSIDE that window and hands a larger match set to the whole-class
+#: cursor (:func:`vco_lib.codegraph_cursor.iter_class`), which has no cap.
 _NARROW_PAGE_SIZE = 1000
-_NARROW_MAX_PAGES = 20
+_NARROW_RESULT_WINDOW = 10_000
+_NARROW_MAX_PAGES = _NARROW_RESULT_WINDOW // _NARROW_PAGE_SIZE
 
 #: Above this many distinct walked paths the entity reconcile stops issuing
 #: per-path narrowed reads and pays ONE full scan per collection instead (a
@@ -644,9 +652,12 @@ def _fetch_narrowed_rows(coll, read_props, narrow_filter, return_references=None
             getattr(coll, "name", "?"), exc,
         )
         return None
-    logger.warning(
-        "codegraph delete: narrowed read hit the page cap on %s — full scan",
-        getattr(coll, "name", "?"),
+    # Not a failure: the match set is larger than Weaviate's offset window,
+    # so the whole-class cursor reads it (no row is ever missed).
+    logger.info(
+        "codegraph delete: narrowed read on %s matches more than %d rows — "
+        "cursor scan of the whole class",
+        getattr(coll, "name", "?"), _NARROW_RESULT_WINDOW,
     )
     return None
 

@@ -46,6 +46,7 @@ import fnmatch
 import os
 import sys
 import unittest
+from types import ModuleType
 from typing import Callable, Iterable, Iterator, Literal, Optional
 
 __all__ = [
@@ -111,6 +112,40 @@ def _module_matches(name: str, patterns: "tuple[str, ...]") -> bool:
     return False
 
 
+def _resync_parent_attributes(names: "Iterable[str]") -> None:
+    """Make every ``pkg.<child>`` attribute agree with ``sys.modules`` again.
+
+    An import binds a submodule TWICE: ``sys.modules["pkg.child"]`` and the
+    attribute ``child`` on the parent package. ``import pkg.child as c`` reads
+    the ATTRIBUTE, ``importlib.import_module("pkg.child")`` reads
+    ``sys.modules``. Restoring only ``sys.modules`` after a block that
+    re-imported ``pkg.child`` left the parent's attribute on the block's copy:
+    two live module objects under one name, so a test that patched the one it
+    imported was not observed by code that resolves the other (v0.2.111: the
+    nine ``weaviate_mcp.server`` failures of a combined run — the test patched
+    ``_get_embedding_service`` on the attribute copy, ``kg_host.host()`` served
+    the ``sys.modules`` copy, whose real accessor ran and logged "EmbeddingService
+    construction failed … next 10s").
+
+    A restored name gets its attribute back; a name evicted and not restored
+    loses an attribute that still points at that evicted module object.
+    """
+    for name in names:
+        parent_name, _, child = name.rpartition(".")
+        parent = sys.modules.get(parent_name) if parent_name else None
+        if parent is None:
+            continue
+        current = sys.modules.get(name)
+        attrs = vars(parent)
+        if current is not None:
+            if attrs.get(child) is not current:
+                setattr(parent, child, current)
+        else:
+            stale = attrs.get(child)
+            if isinstance(stale, ModuleType) and stale.__name__ == name:
+                delattr(parent, child)
+
+
 @contextlib.contextmanager
 def isolated_process_state(
     modules: Iterable[str] = (),
@@ -141,9 +176,11 @@ def isolated_process_state(
         yield
     finally:
         if patterns:
-            for m in [m for m in sys.modules if _module_matches(m, patterns)]:
+            evicted = [m for m in sys.modules if _module_matches(m, patterns)]
+            for m in evicted:
                 del sys.modules[m]
             sys.modules.update(saved_mods)
+            _resync_parent_attributes(set(evicted) | set(saved_mods))
         sys.path[:] = saved_path
         if os.getcwd() != saved_cwd:
             os.chdir(saved_cwd)

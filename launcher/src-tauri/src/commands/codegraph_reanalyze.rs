@@ -197,8 +197,13 @@ pub async fn reanalyze_code_graph(
     let identity = crate::commands::codegraph::resolve_codegraph_identity(
         &db, &project_id, &project.name,
     );
-    let report =
-        run_reanalysis_with_stream(&identity, &folder, lang_arg.as_deref(), &app).await?;
+    // v0.2.111 H4: the project's `.claude` choice, explicit (the ONE helper).
+    let dot_flag =
+        crate::commands::codegraph_settings::index_dot_claude_arg(&db, &project_id);
+    let report = run_reanalysis_with_stream(
+        &identity, &folder, lang_arg.as_deref(), dot_flag, &app,
+    )
+    .await?;
 
     // Audit log so Settings → Audit shows when Re-analyze was clicked.
     // Soft-fail: don't block the success return on a DB hiccup.
@@ -240,6 +245,7 @@ fn build_reanalysis_command(
     folder: &std::path::Path,
     project_name: &str,
     language: Option<&str>,
+    dot_flag: Option<&str>,
 ) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(python).silent();
     cmd.args(vct_launcher_core::process::claimed_walk_args(script))
@@ -255,6 +261,11 @@ fn build_reanalysis_command(
         if !lang.is_empty() {
             cmd.arg("--language").arg(lang);
         }
+    }
+    // v0.2.111 H4: the project's `.claude` flag (None = setting unreadable →
+    // the analyzer autodetects and its orphan reconcile keeps `.claude` rows).
+    if let Some(flag) = dot_flag {
+        cmd.arg(flag);
     }
 
     cmd.stdin(std::process::Stdio::null());
@@ -273,6 +284,7 @@ async fn run_reanalysis_with_stream(
     project_name: &str,
     folder: &std::path::Path,
     language: Option<&str>,
+    dot_flag: Option<&str>,
     app: &AppHandle,
 ) -> Result<ReanalysisReport, String> {
     let python = resolve_python_for_analyzer()
@@ -283,7 +295,7 @@ async fn run_reanalysis_with_stream(
             .to_string()
     })?;
 
-    let mut cmd = build_reanalysis_command(&python, &script, folder, project_name, language);
+    let mut cmd = build_reanalysis_command(&python, &script, folder, project_name, language, dot_flag);
 
     let mut child = cmd
         .spawn()
@@ -650,7 +662,9 @@ mod tests {
         let python = std::path::Path::new("/venv/bin/python");
         let script = std::path::Path::new("/x/.claude/scripts/analyze_code_graph.py");
         let folder = std::path::Path::new("/repo");
-        let cmd = build_reanalysis_command(python, script, folder, "Acme", Some("rust"));
+        let cmd = build_reanalysis_command(
+            python, script, folder, "Acme", Some("rust"), Some("--index-dot-claude"),
+        );
         let std_cmd = cmd.as_std();
         assert_eq!(
             std_cmd.get_program(),
@@ -663,7 +677,10 @@ mod tests {
         assert_eq!(args[0], "-m", "the claim module hop comes first: {args:?}");
         assert_eq!(args[1], "vco_lib.codegraph_walk");
         assert_eq!(args[2], script.to_string_lossy());
-        for expected in ["--project", "Acme", "--prune-stale", "--json-progress", "--language", "rust"] {
+        for expected in [
+            "--project", "Acme", "--prune-stale", "--json-progress", "--language", "rust",
+            "--index-dot-claude",
+        ] {
             assert!(args.iter().any(|a| a == expected), "missing {expected} in {args:?}");
         }
         // The repo positional follows the script (the analyzer's argv shape).
@@ -678,6 +695,7 @@ mod tests {
             std::path::Path::new("/repo"),
             "Acme",
             Some(""),
+            None,
         );
         let args: Vec<String> = cmd
             .as_std()
@@ -685,6 +703,8 @@ mod tests {
             .map(|a| a.to_string_lossy().to_string())
             .collect();
         assert!(!args.iter().any(|a| a == "--language"), "{args:?}");
+        // No resolved `.claude` choice → no flag (v0.2.111 H4).
+        assert!(!args.iter().any(|a| a.contains("dot-claude")), "{args:?}");
     }
 
     /// Exit 75 (the vco_lib walk-claim refusal) renders as the "already

@@ -903,27 +903,15 @@ async fn run_build_task(
     // v0.2.72 integrator (T-GUI-DB merged): resolve the per-project bool from
     // `module_settings` via T-GUI-DB's resolver. It honours a user's explicit
     // per-project opt-in toggle AND applies the host-based default (orchestrator
-    // root → index; other projects → exclude). On any DB error we default to
-    // EXCLUDE .claude (conservative). `db` comes from `app.state::<Db>()` (this
-    // task holds only `AppHandle`).
-    let index_dot_claude = {
-        let db = app.state::<Db>();
-        crate::commands::codegraph_settings::resolve_codegraph_index_dot_claude(
-            &db, &project_id,
-        )
-        .unwrap_or_else(|e| {
-            tracing::warn!(
-                "[vct] warning: resolve_codegraph_index_dot_claude for {}: {} \
-                 — defaulting to exclude .claude",
-                project_id, e
-            );
-            false
-        })
-    };
-    if index_dot_claude {
-        args.push("--index-dot-claude".to_string());
-    } else {
-        args.push("--no-index-dot-claude".to_string());
+    // root → index; other projects → exclude). v0.2.111 H4: through the ONE
+    // helper every launcher spawn uses; on a DB error NO flag is passed (the
+    // analyzer autodetects, and its walk-end orphan reconcile then keeps
+    // `.claude` rows — an explicit `--no-…` guess would delete them).
+    if let Some(flag) = crate::commands::codegraph_settings::index_dot_claude_arg(
+        &app.state::<Db>(),
+        &project_id,
+    ) {
+        args.push(flag.to_string());
     }
 
     // Resolve VCT_INSTALL_ROOT: the directory of the orchestrator

@@ -28,11 +28,10 @@
 -- enabled column semantics:
 --   * 1 = active: included in resolver responses, hook detection,
 --     re-analyze fan-outs, and the "Reindex codegraph" sweep.
---   * 0 = soft-disabled: row kept (preserves user-set label,
---     last_indexed timestamps for audit), but treated as if absent by
---     every consumer. Flipping enabled=false MUST be followed by a
---     re-analyze with --prune-stale to drop entries the disabled path
---     contributed (the Tauri layer wires this — see §14.2 of the plan).
+--   * 0 = not in the graph: the explicit-source purge runs BEFORE the row is
+--     disabled; the row keeps only its user-set label, audit trail and display
+--     timestamps. Disable clears last_indexed_commit so re-enable re-indexes.
+--     A failed purge leaves the row enabled (the Tauri layer enforces this).
 --
 -- Canonicalisation rule (enforced at Tauri-command boundary BEFORE insert,
 -- not by SQL — SQLite has no path primitives):
@@ -63,7 +62,8 @@ CREATE TABLE IF NOT EXISTS project_codegraph_extra_paths (
     -- repo OR has not been analyzed yet. Used by --since-commit for
     -- incremental analyze invocations against this single path.
     last_indexed_commit  TEXT,
-    -- 0 = soft-disabled (won't re-index, kept for history + audit).
+    -- 0 = not in the graph (objects purged; re-enable re-indexes). The row
+    -- remains only for its label, audit trail and display timestamps.
     enabled              INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (project_id, path)
 );

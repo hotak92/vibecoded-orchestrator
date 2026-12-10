@@ -80,6 +80,15 @@ describe('code-folder labels (owner wording)', () => {
     expect(removedTitle('P')).toBe('Re-syncing P codegraph after code folder removal');
     expect(removeConfirm('/x')).toMatch(/^Remove code folder '\/x' from this project\?/);
   });
+
+  it('remove confirms graph deletion without suggesting disk deletion', () => {
+    const message = removeConfirm('/x');
+    expect(message).toContain("folder's code-graph entries will be deleted");
+    expect(message).toContain('Files on disk are untouched');
+    expect(CODE_FOLDER.disableHelp).toBe(
+      'Disable removes this folder’s entries from the code graph; re-enable to re-index them.',
+    );
+  });
 });
 
 describe('ExtraCodegraphPathsPanel renders the code-folder labels', () => {
@@ -109,6 +118,25 @@ describe('ExtraCodegraphPathsPanel renders the code-folder labels', () => {
     expect(attrExprs).toEqual(
       expect.arrayContaining(['CODE_FOLDER.addAria', 'CODE_FOLDER.listAria', 'CODE_FOLDER.disabledAria']),
     );
+  });
+
+  it('makes Remove a labelled, visibly destructive action on every folder row', () => {
+    const buttons = nodes.filter(
+      (n) => n.type === 'RegularElement' && n.name === 'button',
+    );
+    const remove = buttons.find((button) => {
+      const kids: Node[] = [];
+      walk((button as { fragment?: unknown }).fragment, kids);
+      return kids.some((k) => k.type === 'Text' && String(k.data).includes('Remove code folder'));
+    });
+    expect(remove).toBeDefined();
+    expect(JSON.stringify(remove)).toContain('ps-btn-danger');
+  });
+
+  it('renders the disable semantics beside the row action', () => {
+    expect(elementChildrenExpr('p')).toContain('CODE_FOLDER.disableHelp');
+    expect(panelSrc).toContain('confirm(removeConfirm(row.path))');
+    expect(panelSrc).toContain('reindexAfterExtrasChange(projectId, true)');
   });
 
   it('no rendered template text keeps the old names', () => {

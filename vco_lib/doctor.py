@@ -4950,6 +4950,67 @@ def probe_retired_endpoint_env(folder: Path, res: DoctorResolvers, ctx: dict) ->
     )]
 
 
+def probe_codegraph_source_polluters(folder: Path, res: DoctorResolvers, ctx: dict) -> list[Finding]:
+    """Report code-graph rows stamped with a root that is no longer enabled.
+
+    Read-only, exact per-source cursor census over the five CODE collections —
+    never KG/Development and never a tokenized Aggregate/Like. Each finding's
+    command uses the purge CLI's explicit ``--source`` mode, so the printed
+    remedy targets exactly the polluter this probe positively identified.
+    """
+    from vco_lib import codegraph_resync  # noqa: PLC0415
+    from vco_lib import codegraph_source_purge as csp  # noqa: PLC0415
+    from vco_lib import project_config  # noqa: PLC0415
+
+    try:
+        cfg = project_config.resolve(folder)
+        prefix = str(getattr(cfg, "code_graph_collection_prefix", "") or "")
+        if not prefix:
+            return [Finding(probe="codegraph_source_polluters", status=STATUS_UNKNOWN,
+                            summary="no code-graph collection prefix is bound to this project")]
+        primary = codegraph_resync.primary_sources_for(folder)
+        if primary is None:
+            return [Finding(probe="codegraph_source_polluters", status=STATUS_UNKNOWN,
+                            summary="the primary project_source forms could not be determined")]
+        # Resolved forms on both sides (v0.2.111 L8): the analyzer stamps
+        # `Path.resolve()`, so a symlinked or differently spelled enabled
+        # folder is still an enabled root, never a polluter.
+        enabled = csp.enabled_extra_forms(cfg)
+        counts = csp.count_rows_by_project_source(prefix)
+    except Exception as exc:  # noqa: BLE001 — unknown is never a false all-clear
+        return [Finding(probe="codegraph_source_polluters", status=STATUS_UNKNOWN,
+                        summary=f"code-graph source census unavailable: {exc}")]
+    if counts is None:
+        return [Finding(probe="codegraph_source_polluters", status=STATUS_UNKNOWN,
+                        summary="code-graph source census could not list every collection")]
+    allowed = {csp._posix_form(f) for f in primary} | enabled
+    polluters = {
+        source: count for source, count in counts.items()
+        if source and count > 0 and not (csp.source_forms(source) & allowed)
+    }
+    if not polluters:
+        return [Finding(probe="codegraph_source_polluters", status=STATUS_OK,
+                        summary="every code-graph project_source is an enabled root")]
+    summary = "; ".join(
+        f"{source}: {count} object(s)" for source, count in sorted(polluters.items()))
+    # The interpreter running this doctor imports vco_lib, so the printed
+    # command runs as shown; quoting follows the user's shell (remedy_shell).
+    command = remedy_shell.steps(*(
+        remedy_shell.command_line([
+            sys.executable, "-m", "vco_lib.codegraph_source_purge",
+            "--project-root", str(folder), "--source", source, "--json",
+        ])
+        for source in sorted(polluters)
+    ))
+    return [Finding(
+        probe="codegraph_source_polluters",
+        status=STATUS_PROBLEM,
+        summary="code-graph objects from non-enabled root(s): " + summary,
+        command=command,
+        detail={"polluters": polluters},
+    )]
+
+
 def probe_codegraph_insert_failures(folder: Path, res: DoctorResolvers, ctx: dict) -> list[Finding]:
     """Shim — the probe lives in :mod:`vco_lib.codegraph_extractor_generation`
     (v0.2.102 W6-U): code graphs certified with an accepted failing set."""
@@ -5179,6 +5240,9 @@ PROBES: dict = {
     # entry can clear), so the boot counter must never point at it. It runs
     # where it is read: `vco doctor` and install/update's end-of-run report.
     "retired_endpoint_env": (probe_retired_endpoint_env, (SCOPE_FULL,)),
+    # v0.2.111: full-only — an exact cursor census of every code collection.
+    # Read-only; each unexpected source gets an explicit, working purge command.
+    "codegraph_source_polluters": (probe_codegraph_source_polluters, (SCOPE_FULL,)),
     # v0.2.102 W6-U: full-only for the same promise reason — no registered
     # condition (only a clean force walk clears it). Names the files a graph
     # was certified without, so the accepted-failure state is never silent.
