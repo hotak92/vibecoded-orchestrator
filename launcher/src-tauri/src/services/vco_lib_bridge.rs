@@ -703,6 +703,24 @@ pub fn codegraph_source_purge(
     root: Option<&Path>,
     project_folder: &str,
 ) -> Result<serde_json::Value, String> {
+    codegraph_source_purge_impl(root, project_folder, None)
+}
+
+/// Purge ONE explicitly named source before a Disable/Remove mutation. Rule A:
+/// the same Python CLI and exact-source deletion as the background sweep.
+pub fn codegraph_source_purge_source(
+    root: Option<&Path>,
+    project_folder: &str,
+    source: &str,
+) -> Result<serde_json::Value, String> {
+    codegraph_source_purge_impl(root, project_folder, Some(source))
+}
+
+fn codegraph_source_purge_impl(
+    root: Option<&Path>,
+    project_folder: &str,
+    source: Option<&str>,
+) -> Result<serde_json::Value, String> {
     let python = vco_lib_python()?;
     let mut cmd = Command::new(&python).silent();
     cmd.arg("-m")
@@ -711,6 +729,9 @@ pub fn codegraph_source_purge(
         .arg(project_folder)
         .arg("--force")
         .arg("--json");
+    if let Some(source) = source {
+        cmd.arg("--source").arg(source);
+    }
     let folder = Path::new(project_folder);
     let done = run_vco_lib_collect(cmd, &python, root, folder, "", VCO_LIB_PURGE_TIMEOUT)?;
     if !done.success {

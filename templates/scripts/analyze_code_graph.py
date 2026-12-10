@@ -463,6 +463,7 @@ try:
         format_prune_remedy_lines as _format_prune_remedy_lines,
         reset_prune_ledgers as _reset_prune_ledgers, prune_failure_stats as _prune_failure_stats)
     from vco_lib.codegraph_cursor import iter_class as _iter_class  # v0.2.107 CG-2: the ONE class listing
+    from vco_lib import codegraph_path_reconcile as _path_rec  # v0.2.111: the orphan reconcile
     from vco_lib import codegraph_source_scope as _src_scope  # W6-CGD: stamp + ownership + preserve keys
     from vco_lib.codegraph_extra_overlap import classify as _extra_overlap  # W6-CGD D-4
     from vco_lib.codegraph_schema import (  # v0.2.102: one ensure loop + backfill
@@ -3542,6 +3543,8 @@ class CodeGraphAnalyzer:
         # local to the source tree (no awkward "/abs/extra/src/foo.py"
         # relative paths showing up as `path` properties).
         per_lang_files: List[Tuple[str, Any, List[Path], Path]] = []
+        current_paths_by_root: Dict[str, Set[str]] = {}  # pre-filter discovery (orphan reconcile)
+        source_roots: List[Path] = []
         if only_file is not None:
             # v0.2.66 (Bug 3): single-file scope. Skip the rglob walk +
             # the HEAD~1..HEAD git diff entirely; build a one-entry
@@ -3593,28 +3596,15 @@ class CodeGraphAnalyzer:
                 ):
                     per_lang_files.append(entry)
         else:
-            source_roots: List[Path] = [repo_path] + canonical_extras
+            source_roots = [repo_path] + canonical_extras
             # v0.2.73 (per-root .claude gate): the resolved `index_dot_claude`
-            # applies to the PRIMARY repo only. Every `--extra-path` root walks
-            # with `.claude` EXCLUDED by default, regardless of the primary's
-            # setting. Rationale (maintainer decision): in v0.2.73 `.claude/` is
-            # opt-out for the root project and opt-in for non-root projects; an
-            # extra path is a foreign root whose `.claude/` is its OWN
-            # orchestrator-generated tooling, not first-party source of THIS
-            # project — indexing it (e.g. the public clone's `.claude/scripts` +
-            # its `.claude/state/tool_backups` snapshots) injects thousands of
-            # foreign functions as retrieval noise (a second entry vector for the
-            # 43%-garbage bloat the `.claude/state` exclusion also targets). The
-            # `.claude/state` skip via `_keep_source_file` is unconditional on
-            # ALL roots; this gate additionally drops the rest of an extra's
-            # `.claude/`. Restored after the walk so downstream stamping/prune
-            # (which key on the primary's identity) see the resolved value.
+            # applies to the PRIMARY repo only; every `--extra-path` root walks
+            # with `.claude` EXCLUDED (maintainer decision: an extra's `.claude/`
+            # is its OWN orchestrator tooling - thousands of foreign functions of
+            # retrieval noise). `.claude/state` is skipped on ALL roots by
+            # `_keep_source_file`. try/finally restores the primary's value even
+            # when a finder raises, for downstream stamping/prune.
             _primary_index_dot_claude = getattr(self, "index_dot_claude", False)
-            # try/finally so a raised find_fn/_filter_changed_files mid-loop can
-            # never leave `self.index_dot_claude` stuck at an extra-root's False
-            # (which would silently drop the PRIMARY's own `.claude/` on any later
-            # re-entry). Single-shot today (one analyze per process), but the
-            # restore must be unconditional — correctness-by-construction.
             try:
                 for source_root in source_roots:
                     is_extra_root = source_root != repo_path
@@ -3637,15 +3627,15 @@ class CodeGraphAnalyzer:
                         if lang and lang != lang_name:
                             continue
                         files = find_fn(source_root)
+                        current_paths_by_root.setdefault(source_root.as_posix(), set()).update(
+                            f.relative_to(source_root).as_posix() for f in files)
                         if not files:
                             continue
                         if root_gated:
                             all_files = files
-                            # v0.2.82 (review blocker 1): record the PRE-filter
-                            # discovery — `--incremental` drops unchanged files
-                            # BEFORE dispatch; without this a `--prune-stale`
-                            # run would delete their rows (same wipe class as
-                            # the unchanged-skip: not-walked ≠ stale).
+                            # v0.2.82: record the PRE-filter discovery, or a
+                            # `--prune-stale` run deletes unchanged files' rows
+                            # (not-walked ≠ stale).
                             for _f_disc in all_files:
                                 self._record_discovered_path(_f_disc, source_root)
                             files = self._filter_changed_files(
@@ -3879,6 +3869,9 @@ class CodeGraphAnalyzer:
                 )
         except Exception as exc:  # noqa: BLE001 — never wedge a walk on cleanup
             print(f"⚠️  entity-reconcile failed: {exc}", file=sys.stderr)
+
+        # v0.2.111: every unscoped walk ends with the path-set orphan reconcile.
+        stats.update(_path_rec.reconcile_walked_roots(self, source_roots, current_paths_by_root, lang))
 
         # v0.2.16 (1.4 / addendum H): --prune-stale pass.
         # Walk every per-project code-graph collection and delete any
@@ -6103,6 +6096,13 @@ def _collect_scoped_rel_paths(
     return rels
 
 
+def list_files_for_reconcile(repo_path: Path, *, index_dot_claude: bool) -> List[Path]:
+    """``--list-files``: every file the walk's OWN finders see (no Weaviate)."""
+    analyzer = CodeGraphAnalyzer.__new__(CodeGraphAnalyzer)
+    analyzer.index_dot_claude = bool(index_dot_claude)
+    return [p for key in _FINDER_SPECS for p in analyzer._find_files_for(key, Path(repo_path))]
+
+
 def _build_arg_parser() -> argparse.ArgumentParser:
     """Construct the analyzer's argparse parser (extracted from main()).
 
@@ -6127,6 +6127,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
 
     parser.add_argument('repo_path', type=Path, help='Path to repository to analyze')
+    parser.add_argument('--list-files', action='store_true', help=(
+        'Print the current source files (path, size, mtime) as JSON, then exit (no Weaviate).'))
     # WS-4 Finding 3: by default refuse to index a root/extra-path that lives
     # under the system temp dir (agent worktrees at /tmp/vco-track-* polluted
     # the persistent collection). Override for the rare legit temp-dir analysis.
@@ -6294,6 +6296,10 @@ def main():
     if not repo_path.exists():
         print(f"❌ Repository path does not exist: {repo_path}", file=sys.stderr)
         return 1
+
+    if args.list_files:
+        return _path_rec.print_file_listing(repo_path, lambda: list_files_for_reconcile(
+            repo_path, index_dot_claude=_resolve_index_dot_claude(args.index_dot_claude, repo_path)))
 
     # WS-4 Finding 3: refuse to index an EPHEMERAL agent git-worktree under the
     # system temp dir (e.g. /tmp/vco-track-*) into the persistent per-project

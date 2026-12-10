@@ -27,7 +27,7 @@ export interface ExtraPath {
   last_indexed_at: number | null;
   /** Git SHA at the most recent analyze, or NULL for non-git extras. */
   last_indexed_commit: string | null;
-  /** 1/true = analyze visits this path; 0/false = soft-disabled. */
+  /** 1/true = in the graph; 0/false = purged, re-enable re-indexes. */
   enabled: boolean;
   /** Server-side derived label = label ?? basename(path). */
   display_label: string;

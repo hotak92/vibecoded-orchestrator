@@ -762,12 +762,15 @@ def test_refresh_extras_purges_positively_gone_paths(tmp_path, monkeypatch):
 
     logs = []
     monkeypatch.setattr(cr, "primary_sources_for", lambda p: {"/proj"})
+    xrf._record_non_git_fingerprint(tmp_path / "state", clone.as_posix(), "same")
     cfg = _Cfg([_Extra(clone.as_posix(), True, last_indexed_commit=None)],
                gone=("/media/disabled-clone",))
     deps = xrf.Deps(
         resolve=lambda r: cfg,
-        git_head=lambda p: None,  # enabled loop: no_git_head → up-to-date
+        git_head=lambda p: None,  # unchanged non-git folder: no walk
         purge=_purge,
+        list_files=lambda _path: xrf.AnalyzerFileSnapshot({"pkg/m.py"}, "same"),
+        reconcile=lambda *_args: None,
     )
     outcomes = xrf.refresh_extras(
         "/proj", "/analyzer.py", "/py", tmp_path / "state",

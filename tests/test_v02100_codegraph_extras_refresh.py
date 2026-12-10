@@ -151,10 +151,10 @@ def test_disabled_path_does_nothing(tmp_path: Path) -> None:
     assert rec.runs == [] and rec.records == []
 
 
-def test_non_git_path_does_nothing(tmp_path: Path) -> None:
+def test_missing_non_git_path_is_left_alone(tmp_path: Path) -> None:
     rec = _Recorder({})
     out, _ = _drive(tmp_path, [_Extra("/srv/plain", True, None)], rec)
-    assert out == {"/srv/plain": "no_git_head"}
+    assert out == {"/srv/plain": "root_missing"}
     assert rec.runs == []
 
 

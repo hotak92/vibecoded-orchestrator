@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`vco doctor` finds leftover code-graph roots.** A read-only, cursor-paged census reports objects
+  whose exact `project_source` is neither the project folder nor an enabled code folder, and prints a
+  ready-to-run cleanup command for each one (`… -m vco_lib.codegraph_source_purge --project-root …
+  --source … --json`, with this install's own interpreter). The `--source` mode refuses the project's
+  own folder.
+
+### Changed
+
+- **Deleted, moved and renamed code leaves the graph.** One path-set reconciliation covers the project
+  and every enabled code folder, git or not, across all five code collections: every whole-folder walk
+  ends with it, the daily background sweep and the code-folder refresh run it too. It compares the
+  graph with the analyzer's own file list, removes only paths that are no longer source, leaves other
+  folders and projects untouched, and never re-embeds unchanged files. A missing or unmounted folder,
+  an empty or unreadable file list, or a folder whose every path vanished deletes nothing. Code
+  folders that are not git repositories are re-indexed when their file list (path, size, modification
+  time) changes.
+- **Disable and Remove really remove a code folder from the graph.** The launcher deletes that
+  folder's code-graph entries from every code collection before it changes the folder's row, and keeps
+  the folder enabled/present if the deletion fails. Re-enabling re-indexes the folder from scratch;
+  every add/disable/enable/remove resets the background sweeps' cost stamps. On the project's Overview
+  tab each folder has a clearly labelled **Remove code folder** button whose confirmation says only
+  graph entries are deleted (files on disk are untouched), and the panel explains that Disable also
+  removes the entries and Enable re-indexes them.
+
+### Fixed
+
+- **Large code-folder purges no longer hit Weaviate's 10,000-result limit.** A filtered read stays
+  inside Weaviate's result window and hands a larger match set to the whole-collection cursor, so a
+  70,000-object folder is purged without the "query maximum results exceeded" error. The completion
+  stamp written by older versions (one of which recorded a purge that read nothing as complete) no
+  longer suppresses the cleanup: installs still holding a removed folder's entries are swept once more.
+
 ## [0.2.110] - 2026-12-07
 
 ### Added

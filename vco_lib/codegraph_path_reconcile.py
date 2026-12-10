@@ -9,20 +9,30 @@ catch-up existed (a live example: ≈227k function rows of a folder removed
 months earlier) was never part of any range. Nothing on the ordinary path
 removed those rows, and every search kept serving them.
 
-What: at most once a day per project (:data:`INTERVAL_SECONDS`), the HEAD
-catch-up (:mod:`vco_lib.codegraph_head_catchup`) calls :func:`reconcile_if_due`.
+What: ONE orphan core, :func:`reconcile_core` - for one root, the paths its
+rows carry minus the paths still present; delete the difference by id. Its
+callers differ only in the root and the present set:
+
+* every unscoped analyzer walk, full or incremental, ends with it over the
+  walk's own discovered files, per walked root (:func:`reconcile_walked_roots`);
+* the HEAD catch-up runs it at most once a day per project
+  (:data:`INTERVAL_SECONDS`, :func:`reconcile_if_due`) over the analyzer's
+  ``--list-files`` listing of the primary root;
+* the extras refresh runs it for an enabled code folder that is not walked
+  this run (:func:`reconcile_root`; a per-root daily stamp);
+* :func:`reconcile_collections` keeps a disk-existence present set.
+
 It needs no walk and no embedding:
 
-1. list every row of the three file-anchored classes (``CodeModule.path``,
-   ``CodeClass.file_path``, ``CodeFunction.file_path``) through the ONE cursor
-   (:func:`vco_lib.codegraph_cursor.iter_class`) with two properties — the
-   path and ``project_source`` — plus the uuid every object carries;
-2. keep the rows the PRIMARY root owns (``project_source`` empty or one of the
-   root's forms; rows of extra code folders are never judged here);
-3. ``stat`` each distinct path once (:func:`path_reachable_on_disk`, fail-safe
-   toward keeping: only ``ENOENT``/``ENOTDIR`` under a non-empty root is
+1. list every row of the five file-anchored classes (:data:`FILE_ANCHORED`)
+   through the ONE cursor (:func:`vco_lib.codegraph_cursor.iter_class`) with
+   two properties - the path and ``project_source`` - plus the uuid;
+2. keep the rows THIS root owns (:func:`source_is_owned`: an exact
+   ``project_source`` form; unstamped legacy rows only from the primary);
+3. compare with the present set (an analyzer listing, or a fail-safe
+   ``stat`` per path: only ``ENOENT``/``ENOTDIR`` under a non-empty root is
    "absent");
-4. delete, by id, the rows whose path is determinately absent AND, when the
+4. delete, by id, the rows whose path is absent AND, when the
    root is a git work tree, is not in HEAD's committed tree
    (:func:`vco_lib.git_meta.committed_paths`, one ``git ls-tree`` per run).
    The graph follows the main checkout's COMMITS: a tracked file that is
@@ -38,7 +48,9 @@ The guards that make a delete possible at all (each one tested both ways):
   empty checkout deletes NOTHING (``root_missing``);
 * at least one listed path still exists — when EVERY path is absent the run
   deletes NOTHING (``all_paths_missing``): that is a moved or replaced root,
-  not deleted code;
+  not deleted code; a listing that is empty over a non-empty index
+  (``zero_listing``) or could not be taken (``listing_unreadable``) deletes
+  nothing either;
 * a class whose listing is undeterminable (:class:`CursorUndeterminable`)
   authorises no delete in that class;
 * a git work tree whose committed tree cannot be read (git cannot run, no
@@ -54,12 +66,16 @@ never judged — the safe direction (N-2).
 The run holds a free machine-wide bulk slot (:func:`vco_lib.atomic.try_machine_slot`)
 and the per-checkout analyzer lock (:mod:`vco_lib.codegraph_root_lock`); when
 either is taken it skips WITHOUT stamping, so the next catch-up retries. A
-completed run (any verdict) stamps ``<state_dir>/codegraph_path_reconcile.ts``.
-A run that could not reach Weaviate stamps nothing.
+completed run stamps ``<state_dir>/codegraph_path_reconcile.ts`` (a guarded refusal is a
+verdict; a partial run, an unreadable listing or an unreachable Weaviate stamps nothing).
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -75,11 +91,14 @@ from vco_lib.codegraph_row_classify import (
 INTERVAL_SECONDS = 24 * 3600
 #: The per-project stamp (epoch seconds of the last completed run).
 STAMP_NAME = "codegraph_path_reconcile.ts"
-#: The three file-anchored classes and the property holding each row's path.
+#: The five file-anchored classes and the property holding each row's path.
+#: Deleting the whole object removes every named vector with it.
 FILE_ANCHORED: "tuple[tuple[str, str], ...]" = (
     ("CodeModule", "path"),
     ("CodeClass", "file_path"),
     ("CodeFunction", "file_path"),
+    ("CodeAPI", "file_path"),
+    ("CodeInteraction", "file_path"),
 )
 
 
@@ -154,18 +173,111 @@ def primary_sources(repo_root: Path) -> "set[str]":
     return out
 
 
-def reconcile_collections(
+@dataclass(frozen=True)
+class AnalyzerFileSnapshot:
+    """The analyzer's current source files and a cheap change fingerprint.
+
+    ``paths`` are POSIX paths relative to the walked root. The fingerprint also
+    covers size and mtime, so a non-git edit (not only an add/delete) is seen.
+    """
+
+    paths: set[str]
+    fingerprint: str
+
+
+def analyzer_file_snapshot(
+    python: str,
+    analyzer: str,
+    root: str,
+    *,
+    index_dot_claude: Optional[bool] = False,
+    run: Callable[..., Any] = subprocess.run,
+    timeout: int = 120,
+) -> AnalyzerFileSnapshot:
+    """List one root through the ANALYZER'S OWN ``--list-files`` mode.
+
+    There is deliberately no extension/glob walker here: the analyzer and this
+    background sweep cannot drift on what counts as source. A non-zero exit,
+    malformed reply or unreadable file stat raises; callers must keep every row
+    when the listing is undeterminable. ``index_dot_claude`` ``None`` lets the
+    analyzer resolve its own default (the primary root); an extra root always
+    passes ``False``, exactly as a walk does.
+    """
+    argv = [python, analyzer, root, "--list-files"]
+    if index_dot_claude is not None:
+        argv.append("--index-dot-claude" if index_dot_claude else "--no-index-dot-claude")
+    proc = run(argv, capture_output=True, text=True, timeout=timeout)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"analyzer --list-files exited {proc.returncode}: "
+            f"{(proc.stderr or '').strip()[-500:]}"
+        )
+    try:
+        payload = json.loads(proc.stdout)
+        rows = payload["files"]
+        paths = {str(row["path"]).replace("\\", "/") for row in rows}
+        fingerprint_payload = [
+            (str(row["path"]).replace("\\", "/"), int(row["size"]), int(row["mtime_ns"]))
+            for row in rows
+        ]
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"analyzer --list-files returned malformed JSON: {exc}") from exc
+    fingerprint_payload.sort()
+    fingerprint = hashlib.sha256(
+        json.dumps(fingerprint_payload, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return AnalyzerFileSnapshot(paths=paths, fingerprint=fingerprint)
+
+
+def _delete_rows_by_id(
+    coll: Any, rows: "list[tuple[str, str]]"
+) -> "tuple[int, int]":
+    """Default deleter of :func:`reconcile_core`: ``delete_by_id`` per row.
+
+    The ids and the exact source/path scope were established by the cursor
+    read; deleting the object removes every named vector with it. One failed
+    object does not wedge the others and is counted, never a clean sweep.
+    """
+    deleted = 0
+    failures = 0
+    for uid, _path in rows:
+        try:
+            coll.data.delete_by_id(uuid=uid)
+            deleted += 1
+        except Exception:  # noqa: BLE001 — per-row soft-fail, owed work remains
+            failures += 1
+    return deleted, failures
+
+
+def reconcile_core(
     collections: "Sequence[tuple[Any, str]]",
     repo_root: Path,
     *,
-    reachable: Optional[Callable[[str], bool]] = None,
+    present: Callable[["set[str]"], "set[str]"],
+    sources: "set[str]",
+    strict: bool,
     committed: Callable[[Path], "tuple[str, Optional[set[str]]]"] = committed_tree,
+    deleter: Callable[[Any, "list[tuple[str, str]]"], "tuple[int, int]"] = _delete_rows_by_id,
+    empty_listing: bool = False,
 ) -> ReconcileResult:
-    """Reconcile ``[(collection, path_prop), …]`` against ``repo_root``.
+    """THE orphan reconcile: indexed paths of ONE root minus its present paths.
 
-    ``reachable`` is a test seam (default: :func:`path_reachable_on_disk`,
-    memoised per path); ``committed`` another (default :func:`committed_tree`).
-    See the module docstring for the guards.
+    ``collections`` is ``[(collection, path_prop), …]`` - the caller decides
+    which collections are opened (the code graph's five; never the KG). Rows
+    are read through the ONE cursor (:func:`vco_lib.codegraph_cursor.iter_class`)
+    with two properties; a row is judged only when its ``project_source`` is
+    owned by this root (:func:`source_is_owned` over ``sources``; ``strict``
+    = an extra root, whose unstamped legacy rows belong to the primary).
+    ``present(indexed)`` returns the subset of the indexed relative paths that
+    still exist - an analyzer listing (:func:`reconcile_root_collections`) or
+    a disk probe (:func:`reconcile_collections`); nothing else differs.
+
+    Leave-alone outcomes (each tested): ``root_missing`` (missing, empty or
+    unmounted root), ``git_unknown``, ``zero_listing`` (``empty_listing`` over
+    a non-empty index), ``all_paths_missing`` (a moved or replaced root, not
+    deleted code) and, per class, an undeterminable cursor (``partial``, never
+    "empty"). In a git work tree a path absent from disk but still in HEAD is
+    kept (L-1): the graph follows commits.
     """
     from vco_lib.codegraph_cursor import CursorUndeterminable, iter_class
 
@@ -175,17 +287,9 @@ def reconcile_collections(
     verdict, tracked = committed(root)
     if verdict == GIT_UNKNOWN:
         return ReconcileResult(GIT_UNKNOWN)
-    sources = primary_sources(root)
-    probe = reachable or (lambda p: path_reachable_on_disk(p, root))
-    memo: "dict[str, bool]" = {}
-
-    def _exists(path: str) -> bool:
-        if path not in memo:
-            memo[path] = bool(probe(path))
-        return memo[path]
-
     result = ReconcileResult("ok")
     plan: "list[tuple[Any, list[tuple[str, str]]]]" = []
+    indexed: "set[str]" = set()
     for coll, path_prop in collections:
         rows: "list[tuple[str, str]]" = []
         try:
@@ -196,43 +300,274 @@ def reconcile_collections(
                 props = getattr(obj, "properties", None) or {}
                 raw = str(props.get(path_prop) or "")
                 result.rows_listed += 1
-                if not raw or not source_is_owned(props.get("project_source"), sources):
+                if not raw or not source_is_owned(
+                        props.get("project_source"), sources, strict=strict):
                     continue
-                rows.append((str(obj.uuid), raw))
+                rel = rel_posix(raw, root)
+                if rel is None:  # outside this root: never judged from here
+                    continue
+                rows.append((str(obj.uuid), rel))
+                indexed.add(rel)
         except CursorUndeterminable:
             result.unreadable.append(str(getattr(coll, "name", "?")))
             continue
         plan.append((coll, rows))
 
-    for _coll, rows in plan:
-        for _uid, raw in rows:
-            _exists(raw)
-    result.distinct_paths = len(memo)
-    result.absent_paths = sum(1 for v in memo.values() if not v)
-    if result.absent_paths and result.absent_paths == result.distinct_paths:
+    result.distinct_paths = len(indexed)
+    if empty_listing and indexed:
+        result.outcome = "zero_listing"
+        return result
+    absent = indexed - set(present(indexed))
+    result.absent_paths = len(absent)
+    if absent and absent == indexed:
         result.outcome = "all_paths_missing"
         return result
-    if result.unreadable:
-        result.outcome = "partial"
-
-    in_head: "dict[str, bool]" = {}
     if tracked is not None:
-        for raw, present in memo.items():
-            if not present:
-                rel = rel_posix(raw, root)
-                in_head[raw] = rel is not None and rel in tracked
-        result.kept_committed = sum(1 for v in in_head.values() if v)
-
+        kept = {rel for rel in absent if rel in tracked}
+        result.kept_committed = len(kept)
+        absent -= kept
     for coll, rows in plan:
-        for uid, raw in rows:
-            if memo.get(raw, True) or in_head.get(raw, False):
-                continue
-            try:
-                coll.data.delete_by_id(uuid=uid)
-                result.deleted += 1
-            except Exception:  # noqa: BLE001 — one failed row never wedges the run
-                result.failures += 1
+        doomed = [(uid, rel) for uid, rel in rows if rel in absent]
+        if not doomed:
+            continue
+        try:
+            deleted, failures = deleter(coll, doomed)
+        except Exception:  # noqa: BLE001 — one collection never wedges the rest
+            deleted, failures = 0, len(doomed)
+        result.deleted += deleted
+        result.failures += failures
+    if result.unreadable or result.failures:
+        result.outcome = "partial"
     return result
+
+
+def reconcile_collections(
+    collections: "Sequence[tuple[Any, str]]",
+    repo_root: Path,
+    *,
+    reachable: Optional[Callable[[str], bool]] = None,
+    committed: Callable[[Path], "tuple[str, Optional[set[str]]]"] = committed_tree,
+) -> ReconcileResult:
+    """The PRIMARY root through :func:`reconcile_core` with a disk probe as
+    the present set (``reachable`` is a test seam; default
+    :func:`path_reachable_on_disk`, fail-safe toward keeping). Used when no
+    analyzer listing is available; the scheduled sweep lists through the
+    analyzer (:func:`reconcile_root`)."""
+    root = Path(repo_root)
+    probe = reachable or (lambda p: path_reachable_on_disk(p, root))
+    return reconcile_core(
+        collections, root, present=lambda idx: {p for p in idx if probe(p)},
+        sources=primary_sources(root), strict=False, committed=committed,
+    )
+
+
+def reconcile_root_collections(
+    collections: "Sequence[tuple[Any, str]]",
+    repo_root: Path,
+    *,
+    lister: Callable[[Path], Iterable[str]],
+    strict: bool = True,
+    committed: Callable[[Path], "tuple[str, Optional[set[str]]]"] = committed_tree,
+    deleter: Callable[[Any, "list[tuple[str, str]]"], "tuple[int, int]"] = _delete_rows_by_id,
+) -> ReconcileResult:
+    """ONE root through :func:`reconcile_core`, the present set being the
+    ANALYZER'S OWN file listing (``lister``): a file that vanished, moved,
+    was renamed or left the analyzer's view loses its rows; unchanged files
+    are never re-embedded. ``strict`` (default) = an extra root; the primary
+    passes ``False`` so its unstamped legacy rows are judged too.
+
+    The listing is taken BEFORE any collection is read: a missing root is
+    never listed, and a listing that raised authorises nothing
+    (``listing_unreadable``). Reusable for any path-keyed collection family.
+    """
+    root = Path(repo_root)
+    if not root_holds_entries(root):
+        return ReconcileResult("root_missing")
+    try:
+        listed = lister(root)
+        if isinstance(listed, AnalyzerFileSnapshot):
+            listed = listed.paths
+        current = {rel for raw in listed if (rel := rel_posix(str(raw), root)) is not None}
+    except Exception:  # noqa: BLE001 — an undeterminable current set authorises nothing
+        return ReconcileResult("listing_unreadable", unreadable=["file_listing"])
+    return reconcile_core(
+        collections, root, present=lambda idx: idx & current,
+        sources=primary_sources(root), strict=strict, committed=committed,
+        deleter=deleter, empty_listing=not current,
+    )
+
+
+def reconcile_walked_roots(
+    analyzer: Any,
+    source_roots: "Sequence[Path]",
+    current_paths_by_root: "dict[str, set[str]]",
+    language: Optional[str],
+) -> "dict[str, Any]":
+    """The end of an unscoped analyzer walk (full OR incremental): one
+    :func:`reconcile_root_collections` per walked root over the files the
+    walk's OWN finders discovered BEFORE the incremental filter, so unchanged
+    files are neither re-parsed, re-embedded nor mistaken for deleted ones.
+
+    A language-filtered walk judges nothing (it did not list every file). No
+    parser or embedding call happens here. Unreadable/failed collections are
+    folded into the analyzer's ``_prune_failures`` (the partial-build
+    accounting); a guarded refusal is reported, never counted as a failure
+    (the safe leave-alone direction). Returns the ``stats`` keys to merge.
+    """
+    from vco_lib.codegraph_deleted_files import FILE_ANCHORED_COLLECTIONS
+
+    totals: "dict[str, Any]" = {
+        "path_reconcile_deleted": 0, "path_reconcile_failures": 0,
+        "path_reconcile_outcomes": {},
+    }
+    if language is not None or not source_roots:
+        return totals
+    targets = [
+        (getattr(analyzer, attr, None), prop)
+        for attr, prop in FILE_ANCHORED_COLLECTIONS
+        if getattr(analyzer, attr, None) is not None
+    ]
+    primary_strict = bool(getattr(analyzer, "_strict_source", False))
+    for n, source_root in enumerate(source_roots):
+        key = Path(source_root).as_posix()
+        paths = current_paths_by_root.get(key, set())
+        try:
+            res = reconcile_root_collections(
+                targets, Path(source_root), lister=lambda _root, p=paths: p,
+                strict=primary_strict or n > 0,  # extras never judge unstamped rows
+            )
+        except Exception as exc:  # noqa: BLE001 — cleanup never wedges the walk
+            print(f"⚠️  path-reconcile failed for {key}: {exc}", file=sys.stderr)
+            totals["path_reconcile_failures"] += 1
+            totals["path_reconcile_outcomes"][key] = "error"
+            continue
+        totals["path_reconcile_deleted"] += res.deleted
+        totals["path_reconcile_failures"] += res.failures + len(res.unreadable)
+        totals["path_reconcile_outcomes"][key] = res.outcome
+        if res.deleted or res.failures or res.outcome != "ok":
+            print(f"   🧹 {res.line()} root={key}")
+    if totals["path_reconcile_failures"]:
+        analyzer._prune_failures = (
+            int(getattr(analyzer, "_prune_failures", 0) or 0)
+            + totals["path_reconcile_failures"])
+    return totals
+
+
+def print_file_listing(root: Path, list_paths: Callable[[], Iterable[Path]]) -> int:
+    """The analyzer's ``--list-files`` output: ONE JSON object
+    ``{"root", "files": [{"path", "size", "mtime_ns"}]}`` read back by
+    :func:`analyzer_file_snapshot`. ``list_paths`` is the analyzer's own
+    finders. A finder or stat failure prints the reason and returns 1: an
+    undeterminable current set must never authorise a delete."""
+    root = Path(root)
+    try:
+        rows = []
+        for path in sorted(set(list_paths())):
+            st = path.stat()
+            rows.append({"path": path.relative_to(root).as_posix(),
+                         "size": int(st.st_size), "mtime_ns": int(st.st_mtime_ns)})
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"❌ --list-files could not determine the current files: {exc}",
+              file=sys.stderr)
+        return 1
+    print(json.dumps({"root": root.as_posix(), "files": rows}))
+    return 0
+
+
+def _root_stamp(state_dir: Path, root: Path) -> Path:
+    from vco_lib.codegraph_root_lock import path_key
+
+    return state_dir / f"codegraph_path_reconcile_{path_key(root.as_posix())}.ts"
+
+
+def reconcile_root(
+    project_name: str,
+    root: str,
+    *,
+    analyzer: str,
+    python: str,
+    state_dir: Optional[Path] = None,
+    force: bool = False,
+    strict: bool = True,
+    index_dot_claude: Optional[bool] = False,
+    snapshot: Optional[AnalyzerFileSnapshot] = None,
+    open_collections: Optional[Callable[[str], "tuple[Any, Iterable[tuple[Any, str]]]"]] = None,
+    now: Callable[[], float] = time.time,
+) -> ReconcileResult:
+    """Reconcile ``root`` (an extra code folder by default, ``strict``) in
+    ``project_name``'s five code collections, listing it through the analyzer
+    (or the caller's ``snapshot``) BEFORE any connection is opened.
+
+    A per-root daily stamp is the cost gate, checked before the listing. It
+    is written ONLY for a complete zero-failure ``ok`` sweep; every refusal or
+    partial result stays owed. ``force`` ignores it. The client always closes.
+    """
+    path = Path(root)
+    stamp = _root_stamp(state_dir, path) if state_dir is not None else None
+    if stamp is not None and not force:
+        try:
+            last = float(stamp.read_text(encoding="utf-8").strip())
+            t = now()
+            if last <= t and t - last < INTERVAL_SECONDS:
+                return ReconcileResult("not_due")
+        except (OSError, ValueError):
+            pass
+    if not root_holds_entries(path):
+        return ReconcileResult("root_missing")
+    try:
+        current = snapshot or analyzer_file_snapshot(
+            python, analyzer, root, index_dot_claude=index_dot_claude,
+        )
+    except Exception:  # noqa: BLE001 — no listing, no connection and no delete
+        return ReconcileResult("listing_unreadable", unreadable=["file_listing"])
+    client = None
+    try:
+        try:
+            opener = open_collections or _open_collections
+            client, collections = opener(project_name)
+        except Exception:  # noqa: BLE001 — Weaviate unavailable stays owed
+            return ReconcileResult("unreachable")
+        result = reconcile_root_collections(
+            list(collections), path, lister=lambda _root: current.paths, strict=strict,
+        )
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001
+                pass
+    if (
+        stamp is not None and result.outcome == "ok" and not result.failures
+        and not result.unreadable
+    ):
+        try:
+            stamp.parent.mkdir(parents=True, exist_ok=True)
+            stamp.write_text(str(int(now())), encoding="utf-8")
+        except OSError:
+            pass
+    return result
+
+
+def delete_source_collection(
+    coll: Any,
+    path_prop: str,
+    project_source: str,
+    *,
+    narrow_filter: Any = None,
+) -> "tuple[int, int]":
+    """The whole-source lifecycle delete used by the orphan core's sibling,
+    ``codegraph_source_purge``. Keeping this tiny adapter here makes the root
+    reconcile module the one home for root-scoped deletion while the token-safe
+    per-row decision remains in ``codegraph_resync``.
+    """
+    from vco_lib import codegraph_resync as cr
+
+    return cr.delete_file_rows_exact(
+        coll, path_prop, lambda _raw_path, _props: True,
+        project_source=project_source,
+        log_prefix="gone-extra purge",
+        narrow_filter=narrow_filter,
+    )
 
 
 def due(state_dir: Path, now: float) -> bool:
@@ -276,6 +611,8 @@ def reconcile_if_due(
     now: Callable[[], float] = time.time,
     open_collections: Callable[[str], "tuple[Any, Iterable[tuple[Any, str]]]"] = _open_collections,
     slot: Optional[Callable[[], Any]] = None,
+    analyzer: Optional[str] = None,
+    python: Optional[str] = None,
 ) -> str:
     """Run the reconciliation for ``project_root`` when it is due. Returns the
     outcome (``not_due``, ``slot_busy``, ``busy``, ``unreachable`` or a
@@ -307,8 +644,20 @@ def reconcile_if_due(
                 log(f"path-reconcile: Weaviate unreachable ({type(exc).__name__}: {exc}); nothing stamped")
                 return "unreachable"
             started = time.monotonic()
-            res = reconcile_collections(list(collections), Path(project_root))
-            _stamp(state_dir, t)
+            if analyzer and python:
+                # The analyzer's own listing of the PRIMARY root: a file that
+                # left its view goes too. `.claude` is LISTED (a superset): the
+                # per-project `.claude` setting lives in the launcher, so this
+                # background sweep never deletes rows a walk deliberately made.
+                res = reconcile_root_collections(
+                    list(collections), Path(project_root), strict=False,
+                    lister=lambda r: analyzer_file_snapshot(
+                        python, analyzer, str(r), index_dot_claude=True).paths,
+                )
+            else:  # no analyzer path given: the disk-existence present set
+                res = reconcile_collections(list(collections), Path(project_root))
+            if res.outcome not in ("partial", "unreachable", "listing_unreadable") and not res.unreadable:
+                _stamp(state_dir, t)
             log(f"{res.line()} s={time.monotonic() - started:.1f} prefix={prefix}")
             return res.outcome
         finally:

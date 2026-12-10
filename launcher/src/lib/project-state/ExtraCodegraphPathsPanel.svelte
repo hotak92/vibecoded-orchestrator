@@ -442,6 +442,7 @@
       <h4>{CODE_FOLDER.heading}</h4>
       <p class="ps-form-hint">{CODE_FOLDER.help}</p>
       <p class="ps-form-hint">{CODE_FOLDER.details}</p>
+      <p class="ps-form-hint">{CODE_FOLDER.disableHelp}</p>
     </div>
     <button
       type="button"
@@ -537,12 +538,12 @@
             </button>
             <button
               type="button"
-              class="ps-btn-secondary extras-row-remove"
+              class="ps-btn-danger extras-row-remove"
               onclick={() => clickRemove(row)}
               disabled={busy}
               aria-label={`Remove ${row.path} from this project`}
             >
-              Remove
+              Remove code folder
             </button>
           </div>
         </li>
@@ -692,6 +693,25 @@
     gap: 6px;
     flex-shrink: 0;
     align-items: stretch;
+  }
+  .ps-btn-danger {
+    background: rgba(255, 79, 160, 0.12);
+    border: 1px solid rgba(255, 79, 160, 0.42);
+    color: #ff8fbd;
+    padding: 6px 12px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .ps-btn-danger:hover:not(:disabled) {
+    background: rgba(255, 79, 160, 0.2);
+    border-color: #ff4fa0;
+  }
+  .ps-btn-danger:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
   .extras-row-remove {
     color: #ffb4b4;

@@ -772,13 +772,15 @@ def catchup(
     # for a project without a git HEAD. Skipped while another analyzer run
     # holds this checkout ("busy" — it retries at the next catch-up).
     if outcome != "busy":
-        reconcile = deps.reconcile
-        if reconcile is None:
-            from vco_lib.codegraph_path_reconcile import reconcile_if_due as reconcile
         try:
             # The PROJECT folder, never the repository toplevel: the rows'
             # paths are relative to the folder the analyzer walked (M-2).
-            reconcile(root, prefix, state_dir, log)
+            if deps.reconcile is not None:
+                deps.reconcile(root, prefix, state_dir, log)
+            else:  # v0.2.111: the analyzer's own listing is the present set
+                from vco_lib.codegraph_path_reconcile import reconcile_if_due
+
+                reconcile_if_due(root, prefix, state_dir, log, analyzer=analyzer, python=python)
         except Exception as exc:  # noqa: BLE001 — the reconcile never fails the catch-up
             log(f"path-reconcile: ERROR unexpected: {exc!r}")
     return outcome

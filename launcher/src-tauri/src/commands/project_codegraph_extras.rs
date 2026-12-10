@@ -206,6 +206,61 @@ pub struct SyncOutcome {
     pub purge_note: Option<String>,
 }
 
+/// Gate a Disable/Remove DB mutation on a COMPLETE explicit-source purge.
+/// Anything less is an error: the row stays enabled/present, which honestly
+/// describes objects that are still queryable. Returns the deleted row count.
+fn checked_explicit_purge(
+    result: Result<serde_json::Value, String>,
+) -> Result<u64, String> {
+    let reply = result?;
+    let failures = reply.get("failures").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    if failures > 0 {
+        return Err(format!(
+            "the code-folder purge is partial ({} failure(s)); the folder was left enabled/present",
+            failures
+        ));
+    }
+    if let Some(reason) = reply
+        .get("refused")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        return Err(format!(
+            "the code-folder purge was refused ({}); the folder was left enabled/present",
+            reason
+        ));
+    }
+    Ok(reply
+        .get("purged")
+        .and_then(serde_json::Value::as_object)
+        .map(|m| m.values().filter_map(serde_json::Value::as_u64).sum())
+        .unwrap_or(0))
+}
+
+async fn purge_source_before_mutation(
+    db: &Db,
+    project_id: &str,
+    path: &str,
+) -> Result<u64, String> {
+    let project = db
+        .get_project(project_id)?
+        .ok_or_else(|| format!("project {} not found", project_id))?;
+    let root = crate::services::vco_lib_bridge::resolve_orchestrator_root(db);
+    let folder = project.folder_path;
+    let source = path.to_string();
+    tokio::task::spawn_blocking(move || {
+        checked_explicit_purge(
+            crate::services::vco_lib_bridge::codegraph_source_purge_source(
+                root.as_deref(),
+                &folder,
+                &source,
+            ),
+        )
+    })
+    .await
+    .map_err(|e| format!("the code-folder purge could not run: {}", e))?
+}
+
 /// v0.2.105: the removed-extras purge step of a reindex. Runs `purge` ONLY
 /// for a `prune_stale` reindex (the GUI's Remove / Disable flows) — since the
 /// stale prune is scoped to the roots a walk visits, a removed or disabled
@@ -644,12 +699,10 @@ pub async fn add_project_codegraph_extra_path(
 /// the row doesn't exist (returns Ok with no error so the GUI doesn't
 /// have to handle "nothing to delete" specially).
 ///
-/// Audit log: `codegraph_extra_path_removed` — v0.2.105: this audit row is
-/// the POSITIVE knowledge the removed-extras purge needs (the hub lists the
-/// path in `code_graph_extra_paths_gone` only with it). The caller (GUI) is
-/// expected to follow this with `reindex_project_codegraph_after_extras_change`
-/// (prune_stale=true), whose purge step drops the removed path's entries
-/// from Weaviate.
+/// The explicit-source purge runs BEFORE the DELETE. A partial/failed purge
+/// returns an error and leaves the row present; success writes
+/// `codegraph_extra_path_purged`, then the row and its removal audit entry.
+/// The GUI's follow-up reindex reconciles the remaining enabled roots.
 #[command]
 pub async fn remove_project_codegraph_extra_path(
     project_id: String,
@@ -662,6 +715,15 @@ pub async fn remove_project_codegraph_extra_path(
     let lock = locks.get(&project_id);
     let _guard = lock.lock().await;
 
+    if db.get_codegraph_extra(&project_id, &path)?.is_some() {
+        let purged = purge_source_before_mutation(db.inner(), &project_id, &path).await?;
+        let _ = db.audit(
+            "codegraph_extra_path_purged",
+            Some(&project_id),
+            None,
+            &serde_json::json!({ "path": path, "enabled": false, "purged_rows": purged }),
+        );
+    }
     let _ = db.remove_codegraph_extra(&project_id, &path)?;
 
     let _ = db.audit(
@@ -678,6 +740,10 @@ pub async fn remove_project_codegraph_extra_path(
 
 /// Toggle the `enabled` flag for one extra-path row.
 ///
+/// Disable purges FIRST and flips the flag only after a complete purge;
+/// failure keeps the row enabled. Enable starts a full rebuild because the DB
+/// mutator cleared the old commit baseline when the objects were purged.
+///
 /// Audit log: `codegraph_extra_path_enabled_toggled` with `{path, enabled}`.
 /// Returns an error if the row doesn't exist (vs `remove_*`'s soft-success
 /// pattern — toggling a non-existent row is a programming error, not a
@@ -693,6 +759,21 @@ pub async fn set_project_codegraph_extra_path_enabled(
     let lock = locks.get(&project_id);
     let _guard = lock.lock().await;
 
+    let existing = db
+        .get_codegraph_extra(&project_id, &path)?
+        .ok_or_else(|| format!(
+            "no extra-path row for project '{}' at '{}'",
+            project_id, path
+        ))?;
+    if !enabled && existing.enabled {
+        let purged = purge_source_before_mutation(db.inner(), &project_id, &path).await?;
+        let _ = db.audit(
+            "codegraph_extra_path_purged",
+            Some(&project_id),
+            None,
+            &serde_json::json!({ "path": path, "enabled": false, "purged_rows": purged }),
+        );
+    }
     let n = db.set_codegraph_extra_enabled(&project_id, &path, enabled)?;
     if n == 0 {
         return Err(format!(
@@ -1822,6 +1903,19 @@ mod tests {
 
     /// v0.2.105 ACT: a Remove / Disable reindex (`prune_stale`) runs the
     /// removed-extras purge and reports its row count.
+    #[test]
+    fn explicit_purge_must_finish_before_the_mutation() {
+        assert_eq!(checked_explicit_purge(Ok(serde_json::json!({
+            "purged": {"/extra": 7}, "failures": 0, "refused": null,
+        }))).unwrap(), 7);
+        let partial = checked_explicit_purge(Ok(serde_json::json!({
+            "purged": {"/extra": 7}, "failures": 2, "refused": null,
+        }))).unwrap_err();
+        assert!(partial.contains("2"), "{partial}");
+        assert!(checked_explicit_purge(Err("Weaviate unavailable".into()))
+            .unwrap_err().contains("Weaviate unavailable"));
+    }
+
     #[test]
     fn reindex_purge_step_runs_for_prune_stale() {
         let called = std::cell::Cell::new(false);
