@@ -32,10 +32,18 @@ CRED_HELPER = REPO_ROOT / "tools" / "vct-secrets" / "git-credential-vct"
 
 
 def test_template_has_secrets_section():
-    text = TEMPLATE.read_text(encoding="utf-8")
+    # The section's core is ONE home shared with every user project's
+    # CLAUDE.md (vco_lib/secrets_guide.py, v0.2.111): the template names
+    # `{{SECRETS_GUIDE}}` and the install expands it, so the instruction
+    # surface is the template WITH the guide expanded.
+    from vco_lib import secrets_guide
+
+    guide = secrets_guide.render_guide(orchestrator_root="{{ORCHESTRATOR_ROOT}}",
+                                       venv_python="{{VENV_PYTHON}}")
+    text = TEMPLATE.read_text(encoding="utf-8").replace("{{SECRETS_GUIDE}}", guide)
     assert "## Secrets" in text, "template must ship a Secrets section (S-1)"
     # Core remediation surface named.
-    assert "vct exec --secret" in text
+    assert "vct exec --project <NAME> --secret KEY=ENV_VAR -- cmd args" in text
     assert "vco_lib.agent_secrets" in text or "agent_secrets" in text
     assert "_README.md" in text
 
@@ -108,11 +116,16 @@ def test_vct_can_read_and_resolve(vct_env):
 
 
 @contextlib.contextmanager
-def _stub_hub(state_dir, *, has_key: bool, unavailable: bool = False):
+def _stub_hub(state_dir, *, has_key: bool, unavailable: bool = False,
+              miss: str = "bare404"):
     """Spin a localhost stub of vct-hub's GET /projects/{id}/env?key=... and
     write hub.port + hub.token under `state_dir` so `vct` discovers it.
 
-    `has_key=True` → 200 with the key present; False → 404 (project/key absent).
+    `has_key=True` → 200 with the key present. On a miss, `miss` selects the
+    answer shape (v0.2.111 H3 — the probe classifies each differently):
+      * "bare404"   → a code-less 404 (UNANSWERED: proves nothing about the key);
+      * "not_active"→ a 404 `key_not_active` envelope (answered: an access decision);
+      * "absent"    → a 200 with an empty object (answered: positively no value).
     Auth is checked loosely (any Bearer token accepted) — enough to exercise
     the CLI's probe path.
     """
@@ -144,7 +157,19 @@ def _stub_hub(state_dir, *, has_key: bool, unavailable: bool = False):
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(body)
-            else:
+            elif miss == "not_active":
+                body = b'{"error":{"code":"key_not_active","message":"not active here"}}'
+                self.send_response(404)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+            elif miss == "absent":
+                body = b'{}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+            else:  # bare404 — no code envelope
                 self.send_response(404)
                 self.end_headers()
 
@@ -182,18 +207,74 @@ def test_vct_get_miss_points_at_resolver_when_hub_has_key(vct_env, tmp_path):
     )
 
 
-def test_vct_get_miss_unchanged_when_hub_lacks_key(vct_env, tmp_path):
-    """LEAVE-ALONE: a truly-absent key (hub 404s too) → the classic
-    `vct set` hint, unchanged."""
+def test_vct_get_miss_key_not_active_points_at_owner_not_vct_set(vct_env, tmp_path):
+    """ACT (v0.2.111 H3): the hub answers 404 `key_not_active` — an ACCESS
+    decision (not declared / not granted / not present), NOT a confirmed
+    absence. The miss must point at the owner's Secrets panel and must NOT
+    suggest `vct set` (which would route around the owner's matrix)."""
     state_dir = tmp_path / "vct-state"
     env = dict(vct_env)
     env["VCT_STATE_DIR"] = str(state_dir)
     env.pop("VCT_HUB_PORT", None)  # stub hub.port must win over the conftest pin
-    with _stub_hub(state_dir, has_key=False):
+    with _stub_hub(state_dir, has_key=False, miss="not_active"):
         cp = _vct(env, "get", "--project", "myproj", "--key", "NOSUCH", "--trusted")
     assert cp.returncode == 2, cp.stderr
+    assert "NOT ACTIVE" in cp.stderr, cp.stderr
+    assert "Secrets panel" in cp.stderr, cp.stderr
+    assert "Fix: vct set" not in cp.stderr, (
+        "must NOT suggest `vct set` on a key_not_active access decision"
+    )
+
+
+def test_vct_get_miss_positively_absent_allows_vct_set(vct_env, tmp_path):
+    """ACT (v0.2.111 H3): the hub positively answers that it holds NO value
+    (a 200 with an empty object) — the ONE case where `vct set` is suggested,
+    and the message must state the file-store-only condition."""
+    state_dir = tmp_path / "vct-state"
+    env = dict(vct_env)
+    env["VCT_STATE_DIR"] = str(state_dir)
+    env.pop("VCT_HUB_PORT", None)
+    with _stub_hub(state_dir, has_key=False, miss="absent"):
+        cp = _vct(env, "get", "--project", "myproj", "--key", "NOSUCH", "--trusted")
+    assert cp.returncode == 2, cp.stderr
+    assert "does NOT hold" in cp.stderr, cp.stderr
     assert "Fix: vct set" in cp.stderr, cp.stderr
-    assert "vct_secrets_resolve.sh" not in cp.stderr
+    assert "file-store-only" in cp.stderr.lower(), (
+        "the `vct set` hint must be conditioned on a file-store-only workflow"
+    )
+
+
+def test_vct_get_miss_shared_scope_keychain_withholds_vct_set(vct_env, tmp_path):
+    """LEAVE-ALONE (v0.2.111 H3): a shared-scope name is not a launcher
+    project, so the probe is skipped — UNANSWERED. Launcher-saved shared keys
+    live in the keychain, so the miss must point at the resolver and must NOT
+    suggest `vct set`, even when the hub holds the key."""
+    state_dir = tmp_path / "vct-state"
+    env = dict(vct_env)
+    env["VCT_STATE_DIR"] = str(state_dir)
+    env.pop("VCT_HUB_PORT", None)
+    with _stub_hub(state_dir, has_key=True):
+        cp = _vct(env, "get", "--project", "shared", "--key", "MYGUIKEY", "--trusted")
+    assert cp.returncode == 2, cp.stderr
+    assert "vct_secrets_resolve.sh" in cp.stderr, cp.stderr
+    assert "Fix: vct set" not in cp.stderr, (
+        "a shared-scope miss is UNANSWERED — the keychain may hold the key"
+    )
+
+
+def test_vct_get_miss_unrecognized_404_is_unanswered(vct_env, tmp_path):
+    """LEAVE-ALONE (v0.2.111 H3): a code-less 404 proves nothing about the key
+    (the real hub always codes its 404s). It is UNANSWERED → resolver advice,
+    never the classic `vct set` hint."""
+    state_dir = tmp_path / "vct-state"
+    env = dict(vct_env)
+    env["VCT_STATE_DIR"] = str(state_dir)
+    env.pop("VCT_HUB_PORT", None)
+    with _stub_hub(state_dir, has_key=False, miss="bare404"):
+        cp = _vct(env, "get", "--project", "myproj", "--key", "NOSUCH", "--trusted")
+    assert cp.returncode == 2, cp.stderr
+    assert "vct_secrets_resolve.sh" in cp.stderr, cp.stderr
+    assert "Fix: vct set" not in cp.stderr, cp.stderr
 
 
 def test_vct_get_miss_when_hub_keychain_unavailable_withholds_vct_set(vct_env, tmp_path):
@@ -211,9 +292,10 @@ def test_vct_get_miss_when_hub_keychain_unavailable_withholds_vct_set(vct_env, t
     assert "Fix: vct set" not in cp.stderr, cp.stderr
 
 
-def test_vct_get_miss_unchanged_when_hub_down(vct_env, tmp_path):
-    """LEAVE-ALONE + no-hang: hub unreachable (no port/token files, and a
-    dead port) → the classic message, bounded (curl --max-time)."""
+def test_vct_get_miss_when_hub_down_points_at_resolver_not_vct_set(vct_env, tmp_path):
+    """ACT + no-hang (v0.2.111 H3): hub unreachable (a dead port) → UNANSWERED.
+    The keychain MAY hold the key, so the miss points at the resolver and must
+    NOT suggest `vct set`; the probe stays bounded (curl --max-time)."""
     state_dir = tmp_path / "vct-state"
     env = dict(vct_env)
     env["VCT_STATE_DIR"] = str(state_dir)
@@ -227,7 +309,11 @@ def test_vct_get_miss_unchanged_when_hub_down(vct_env, tmp_path):
     cp = _vct(env, "get", "--project", "myproj", "--key", "NOSUCH", "--trusted")
     elapsed = _time.time() - t0
     assert cp.returncode == 2, cp.stderr
-    assert "Fix: vct set" in cp.stderr, cp.stderr
+    assert "could not be checked" in cp.stderr, cp.stderr
+    assert "vct_secrets_resolve.sh" in cp.stderr, cp.stderr
+    assert "Fix: vct set" not in cp.stderr, (
+        "hub down is UNANSWERED — the keychain may hold the key; never `vct set`"
+    )
     assert elapsed < 15, f"hub-down probe must be bounded, took {elapsed:.1f}s"
 
 
