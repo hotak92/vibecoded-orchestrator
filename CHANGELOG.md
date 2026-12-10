@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Test child processes no longer inherit the developer's credential-shaped environment variables.
+
 - **Ollama health now means “can embed”, not merely “is running”.** A bounded real embedding probe
   detects a crashed or wedged model runner, a missing or busy model, and an NVIDIA driver/library
   mismatch. When a query fails, VCO records a heal request for the hub; the hub and a detached

@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.child_env import child_env
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _BASH = shutil.which("bash")
 _PWSH = shutil.which("pwsh")
@@ -70,6 +72,9 @@ def test_shell_suite_passes(entry: tuple[str, tuple[str, ...], bool]) -> None:
         [_BASH, str(suite), *argv],
         capture_output=True,
         text=True,
+        # Suites that touch the hub (rate-limit) export their own canaries;
+        # child_env keeps the developer's real credentials out (v0.2.111).
+        env=child_env(),
         timeout=300,
         cwd=REPO_ROOT,
     )

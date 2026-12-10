@@ -421,13 +421,16 @@ def test_forbidden_message_names_scoped_token(tmp_path, monkeypatch):
 
 
 def test_cli_probe_never_prints_value(offline_hub, file_store):
-    env = dict(os.environ)
+    # child_env() with NO explicit base: an explicit dict(os.environ) base
+    # would bypass the credential scrub (v0.2.111) and hand the probe child
+    # the developer's real tokens. The fixtures' VCT_SECRETS_DIR /
+    # VCT_STATE_DIR pins are not credential-shaped and survive.
     cp = subprocess.run(
         [sys.executable, "-m", "vco_lib.agent_secrets", "github_pat"],
         capture_output=True,
         text=True,
         cwd=str(REPO_ROOT),
-        env=child_env(env),
+        env=child_env(),
     )
     combined = cp.stdout + cp.stderr
     assert "shared-token-value" not in combined

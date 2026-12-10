@@ -24,6 +24,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from tests.common.child_env import child_env
 from tests.common.pwsh import PWSH_BASE_FLAGS
 
 REPO = Path(__file__).resolve().parents[1]
@@ -52,7 +53,9 @@ def project(tmp_path: Path) -> Path:
 
 
 def _run(project: Path, tmp_path: Path, **env_extra: str) -> str:
-    env = {k: v for k, v in os.environ.items()
+    # child_env() scrubs inherited credential-shaped names (v0.2.111); the
+    # hook child sources the secrets resolver and must never see real tokens.
+    env = {k: v for k, v in child_env().items()
            if k not in ("CONTEXT_STATE_MAX_LINES", "MEMORY_MAX_LINES", "VCT_DISABLE_HOOKS",
                         "VCT_HUB_TOKEN")}
     env.update({
@@ -175,7 +178,7 @@ def test_the_powershell_hook_applies_the_manifests_bounds(setting: dict, tmp_pat
     lib = tmp_path / "lib.ps1"
     lib.write_text("$ResolvedSettings = @{}\n" + fn, encoding="utf-8")
     for value, want in _bound_cases(setting):
-        env = {k: v for k, v in os.environ.items() if k != setting["key"]}
+        env = {k: v for k, v in child_env().items() if k != setting["key"]}
         if value:
             env[setting["key"]] = value
         done = subprocess.run(
@@ -200,7 +203,7 @@ def test_the_powershell_sibling_resolves_the_same_way(tmp_path: Path) -> None:
     shutil.copy2(RESOLVER.with_suffix(".ps1"), scripts)
 
     def run(**extra: str) -> str:
-        env = {k: v for k, v in os.environ.items()
+        env = {k: v for k, v in child_env().items()
                if k not in ("CONTEXT_STATE_MAX_LINES", "MEMORY_MAX_LINES", "VCT_HUB_TOKEN")}
         env.update(CLAUDE_PROJECT_DIR=str(proj), VCT_HUB_PORT="9",
                    VCT_STATE_DIR=str(tmp_path / "state"), VCT_SECRETS_DIR=str(tmp_path / "secrets"),
