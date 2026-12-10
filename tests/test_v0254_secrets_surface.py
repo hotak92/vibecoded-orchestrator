@@ -32,10 +32,18 @@ CRED_HELPER = REPO_ROOT / "tools" / "vct-secrets" / "git-credential-vct"
 
 
 def test_template_has_secrets_section():
-    text = TEMPLATE.read_text(encoding="utf-8")
+    # The section's core is ONE home shared with every user project's
+    # CLAUDE.md (vco_lib/secrets_guide.py, v0.2.111): the template names
+    # `{{SECRETS_GUIDE}}` and the install expands it, so the instruction
+    # surface is the template WITH the guide expanded.
+    from vco_lib import secrets_guide
+
+    guide = secrets_guide.render_guide(orchestrator_root="{{ORCHESTRATOR_ROOT}}",
+                                       venv_python="{{VENV_PYTHON}}")
+    text = TEMPLATE.read_text(encoding="utf-8").replace("{{SECRETS_GUIDE}}", guide)
     assert "## Secrets" in text, "template must ship a Secrets section (S-1)"
     # Core remediation surface named.
-    assert "vct exec --secret" in text
+    assert "vct exec --project <NAME> --secret KEY=ENV_VAR -- cmd args" in text
     assert "vco_lib.agent_secrets" in text or "agent_secrets" in text
     assert "_README.md" in text
 

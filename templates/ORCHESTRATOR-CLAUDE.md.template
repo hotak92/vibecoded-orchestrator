@@ -660,42 +660,30 @@ Ports, service URLs and embedding models are this machine's rendered values — 
 
 ---
 
-## Secrets — read BEFORE any credential-bearing operation
+{{SECRETS_GUIDE}}
 
-VCO ships a secrets primitive so agents never scrape the environment for tokens. Core write invariant: VCO never writes secret values into the project tree — resolvers READ at need (hub → file store → project `.env`, in that order); no VCO writer persists a secret VALUE into any file under the project folder, and neither should you.
+### Secrets — further detail (orchestrator root)
 
-1. **Never grep `env` for secrets.** `env | grep TOKEN` (and similar) is blocked by the `pre-tool-use.sh` PreToolUse hook (its `.claude/scripts/bash_security.py` scanner). The block message includes the remediation below.
+VCO never writes a secret value into the project tree: the resolvers READ at need (hub → file store → the project's own `.env`, in that order), and neither should you.
 
-2. **If a task needs a credential, assume one may already be provisioned — resolve it, don't ask the user to paste it.** The user adds secrets (API tokens, license keys, per-project credentials like a Jira or database token) through the launcher GUI (Projects → *project* → Secrets, or Preferences → Secrets → Shared (this user), or the OnboardingWizard). Your job is to READ them through the sanctioned resolver, by the exact key name the user gave the secret.
+- **What each store holds.** The launcher keychain is the canonical one: `github_pat`, `openai_api_key`, module secrets, and every per-project or shared secret added in the GUI (Projects → *project* → Secrets, Preferences → Secrets → Shared (this user), or the OnboardingWizard) — use the exact key name the Secrets panel shows (e.g. a per-project `MYPROJECT_JIRA_TOKEN`). The file store (`~/.vct-secrets/{shared,projects/<NAME>}/<key>`, chmod-600 files) is launcher-independent, managed by the `vct` CLI at `{{ORCHESTRATOR_ROOT}}/tools/vct-secrets/vct`. A launcher-saved key never resolves through `vct` — so never `vct set` it (that forks a second, divergent copy on disk). On a miss `vct` probes the hub once and, when the keychain has the key, its error points you at the resolver.
 
-3. **Two stores, one resolution habit**:
-   - **Launcher keychain** (canonical — holds `github_pat`, `openai_api_key`, module secrets, AND any per-project or shared secret the user adds in the GUI): values live in the OS keychain. Resolve through vct-hub: `{{ORCHESTRATOR_ROOT}}/templates/scripts/vct_secrets_resolve.sh <project-path> <key>` (`.ps1` sibling on Windows), or from Python: `from vco_lib.agent_secrets import get; get("<KEY>")` — hub-first with automatic file-store fallback. Use the exact key name from the SecretsPanel (e.g. a per-project `MYPROJECT_JIRA_TOKEN`).
-   - **File store** (`~/.vct-secrets/{shared,projects/<NAME>}/<key>`, chmod-600 files): launcher-independent, managed by the `vct` CLI at `{{ORCHESTRATOR_ROOT}}/tools/vct-secrets/vct`. `agent_secrets.get` falls back here automatically when the hub can't serve a key. Note: `vct get` reads ONLY the file store — a launcher-GUI-saved secret lives in the keychain and resolves via `vct_secrets_resolve.sh` / `agent_secrets.get`, never via `vct set` (which would fork a divergent copy). On a miss `vct` probes the hub and, when the keychain has the key, its error points you at the resolver.
+- **File-store commands.** `get`/`exec`/`can-read`/`resolve` default to the shared scope when `--project` is omitted; per-project keys override shared:
 
-   To see which keys exist for this project before resolving: `vct list --project <NAME>` (names only) and `vct can-read --project <NAME> --key <KEY>` (exit-0 probe). If a key you expect isn't listed or won't resolve, tell the user which key name you looked for — don't silently give up or ask them to paste the value inline.
+  ```bash
+  vct list                          # key names only — never values
+  vct can-read --key KEY            # exit 0/1 probe, prints nothing
+  vct resolve  --key KEY            # which file would be read (project > shared)
+  vct get --key KEY --trusted       # print value (--trusted required on a TTY)
+  ```
 
-4. **Discover / probe / read (file store)**:
-   ```bash
-   vct list                          # key names only — never values
-   vct can-read --key KEY            # exit 0/1 probe, prints nothing
-   vct resolve  --key KEY            # which file would be read (project > shared)
-   vct get --key KEY --trusted       # print value (--trusted required on a TTY)
-   ```
-   `get`/`exec`/`can-read`/`resolve` default to the shared scope when `--project` is omitted; per-project keys override shared.
+- **GitHub tokens are not interchangeable.** Classic `ghp_*` (40 chars) serves `git push` + `gh`; fine-grained `github_pat_*` (~93 chars) serves scoped `gh` REST calls; App-installation `ghs_*` tokens do NOT work with `gh` (`HTTP 401: Bad credentials`). Per-key purposes for THIS machine: `~/.vct-secrets/shared/_README.md`. `vct doctor` shape-checks `github_pat*` keys. Strip whitespace before use if you read a token by hand: `printf %s "$T" | tr -d '\r\n '`.
 
-5. **Prefer injection over printing**:
-   ```bash
-   vct exec --secret KEY=ENV_VAR -- cmd args     # value lands ONLY in the child's env
-   ```
-   Python equivalent: `vco_lib.agent_secrets.exec_with_secrets([...], secrets={"KEY": "ENV_VAR"})`. Secrets never touch argv or shell history.
+- **`git push` setup**: register the helper once — `git config --global credential.https://github.com.helper "!$HOME/.vct-secrets/git-credential-vct"` (after copying it from `tools/vct-secrets/`; the launcher does not register it for you). For acquiring a PAT, point the user at the launcher GUI flow (OnboardingWizard inlines the github.com walkthrough) rather than improvising file drops.
 
-6. **GitHub tokens are not interchangeable.** Classic `ghp_*` (40 chars) serves `git push` + `gh`; fine-grained `github_pat_*` (~93 chars) serves scoped `gh` REST calls; App-installation `ghs_*` tokens do NOT work with `gh` (`HTTP 401: Bad credentials`). Per-key purposes for THIS machine: `~/.vct-secrets/shared/_README.md`. `vct doctor` shape-checks `github_pat*` keys. Strip whitespace before use if you read a token by hand: `printf %s "$T" | tr -d '\r\n '`.
+- **Retrieval honors the launcher's permission matrix.** A secret resolves for THIS project only when the launcher marks it active for this project as the requester: the per-`(scope, key, requester)` active-flag can pause a shared/global secret for one specific project, and cross-project reads require an explicit grant in the SecretsPanel. So a miss carries one of two hub codes, both a 404 from the hub and exit 3 from `vct_secrets_resolve.sh` / `.ps1`: `key_not_active` means the key is not authorized here (not declared, not granted, or not present), and `key_paused` means it exists but its active flag is off for this project — a deliberate owner decision, resumed in the launcher's Secrets panel, never "fixed" by storing a second copy. Respect both; do not try to route around the gate. When the hub cannot READ the keychain it answers a 503, never a 404, so neither exit 6 nor exit 7 is a verdict on the key: exit 6 (`keychain_locked`) means the login keychain is locked — on Linux, click **Unlock keychain** in the launcher banner or use the desktop's Passwords app; on macOS, unlock it in Keychain Access — then retry; exit 7 means the secret store was busy — `keychain_unavailable` (sent with `Retry-After`: a keychain operation timed out), a hub that did not answer within the 30 s secret read timeout, or a hub 5xx — so retry in a few seconds (the resolver already retried once); neither means the key is missing, so never add it again. (KG/code-graph collection writes have a SEPARATE matrix via `vct_access_check.sh <project_id> <collection>` → `read|write|none`, fail-open to `write` with a WARNING when the hub is down. Secret reads and collection access are different gates — don't conflate them.)
 
-7. **`git push` setup**: register the helper once — `git config --global credential.https://github.com.helper "!$HOME/.vct-secrets/git-credential-vct"` (after copying it from `tools/vct-secrets/`; the launcher does not register it for you). For acquiring a PAT, point the user at the launcher GUI flow (OnboardingWizard inlines the github.com walkthrough) rather than improvising file drops.
-
-8. **Retrieval honors the launcher's permission matrix.** A secret resolves for THIS project only when the launcher marks it active for this project as the requester: the per-`(scope, key, requester)` active-flag can pause a shared/global secret for one specific project, and cross-project reads require an explicit grant in the SecretsPanel. So a miss carries one of two hub codes, both a 404 from the hub and exit 3 from `vct_secrets_resolve.sh` / `.ps1`: `key_not_active` means the key is not authorized here (not declared, not granted, or not present), and `key_paused` means it exists but its active flag is off for this project — a deliberate owner decision, resumed in the launcher's Secrets panel, never "fixed" by storing a second copy. Respect both; do not try to route around the gate. When the hub cannot READ the keychain it answers a 503, never a 404, so neither exit 6 nor exit 7 is a verdict on the key: exit 6 (`keychain_locked`) means the login keychain is locked — on Linux, click **Unlock keychain** in the launcher banner or use the desktop's Passwords app; on macOS, unlock it in Keychain Access — then retry; exit 7 means the secret store was busy — `keychain_unavailable` (sent with `Retry-After`: a keychain operation timed out), a hub that did not answer within the 30 s secret read timeout, or a hub 5xx — so retry in a few seconds (the resolver already retried once); neither means the key is missing, so never add it again. (KG/code-graph collection writes have a SEPARATE matrix via `vct_access_check.sh <project_id> <collection>` → `read|write|none`, fail-open to `write` with a WARNING when the hub is down. Secret reads and collection access are different gates — don't conflate them.)
-
-9. **Machine-readable discovery**: `python install.py --bootstrap --json` → `.secrets` block (CLI path, store dir, shared key NAMES, helper-registration state, hub endpoint). Full reference: [`docs/VCT_SECRETS_PRIMITIVE.md`](docs/VCT_SECRETS_PRIMITIVE.md).
+- **Machine-readable discovery**: `python install.py --bootstrap --json` → `.secrets` block (CLI path, store dir, shared key NAMES, helper-registration state, hub endpoint). Full reference: [`docs/VCT_SECRETS_PRIMITIVE.md`](docs/VCT_SECRETS_PRIMITIVE.md).
 
 ---
 

@@ -208,6 +208,10 @@ The harness holds only Edit/Write to the worktree — **Bash is not confined** �
 
 ---
 
+{{SECRETS_GUIDE}}
+
+---
+
 ## VCO-Managed Files
 
 This project's `.claude/hooks/`, `.claude/scripts/`, `.claude/agents/`, `.claude/skills/`, and `.claude/settings.json` are shipped by VCO (the orchestrator). To update them, use the launcher (this project's Settings page → **Update bundle**, or the Projects page → **⟳ Update all** for every project — Update all skips the orchestrator root when its bundle is already current, while this project's own Update bundle always runs) or run from the orchestrator root:

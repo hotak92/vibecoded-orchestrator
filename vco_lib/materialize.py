@@ -300,6 +300,17 @@ def _model_selection_grid(_ctx: MaterializeContext) -> Optional[str]:
     return render_grid()
 
 
+def _secrets_guide(ctx: MaterializeContext) -> Optional[str]:
+    from vco_lib.secrets_guide import render_guide
+
+    # The paths are substituted HERE (not left as tokens in the value): the
+    # render below is one pass and never rescans a resolver's output.
+    return render_guide(
+        orchestrator_root=str(ctx.orchestrator_root),
+        venv_python=str(venv_python_path(ctx.orchestrator_root,
+                                         os_name=ctx.effective_os)))
+
+
 _BOOT_DOC = "boot unit (value from the unit spec, vco_lib/boot_service.py)"
 
 _KEYS: Tuple[Key, ...] = (
@@ -343,6 +354,11 @@ _KEYS: Tuple[Key, ...] = (
         "machine; refreshed automatically at launcher startup, on key changes, "
         "and at every install/update (vco_lib.model_guidance)",
         _model_selection_grid),
+    # ── secrets (vco_lib/secrets_guide.py) ─────────────────────────────────
+    Key("SECRETS_GUIDE", "The secrets section — how an agent resolves and "
+        "uses VCO secrets (two stores, which reader, injection, exit codes); "
+        "the one text both CLAUDE.md documents carry (vco_lib.secrets_guide)",
+        _secrets_guide),
     # ── boot units: declared here, valued by the spec ────────────────────
     Key("INSTALLED_AT_PATH", _BOOT_DOC),
     Key("WORKING_DIR", _BOOT_DOC, must_exist=True),
