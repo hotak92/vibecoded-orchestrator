@@ -176,6 +176,10 @@ class EmbedHttpResponse:
     text: str
 
 
+#: Bound on an ERROR body kept for classification / messages (never on a success body).
+_ERROR_BODY_MAX = 4000
+
+
 class UrllibHttp:
     """The production layer: stdlib urllib, looked up at call time."""
 
@@ -215,13 +219,17 @@ class UrllibHttp:
                 raw = exc.read()
             finally:
                 exc.close()
-            return EmbedHttpResponse(exc.code, raw.decode("utf-8", "replace")[:4000])
+            return EmbedHttpResponse(exc.code, raw.decode("utf-8", "replace")[:_ERROR_BODY_MAX])
         try:
             raw = resp.read()
             status = int(getattr(resp, "status", 200))
         finally:
             resp.close()
-        return EmbedHttpResponse(status, raw.decode("utf-8", "replace")[:4000])
+        # A SUCCESS body is returned whole: it carries the embedding the
+        # classifier must parse (a 1024-dim vector is ~20 KB of JSON). Only an
+        # error body is bounded — it is read for its message, never parsed.
+        text = raw.decode("utf-8", "replace")
+        return EmbedHttpResponse(status, text if 200 <= status < 300 else text[:_ERROR_BODY_MAX])
 
 
 def _http(http: Optional[OllamaHttp]) -> OllamaHttp:

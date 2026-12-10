@@ -717,3 +717,77 @@ def test_unload_sends_the_ollama_stop_request_for_every_resident_model():
         (BASE + "/api/generate", {"model": "jina", "keep_alive": 0}),
         (BASE + "/api/generate", {"model": QWEN, "keep_alive": 0}),
     ]
+
+
+def test_real_http_layer_returns_a_full_size_success_body(tmp_path):
+    """Regression (live check 2026-12-10): the production HTTP layer cut EVERY
+    body to 4000 chars, so a healthy Ollama's 1024-dim embedding (~20 KB of
+    JSON) was unparseable and the probe answered `unknown`. Exercised through
+    a real loopback HTTP server, not the fake layer the other tests use."""
+    import http.server
+    import json as _json
+    import threading
+
+    from vco_lib import ollama_pull
+
+    vector = [0.0123456789 + i * 1e-6 for i in range(1024)]
+    body = _json.dumps({"model": "m", "embeddings": [vector]}).encode()
+    assert len(body) > 4000
+
+    class _H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):  # noqa: D401
+            return
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _H)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}/api/embed"
+        resp = ollama_pull.UrllibHttp().post_json(url, {"model": "m", "input": "x"}, timeout=10)
+        assert resp.status_code == 200
+        parsed = _json.loads(resp.text)
+        assert len(parsed["embeddings"][0]) == 1024
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_real_http_layer_still_bounds_an_error_body():
+    """Leave-alone side: an error body stays bounded (it is only a message)."""
+    import http.server
+    import threading
+
+    from vco_lib import ollama_pull
+
+    big = ("x" * 50000).encode()
+
+    class _H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(500)
+            self.send_header("Content-Length", str(len(big)))
+            self.end_headers()
+            self.wfile.write(big)
+
+        def log_message(self, *a):  # noqa: D401
+            return
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _H)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}/api/embed"
+        resp = ollama_pull.UrllibHttp().post_json(url, {"model": "m", "input": "x"}, timeout=10)
+        assert resp.status_code == 500
+        assert len(resp.text) == ollama_pull._ERROR_BODY_MAX
+    finally:
+        srv.shutdown()
+        srv.server_close()
