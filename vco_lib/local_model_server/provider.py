@@ -128,9 +128,16 @@ class EmbeddingProvider(Protocol):
 def validated_embedding(values: Sequence[Any], model: str) -> list[float]:
     """The ONE validation gate for every local-model vector, write and query.
 
-    A backend returns a vector only through this function, so an all-zero or
-    non-finite vector (a crashed runner answering HTTP 200 — Ollama #17878 is
-    the field case) can never reach a write or a query by another path."""
+    Every host-side adapter that hands a local model's vector to a write or a
+    query calls this function: the local model server backend
+    (``vco_lib.local_model_server.llamacpp``, behind
+    ``vco_lib.embedding_providers.ollama``) and the code_embed container's
+    adapter (``vco_lib.embedding_providers.codeembed``), which covers the
+    container's own backends too (CodeSage fp16, or its llama-server relay —
+    the container cannot carry vco_lib, so the host adapter validates what it
+    relays). An all-zero or non-finite vector (a crashed runner answering
+    HTTP 200 — Ollama #17878 is the field case) raises
+    :class:`InvalidEmbeddingError` there. A new adapter must call it too."""
     try:
         vector = [float(value) for value in values]
     except (TypeError, ValueError) as exc:

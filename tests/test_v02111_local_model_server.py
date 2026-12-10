@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -138,13 +139,70 @@ def test_registry_refuses_a_malformed_table():
     bad_sha = {"schema": 1, "model": [dict(good["model"][0], sha256="xyz")]}
     with pytest.raises(RuntimeError, match="sha256"):
         registry.parse_registry(bad_sha)
-    embed_no_dim = {"schema": 1, "model": [dict(good["model"][0], role="embed", pooling="last", ubatch=8192)]}
+    embed_no_dim = {"schema": 1, "model": [dict(
+        good["model"][0], role="embed", pooling="last", ubatch=8192, batch=8192)]}
     with pytest.raises(RuntimeError, match="dim"):
         registry.parse_registry(embed_no_dim)
     small_ubatch = {"schema": 1, "model": [dict(
-        good["model"][0], role="embed", pooling="last", ubatch=512, dim=8, slot="s", embd_normalize=2)]}
+        good["model"][0], role="embed", pooling="last", ubatch=512, batch=512, dim=8, slot="s",
+        embd_normalize=2)]}
     with pytest.raises(RuntimeError, match="ubatch"):
         registry.parse_registry(small_ubatch)
+
+
+_EMBED_ROW = {
+    "id": "e", "role": "embed", "served_as": "e", "file": "e.gguf", "sha256": "0" * 64,
+    "size_bytes": 1, "source": "hf:x/e.gguf", "context": 10240, "ubatch": 10240,
+    "batch": 10240, "dim": 8, "slot": "s", "pooling": "last", "embd_normalize": 2,
+    "tier": "t",
+}
+
+
+def test_an_embedder_batch_below_its_ubatch_is_refused():
+    """L1 act: the P0 spike preset shape (b=2048 under a 10240 window) is refused."""
+    with pytest.raises(RuntimeError, match="batch below ubatch"):
+        registry.parse_registry({"schema": 1, "model": [dict(_EMBED_ROW, batch=2048)]})
+    no_batch = {k: v for k, v in _EMBED_ROW.items() if k != "batch"}
+    with pytest.raises(RuntimeError, match="has no batch"):
+        registry.parse_registry({"schema": 1, "model": [no_batch]})
+
+
+def test_an_embedder_with_batch_at_least_ubatch_at_least_context_is_accepted():
+    """L1 leave-alone: equal and larger batches both pass."""
+    for batch in (10240, 16384):
+        spec = registry.parse_registry({"schema": 1, "model": [dict(_EMBED_ROW, batch=batch)]})[0]
+        assert spec.batch == batch
+
+
+def test_every_shipped_embedder_has_batch_ge_ubatch_ge_context():
+    for spec in registry.embedding_models():
+        assert spec.batch is not None and spec.ubatch is not None, spec.id
+        assert spec.batch >= spec.ubatch >= spec.context, spec.id
+
+
+def unfinalised_rows(specs) -> list[str]:
+    """Rows still carrying a ``finalise`` marker (a phase must verify them)."""
+    return [f"{spec.id}: {spec.finalise}" for spec in specs if spec.finalise]
+
+
+def test_unfinalised_rows_lists_only_marked_rows():
+    marked = registry.parse_registry({"schema": 1, "model": [
+        dict(_EMBED_ROW, finalise="P3: verify"),
+        dict(_EMBED_ROW, id="f", served_as="f"),
+    ]})
+    assert unfinalised_rows(marked) == ["e: P3: verify"]
+    assert unfinalised_rows(marked[1:]) == []
+
+
+def test_pre_tag_no_registry_row_still_awaits_finalise():
+    """L2 — the live reader of the ``finalise`` marker. RED BY DESIGN until P3
+    verifies (and clears) every marked row: a marked row is a known unresolved
+    issue, and no release may be tagged while this test fails."""
+    pending = unfinalised_rows(registry.load_registry())
+    assert not pending, (
+        "model_registry.toml rows still marked `finalise` (P3 must verify and clear "
+        "them before the tag):\n  " + "\n  ".join(pending)
+    )
 
 
 def test_the_registry_ships_in_the_wheel():
@@ -325,3 +383,94 @@ def test_vectors_are_unit_length_like_embd_normalize_2():
     with fake_llama_server(DEFAULT_MODELS) as fake:
         vec = _adapter(fake.url).embed(QWEN, "norm")
     assert math.isclose(math.hypot(*vec), 1.0, rel_tol=1e-6)
+
+
+# ── M5: the code_embed container's vectors pass the same gate ───────────────
+
+
+class _CodeEmbedResponse:
+    status_code = 200
+    headers: dict = {}
+    text = ""
+
+    def __init__(self, vectors):
+        self._payload = {"embeddings": vectors, "model": "codesage-large-v2", "dim": 2}
+
+    def json(self):
+        return self._payload
+
+
+def _code_adapter(monkeypatch, vectors):
+    from vco_lib.embedding_providers import codeembed
+
+    seen = []
+
+    def _post(_session, url, json=None, timeout=None):  # noqa: A002
+        seen.append(json)
+        return _CodeEmbedResponse(vectors)
+
+    monkeypatch.setattr(codeembed, "bounded_post", _post)
+    return codeembed.CodeEmbedAdapter("http://code-embed.invalid", requests.Session()), seen
+
+
+@pytest.mark.parametrize("poison", [[0.0, 0.0], [float("nan"), 0.1], [float("inf"), 0.1]])
+def test_a_poisoned_code_embed_vector_is_rejected_on_write(monkeypatch, poison):
+    adapter, seen = _code_adapter(monkeypatch, [[0.2, 0.3], poison])
+    with pytest.raises(InvalidEmbeddingError, match="codesage-large-v2"):
+        adapter.embed_batch(["good chunk", "poisoned chunk"])
+    assert seen[0]["is_query"] is False
+
+
+def test_a_zero_code_embed_vector_is_rejected_on_query(monkeypatch):
+    adapter, seen = _code_adapter(monkeypatch, [[0.0, 0.0]])
+    with pytest.raises(InvalidEmbeddingError, match="all-zero"):
+        adapter.embed("find the auth middleware", is_query=True, task="code_nl")
+    assert seen[0]["is_query"] is True
+
+
+def test_a_healthy_code_embed_vector_passes_unchanged(monkeypatch):
+    adapter, _ = _code_adapter(monkeypatch, [[0.25, -0.5]])
+    assert adapter.embed("def f(): pass") == [0.25, -0.5]
+
+
+# ── M6: the container's batched call is bounded per input, and structured ──
+
+
+def _code_embed_server():
+    import importlib
+
+    return importlib.import_module("claude_mcp_servers.code_embedding_service.server")
+
+
+def test_container_batch_timeout_scales_with_the_batch(monkeypatch):
+    ces = _code_embed_server()
+    seen = []
+
+    def _post(url, json, timeout):  # noqa: A002
+        seen.append(timeout)
+        data = [{"index": i, "embedding": [0.1, 0.2]} for i in range(len(json["input"]))]
+        return SimpleNamespace(status_code=200, json=lambda: {"data": data})
+
+    monkeypatch.setattr("requests.post", _post)
+    ces._embed_ollama(["one"])
+    ces._embed_ollama([f"t{i}" for i in range(256)])
+    assert seen[0] == ces.LOCAL_SERVER_SECS_PER_INPUT
+    assert seen[1] == 256 * ces.LOCAL_SERVER_SECS_PER_INPUT
+
+
+@pytest.mark.parametrize("error", ["timeout", "refused"])
+def test_container_upstream_timeout_is_the_structured_502(monkeypatch, error):
+    from fastapi import HTTPException
+
+    ces = _code_embed_server()
+
+    def _post(url, json=None, timeout=None):  # noqa: A002
+        if error == "timeout":
+            raise requests.Timeout("read timed out")
+        raise requests.ConnectionError("connection refused")
+
+    monkeypatch.setattr("requests.post", _post)
+    with pytest.raises(HTTPException) as caught:
+        ces._embed_ollama(["a", "b"])
+    assert caught.value.status_code == 502
+    assert "Local model server" in str(caught.value.detail)

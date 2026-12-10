@@ -482,18 +482,19 @@ class CodeEmbedAdapterTests(unittest.TestCase):
         self.assertEqual(vec, [7.0, 8.0, 9.0])
 
     def test_embed_batch_chunks_at_256(self):
-        # 300 inputs → 2 HTTP calls (256 + 44)
+        # 300 inputs → 2 HTTP calls (256 + 44). Vectors start at 1.0: a [0.0]
+        # vector is all-zero, which the adapter rejects (v0.2.111 M5).
         self.session.script(
             "POST", "http://localhost:11440/embed",
             FakeResponse(200, {
-                "embeddings": [[float(i)] for i in range(256)],
+                "embeddings": [[float(i + 1)] for i in range(256)],
                 "dim": 1, "count": 256, "backend": "gpu", "model": "m",
             }),
         )
         self.session.script(
             "POST", "http://localhost:11440/embed",
             FakeResponse(200, {
-                "embeddings": [[float(i)] for i in range(44)],
+                "embeddings": [[float(i + 1)] for i in range(44)],
                 "dim": 1, "count": 44, "backend": "gpu", "model": "m",
             }),
         )

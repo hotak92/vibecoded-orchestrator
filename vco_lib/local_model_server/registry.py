@@ -62,6 +62,7 @@ class ModelSpec:
     dim: Optional[int] = None
     slot: Optional[str] = None
     ubatch: Optional[int] = None
+    batch: Optional[int] = None
     pooling: Optional[str] = None
     embd_normalize: Optional[int] = None
     reasoning: Optional[str] = None
@@ -113,8 +114,12 @@ def _spec(row: Mapping[str, Any], path: Path) -> ModelSpec:
         raise _fail(path, f"row {model_id!r}: pooling must be one of {_POOLINGS}")
     context = _int(row, "context", path, required=True)
     ubatch = _int(row, "ubatch", path, required=embed)
+    batch = _int(row, "batch", path, required=embed)
     if embed and ubatch is not None and context is not None and ubatch < context:
         raise _fail(path, f"row {model_id!r}: an embedding ubatch below its context refuses inputs that fit the window")
+    if batch is not None and ubatch is not None and batch < ubatch:
+        raise _fail(path, f"row {model_id!r}: batch below ubatch — llama.cpp clamps ubatch to batch, "
+                          "so the served window would silently shrink to the batch")
     aliases = row.get("aliases", [])
     if not isinstance(aliases, list) or not all(isinstance(a, str) and a for a in aliases):
         raise _fail(path, f"row {model_id!r}: aliases must be a list of strings")
@@ -135,6 +140,7 @@ def _spec(row: Mapping[str, Any], path: Path) -> ModelSpec:
         dim=_int(row, "dim", path, required=embed),
         slot=_str(row, "slot", path, required=embed),
         ubatch=ubatch,
+        batch=batch,
         pooling=pooling,
         embd_normalize=_int(row, "embd_normalize", path, required=embed),
         reasoning=_str(row, "reasoning", path, required=False),

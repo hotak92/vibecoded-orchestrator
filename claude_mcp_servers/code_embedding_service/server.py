@@ -798,6 +798,19 @@ def _ollama_embed_request_body(model: str, text: "str | list[str]") -> dict:
     return body
 
 
+#: Upstream budget per input of one batched ``/v1/embeddings`` call. Until
+#: v0.2.111 the container sent one request per text with a 30 s timeout each;
+#: the batched call keeps that per-text budget, so a 256-text batch on the CPU
+#: tier gets the same total time the per-text loop had (M6, v0.2.111 review).
+LOCAL_SERVER_SECS_PER_INPUT = 30.0
+
+
+def local_server_batch_timeout(count: int) -> float:
+    """The request timeout for one batch of ``count`` inputs (at least one
+    input's budget, so a single-text call keeps its 30 s)."""
+    return LOCAL_SERVER_SECS_PER_INPUT * max(1, count)
+
+
 def _embed_ollama(
     texts: list[str], is_query: bool = False, task: str | None = None
 ) -> list[list[float]]:
@@ -813,11 +826,23 @@ def _embed_ollama(
         return []
     instruction = _resolve_query_instruction(MODEL_NAME, task)
     inputs = [instruction + t if is_query and instruction else t for t in texts]
-    resp = requests.post(
-        f"{OLLAMA_URL.rstrip('/')}{EMBEDDINGS_PATH}",
-        json=_ollama_embed_request_body(MODEL_NAME, inputs),
-        timeout=30,
-    )
+    deadline = local_server_batch_timeout(len(inputs))
+    try:
+        resp = requests.post(
+            f"{OLLAMA_URL.rstrip('/')}{EMBEDDINGS_PATH}",
+            json=_ollama_embed_request_body(MODEL_NAME, inputs),
+            timeout=deadline,
+        )
+    except requests.Timeout as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=(f"Local model server did not answer a {len(inputs)}-input batch "
+                    f"within {deadline:.0f}s: {exc}"),
+        ) from exc
+    except requests.RequestException as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Local model server unreachable: {exc}",
+        ) from exc
     if resp.status_code != 200:
         raise HTTPException(status_code=502, detail=f"Local model server error: {resp.text}")
     data = resp.json().get("data")

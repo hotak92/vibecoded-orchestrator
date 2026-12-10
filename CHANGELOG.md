@@ -45,6 +45,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   graph entries are deleted (files on disk are untouched), and the panel explains that Disable also
   removes the entries and Enable re-indexes them.
 
+- **Local embeddings move to one local model server layer (llama.cpp `llama-server`).** Every
+  embedding request (knowledge graph, code graph, migrations, the code-embed container's local
+  tier) now goes through `vco_lib/local_model_server` and speaks the OpenAI-compatible
+  `/v1/embeddings` endpoint, with batch results put back in input order. Model ids, vector slots
+  and windows are unchanged, so nothing stored is re-embedded. The served window is set on the
+  server, and an input that does not fit is refused there and split or shortened by the client as
+  before. The models VCO serves are listed in one table (`model_registry.toml`), which also checks
+  that each embedding model's batch sizes can hold its whole window. Vectors from the code-embed
+  service are now checked too: an all-zero or NaN/infinite vector is rejected on writes and
+  queries. The code-embed container gives a batch 30 s per text instead of 30 s per request, and
+  a timeout or connection failure there is reported as the usual 502 with the reason.
+
 ### Fixed
 
 - **Ollama health now means “can embed”, not merely “is running”.** A bounded real embedding probe

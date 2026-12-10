@@ -36,6 +36,7 @@ from typing import Any
 import requests
 
 from vco_lib.embedding_providers._http import bounded_post
+from vco_lib.local_model_server.provider import validated_embedding
 from vco_lib.retry_after import CODE_EMBED_CLIENT_TIMEOUT_SECS, parse_retry_after
 
 # Maximum batch size in one HTTP call. The server enforces 256, we use
@@ -263,6 +264,12 @@ class CodeEmbedAdapter:
                 f"CodeEmbed /embed returned {len(embeddings)} embeddings "
                 f"for {len(texts)} inputs — order cannot be reconstructed"
             )
+        # M5 (v0.2.111): the container relays its backend's vectors (CodeSage
+        # fp16, or llama-server for the local tier) unchecked — it cannot
+        # carry vco_lib. Every vector it returns passes the ONE validation
+        # gate here, on the host, before any write or query can use it: an
+        # all-zero or non-finite vector raises InvalidEmbeddingError.
+        model = str(payload.get("model") or "code-embed")
         result: list[list[float]] = []
         for i, vec in enumerate(embeddings):
             if not isinstance(vec, list):
@@ -270,5 +277,5 @@ class CodeEmbedAdapter:
                     f"CodeEmbed /embed returned malformed embedding at "
                     f"index {i}: {vec!r}"
                 )
-            result.append([float(x) for x in vec])
+            result.append(validated_embedding(vec, model))
         return result

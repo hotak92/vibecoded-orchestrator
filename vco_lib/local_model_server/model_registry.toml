@@ -34,10 +34,16 @@
 #                 (the client-side bound); chat rows MUST MATCH
 #                 vco_lib/ollama_generate.py GENERATE_NUM_CTX_DEFAULT. A parity
 #                 test pins both (tests/test_v02111_local_model_server.py).
-#   ubatch        physical batch (`ub`/`b` in the preset). Embed rows: equal to
+#   ubatch        physical batch (`ub` in the preset). Embed rows: at least
 #                 the context — a pooled embedding cannot be split across
 #                 ubatches, so an input longer than `ub` is refused ("too large
 #                 to process") even when it fits the window.
+#   batch         logical batch (`b` in the preset). Embed rows: at least the
+#                 ubatch — llama.cpp clamps `ub` to `b`, so the default b=2048
+#                 would silently cap a 10240 window at 2048 tokens and the
+#                 refusal would look like an ordinary window overflow. The
+#                 reader enforces batch >= ubatch >= context for every embed
+#                 row, so P2's preset is generated from valid rows.
 #   pooling       "last" | "mean" | "cls" (embed rows).
 #   embd_normalize  2 = L2 (embed rows; llama.cpp's own default, written so
 #                 the preset is self-documenting).
@@ -70,6 +76,7 @@ dim = 1024
 slot = "qwen3_embed"
 context = 10240
 ubatch = 10240
+batch = 10240
 pooling = "last"
 embd_normalize = 2
 tier = "kg-text-default"
@@ -87,6 +94,7 @@ dim = 768
 slot = "jina_embed"
 context = 2048
 ubatch = 2048
+batch = 2048
 # The GGUF's own pooling type (mean) — the spike verified it and wrote no
 # pooling line; P2 may emit it explicitly, the value is the same.
 pooling = "mean"
@@ -106,6 +114,7 @@ dim = 1024
 slot = "arctic2_embed"
 context = 4096
 ubatch = 4096
+batch = 4096
 # arctic-embed-l-v2.0 is a CLS-pooled XLM-R model; not loaded in the P0 spike.
 pooling = "cls"
 embd_normalize = 2
