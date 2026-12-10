@@ -35,6 +35,7 @@ __all__ = [
     "lookup",
     "model_id_for_served_name",
     "served_name",
+    "unloadable_on_pinned_build",
 ]
 
 #: The committed rule table, shipped beside this module.
@@ -68,6 +69,10 @@ class ModelSpec:
     reasoning: Optional[str] = None
     sampling: Mapping[str, float] = field(default_factory=dict)
     finalise: Optional[str] = None
+    #: False when the pinned llama.cpp build is known NOT to load the file
+    #: (measured): never reported present, and its load failure is a model
+    #: problem, never a crashed server (see the column notes in the table).
+    loads_on_pinned_build: bool = True
 
     @property
     def is_embedding(self) -> bool:
@@ -126,6 +131,9 @@ def _spec(row: Mapping[str, Any], path: Path) -> ModelSpec:
     sampling = row.get("sampling", {})
     if not isinstance(sampling, dict):
         raise _fail(path, f"row {model_id!r}: sampling must be a table")
+    loads = row.get("loads_on_pinned_build", True)
+    if not isinstance(loads, bool):
+        raise _fail(path, f"row {model_id!r}: loads_on_pinned_build must be true or false")
     return ModelSpec(
         id=model_id or "",
         role=role or "",
@@ -146,6 +154,7 @@ def _spec(row: Mapping[str, Any], path: Path) -> ModelSpec:
         reasoning=_str(row, "reasoning", path, required=False),
         sampling=dict(sampling),
         finalise=_str(row, "finalise", path, required=False),
+        loads_on_pinned_build=loads,
     )
 
 
@@ -206,6 +215,13 @@ def model_id_for_served_name(name: str) -> str:
         if spec.served_as == name:
             return spec.id
     return name
+
+
+def unloadable_on_pinned_build(model_id: str) -> bool:
+    """Whether VCO's table marks ``model_id`` (an id, alias or served name)
+    as a file the pinned llama.cpp build cannot load."""
+    spec = lookup(model_id) or lookup(model_id_for_served_name(model_id))
+    return spec is not None and not spec.loads_on_pinned_build
 
 
 def context_window(model_id: str) -> Optional[int]:

@@ -273,9 +273,11 @@ def test_a_provisioning_step_is_called_for_a_missing_model_only():
     assert calls == [JINA] and res.pulled == [JINA] and not res.failed
 
 
-def test_an_ollama_listing_is_still_read_as_present():
+def test_an_ollama_listing_is_a_listing_but_its_tags_are_not_present():
     body = {"object": "list", "data": [{"id": "qwen3-embedding:0.6b", "owned_by": "library"}]}
-    assert health.readable_models(body) == frozenset({QWEN})
+    # Review round 2 (L1-M2): the embed path sends the served name, which an
+    # Ollama does not serve — its tag never counts as present.
+    assert health.readable_models(body) == frozenset()
     assert health.readable_models({"models": []}) is None
 
 
@@ -320,6 +322,8 @@ def test_detection_recognises_vcos_llama_server_and_maps_served_names():
     (200, {"data": []}, health.UNKNOWN),
     (503, {"error": {"code": 503, "message": "Loading model", "type": "unavailable_error"}}, health.BUSY),
     (500, {"error": {"code": 500, "message": "model name=qwen3-embedding-0.6b failed to load",
+                     "type": "server_error"}}, health.MODEL_UNLOADABLE),
+    (500, {"error": {"code": 500, "message": "child process has terminated (signal: 11)",
                      "type": "server_error"}}, health.LOAD_CRASHED),
     (500, {"error": {"code": 500, "message": "Failed to initialize NVML: Driver/library version mismatch",
                      "type": "server_error"}}, health.DRIVER_MISMATCH),
@@ -346,7 +350,10 @@ def test_a_raised_backend_error_is_classified_on_structure():
                                      '"type":"server_error"}}', model=QWEN)
     overflow = llamacpp.http_error(400, '{"error":{"message":"too long",'
                                         '"type":"exceed_context_size_error"}}', model=QWEN)
-    assert op.classify_ollama_exception(crash)[0] == health.LOAD_CRASHED
+    assert op.classify_ollama_exception(crash)[0] == health.MODEL_UNLOADABLE
+    died = llamacpp.http_error(500, '{"error":{"message":"process has terminated",'
+                                    '"type":"server_error"}}', model=QWEN)
+    assert op.classify_ollama_exception(died)[0] == health.LOAD_CRASHED
     assert op.classify_ollama_exception(overflow)[0] == health.MISCONFIGURED
     assert op.classify_ollama_exception(InvalidEmbeddingError("zero"))[0] == health.LOAD_CRASHED
     assert op.classify_ollama_exception(LocalModelUnreachable("refused"))[0] == health.UNAVAILABLE
@@ -441,3 +448,135 @@ def test_the_misconfigured_remedy_names_the_preset_not_a_pull():
     assert "local-models.ini" in text and "pull" not in text.lower()
     missing = eo.ollama_remedy(QWEN, state=health.MODEL_MISSING)
     assert "embedding_pull_plan ensure" in missing and "Ollama" not in missing
+
+
+# ── review round 2 (L1-H1): a model the server cannot load is never a restart ─
+
+ARCTIC = "snowflake-arctic-embed2:latest"
+LOAD_FAILED = {"error": {"code": 500, "message": "model name=qwen3-embedding-0.6b failed to load",
+                         "type": "server_error"}}
+
+
+def _heal(verdict, why, tmp_path):
+    """The heal decision with every destructive verb wired to fail the test."""
+    def boom(*_a, **_k):
+        pytest.fail("the heal reached a container verb")
+
+    return op.heal_owned_ollama(
+        verdict, why, tmp_path, "podman", None, vct_root=tmp_path, auto_restart=True,
+        paused=False, now=lambda: 1_000_000.0, run=boom, find=boom, identity=boom,
+        unload=boom, reprobe=boom)
+
+
+def test_an_unloadable_model_is_its_own_verdict_and_never_restarts(tmp_path):
+    models = (FakeModel("qwen3-embedding-0.6b", 1024, 10240, loads=False),
+              FakeModel("jina-embeddings-v2-base-code", 768, 2048))
+    with fake_llama_server(models) as fake:
+        state, why = op.ollama_embed_verdict(fake.url, QWEN, timeout_s=30,
+                                             driver_probe=lambda: False)
+        assert state == health.MODEL_UNLOADABLE, why
+        assert "restart cannot fix it" in why and "exit code 1" in why
+        # Other models keep serving.
+        assert op.ollama_embed_verdict(fake.url, JINA, timeout_s=30,
+                                       driver_probe=lambda: False)[0] == health.READY
+    action, _detail = _heal(state, why, tmp_path)
+    assert action == "not_restartable"
+
+
+def test_a_load_failure_for_a_missing_file_is_model_missing_naming_the_path(tmp_path):
+    models = (FakeModel("qwen3-embedding-0.6b", 1024, 10240, readable=False),)
+    with fake_llama_server(models) as fake:
+        state, why = op.ollama_embed_verdict(fake.url, QWEN, timeout_s=30,
+                                             driver_probe=lambda: False)
+    assert state == health.MODEL_MISSING
+    assert "sha256-06507c7b" in why
+    assert _heal(state, why, tmp_path)[0] == "not_restartable"
+
+
+def test_a_model_the_table_marks_unloadable_is_decided_without_a_probe(tmp_path):
+    spec = registry.lookup(ARCTIC)
+    assert spec is not None and spec.loads_on_pinned_build is False
+    with fake_llama_server() as fake:
+        state, why = op.ollama_embed_verdict(fake.url, ARCTIC, timeout_s=30,
+                                             driver_probe=lambda: False)
+        assert fake.paths("POST") == [], "no child is started for a known-unloadable model"
+        # Listed with a readable header, still never present.
+        assert ARCTIC not in op.list_present(fake.url)
+        res = op.ensure(fake.url, [ARCTIC], out=lambda _l: None)
+    assert state == health.MODEL_UNLOADABLE and "records it as not loading" in why
+    assert "records it as not loading" in res.failed[ARCTIC]
+    assert _heal(state, why, tmp_path)[0] == "not_restartable"
+
+
+def test_a_query_path_load_failure_requests_no_heal(tmp_path):
+    from vco_lib.local_model_server import llamacpp
+
+    failed = llamacpp.http_error(500, json.dumps(LOAD_FAILED), model=QWEN)
+    assert op.classify_ollama_exception(failed)[0] == health.MODEL_UNLOADABLE
+    assert op.request_ollama_heal(failed, vct_root=tmp_path, model=QWEN) is False
+    assert not op.ollama_heal_marker_path(tmp_path).exists()
+
+
+def test_the_unloadable_remedy_offers_no_restart():
+    from vco_lib import embed_outage as eo
+
+    text = eo.ollama_remedy(ARCTIC, state=health.MODEL_UNLOADABLE)
+    assert "restart cannot fix it" in text and "restart vco_ollama" not in text
+    assert "embedding_pull_plan ensure" in text
+
+
+def test_the_registry_column_must_be_a_boolean():
+    row = {"id": "m", "role": "embed", "served_as": "m", "file": "m.gguf", "sha256": "a" * 64,
+           "size_bytes": 1, "source": "hf:x/y/m.gguf", "context": 8, "ubatch": 8, "batch": 8,
+           "pooling": "mean", "dim": 4, "slot": "s", "embd_normalize": 2, "tier": "t",
+           "loads_on_pinned_build": "no"}
+    with pytest.raises(RuntimeError, match="loads_on_pinned_build"):
+        registry.parse_registry({"schema": 1, "model": [row]})
+
+
+# ── review round 2 (L1-M2): an adopted Ollama is never "present" ────────────
+
+OLLAMA_LISTING = {"object": "list", "data": [
+    {"id": "qwen3-embedding:0.6b", "object": "model", "owned_by": "library"},
+    {"id": "qwen3.5:9b", "object": "model", "owned_by": "library"}]}
+OLLAMA_404 = (404, {"error": {"message": "model 'qwen3-embedding-0.6b' not found",
+                              "type": "not_found_error", "param": None, "code": None}})
+
+
+def _ollama_get(url):
+    """GET answers of Ollama 0.40.5 (measured 2026-12-11, throwaway container)."""
+    if url.endswith("/v1/models"):
+        return OLLAMA_LISTING
+    if url.endswith("/api/version"):
+        return {"version": "0.40.5"}
+    raise urllib.error.URLError("404 page not found")
+
+
+def test_an_adopted_ollama_listing_counts_only_under_the_name_vco_sends():
+    assert health.readable_models(OLLAMA_LISTING) == frozenset()
+    assert health.listing_runtime(OLLAMA_LISTING) == health.RUNTIME_FOREIGN
+    served = {"data": [{"id": "qwen3-embedding-0.6b", "owned_by": "someone"}]}
+    assert health.readable_models(served) == frozenset({QWEN})
+    assert health.listed_models(OLLAMA_LISTING) == frozenset({QWEN, "qwen3.5:9b"})
+
+
+def test_ensure_against_an_adopted_ollama_defers_naming_it():
+    http = _Http([], get=_ollama_get)
+    lines: list[str] = []
+    with pytest.raises(op.OllamaPullError) as err:
+        op.ensure("http://x", [QWEN], load_bearing=[QWEN], http=http, out=lines.append,
+                  provision=lambda _m: pytest.fail("provisioned into a foreign server"))
+    assert "Ollama 0.40.5" in err.value.failed[QWEN]
+    assert any("NOT SERVED" in line for line in lines)
+
+
+def test_the_probe_reports_an_adopted_ollama_as_foreign_and_never_restarts(tmp_path):
+    state, why = op.ollama_embed_verdict(
+        "http://x", QWEN, http=_Http([OLLAMA_404], get=_ollama_get),
+        driver_probe=lambda: pytest.fail("a foreign server is not a driver question"),
+        activity=lambda: None)
+    assert state == health.FOREIGN_SERVER and "Ollama 0.40.5" in why
+    assert _heal(state, why, tmp_path)[0] == "not_restartable"
+    from vco_lib import embed_outage as eo
+
+    assert "use-vco-copy --service ollama" in eo.ollama_remedy(QWEN, state=state)

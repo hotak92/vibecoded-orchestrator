@@ -22,7 +22,13 @@ shape verified against build b13119 in the P0 spike:
   any other status answers the way the router does — by trying to load it,
   which this fake refuses with 500 so a test sees the forbidden call.
 * ``POST /models/unload`` ``{"model"}`` → ``{"success": true}`` and the model
-  becomes ``unloaded``.
+  becomes ``unloaded``; a model that is not running → ``400 model is not
+  running`` (both verified on b13119, 2026-12-11).
+* A model the router cannot start — its file missing (``readable=False``) or
+  refused by the build (``loads=False``) — answers ``POST /v1/embeddings``
+  with ``500 {"error": {"message": "model name=NAME failed to load", "type":
+  "server_error"}}`` and is listed ``status: {"value": "unloaded", "failed":
+  true, "exit_code": 1}`` afterwards, exactly as b13119 does.
 * Anything else (``/api/embed``, ``/api/embeddings``, ``/api/tags``) → 404, and
   RECORDED — so a test can assert no Ollama-wire call was made.
 
@@ -57,7 +63,11 @@ class FakeModel:
     window: int
     status: str = "loaded"
     readable: bool = True
+    #: False: the file is there but this build cannot load it (arctic's
+    #: Ollama blob on b13119).
+    loads: bool = True
     tasks: int = 0
+    failed: bool = False
 
 
 #: Defaults mirror the registry's served names, dims and windows.
@@ -125,6 +135,9 @@ class FakeLlamaServer:
             if model is None:
                 return 400, {"error": {"code": 400, "message": "model not found",
                                        "type": "invalid_request_error"}}
+            if model.status not in ("loaded", "loading"):
+                return 400, {"error": {"code": 400, "message": "model is not running",
+                                       "type": "invalid_request_error"}}
             model.status = "unloaded"
             return 200, {"success": True}
         if method == "POST" and route == "/v1/embeddings":
@@ -133,8 +146,11 @@ class FakeLlamaServer:
 
     @staticmethod
     def _listing(m: FakeModel) -> dict[str, Any]:
+        status: dict[str, Any] = {"value": m.status}
+        if m.failed:
+            status.update(failed=True, exit_code=1)
         entry: dict[str, Any] = {"id": m.served_as, "object": "model", "owned_by": "llamacpp",
-                                 "status": {"value": m.status}}
+                                 "status": status}
         if m.readable:
             entry["context_length"] = m.window
         return entry
@@ -159,6 +175,11 @@ class FakeLlamaServer:
         if model is None:
             return 400, {"error": {"code": 400, "message": f"model '{body.get('model')}' not found",
                                    "type": "invalid_request_error"}}
+        if not (model.readable and model.loads):
+            model.status, model.failed = "unloaded", True
+            return 500, {"error": {"code": 500, "message": f"model name={model.served_as} failed to load",
+                                   "type": "server_error"}}
+        model.status, model.failed = "loaded", False
         raw = body.get("input")
         inputs = [raw] if isinstance(raw, str) else raw
         if not isinstance(inputs, list) or not all(isinstance(t, str) for t in inputs):

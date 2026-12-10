@@ -28,6 +28,9 @@ from vco_lib.embedding_pull_plan import PullPlan  # noqa: E402
 BASE = "http://127.0.0.1:19999"
 QWEN = "qwen3-embedding:0.6b"
 ARCTIC = "snowflake-arctic-embed2:latest"
+# v0.2.111 review round 2: arctic is marked not loading on the pinned build,
+# so presence tests use jina as their second embedder.
+JINA = "unclemusclez/jina-embeddings-v2-base-code:latest"
 GEMMA = "gemma4:e4b"
 
 
@@ -89,9 +92,9 @@ def test_present_models_are_skipped_not_reprovisioned():
 
 def test_missing_model_is_provisioned_and_verified_after():
     fake = FakeOllama(present={QWEN})
-    res = op.ensure(BASE, [QWEN, ARCTIC], load_bearing=[QWEN, ARCTIC], http=fake,
+    res = op.ensure(BASE, [QWEN, JINA], load_bearing=[QWEN, JINA], http=fake,
                     out=lambda _s: None, provision=fake.provision)
-    assert fake.pulled == [ARCTIC] and res.pulled == [ARCTIC]
+    assert fake.pulled == [JINA] and res.pulled == [JINA]
     assert fake.gets.count(f"{BASE}/v1/models") == 2  # before AND after
 
 
@@ -213,16 +216,16 @@ def test_ensure_for_machine_uses_the_row_url_and_records_failure(monkeypatch, tm
     monkeypatch.setattr(service_endpoints, "machine_service_urls",
                         lambda _db=None: {"ollama_url": BASE})
     fake = FakeOllama(present={QWEN})
-    out = op.ensure_for_machine(PullPlan(embedding=(QWEN, ARCTIC), inference=()), tmp_path,
+    out = op.ensure_for_machine(PullPlan(embedding=(QWEN, JINA), inference=()), tmp_path,
                                 quiet=True, http=fake)
     assert not out["ok"] and out["deferral"] == "ollama_model_pull_failed"
     assert out["ollama_url"] == BASE
     assert _ledger_ids(tmp_path) == ["ollama_model_pull_failed"]
 
-    fake2 = FakeOllama(present={QWEN, ARCTIC})
-    out2 = op.ensure_for_machine(PullPlan(embedding=(QWEN, ARCTIC), inference=()), tmp_path,
+    fake2 = FakeOllama(present={QWEN, JINA})
+    out2 = op.ensure_for_machine(PullPlan(embedding=(QWEN, JINA), inference=()), tmp_path,
                                  quiet=True, http=fake2)
-    assert out2["ok"] and out2["present"] == [QWEN, ARCTIC] and fake2.pulled == []
+    assert out2["ok"] and out2["present"] == [QWEN, JINA] and fake2.pulled == []
     assert _ledger_ids(tmp_path) == []  # resolved on success
 
 

@@ -551,7 +551,7 @@ class = "action_required"
 owner = "vco_lib.ollama_pull"
 clear_probe = "paired-resolution"
 emit_surfaces = ["ledger"]
-notes = "v0.2.111: the local model server (vco_ollama; llama-server since P2 of the llama.cpp migration) answers liveness probes but a model fails to load, crashes, wedges, or returns zero/non-finite embeddings, and VCO's bounded automatic restarts of its OWN container did not restore a usable embed. Emitted only after the configured attempt budget is spent; the state file prevents restart loops. `heal_owned_ollama` resolves the row on a later finite, non-zero embed. Foreign/adopted Ollama containers, the shared pause marker, the user's auto-restart toggle, driver mismatch, a missing model and a busy model never reach the restart verb."
+notes = "v0.2.111: the local model server (vco_ollama; llama-server since P2 of the llama.cpp migration) answers liveness probes but its model runner crashes, wedges, or returns zero/non-finite embeddings, and VCO's bounded automatic restarts of its OWN container did not restore a usable embed. Emitted only after the configured attempt budget is spent; the state file prevents restart loops. `heal_owned_ollama` resolves the row on a later finite, non-zero embed. Foreign/adopted Ollama containers, the shared pause marker, the user's auto-restart toggle, driver mismatch, a missing model, a model the server cannot load (MODEL_UNLOADABLE: an unreadable or unsupported file, or a row the model table marks as not loading on the pinned build), a foreign model server and a busy model never reach the restart verb."
 
 [conditions.services_stop_incomplete]
 class = "action_required"

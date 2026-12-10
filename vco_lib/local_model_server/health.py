@@ -34,7 +34,9 @@ answer                                     verdict
 200 + all-zero / NaN / inf vector          LOAD_CRASHED (the runner is broken)
 200 + not the wire shape                   UNKNOWN
 503 (busy / loading)                       BUSY — the caller bounds it by age
-500 ``model name=… failed to load``        LOAD_CRASHED (the child exited)
+500 ``model name=… failed to load``        MODEL_UNLOADABLE — the child could
+                                           not start: a missing, unreadable or
+                                           unsupported file (never restarted)
 500 with a crash marker                    LOAD_CRASHED
 400 ``model '…' not found``                MODEL_MISSING (not in the preset)
 400 ``exceed_context_size_error``          MISCONFIGURED — a one-word probe
@@ -42,6 +44,16 @@ answer                                     verdict
 NVML driver/library mismatch text          DRIVER_MISMATCH (reboot)
 anything else                              UNKNOWN
 ========================================  ===================================
+
+A model the router cannot load is the MODEL's problem, never the server's:
+the router keeps serving every other model, and a restart re-reads the same
+file. :func:`refine_with_listing` reads ``GET /v1/models`` once to say which
+problem it is — no readable file (``context_length`` absent: MODEL_MISSING)
+or a file the build refuses (MODEL_UNLOADABLE) — and a row VCO's table marks
+``loads_on_pinned_build = false`` is answered without asking the server at
+all (:func:`pinned_build_refusal`). A listing that is not llama-server's (an
+adopted Ollama: ``owned_by`` is never ``llamacpp``) is FOREIGN_SERVER: that
+server does not know the names VCO sends, so nothing VCO restarts can help.
 
 The router itself answers ``/health`` 200 while a child loads; a request for
 a loading model WAITS for the load (no 503), so a hung load shows up as a
@@ -74,9 +86,12 @@ from vco_lib.local_model_server.provider import (
 __all__ = [
     "BUSY",
     "DRIVER_MISMATCH",
+    "FOREIGN_SERVER",
+    "LLAMACPP_OWNER",
     "LOAD_CRASHED",
     "MISCONFIGURED",
     "MODEL_MISSING",
+    "MODEL_UNLOADABLE",
     "PROBE_INPUT",
     "READY",
     "SLOTS_PATH",
@@ -88,9 +103,18 @@ __all__ = [
     "activity_snapshot",
     "classify_embed_answer",
     "classify_exception",
+    "RUNTIME_FOREIGN",
+    "RUNTIME_LLAMACPP",
+    "foreign_server_text",
+    "listed_models",
+    "listing_runtime",
+    "missing_file_text",
     "models_to_unload",
+    "pinned_build_refusal",
     "probe_request",
     "readable_models",
+    "refine_with_listing",
+    "unloadable_text",
 ]
 
 # Verdicts. The VALUES are the strings the Ollama-era health layer wrote into
@@ -106,7 +130,16 @@ STALLED = "stalled"
 WEDGED = "wedged"
 DRIVER_MISMATCH = "driver_mismatch"
 MISCONFIGURED = "misconfigured"
+MODEL_UNLOADABLE = "model_unloadable"
+FOREIGN_SERVER = "foreign_server"
 UNKNOWN = "unknown"
+
+#: ``owned_by`` of every entry llama-server's router lists (build b13119;
+#: an Ollama lists ``library`` or the model's namespace there).
+LLAMACPP_OWNER = "llamacpp"
+#: :func:`listing_runtime` answers.
+RUNTIME_LLAMACPP = "llama.cpp"
+RUNTIME_FOREIGN = "foreign"
 
 #: The probe's one input: one word, so no correct window can refuse it.
 PROBE_INPUT = "health"
@@ -156,7 +189,9 @@ def classify_embed_answer(status: int, body: Any, *, model: str = "") -> tuple[s
         )
     if status == 503:
         return BUSY, "the local model server is busy or still loading the model; retry shortly"
-    if status == 500 and any(mark in lowered for mark in _LOAD_FAILED_MARKERS + _CRASH_MARKERS):
+    if status == 500 and any(mark in lowered for mark in _LOAD_FAILED_MARKERS):
+        return MODEL_UNLOADABLE, unloadable_text(model, detail=message[:300])
+    if status == 500 and any(mark in lowered for mark in _CRASH_MARKERS):
         return LOAD_CRASHED, f"the local model server could not run the model ({message[:300]})"
     if status in (400, 404) and is_context_overflow_refusal(error_type, message):
         return MISCONFIGURED, (
@@ -256,29 +291,171 @@ def activity_snapshot(get_json: Callable[[str], Any]) -> Optional[dict[str, Any]
     return snapshot
 
 
-def _readable(entry: Mapping[str, Any]) -> bool:
-    """Whether a ``/v1/models`` entry's FILE is there. A llama-server router
-    entry (``owned_by: llamacpp``) carries ``context_length`` only when the
+def _has_file(entry: Mapping[str, Any]) -> bool:
+    """A llama-server router entry carries ``context_length`` only when the
     router could read the model's GGUF header at start — a preset model whose
-    file is missing is listed without it (verified on build b13119). Any
-    other server lists only the models it has."""
-    if entry.get("owned_by") != "llamacpp":
-        return True
+    file is missing is listed without it (verified on build b13119)."""
     length = entry.get("context_length")
     return isinstance(length, int) and not isinstance(length, bool)
 
 
+def _readable(entry: Mapping[str, Any]) -> bool:
+    """Whether a ``/v1/models`` entry is a model VCO's embed path can use.
+
+    * llama-server (``owned_by: llamacpp``): its file is there AND VCO's
+      table does not mark it as one the pinned build cannot load.
+    * any other server (an adopted Ollama): only under the name the embed
+      path SENDS — the registry's served name. An Ollama tag such as
+      ``qwen3-embedding:0.6b`` is not that name, so it never counts as
+      present for a request that asks for ``qwen3-embedding-0.6b``."""
+    from vco_lib.local_model_server.registry import (
+        model_id_for_served_name,
+        unloadable_on_pinned_build,
+    )
+
+    name = entry["id"]
+    if entry.get("owned_by") == LLAMACPP_OWNER:
+        return _has_file(entry) and not unloadable_on_pinned_build(name)
+    return model_id_for_served_name(name) != name
+
+
 def readable_models(payload: Any) -> Optional[frozenset[str]]:
     """VCO model ids a ``GET /v1/models`` (or ``/models``) body lists AND
-    could read; ``None`` when the body is not a model listing. A served name
-    maps back to VCO's id through the registry; any other id (an Ollama tag)
-    is kept as it is."""
+    VCO can use (:func:`_readable`); ``None`` when the body is not a model
+    listing. A served name maps back to VCO's id through the registry."""
     from vco_lib.local_model_server.registry import model_id_for_served_name
 
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, list):
         return None
     return frozenset(model_id_for_served_name(e["id"]) for e in _models(payload) if _readable(e))
+
+
+def listed_models(payload: Any) -> Optional[frozenset[str]]:
+    """Every model id a listing names, readable or not (an adopted Ollama's
+    own tags included) — "does this server hold the user's models?";
+    ``None`` when the body is not a model listing."""
+    from vco_lib.local_model_server.registry import model_id_for_served_name
+
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        return None
+    return frozenset(model_id_for_served_name(e["id"]) for e in _models(payload))
+
+
+def listing_runtime(payload: Any) -> Optional[str]:
+    """Which server wrote a ``/v1/models`` body: :data:`RUNTIME_LLAMACPP`
+    when any entry is llama-server's, :data:`RUNTIME_FOREIGN` when it lists
+    models and none is (an adopted Ollama), ``None`` when it lists nothing
+    or is not a listing (nothing to tell them apart by)."""
+    entries = _models(payload)
+    if not entries:
+        return None
+    if any(e.get("owned_by") == LLAMACPP_OWNER for e in entries):
+        return RUNTIME_LLAMACPP
+    return RUNTIME_FOREIGN
+
+
+def foreign_server_text(payload: Any, *, who: str = "") -> str:
+    """Why a foreign model server cannot serve VCO (``who`` names it when
+    known, e.g. ``"Ollama 0.40.5"``)."""
+    ids = sorted(e["id"] for e in _models(payload))
+    sample = ", ".join(ids[:4]) + (", ..." if len(ids) > 4 else "")
+    name = who or "a model server that is not llama.cpp's llama-server"
+    return (
+        f"the local model server VCO is pointed at is {name}, not the llama.cpp server VCO "
+        f"runs since v0.2.111: it lists its own model names ({sample or 'none'}) and does not "
+        "serve the names VCO sends, so every embed through it fails and a restart cannot "
+        "change that. VCO v0.2.111 cannot use an adopted Ollama as its local model server"
+    )
+
+
+def _spec_for(model: str) -> Any:
+    from vco_lib.local_model_server.registry import lookup, model_id_for_served_name
+
+    return (lookup(model) or lookup(model_id_for_served_name(model))) if model else None
+
+
+def missing_file_text(model: str) -> str:
+    """Why ``model`` is missing, naming where the server reads its file."""
+    from vco_lib.local_model_server.preset import container_model_path
+
+    spec = _spec_for(model)
+    if spec is None:
+        return "not a model VCO's local model server serves (not in its model table)"
+    if not spec.loads_on_pinned_build:
+        return unloadable_text(spec.id)
+    return (f"the local model server has no readable file for it "
+            f"(it reads {container_model_path(spec)} inside the container)")
+
+
+def unloadable_text(model: str, *, detail: str = "") -> str:
+    """Why the server cannot LOAD ``model`` — a model problem: the server
+    keeps serving every other model and a restart re-reads the same file."""
+    spec = _spec_for(model)
+    if spec is not None and not spec.loads_on_pinned_build:
+        cause = ("the llama.cpp build VCO runs cannot load this model's file (VCO's model "
+                 "table records it as not loading on that build)")
+    else:
+        cause = ("its file is unreadable, incomplete or not supported by the server's "
+                 "llama.cpp build")
+    where = ""
+    if spec is not None:
+        from vco_lib.local_model_server.preset import container_model_path
+
+        where = f"; the server reads it at {container_model_path(spec)} inside the container"
+    tail = f" ({detail})" if detail else ""
+    return (f"the local model server cannot load {model or 'the model'}: {cause}{where}. "
+            f"Other models keep serving and a restart cannot fix it{tail}")
+
+
+def pinned_build_refusal(model: str) -> Optional[tuple[str, str]]:
+    """``(MODEL_UNLOADABLE, why)`` for a model VCO's table marks as not
+    loading on the pinned build — decided without asking the server, so the
+    probe never starts a child that is known to fail; ``None`` otherwise."""
+    spec = _spec_for(model)
+    if spec is not None and not spec.loads_on_pinned_build:
+        return MODEL_UNLOADABLE, unloadable_text(model)
+    return None
+
+
+def _entry_for(payload: Any, model: str) -> Optional[Mapping[str, Any]]:
+    from vco_lib.local_model_server.registry import served_name
+
+    names = {served_name(model), model}
+    for entry in _models(payload):
+        if entry["id"] in names:
+            return entry
+    return None
+
+
+def refine_with_listing(state: str, why: str, model: str, payload: Any, *,
+                        who: str = "") -> tuple[str, str]:
+    """Sharpen a MODEL_MISSING / MODEL_UNLOADABLE verdict with one
+    ``GET /v1/models`` body (``payload``; ``None`` when it could not be read
+    — the verdict then stands as it is). Pure.
+
+    * a foreign listing (:func:`listing_runtime`) → FOREIGN_SERVER;
+    * MODEL_UNLOADABLE for a model listed WITHOUT a readable file →
+      MODEL_MISSING, naming where the server reads it;
+    * MODEL_UNLOADABLE otherwise keeps its verdict, with the router's own
+      record of the failed start (``status.failed`` / ``exit_code``)."""
+    if state not in (MODEL_MISSING, MODEL_UNLOADABLE) or payload is None:
+        return state, why
+    if listing_runtime(payload) == RUNTIME_FOREIGN:
+        return FOREIGN_SERVER, foreign_server_text(payload, who=who)
+    if state != MODEL_UNLOADABLE:
+        return state, why
+    entry = _entry_for(payload, model)
+    if entry is None:
+        return state, why
+    if entry.get("owned_by") == LLAMACPP_OWNER and not _has_file(entry):
+        return MODEL_MISSING, missing_file_text(model)
+    status = entry.get("status")
+    if isinstance(status, dict) and status.get("failed"):
+        return state, (f"{why}; the router records its last start as failed "
+                       f"(exit code {status.get('exit_code')})")
+    return state, why
 
 
 def models_to_unload(payload: Any) -> list[str]:

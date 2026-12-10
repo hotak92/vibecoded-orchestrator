@@ -274,14 +274,17 @@ def wait_ready(
 # ── presence ────────────────────────────────────────────────────────────────
 
 
-def list_present(base_url: str, *, http: Optional[OllamaHttp] = None) -> set[str]:
-    """VCO model ids the server at ``base_url`` lists AND could read
-    (:func:`vco_lib.local_model_server.health.readable_models`)."""
+def _listing(base_url: str, http: Optional[OllamaHttp]) -> Any:
     body = _http(http).get_json(f"{base_url.rstrip('/')}{MODELS_LIST_PATH}", 10.0)
-    names = _health.readable_models(body)
-    if names is None:
+    if _health.readable_models(body) is None:
         raise ValueError(f"unexpected {MODELS_LIST_PATH} body from {base_url}")
-    return {_norm(name) for name in names}
+    return body
+
+
+def list_present(base_url: str, *, http: Optional[OllamaHttp] = None) -> set[str]:
+    """VCO model ids the server at ``base_url`` lists AND VCO can use
+    (:func:`vco_lib.local_model_server.health.readable_models`)."""
+    return {_norm(name) for name in _health.readable_models(_listing(base_url, http)) or ()}
 
 
 def verify_present(
@@ -291,6 +294,35 @@ def verify_present(
     have = list_present(base_url, http=http)
     present = [m for m in models if _norm(m) in have]
     return present, [m for m in models if _norm(m) not in have]
+
+
+#: Ollama's version route — read ONLY to name a foreign server that is an
+#: Ollama (VCO's own server answers it 404); never to decide anything.
+FOREIGN_OLLAMA_VERSION_PATH = "/api/version"
+
+
+def foreign_server_name(base_url: str, *, http: Optional[Any] = None) -> str:
+    """``"Ollama <version>"`` when the server at ``base_url`` answers Ollama's
+    version route, else ``""`` (unknown — the caller words it generically)."""
+    try:
+        body = _http(http).get_json(f"{base_url.rstrip('/')}{FOREIGN_OLLAMA_VERSION_PATH}", 3.0)
+    except _PROBE_ERRORS + (TimeoutError,):
+        return ""
+    version = body.get("version") if isinstance(body, dict) else None
+    return f"Ollama {version}" if isinstance(version, str) and version else ""
+
+
+def foreign_server_reason(base_url: str, *, http: Optional[OllamaHttp] = None) -> Optional[str]:
+    """Why the server at ``base_url`` cannot serve VCO when it is a FOREIGN
+    model server (an adopted Ollama), else ``None`` (VCO's own server, an
+    empty listing, or no answer)."""
+    try:
+        body = _http(http).get_json(f"{base_url.rstrip('/')}{MODELS_LIST_PATH}", 10.0)
+    except _PROBE_ERRORS + (TimeoutError,):
+        return None
+    if _health.listing_runtime(body) != _health.RUNTIME_FOREIGN:
+        return None
+    return _health.foreign_server_text(body, who=foreign_server_name(base_url, http=http))
 
 
 class PullFailed(RuntimeError):
@@ -304,15 +336,9 @@ Provision = Callable[[str], None]
 
 
 def missing_reason(model: str) -> str:
-    """Why ``model`` is missing, naming where the server looks for its file."""
-    from vco_lib.local_model_server.preset import container_model_path
-    from vco_lib.local_model_server.registry import lookup
-
-    spec = lookup(model)
-    if spec is None:
-        return "not a model VCO's local model server serves (not in its model table)"
-    return (f"the local model server has no readable file for it "
-            f"(it reads {container_model_path(spec)} inside the container)")
+    """Why ``model`` is missing, naming where the server looks for its file
+    (:func:`vco_lib.local_model_server.health.missing_file_text`)."""
+    return _health.missing_file_text(model)
 
 
 @dataclass
@@ -341,17 +367,30 @@ def ensure(
     ``skip_present=False`` (``install.py --no-resume``) provisions every model."""
     base = base_url.rstrip("/")
     res = EnsureResult()
+    foreign: Optional[str] = None
     try:
-        present, missing = verify_present(base, models, http=http)
+        listing = _listing(base, http)
+        have = {_norm(n) for n in _health.readable_models(listing) or ()}
+        present = [m for m in models if _norm(m) in have]
+        missing = [m for m in models if _norm(m) not in have]
+        # A foreign server (an adopted Ollama) lists its own names, not the
+        # ones VCO sends: say so for every model it lacks — never "provision"
+        # into a server VCO does not own, never report its tags as present.
+        if missing and _health.listing_runtime(listing) == _health.RUNTIME_FOREIGN:
+            foreign = _health.foreign_server_text(listing, who=foreign_server_name(base, http=http))
     except _PROBE_ERRORS as exc:
         present, missing = [], list(models)
         out(f"  (could not list present models: {exc})")
-    if not skip_present and provision is not None:
+    if not skip_present and provision is not None and foreign is None:
         present, missing = [], list(models)
     for m in present:
         out(f"  {m} ... present")
     res.present = present
     for m in missing:
+        if foreign is not None:
+            res.failed[m] = foreign
+            out(f"  {m} ... NOT SERVED ({foreign})")
+            continue
         if provision is None:
             res.failed[m] = missing_reason(m)
             out(f"  {m} ... MISSING ({res.failed[m]})")
@@ -824,6 +863,17 @@ def server_activity(
     return _health.activity_snapshot(lambda path: get_json(f"{base}{path}", timeout_s))
 
 
+def _listing_or_none(base_url: str, layer: Any) -> Any:
+    """The ``/v1/models`` body, or ``None`` when it cannot be read."""
+    get_json = getattr(layer, "get_json", None)
+    if get_json is None:
+        return None
+    try:
+        return get_json(f"{base_url.rstrip('/')}{MODELS_LIST_PATH}", OLLAMA_PS_TIMEOUT_S)
+    except _PROBE_ERRORS + (TimeoutError,):
+        return None
+
+
 def _age_s(container: Optional[Callable[[], Optional[ContainerRun]]],
            now: Optional[Callable[[], float]]) -> Optional[float]:
     run = container() if container is not None else None
@@ -854,6 +904,11 @@ def ollama_embed_verdict(
     ``heal_owned_ollama`` confirms WEDGED only after
     ``OLLAMA_WEDGED_MIN_STRIKES`` spaced STALLED probes in a row.
     """
+    refused = _health.pinned_build_refusal(model)
+    if refused is not None:
+        # A model the pinned build cannot load: answered from VCO's table,
+        # without starting a child that is known to fail.
+        return refused
     mismatch = driver_probe or nvidia_driver_mismatch
     layer = http if http is not None else UrllibHttp()
     read_activity = activity or (lambda: server_activity(base_url, http=layer))
@@ -890,7 +945,14 @@ def ollama_embed_verdict(
     )
     if state == OLLAMA_BUSY:
         return waiting("answered 503 (busy or loading)")
-    if state not in (OLLAMA_READY, OLLAMA_MODEL_MISSING, OLLAMA_MISCONFIGURED) and mismatch():
+    if state in (OLLAMA_MODEL_MISSING, _health.MODEL_UNLOADABLE):
+        # Which model problem, or a foreign server: one listing read.
+        listing = _listing_or_none(base_url, layer)
+        who = (foreign_server_name(base_url, http=layer)
+               if _health.listing_runtime(listing) == _health.RUNTIME_FOREIGN else "")
+        state, why = _health.refine_with_listing(state, why, model, listing, who=who)
+    if state not in (OLLAMA_READY, OLLAMA_MODEL_MISSING, OLLAMA_MISCONFIGURED,
+                     _health.FOREIGN_SERVER) and mismatch():
         return OLLAMA_DRIVER_MISMATCH, (
             "nvidia-smi reports a driver/library mismatch: reboot the machine"
         )
@@ -944,6 +1006,10 @@ def request_ollama_heal(exc: BaseException, *, vct_root: Optional[Path] = None,
     """Write the query-path heal request marker; never spawn or restart here."""
     state, why = classify_ollama_exception(exc)
     if getattr(exc, "status_code", None) != 500 and state != OLLAMA_LOAD_CRASHED:
+        return False
+    if state == _health.MODEL_UNLOADABLE:
+        # A model the server cannot load: no heal can help, so no probe is
+        # requested (the embed path already names the model's remedy).
         return False
     path = ollama_heal_marker_path(vct_root)
     try:
@@ -1024,9 +1090,11 @@ def ollama_restart_gave_up_entry(attempts: int, why: str) -> Any:
             "embedding. VCO stopped automatic attempts rather than restart-looping."
         ),
         command_to_apply=(
-            f"Inspect `{runtime_command_hint('logs --tail 50 vco_ollama')}`. If a model "
-            f"failed to load or crashed, run `{runtime_command_hint('restart vco_ollama')}` "
-            "once and check the next embedding request. For an NVIDIA driver/library "
+            f"Inspect `{runtime_command_hint('logs --tail 50 vco_ollama')}`. If the model "
+            f"runner crashed or wedged, run `{runtime_command_hint('restart vco_ollama')}` "
+            "once and check the next embedding request (a model the server cannot load "
+            "never leads here: `python -m vco_lib.embedding_pull_plan ensure` names a "
+            "missing or unloadable model file). For an NVIDIA driver/library "
             "version mismatch, reboot the machine instead. A healthy embed probe clears "
             "this row."
         ),
@@ -1077,7 +1145,10 @@ def heal_owned_ollama(
     """Apply the functional-health decision, with every destructive gate explicit.
 
     Only LOAD_CRASHED (including zero/non-finite vectors) and a CONFIRMED
-    WEDGED can earn a restart. A STALLED probe (one timeout on an old
+    WEDGED can earn a restart. A model the server cannot load
+    (MODEL_UNLOADABLE), a missing model file and a foreign server
+    (FOREIGN_SERVER) never do: the server keeps serving every other model and
+    a restart re-reads the same file. A STALLED probe (one timeout on an old
     container, no other progress seen) is a strike, never a restart: WEDGED is
     confirmed only at ``min_strikes`` STALLED probes in a row, each at least
     ``min_interval_s`` after the last counted one, and any other answer clears

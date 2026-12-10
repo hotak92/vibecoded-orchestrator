@@ -55,6 +55,12 @@
 #   reasoning     chat rows: "off" is REQUIRED for the Qwen3.5 family —
 #                 llama.cpp otherwise puts the whole answer budget in
 #                 reasoning_content and leaves content empty (P0 spike §4.4).
+#   loads_on_pinned_build  false on a row whose file the pinned llama.cpp
+#                 build is known NOT to load (measured). The row stays in the
+#                 table (its id keeps its stored vectors and its slot), but
+#                 nothing reports it present and the health layer never
+#                 treats its load failure as a crashed server: a restart
+#                 cannot fix a model the build cannot read. Absent = true.
 #   finalise      set on a row a later phase must still verify before it
 #                 ships (P3 provisioning: download/load/validate). Absent =
 #                 verified on the P0 spike machine.
@@ -119,6 +125,7 @@ batch = 4096
 pooling = "cls"
 embd_normalize = 2
 tier = "kg-text-secondary"
+loads_on_pinned_build = false
 finalise = "P3: the reused Ollama blob does NOT load on llama.cpp b13119 (P2 smoke 2026-12-10: 'invalid gguf type for tokenizer.ggml.precompiled_charsmap'); arctic needs an upstream-loadable GGUF, and since those are different bytes, an owner decision on re-embedding the arctic2_embed slot, before it ships"
 
 # ── Chat models (re-provisioned from Hugging Face; Ollama blobs do not load) ─

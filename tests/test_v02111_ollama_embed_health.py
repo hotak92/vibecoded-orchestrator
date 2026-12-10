@@ -42,8 +42,11 @@ BASE = "http://127.0.0.1:11435"
 QWEN = "qwen3-embedding:0.6b"
 # v0.2.111 (P2, review M2): the local model server is llama-server; these are
 # its error bodies (build b13119).
-CRASH = ('{"error":{"code":500,"message":"model name=qwen3-embedding-0.6b failed to load",'
+CRASH = ('{"error":{"code":500,"message":"model name=qwen3-embedding-0.6b: child process has terminated",'
          '"type":"server_error"}}')
+# A child the router could not start (measured on b13119): a model problem.
+LOAD_FAILED = ('{"error":{"code":500,"message":"model name=qwen3-embedding-0.6b failed to load",'
+               '"type":"server_error"}}')
 DRIVER = ('{"error":{"code":500,"message":"Failed to initialize NVML: Driver/library version '
           'mismatch","type":"server_error"}}')
 
@@ -132,8 +135,10 @@ def _verbs(rt):
         (500, _err(500, "child terminated unexpectedly"), "load_crashed"),
         (500, DRIVER, "driver_mismatch"),
         (500, _err(500, "something else"), "unknown"),
-        # L6: a load failure whose text says "not found" is a crash, not a missing model.
-        (500, _err(500, "model name=x failed to load: libcuda.so.1 not found"), "load_crashed"),
+        # L6: a load failure whose text says "not found" is not a missing model; review
+        # round 2 (L1-H1): it is a model the server cannot load — never a restart.
+        (500, LOAD_FAILED, "model_unloadable"),
+        (500, _err(500, "model name=x failed to load: libcuda.so.1 not found"), "model_unloadable"),
         (500, _err(500, "model weights not found in cache"), "unknown"),
         (404, _err(404, "File Not Found", "not_found_error"), "unknown"),
     ],
@@ -401,6 +406,8 @@ def test_running_ollama_http_500_gets_restart_not_start_only_remedy(monkeypatch)
         ("model_missing", "embedding_pull_plan ensure", "podman start"),
         ("busy", "retry shortly", "podman restart"),
         ("unavailable", "podman start vco_ollama", "podman restart"),
+        ("model_unloadable", "restart cannot fix it", "podman restart"),
+        ("foreign_server", "use-vco-copy --service ollama", "podman restart"),
     ],
 )
 def test_remedy_is_split_by_verdict(monkeypatch, state, required, forbidden):

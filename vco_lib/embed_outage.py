@@ -92,8 +92,9 @@ def ollama_remedy(model: str, *, state: Optional[str] = None,
 
             state = OLLAMA_UNAVAILABLE
     from vco_lib import ollama_pull as op
+    from vco_lib.local_model_server import health as _health
 
-    logs = _hint('logs --tail 50 ' + OLLAMA_CONTAINER)
+    logs =_hint('logs --tail 50 ' + OLLAMA_CONTAINER)
     if state == op.OLLAMA_DRIVER_MISMATCH:
         return ("Remedy: reboot the machine — the NVIDIA driver was updated without a "
                 "reboot and its kernel module no longer matches the userspace library; "
@@ -102,6 +103,20 @@ def ollama_remedy(model: str, *, state: Optional[str] = None,
         return (f"Remedy: the local model server does not have {model}; "
                 "`python -m vco_lib.embedding_pull_plan ensure` names every missing model "
                 "and where the server looks for its file.")
+    if state == _health.MODEL_UNLOADABLE:
+        return (f"Remedy: the local model server cannot load {model} — a model problem, not a "
+                "server one: every other model keeps serving and a restart cannot fix it "
+                "(VCO never restarts the server over it). "
+                "`python -m vco_lib.embedding_pull_plan ensure` names where the server reads "
+                "each model's file; if VCO's model table marks the model as not loading on "
+                "the server's build, choose another embedding model in launcher Preferences "
+                f"(logs: `{logs}`).")
+    if state == _health.FOREIGN_SERVER:
+        return ("Remedy: the local model server VCO is pointed at is not VCO's own (an adopted "
+                "server such as an Ollama) and does not serve the model names VCO sends; VCO "
+                "leaves it and its models alone. Let VCO run its own local model server "
+                "instead: `python -m vco_lib.service_endpoints use-vco-copy --service ollama "
+                "--accept-empty`.")
     if state == op.OLLAMA_MISCONFIGURED:
         return ("Remedy: the local model server's model settings do not match VCO's model "
                 "table (it refused a one-word input as too long). Run "
@@ -109,7 +124,7 @@ def ollama_remedy(model: str, *, state: Optional[str] = None,
                 "infrastructure/local-models.ini, then `python install.py --update` if it "
                 f"persists (logs: `{logs}`).")
     if state in (op.OLLAMA_LOAD_CRASHED, op.OLLAMA_WEDGED):
-        return ("The model could not be loaded, crashed, is wedged, or returned unusable "
+        return ("The model runner crashed, is wedged, or returned unusable "
                 "vectors; VCO automatically restarts its own container when auto-restart "
                 f"is enabled. Remedy: `{_hint('restart ' + OLLAMA_CONTAINER)}` (logs: "
                 f"`{logs}`).")
