@@ -403,10 +403,10 @@ def test_service_applies_instruction_only_on_query(monkeypatch):
 
         @staticmethod
         def json():
-            return {"embedding": [0.1, 0.2]}
+            return {"data": [{"embedding": [0.1, 0.2], "index": 0}]}
 
     def _fake_post(url, json=None, timeout=None):
-        captured.append(json["prompt"])
+        captured.extend(json["input"])  # the /v1/embeddings body (v0.2.111)
         return _Resp()
 
     monkeypatch.setattr(ces, "MODEL_NAME", "some-model")

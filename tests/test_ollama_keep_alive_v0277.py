@@ -84,37 +84,32 @@ class _FakeResp:
     status_code = 200
 
     def json(self):
-        return {"embeddings": [[0.1, 0.2, 0.3]]}
+        return {"data": [{"embedding": [0.1, 0.2, 0.3], "index": 0}]}
 
     @property
     def text(self):
         return ""
 
 
-def test_embed_request_body_carries_keep_alive():
-    """Integration: OllamaAdapter.embed sends keep_alive in the POST body."""
+@pytest.mark.parametrize("override", [None, "", "2h"])
+def test_embed_requests_carry_no_keep_alive_since_llamacpp(override):
+    """v0.2.111 (llama.cpp P1): an EMBED request is a ``/v1/embeddings`` body
+    (model + input). The model's residency is the local model server's idle
+    policy (preset ``sleep-idle-seconds`` + the hub's explicit unload — P5 of
+    the migration ports ``VCO_OLLAMA_KEEP_ALIVE`` there), so no keep_alive is
+    sent whatever the override says. The keep_alive helpers above stay: the
+    CHAT body (``vco_lib.ollama_generate``) still uses them until P4."""
+    if override is not None:
+        os.environ["VCO_OLLAMA_KEEP_ALIVE"] = override
     captured = {}
 
     def _fake_bounded_post(session, url, json=None, timeout=None):  # noqa: A002
         captured["json"] = json
         return _FakeResp()
 
-    with mock.patch.object(ollama_mod, "bounded_post", _fake_bounded_post):
-        adapter = ollama_mod.OllamaAdapter("http://x:11435", session=mock.MagicMock())
-        adapter.embed("qwen3-embedding:0.6b", "hello", num_ctx=8192)
+    from vco_lib.embedding_providers import _http
 
-    assert captured["json"].get("keep_alive") == "45m", captured["json"]
-
-
-def test_embed_request_honors_opt_out():
-    os.environ["VCO_OLLAMA_KEEP_ALIVE"] = ""
-    captured = {}
-
-    def _fake_bounded_post(session, url, json=None, timeout=None):  # noqa: A002
-        captured["json"] = json
-        return _FakeResp()
-
-    with mock.patch.object(ollama_mod, "bounded_post", _fake_bounded_post):
+    with mock.patch.object(_http, "bounded_post", _fake_bounded_post):
         adapter = ollama_mod.OllamaAdapter("http://x:11435", session=mock.MagicMock())
         adapter.embed("qwen3-embedding:0.6b", "hello", num_ctx=8192)
 

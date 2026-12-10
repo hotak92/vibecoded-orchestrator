@@ -15,16 +15,14 @@ that used the window best. What remains sound is the NEGATIVE direction:
 established locally, by the caller's own bounding and by the refusal-retry
 path, never inferred from this number.
 
-``OllamaAdapter.embed`` discards the payload, so the capability lives in the
-``TruncationAwareOllamaAdapter`` subclass (NEW file — ``ollama.py`` is
-outside this change's file set): it reuses the inherited ``embed`` verbatim
-(no second copy of the HTTP ladder) and recovers the count through a
-delegating session proxy that records counts KEYED BY (endpoint, input text).
-Keyed, not a "last response" slot: ``bounded_post`` runs the actual POST on a
-shared executor WORKER thread, so the record lands on a different thread than
-the caller — and the service shares one session across its pool, so a single
-last-response slot would let one thread's embed clobber another's between the
-POST and the count read.
+v0.2.111 (llama.cpp P1): the count is ``usage.prompt_tokens`` of the local
+model server's ``/v1/embeddings`` answer (identical to Ollama's
+``prompt_eval_count`` on the same text, per the bench), returned
+STRUCTURALLY by ``OllamaAdapter.embed_with_usage`` — the response-observing
+session proxy the Ollama era needed is gone, and each verdict comes from its
+own call's result (so concurrent embeds on a shared session cannot clobber
+one another's count). The capability still lives in the
+``TruncationAwareOllamaAdapter`` subclass.
 
 Service level: the secondary-slot fan-out ORs the SOUND half of the verdict
 with the ratio verdict — a text the bound already sub-windowed STAYS truncated
@@ -85,7 +83,7 @@ class _FakeResponse:
 class _FakeSession:
     """``requests.Session`` stand-in. ``post(url, timeout=..., json=...)`` is
     the exact shape ``bounded_post`` issues (on its executor worker); ``get``
-    serves the /api/tags reachability probe."""
+    serves the /health reachability probe."""
 
     def __init__(self, handler):
         self._handler = handler  # fn(url, body) -> _FakeResponse
@@ -100,22 +98,26 @@ class _FakeSession:
 
 
 def _counts_handler(counts: dict, *, include_count=True):
-    """Modern /api/embed 200s; 404 elsewhere (so a legacy test drives the
-    /api/embeddings fallback explicitly). ``counts`` is keyed by EITHER the
-    model id or the input text (whichever the test drives); the response
-    carries one embedding per input so the batch ladder accepts it."""
+    """``/v1/embeddings`` 200s (the local model server, v0.2.111); 404
+    elsewhere. ``counts`` is keyed by EITHER the VCO model id or the input
+    text (whichever the test drives) and comes back as
+    ``usage.prompt_tokens``; the response carries one embedding per input so
+    the batch path accepts it."""
+    from vco_lib.local_model_server.registry import model_id_for_served_name
 
     def handler(url, body):
-        if url.endswith("/api/embed"):
+        if url.endswith("/v1/embeddings"):
             inp = body.get("input")
             n = len(inp) if isinstance(inp, list) else 1
-            payload = {"embeddings": [[0.1, 0.2, 0.3] for _ in range(n)]}
+            payload: dict = {"data": [
+                {"embedding": [0.1, 0.2, 0.3], "index": i} for i in range(n)
+            ]}
             if include_count:
-                count = counts.get(body.get("model"))
+                count = counts.get(model_id_for_served_name(body.get("model")))
                 if count is None and isinstance(inp, str):
                     count = counts.get(inp)
                 if count is not None:
-                    payload["prompt_eval_count"] = count
+                    payload["usage"] = {"prompt_tokens": count, "total_tokens": count}
             return _FakeResponse(200, payload)
         return _FakeResponse(404, {"error": "not found"})
 
@@ -171,46 +173,34 @@ def test_unknown_when_count_absent():
     assert truncated is None
 
 
-def test_window_sent_matches_model_token_limits():
-    """The num_ctx COMPARED against is the num_ctx actually sent — auto-
-    resolved from the same table the chunker uses."""
+def test_window_compared_is_the_served_window():
+    """The window COMPARED against is the window the model is SERVED with
+    (registry ``context``, pinned equal to the chunker's MODEL_TOKEN_LIMITS):
+    a count one below it is whole, a count at it is ambiguous. The window no
+    longer travels on the wire (v0.2.111) — the body is model + input only."""
+    from vco_lib.local_model_server.registry import context_window
+
     for model, window in (
         (ARCTIC_SECONDARY_MODEL, ARCTIC_NUM_CTX),
         (DEFAULT_TEXT_MODEL, QWEN3_NUM_CTX),
     ):
-        adapter, session = _adapter(_counts_handler({model: window}))
-        adapter.embed_with_truncation(model, "t")
-        sent = [b for url, b in session.posts if url.endswith("/api/embed")]
-        assert sent and sent[0]["options"]["num_ctx"] == window
-
-
-def test_legacy_fallback_endpoint_count_is_read():
-    """Old Ollama (404 on /api/embed) falls back to /api/embeddings whose
-    body keys the text as ``prompt``; a count on THAT response is used."""
-
-    def handler(url, body):
-        if url.endswith("/api/embed"):
-            return _FakeResponse(404, {"error": "not found"})
-        assert "prompt" in body, "legacy body keys the text as 'prompt'"
-        return _FakeResponse(
-            200, {"embedding": [0.4, 0.5], "prompt_eval_count": ARCTIC_NUM_CTX - 10}
-        )
-
-    adapter, _ = _adapter(handler)
-    vector, truncated = adapter.embed_with_truncation(ARCTIC_SECONDARY_MODEL, "legacy text")
-    assert vector == [0.4, 0.5]
-    # Below the window => demonstrably whole. This test is about the legacy
-    # endpoint's count being READ at all; it uses an unambiguous count so it
-    # does not depend on the pinned-count semantics.
-    assert truncated is False
+        assert context_window(model) == window
+        adapter, session = _adapter(_counts_handler({model: window - 1}))
+        _, below = adapter.embed_with_truncation(model, "t")
+        adapter, _ = _adapter(_counts_handler({model: window}))
+        _, at = adapter.embed_with_truncation(model, "t")
+        assert (below, at) == (False, None)
+        sent = [b for url, b in session.posts if url.endswith("/v1/embeddings")]
+        assert sent and set(sent[0]) == {"model", "input"}
 
 
 def test_counts_are_keyed_by_input_text_not_last_response():
-    """Regression for the capture design: ``bounded_post`` runs the POST on an
-    executor worker thread and the session is shared, so the capture must be
-    KEYED by input text. Embed A (fits), then B (pinned), then A again — A's
-    verdict must still come from A's count, not be clobbered by B's (a
-    last-response-slot design returns True for the third call)."""
+    """Each verdict comes from THAT call's own count: ``bounded_post`` runs the
+    POST on an executor worker thread and the session is shared, so a
+    "last response" slot would let one embed clobber another's count. Since
+    v0.2.111 the count travels in the call's own result (structural, not
+    observed off the session). Embed A (fits), then B (pinned), then A again —
+    A's verdict must still come from A's count."""
     counts = {"A-text": 100, "B-text": ARCTIC_NUM_CTX}
     adapter, _ = _adapter(_counts_handler(counts))
     _, t1 = adapter.embed_with_truncation(ARCTIC_SECONDARY_MODEL, "A-text")

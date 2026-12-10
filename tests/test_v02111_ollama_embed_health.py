@@ -28,7 +28,15 @@ from vco_lib import containers as _c  # noqa: E402
 from vco_lib import embed_outage as eo  # noqa: E402
 from vco_lib import ollama_pull as op  # noqa: E402
 from vco_lib.deferral_report import DeferralReport  # noqa: E402
+from vco_lib.embedding_providers import _http as _http_mod  # noqa: E402
 from vco_lib.embedding_providers import ollama as adapter_mod  # noqa: E402
+
+
+def _v1(vectors):
+    """A local model server ``/v1/embeddings`` 200 body (v0.2.111: the
+    adapter speaks llama-server; the zero / non-finite gate is unchanged)."""
+    return {"data": [{"embedding": v, "index": i} for i, v in enumerate(vectors)]}
+
 
 BASE = "http://127.0.0.1:11435"
 QWEN = "qwen3-embedding:0.6b"
@@ -396,7 +404,7 @@ def test_remedy_is_split_by_verdict(monkeypatch, state, required, forbidden):
 
 def test_adapter_http_errors_carry_status_structurally(monkeypatch):
     response = SimpleNamespace(status_code=500, text=CRASH)
-    monkeypatch.setattr(adapter_mod, "bounded_post", lambda *a, **k: response)
+    monkeypatch.setattr(_http_mod, "bounded_post", lambda *a, **k: response)
     adapter = adapter_mod.OllamaAdapter(BASE, session=adapter_mod.requests.Session())
     with pytest.raises(RuntimeError) as caught:
         adapter.embed(QWEN, "x")
@@ -416,7 +424,7 @@ class AdapterResponse:
 
 def _adapter_with_payload(monkeypatch, payload):
     monkeypatch.setattr(
-        adapter_mod, "bounded_post", lambda *a, **k: AdapterResponse(payload)
+        _http_mod, "bounded_post", lambda *a, **k: AdapterResponse(payload)
     )
     return adapter_mod.OllamaAdapter(BASE, session=adapter_mod.requests.Session())
 
@@ -433,7 +441,7 @@ def _service_with_adapter(adapter):
 
 
 def test_zero_vector_is_rejected_on_the_single_write_path(monkeypatch, caplog):
-    adapter = _adapter_with_payload(monkeypatch, {"embeddings": [[0.0, 0.0]]})
+    adapter = _adapter_with_payload(monkeypatch, _v1([[0.0, 0.0]]))
     svc = _service_with_adapter(adapter)
     with pytest.raises(adapter_mod.OllamaInvalidEmbeddingError, match="all-zero"):
         svc.embed_text("a node to store")
@@ -442,7 +450,7 @@ def test_zero_vector_is_rejected_on_the_single_write_path(monkeypatch, caplog):
 
 def test_zero_vector_is_rejected_on_the_batch_write_path(monkeypatch):
     adapter = _adapter_with_payload(
-        monkeypatch, {"embeddings": [[0.2, 0.3], [0.0, 0.0]]}
+        monkeypatch, _v1([[0.2, 0.3], [0.0, 0.0]])
     )
     with pytest.raises(adapter_mod.OllamaInvalidEmbeddingError, match="all-zero"):
         adapter.embed_batch(QWEN, ["good node", "poisoned node"])
@@ -450,13 +458,13 @@ def test_zero_vector_is_rejected_on_the_batch_write_path(monkeypatch):
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
 def test_non_finite_vector_is_rejected(monkeypatch, bad):
-    adapter = _adapter_with_payload(monkeypatch, {"embeddings": [[0.2, bad]]})
+    adapter = _adapter_with_payload(monkeypatch, _v1([[0.2, bad]]))
     with pytest.raises(adapter_mod.OllamaInvalidEmbeddingError, match="non-finite"):
         adapter.embed(QWEN, "a node to store")
 
 
 def test_normal_vector_still_passes(monkeypatch):
-    adapter = _adapter_with_payload(monkeypatch, {"embeddings": [[0.2, -0.3]]})
+    adapter = _adapter_with_payload(monkeypatch, _v1([[0.2, -0.3]]))
     assert adapter.embed(QWEN, "a normal node") == [0.2, -0.3]
 
 
@@ -466,7 +474,7 @@ def test_zero_vector_query_is_loud_load_crash_and_writes_only_a_marker(
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(eo, "_hint", lambda args: f"podman {args}")
     monkeypatch.setattr(eo, "watchdog_state", lambda _c: "watchdog running")
-    adapter = _adapter_with_payload(monkeypatch, {"embeddings": [[0.0, 0.0]]})
+    adapter = _adapter_with_payload(monkeypatch, _v1([[0.0, 0.0]]))
     svc = _service_with_adapter(adapter)
     with pytest.raises(eo.EmbeddingBackendUnavailable) as caught:
         eo.embed_query_or_raise("kg", svc, "query that must never use a zero vector")

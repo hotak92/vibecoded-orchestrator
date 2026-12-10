@@ -71,13 +71,6 @@ CHUNKING_PATH = (
     REPO_ROOT / "claude_mcp_servers" / "weaviate_mcp" / "chunking.py"
 )
 QUERY_ENRICHMENT_PATH = REPO_ROOT / "vco_lib" / "query_enrichment.py"
-EMBEDDINGS_PATH = (
-    REPO_ROOT / "claude_mcp_servers" / "weaviate_mcp" / "embeddings.py"
-)
-OLLAMA_PROVIDER_PATH = REPO_ROOT / "vco_lib" / "embedding_providers" / "ollama.py"
-# v0.2.103 F1: the builder moved to a stdlib-only module (the provider
-# re-exports it) so install can project it into the code_embed container.
-OLLAMA_BODY_PATH = REPO_ROOT / "vco_lib" / "ollama_embed_body.py"
 
 
 class TestBudgetDerivesFromEmbeddingWindow:
@@ -374,40 +367,25 @@ class TestR40NumCtxExplicit:
     with the chunk budget: the canonical adapter resolves it from
     MODEL_TOKEN_LIMITS, the same table the budget clamps against."""
 
-    def test_canonical_adapter_always_sets_num_ctx(self) -> None:
-        src = OLLAMA_PROVIDER_PATH.read_text(encoding="utf-8")
-        body_src = OLLAMA_BODY_PATH.read_text(encoding="utf-8")
-        # v0.2.103 F1: the builder lives in vco_lib/ollama_embed_body.py; the
-        # literals must appear exactly once ACROSS both files (in the builder),
-        # and the provider's three sites still route through it.
-        assert '"options": {"num_ctx": num_ctx}' not in src
-        assert '"truncate": False' not in src
-        src_routing = src
-        src = body_src
-        # v0.2.102 W4-E: the explicit, resolver-backed options.num_ctx now
-        # lives ONCE in the shared body builder `embed_request_body` (the
-        # ONE home — owner ruling 2026-10-08: identical load options per
-        # model across every caller), and all THREE adapter sites
-        # (embed / embed_batch / legacy `_embed_embeddings`) route their
-        # json through it. The literals are pinned once in the builder and
-        # the routing count is pinned here — a COUNT is still deliberately
-        # brittle: adding a fourth embed site must break this test and
-        # force a decision, not slip through.
-        assert src.count('"options": {"num_ctx": num_ctx}') == 1, (
-            "the explicit options.num_ctx must live EXACTLY ONCE, in "
-            "`embed_request_body` (the ONE shared body builder) — a second "
-            "literal is the drifted-duplicate shape R40 exists to remove"
-        )
-        assert src.count('"truncate": False') == 1, (
-            "the truncate:false refusal must live EXACTLY ONCE, in the "
-            "shared body builder (R45)"
-        )
-        assert src_routing.count("embed_request_body(model") == 3, (
-            "ALL THREE Ollama adapter call sites must build their request "
-            "body through the ONE shared builder so no caller can drift "
-            "into loading a second runner of the same model (v0.2.102 W4-E)"
-        )
-        assert "_num_ctx_for_model(model)" in src
+    def test_served_window_is_the_chunk_budget_window(self) -> None:
+        """v0.2.111 (llama.cpp P1): the window is no longer a request option —
+        the local model server serves each model with the registry's
+        ``context`` and REFUSES a longer input (no truncate mode). The R40
+        invariant therefore moves to the server config: the served window of
+        every embedding model equals the MODEL_TOKEN_LIMITS entry the chunk
+        budget clamps against, and the adapter refuses a caller that asks for
+        a LARGER window than the one served (it could not be honoured)."""
+        import pytest
+
+        from vco_lib.embedding_providers import ollama as ollama_provider
+        from vco_lib.local_model_server.registry import embedding_models
+
+        for spec in embedding_models():
+            assert spec.context == chunking.MODEL_TOKEN_LIMITS[spec.id], spec.id
+            with pytest.raises(ValueError):
+                ollama_provider.OllamaAdapter("http://127.0.0.1:9", session=None).embed(  # type: ignore[arg-type]
+                    spec.id, "x", num_ctx=spec.context + 1,
+                )
 
     def test_canonical_adapter_sends_the_token_limits_value(self) -> None:
         """FINDING PIN: the canonical path's num_ctx for qwen3 comes from
@@ -436,16 +414,36 @@ class TestR40NumCtxExplicit:
         guarded against is structurally impossible. The pin therefore
         requires the builder ROUTING (the builder's own literals are pinned
         by test_canonical_adapter_always_sets_num_ctx, its output by
-        tests/test_v02102_w4e_ollama_vram_sharing.py)."""
-        src = EMBEDDINGS_PATH.read_text(encoding="utf-8")
-        fn = src.split("async def get_ollama_embedding", 1)[1]
-        fn = fn.split("async def ", 1)[0]
-        assert "from vco_lib.embedding_providers.ollama import embed_request_body" in fn, (
-            "the inline text-embed fallback must build its request body "
-            "through the ONE shared builder so its num_ctx comes from the "
-            "one home that also sizes the chunks — a second window or "
-            "truncation choice for the same model is free to drift (R40/W4-E)"
-        )
-        assert (
-            "json=embed_request_body(server.EMBEDDING_MODEL, prompt=text)" in fn
-        ), "the fallback's POST body must be the builder's output verbatim"
+        tests/test_v02102_w4e_ollama_vram_sharing.py).
+
+        v0.2.111 (llama.cpp P1): behavioural, over real HTTP — with no
+        embedding service the fallback reaches the fake llama-server's
+        ``/v1/embeddings`` with EXACTLY the builder's body, and an over-window
+        input is REFUSED (the server never truncates), not embedded short."""
+        import asyncio
+
+        import pytest
+
+        import weaviate_mcp.embeddings as emb
+        import weaviate_mcp.server as wserver
+        from tests.common.fake_llama_server import FakeModel, fake_llama_server
+        from vco_lib.local_model_server.provider import LocalModelHTTPError
+        from vco_lib.ollama_embed_body import embed_request_body
+
+        mp = pytest.MonkeyPatch()
+        try:
+            mp.setattr(wserver, "_get_embedding_service", lambda: None, raising=False)
+            mp.setattr(wserver, "EMBEDDING_MODEL", "qwen3-embedding:0.6b")
+            with fake_llama_server((FakeModel("qwen3-embedding-0.6b", 1024, 16),)) as fake:
+                mp.setattr(wserver, "OLLAMA_URL", fake.url)
+                vec = asyncio.run(emb.get_ollama_embedding("hello world"))
+                assert len(vec or []) == 1024
+                assert fake.bodies("/v1/embeddings") == [
+                    embed_request_body("qwen3-embedding:0.6b", input="hello world")
+                ]
+                with pytest.raises(LocalModelHTTPError) as caught:
+                    asyncio.run(emb.get_ollama_embedding("w " * 40))
+                assert caught.value.context_overflow is True
+                assert fake.ollama_wire_calls() == []
+        finally:
+            mp.undo()

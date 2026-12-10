@@ -5,7 +5,9 @@ Code Embedding Service — FastAPI server for code embeddings.
 
 Supports two backends:
   1. "gpu" (default): sentence-transformers with CodeSage-Large-v2 on GPU/CPU
-  2. "ollama": delegate to Ollama API (any model, e.g. jina, nomic, qwen3-embedding)
+  2. "ollama": delegate to VCO's local model server (v0.2.111: upstream
+     llama.cpp llama-server, ``POST /v1/embeddings``; the backend value keeps
+     its pre-migration name) — e.g. jina, qwen3-embedding
 
 Environment variables:
   CODE_EMBED_BACKEND      "gpu" | "ollama"  (default: "gpu")
@@ -61,7 +63,7 @@ Environment variables:
                           treated as successful without measuring freed bytes (a
                           cpu/mps model or a test mock holds no real VRAM, so there
                           is nothing to OOM on reload). Default: 64.
-  OLLAMA_URL              Ollama API URL (default: http://localhost:11435)
+  OLLAMA_URL              Local model server URL (default: http://localhost:11435)
   CODE_EMBED_INSTRUCTION  OVERRIDE for the query-side instruction prefix.
                           Default "" — when unset, the service resolves the
                           LOADED model's prefix from the shared table
@@ -735,34 +737,39 @@ def _dim_gpu() -> int:
 
 
 # ---------------------------------------------------------------------------
-# Backend: Ollama
+# Backend: the local model server ("ollama" backend value, pre-v0.2.111 name)
 # ---------------------------------------------------------------------------
-#: The env key carrying the host-resolved Ollama embed body template. MUST
-#: MATCH ``vco_lib/ollama_embed_body.py`` ``CONTAINER_BODY_ENV_KEY`` and the
+#: The env key carrying the host-resolved embed body template. MUST MATCH
+#: ``vco_lib/ollama_embed_body.py`` ``CONTAINER_BODY_ENV_KEY`` and the
 #: ``code_embed`` environment in ``infrastructure/docker-compose.yml``
 #: (pinned by tests/test_v02103_code_embed_ollama_body.py).
 OLLAMA_BODY_ENV_KEY = "CODE_EMBED_OLLAMA_BODY"
+#: The template key naming VCO's model id. MUST MATCH
+#: ``vco_lib/ollama_embed_body.py`` ``CONTAINER_TEMPLATE_MODEL_KEY``.
+TEMPLATE_MODEL_KEY = "vco_model"
+#: The local model server's embeddings path. MUST MATCH
+#: ``vco_lib/local_model_server/llamacpp.py`` ``EMBEDDINGS_PATH`` (this
+#: container ships without vco_lib; a parity test pins the two).
+EMBEDDINGS_PATH = "/v1/embeddings"
 
 
-def _ollama_embed_request_body(model: str, text: str) -> dict:
-    """The Ollama ``/api/embeddings`` body for ``text`` — identical to every
-    other VCO caller's (one runner per model: same num_ctx, keep_alive and
-    ``truncate: false``).
+def _ollama_embed_request_body(model: str, text: "str | list[str]") -> dict:
+    """The local model server's ``/v1/embeddings`` body for ``text`` —
+    identical to every other VCO caller's.
 
     * Host process (``VCO_LIB_AVAILABLE``): the ONE builder,
-      ``vco_lib.ollama_embed_body.embed_request_body`` (v0.2.102 W4-E).
+      ``vco_lib.ollama_embed_body.embed_request_body``.
     * Container (no vco_lib, BY DESIGN — v0.2.103 F1: the bare import here
       failed every embed and every /health with ``No module named
       'vco_lib'``): the template install resolved from that same builder and
-      wrote to ``infrastructure/.env`` (A>B>C option B), plus the prompt.
+      wrote to ``infrastructure/.env`` (A>B>C option B), plus the input.
 
     A missing, unparseable or other-model template is REFUSED with the remedy
-    — never a body with a guessed ``num_ctx`` (Ollama's 2048 default would
-    silently truncate every chunk tail with a 200)."""
+    — never a body with a guessed served model name."""
     if VCO_LIB_AVAILABLE:
         from vco_lib.ollama_embed_body import embed_request_body
 
-        return embed_request_body(model, prompt=text)
+        return embed_request_body(model, input=text)
     import json
 
     raw = os.environ.get(OLLAMA_BODY_ENV_KEY, "").strip()
@@ -780,35 +787,51 @@ def _ollama_embed_request_body(model: str, text: str) -> dict:
         template = json.loads(raw)
     except ValueError as exc:
         raise RuntimeError(f"{OLLAMA_BODY_ENV_KEY} is not valid JSON ({exc}); {remedy}") from exc
-    if not isinstance(template, dict) or template.get("model") != model:
-        got = template.get("model") if isinstance(template, dict) else None
+    if not isinstance(template, dict) or template.get(TEMPLATE_MODEL_KEY) != model:
+        got = template.get(TEMPLATE_MODEL_KEY) if isinstance(template, dict) else None
         raise RuntimeError(
             f"{OLLAMA_BODY_ENV_KEY} was resolved for model {got!r}, but this "
             f"service serves {model!r}; {remedy}"
         )
-    body = dict(template)
-    body["prompt"] = text
+    body = {k: v for k, v in template.items() if k != TEMPLATE_MODEL_KEY}
+    body["input"] = text
     return body
 
 
 def _embed_ollama(
     texts: list[str], is_query: bool = False, task: str | None = None
 ) -> list[list[float]]:
+    """Embed ``texts`` through the local model server in ONE request.
+
+    Vectors come back in input order (each item's ``index``); a count or
+    index that cannot be mapped back is a 502, never a mis-ordered batch.
+    A server refusal is relayed in the 502 detail, so the client's one
+    overflow detector recognises a window refusal and splits."""
     import requests
 
+    if not texts:
+        return []
     instruction = _resolve_query_instruction(MODEL_NAME, task)
-    results = []
-    for text in texts:
-        if is_query and instruction:
-            text = instruction + text
-        resp = requests.post(
-            f"{OLLAMA_URL}/api/embeddings",
-            json=_ollama_embed_request_body(MODEL_NAME, text),
-            timeout=30,
+    inputs = [instruction + t if is_query and instruction else t for t in texts]
+    resp = requests.post(
+        f"{OLLAMA_URL.rstrip('/')}{EMBEDDINGS_PATH}",
+        json=_ollama_embed_request_body(MODEL_NAME, inputs),
+        timeout=30,
+    )
+    if resp.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"Local model server error: {resp.text}")
+    data = resp.json().get("data")
+    results: list = [None] * len(inputs)
+    if isinstance(data, list) and len(data) == len(inputs):
+        for position, item in enumerate(data):
+            index = item.get("index", position) if isinstance(item, dict) else None
+            if isinstance(index, int) and 0 <= index < len(inputs) and results[index] is None:
+                results[index] = item.get("embedding")
+    if any(not isinstance(vec, list) or not vec for vec in results):
+        raise HTTPException(
+            status_code=502,
+            detail="Local model server returned embeddings whose order cannot be reconstructed",
         )
-        if resp.status_code != 200:
-            raise HTTPException(status_code=502, detail=f"Ollama error: {resp.text}")
-        results.append(resp.json()["embedding"])
     return results
 
 

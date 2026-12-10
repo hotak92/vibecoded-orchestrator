@@ -1,6 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""The ONE home for the body of a VCO Ollama EMBED request — stdlib only.
+"""The ONE home for the body of a VCO EMBED request — stdlib only.
+
+v0.2.111 (P1, Ollama → llama.cpp): :func:`embed_request_body` now builds the
+local model server's ``/v1/embeddings`` body by delegating to the one wire
+home, :func:`vco_lib.local_model_server.llamacpp.embeddings_request_body`
+(``{"model": <served name>, "input": ...}``). The window is no longer a
+request option — it is the server preset's ``c`` (registry ``context``) — and
+an over-long input is refused by the server, as ``truncate: false`` made
+Ollama do. The module keeps its name and public functions because many
+importers use them; the keep_alive helpers below are the CHAT body's
+(``vco_lib.ollama_generate``, P4) and the idle-unload policy's (P5), and
+:func:`ollama_wire_embed_body` is the Ollama-shaped body the Ollama health
+probe still sends until P6 ports it.
 
 Split out of ``vco_lib.embedding_providers.ollama`` in v0.2.103 (Windows field
 run, finding F1). The code_embed container's Ollama backend must send the SAME
@@ -154,80 +166,95 @@ def embed_request_body(
     model: str,
     *,
     prompt: "str | None" = None,
-    input: "str | list[str] | None" = None,  # noqa: A002 — mirrors Ollama's field
-    num_ctx: "int | None" = None,
+    input: "str | list[str] | None" = None,  # noqa: A002 — the wire field
 ) -> dict[str, Any]:
-    """ONE home for the body of a VCO Ollama EMBED request (v0.2.102 W4-E).
+    """ONE home for the body of a VCO EMBED request (v0.2.102 W4-E; v0.2.111).
 
-    Owner ruling 2026-10-08: projects must share ONE copy of each embedding
-    model. Ollama loads a SECOND runner of the same model whenever load
-    options differ, so every caller must send an IDENTICAL body shape per
-    model: explicit ``num_ctx`` resolved from the ONE table
-    (``chunking.MODEL_TOKEN_LIMITS`` via :func:`_num_ctx_for_model`),
-    ``truncate: False`` (v0.2.92 — refuse, never silently drop the tail), and
-    the shared ``keep_alive`` policy (:func:`_with_keep_alive`). The canonical
-    adapter (:class:`OllamaAdapter`) and every inline fallback leg
-    (weaviate-MCP, code-embed service, migrate/search scripts) build their
-    request through THIS function so the shapes cannot drift apart.
+    The local model server's ``/v1/embeddings`` body, built by the one wire
+    helper (:func:`vco_lib.local_model_server.llamacpp.embeddings_request_body`):
+    ``{"model": <registry served name>, "input": <str | [str]>}``. Every embed
+    caller — the canonical adapter, the weaviate-MCP inline legs, the
+    code_embed container (through :func:`container_body_template`), the
+    migrate script — builds its request through THIS function or the adapter,
+    so the shapes cannot drift apart.
 
-    Exactly one of ``prompt`` (legacy single-item endpoint) or ``input``
-    (modern ``/api/embed`` endpoint, str or batch) must be given.
+    What the Ollama-era body carried moved to the server, once, per model:
+    the window (``options.num_ctx`` → the preset's ``c``, registry
+    ``context``), the refusal (``truncate: false`` → llama-server never
+    truncates) and one copy per model (identical load options → one preset
+    section per model). ``keep_alive`` is the idle-unload policy's (P5:
+    the server's ``sleep-idle-seconds`` + the hub's explicit unload).
+
+    Exactly one of ``prompt`` (a single text — the pre-v0.2.111 legacy-endpoint
+    keyword, still accepted) or ``input`` (str or batch) must be given.
     """
     if (prompt is None) == (input is None):
         raise ValueError("pass exactly one of prompt= or input=")
-    if num_ctx is None:
-        num_ctx = _num_ctx_for_model(model)
-    body: dict[str, Any] = {
-        "model": model,
-        "options": {"num_ctx": num_ctx},
-        # v0.2.92: an explicit over-window refusal beats a 200 that dropped
-        # the tail (see the long note in OllamaAdapter.embed).
-        "truncate": False,
-    }
+    from vco_lib.local_model_server.llamacpp import embeddings_request_body  # noqa: PLC0415
+
     if prompt is not None:
-        body["prompt"] = prompt
-    else:
-        body["input"] = input
-    return _with_keep_alive(body)
+        return embeddings_request_body(model, prompt)
+    if input is None:  # unreachable after the exactly-one check; narrows the type
+        raise ValueError("pass exactly one of prompt= or input=")
+    return embeddings_request_body(model, input)
+
+
+def ollama_wire_embed_body(model: str, *, input: str) -> dict[str, Any]:  # noqa: A002
+    """The OLLAMA ``/api/embed`` body — used ONLY by the Ollama functional
+    health probe (``vco_lib.ollama_pull.ollama_embed_verdict``) until P6 of
+    the llama.cpp migration ports that probe to the local model server and
+    deletes this function. No embed caller may use it: the embedding path
+    speaks ``/v1/embeddings`` (:func:`embed_request_body`)."""
+    return _with_keep_alive({
+        "model": model,
+        "options": {"num_ctx": _num_ctx_for_model(model)},
+        "truncate": False,
+        "input": input,
+    })
 
 #: The ``infrastructure/.env`` key that PERSISTS the container's keep_alive
 #: knob (review V02103-FINAL4 L3, coordinator ruling 2026-10-16): install
 #: writes the resolved ``VCO_OLLAMA_KEEP_ALIVE`` here when its environment sets
 #: it, and a later install whose environment does not set it reuses this value
 #: (:func:`vco_lib.compose_env.container_keep_alive_environ`).
+#: v0.2.111: the ``/v1/embeddings`` body carries no keep_alive (the server's
+#: idle policy replaces it), so this value no longer reaches the container's
+#: body; P5 of the llama.cpp migration (idle unload) ports the knob to the
+#: server's ``sleep-idle-seconds`` and decides this key's future.
 CONTAINER_KEEP_ALIVE_ENV_KEY = "CODE_EMBED_OLLAMA_KEEP_ALIVE"
 
 
 def container_body_template(model: str, *, environ: "Any" = None) -> str:
-    """The embed body for ``model`` WITHOUT its prompt, as compact JSON — the
+    """The embed body for ``model`` WITHOUT its input, as compact JSON — the
     value of :data:`CONTAINER_BODY_ENV_KEY`.
 
-    The service adds ``"prompt": <text>`` and posts the result, so its body is
-    exactly ``embed_request_body(model, prompt=<text>)``. Compact separators
-    and no ``$`` / ``#`` / whitespace keep the value one literal token for
-    every ``.env`` reader on the path (compose-go, python-dotenv,
-    ``vco_lib.envfile``)."""
-    # Strict: the soft-fail in :func:`_num_ctx_for_model` (table unimportable
-    # → 8192) is right for a live embed call but would bake a wrong window
-    # into the container's config for its whole life. The table ships in the
-    # same checkout, so an import failure here is a broken install — loud.
-    from claude_mcp_servers.weaviate_mcp.chunking import (  # noqa: PLC0415
-        MODEL_TOKEN_LIMITS,
-    )
+    The template is that body plus ``"vco_model": <model>`` — VCO's id, which
+    the wire's served name does not carry — so the service can refuse a
+    template resolved for another model. The service checks and REMOVES
+    ``vco_model``, adds ``"input": <text>`` and posts the result to
+    ``/v1/embeddings``, so what it sends is exactly
+    ``embed_request_body(model, input=<text>)``. Compact separators and no
+    ``$`` / ``#`` / whitespace keep the value one literal token for every
+    ``.env`` reader on the path (compose-go, python-dotenv,
+    ``vco_lib.envfile``).
 
-    if not MODEL_TOKEN_LIMITS:
-        raise RuntimeError("chunking.MODEL_TOKEN_LIMITS is empty — broken install")
+    ``environ`` is accepted for compose_env's call shape; it fed the Ollama
+    body's keep_alive, which the ``/v1/embeddings`` body no longer has (see
+    :data:`CONTAINER_KEEP_ALIVE_ENV_KEY` — P5 owns the idle policy)."""
+    del environ
+    # Strict: the served name comes from the registry that ships in this
+    # checkout; an unreadable registry is a broken install — loud
+    # (``load_registry`` raises), never a template with a guessed name.
+    from vco_lib.local_model_server.registry import load_registry  # noqa: PLC0415
 
-    body = embed_request_body(model, prompt="")
-    body.pop("prompt")
-    # keep_alive from ``environ`` (default: this process's environment).
-    # compose_env passes the ONE resolved source — the install env's
-    # ``VCO_OLLAMA_KEEP_ALIVE`` if set, else the value persisted in
-    # infrastructure/.env, else nothing (shipped default) — to BOTH the writer
-    # and the drift check, so an update run without the variable never sees
-    # drift (review V02103-FINAL4 L3).
-    body.pop("keep_alive", None)
-    ka = _keep_alive(environ)
-    if ka is not None:
-        body["keep_alive"] = ka
+    load_registry()
+    body = embed_request_body(model, input="")
+    body.pop("input")
+    body[CONTAINER_TEMPLATE_MODEL_KEY] = model
     return json.dumps(body, separators=(",", ":"), sort_keys=True)
+
+
+#: The template key naming VCO's model id. MUST MATCH
+#: ``claude_mcp_servers/code_embedding_service/server.py``
+#: ``TEMPLATE_MODEL_KEY`` (pinned by tests/test_v02103_code_embed_ollama_body.py).
+CONTAINER_TEMPLATE_MODEL_KEY = "vco_model"

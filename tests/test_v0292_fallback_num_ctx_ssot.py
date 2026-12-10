@@ -1,21 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""v0.2.92 (m-R5-4 / m-R5-5) — legacy-fallback num_ctx routes through the SSOT.
+"""v0.2.92 (m-R5-4 / m-R5-5) — the inline fallback embed legs keep the window.
 
-Two shipped scripts still carry inline (legacy) Ollama embed legs that run
-when ``EmbeddingService`` is unavailable. Before this change both hardcoded
-their ``num_ctx`` (8 192 in ``migrate_to_new_embeddings.py``, 10 240 in
-``search_knowledge.py``) and sent no ``truncate`` — a silent-tail-loss hazard
-on the very script that re-embeds a whole corpus when the user switches
-models. Both now resolve ``num_ctx`` through
-``vco_lib.embedding_providers.ollama._num_ctx_for_model`` (the resolver the
-canonical adapter uses, reading ``chunking.MODEL_TOKEN_LIMITS``) and send
-``truncate: False`` so an overflow is a loud 400, never a lying 200.
+History: two shipped scripts carried inline (legacy) Ollama embed legs that
+ran when ``EmbeddingService`` was unavailable, hardcoding their ``num_ctx``
+and sending no ``truncate`` — a silent-tail-loss hazard on the very script
+that re-embeds a whole corpus when the user switches models. v0.2.92 routed
+them through the SSOT window resolver.
 
-The assertions here are BEHAVIOURAL: the real request body is captured from
-a mocked ``requests.post`` and checked per-model (qwen3 → 10 240,
-arctic → 4 096). A hardcoded window cannot pass the per-model cases, so
-reintroducing a literal fails these tests rather than passing as text.
+v0.2.111 (llama.cpp P1): the window is no longer a request option — the local
+model server serves each model with the registry's window and REFUSES an
+over-long input. The migrate script's fallback legs therefore go through the
+canonical adapter (``OllamaAdapter`` → ``/v1/embeddings``) and keep no wire
+copy of their own. These tests drive the real legs against the fake
+llama-server (``tests/common/fake_llama_server.py``): the request reaches
+``/v1/embeddings`` with the registry's served name, never an Ollama endpoint,
+and an over-window input is refused rather than embedded short.
 """
 from __future__ import annotations
 
@@ -32,6 +32,8 @@ if str(REPO_ROOT) not in sys.path:
 if str(REPO_ROOT / "claude_mcp_servers") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "claude_mcp_servers"))
 
+from tests.common.fake_llama_server import FakeModel, fake_llama_server  # noqa: E402
+
 
 def _load_module(name: str, path: Path):
     """Import a script as a module without running its __main__ guard.
@@ -45,17 +47,8 @@ def _load_module(name: str, path: Path):
     return mod
 
 
-class _FakeResponse:
-    def __init__(self, status_code: int = 200, payload: dict | None = None):
-        self.status_code = status_code
-        self._payload = payload or {"embedding": [0.1, 0.2, 0.3]}
-
-    def json(self):
-        return self._payload
-
-
-class MigrateScriptNumCtxTests(unittest.TestCase):
-    """m-R5-4 — migrate_to_new_embeddings.py legacy Ollama legs."""
+class MigrateScriptFallbackLegTests(unittest.TestCase):
+    """m-R5-4 — migrate_to_new_embeddings.py fallback legs."""
 
     def setUp(self):
         self.mod = _load_module(
@@ -64,54 +57,43 @@ class MigrateScriptNumCtxTests(unittest.TestCase):
             / "migrate_to_new_embeddings.py",
         )
 
-    def test_get_text_embedding_fallback_resolves_num_ctx_per_model(self):
-        """Default model (qwen3) → 10 240 from the SSOT, not a hard 8 192."""
-        env = {"EMBEDDING_MODEL": "qwen3-embedding:0.6b"}
+    def _embed_through_fallback(self, model: str, text: str, fake) -> "list[float] | None":
+        env = {"EMBEDDING_MODEL": model}
         with mock.patch.object(self.mod, "HAS_EMBEDDING_SERVICE", False), \
-                mock.patch.dict(os.environ, env, clear=False), \
-                mock.patch.object(
-                    self.mod.requests, "post",
-                    return_value=_FakeResponse(),
-                ) as post:
-            vec = self.mod.get_text_embedding("some text")
-        self.assertEqual(vec, [0.1, 0.2, 0.3])
-        body = post.call_args.kwargs["json"]
-        self.assertEqual(body["options"]["num_ctx"], 10_240)
-        self.assertIs(body["truncate"], False)
+                mock.patch.object(self.mod, "OLLAMA_URL", fake.url), \
+                mock.patch.dict(os.environ, env, clear=False):
+            return self.mod.get_text_embedding(text)
 
-    def test_get_text_embedding_fallback_tracks_model_table(self):
-        """A model with a DIFFERENT window (arctic 4 096) proves the value
-        is resolved per-model — a hardcoded constant cannot pass this."""
-        env = {"EMBEDDING_MODEL": "snowflake-arctic-embed2:latest"}
-        with mock.patch.object(self.mod, "HAS_EMBEDDING_SERVICE", False), \
-                mock.patch.dict(os.environ, env, clear=False), \
-                mock.patch.object(
-                    self.mod.requests, "post",
-                    return_value=_FakeResponse(),
-                ) as post:
-            self.mod.get_text_embedding("some text")
-        body = post.call_args.kwargs["json"]
-        self.assertEqual(body["options"]["num_ctx"], 4_096)
-        self.assertIs(body["truncate"], False)
+    def test_text_fallback_posts_v1_embeddings_with_the_served_name(self):
+        with fake_llama_server() as fake:
+            vec = self._embed_through_fallback("qwen3-embedding:0.6b", "some text", fake)
+            self.assertEqual(len(vec or []), 1024)
+            self.assertEqual(fake.paths("POST"), ["/v1/embeddings"])
+            self.assertEqual(fake.bodies("/v1/embeddings")[0]["model"], "qwen3-embedding-0.6b")
+            self.assertEqual(fake.ollama_wire_calls(), [])
 
-    def test_fallback_resolver_unknown_model_keeps_resolver_default(self):
-        """Unknown model → the resolver's own conservative 8 192."""
-        self.assertEqual(self.mod._fallback_num_ctx("never-heard-of:7b"), 8_192)
+    def test_text_fallback_tracks_the_model(self):
+        """A different model (arctic) reaches the server under ITS served name
+        — the model is resolved per call, never a hardcoded one."""
+        with fake_llama_server() as fake:
+            vec = self._embed_through_fallback("snowflake-arctic-embed2:latest", "x", fake)
+            self.assertEqual(len(vec or []), 1024)
+            self.assertEqual(fake.bodies("/v1/embeddings")[0]["model"], "snowflake-arctic-embed2")
 
-    def test_fallback_resolver_soft_fails_when_vco_lib_unimportable(self):
-        """Half-install (vco_lib not importable) → documented 8 192, no raise."""
-        with mock.patch.dict(
-            sys.modules, {"vco_lib.embedding_providers.ollama": None},
-        ):
-            self.assertEqual(
-                self.mod._fallback_num_ctx("qwen3-embedding:0.6b"), 8_192,
-            )
+    def test_an_over_window_input_is_refused_not_embedded_short(self):
+        small = (FakeModel("qwen3-embedding-0.6b", 1024, 8),)
+        with fake_llama_server(small) as fake:
+            vec = self._embed_through_fallback("qwen3-embedding:0.6b", "w " * 50, fake)
+        self.assertIsNone(vec)
 
-    def test_main_probe_leg_resolves_num_ctx_per_model(self):
+    def test_no_wire_copy_is_left_in_the_script(self):
+        self.assertFalse(hasattr(self.mod, "_fallback_embed_request_body"))
+        self.assertFalse(hasattr(self.mod, "_fallback_num_ctx"))
+
+    def test_main_probe_leg_goes_through_the_adapter(self):
         """The pre-migration reachability probe in ``main()`` (the second
-        legacy leg, m-R5-4 line ~535) goes through the same resolver —
-        exercised THROUGH ``main()`` so the fix is wired, not just present.
-        """
+        fallback leg) uses the same adapter — exercised THROUGH ``main()`` so
+        the wiring is proven, not just present."""
         env = {"EMBEDDING_MODEL": "snowflake-arctic-embed2:latest"}
 
         class _FakeCollections:
@@ -124,26 +106,22 @@ class MigrateScriptNumCtxTests(unittest.TestCase):
             def close(self):
                 pass
 
-        with mock.patch.object(self.mod, "HAS_EMBEDDING_SERVICE", False), \
-                mock.patch.dict(os.environ, env, clear=False), \
-                mock.patch.object(
-                    self.mod, "get_client", return_value=_FakeClient(),
-                ), \
-                mock.patch.object(
-                    self.mod.requests, "post",
-                    return_value=_FakeResponse(),
-                ) as post, \
-                mock.patch.object(
-                    self.mod.requests, "get",
-                    return_value=_FakeResponse(),
-                ), \
-                mock.patch.object(
-                    sys, "argv", ["migrate_to_new_embeddings.py", "--all"],
-                ):
-            self.mod.main()
-        body = post.call_args.kwargs["json"]
-        self.assertEqual(body["options"]["num_ctx"], 4_096)
-        self.assertIs(body["truncate"], False)
+        class _Health:
+            status_code = 200
+
+            def json(self):
+                return {"status": "ok"}
+
+        with fake_llama_server() as fake:
+            with mock.patch.object(self.mod, "HAS_EMBEDDING_SERVICE", False), \
+                    mock.patch.object(self.mod, "OLLAMA_URL", fake.url), \
+                    mock.patch.dict(os.environ, env, clear=False), \
+                    mock.patch.object(self.mod, "get_client", return_value=_FakeClient()), \
+                    mock.patch.object(self.mod.requests, "get", return_value=_Health()), \
+                    mock.patch.object(sys, "argv", ["migrate_to_new_embeddings.py", "--all"]):
+                self.mod.main()
+            self.assertEqual(fake.paths("POST"), ["/v1/embeddings"])
+            self.assertEqual(fake.bodies("/v1/embeddings")[0]["model"], "snowflake-arctic-embed2")
 
 
 class SearchKnowledgeNoLegacyLegTests(unittest.TestCase):

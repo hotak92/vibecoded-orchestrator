@@ -932,7 +932,7 @@ def ollama_embed_verdict(
     is never restartable by itself: ``heal_owned_ollama`` confirms WEDGED only
     after ``OLLAMA_WEDGED_MIN_STRIKES`` spaced STALLED probes in a row.
     """
-    from vco_lib.ollama_embed_body import embed_request_body
+    from vco_lib.ollama_embed_body import ollama_wire_embed_body
 
     mismatch = driver_probe or nvidia_driver_mismatch
     layer = http if http is not None else UrllibHttp()
@@ -941,7 +941,7 @@ def ollama_embed_verdict(
     try:
         response = layer.post_json(
             f"{base_url.rstrip('/')}/api/embed",
-            embed_request_body(model, input="health"),
+            ollama_wire_embed_body(model, input="health"),
             timeout_s,
         )
     except _PROBE_ERRORS + (TimeoutError,) as exc:

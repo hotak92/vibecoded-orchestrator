@@ -1259,6 +1259,9 @@ class _SecondarySlotBreaker:
 #   /api/embed      over-window -> HTTP 400 {"error":"the input length exceeds
 #                                            the context length"}
 #   /api/embeddings over-window -> HTTP 500, SAME message (legacy endpoint)
+# v0.2.111: the local model server (llama-server, /v1/embeddings) refuses the
+# same way — HTTP 400 ``exceed_context_size_error`` — and the refusal reaches
+# the detector STRUCTURALLY (LocalModelHTTPError.context_overflow).
 # A refusal is worse than a truncation: the soft-fail logs a warning and
 # persists NOTHING, so the secondary slot gets no vector at all for that chunk.
 #
@@ -1871,8 +1874,9 @@ def _embed_with_exact_truncation(
     return vector, bool(ratio_truncated or exact)
 
 
-# WP-R: Ollama's ``/api/embed`` returns HTTP 400 with a body naming the context
-# length when a single input overflows the model's num_ctx. The message text has
+# WP-R: a text-only backend error naming the context length (the CodeEmbed
+# service's refusal, which quotes the Ollama-era wording; the local model
+# server's refusal is decided structurally above). The message text has
 # been stable across Ollama versions ("input length exceeds the context length" /
 # "input exceeds context length"). We match on the durable substrings so the
 # per-item sub-window retry only fires for a genuine window overflow — a network
@@ -1886,12 +1890,26 @@ _CONTEXT_OVERFLOW_MARKERS = (
 
 
 def _is_context_overflow_error(exc: BaseException) -> bool:
-    """True iff ``exc`` looks like an Ollama num_ctx overflow (WP-R).
+    """True iff ``exc`` is a window overflow refusal (WP-R).
 
-    Conservative substring match on the exception text. Non-overflow errors
-    (network, 404 model-not-found, malformed response) return False so they
-    propagate unchanged rather than triggering a futile sub-window retry.
+    v0.2.111: the local model server's refusal is STRUCTURAL —
+    :class:`vco_lib.local_model_server.provider.LocalModelHTTPError` carries
+    ``context_overflow`` (decided once, in ``local_model_server.llamacpp``,
+    from llama-server's error type / wording). Other backends (the CodeEmbed
+    service, OpenAI) still raise text-only errors, so the conservative
+    substring match below stays for them. Non-overflow errors (network, 404
+    model-not-found, malformed response) return False so they propagate
+    unchanged rather than triggering a futile sub-window retry.
     """
+    if getattr(exc, "context_overflow", False) is True:
+        return True
+    # A text-only wrapper of a local-model-server refusal (the code_embed
+    # container's local-model backend relays the server's body in a 502):
+    # the llama-server wording is decided in ITS one home.
+    from vco_lib.local_model_server.llamacpp import is_context_overflow_refusal
+
+    if is_context_overflow_refusal("", str(exc)):
+        return True
     msg = str(exc).lower()
     # Require an HTTP-400-ish or explicit context phrase so a bare "length"
     # mention elsewhere doesn't false-positive.

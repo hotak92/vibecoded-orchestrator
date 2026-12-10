@@ -79,13 +79,18 @@ def test_caller_keep_alive_is_bounded_and_outlasts_every_hub_idle_time():
     assert default == 600 <= maximum
 
 
-def test_every_request_path_carries_the_shared_value():
+def test_every_ollama_request_path_carries_the_shared_value():
+    """The Ollama GENERATE body still carries the shared fail-safe value.
+
+    v0.2.111 (llama.cpp P1): EMBED requests moved to the local model server's
+    ``/v1/embeddings`` and carry no keep_alive — the embedding models' idle
+    policy is the server's (preset ``sleep-idle-seconds`` + the hub's explicit
+    unload), which P5 of the migration ports from this table."""
     want = _table()["caller_keep_alive"]
-    assert body_mod.embed_request_body("qwen3-embedding:0.6b", input="x")["keep_alive"] == want
-    assert body_mod.embed_request_body("qwen3-embedding:0.6b", prompt="x")["keep_alive"] == want
     assert generate_request_body("qwen3.5:9b", prompt="hi")["keep_alive"] == want
+    assert "keep_alive" not in body_mod.embed_request_body("qwen3-embedding:0.6b", input="x")
     template = json.loads(body_mod.container_body_template("qwen3-embedding:0.6b", environ={}))
-    assert template["keep_alive"] == want
+    assert "keep_alive" not in template
 
 
 @pytest.mark.parametrize(
@@ -94,7 +99,7 @@ def test_every_request_path_carries_the_shared_value():
 )
 def test_override_wins_and_bare_numbers_go_out_as_numbers(monkeypatch, raw, sent):
     monkeypatch.setenv("VCO_OLLAMA_KEEP_ALIVE", raw)
-    body = body_mod.embed_request_body("qwen3-embedding:0.6b", input="x")
+    body = generate_request_body("qwen3.5:9b", prompt="hi")
     assert body["keep_alive"] == sent
     assert type(body["keep_alive"]) is type(sent)
     # On the wire: "-1" must be the number -1, never the string "-1".
@@ -104,14 +109,13 @@ def test_override_wins_and_bare_numbers_go_out_as_numbers(monkeypatch, raw, sent
 
 def test_empty_override_sends_no_keep_alive(monkeypatch):
     monkeypatch.setenv("VCO_OLLAMA_KEEP_ALIVE", "")
-    assert "keep_alive" not in body_mod.embed_request_body("m", input="x")
     assert "keep_alive" not in generate_request_body("m", prompt="hi")
 
 
-def test_container_template_honours_a_numeric_override():
+def test_container_template_carries_no_keep_alive_whatever_the_override():
     template = json.loads(
         body_mod.container_body_template(
             "qwen3-embedding:0.6b", environ={"VCO_OLLAMA_KEEP_ALIVE": "-1"}
         )
     )
-    assert template["keep_alive"] == -1
+    assert "keep_alive" not in template

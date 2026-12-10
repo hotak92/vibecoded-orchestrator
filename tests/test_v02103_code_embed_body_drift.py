@@ -14,6 +14,10 @@ decides; ``vco_lib.code_embed_image.plan_body_template_recreate`` rewrites the
 file and names the service for recreate BEFORE install's recreate /
 data-identity guards, so a foreign-identity container is still never touched.
 
+v0.2.111 (llama.cpp P1): the template is the local model server's
+``/v1/embeddings`` body; its host-resolved part is the registry's served name
+(the window and keep_alive moved to the server), so that is what drifts now.
+
 Recreate is gated on the ONE in-stack decision (coordinator ruling): a
 container VCO does not want only gets its ``.env`` refreshed.
 
@@ -42,7 +46,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from claude_mcp_servers.weaviate_mcp import chunking  # noqa: E402
 from vco_lib import code_embed_image, compose_env, compose_image_prepull, containers  # noqa: E402
 from vco_lib.ollama_embed_body import (  # noqa: E402
     CONTAINER_BODY_ENV_KEY,
@@ -60,16 +63,19 @@ def _env_value(infra: Path, key: str):
 
 @pytest.fixture
 def stale_infra(tmp_path, monkeypatch):
-    """An ``infrastructure/.env`` written by the PREVIOUS release (table entry
-    4096), then the release under test edits the table to the shipped value."""
+    """An ``infrastructure/.env`` written by the PREVIOUS release (another
+    served name for the model), then the release under test ships the
+    registry's served name. (Pre-v0.2.111 the varied input was the table's
+    num_ctx; since the llama.cpp P1 the template is the ``/v1/embeddings``
+    body, whose host-resolved part is the served name.)"""
+    from vco_lib.local_model_server import llamacpp
+
     infra = tmp_path / "infrastructure"
     infra.mkdir()
-    shipped = chunking.MODEL_TOKEN_LIMITS[MODEL]
-    monkeypatch.setitem(chunking.MODEL_TOKEN_LIMITS, MODEL, 4096)
-    ok, msg = compose_env.write_infrastructure_env(infra, OLLAMA_CFG)
+    with mock.patch.object(llamacpp, "served_name", lambda model: "previous-release-name"):
+        ok, msg = compose_env.write_infrastructure_env(infra, OLLAMA_CFG)
     assert ok, msg
     old = _env_value(infra, CONTAINER_BODY_ENV_KEY)
-    monkeypatch.setitem(chunking.MODEL_TOKEN_LIMITS, MODEL, shipped)
     assert old != container_body_template(MODEL)
     return infra
 
@@ -108,8 +114,9 @@ def _keep_alive_in(infra):
 def test_keep_alive_set_once_then_unset_is_kept_and_never_drifts(tmp_path, monkeypatch, value):
     """Review V02103-FINAL4 L3 (coordinator ruling 2026-10-16): a run with
     ``VCO_OLLAMA_KEEP_ALIVE`` persists it (``CODE_EMBED_OLLAMA_KEEP_ALIVE``);
-    the next run WITHOUT it reuses that value — no drift, no recreate, the
-    container keeps the override (the empty opt-out included)."""
+    the next run WITHOUT it reuses that value — no drift, no recreate.
+    v0.2.111: the container's ``/v1/embeddings`` body carries no keep_alive
+    (the server's idle policy, P5, replaces it), so the template has none."""
     from vco_lib.ollama_embed_body import CONTAINER_KEEP_ALIVE_ENV_KEY
 
     _shell(monkeypatch, value)
@@ -120,29 +127,36 @@ def test_keep_alive_set_once_then_unset_is_kept_and_never_drifts(tmp_path, monke
     assert _plan(tmp_path, OLLAMA_CFG) == ((), [])
     compose_env.write_infrastructure_env(tmp_path, OLLAMA_CFG)  # an unset run rewrites nothing of it
     assert _env_value(tmp_path, CONTAINER_KEEP_ALIVE_ENV_KEY) == value
-    assert _keep_alive_in(tmp_path) == (value or None)
+    assert _keep_alive_in(tmp_path) is None
 
 
 def test_keep_alive_never_set_is_the_shipped_default(tmp_path, monkeypatch):
-    from vco_lib.ollama_embed_body import _KEEP_ALIVE_DEFAULT, CONTAINER_KEEP_ALIVE_ENV_KEY
+    from vco_lib.ollama_embed_body import CONTAINER_KEEP_ALIVE_ENV_KEY
 
     _shell(monkeypatch, None)
     compose_env.write_infrastructure_env(tmp_path, OLLAMA_CFG)
     assert _env_value(tmp_path, CONTAINER_KEEP_ALIVE_ENV_KEY) is None
-    assert _keep_alive_in(tmp_path) == _KEEP_ALIVE_DEFAULT
+    assert _keep_alive_in(tmp_path) is None
     assert not compose_env.code_embed_body_template_drifted(tmp_path, OLLAMA_CFG)
 
 
 @pytest.mark.parametrize("first,second", [(None, "2h"), ("2h", "30m")])
-def test_setting_keep_alive_again_changes_it(tmp_path, monkeypatch, first, second):
-    """The knob still works: a run that sets a NEW value is drift, rewrites
-    the template and plans the recreate."""
+def test_setting_keep_alive_again_is_persisted_but_never_a_body_drift(
+    tmp_path, monkeypatch, first, second,
+):
+    """v0.2.111: a new ``VCO_OLLAMA_KEEP_ALIVE`` is still persisted (the
+    value P5 ports to the server's idle policy), but the container's
+    ``/v1/embeddings`` body does not carry it — so it is not body drift and
+    plans no recreate of the code_embed container."""
+    from vco_lib.ollama_embed_body import CONTAINER_KEEP_ALIVE_ENV_KEY
+
     _shell(monkeypatch, first)
     compose_env.write_infrastructure_env(tmp_path, OLLAMA_CFG)
     _shell(monkeypatch, second)
-    assert compose_env.code_embed_body_template_drifted(tmp_path, OLLAMA_CFG)
-    assert _plan(tmp_path, OLLAMA_CFG)[0] == ("code_embed",)
-    assert _keep_alive_in(tmp_path) == second
+    assert not compose_env.code_embed_body_template_drifted(tmp_path, OLLAMA_CFG)
+    compose_env.write_infrastructure_env(tmp_path, OLLAMA_CFG)
+    assert _env_value(tmp_path, CONTAINER_KEEP_ALIVE_ENV_KEY) == second
+    assert _keep_alive_in(tmp_path) is None
 
 
 def test_a_gpu_backend_is_never_drifted(stale_infra):

@@ -110,11 +110,23 @@ def test_canonical_env_targets_not_24h():
 # ── Item 2: ONE options builder, identical per model across callers ──────
 
 
+# v0.2.111 (llama.cpp P1): the load options left the request. The local model
+# server holds ONE preset per model (window = registry ``context``, pinned
+# equal to MODEL_TOKEN_LIMITS), so "one copy per model" no longer depends on
+# every caller sending identical options — but every caller must still send
+# the IDENTICAL body, built by the ONE builder: model = the registry's served
+# name, input = the text. These tests pin that for every caller.
+
+
+def _v1(n: int = 1) -> dict:
+    return {"data": [{"embedding": [0.1, 0.2], "index": i} for i in range(n)]}
+
+
 class _FakeResp:
     status_code = 200
 
     def json(self):
-        return {"embeddings": [[0.1, 0.2]]}
+        return _v1()
 
     @property
     def text(self):
@@ -125,15 +137,19 @@ def _capture_adapter_body(model: str, method: str) -> dict:
     captured: dict = {}
 
     def _fake_bounded_post(session, url, json=None, timeout=None):  # noqa: A002
+        captured["url"] = url
         captured["json"] = json
         return _FakeResp()
 
-    with mock.patch.object(ollama_mod, "bounded_post", _fake_bounded_post):
+    from vco_lib.embedding_providers import _http
+
+    with mock.patch.object(_http, "bounded_post", _fake_bounded_post):
         adapter = ollama_mod.OllamaAdapter("http://x:11435", session=mock.MagicMock())
         if method == "embed":
             adapter.embed(model, "hello")
         else:
             adapter.embed_batch(model, ["hello"])
+    assert captured["url"] == "http://x:11435/v1/embeddings"
     return captured["json"]
 
 
@@ -141,33 +157,19 @@ def test_embed_request_builder_canonical_shape():
     builder = getattr(ollama_mod, "embed_request_body", None)
     assert builder is not None, "ONE shared embed body builder must exist"
     body = builder("qwen3-embedding:0.6b", prompt="x")
-    assert body == {
-        "model": "qwen3-embedding:0.6b",
-        "prompt": "x",
-        "options": {"num_ctx": 10_240},
-        "truncate": False,
-        "keep_alive": "45m",
-    }
+    assert body == {"model": "qwen3-embedding-0.6b", "input": "x"}
     batch = builder("qwen3-embedding:0.6b", input=["x", "y"])
-    assert batch["input"] == ["x", "y"] and "prompt" not in batch
-    assert batch["options"] == {"num_ctx": 10_240}
+    assert batch == {"model": "qwen3-embedding-0.6b", "input": ["x", "y"]}
 
 
 def test_options_identity_adapter_matches_builder():
-    """For each embedding model, the canonical adapter's outgoing options
-    dict is EXACTLY the shared builder's (one runner, one load shape)."""
+    """For each embedding model, the canonical adapter's outgoing body is
+    EXACTLY the shared builder's."""
     builder = ollama_mod.embed_request_body
-    from claude_mcp_servers.weaviate_mcp.chunking import MODEL_TOKEN_LIMITS
-
     for model in _MODELS:
-        expected = builder(model, prompt="x")
-        for method in ("embed", "embed_batch"):
-            got = _capture_adapter_body(model, method)
-            assert got["options"] == expected["options"] == {
-                "num_ctx": MODEL_TOKEN_LIMITS[model]
-            }, (model, method, got)
-            assert got["keep_alive"] == expected["keep_alive"] == "45m"
-            assert got["truncate"] is False
+        assert _capture_adapter_body(model, "embed") == builder(model, input="hello")
+        # A one-item batch goes out as the single-input shape (same server answer).
+        assert _capture_adapter_body(model, "embed_batch") == builder(model, input="hello")
 
 
 # ── aiohttp fakes for the weaviate-MCP inline Ollama legs ────────────────
@@ -205,7 +207,7 @@ class _CaptureAioSession:
     def post(self, url, json=None, timeout=None):  # noqa: A002
         self._capture.append({"url": url, "json": json})
         value = (
-            _FakeAioResp({"embedding": [0.1, 0.2]})
+            _FakeAioResp(_v1())
             if self._responder is None
             else self._responder()
         )
@@ -237,8 +239,8 @@ def _fake_client_session(capture, responder=None):
 
 
 def test_options_identity_weaviate_mcp_inline_legs(monkeypatch):
-    """The three inline Ollama fallbacks in the MCP send the SAME options
-    dict as the shared builder for their models."""
+    """The three inline fallbacks in the MCP send the SAME body as the shared
+    builder for their models, to ``/v1/embeddings``."""
     import weaviate_mcp.embeddings as emb
     import weaviate_mcp.server as wserver
 
@@ -262,15 +264,13 @@ def test_options_identity_weaviate_mcp_inline_legs(monkeypatch):
         "unclemusclez/jina-embeddings-v2-base-code:latest",
     )
     for call, model in zip(captured, expected_models):
-        want = builder(model, prompt="hello")
-        assert call["json"]["options"] == want["options"], (model, call)
-        assert call["json"]["keep_alive"] == want["keep_alive"] == "45m", model
-        assert call["json"]["truncate"] is False, model
+        assert call["json"] == builder(model, input="hello"), (model, call)
+        assert call["url"].endswith("/v1/embeddings"), call
 
 
 def test_options_identity_code_embed_service_ollama_tier(monkeypatch):
-    """The code-embed service's Ollama fallback tier sends the same options
-    dict as the shared builder (and now carries keep_alive at all)."""
+    """The code-embed service's local-model tier sends the same body as the
+    shared builder, to ``/v1/embeddings``."""
     ces = importlib.import_module(
         "claude_mcp_servers.code_embedding_service.server"
     )
@@ -280,7 +280,7 @@ def test_options_identity_code_embed_service_ollama_tier(monkeypatch):
         captured.append({"url": url, "json": json})
         resp = mock.MagicMock()
         resp.status_code = 200
-        resp.json.return_value = {"embedding": [0.1, 0.2]}
+        resp.json.return_value = _v1(len(json["input"]))
         return resp
 
     # requests is imported function-local in _embed_ollama — patch the module.
@@ -289,35 +289,32 @@ def test_options_identity_code_embed_service_ollama_tier(monkeypatch):
     ces._embed_ollama(["hello"], is_query=False)
 
     builder = ollama_mod.embed_request_body
-    want = builder("unclemusclez/jina-embeddings-v2-base-code:latest", prompt="hello")
-    assert captured[0]["json"]["options"] == want["options"] == {"num_ctx": 2_048}
-    assert captured[0]["json"]["keep_alive"] == "45m"
+    want = builder("unclemusclez/jina-embeddings-v2-base-code:latest", input=["hello"])
+    assert captured[0]["json"] == want
+    assert captured[0]["url"].endswith("/v1/embeddings")
 
 
 def test_options_identity_migrate_and_search_fallbacks(monkeypatch):
-    """The migrate script's and the search CLI's legacy inline-Ollama legs
-    route through the ONE builder (keep_alive present, num_ctx from the
-    SSOT table)."""
+    """The migrate script's fallback leg goes through the canonical adapter,
+    so its body is the ONE builder's."""
     builder = ollama_mod.embed_request_body
 
     # migrate_to_new_embeddings.get_text_embedding fallback
     mig = importlib.import_module("claude_mcp_servers.scripts.migrate_to_new_embeddings")
     captured: list = []
 
-    def _fake_post(url, json=None, timeout=None):  # noqa: A002
+    def _fake_bounded_post(session, url, json=None, timeout=None):  # noqa: A002
         captured.append({"url": url, "json": json})
-        resp = mock.MagicMock()
-        resp.status_code = 200
-        resp.json.return_value = {"embedding": [0.1]}
-        return resp
+        return _FakeResp()
+
+    from vco_lib.embedding_providers import _http
 
     monkeypatch.setattr(mig, "HAS_EMBEDDING_SERVICE", False)
-    monkeypatch.setattr(mig.requests, "post", _fake_post)
+    monkeypatch.setattr(_http, "bounded_post", _fake_bounded_post)
     monkeypatch.delenv("EMBEDDING_MODEL", raising=False)
-    mig.get_text_embedding("hello")
-    want = builder("qwen3-embedding:0.6b", prompt="hello")
-    assert captured[0]["json"]["options"] == want["options"], captured
-    assert captured[0]["json"]["keep_alive"] == "45m", captured
+    assert mig.get_text_embedding("hello") == [0.1, 0.2]
+    assert captured[0]["json"] == builder("qwen3-embedding:0.6b", input="hello"), captured
+    assert captured[0]["url"].endswith("/v1/embeddings")
 
     # (search_knowledge.get_embedding's direct-Ollama leg was removed in
     # v0.2.102 W6-B2 — owner ruling 2026-10-10, no other embedding model.)
