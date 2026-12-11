@@ -41,11 +41,11 @@ Job-status wire format (`/finetune_status`):
 
 Usage (from ``claude_mcp_servers/`` in the orchestrator checkout; the
 container runs the same module as ``python -m rl_reranker.rl_server``):
-  python -m rl_reranker.rl_server                    # default port 11438
+  python -m rl_reranker.rl_server                    # default port 11450
   python -m rl_reranker.rl_server --port 11439
 
 Env / CLI:
-  --port INT           TCP port (default 11438)
+  --port INT           TCP port (default 11450)
   --project-root PATH  project root containing state/ (default: cwd)
   --log-path PATH      JSONL event log path (``RL_LOG_PATH``; default:
                        ``rl_client.rl_logger.default_rl_log_path()``)
@@ -101,7 +101,12 @@ from rl_client.rerank_wire import RERANK_PROTOCOL_VERSION, sanitize_project_id
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_PORT = 11438
+# v0.2.111: the ONE global RL port (MUST MATCH ``GLOBAL_RL_PORT`` in
+# launcher/src-tauri/vct-launcher-core/src/services/container_runtime.rs, the
+# Dockerfile's RL_PORT / EXPOSE and the manifest; locked by
+# rl_global_port_contract.rs). Until v0.2.110 a bare run defaulted to 11438 —
+# the port of the pre-container per-project RL server, which it could collide with.
+_DEFAULT_PORT = 11450
 
 # v0.2.10 — per-project routing constants.
 #
@@ -136,8 +141,8 @@ _DEFAULT_PROJECT_HEAD_LRU_SIZE = 10
 # Override RL_MODEL_TAG / RL_EMB_DIM in env to force a specific tag.
 # NOTE (2026-05-19): codesage REMOVED from the active table. The KG RL
 # reranker handles TEXT embeddings only (qwen3 / arctic / openai).
-# Code-graph reranking will live in a separate future paid module
-# (vct-code-reranker) with its own global model + per-project forks —
+# Code-graph reranking is a separate future module (vct-code-reranker)
+# with its own global model + per-project forks —
 # see ../.claude/context/plans/codegraph-reranker-future.md.
 # Adding a new text embedder later: extend this table. Don't add code
 # embedders here.
@@ -1059,8 +1064,8 @@ class RLServer:
     ) -> None:
         # v0.2.9 C8: ``reranker_model`` is ACCEPTED for back-compat but
         # IGNORED. Cross-encoder citation detection was deleted from the
-        # container; Pro-tier cross-encoder wiring is deferred to v0.2.10+
-        # on the MCP side. Logged at WARNING so operators notice when their
+        # container; the MCP side keeps the optional `cross_encoder_cited`
+        # field (v3 data) but nothing fills it. Logged at WARNING so operators notice when their
         # config has a stale --reranker-model that no longer does anything.
         if reranker_model:
             logger.warning(

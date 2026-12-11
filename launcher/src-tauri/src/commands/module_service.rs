@@ -1151,12 +1151,21 @@ pub(crate) async fn auto_migrate_per_project_to_global_with(
         let install_path = per_project_rows[0].install_path.clone();
         let module_version = per_project_rows[0].module_version.clone();
 
-        // Delete every per-project row.
+        // Delete every per-project row — and (v0.2.111) its per-project port
+        // row: the global container listens on one port, and a left-over
+        // per-project port names nothing (migration 054 clears the ones
+        // earlier migrations left behind).
         for row in &per_project_rows {
             if let Some(pid) = row.project_id.as_deref() {
                 if let Err(e) = db.delete_module_install(pid, &module_id) {
                     tracing::error!(
                         "[auto_migrate] delete_module_install({}, {}) failed: {}",
+                        pid, module_id, e
+                    );
+                }
+                if let Err(e) = db.delete_module_port(pid, &module_id) {
+                    tracing::error!(
+                        "[auto_migrate] delete_module_port({}, {}) failed: {}",
                         pid, module_id, e
                     );
                 }
@@ -5905,7 +5914,11 @@ mod tests {
                 .expect("pp insert");
                 db.set_module_status(id, "vct-rl-reranker", ModuleStatus::Installed, None)
                     .expect("set installed");
+                // Each per-project container had its own allocated port.
+                db.set_project_rl_port(id, 11738).expect("per-project port");
             }
+            // Another module's port is not the migration's business.
+            db.set_module_port("p1", "other-module", 12001).expect("other port");
 
             // Manifest now declares scope=global.
             let mut manifest = make_manifest(true, true, PROD_RL_LOGS_HOST);
@@ -5927,6 +5940,12 @@ mod tests {
                 0,
                 "per-project rows must be deleted after migration"
             );
+            // v0.2.111: and their per-project ports with them (they named
+            // per-project containers that no longer exist).
+            for id in ["p1", "p2", "p3"] {
+                assert_eq!(db.get_project_rl_port(id).unwrap(), None, "{id} port left");
+            }
+            assert_eq!(db.get_module_port("p1", "other-module").unwrap(), Some(12001));
 
             // One global row created.
             let g_row = db

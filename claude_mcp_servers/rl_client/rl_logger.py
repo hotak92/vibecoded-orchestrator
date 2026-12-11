@@ -130,14 +130,17 @@ def default_rl_data_dir() -> Path:
     ``vco_metrics_read_file``) that must see one
     continuous history at the new home, whereas this corpus is frozen (v0.2.47
     replaced the JSONL sink with the vct-hub ``rl_events`` table) and its only
-    remaining consumers all address the old location by name: the paid RL
-    container's ``{HOME}/.claude/retrieval_rl_data`` bind mount, the launcher
-    dashboard's ``rl_events_<slug>.jsonl`` reader, the Preferences "delete local
-    retrieval data" action, and the one-shot
-    ``claude_mcp_servers/scripts/migrate_rl_jsonl_to_db.py``. Copying gigabytes
-    to a location nothing reads would cost disk and buy nothing; MOVING it would
-    break all four. So the archive is left frozen and byte-identical, and it is
-    deleted by nobody but the user — the same posture the metrics archive has,
+    remaining consumers all address the old location by name: the launcher
+    dashboard's ``rl_events_<slug>.jsonl`` reader, the one-shot
+    ``claude_mcp_servers/scripts/migrate_rl_jsonl_to_db.py``, and (v0.2.111)
+    ``vco doctor``'s ``rl_legacy_corpus`` notice, which names it as kept. (The
+    former paid RL container bind-mounted it; the bundled container keeps its
+    own data under ``<vct_root>/data/vct-rl-reranker``. The Preferences "Clear
+    local cache" action deleted its ``rl_events*.jsonl`` until v0.2.110 and now
+    clears ``<vct_root>/retrieval_rl_data`` instead.) Copying gigabytes to a
+    location nothing reads would cost disk and buy nothing; MOVING it would
+    break its readers. So the archive is left frozen and byte-identical, and
+    nothing VCO ships deletes it — the same posture the metrics archive has,
     reached without the copy.
 
     **Cross-OS**: inherits :func:`vco_lib.paths.vct_root_dir`, so Windows and
@@ -505,10 +508,10 @@ class RLDataLogger:
     # Legacy events must be converted by scripts/migrate_rl_log_v1_to_v2.py
     # before offline_trainer will accept them — there is no runtime fallback.
     #
-    # v3 (v0.2.47, 2026-06-04) aligns MCP-side and paid-module-side schemas.
+    # v3 (v0.2.47, 2026-06-04) aligns the MCP-side and container-side schemas.
     # Citation events gain per-node `literal_cited` (title appears in ANSWER
-    # text via word-boundary regex) and `cross_encoder_cited` (Pro-tier
-    # cross-encoder verdict; absent on free / v0.2.9 deferral). Retrieval
+    # text via word-boundary regex) and `cross_encoder_cited` (an optional
+    # cross-encoder verdict; no producer fills it — always absent/None). Retrieval
     # events gain per-node `n_emb` (best-chunk vector), `linked_embs`
     # (MAX_LINKED packed: extra_chunks_of_same_node + actual_linked_nodes),
     # and `linked_type_names`. These let online + offline training share
@@ -741,9 +744,9 @@ class RLDataLogger:
                                  as a boost-flag input to the unified target
                                  formula. Absent for pre-v3 events; readers
                                  default missing entries to False.
-            cross_encoder_cited: v3+. Per-node bool — Pro-tier cross-encoder
-                                 verdict. Absent in v0.2.9 (cross-encoder
-                                 wiring on MCP side is deferred); readers
+            cross_encoder_cited: v3+. Per-node bool — an optional
+                                 cross-encoder verdict. No producer fills it
+                                 (every writer passes None); readers
                                  default missing entries to False.
             answer_text:         v3+ optional. The full agent answer text.
                                  v0.2.9 leaves this None (privacy/size) —

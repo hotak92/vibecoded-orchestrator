@@ -242,16 +242,20 @@ def _probe_container() -> Dict[str, Any]:
     except Exception:  # noqa: BLE001 — hub down: env-only resolution, as before
         hub_rl_server_port = None
     try:
-        from claude_mcp_servers.rl_client.client import resolve_wired_base_url_with_source
+        from claude_mcp_servers.rl_client.client import resolve_wired_endpoint
 
-        base_url, port_source = resolve_wired_base_url_with_source(hub_rl_server_port)
+        # v0.2.111: the SAME endpoint (and env-pin fallback) the MCP builds.
+        endpoint = resolve_wired_endpoint(hub_rl_server_port)
+        base_url, port_source = endpoint.url, endpoint.source
         # Only pass ``base_url`` when something is actually wired: the plain
         # ``RLClient(text_dim=..., active_embedding=...)`` call shape is the
         # seam tests use to inject their own transport (and matches the
         # env-only resolution RLClient applies internally).
         if base_url is not None:
             client = RLClient(
-                text_dim=text_dim, active_embedding=active, base_url=base_url
+                text_dim=text_dim, active_embedding=active, base_url=base_url,
+                fallback_base_url=endpoint.fallback_url,
+                pin_source=endpoint.source, pin_raw=endpoint.pin_raw,
             )
         else:
             client = RLClient(text_dim=text_dim, active_embedding=active)
@@ -291,7 +295,16 @@ def _probe_container() -> Dict[str, Any]:
         # v0.2.111: WHERE the URL came from, so "unreachable" names the knob
         # that set the port (until v0.2.110 the hub's answer named a port no
         # container listened on, and nothing said so).
-        "port_source": port_source,
+        "port_source": (
+            "hub rl_server_port" if getattr(client, "pin_ignored", None) else port_source
+        ),
+        # v0.2.111: an env pin the client dropped for the hub's container (it
+        # did not answer, or answered without protocol v2) — the pinned URL
+        # and why. None when no pin was dropped. `vco doctor` names the file
+        # that carries it (condition rl_server_env_pin_stale).
+        "pinned_url_ignored": getattr(client, "pin_ignored", None),
+        "pinned_url_ignored_reason": getattr(client, "pin_ignored_reason", None),
+        "pin_source": port_source if getattr(client, "pin_ignored", None) else None,
         # NEW-3: surface what the CLIENT side resolved, so a mismatch report
         # shows both halves of the comparison.
         "client_text_dim": text_dim,

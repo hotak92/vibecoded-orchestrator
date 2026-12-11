@@ -1206,9 +1206,10 @@
 
   async function clearRlLocalCache() {
     if (!confirm(
-      'Delete ALL local retrieval data logs in ~/.claude/retrieval_rl_data/?\n\n' +
-      'This wipes the machine-wide training corpus (rl_events*.jsonl files).\n' +
-      'The .v1.bak archives are preserved. This action cannot be undone.',
+      'Delete the local retrieval data logs in ~/.vct/retrieval_rl_data/?\n\n' +
+      'This deletes the rl_events*.jsonl files there. The .v1.bak archives, the\n' +
+      'launcher database and the older corpus under ~/.claude/retrieval_rl_data/\n' +
+      'are kept. This action cannot be undone.',
     )) {
       return;
     }
@@ -3644,13 +3645,13 @@
 
           <div class="pr-rl-row">
             <label class="pr-rl-toggle"
-                   title="When ON, the orchestrator appends every KG retrieval event to ~/.claude/retrieval_rl_data/rl_events.jsonl on this machine. Nothing is uploaded. When OFF, sets RL_LOCAL_LOGGING_DISABLED=true in this project's .claude/env and the writer becomes a no-op.">
+                   title="When ON, the orchestrator records every KG retrieval event in the launcher database (launcher.db) on this machine. Nothing is uploaded. When OFF, sets RL_LOCAL_LOGGING_DISABLED=true in this project's .claude/env and the writer becomes a no-op.">
               <input type="checkbox" checked={!rlLocalLoggingDisabled}
                 disabled={rlLocalLoggingSaving || !$selectedProject}
                 onchange={() => void toggleRlLocalLogging()} />
               <strong>Collect retrieval data locally</strong>
               <small>
-                ON (default): events appended to <code>~/.claude/retrieval_rl_data/</code>.
+                ON (default): events recorded in the launcher database on this machine.
                 OFF: writes <code>RL_LOCAL_LOGGING_DISABLED=true</code> to
                 <code>.claude/env</code> for this project.
               </small>
@@ -3677,13 +3678,13 @@
 
           <div class="pr-rl-row">
             <label class="pr-rl-toggle"
-                   title="GLOBAL performance switch (all projects). When ON (default), the paid RL reranker trains live on every answer — the monitor embeds Claude's answer and computes citations to feed the online /rl_update RPC. When OFF, disables that LIVE per-answer training globally; the rerank still works and no online citation/answer-embedding is computed. Sets RL_ONLINE_TRAINING_DISABLED_GLOBAL=true in app_state, projected into every project's env.">
+                   title="GLOBAL performance switch (all projects). When ON (default), the RL reranker trains live on every answer — the monitor embeds Claude's answer and computes citations to feed the online /rl_update RPC. When OFF, disables that LIVE per-answer training globally; the rerank still works and no online citation/answer-embedding is computed. Sets RL_ONLINE_TRAINING_DISABLED_GLOBAL=true in app_state, projected into every project's env.">
               <input type="checkbox" checked={!rlOnlineTrainingGlobalDisabled}
                 disabled={rlOnlineTrainingGlobalSaving}
                 onchange={() => void toggleRlOnlineTrainingGlobal()} />
               <strong>Enable online RL training (live per-answer signal) — GLOBAL</strong>
               <small>
-                ON (default): live per-answer RL training active (Pro tier).
+                ON (default): live per-answer RL training active.
                 OFF: disables the live <code>/rl_update</code> answer-embedding +
                 citation RPC globally; rerank still works.
               </small>
@@ -3708,15 +3709,16 @@
           <div class="pr-rl-row">
             <button
               class="pr-btn pr-btn-danger"
-              title="Deletes every rl_events*.jsonl file under ~/.claude/retrieval_rl_data/. The .v1.bak archives are preserved. This action cannot be undone."
+              title="Deletes every rl_events*.jsonl file under ~/.vct/retrieval_rl_data/. The .v1.bak archives, the launcher database and the older corpus under ~/.claude/retrieval_rl_data/ are kept. This action cannot be undone."
               onclick={() => void clearRlLocalCache()}
               disabled={rlCacheClearing}
             >
               {rlCacheClearing ? 'Clearing…' : 'Clear local cache'}
             </button>
             <span class="pr-rl-hint">
-              Wipes the machine-wide <code>rl_events*.jsonl</code> training corpus.
-              Per-project <code>.claude/rl-data/</code> directories are untouched.
+              Wipes the local <code>rl_events*.jsonl</code> logs in
+              <code>~/.vct/retrieval_rl_data/</code>. The launcher database, the older
+              corpus and per-project <code>.claude/rl-data/</code> directories are untouched.
             </span>
           </div>
         </section>

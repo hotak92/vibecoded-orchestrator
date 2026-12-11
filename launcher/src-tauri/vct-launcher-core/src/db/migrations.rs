@@ -283,6 +283,11 @@ const MIGRATIONS: &[Migration] = &[
         description: "rl_events outlive their project (v0.2.107, audit A-022, owner ruling: an unregister KEEPS the project's RL training events, with the project name in the rows). Migration 025's `FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE` made every project delete remove all of that project's events, silently and in one long transaction. The clause is replaced in the stored CREATE TABLE text by an always-true named CHECK (writable_schema edit, the SQLite-documented way to drop an FK constraint without touching how rows are stored — a create-copy-drop-rename rebuild would need the table's size, tens of GB on a real install, in free disk and hold the boot for the copy), the schema reloaded (writable_schema=RESET) and the schema cookie bumped so the hub's connection reloads it too. Rows keep project_id (every registration gets a fresh UUID, so a stale id is never reused) and project_name, back-filled here from projects.name where the writer sent none. The 'project_id names a registered project' rule moves into the one writer, Db::insert_rl_event (atomic INSERT ... SELECT ... WHERE EXISTS), which also fills project_name from projects.name — so the hub's 422 unknown_project_id answer is unchanged. Indexes untouched. If the clause is not found verbatim nothing changes and Db::delete_project refuses rather than cascade. Not self-transactional: rides the runner's outer transaction. LAUNCHER_DB_TABLE_SET_VERSION bumps 52->53 atomically with this migration.",
         sql: include_str!("migrations/053_rl_events_outlive_their_project.sql"),
     },
+    Migration {
+        version: 54,
+        description: "clear the per-project RL reranker port rows a global RL install left behind, once (v0.2.111). Until v0.2.48 each project ran its own RL container on a launcher-allocated module_ports row (module_id 'vct-rl-reranker'); v0.2.49's boot migration to ONE global container deleted the per-project install rows but not their ports, and nothing reads those for a global install (hub /config, finetune and dashboard all answer GLOBAL_RL_PORT). Deletes the vct-rl-reranker module_ports rows only when the GLOBAL vct-rl-reranker install row exists; a machine still on per-project installs keeps them, and every other module's ports, every install row, RL event and setting are untouched. The boot migration now deletes them as it migrates (module_service.rs). Plain DELETE — not self-transactional. LAUNCHER_DB_TABLE_SET_VERSION bumps 53->54 atomically with this migration.",
+        sql: include_str!("migrations/054_rl_per_project_ports_clear_once.sql"),
+    },
 ];
 
 /// Migrations whose .sql manages its OWN `BEGIN`/`COMMIT` boundary.
@@ -3893,5 +3898,68 @@ mod tests {
         b.execute("DELETE FROM projects WHERE id = 'p1'", []).unwrap();
         assert_eq!(rl_event_row(&b, "t1"), (Some("p1".into()), Some("p1".into())));
         assert_eq!(rl_fk_to_projects(&b), 0);
+    }
+
+    // ─── Migration 054 — per-project RL port rows, cleared once ──────────
+
+    fn put_port(conn: &Connection, pid: &str, module: &str, port: i64) {
+        conn.execute(
+            "INSERT INTO module_ports (project_id, module_id, port, updated_at) \
+             VALUES (?1, ?2, ?3, 0)",
+            rusqlite::params![pid, module, port],
+        )
+        .unwrap();
+    }
+
+    fn put_install(conn: &Connection, id: &str, pid: Option<&str>, module: &str) {
+        conn.execute(
+            "INSERT INTO module_installs (id, project_id, module_id, module_version, \
+             install_path, status, enabled, installed_at) \
+             VALUES (?1, ?2, ?3, '1', '/m', 'installed', 1, 0)",
+            rusqlite::params![id, pid, module],
+        )
+        .unwrap();
+    }
+
+    fn ports(conn: &Connection) -> Vec<(String, String, i64)> {
+        let mut st = conn
+            .prepare("SELECT project_id, module_id, port FROM module_ports ORDER BY project_id, module_id")
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    /// A global RL install: every per-project RL port row goes (the field
+    /// machine's 11738 / 11810 / 11884 leftovers), every other module's
+    /// ports stay.
+    #[test]
+    fn migration_054_clears_rl_port_rows_once_a_global_install_exists() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_up_to(&conn, 53).expect("apply through v53");
+        for pid in ["p1", "p2", "p3"] {
+            seed_project_row_for_mig(&conn, pid);
+        }
+        put_install(&conn, "g", None, "vct-rl-reranker");
+        put_port(&conn, "p1", "vct-rl-reranker", 11738);
+        put_port(&conn, "p2", "vct-rl-reranker", 11810);
+        put_port(&conn, "p3", "vct-rl-reranker", 11884);
+        put_port(&conn, "p1", "other-module", 12001);
+        apply(&conn).expect("apply v54");
+        assert_eq!(ports(&conn), vec![("p1".into(), "other-module".into(), 12001)]);
+    }
+
+    /// Leave-alone: a machine still on PER-PROJECT RL installs keeps its
+    /// ports — they are the ones its containers listen on.
+    #[test]
+    fn migration_054_keeps_rl_ports_without_a_global_install() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_up_to(&conn, 53).expect("apply through v53");
+        seed_project_row_for_mig(&conn, "p1");
+        put_install(&conn, "i1", Some("p1"), "vct-rl-reranker");
+        put_port(&conn, "p1", "vct-rl-reranker", 11738);
+        apply(&conn).expect("apply v54");
+        assert_eq!(ports(&conn), vec![("p1".into(), "vct-rl-reranker".into(), 11738)]);
     }
 }

@@ -1568,3 +1568,65 @@ def test_r2_13_absolute_interpreter_false_still_retires(force_linux, env):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+# ---------------------------------------------------------------------------
+# v0.2.111: a DOTTED module whose parent package is gone is a clean MISSING.
+# ---------------------------------------------------------------------------
+
+
+def test_v02111_default_resolver_dotted_module_with_missing_parent_is_missing(tmp_path):
+    """``find_spec("rl_server.rl_server")`` imports the parent and RAISES
+    ``ModuleNotFoundError`` when ``rl_server/`` does not exist. That is a clean
+    "not found" — before v0.2.111 it read as ERROR (None, probe failed), so the
+    old VCO ``rl-server-<project>.service`` (``-m rl_server.rl_server``) was
+    never retired. A parent that EXISTS but fails importing some other module
+    stays ERROR (None): that is breakage, not absence."""
+    from vco_lib.unit_reconcile import _resolve_module_default
+
+    py = sys.executable
+    pp = tmp_path / "pp"
+    pp.mkdir()
+    assert _resolve_module_default(py, "no_such_parent_zzq.rl_server", str(pp)) is False
+    broken = pp / "brokenpkg_zzq"
+    broken.mkdir()
+    (broken / "__init__.py").write_text("import some_dep_that_is_absent_zzq\n",
+                                        encoding="utf-8")
+    assert _resolve_module_default(py, "brokenpkg_zzq.sub", str(pp)) is None
+    fine = pp / "finepkg_zzq"
+    fine.mkdir()
+    (fine / "__init__.py").write_text("", encoding="utf-8")
+    assert _resolve_module_default(py, "finepkg_zzq.gone", str(pp)) is False
+    (fine / "here.py").write_text("", encoding="utf-8")
+    assert _resolve_module_default(py, "finepkg_zzq.here", str(pp)) is True
+
+
+def test_v02111_legacy_rl_unit_retires_through_the_real_resolver(force_linux, env, tmp_path):
+    """End to end with the DEFAULT resolver (a real interpreter subprocess):
+    the live legacy shape — ``<root>/.venv/bin/python -m rl_server.rl_server``,
+    ``PYTHONPATH=<root>/claude_mcp_servers`` with no ``rl_server/`` there — is
+    retired (disabled + backup-moved), never deleted."""
+    home, install_root, unit_dir = env
+    venv_bin = install_root / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    py = venv_bin / "python"
+    py.symlink_to(sys.executable)
+    (install_root / "claude_mcp_servers" / "rl_reranker").mkdir(parents=True)
+    unit = _write_unit(
+        unit_dir, "rl-server-vcodev.service",
+        execstart=f"{py} -m rl_server.rl_server --port 11442 --project-root {install_root}",
+        environment=f"PYTHONPATH={install_root}/claude_mcp_servers",
+    )
+    original = unit.read_text(encoding="utf-8")
+    systemctl = FakeSystemctl(rc=0)
+    result = reconcile_stale_units(
+        install_root, home=home, systemctl_available=lambda: True,
+        systemctl_runner=systemctl,
+    )
+    [action] = result.actions
+    assert action.acted is True, action
+    assert systemctl.calls == [["systemctl", "--user", "disable", "--now",
+                                "rl-server-vcodev.service"]]
+    assert not unit.exists()
+    [backup] = (install_root / RETIRED_UNITS_REL).glob("rl-server-vcodev.service.*.bak")
+    assert backup.read_text(encoding="utf-8") == original

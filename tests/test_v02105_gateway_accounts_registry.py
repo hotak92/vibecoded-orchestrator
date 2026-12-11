@@ -396,7 +396,7 @@ def test_the_session_start_hook_names_the_projects_account(env, sibling, tmp_pat
              str(hooks / "session-start-kg-loader.ps1")])
     env_ = child_env(CLAUDE_PROJECT_DIR=str(project), VCT_VENV=str(venv),
                      VCT_LAUNCHER_DB_PATH=str(db), VCT_STATE_DIR=str(tmp / "vct"),
-                     STDERR_CAP_DISABLE="1", RL_SERVER_LAUNCHER=str(tmp / "none"))
+                     STDERR_CAP_DISABLE="1")
     env_.pop("VCT_DISABLE_HOOKS", None)
     proc = subprocess.run(argv, cwd=project, env=env_, input="{}", capture_output=True,
                           text=True, timeout=120)

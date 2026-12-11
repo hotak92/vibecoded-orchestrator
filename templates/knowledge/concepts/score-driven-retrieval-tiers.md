@@ -3,7 +3,7 @@ title: Score-Driven Retrieval Tiers
 type: concept
 tags: [retrieval, knowledge-graph, weaviate, mcp, token-efficiency, mid-level-architecture]
 created: 2026-04-27T12:00:00Z
-updated: 2026-11-12T06:30:00Z
+updated: 2026-12-11T12:00:00Z
 valid_from: 2026-04-27T00:00:00Z
 valid_until: null
 status: active
@@ -109,12 +109,15 @@ Integration test against a live KG collection
 - **Savings: 56.9%** for the same query, with the highest-relevance result still
   rendered at `full` tier (no information loss on the answer).
 
-## RL Fallback (Silent by Design)
+## RL Fallback (Search Order, Never a Retry Signal)
 
-When the RL reranker (`_rl_cache_and_rerank`) cannot reach the RL server, results
-fall back to Weaviate-distance order without surfacing a `_rl_fallback` flag.
-Decision: RL is paid-tier infrastructure; surfacing the fallback would tempt callers
-to retry, wasting tokens. The fallback is logged at `debug` level only.
+The RL reranker ships free with VCO: one global `vct-rl-reranker` container that
+vct-hub keeps running. When it cannot rerank a search (no container wired, model
+not served yet, refused at negotiation, a failed call), results keep their Weaviate
+order and carry no retry flag, so a caller never spends tokens retrying. The
+legitimate off states are logged at `debug`; a real fault is counted in
+`.claude/state/rl_fallback_counter.json` and warned once per session
+(`rl_client/search_pipeline.py::_record_rl_fallback`), and `rl-doctor` names its cause.
 
 ## See Also
 

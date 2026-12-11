@@ -952,6 +952,26 @@ the binding to the name-derived class through `update_project_identity` and \
 re-projects the env; nothing is moved or deleted. Self-resolving: the doctor's \
 clean reading carries the cid."""
 
+[conditions.rl_server_env_pin_stale]
+class = "action_required"
+owner = "vco_lib.doctor (probe + entry in vco_lib.rl_legacy)"
+clear_probe = "probe:py:rl_server_env_pin_still_stale"
+emit_surfaces = ["ledger"]
+dismiss_key = ["pins"]
+notes = """v0.2.111. A registered project's Claude Code settings env \
+(.claude/settings.json or settings.local.json) pins RL_SERVER_URL / \
+RL_SERVER_PORT to a URL that does not answer /health, or answers without \
+protocol_version >= 2 — the per-project RL servers from before the bundled \
+vct-rl-reranker container. A pin outranks the hub's RL port, so such a \
+project never reached the container. The RL client now drops such a pin at \
+negotiation for the hub-resolved container (one warning naming it); this \
+entry names every pin key + file to remove. VCO never edits the user's \
+settings. A pin to a protocol-2 server is the user's choice and is never \
+reported. DETECTION: vco_lib.rl_legacy.find_stale_pins (the merged settings \
+env through rl_client.client.env_pin, one /health GET per pinned project), \
+run by the doctor's full scope and by this clear probe. Self-resolving: the \
+doctor's clean reading carries the cid."""
+
 [conditions.playwright_browser_missing]
 class = "action_required"
 owner = "vco_lib.doctor + install.py (playwright pre-cache)"

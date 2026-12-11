@@ -56,7 +56,7 @@ _DEFAULT_HEALTH_TIMEOUT = 1.0
 
 # ─── v0.2.73 RL-10: container protocol version negotiation ────────────
 #
-# The MCP RL client and the paid vct-rl-reranker container speak an HTTP
+# The MCP RL client and the bundled vct-rl-reranker container speak an HTTP
 # wire contract (schemas.py). Historically the ONLY compatibility signal
 # was ``ConfigDict(extra="allow")`` on both sides — a newer client's extra
 # fields are silently ignored by an older container and vice-versa. That
@@ -65,7 +65,7 @@ _DEFAULT_HEALTH_TIMEOUT = 1.0
 # different embedding space than the client feeds it (RL-2b: code
 # citations are CodeSage 2048-dim while the container may assume qwen3
 # 1024-dim), the client keeps POSTing and silently gets cosine order back
-# with no signal to the paying user.
+# with no signal to the user.
 #
 # ``PROTOCOL_VERSION`` is the wire-contract version THIS client implements.
 # ``negotiate()`` probes ``/health`` and classifies the pairing:
@@ -245,15 +245,93 @@ def resolve_wired_base_url_with_source(
     (``"env RL_SERVER_URL"`` / ``"env RL_SERVER_PORT"`` /
     ``"hub rl_server_port"`` / ``None``) — what ``rl_doctor`` names when
     nothing answers at that URL (v0.2.111)."""
-    url = os.environ.get("RL_SERVER_URL", "").strip()
+    url, source, _raw = env_pin(os.environ)
     if url:
-        return url.rstrip("/"), "env RL_SERVER_URL"
-    port = os.environ.get("RL_SERVER_PORT", "").strip()
-    if port:
-        return f"http://127.0.0.1:{port}", "env RL_SERVER_PORT"
+        return url, source
     if hub_rl_server_port:
-        return f"http://127.0.0.1:{int(hub_rl_server_port)}", "hub rl_server_port"
+        return hub_base_url(hub_rl_server_port), HUB_PORT_SOURCE
     return None, None
+
+
+#: The env keys that PIN the RL server (they outrank the hub's answer), in
+#: precedence order. The ONE list: the resolver below, the MCP wiring and the
+#: doctor's stale-pin scan (``vco_lib.rl_legacy``) all read it.
+RL_PIN_ENV_KEYS = ("RL_SERVER_URL", "RL_SERVER_PORT")
+
+#: The ``source`` tag of the hub rung.
+HUB_PORT_SOURCE = "hub rl_server_port"
+
+
+def hub_base_url(hub_rl_server_port: int) -> str:
+    """The URL of the hub-resolved RL container port."""
+    return f"http://127.0.0.1:{int(hub_rl_server_port)}"
+
+
+def env_pin(env: "Any") -> "tuple[Optional[str], Optional[str], Optional[str]]":
+    """The RL server a mapping of env vars PINS: ``(base_url, source, raw)``.
+
+    ``source`` is ``"env RL_SERVER_URL"`` / ``"env RL_SERVER_PORT"``; ``raw``
+    the value as written. ``(None, None, None)`` when neither key is set. Used
+    on ``os.environ`` by the resolver and on a project's settings ``env`` block
+    by ``vco_lib.rl_legacy`` (so the doctor names exactly the pin the MCP
+    would follow).
+    """
+    url = str(env.get("RL_SERVER_URL", "") or "").strip()
+    if url:
+        return url.rstrip("/"), "env RL_SERVER_URL", url
+    port = str(env.get("RL_SERVER_PORT", "") or "").strip()
+    if port:
+        return f"http://127.0.0.1:{port}", "env RL_SERVER_PORT", port
+    return None, None, None
+
+
+def health_speaks_protocol(payload: "Any") -> bool:
+    """Does a ``/health`` JSON body come from a server this client can rerank
+    with (it advertises ``protocol_version`` >= :data:`MIN_SERVER_PROTOCOL`)?
+
+    The pre-container per-project RL servers answer ``{"ok": true, "model":
+    ...}`` with no protocol at all — False. The doctor's stale-pin scan applies
+    this same rule to a pinned URL."""
+    if not isinstance(payload, dict) or payload.get("ok") is False:
+        return False
+    proto = payload.get("protocol_version")
+    return isinstance(proto, int) and not isinstance(proto, bool) and proto >= MIN_SERVER_PROTOCOL
+
+
+@dataclass(frozen=True)
+class WiredEndpoint:
+    """Where an ``RLClient`` should talk (v0.2.111): the resolved ``url`` and
+    its ``source``, plus ``fallback_url`` — the hub-resolved container — when
+    an env PIN chose ``url``. A pin that does not answer, or answers without
+    the protocol this client needs (a legacy per-project server), is treated
+    as a misconfiguration and the client moves to ``fallback_url``."""
+
+    url: Optional[str]
+    source: Optional[str]
+    fallback_url: Optional[str] = None
+    pin_raw: Optional[str] = None
+
+
+def resolve_wired_endpoint(hub_rl_server_port: Optional[int] = None) -> WiredEndpoint:
+    """:func:`resolve_wired_base_url_with_source` plus the hub fallback for an
+    env pin. The MCP's ``_get_rl_client`` and ``rl_doctor`` both build their
+    client from this, so they follow the same pin and the same fallback."""
+    url, source = resolve_wired_base_url_with_source(hub_rl_server_port)
+    if not url or source == HUB_PORT_SOURCE or not hub_rl_server_port:
+        return WiredEndpoint(url=url, source=source)
+    hub_url = hub_base_url(hub_rl_server_port)
+    _url, _source, raw = env_pin(os.environ)
+    if hub_url == url:
+        return WiredEndpoint(url=url, source=source, pin_raw=raw)
+    return WiredEndpoint(url=url, source=source, fallback_url=hub_url, pin_raw=raw)
+
+
+# Pins already warned about in this process (one warning per pin).
+_WARNED_PINS: "set[str]" = set()
+
+#: Negotiation verdicts that make an env pin a misconfiguration: nothing
+#: answers there, or what answers cannot score (pre-protocol-2 server).
+_PIN_REJECT_STATUSES = ("unreachable", "degraded_old_server")
 
 
 class RLClient:
@@ -280,12 +358,28 @@ class RLClient:
         timeout: float = _DEFAULT_TIMEOUT,
         client: Optional[Any] = None,  # httpx.AsyncClient or test mock
         project_id: Optional[str] = None,
+        fallback_base_url: Optional[str] = None,
+        pin_source: Optional[str] = None,
+        pin_raw: Optional[str] = None,
     ) -> None:
         # Allow explicit override of base_url (tests + advanced callers);
         # otherwise derive from env (None → disabled mode).
         self.base_url: Optional[str] = (
             base_url.rstrip("/") if base_url else _resolve_base_url()
         )
+        # v0.2.111: when an env PIN (RL_SERVER_URL / RL_SERVER_PORT) chose
+        # ``base_url`` and the hub resolves the RL container elsewhere, this is
+        # the container's URL. ``negotiate`` moves to it when the pin does not
+        # answer or answers without the protocol this client needs (a legacy
+        # per-project server) and records ``pin_ignored`` (the pinned URL)
+        # plus one warning naming the pin. A pin to a valid server is kept.
+        self._fallback_base_url: Optional[str] = (
+            fallback_base_url.rstrip("/") if fallback_base_url else None
+        )
+        self._pin_source: Optional[str] = pin_source
+        self._pin_raw: Optional[str] = pin_raw
+        self.pin_ignored: Optional[str] = None
+        self.pin_ignored_reason: Optional[str] = None
         self.text_dim = int(text_dim)
         self.active_embedding = str(active_embedding or "qwen3")
         self._timeout = float(timeout)
@@ -298,7 +392,7 @@ class RLClient:
         # list back from the container; ``last_error`` carries the failure
         # tag otherwise ("disabled" / unreachable / HTTP 4xx text). The
         # pipeline reads these to (a) report ``rl_used`` accurately and (b)
-        # surface + count fallbacks — a paying user silently degraded to
+        # surface + count fallbacks — a user silently degraded to
         # cosine by a container 4xx (e.g. the env-pin 409) now gets a signal.
         self.last_call_ok: bool = False
         self.last_error: Optional[str] = None
@@ -591,7 +685,7 @@ class RLClient:
         container-side. This client method is the mirror of the
         container's ``_rl_update`` handler + ``schedule_update`` +
         ``_update`` signatures (see retrieval_rl.py / rl_server.py in
-        the paid module).
+        ``claude_mcp_servers/rl_reranker/``).
 
         Disabled mode / unreachable / 5xx → returns
         ``RLUpdateResponse(ok=False)`` without raising. Caller treats
@@ -615,9 +709,9 @@ class RLClient:
                 answer (word-boundary regex). Training signal — boosts
                 the BCE target via the unified-target formula.
             cross_encoder_cited: Optional ``{title: bool}`` map from a
-                cross-encoder reranker (Qwen3-Reranker-4B). ``None`` in
-                v0.2.9; the field is reserved for v0.2.10+ Pro-tier
-                wiring. Composes with literal_cited via the same bonus.
+                cross-encoder reranker (Qwen3-Reranker-4B). Optional; no
+                caller fills it today (always ``None``). Composes with
+                literal_cited via the same bonus.
             task_type: Optional category tag (logged server-side).
         """
         if not self.enabled:
@@ -732,7 +826,62 @@ class RLClient:
           * Otherwise → ``compatible`` (compatible=True).
 
         Never raises. A probe failure degrades to ``unreachable``.
+
+        v0.2.111 — env pin fallback: when an env pin chose ``base_url`` and a
+        hub-resolved container URL was given (``fallback_base_url``), a pin
+        whose verdict is ``unreachable`` or ``degraded_old_server`` is a
+        misconfiguration (the pre-container per-project servers answer
+        without a protocol). The client then moves to the container for its
+        whole life, records ``pin_ignored`` / ``pin_ignored_reason``, logs
+        ONE warning naming the pin, and returns the container's verdict.
         """
+        result = await self._negotiate_once(health=health)
+        fallback = self._fallback_base_url
+        if fallback is None or result.status not in _PIN_REJECT_STATUSES:
+            return result
+        pinned = self.base_url
+        why = (
+            "nothing answers there" if result.status == "unreachable"
+            else "the server there is a pre-protocol-2 RL server that cannot rerank"
+        )
+        self._fallback_base_url = None
+        self.pin_ignored = pinned
+        self.pin_ignored_reason = why
+        self.base_url = fallback
+        if self._owns_client and self._client is not None:
+            await self.aclose()
+        key = (self._pin_source or "env pin").replace("env ", "")
+        pin = f"{key}={self._pin_raw or pinned}"
+        if pin not in _WARNED_PINS:
+            _WARNED_PINS.add(pin)
+            logger.warning(
+                "RLClient: ignoring the RL server pin %s (%s: %s); using the "
+                "VCO RL reranker container at %s instead. Remove the key from "
+                "the project's .claude/settings.json / settings.local.json env "
+                "(`vco doctor` names the file).",
+                pin, pinned, why, fallback,
+            )
+        moved = await self._negotiate_once()
+        return NegotiationResult(
+            compatible=moved.compatible,
+            status=moved.status,
+            detail=f"{moved.detail} (env pin {pin} ignored: {why})",
+            server_protocol=moved.server_protocol,
+            server_embedding_dim=moved.server_embedding_dim,
+            server_embedding_space=moved.server_embedding_space,
+            trained=moved.trained,
+            weights_version=moved.weights_version,
+            linked_slots_masked=moved.linked_slots_masked,
+            per_project_gate=moved.per_project_gate,
+        )
+
+    async def _negotiate_once(
+        self,
+        *,
+        health: Optional[HealthResponse] = None,
+    ) -> NegotiationResult:
+        """One negotiation against the current ``base_url`` (the body of
+        :meth:`negotiate` before the v0.2.111 pin fallback)."""
         if not self.enabled:
             return NegotiationResult(
                 compatible=False,
@@ -923,7 +1072,7 @@ class RLClient:
         # field). httpx's ``json=`` path uses the stdlib
         # encoder, which raises ``TypeError: Object of type UUID is not JSON
         # serializable`` — the POST then fails, RLClient falls back to cosine
-        # order, and the paying user is silently demoted per query.
+        # order, and the user is silently demoted per query.
         #
         # A ``json.dumps(..., default=str)`` → ``json.loads`` round-trip
         # coerces EVERY non-natively-serializable value (UUID, datetime, Path,

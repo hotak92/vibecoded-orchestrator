@@ -262,12 +262,25 @@ def _resolve_module_default(
     """
     # Sentinels are emitted on rc==0. A find_spec that RAISES prints ERROR
     # (probe could not answer → None); only a clean spec-is-None prints MISSING.
+    #
+    # v0.2.111: ``find_spec("a.b")`` IMPORTS the parent ``a`` and raises
+    # ``ModuleNotFoundError`` when ``a`` itself does not exist — that is the
+    # same clean "module not found" as a None spec, so it prints MISSING too.
+    # Only when the missing name IS the module or one of its parents
+    # (``e.name``): a parent that exists but fails importing some OTHER
+    # module is still an ERROR. Before this, the dotted legacy RL unit
+    # (``-m rl_server.rl_server`` after ``rl_server/`` was removed) read as
+    # "probe failed" and was never retired.
     probe = (
         "import importlib.util, sys\n"
         "name = sys.argv[1]\n"
+        "parts = name.split('.')\n"
+        "prefixes = {'.'.join(parts[:i]) for i in range(1, len(parts) + 1)}\n"
         "try:\n"
         "    spec = importlib.util.find_spec(name)\n"
         "    sys.stdout.write('OK' if spec is not None else 'MISSING')\n"
+        "except ModuleNotFoundError as e:\n"
+        "    sys.stdout.write('MISSING' if e.name in prefixes else 'ERROR')\n"
         "except Exception:\n"
         "    sys.stdout.write('ERROR')\n"
     )

@@ -439,8 +439,8 @@ async def _rl_compute_and_write_citations(
 
     The caller decides whether to also POST to the RL container's
     ``/rl_update`` after this returns; the two writes are independent
-    (citation logging is unconditional; container training is Pro-tier
-    + container-running gated).
+    (citation logging is unconditional; container training is gated on the
+    RL container running and online training being enabled).
 
     v0.2.70: the compute core now lives in the shared module
     ``claude_mcp_servers.rl_client.citation_compute`` so the in-MCP monitor AND
@@ -967,9 +967,9 @@ async def _rl_answer_monitor(task_id: str, seq: int, query: str) -> None:
                 # AND (c) we have at least one trainable signal. Container
                 # is pure-train: MCP supplies everything pre-frozen.
                 #
-                # Free-tier / no-container installs: the citation event is
-                # already on disk via the writer above; training is
-                # Pro-tier-only, so silent skip here is correct.
+                # No RL container wired: the citation event is already
+                # recorded by the writer above; there is nothing to train,
+                # so a silent skip here is correct.
                 #
                 # v0.2.73 Concern-C: the user can GLOBALLY (or per-project)
                 # disable this LIVE per-answer training RPC for performance
@@ -1137,7 +1137,7 @@ def _get_rl_client():
 
     try:
         from claude_mcp_servers.rl_client import RLClient
-        from claude_mcp_servers.rl_client.client import resolve_wired_base_url
+        from claude_mcp_servers.rl_client.client import resolve_wired_endpoint
     except Exception as exc:
         server.logger.debug("RLClient import failed (%s); RL features disabled", exc)
         return None
@@ -1166,7 +1166,14 @@ def _get_rl_client():
     # alone, and adds rung (3) the env-only resolution lacks. rl_doctor
     # resolves through the SAME function, so the doctor can never report
     # "not wired" where the MCP finds the container.
-    base_url_override = resolve_wired_base_url(hub_rl_server_port)
+    #
+    # v0.2.111: an env pin (RL_SERVER_URL / RL_SERVER_PORT, e.g. a project
+    # settings env left from the pre-container per-project servers) still
+    # wins here, but carries the hub-resolved container as its fallback: a
+    # pin that does not answer, or answers without protocol v2, is dropped at
+    # negotiation for the container, with one warning naming it.
+    endpoint = resolve_wired_endpoint(hub_rl_server_port)
+    base_url_override = endpoint.url
     if base_url_override is not None and hub_rl_server_port and not (
         os.environ.get("RL_SERVER_URL", "").strip()
         or os.environ.get("RL_SERVER_PORT", "").strip()
@@ -1181,6 +1188,9 @@ def _get_rl_client():
         active_embedding=current_embedding,
         project_id=current_project_id,
         base_url=base_url_override,
+        fallback_base_url=endpoint.fallback_url,
+        pin_source=endpoint.source,
+        pin_raw=endpoint.pin_raw,
     )
     server._rl_client_instances[cache_key] = client
     return client

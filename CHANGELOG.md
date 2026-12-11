@@ -59,6 +59,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when you change the profile in Preferences. An installed module's manifest now follows the
   orchestrator's own copy when the module version is unchanged, so this reaches an existing install
   at the launcher's restart after the update.
+- **A stale RL server setting no longer keeps a project away from the reranker.** A project whose
+  settings set `RL_SERVER_URL` or `RL_SERVER_PORT` used only that address, even when nothing answered
+  there or the server there was one of the per-project RL servers from before the bundled container,
+  which cannot rerank. Such a setting is now ignored for the machine's RL container, with one warning
+  naming it, and `vco doctor` lists each such key with the file to remove it from (a new
+  `rl_server_env_pin_stale` entry that clears itself). A setting that points at a current RL server
+  is kept. VCO never edits your settings for this.
+- **The session-start hook no longer starts an RL server.** It ran a launcher script from your user
+  folder (`start-rl-server`) whenever one existed, described as an optional paid RL server. That is
+  superseded by the bundled RL reranker container, which vct-hub starts and keeps running; nothing VCO
+  ships created that script, and where one existed it started a server from another program's folder.
+- **Old RL services are retired or named.** The update's stale-unit cleanup now recognises a unit that
+  runs a dotted Python module whose package is gone (the old `-m rl_server.rl_server` RL units
+  read as "could not check" and were never retired); such a unit is disabled and its file backed up,
+  never deleted. `vco doctor` lists every login-time service that runs an RL server (systemd user
+  units, LaunchAgents, Scheduled Tasks) with the commands to stop and disable it; it stops nothing
+  itself.
+- **RL training data from before the bundled container is kept.** The Preferences action "Clear local
+  cache" deleted the `rl_events*.jsonl` files of the older corpus in your user Claude folder, the only
+  copy of those events; it now clears VCO's own local folder (`~/.vct/retrieval_rl_data`) and never
+  touches that corpus. `vco doctor` names the corpus as kept, with the import command for moving it
+  into the launcher database (not run automatically: it needs the hub running and can take hours).
+- **Leftover RL ports are removed from the launcher database.** Machines that moved from per-project
+  RL containers to the global one kept a port row per project that named no container; a one-time
+  database migration removes them (only when the global RL install exists), and the move itself now
+  removes them too. `vco doctor` also names launcher MCP rows whose bundled server runs an
+  interpreter outside this install.
+- **A bare `python -m rl_reranker.rl_server` listens on 11450**, the RL port everything else uses
+  (it defaulted to 11438, the old per-project server's port). Stale "paid" / "Pro tier" wording about
+  the RL reranker is gone from the code, the Preferences page and the shipped knowledge, and the
+  unused `RL_SERVER_URL` constant (default `11439`) is removed from the MCP server.
 - **A failed module install is written to the log.** A failed image build or container start used to
   show only a toast; the launcher log now records the module, the failing step and the error (for a
   build, the engine's exit code and the end of its error output).

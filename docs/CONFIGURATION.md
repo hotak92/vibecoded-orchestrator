@@ -414,8 +414,8 @@ License resolution priority (first match wins; see `VCThelpers/license/validator
 
 | Var | Default | What it does |
 |---|---|---|
-| `RL_SERVER_URL` | `http://localhost:11439` | RL retrieval service URL. Read by `RLClient` in `weaviate_mcp/server.py`. |
-| `RL_SERVER_PORT` | `11439` | Back-compat port override. |
+| `RL_SERVER_URL` | unset | Pins the MCP's RL client to this server instead of the port vct-hub reports (the global `vct-rl-reranker` container, 11450). Resolved by `rl_client.client.resolve_wired_endpoint`. A pin that does not answer, or answers without protocol v2 (the pre-container per-project servers), is ignored for the hub's container with one warning, and `vco doctor` names the file to remove it from (`rl_server_env_pin_stale`). |
+| `RL_SERVER_PORT` | unset | Same pin as a port on `127.0.0.1`; `RL_SERVER_URL` wins when both are set. |
 | `RL_PROJECT_ROOT` | project root | Override for the RL service's project-anchored state directory. |
 
 ### RL event retention and archives

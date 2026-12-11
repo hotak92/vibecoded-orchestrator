@@ -273,6 +273,10 @@ from vco_lib.weaviate_raft_guard import CID_UNCAPPED as CID_WEAVIATE_UNCAPPED  #
 #: Windows hook until its timeout. Doctor-owned and self-resolving.
 CID_CLAUDE_CODE_BELOW_MIN = "claude_code_below_min_version"
 
+#: v0.2.111: a project's settings env pins RL_SERVER_URL / RL_SERVER_PORT to
+#: a URL that cannot rerank. Probe, entry and cid live in :mod:`vco_lib.rl_legacy`.
+from vco_lib.rl_legacy import CID_ENV_PIN_STALE as CID_RL_ENV_PIN_STALE  # noqa: E402
+
 #: condition_ids the DOCTOR owns END-TO-END: it detects them AND emits them.
 #: A cid another component owns (``launcher_binary_stale``) is REPORTED by the
 #: doctor but emitted by its owner — re-emitting it here would fork its
@@ -284,7 +288,7 @@ DOCTOR_OWNED_CIDS: tuple[str, ...] = (
     CID_INSTALL_MARKER_UNBACKED, CID_FORMER_LAUNCHER_CLI,
     CID_COMPOSE_OVERRIDE_PAIR_DIVERGED, CID_PLAYWRIGHT_BROWSER_MISSING,
     CID_KG_PRIMARY_SHARED, CID_WEAVIATE_INDEX_MISSING, CID_WEAVIATE_REPLAY_EXPOSED,
-    CID_WEAVIATE_UNCAPPED, CID_CLAUDE_CODE_BELOW_MIN,
+    CID_WEAVIATE_UNCAPPED, CID_CLAUDE_CODE_BELOW_MIN, CID_RL_ENV_PIN_STALE,
 )
 
 #: Doctor-owned cids the doctor also RESOLVES when its own probe reports OK.
@@ -297,7 +301,7 @@ DOCTOR_SELF_RESOLVING_CIDS: tuple[str, ...] = (
     CID_CODE_EMBED_IMAGE_STALE, CID_GATEWAY_UNRUNNABLE,
     CID_COMPOSE_OVERRIDE_PAIR_DIVERGED, CID_PLAYWRIGHT_BROWSER_MISSING,
     CID_KG_PRIMARY_SHARED, CID_WEAVIATE_INDEX_MISSING, CID_WEAVIATE_REPLAY_EXPOSED,
-    CID_WEAVIATE_UNCAPPED, CID_CLAUDE_CODE_BELOW_MIN,
+    CID_WEAVIATE_UNCAPPED, CID_CLAUDE_CODE_BELOW_MIN, CID_RL_ENV_PIN_STALE,
 )
 
 #: Env override for the free-space floor, in GiB (float). Default
@@ -509,6 +513,37 @@ class DoctorResolvers:
     #: ``sys.platform``; injected so Windows-only version gating is testable
     #: on Linux/macOS CI.
     platform_name: Optional[str] = None
+    #: v0.2.111 RL leftovers (:mod:`vco_lib.rl_legacy`, the ONE reader of
+    #: each): (folder) -> stale env pins or None; () -> RL-server units;
+    #: () -> legacy corpus files; () -> foreign-interpreter MCP rows or None.
+    rl_stale_pins: Optional[Callable[[Path], Optional[list]]] = None
+    rl_units: Optional[Callable[[], list]] = None
+    rl_legacy_corpus: Optional[Callable[[], list]] = None
+    foreign_mcp_rows: Optional[Callable[[], Optional[list]]] = None
+
+    def resolve_rl_stale_pins(self, folder: Path) -> Optional[list]:
+        from vco_lib import rl_legacy as _rl  # noqa: PLC0415
+
+        fn = self.rl_stale_pins or (lambda f: _rl.find_stale_pins(folder=f))
+        try:
+            return fn(folder)
+        except Exception:  # noqa: BLE001 — could not look is not a verdict
+            return None
+
+    def resolve_rl_units(self) -> list:
+        from vco_lib import rl_legacy as _rl  # noqa: PLC0415
+
+        return (self.rl_units or _rl.find_rl_units)()
+
+    def resolve_rl_legacy_corpus(self) -> list:
+        from vco_lib import rl_legacy as _rl  # noqa: PLC0415
+
+        return (self.rl_legacy_corpus or _rl.legacy_corpus)()
+
+    def resolve_foreign_mcp_rows(self) -> Optional[list]:
+        from vco_lib import rl_legacy as _rl  # noqa: PLC0415
+
+        return (self.foreign_mcp_rows or _rl.find_foreign_mcp_rows)()
 
     def resolve_claude_version(self) -> Optional[str]:
         if self.claude_version is not None:
@@ -5120,6 +5155,23 @@ def _kg_primary_shared_entry(finding: Finding):
     return kg_primary_shared.doctor_entry(finding)
 
 
+def _rl_legacy_probe(name: str):
+    """Shim factory — the v0.2.111 RL-leftover probes live in
+    :mod:`vco_lib.rl_legacy`."""
+    def probe(folder: Path, res: DoctorResolvers, ctx: dict) -> list[Finding]:
+        from vco_lib import rl_legacy  # noqa: PLC0415
+
+        return getattr(rl_legacy, name)(folder, res, ctx)
+    probe.__name__ = f"rl_legacy_{name}"
+    return probe
+
+
+def _rl_env_pin_entry(finding: Finding):
+    from vco_lib import rl_legacy  # noqa: PLC0415
+
+    return rl_legacy.doctor_entry(finding)
+
+
 def probe_weaviate_raft(folder: Path, res: DoctorResolvers, ctx: dict) -> list[Finding]:
     """Shim — the probe lives in :mod:`vco_lib.weaviate_raft_guard` (v0.2.106)."""
     from vco_lib import weaviate_raft_guard as _rg  # noqa: PLC0415
@@ -5251,6 +5303,15 @@ PROBES: dict = {
     # ledger's surface (lost hub POSTs, skipped dual-log twins). No registered
     # condition: a loss is a count to watch, not a ledger entry to clear.
     "rl_telemetry_loss": (probe_rl_telemetry_loss, (SCOPE_FULL,)),
+    # v0.2.111: full-only — leftovers of the pre-container RL servers
+    # (vco_lib.rl_legacy). Env pins: doctor-owned, self-resolving
+    # `rl_server_env_pin_stale` (one /health GET per pinned project). Units,
+    # legacy corpus, foreign-interpreter MCP rows: named, no condition (only
+    # the owner's own action clears them; VCO never acts on them).
+    "rl_server_env_pins": (_rl_legacy_probe("probe_env_pins"), (SCOPE_FULL,)),
+    "rl_server_units": (_rl_legacy_probe("probe_units"), (SCOPE_FULL,)),
+    "rl_legacy_corpus": (_rl_legacy_probe("probe_legacy_corpus"), (SCOPE_FULL,)),
+    "mcp_rows_foreign_interpreter": (_rl_legacy_probe("probe_mcp_rows"), (SCOPE_FULL,)),
     # v0.2.100 F-W3-05: full-only — no registered condition (the definitions
     # are the user's files; nothing VCO runs can clear the finding), so the
     # boot counter must never point at it (the v0.2.92 promise reason).
@@ -5872,6 +5933,7 @@ _ENTRY_BUILDERS: dict = {
     CID_WEAVIATE_REPLAY_EXPOSED: _weaviate_entry,
     CID_WEAVIATE_UNCAPPED: _weaviate_entry,
     CID_CLAUDE_CODE_BELOW_MIN: _claude_code_version_entry,
+    CID_RL_ENV_PIN_STALE: _rl_env_pin_entry,
 }
 
 

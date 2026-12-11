@@ -98,6 +98,13 @@ fn the_image_listens_on_the_global_rl_port() {
     ] {
         assert!(compose.contains(&needle), "compose rl_reranker lacks {needle:?}");
     }
+
+    // v0.2.111: a bare `python -m rl_reranker.rl_server` (no RL_PORT) binds
+    // the same port — it defaulted to 11438, the pre-container per-project
+    // server's port, until v0.2.110.
+    let server = read("claude_mcp_servers/rl_reranker/rl_server.py");
+    let needle = format!("\n_DEFAULT_PORT = {port}\n");
+    assert!(server.contains(&needle), "rl_server.py lacks {needle:?}");
 }
 
 /// The spawned container carries the ONE global embedding profile as

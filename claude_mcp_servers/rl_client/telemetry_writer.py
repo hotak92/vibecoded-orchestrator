@@ -231,7 +231,7 @@ def _online_training_disabled() -> bool:
     """True iff LIVE per-answer RL training is disabled at EITHER level (Concern-C).
 
     Gates the ONLINE ``/rl_update`` path — the live answer-embedding + citation
-    RPC the paid ``vct-rl-reranker`` container consumes on every fired
+    RPC the bundled ``vct-rl-reranker`` container consumes on every fired
     answer-monitor. Two-level, same shape as ``_local_logging_disabled``:
     GLOBAL ``RL_ONLINE_TRAINING_DISABLED_GLOBAL`` (machine-wide app_state) OR the
     per-project ``RL_ONLINE_TRAINING_DISABLED`` (``.claude/env``).
