@@ -1,0 +1,48 @@
+# worktree-generated-paths.txt (v0.2.111) -- the ONE committed table of
+# generated caches and build output that never make an agent worktree
+# "changed". Both _lib/worktree-records.sh and _lib/worktree-records.ps1 PARSE
+# it (shared config, A>B>C tier B); edit it here once, never per language.
+#
+# WHY: the unchanged-worktree check reads
+#     git status --porcelain --untracked-files=all --ignored=matching
+# and used to keep a worktree for ANY ignored entry. VCO's own py-compile hook
+# writes __pycache__/ next to every Python file an agent edits, so a worktree
+# whose agent changed nothing was kept for ever. An IGNORED entry (`!!`) that
+# matches a row below is dropped from that check; an ignored entry that
+# matches no row (a report under a git-excluded folder) still keeps the
+# worktree, and so does every tracked edit and every untracked (`??`) file --
+# `git worktree remove` itself refuses a worktree with untracked files.
+#
+# Format: one pattern per line; blank lines and lines starting with `#` are
+# ignored; surrounding whitespace is trimmed. Wildcards: `*` (any run of
+# characters) and `?` (one character) only, matched case-sensitively against
+# ONE path component.
+#   name/   a DIRECTORY name: matches an entry with such a directory anywhere
+#           in its path (`pkg/__pycache__/`, `a/node_modules/x/y.js`).
+#   name    a FILE name: matches the last component of a file entry.
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+.venv/
+venv/
+node_modules/
+.next/
+.nuxt/
+.turbo/
+.parcel-cache/
+.gradle/
+target/
+build/
+dist/
+cmake-build-*/
+.cache/

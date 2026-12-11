@@ -118,6 +118,8 @@ function Log-Event([string]$decision, [string]$reason, [string]$proposed, [strin
 $WtName = ""
 $ProposedPath = ""
 $RepoHint = ""
+$LaunchSession = ""
+$LaunchTranscript = ""
 if ($HookStdin) {
     try {
         $payload = $HookStdin | ConvertFrom-Json -ErrorAction Stop
@@ -139,6 +141,10 @@ if ($HookStdin) {
                     $RepoHint = [string]$payload.$field; break
                 }
             }
+            # v0.2.111: the launching session and its transcript, stored in
+            # the launch record only (must match worktree-guard.sh).
+            if ($payload.session_id -is [string]) { $LaunchSession = ($payload.session_id -replace "[`r`n]", " ") }
+            if ($payload.transcript_path -is [string]) { $LaunchTranscript = ($payload.transcript_path -replace "[`r`n]", " ") }
         }
     } catch {
         # Malformed JSON → leave all empty.
@@ -210,7 +216,7 @@ if (Test-Path -LiteralPath $WtrecHelper) {
 function Save-LaunchRecord([string]$mode, [string]$path, [string]$base, [string]$toplevel, [string]$extra = "") {
     if (-not $ProjectRoot) { return }
     if (Get-Command Write-WtrecRecord -ErrorAction SilentlyContinue) {
-        Write-WtrecRecord $ProjectRoot $WtName $mode $path $base $toplevel $extra
+        Write-WtrecRecord $ProjectRoot $WtName $mode $path $base $toplevel $extra $LaunchSession $LaunchTranscript
     }
 }
 . (Join-Path $PSScriptRoot "_lib/utf8-nobom.ps1")  # BOM-free writes (review R5-8)

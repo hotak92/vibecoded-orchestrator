@@ -17,7 +17,8 @@
 #   worktree-guard            writes  .claude/state/worktree-guard/wt-<name>.json
 #                             {name, mode: head|snapshot|in_place|reservation|
 #                              reservation_existing, path, base, toplevel,
-#                              status: created, created_at}
+#                              status: created, created_at,
+#                              launch_session, launch_transcript}
 #                             A lane-reservation launch (v0.2.102 W6-AA,
 #                             vco_lib/lane_reservation.py) adds reservation_id,
 #                             repo, branch, base_ref, base_sha, branch_created;
@@ -61,13 +62,20 @@ wtrec_valid_name() {
 # fields merged into the record — a lane reservation's binding
 # (reservation_id, repo, branch, base_ref, base_sha, branch_created). The
 # fixed fields above always win over an extra key of the same name.
+# LAUNCH_SESSION / LAUNCH_TRANSCRIPT (v0.2.111, optional 8th/9th arguments):
+# the WorktreeCreate payload's session_id and transcript_path — the session
+# that launched the agent — stored as launch_session / launch_transcript when
+# non-empty. They let wtrec_sweep remove the worktree of an agent whose
+# session died before its SubagentStop (a record still `created`), and never
+# one of the session that is starting.
 wtrec_write() {
     local root="$1" name="$2"
     wtrec_valid_name "$name" || return 0
     [ -n "${PY:-}" ] || return 0
     mkdir -p "$root/$WTREC_SUBDIR" 2>/dev/null || return 0
     WTREC_OUT="$root/$WTREC_SUBDIR/wt-$name.json" WTREC_NAME="$name" WTREC_MODE="$3" \
-    WTREC_PATH="$4" WTREC_BASE="$5" WTREC_TOP="$6" WTREC_EXTRA="${7:-}" "$PY" -c '
+    WTREC_PATH="$4" WTREC_BASE="$5" WTREC_TOP="$6" WTREC_EXTRA="${7:-}" \
+    WTREC_LSID="${8:-}" WTREC_LTPATH="${9:-}" "$PY" -c '
 import json, os
 from datetime import datetime, timezone
 e = os.environ
@@ -81,6 +89,10 @@ if isinstance(extra, dict):
 rec.update({"name": e["WTREC_NAME"], "mode": e["WTREC_MODE"], "path": e["WTREC_PATH"],
        "base": e["WTREC_BASE"], "toplevel": e["WTREC_TOP"], "status": "created",
        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+for key, var in (("launch_session", "WTREC_LSID"), ("launch_transcript", "WTREC_LTPATH")):
+    rec.pop(key, None)
+    if e.get(var):
+        rec[key] = e[var]
 with open(e["WTREC_OUT"], "w", encoding="utf-8") as fh:
     json.dump(rec, fh)
 ' 2>/dev/null || true
@@ -311,6 +323,12 @@ print("emit")
 #     printed.
 #   * no python → no record is pruned (the window cannot be computed; a
 #     too-early prune is the defect, a few extra small files are not).
+#   * v0.2.111: never a record of a worktree VCO may reap (mode head,
+#     snapshot or reservation) whose `path` is still a directory: the record
+#     is the sweep's only pointer to that worktree, and pruning it left the
+#     worktree on disk for ever. It goes on a later run, once the worktree
+#     is gone. An unreadable record has no such pointer and ages out as
+#     before.
 # MUST MATCH Remove-WtrecStale in _lib/worktree-records.ps1.
 wtrec_prune() {
     local root="$1" d="$1/$WTREC_SUBDIR"
@@ -353,8 +371,19 @@ for n in os.listdir(d):
         continue
     p = os.path.join(d, n)
     try:
-        if os.path.isfile(p) and not os.path.islink(p) and os.path.getmtime(p) < cut:
-            os.remove(p)
+        if not (os.path.isfile(p) and not os.path.islink(p) and os.path.getmtime(p) < cut):
+            continue
+        if n.endswith(".json"):
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    rec = json.load(fh)
+            except (OSError, ValueError):
+                rec = None
+            if (isinstance(rec, dict) and rec.get("mode") in ("head", "snapshot", "reservation")
+                    and isinstance(rec.get("path"), str) and rec["path"]
+                    and os.path.isdir(rec["path"])):
+                continue  # the worktree still exists: keep its only pointer
+        os.remove(p)
     except OSError:
         pass
 ' 2>/dev/null || true
@@ -456,11 +485,25 @@ _wtrec_lexnorm() {
 #      (a) an UNCHANGED candidate once its record and transcript have been
 #          idle for WTREC_ABANDON_DAYS ("keep longer": an ended chat alone is
 #          not enough — the owner may still resume it);
-#      (b) a KEPT worktree whose HEAD moved past its base and is now an
-#          ancestor of the MAIN checkout's current branch HEAD, whose
-#          `git status --porcelain --untracked-files=all` is empty (ignored
-#          files do not count), together with the branch VCO created for it
-#          (`git branch -d`, which refuses an unmerged branch on its own).
+#      (b) a KEPT worktree whose HEAD moved past its base and whose work is
+#          in the MAIN checkout's current branch — HEAD is an ancestor of it,
+#          or (v0.2.111) every commit since the merge base is already there
+#          as an equivalent patch (`git cherry` lists no `+` line: a
+#          cherry-pick or rebase) — whose `git status --porcelain
+#          --untracked-files=all` is empty (ignored files do not count),
+#          together with the branch VCO created for it (`git branch -d`,
+#          which refuses an unmerged branch on its own);
+#      (c) v0.2.111: a KEPT worktree whose HEAD still equals its base (kept
+#          at its stop for a file the agent left, never committed), and a
+#          `created` record of ANOTHER session (launch_session; that session
+#          died before the agent's SubagentStop) — both once idle for
+#          WTREC_ABANDON_DAYS (record mtime, and the stop's or launch's
+#          transcript) and only through rule (a)'s own unchanged-and-clean
+#          decision (_wtrec_reap_rec ACTION remove_idle). A worktree that is
+#          not clean is left alone silently (no record write, no log line).
+#      The unchanged decision ignores generated caches and build output
+#      (_lib/worktree-generated-paths.txt; VCO's py-compile hook itself
+#      writes __pycache__/ into a worktree).
 #      Never a worktree of the session that is starting, a record with no
 #      session recorded, an in_place folder or an adopted
 #      (reservation_existing) worktree. Every condition is re-checked right
@@ -479,6 +522,64 @@ _wtrec_lexnorm() {
 # Idle days after which an unchanged candidate is removed. MUST MATCH
 # $script:WtrecAbandonDays in the .ps1.
 WTREC_ABANDON_DAYS=7
+
+# The committed table of generated caches / build output (see the file's own
+# header). Resolved once, next to this library. MUST MATCH
+# $script:WtrecGeneratedTable in the .ps1.
+WTREC_GENERATED_TABLE="$(dirname "${BASH_SOURCE[0]}")/worktree-generated-paths.txt"
+
+# _wtrec_drop_generated — filter `git status --porcelain` lines (stdin →
+# stdout): an IGNORED entry (`!! <path>`) that the generated-paths table
+# matches is dropped; every other line is passed through unchanged (a quoted
+# path never matches: the conservative side keeps the worktree). A missing
+# table is a broken install: one stderr line, nothing dropped.
+# MUST MATCH Select-WtrecNotGenerated in the .ps1.
+_wtrec_drop_generated() {
+    if [ ! -f "$WTREC_GENERATED_TABLE" ]; then
+        echo "[VCO broken install] $WTREC_GENERATED_TABLE is missing; generated caches keep agent worktrees" >&2
+        cat
+        return 0
+    fi
+    awk -v T="$WTREC_GENERATED_TABLE" '
+    function g2re(g,   r, i, c) {
+        r = "^"
+        for (i = 1; i <= length(g); i++) {
+            c = substr(g, i, 1)
+            if (c == "*") r = r ".*"
+            else if (c == "?") r = r "."
+            else if (c ~ /[A-Za-z0-9_-]/) r = r c
+            else r = r "\\" c
+        }
+        return r "$"
+    }
+    function generated(p,   n, parts, isdir, last, i, j) {
+        if (p == "" || substr(p, 1, 1) == "\"") return 0
+        isdir = (substr(p, length(p)) == "/")
+        if (isdir) p = substr(p, 1, length(p) - 1)
+        n = split(p, parts, "/")
+        last = isdir ? n : n - 1
+        for (i = 1; i <= last; i++)
+            for (j = 1; j <= nd; j++)
+                if (parts[i] ~ D[j]) return 1
+        if (!isdir)
+            for (j = 1; j <= nf; j++)
+                if (parts[n] ~ F[j]) return 1
+        return 0
+    }
+    BEGIN {
+        nd = 0; nf = 0
+        while ((getline line < T) > 0) {
+            sub(/\r$/, "", line)
+            gsub(/^[ \t]+|[ \t]+$/, "", line)
+            if (line == "" || substr(line, 1, 1) == "#") continue
+            if (substr(line, length(line)) == "/") D[++nd] = g2re(substr(line, 1, length(line) - 1))
+            else F[++nf] = g2re(line)
+        }
+        close(T)
+    }
+    substr($0, 1, 3) == "!! " && generated(substr($0, 4)) { next }
+    { print }'
+}
 
 # wtrec_reap PROJECT_ROOT AGENT_ID [SESSION_ID] [TRANSCRIPT] — SubagentStop's
 # step: decide the agent's worktree WITHOUT removing it. Prints one line:
@@ -605,7 +706,8 @@ _wtrec_probe_leftover() {
 #   * `git status --porcelain --untracked-files=all --ignored=matching` is
 #     empty — nothing modified, nothing untracked, and no IGNORED file either
 #     (a fresh checkout has none, so any is the agent's output, e.g. a report
-#     under the git-excluded `.claude/state/`);
+#     under the git-excluded `.claude/state/`) — apart from ignored generated
+#     caches and build output (_wtrec_drop_generated, v0.2.111);
 #   * (remove) the worktree is not locked and no process has its cwd inside
 #     it — otherwise the decision is `deferred` (the record stays a candidate
 #     and the next sweep asks again) — and `git worktree remove` (no --force)
@@ -616,6 +718,12 @@ _wtrec_probe_leftover() {
 # lived in goes too once it is empty (_wtrec_rmdir_lanes_parent). A snapshot
 # base commit is on no ref once the worktree is gone; git's normal gc
 # collects it.
+# ACTION `remove_idle` (v0.2.111, wtrec_sweep rule c) is `remove` for a
+# record whose status is `kept` or `created` (the sweep already checked the
+# idle window and the session): the same conditions, but only a removal
+# writes the record and only a removal or a deferral prints a line — a
+# worktree that is not clean or not unchanged is left exactly as it was,
+# silently, so it does not log a row at every session start.
 _wtrec_reap_rec() {
     local rec="$1" action="$2" sid="${3:-}" tpath="${4:-}" mode path base top head st err listed block status
     mode="$(wtrec_get "$rec" mode)"
@@ -623,6 +731,13 @@ _wtrec_reap_rec() {
     base="$(wtrec_get "$rec" base)"
     top="$(wtrec_get "$rec" toplevel)"
     _wtrec_out() {
+        if [ "$action" = "remove_idle" ]; then
+            case "$1" in
+                removed) printf '%s\t%s\t%s\n' "$1" "$2" "$path"; wtrec_set "$rec" "$1" "$2" ;;
+                deferred) printf '%s\t%s\t%s\n' "$1" "$2" "$path" ;;
+            esac
+            return 0
+        fi
         printf '%s\t%s\t%s\n' "$1" "$2" "$path"
         case "$1" in
             skipped|deferred) ;;
@@ -642,6 +757,7 @@ _wtrec_reap_rec() {
     status="$(wtrec_get "$rec" status)"
     case "$action:$status" in
         candidate:created|candidate:reap_candidate|remove:reap_candidate) ;;
+        remove_idle:kept|remove_idle:created) ;;
         *) _wtrec_out skipped already_handled; return 0 ;;
     esac
     if [ -z "$path" ] || [ -z "$base" ] || [ -z "$top" ] || [ "$path" = "$top" ]; then
@@ -671,6 +787,7 @@ _wtrec_reap_rec() {
         _wtrec_out kept status_unreadable
         return 0
     fi
+    st="$(printf '%s\n' "$st" | _wtrec_drop_generated | sed '/^$/d')"
     if [ -n "$st" ]; then
         _wtrec_out kept has_changes
         return 0
@@ -734,9 +851,18 @@ _wtrec_reap_rec() {
 # simply not eligible (wrong mode or status, gone, unchanged — rule a's
 # business — or not merged yet), so a kept lane does not log a line at every
 # session start. Never writes the record unless it removed the worktree.
+# IDLE (v0.2.111) is 1 when wtrec_sweep found the record idle for
+# WTREC_ABANDON_DAYS: a kept worktree whose HEAD still equals its base (no
+# commit of its own — kept at its stop for a file the agent left) then goes
+# to rule (a)'s unchanged decision (_wtrec_reap_rec remove_idle); otherwise
+# it is not this rule's business and nothing happens.
+# "Merged" (v0.2.111) is also "every commit is already in the main branch as
+# an equivalent patch" (`git cherry` lists only `-` lines): a lane merged by
+# cherry-pick or rebase is not an ancestor of anything. A failing `git cherry`
+# is a doubt (deferred ancestry_unknown), as a failing ancestry test is.
 # MUST MATCH Invoke-WtrecReapMerged in the .ps1.
 _wtrec_reap_merged() {
-    local rec="$1" mode path base top status listed main block head mref mhead rc st br err reason
+    local rec="$1" idle="${2:-0}" mode path base top status listed main block head mref mhead rc st br err reason cherry
     mode="$(wtrec_get "$rec" mode)"
     case "$mode" in head|snapshot|reservation) ;; *) return 0 ;; esac
     status="$(wtrec_get "$rec" status)"
@@ -748,7 +874,11 @@ _wtrec_reap_merged() {
     [ -d "$path" ] || return 0
     _wtrec_defer() { printf '%s\t%s\t%s\n' deferred "$1" "$path"; }
     head="$(git -C "$path" rev-parse --verify -q HEAD 2>/dev/null)" || return 0
-    [ -n "$head" ] && [ "$head" != "$base" ] || return 0
+    [ -n "$head" ] || return 0
+    if [ "$head" = "$base" ]; then
+        [ "$idle" = 1 ] && _wtrec_reap_rec "$rec" remove_idle
+        return 0
+    fi
     if ! listed="$(git -C "$top" worktree list --porcelain 2>/dev/null)"; then
         _wtrec_defer worktree_list_failed; return 0
     fi
@@ -761,8 +891,19 @@ _wtrec_reap_merged() {
         _wtrec_defer main_branch_unknown; return 0; }
     git -C "$main" merge-base --is-ancestor "$head" "$mhead" >/dev/null 2>&1
     rc=$?
-    [ "$rc" = 1 ] && return 0
-    [ "$rc" = 0 ] || { _wtrec_defer ancestry_unknown; return 0; }
+    reason=merged
+    if [ "$rc" = 1 ]; then
+        # Not an ancestor: merged only when every commit is already upstream
+        # as an equivalent patch (no `+` line, and at least one `-` line).
+        cherry="$(git -C "$main" cherry "$mhead" "$head" 2>/dev/null)" || {
+            _wtrec_defer ancestry_unknown; return 0; }
+        [ -n "$cherry" ] || return 0
+        printf '%s\n' "$cherry" | grep -q '^+' && return 0
+        printf '%s\n' "$cherry" | grep -qv '^- ' && { _wtrec_defer ancestry_unknown; return 0; }
+        reason=merged_equivalent
+    elif [ "$rc" != 0 ]; then
+        _wtrec_defer ancestry_unknown; return 0
+    fi
     # ── merged: every doubt below keeps it ──
     block="$(_wtrec_wt_block "$listed" "$path")" || { _wtrec_defer not_a_registered_worktree; return 0; }
     br=""
@@ -799,10 +940,10 @@ _wtrec_reap_merged() {
         _wtrec_defer "git_refused: $(printf '%s' "$err" | tr '\t\n' '  ' | cut -c1-200)"
         return 0
     fi
-    reason=merged
     if [ "$mode" = "reservation" ]; then
         # Only the branch VCO created for the lane, and only through
-        # `git branch -d` in the main checkout (refuses an unmerged branch).
+        # `git branch -d` in the main checkout (refuses an unmerged branch,
+        # so a lane merged as an equivalent patch keeps its branch).
         if [ "$(wtrec_get "$rec" branch_created)" != "yes" ] || case "$br" in -*) true ;; *) false ;; esac \
                 || ! git -C "$main" branch -d "$br" >/dev/null 2>&1; then
             reason=merged_branch_kept
@@ -841,9 +982,10 @@ except Exception:
 ' 2>/dev/null || true
 }
 
-# wtrec_sweep PROJECT_ROOT CURRENT_SESSION_ID — run the two sweep rules (see
-# "Reaping" above) over every record whose stop session is known and is not
-# the session that is starting. Prints one line per decision:
+# wtrec_sweep PROJECT_ROOT CURRENT_SESSION_ID — run the sweep rules (see
+# "Reaping" above) over every record whose stop session (rules a, b, c-kept)
+# or launch session (rule c-created) is known and is not the session that is
+# starting. Prints one line per decision:
 # "<decision>\t<reason>\t<path>\t<record name>".
 # No python → nothing is swept (eligibility cannot be read).
 # MUST MATCH Invoke-WtrecSweep in the .ps1.
@@ -870,30 +1012,47 @@ for n in sorted(os.listdir(d)):
         if not isinstance(rec, dict):
             continue
         sid = rec.get("reap_session")
-        if not isinstance(sid, str) or not sid or sid == cur:
+        lsid = rec.get("launch_session")
+        if isinstance(sid, str) and sid == cur and cur:
             continue
-        status = rec.get("status")
-        if status == "kept":
-            print("merged\t" + p)
-        elif status == "reap_candidate":
-            last = os.path.getmtime(p)
-            t = rec.get("reap_transcript")
+        if isinstance(lsid, str) and lsid and lsid == cur:
+            continue
+        # Idle = the LATER of the record mtime, the stop transcript and the
+        # launching session transcript: an agent or a chat that still moves
+        # is not abandoned.
+        last = os.path.getmtime(p)
+        for key in ("reap_transcript", "launch_transcript"):
+            t = rec.get(key)
             if isinstance(t, str) and t:
                 try:
                     last = max(last, os.path.getmtime(t))
                 except OSError:
                     pass
-            if now - last >= window:
+        idle = now - last >= window
+        status = rec.get("status")
+        if status == "created":
+            # Rule (c): the launching session died before the agent stop.
+            if (isinstance(lsid, str) and lsid and idle
+                    and rec.get("mode") in ("head", "snapshot", "reservation")):
+                print("idle\t" + p)
+            continue
+        if not isinstance(sid, str) or not sid or sid == cur:
+            continue
+        if status == "kept":
+            print(("merged_idle" if idle else "merged") + "\t" + p)
+        elif status == "reap_candidate":
+            if idle:
                 print("remove\t" + p)
     except Exception:
         continue
 ' 2>/dev/null | while IFS="$(printf '\t')" read -r rule f; do
         [ -n "$f" ] || continue
-        if [ "$rule" = "remove" ]; then
-            _wtrec_reap_rec "$f" remove
-        else
-            _wtrec_reap_merged "$f"
-        fi | while IFS= read -r line; do
+        case "$rule" in
+            remove) _wtrec_reap_rec "$f" remove ;;
+            idle) _wtrec_reap_rec "$f" remove_idle ;;
+            merged_idle) _wtrec_reap_merged "$f" 1 ;;
+            *) _wtrec_reap_merged "$f" 0 ;;
+        esac | while IFS= read -r line; do
             printf '%s\t%s\n' "$line" "$(basename "$f" .json | sed 's/^wt-//')"
         done
     done

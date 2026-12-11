@@ -67,6 +67,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stamp written by older versions (one of which recorded a purge that read nothing as complete) no
   longer suppresses the cleanup: installs still holding a removed folder's entries are swept once more.
 
+- **Finished agent worktrees no longer pile up under `.claude/worktrees/`.** The session-start
+  cleanup missed four kinds of them, and in a large project the leftovers made editors index dozens
+  of copies of the code. It now also removes: a worktree whose agent committed nothing but was kept
+  for a leftover file that is gone; a worktree whose only extra files are caches and build output
+  (`__pycache__`, `node_modules`, `target`, … — one list both the Linux/macOS and the Windows hook
+  read, including the `__pycache__` VCO's own Python syntax check writes); a lane whose commits
+  reached the main branch by cherry-pick or rebase; and the worktree of an agent whose chat ended
+  before the agent stopped. A worktree without merged commits still waits 7 idle days (a chat can
+  be resumed), and the existing checks still apply: never a worktree of the chat that is starting, never one with real
+  changes, never one in use or locked, and any git error keeps it. The record-file cleanup no
+  longer deletes the record of a worktree that still exists, which used to leave that worktree on
+  disk for ever.
+
 ## [0.2.110] - 2026-12-07
 
 ### Added
