@@ -54,6 +54,8 @@ def test_hub_resolved_port_wires_the_doctor(monkeypatch):
     res = _probe_container()
     assert res["status"] != "disabled", res
     assert res["client_base_url"] == "http://127.0.0.1:11450", res
+    # v0.2.111: and says which setting chose it.
+    assert res["port_source"] == "hub rl_server_port", res
 
 
 def test_env_url_wins_over_the_hub_port(monkeypatch):
@@ -64,6 +66,7 @@ def test_env_url_wins_over_the_hub_port(monkeypatch):
     res = _probe_container()
     assert res["status"] != "disabled", res
     assert res["client_base_url"] == "http://127.0.0.1:11439", res
+    assert res["port_source"] == "env RL_SERVER_URL", res
 
 
 def test_no_env_and_no_hub_port_is_still_disabled(monkeypatch):

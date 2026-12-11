@@ -907,7 +907,8 @@ async fn project_config(
     //
     // v0.2.61 (Option H re-audit B2-2): GLOBAL-scope honoring. After a module
     // migrates to global scope, ONE container serves all projects on
-    // GLOBAL_RL_PORT (11443) and the per-project `module_ports` rows are gone
+    // GLOBAL_RL_PORT (11450 since v0.2.111 — the port the shipped manifest
+    // publishes the container on) and the per-project `module_ports` rows are gone
     // — so `get_project_rl_port` returns None for a global install. This is
     // the PRIMARY rerank channel when the MCP env doesn't pin RL_SERVER_PORT
     // (the default — mcp_registration.rs does not pin it), so a None here put

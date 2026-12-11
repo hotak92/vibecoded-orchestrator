@@ -2570,6 +2570,15 @@ pub const SERVICE_PORT_PLACEHOLDERS: [(&str, crate::services::service_endpoints:
     ("{code_embed_port}", crate::services::service_endpoints::CoreService::CodeEmbed),
 ];
 
+/// v0.2.111: the ONE global embedding profile
+/// (`app_state[embedding.active_profile]`, resolved by
+/// [`crate::active_embedding::active_embedding_from_disk`]) at the moment a
+/// string is resolved. A module whose process must work in the embedding
+/// space every project searches in (the RL reranker advertises it and
+/// refuses a client in another space) writes
+/// `"ACTIVE_EMBEDDING": "{active_embedding}"` in `runtime.env_derived`.
+pub const ACTIVE_EMBEDDING_PLACEHOLDER: &str = "{active_embedding}";
+
 /// Runtime environment for resolving placeholder strings.
 ///
 /// Builders fill in the fields they know; `resolve` substitutes `{TOKEN}`
@@ -2656,6 +2665,10 @@ impl PlaceholderCtx {
             out = out.replace(HUB_PORT_PLACEHOLDER, &port.to_string());
         }
         // Same rule: each reads launcher.db, so only when named.
+        if out.contains(ACTIVE_EMBEDDING_PLACEHOLDER) {
+            let profile = crate::active_embedding::active_embedding_from_disk();
+            out = out.replace(ACTIVE_EMBEDDING_PLACEHOLDER, &profile);
+        }
         for (token, service) in SERVICE_PORT_PLACEHOLDERS {
             if out.contains(token) {
                 let port = crate::services::service_endpoints::machine_port_from_disk(service);

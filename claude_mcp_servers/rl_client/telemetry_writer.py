@@ -58,6 +58,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional
 
+from vco_lib.rl_event_types import CITATION, RETRIEVAL
 from vco_lib.rl_vector_codec import encode_event_vectors
 
 from .hub_writer import post_rl_event
@@ -397,7 +398,7 @@ class RLTelemetryWriter:
                     rl_used=rl_used,
                     extras=extras,
                 )
-                envelope = self._wrap_for_hub("retrieval", task_id, task_type, event)
+                envelope = self._wrap_for_hub(RETRIEVAL, task_id, task_type, event)
                 self._last_envelope = envelope
                 self._hub_post(envelope)
             except Exception as exc:
@@ -499,7 +500,7 @@ class RLTelemetryWriter:
                     answer_chunk_hashes=answer_chunk_hashes,
                     soft_label=soft_label,
                 )
-                envelope = self._wrap_for_hub("citation", task_id, task_type, event)
+                envelope = self._wrap_for_hub(CITATION, task_id, task_type, event)
                 self._last_envelope = envelope
                 self._hub_post(envelope)
             except Exception as exc:
@@ -768,7 +769,7 @@ class RLTelemetryWriter:
             _payload_dim = len(_rounded_query_emb)
 
         event: Dict[str, Any] = {
-            "event": "retrieval",
+            "event": RETRIEVAL,
             "schema_version": RLDataLogger.SCHEMA_VERSION,
             "ts": _now_iso(),
             "project": self._project,
@@ -814,7 +815,7 @@ class RLTelemetryWriter:
     ) -> Dict[str, Any]:
         """Build the v3 citation event JSON stored in launcher.db's payload_json."""
         event: Dict[str, Any] = {
-            "event": "citation",
+            "event": CITATION,
             "schema_version": RLDataLogger.SCHEMA_VERSION,
             "ts": _now_iso(),
             "project": self._project,

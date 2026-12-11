@@ -708,7 +708,7 @@ pub async fn start_container_after_install(
 ///
 /// THE BUG THIS FIXES: after a module migrates to global scope
 /// (`auto_migrate_per_project_to_global`), there is ONE container serving all
-/// projects on `GLOBAL_RL_PORT` (11443), and the per-project `module_ports`
+/// projects on `GLOBAL_RL_PORT` (11450), and the per-project `module_ports`
 /// rows are gone — the global supervisor never writes one. The finetune /
 /// rotate path used `get_project_rl_port(project_id)` (= `get_module_port(pid,
 /// "vct-rl-reranker")`), which now returns `None`/stale for a global install,
@@ -6058,7 +6058,7 @@ mod tests {
         db.insert_project("p1", "Test", "/tmp/p1", ProjectHost::Base, "p1-slug")
             .expect("insert project");
         // A STALE per-project port row exists (the pre-migration value) — the
-        // resolver must IGNORE it for a global install and return 11443.
+        // resolver must IGNORE it for a global install and return GLOBAL_RL_PORT.
         db.set_project_rl_port("p1", 11533).expect("set stale per-project port");
         // Global install row present.
         db.insert_global_module_install(
@@ -6072,7 +6072,7 @@ mod tests {
         let port = resolve_rl_port_for_project(&db, "p1").expect("resolve");
         assert_eq!(
             port, GLOBAL_RL_PORT,
-            "global install must use GLOBAL_RL_PORT (11443), not the stale per-project 11533"
+            "global install must use GLOBAL_RL_PORT, not the stale per-project 11533"
         );
     }
 

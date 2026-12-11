@@ -211,6 +211,91 @@ pub fn materialize_install_dir(
     Ok(())
 }
 
+/// What [`refresh_installed_manifest_in`] did for one bundled module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifestRefresh {
+    /// The module is not installed (no installed manifest): nothing to do.
+    NotInstalled,
+    /// The installed manifest already equals the checkout's.
+    Current,
+    /// Same version, different content: the installed copy was replaced.
+    Refreshed,
+    /// The checkout carries another version: the module's own update owns
+    /// it (that path rebuilds the image too), so it is left alone here.
+    VersionDiffers,
+}
+
+/// v0.2.111: keep an installed bundled module's manifest in step with the
+/// checkout at the SAME version. Everything that starts the module reads the
+/// installed copy (`<vct root>/modules/<id>/vct-module.json` — the hub's
+/// `lookup_manifest_by_id`, the launcher's `find_installed_manifest`), and it
+/// was written only at install / module upgrade; a manifest fix shipped
+/// without a module version bump (v0.2.111: the RL reranker's
+/// `{RL_SERVER_PORT}` host port and its `ACTIVE_EMBEDDING` env) therefore
+/// never reached an existing install. A changed version is left to the
+/// module update, which also rebuilds the image.
+pub fn refresh_installed_manifest_in(
+    root: &Path,
+    modules_dir: &Path,
+    module_id: &str,
+) -> Result<ManifestRefresh, String> {
+    let entry = bundled_entry(module_id)
+        .ok_or_else(|| format!("module {}: not a bundled module", module_id))?;
+    let install_dir = modules_dir.join(module_id);
+    let installed_path = install_dir.join(MANIFEST_FILE);
+    if !installed_path.is_file() {
+        return Ok(ManifestRefresh::NotInstalled);
+    }
+    let module_dir = root.join(entry.dir);
+    let checkout_path = module_dir.join(MANIFEST_FILE);
+    let checkout = read_and_validate(&checkout_path, module_id)?;
+    let installed_raw = std::fs::read_to_string(&installed_path)
+        .map_err(|e| format!("read {}: {}", installed_path.display(), e))?;
+    // An unparseable installed copy is replaced: the checkout's is valid.
+    if let Ok(installed) = ModuleManifest::from_json(&installed_raw) {
+        if installed.version != checkout.version {
+            return Ok(ManifestRefresh::VersionDiffers);
+        }
+    }
+    let checkout_raw = std::fs::read_to_string(&checkout_path)
+        .map_err(|e| format!("read {}: {}", checkout_path.display(), e))?;
+    if checkout_raw == installed_raw {
+        return Ok(ManifestRefresh::Current);
+    }
+    materialize_install_dir(&module_dir, &install_dir, module_id)?;
+    Ok(ManifestRefresh::Refreshed)
+}
+
+/// [`refresh_installed_manifest_in`] for every bundled module, against this
+/// binary's checkout and `<vct root>/modules`. Run at launcher startup —
+/// after an orchestrator update the launcher always restarts — before the
+/// resume sweep starts any module. Soft-fail: a module that cannot be
+/// refreshed is logged and keeps its installed manifest.
+pub fn refresh_installed_bundled_manifests() {
+    let root = match checkout_root() {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("[bundled_modules] manifest refresh skipped: no checkout ({})", e);
+            return;
+        }
+    };
+    let modules_dir = crate::paths::vct_root_dir().join("modules");
+    for m in BUNDLED_MODULES {
+        match refresh_installed_manifest_in(&root, &modules_dir, m.id) {
+            Ok(ManifestRefresh::Refreshed) => tracing::info!(
+                module_id = m.id,
+                "[bundled_modules] installed manifest refreshed from the checkout (same version)"
+            ),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                module_id = m.id,
+                error = %e,
+                "[bundled_modules] installed manifest not refreshed"
+            ),
+        }
+    }
+}
+
 /// The install/upgrade step for a `container_build` module, shared by
 /// `installer_engine::run_install_inner` and `refetch_artifact`: build the
 /// variant image from the checkout, then materialise `install_dir`.
@@ -405,6 +490,38 @@ mod tests {
         );
         assert!(install_dir.join("db/0001_a.sql").is_file());
         assert!(!install_dir.join("db/0099_stale.sql").exists(), "stale migration must go");
+    }
+
+    /// v0.2.111: an installed manifest follows the checkout at the same
+    /// version (act), and is left alone when absent, current, or on another
+    /// version — the module update owns that case (leave alone).
+    #[test]
+    fn the_installed_manifest_follows_the_checkout_at_the_same_version() {
+        let fixed = MANIFEST.replace(
+            "\"runtime\": { \"type\": \"service\" }",
+            "\"runtime\": { \"type\": \"service\", \"env_derived\": \
+             { \"ACTIVE_EMBEDDING\": \"{active_embedding}\" } }",
+        );
+        assert_ne!(fixed, MANIFEST);
+        let root = checkout_with(&fixed);
+        let modules = tempfile::tempdir().unwrap();
+        let installed = modules.path().join("vct-rl-reranker/vct-module.json");
+
+        let refresh = || refresh_installed_manifest_in(root.path(), modules.path(), "vct-rl-reranker");
+        assert_eq!(refresh().unwrap(), ManifestRefresh::NotInstalled);
+        assert!(!installed.exists(), "a module that is not installed is not installed by this");
+
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, MANIFEST).unwrap();
+        assert_eq!(refresh().unwrap(), ManifestRefresh::Refreshed);
+        assert_eq!(std::fs::read_to_string(&installed).unwrap(), fixed);
+        assert!(modules.path().join("vct-rl-reranker/db/0001_a.sql").is_file());
+        assert_eq!(refresh().unwrap(), ManifestRefresh::Current);
+
+        let older = MANIFEST.replace("\"0.3.0\"", "\"0.2.9\"");
+        std::fs::write(&installed, &older).unwrap();
+        assert_eq!(refresh().unwrap(), ManifestRefresh::VersionDiffers);
+        assert_eq!(std::fs::read_to_string(&installed).unwrap(), older, "left to the module update");
     }
 
     #[test]

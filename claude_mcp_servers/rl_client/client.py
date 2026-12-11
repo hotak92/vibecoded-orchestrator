@@ -235,15 +235,25 @@ def resolve_wired_base_url(
          propagated to MCP subprocesses on the default install)
       4. ``None`` → "disabled mode"
     """
+    return resolve_wired_base_url_with_source(hub_rl_server_port)[0]
+
+
+def resolve_wired_base_url_with_source(
+    hub_rl_server_port: Optional[int] = None,
+) -> "tuple[Optional[str], Optional[str]]":
+    """:func:`resolve_wired_base_url` plus WHICH rung chose the URL
+    (``"env RL_SERVER_URL"`` / ``"env RL_SERVER_PORT"`` /
+    ``"hub rl_server_port"`` / ``None``) — what ``rl_doctor`` names when
+    nothing answers at that URL (v0.2.111)."""
     url = os.environ.get("RL_SERVER_URL", "").strip()
     if url:
-        return url.rstrip("/")
+        return url.rstrip("/"), "env RL_SERVER_URL"
     port = os.environ.get("RL_SERVER_PORT", "").strip()
     if port:
-        return f"http://127.0.0.1:{port}"
+        return f"http://127.0.0.1:{port}", "env RL_SERVER_PORT"
     if hub_rl_server_port:
-        return f"http://127.0.0.1:{int(hub_rl_server_port)}"
-    return None
+        return f"http://127.0.0.1:{int(hub_rl_server_port)}", "hub rl_server_port"
+    return None, None
 
 
 class RLClient:

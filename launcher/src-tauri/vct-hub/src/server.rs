@@ -453,6 +453,12 @@ pub async fn start_hub_server() -> Result<u16, String> {
     // /modules/{id}/status. `VCT_HUB_MODULE_HEALTH=0` disables it.
     super::module_health::spawn_module_health_poller(launcher_state.clone());
 
+    // v0.2.111: a running global module container follows the launcher.db
+    // values its manifest env names (`{active_embedding}` — the global
+    // embedding profile the RL reranker must advertise): re-spawned when
+    // they change, checked every minute.
+    super::module_env_follow::spawn_module_env_follow(launcher_state.clone());
+
     // v0.2.103 (owner ruling 2026-10-15): auto-start the container ENGINE
     // this install uses (Docker Desktop / the podman machine or socket)
     // when it is down — the same ONE Python home the session hooks and the

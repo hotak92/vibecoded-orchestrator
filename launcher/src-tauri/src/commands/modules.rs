@@ -2380,10 +2380,6 @@ pub async fn install_module_for_project(
                         }
                     }
                     Err(e) => {
-                        tracing::error!(
-                            "[module_service] start_container_after_install failed (install row stays installed): {}",
-                            e
-                        );
                         // NEW-3.C (2026-05-28): persist the error to
                         // module_installs.last_error so the GUI tile renders a
                         // clear failure state instead of "installed but no
@@ -2414,20 +2410,16 @@ pub async fn install_module_for_project(
                         // (Reinstall / auto-retry) instead of stranding the
                         // row in a half-state that only manual GUI clicks
                         // can recover from.
-                        if is_global {
-                            let _ = db.set_global_module_status(
-                                &module_id,
-                                ModuleStatus::Error,
-                                Some(e.clone()),
-                            );
-                        } else {
-                            let _ = db.set_module_status(
-                                &project_id,
-                                &module_id,
-                                ModuleStatus::Error,
-                                Some(e.clone()),
-                            );
-                        }
+                        // v0.2.111: the status flip, the audit row and the
+                        // log line are ONE recorder, shared with the
+                        // run_install failure below.
+                        let _ = crate::commands::registry_module_retirement::record_install_step_failure(
+                            &db,
+                            crate::commands::registry_module_retirement::InstallStep::ContainerStart,
+                            if is_global { None } else { Some(project_id.as_str()) },
+                            &module_id,
+                            e,
+                        );
                         let _ = app.emit(
                             "module://container-start-failed",
                             serde_json::json!({
@@ -2435,15 +2427,6 @@ pub async fn install_module_for_project(
                                 "module_id": module_id,
                                 "scope": if is_global { "global" } else { "per_project" },
                                 "error": e,
-                            }),
-                        );
-                        let _ = db.audit(
-                            "module_container_start_failed",
-                            if is_global { None } else { Some(&project_id) },
-                            Some(&module_id),
-                            &serde_json::json!({
-                                "error": e,
-                                "scope": if is_global { "global" } else { "per_project" },
                             }),
                         );
                     }
@@ -2503,20 +2486,15 @@ pub async fn install_module_for_project(
             }
         }
         Err(e) => {
-            if is_global {
-                db.set_global_module_status(
-                    &module_id,
-                    ModuleStatus::Error,
-                    Some(e.clone()),
-                )?;
-            } else {
-                db.set_module_status(
-                    &project_id,
-                    &module_id,
-                    ModuleStatus::Error,
-                    Some(e.clone()),
-                )?;
-            }
+            // v0.2.111: LOGGED (step + error), then the row flipped to error
+            // — a failed build used to reach only the toast.
+            crate::commands::registry_module_retirement::record_install_step_failure(
+                &db,
+                crate::commands::registry_module_retirement::InstallStep::RunInstall,
+                if is_global { None } else { Some(project_id.as_str()) },
+                &module_id,
+                &e,
+            )?;
             let _ = app.emit(
                 "module://install-complete",
                 serde_json::json!({

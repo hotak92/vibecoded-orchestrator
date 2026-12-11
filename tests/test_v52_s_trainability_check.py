@@ -76,14 +76,17 @@ def _make_synthetic_db(
         CREATE TABLE rl_events (
           id INTEGER PRIMARY KEY,
           event_type TEXT NOT NULL,
+          task_id TEXT NOT NULL,
           payload_json TEXT NOT NULL,
           created_at INTEGER NOT NULL
         )
         """
     )
 
-    # Build retrievals + matching answers in a coordinated way.
-    # `paired` of the retrievals get an answer event with the same task_id.
+    # Build retrievals + matching citations in a coordinated way: `paired` of
+    # the retrievals get a citation event with the same task_id — the event
+    # the telemetry writer emits (v0.2.111; the checker used to look for an
+    # `answer` event no writer emits, and read 0% on every real corpus).
     # Each retrieval carries `nodes_per_retrieval = n_emb_total / retrievals`
     # nodes; we distribute `n_emb_present` of them with `n_emb`.
     nodes_per_retrieval = max(1, n_emb_total // max(1, retrievals))
@@ -94,7 +97,7 @@ def _make_synthetic_db(
 
     nodes_placed = 0
     embs_placed = 0
-    rows: list[tuple[str, str, int]] = []
+    rows: list[tuple[str, str, str, int]] = []
     for i in range(retrievals):
         task_id = f"task_{i}"
         cohort_dim = 1024 if i < dominant_count else 2048
@@ -121,14 +124,15 @@ def _make_synthetic_db(
         if i < query_emb_present:
             payload["query_emb"] = [0.5, 0.5, 0.5]
 
-        rows.append(("retrieval", json.dumps(payload), i * 1000))
+        rows.append(("retrieval", task_id, json.dumps(payload), i * 1000))
 
         if i < paired:
-            ans_payload = {"task_id": task_id, "answer_text": "stub"}
-            rows.append(("answer", json.dumps(ans_payload), i * 1000 + 500))
+            cit_payload = {"task_id": task_id, "citations": {"n_0": True}}
+            rows.append(("citation", task_id, json.dumps(cit_payload), i * 1000 + 500))
 
     conn.executemany(
-        "INSERT INTO rl_events (event_type, payload_json, created_at) VALUES (?, ?, ?)",
+        "INSERT INTO rl_events (event_type, task_id, payload_json, created_at) "
+        "VALUES (?, ?, ?, ?)",
         rows,
     )
     conn.commit()
@@ -206,7 +210,7 @@ def test_nemb_presence_counts_the_emb_field_post_dedup(tmp_path):
     conn = sqlite3.connect(db)
     conn.execute(
         "CREATE TABLE rl_events (id INTEGER PRIMARY KEY, event_type TEXT, "
-        "payload_json TEXT, created_at INTEGER)"
+        "task_id TEXT, payload_json TEXT, created_at INTEGER)"
     )
     rows = []
     for i in range(10):
@@ -219,10 +223,11 @@ def test_nemb_presence_counts_the_emb_field_post_dedup(tmp_path):
             "query_emb": [0.5, 0.5, 0.5],
             "nodes": [{"title": f"n{i}", "emb": [0.1, 0.2, 0.3]}],
         }
-        rows.append(("retrieval", json.dumps(payload), i * 1000))
-        rows.append(("answer", json.dumps({"task_id": f"t{i}"}), i * 1000 + 500))
+        rows.append(("retrieval", f"t{i}", json.dumps(payload), i * 1000))
+        rows.append(("citation", f"t{i}", json.dumps({"task_id": f"t{i}"}), i * 1000 + 500))
     conn.executemany(
-        "INSERT INTO rl_events (event_type, payload_json, created_at) VALUES (?, ?, ?)",
+        "INSERT INTO rl_events (event_type, task_id, payload_json, created_at) "
+        "VALUES (?, ?, ?, ?)",
         rows,
     )
     conn.commit()
@@ -232,6 +237,61 @@ def test_nemb_presence_counts_the_emb_field_post_dedup(tmp_path):
     # 100% of nodes carry the vector under `emb` → presence must be 1.0.
     assert verdict["metrics"]["n_emb_presence"]["observed"] == pytest.approx(1.0)
     assert verdict["metrics"]["n_emb_presence"]["passed"] is True
+
+
+def test_pairs_what_the_telemetry_writer_actually_writes(tmp_path, monkeypatch):
+    """v0.2.111: the checker pairs on the envelopes the REAL writer posts.
+
+    The writer's retrieval and citation envelopes for one task are stored the
+    way the hub stores them (``event_type`` + ``task_id`` columns + the
+    verbatim ``payload_json``); the checker must see that task as paired.
+    Before the fix it looked for an ``answer`` event and read 0%.
+    """
+    from claude_mcp_servers.rl_client import telemetry_writer as tw
+    from claude_mcp_servers.rl_client.telemetry_writer import RLTelemetryWriter
+
+    monkeypatch.delenv(tw._LOCAL_OPT_OUT_ENV, raising=False)
+    monkeypatch.delenv(tw._LOCAL_OPT_OUT_ENV_GLOBAL, raising=False)
+    posted: list[dict] = []
+
+    def _post(envelope, timeout: float = 2.0) -> bool:
+        posted.append(envelope)
+        return True
+
+    writer = RLTelemetryWriter(
+        project="sample-project",
+        embedding_source="qwen3",
+        embedding_dim=3,
+        embedding_model="qwen3-embedding:0.6b",
+        hub_post_fn=_post,
+    )
+    # Retention housekeeping talks to the hub; not what this test is about.
+    monkeypatch.setattr(writer, "_maybe_prune_rl_events", lambda: None)
+    writer.log_retrieval(
+        task_id="t-real",
+        task_type="kg_search",
+        query="how does x work",
+        query_emb=[0.5, 0.5, 0.5],
+        nodes=[{"title": "N0", "score": 0.9, "emb": [0.1, 0.2, 0.3]}],
+    )
+    writer.log_citations(task_id="t-real", task_type="kg_search", citations={"N0": True})
+    assert [e["event_type"] for e in posted] == ["retrieval", "citation"], posted
+
+    db = tmp_path / "launcher.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE rl_events (id INTEGER PRIMARY KEY, event_type TEXT NOT NULL, "
+        "task_id TEXT NOT NULL, payload_json TEXT NOT NULL)"
+    )
+    conn.executemany(
+        "INSERT INTO rl_events (event_type, task_id, payload_json) VALUES (?, ?, ?)",
+        [(e["event_type"], e["task_id"], e["payload_json"]) for e in posted],
+    )
+    conn.commit()
+    conn.close()
+
+    _code, verdict = _run_script(db)
+    assert verdict["metrics"]["citation_pair_rate"]["observed"] == pytest.approx(1.0), verdict
 
 
 def test_script_handles_missing_db(tmp_path):

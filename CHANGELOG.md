@@ -47,6 +47,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The RL reranker can now be reached.** The hub told every project the machine-wide reranker
+  listened on port 11443, while its container was published on 11450, so not one search was ever
+  reranked (each was counted as a fallback). There is now one port, 11450: the hub's answer, the
+  launcher's fine-tune path, the health check and the published port all come from the same value,
+  and an existing reranker container — already on 11450 — works after the normal update with nothing
+  to do.
+- **The RL reranker works in your embedding profile.** Its container was started without the
+  embedding profile, reported the placeholder space `legacy`, and every search refused it. It now
+  starts with the one global profile (qwen3, arctic, …) and is restarted by the hub within a minute
+  when you change the profile in Preferences. An installed module's manifest now follows the
+  orchestrator's own copy when the module version is unchanged, so this reaches an existing install
+  at the launcher's restart after the update.
+- **A failed module install is written to the log.** A failed image build or container start used to
+  show only a toast; the launcher log now records the module, the failing step and the error (for a
+  build, the engine's exit code and the end of its error output).
+- **The RL corpus check reads the events that are actually written.** `scripts/trainability_check.py`
+  looked for an `answer` event no writer emits and so reported 0% paired queries on every real corpus;
+  it now pairs each retrieval with its `citation` event. The event names have one home
+  (`vco_lib/rl_event_types.py`) shared by the writer, the trainers and the checker.
+- **`rl_doctor` says why reranking is off.** It now tells apart a port nothing answers on (naming the
+  URL and the setting that chose it), a container in another embedding space (a `legacy` one was
+  started without a profile) and a container that answers correctly but has no trained model yet.
 - **Ollama health now means “can embed”, not merely “is running”.** A bounded real embedding probe
   detects a crashed or wedged model runner, a missing or busy model, and an NVIDIA driver/library
   mismatch. When a query fails, VCO records a heal request for the hub; the hub and a detached

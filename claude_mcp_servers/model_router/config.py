@@ -391,7 +391,7 @@ LAST_PORT_BASENAME = "model-gateway.last-port"
 #: 11439 legacy RL server (``RL_SERVER_URL``, ``weaviate_mcp/server.py``)
 #: 11440 code-embedding service (``vco_lib.code_embed_image.DEFAULT_PORT``)
 #: 11442 orchestrator-root RL (``ORCHESTRATOR_ROOT_RL_PORT``, Rust)
-#: 11443 global RL (``GLOBAL_RL_PORT``, Rust)
+#: 11450 global RL (``GLOBAL_RL_PORT``, Rust; the RL module container)
 #: ===== ==================================================================
 #:
 #: A fallback that lands on a reserved port either loses the race to that
