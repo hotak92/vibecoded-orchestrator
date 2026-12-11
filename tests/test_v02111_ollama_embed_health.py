@@ -488,6 +488,22 @@ def _stub_python(tmp_path: Path) -> tuple[Path, Path]:
     return stub, out
 
 
+def _stub_probe_module(tmp_path: Path) -> tuple[str, dict, Path]:
+    """Cross-platform stand-in for the probe: the REAL interpreter runs a fake
+    ``vco_lib.ollama_pull`` (first on PYTHONPATH) that records its argv, so the
+    .ps1 hook's spawn is exercised on Windows too (H1 was a Windows-only bug)."""
+    out = tmp_path / "spawned.txt"
+    pkg = tmp_path / "stubroot" / "vco_lib"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "ollama_pull.py").write_text(
+        "import sys\n"
+        f"open({str(out)!r}, 'w').write('\\n'.join(['-m', 'vco_lib.ollama_pull', *sys.argv[1:]]) + '\\n')\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(tmp_path / "stubroot")}
+    return sys.executable, env, out
+
+
 def _wait_for(path: Path, timeout_s: float = 20.0) -> str:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -500,7 +516,7 @@ def _wait_for(path: Path, timeout_s: float = 20.0) -> str:
 _PROBE_ARGV = "-m\nvco_lib.ollama_pull\nollama-health\n--json\n"
 
 
-@pytest.mark.skipif(not shutil.which("pwsh") or os.name == "nt", reason="needs POSIX pwsh")
+@pytest.mark.skipif(not shutil.which("pwsh"), reason="needs pwsh")
 def test_ps1_session_start_tail_really_spawns_the_probe_on_the_resolved_path(tmp_path):
     """H1: run the hook's tail (the resolved-runtime path, where nothing above
     has loaded _lib/resolve-powershell.ps1) under pwsh with a stub $RunPy."""
@@ -510,12 +526,13 @@ def test_ps1_session_start_tail_really_spawns_the_probe_on_the_resolved_path(tmp
     tail = _hook_tail(hooks / "ensure-containers.ps1",
                       "# v0.2.111: /api/tags can stay green",
                       "if ($started -gt 0)")
-    stub, out = _stub_python(tmp_path)
+    stub, env, out = _stub_probe_module(tmp_path)
     script = tmp_path / "tail.ps1"
     script.write_text(
         f"$ScriptDir = '{hooks}'\n$RunPy = '{stub}'\n$RepoRoot = '{tmp_path}'\n" + tail
     )
-    env = {**os.environ, "VCT_STATE_DIR": str(tmp_path / "vct"), "HOME": str(tmp_path)}
+    env.update({"VCT_STATE_DIR": str(tmp_path / "vct"), "HOME": str(tmp_path),
+                "USERPROFILE": str(tmp_path)})
     proc = subprocess.run(
         [shutil.which("pwsh") or "pwsh", *PWSH_BASE_FLAGS, "-NonInteractive", "-File",
          str(script)],
