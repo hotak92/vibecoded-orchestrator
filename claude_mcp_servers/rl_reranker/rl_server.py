@@ -77,6 +77,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     import aiohttp
 
 try:
@@ -94,9 +96,17 @@ from vco_lib.rl_weights_ownership import classify as classify_weights_owner
 
 from .bundled_weights import BundledWeights, resolve_bundled_weights
 from .online_learning import DEFAULT_CONFIG, OnlineConfig, ProjectLearner, compute_round
+from .ranking_metrics import global_weights_refusal
 from .retrieval_rl import RetrievalRL
 from rl_client.rl_logger import RLDataLogger, default_rl_log_path
-from .rl_model import N_ENTITY_TYPES, RLModel, linked_slots_masked
+from .rl_model import (
+    DEFAULT_NEW_ARCH,
+    N_ENTITY_TYPES,
+    VALID_ARCHS,
+    RLModel,
+    checkpoint_arch,
+    linked_slots_masked,
+)
 from rl_client.rerank_wire import RERANK_PROTOCOL_VERSION, sanitize_project_id
 
 logger = logging.getLogger(__name__)
@@ -391,20 +401,23 @@ def _sanitize_embedder_name(name: str) -> str:
 
 
 def _resolve_arch_version() -> str:
-    """Return the RLModel architecture version to instantiate.
+    """Return the architecture of every NEW network this server creates.
 
-    Default is "v2" (the transformer-tail rewrite landed 2026-05-22).
-    Set RL_ARCH_VERSION=v1 to roll back to the v0.1.x snapshot in
-    rl_model_v1.py — testing/comparison only, not a supported production
-    path. Any value other than "v1" / "v2" is a hard error so typos don't
-    silently load the wrong network.
+    Default ``rl_model.DEFAULT_NEW_ARCH`` ("v2r": the transformer tail plus
+    the cosine residual, which starts as exact cosine — owner ruling
+    2026-11-12, method fix 2026-12-11). An EXISTING checkpoint always loads
+    with its own architecture (``rl_model.checkpoint_arch``), so a project
+    trained before keeps its model. ``RL_ARCH_VERSION=v2`` / ``v1`` create
+    the older networks (comparison only). Any other value is a hard error so
+    typos don't silently load the wrong network.
     """
-    v = os.environ.get("RL_ARCH_VERSION", "v2").strip().lower()
-    if v not in ("v1", "v2"):
+    v = os.environ.get("RL_ARCH_VERSION", DEFAULT_NEW_ARCH).strip().lower()
+    if v not in ("v1", "v2", "v2r"):
         raise ValueError(
-            f"Unknown RL_ARCH_VERSION={v!r}. Allowed: 'v1' (legacy snapshot) "
-            f"or 'v2' (default, transformer-tail)."
+            f"Unknown RL_ARCH_VERSION={v!r}. Allowed: 'v2r' (default: transformer tail + "
+            "cosine residual), 'v2' (transformer tail) or 'v1' (legacy snapshot)."
         )
+    assert v in VALID_ARCHS
     return v
 
 
@@ -704,12 +717,39 @@ class _HubClient:
             List of raw hub row dicts (each carries ``payload_json`` +
             denormalized columns), ascending by ``(ts_ms, id)``.
         """
-        await self._maybe_refresh_token()
         collected: list[dict] = []
+        async for page in self.iter_rl_event_pages(
+            project_id, event_type=event_type, since_ms=since_ms, until_ms=until_ms,
+            page_limit=page_limit, max_events=max_events,
+        ):
+            collected.extend(page)
+        collected.reverse()
+        return collected
+
+    async def iter_rl_event_pages(
+        self,
+        project_id: str,
+        *,
+        event_type: "str | None" = None,
+        since_ms: "int | None" = None,
+        until_ms: "int | None" = None,
+        page_limit: int = 200,
+        max_events: "int | None" = None,
+    ) -> "AsyncIterator[list[dict]]":
+        """The pages of :meth:`list_rl_events`, NEWEST FIRST, one at a time.
+
+        The streaming training reader (``hub_event_loader.stream_training_queries``)
+        consumes a page and drops it before the next is fetched, so a load's
+        memory does not grow with the window. Same route, keyset cursor,
+        ``max_events`` cut (the last page is trimmed) and soft-fail as
+        :meth:`list_rl_events` (an error ends the iteration, logged).
+        """
+        await self._maybe_refresh_token()
         cursor: "tuple[int, int] | None" = None
         per_page = max(1, min(int(page_limit), 10_000))
         if max_events is not None and max_events <= 0:
-            return []
+            return
+        seen = 0
         try:
             session = await self._ensure_session()
             base = (
@@ -731,9 +771,8 @@ class _HubClient:
                 ) as resp:
                     if resp.status != 200:
                         logger.warning(
-                            "_HubClient.list_rl_events(%s): status=%d (returning %d "
-                            "collected so far)",
-                            log_safe(project_id), resp.status, len(collected),
+                            "_HubClient.list_rl_events(%s): status=%d (stopping after %d "
+                            "rows)", log_safe(project_id), resp.status, seen,
                         )
                         break
                     body = await resp.json()
@@ -747,20 +786,19 @@ class _HubClient:
                     # A page that does not move past the cursor (a hub that
                     # ignores it): keep nothing from it and stop, never loop.
                     break
-                collected.extend(rows)
-                if max_events is not None and len(collected) >= max_events:
-                    del collected[max_events:]
+                if max_events is not None and seen + len(rows) >= max_events:
+                    yield rows[: max_events - seen]
                     break
+                seen += len(rows)
+                yield rows
                 if keyset is None:
                     break  # no usable keyset on this page — cannot page further
                 cursor = keyset
         except Exception as exc:
             logger.debug(
-                "_HubClient.list_rl_events(%s) soft-failed: %s (returning %d collected)",
-                log_safe(project_id), exc, len(collected),
+                "_HubClient.list_rl_events(%s) soft-failed: %s (after %d rows)",
+                log_safe(project_id), exc, seen,
             )
-        collected.reverse()
-        return collected
 
     async def close(self) -> None:
         """Close the underlying aiohttp session. Idempotent."""
@@ -1140,7 +1178,7 @@ class RLServer:
         rl_model = RLModel.load_or_create(
             state_path=state_path,
             emb_dim=rl_emb_dim,
-            arch_version=rl_arch_version,
+            arch_version=checkpoint_arch(state_path, rl_arch_version),
             device=rl_device,
             embedding_source=active_emb_source,  # v0.2.7 — enables R4 cross-source check
         )
@@ -1427,9 +1465,26 @@ class RLServer:
             else:
                 candidate_files = []
                 self._routing_counters["project_head_superseded_by_bundled"] += 1
+        cosine_start = False
         if candidate_files:
             target_path = candidate_files[-1]
             is_fallback = False
+        elif self._base_is_untrained():
+            # No per-project weights and nothing trained to start from (no
+            # bundled weights, an untrained base): the project starts from a
+            # FRESH network of the default architecture — the cosine residual,
+            # which ranks exactly like plain cosine (owner ruling 2026-11-12,
+            # "exact-cosine start"). A clone of an untrained base would start
+            # from a random ranking instead.
+            target_path = project_state_dir / _build_weights_filename(self._rl_model_tag, "")
+            is_fallback = True
+            cosine_start = True
+            self._routing_counters["base_fallback_no_weights"] += 1
+            logger.info(
+                "routing: no_project_head_cosine_start project_id=%s source=%s (no trained "
+                "weights to start from); a fresh %s network ranks exactly like cosine",
+                log_safe(project_id), source, self._rl_arch_version,
+            )
         else:
             # No per-project weights yet → fall back to the base model.
             # We load_or_create FROM the base state_path; load_or_create
@@ -1453,11 +1508,11 @@ class RLServer:
                 new_model = RLModel.load_or_create(
                     state_path=target_path,
                     emb_dim=self._rl_emb_dim,
-                    arch_version=self._rl_arch_version,
+                    arch_version=checkpoint_arch(target_path, self._rl_arch_version),
                     device=self._rl_device_spec,
                     embedding_source=source,
                 )
-            if is_fallback:
+            if is_fallback and not cosine_start:
                 # Started from the base checkpoint: train and save under the
                 # project's own dir, never over the base file.
                 target_path = project_state_dir / _build_weights_filename(
@@ -2012,7 +2067,7 @@ class RLServer:
             new_model = RLModel.load_or_create(
                 state_path=target,
                 emb_dim=self._rl_emb_dim,
-                arch_version=self._rl_arch_version,
+                arch_version=checkpoint_arch(target, self._rl_arch_version),
                 device=self._rl_device_spec,
                 embedding_source=self._active_emb_source,
             )
@@ -2588,7 +2643,7 @@ class RLServer:
             new_model = RLModel.load_or_create(
                 state_path=weights,
                 emb_dim=self._rl_emb_dim,
-                arch_version=self._rl_arch_version,
+                arch_version=checkpoint_arch(weights, self._rl_arch_version),
                 device=self._rl_device_spec,
                 embedding_source=self._active_emb_source,  # R4 cross-source guard
             )
@@ -2739,7 +2794,7 @@ class RLServer:
             new_model = RLModel.load_or_create(
                 state_path=project_path,
                 emb_dim=self._rl_emb_dim,
-                arch_version=self._rl_arch_version,
+                arch_version=checkpoint_arch(project_path, self._rl_arch_version),
                 device=self._rl_device_spec,
                 embedding_source=self._active_emb_source,  # R4 cross-source guard
             )
@@ -2958,8 +3013,45 @@ class RLServer:
             payload["result_weights_path"] = job.result_weights_path
         return web.json_response(payload)
 
+    def _base_is_untrained(self) -> bool:
+        """Whether the base model carries nothing learned: no bundled weights
+        for this profile, and the base checkpoint neither starts from a
+        release nor was trained on this machine (a random initialisation)."""
+        if self._bundled_weights is not None:
+            return False
+        base = getattr(self._rl, "_rl_model", None)
+        if base is None:
+            return True
+        return (not _model_base_version(base)
+                and int(getattr(base, "local_train_steps", 0) or 0) == 0)
+
+    def _global_retrain_refusal(self) -> "str | None":
+        """Why this server must not train GLOBAL weights, or ``None``.
+
+        Owner ruling 2026-11-12 (``ranking_metrics.global_weights_refusal``):
+        global weights need training data from at least
+        ``ranking_metrics.MIN_GLOBAL_USERS`` distinct users AND a passing
+        leave-one-USER-out evaluation. This server reads ONE launcher
+        database through ONE hub — every project in it is the same user's —
+        and runs no such evaluation, so it always refuses: global weights
+        are built offline from volunteer exports
+        (``training/transfer.py louo`` + ``training/shard_trainer.py ship``).
+        Per-project training (``/finetune``, online learning) is unaffected.
+        """
+        why = global_weights_refusal(["this machine"], None)
+        if why is None:  # pragma: no cover — one user can never pass
+            return None
+        return (f"{why} (this server reads one machine's launcher database, i.e. one user's "
+                "data, and runs no leave-one-user-out evaluation; global weights are built "
+                "offline from several users' exports: training/transfer.py louo, then "
+                "training/shard_trainer.py ship)")
+
     async def _global_retrain(self, request: web.Request) -> web.Response:
         """Train the global RLModel from multiple projects' event logs.
+
+        Refused with 409 (``_global_retrain_refusal``) after the body is
+        validated: the owner's multi-user / leave-one-user-out precondition
+        for global weights cannot be met by one machine's data.
 
         Body JSON (v0.2.11 — DB-only):
           mode:         "online" | "offline"
@@ -3051,6 +3143,16 @@ class RLServer:
                 return web.json_response(
                     {"ok": False, "error": "days must be an integer"}, status=400
                 )
+
+        # Owner ruling 2026-11-12: no global weights until data from many
+        # users exists, evaluated leave-one-USER-out. A well-formed request
+        # that this server cannot honour gets 409 with the reason.
+        refusal = self._global_retrain_refusal()
+        if refusal is not None:
+            return web.json_response(
+                {"ok": False, "error": "global_weights_refused", "detail": refusal},
+                status=409,
+            )
 
         # Global weights path is per-source. /global/retrain reads from
         # and writes to the SAME file; concurrent retrain runs would
@@ -3308,12 +3410,14 @@ class RLServer:
         used before is gone).
         """
         try:
-            from .offline_trainer import (
-                pair_events as _pair_events,
-                queries_from_pairs as _queries_from_pairs,
-                load_training_events as _load_training_events,
-            )
+            from .hub_event_loader import stream_training_queries as _stream_queries
             from .online_learning import VectorStore as _VectorStore, fit as _fit
+
+            # The owner's precondition for global weights, at every entry
+            # point (the HTTP handler refuses earlier with 409).
+            refusal = self._global_retrain_refusal()
+            if refusal is not None:
+                raise RuntimeError(refusal)
 
             if self._hub_client is None:
                 raise RuntimeError(
@@ -3345,22 +3449,24 @@ class RLServer:
                 message=f"Reading {len(project_ids)} project(s) from DB…",
             )
 
-            def _fetch_pairs(pid: str) -> "list[tuple[dict, dict]]":
-                """Fetch one project's events from the hub → paired."""
-                evs = _load_training_events(
-                    self._hub_client,
-                    pid,
-                    filter_embedding_source=self._active_emb_source,
-                    since_ms=since_ms,
+            store = _VectorStore(self._rl_emb_dim)
+
+            def _fetch_queries(pid: str) -> "list[Any]":
+                """One project's training queries, streamed from the hub into
+                the shared ``store`` (``hub_event_loader.stream_training_queries``:
+                the training window, memory-bounded)."""
+                queries, _stats = _stream_queries(
+                    self._hub_client, pid, store=store, profile=self._rl_model_tag,
+                    filter_embedding_source=self._active_emb_source, since_ms=since_ms,
                 )
-                return _pair_events(evs)
+                return queries
 
             # Load the global model once (both modes resume-from / write-to it).
             await self._update_job(job_id, percent=15, message="Loading global model…")
             gm = RLModel.load_or_create(
                 state_path=global_path,
                 emb_dim=self._rl_emb_dim,
-                arch_version=self._rl_arch_version,
+                arch_version=checkpoint_arch(global_path, self._rl_arch_version),
                 device=self._rl_device_spec,
                 embedding_source=self._active_emb_source,  # R4 cross-source guard
             )
@@ -3368,31 +3474,29 @@ class RLServer:
             total_pairs = 0
             cfg = self._online_cfg
 
-            def _train(pairs: "list[tuple[dict, dict]]", *, epochs: int, shuffle: bool) -> int:
-                store = _VectorStore(self._rl_emb_dim)
-                queries = _queries_from_pairs(pairs, store, profile=self._rl_model_tag)
+            def _train(queries: "list[Any]", *, epochs: int, shuffle: bool) -> int:
                 return _fit(gm, queries, store, profile=self._rl_model_tag, epochs=epochs,
                             batch_queries=cfg.batch_queries, lr=cfg.lr, seed=cfg.seed,
                             shuffle=shuffle, loss=cfg.loss)
 
             if mode == "offline":
-                # Aggregate every project's pairs, then run a few epochs over
+                # Aggregate every project's queries, then run a few epochs over
                 # the union, same target math as the per-project path.
-                all_pairs: "list[tuple[dict, dict]]" = []
+                all_q: "list[Any]" = []
                 for idx, pid in enumerate(project_ids):
                     await self._update_job(
                         job_id,
                         percent=20 + int(20 * idx / max(1, len(project_ids))),
                         message=f"Reading project {idx+1}/{len(project_ids)}…",
                     )
-                    all_pairs.extend(await asyncio.to_thread(_fetch_pairs, pid))
-                total_pairs = len(all_pairs)
+                    all_q.extend(await asyncio.to_thread(_fetch_queries, pid))
+                total_pairs = len(all_q)
                 await self._update_job(
                     job_id, percent=40,
                     message=f"Training on {total_pairs} pairs ({len(project_ids)} projects)…",
                 )
                 # 3 epochs over the aggregated corpus.
-                await asyncio.to_thread(lambda: _train(all_pairs, epochs=3, shuffle=True))
+                await asyncio.to_thread(lambda: _train(all_q, epochs=3, shuffle=True))
             else:  # mode == "online"
                 for idx, pid in enumerate(project_ids):
                     await self._update_job(
@@ -3400,11 +3504,10 @@ class RLServer:
                         percent=20 + int(70 * idx / max(1, len(project_ids))),
                         message=f"Replaying project {idx+1}/{len(project_ids)}…",
                     )
-                    pairs = await asyncio.to_thread(_fetch_pairs, pid)
-                    total_pairs += len(pairs)
-                    pairs.sort(key=lambda pr: int(pr[0].get("ts_ms") or 0))
+                    qs = await asyncio.to_thread(_fetch_queries, pid)  # oldest first
+                    total_pairs += len(qs)
                     await asyncio.to_thread(
-                        lambda p=pairs: _train(p, epochs=1, shuffle=False))
+                        lambda q=qs: _train(q, epochs=1, shuffle=False))
 
             await asyncio.to_thread(gm.save)
             logger.info(

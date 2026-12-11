@@ -23,11 +23,21 @@ Definitions (per query = one retrieval with its citation):
   cosine the model sees as an input);
 * ties keep the logged order (stable sort), for every ranker alike.
 
-Unlock bar (owner ruling 2026-11-11): relative NDCG@10 gain over cosine of at
-least +2% on BOTH hold-outs (a later time window and a project not seen in
-training), and no project worse than cosine. A project with fewer than
-``min_project_queries`` evaluated queries is reported but not judged (too few
-queries to tell a regression from noise).
+Unlock bar (owner rulings 2026-11-11 / 2026-11-12), BOTH legs on EVERY
+required split — the time hold-out (a later window, after a purge gap), the
+project hold-out (projects never trained on) and every judged project row of
+each: relative NDCG@10 gain over cosine of at least +2% AND the MRR@10 of the
+literally cited node not below cosine's (the second leg is what stops a
+model that ranks generic, "central" nodes first: that raises the
+answer-cosine NDCG and buries the node the answer named). A project with
+fewer than ``min_project_queries`` evaluated queries (``MIN_PROJECT_CITED_QUERIES``
+citing ones for the MRR leg) is reported but not judged (too few queries to
+tell a regression from noise). A whole split is judged only from the serving
+gate's own minimums on: ``MIN_SPLIT_QUERIES`` (300) evaluated queries and
+``MIN_SPLIT_CITED_QUERIES`` (50) citing ones; a smaller split fails, it is
+never waved through (an MRR mean over a handful of citations is noise).
+Before 2026-12-11 the decision read NDCG only (review
+RL-TRAINING-METHOD-REVIEW-KIMI-2026-12-11 finding 1).
 """
 from __future__ import annotations
 
@@ -39,8 +49,12 @@ import numpy as np
 # per-project serving gate (``online_learning``); re-exported here so every
 # report keeps reading them from this module.
 from ..ranking_metrics import (  # noqa: F401 — re-exported API
+    GATE_MIN_CITED_QUERIES,
+    GATE_MIN_QUERIES,
     K as K,
+    MIN_GLOBAL_USERS as MIN_GLOBAL_USERS,
     UNLOCK_MIN_REL_GAIN as UNLOCK_MIN_REL_GAIN,
+    global_weights_refusal as global_weights_refusal,
     QueryMetrics as QueryMetrics,
     _order as _order,
     dcg_at_k as dcg_at_k,
@@ -53,6 +67,15 @@ from ..ranking_metrics import (  # noqa: F401 — re-exported API
 
 #: Projects with fewer evaluated queries than this are reported, not judged.
 MIN_PROJECT_QUERIES = 100
+#: The MRR leg of a project row is judged from this many citing queries on
+#: (the serving gate's own minimum: below it a mean MRR difference is noise).
+MIN_PROJECT_CITED_QUERIES = GATE_MIN_CITED_QUERIES
+#: A required split (time hold-out, project hold-out) passes only with at
+#: least this many evaluated queries and this many citing ones: the serving
+#: gate's minimums, applied offline too (coordinator 2026-12-11: report a
+#: shortfall, never lower the minimum).
+MIN_SPLIT_QUERIES = GATE_MIN_QUERIES
+MIN_SPLIT_CITED_QUERIES = GATE_MIN_CITED_QUERIES
 
 
 def bootstrap_rel_gain_ci(
@@ -131,13 +154,20 @@ def evaluate_split(
             ok = ~np.isnan(e.ndcg)
             report["other_baselines_ndcg"][name] = round(float(e.ndcg[ok].mean()), 5) if ok.any() else None
     per_project = {}
+    per_project_mrr = {}
     for p in np.unique(project):
         sel = project == p
-        row = _summ(m, b, sel)["ndcg"]
+        summ = _summ(m, b, sel)
+        row = summ["ndcg"]
         row["judged"] = row["n_queries"] >= min_project_queries
         row["worse_than_cosine"] = bool(row["judged"] and row["model"] < row["cosine"])
         per_project[project_names[int(p)]] = row
+        mrow = summ["mrr"]
+        mrow["judged"] = mrow["n_queries"] >= MIN_PROJECT_CITED_QUERIES
+        mrow["worse_than_cosine"] = bool(mrow["judged"] and mrow["model"] < mrow["cosine"])
+        per_project_mrr[project_names[int(p)]] = mrow
     report["per_project_ndcg"] = per_project
+    report["per_project_mrr"] = per_project_mrr
     per_task = {}
     for t in np.unique(task_type):
         sel = task_type == t
@@ -146,33 +176,75 @@ def evaluate_split(
     return report
 
 
+def split_bar_reasons(name: str, rep: dict[str, Any], *,
+                      min_rel_gain: float = UNLOCK_MIN_REL_GAIN) -> list[str]:
+    """Why one split's report misses the bar (empty = it clears both legs):
+    the overall NDCG gain, the overall cited-node MRR, and every judged
+    project row of each."""
+    reasons: list[str] = []
+    k = rep["k"]
+    n = int(rep.get("n_queries") or 0)
+    if n < MIN_SPLIT_QUERIES:
+        reasons.append(f"{name}: only {n} evaluated queries; a split is judged from "
+                       f"{MIN_SPLIT_QUERIES} on")
+    g = rep["overall"]["ndcg"]["rel_gain"]
+    if g is None or not np.isfinite(g) or g < min_rel_gain:
+        reasons.append(
+            f"{name}: NDCG@{k} relative gain {g if g is None else round(100 * g, 2)}% "
+            f"< required {round(100 * min_rel_gain, 2)}%"
+        )
+    mrr = rep["overall"]["mrr"]
+    if (mrr["n_queries"] or 0) < MIN_SPLIT_CITED_QUERIES:
+        reasons.append(f"{name}: only {mrr['n_queries'] or 0} queries cite a node; the "
+                       f"cited-node MRR@{k} leg is judged from {MIN_SPLIT_CITED_QUERIES} on")
+    elif mrr["model"] < mrr["cosine"]:
+        reasons.append(f"{name}: cited-node MRR@{k} {mrr['model']:.4f} below cosine's "
+                       f"{mrr['cosine']:.4f} ({mrr['n_queries']} citing queries)")
+    for proj, row in rep["per_project_ndcg"].items():
+        if row["worse_than_cosine"]:
+            reasons.append(
+                f"{name}: project {proj} NDCG@{k} worse than cosine "
+                f"({row['model']:.4f} < {row['cosine']:.4f}, {row['n_queries']} queries)"
+            )
+    if "per_project_mrr" not in rep:
+        reasons.append(f"{name}: the report has no per-project cited-node MRR rows (made "
+                       "before the MRR leg was enforced); evaluate again")
+    for proj, row in (rep.get("per_project_mrr") or {}).items():
+        if row["worse_than_cosine"]:
+            reasons.append(
+                f"{name}: project {proj} cited-node MRR@{k} worse than cosine "
+                f"({row['model']:.4f} < {row['cosine']:.4f}, {row['n_queries']} citing queries)"
+            )
+    return reasons
+
+
 def ship_decision(
     time_report: dict[str, Any],
-    project_report: dict[str, Any],
+    project_report: Optional[dict[str, Any]],
     *,
     min_rel_gain: float = UNLOCK_MIN_REL_GAIN,
 ) -> dict[str, Any]:
-    """Apply the unlock bar to one profile's two hold-out reports."""
-    reasons: list[str] = []
-    for name, rep in (("time hold-out", time_report), ("project hold-out", project_report)):
-        g = rep["overall"]["ndcg"]["rel_gain"]
-        if g is None or not np.isfinite(g) or g < min_rel_gain:
-            reasons.append(
-                f"{name}: NDCG@{rep['k']} relative gain {g if g is None else round(100 * g, 2)}% "
-                f"< required {round(100 * min_rel_gain, 2)}%"
-            )
-    for name, rep in (("time hold-out", time_report), ("project hold-out", project_report)):
-        for proj, row in rep["per_project_ndcg"].items():
-            if row["worse_than_cosine"]:
-                reasons.append(
-                    f"{name}: project {proj} worse than cosine "
-                    f"({row['model']:.4f} < {row['cosine']:.4f}, {row['n_queries']} queries)"
-                )
-    return {"passes": not reasons, "reasons": reasons, "min_rel_gain": min_rel_gain}
+    """Apply the unlock bar — BOTH legs (NDCG@10 gain >= ``min_rel_gain`` AND
+    cited-node MRR@10 not below cosine's) on every required split and every
+    judged project row — to one profile's hold-out reports.
+
+    ``project_report`` is ``None`` for a single-project model (it has no
+    unseen project to be judged on; its time hold-out is all there is)."""
+    reasons: list[str] = split_bar_reasons("time hold-out", time_report,
+                                           min_rel_gain=min_rel_gain)
+    if project_report is not None:
+        reasons += split_bar_reasons("project hold-out", project_report,
+                                     min_rel_gain=min_rel_gain)
+    return {"passes": not reasons, "reasons": reasons, "min_rel_gain": min_rel_gain,
+            "legs": ["ndcg_rel_gain", "cited_mrr_not_below_cosine"]}
 
 
 def _fmt_pct(x: Optional[float]) -> str:
     return "n/a" if x is None or not np.isfinite(x) else f"{100 * x:+.2f}%"
+
+
+def _fmt_num(x: Optional[float], digits: int = 3) -> str:
+    return "n/a" if x is None or not np.isfinite(x) else f"{x:.{digits}f}"
 
 
 def render_markdown(reports: Iterable[dict[str, Any]]) -> str:
@@ -192,23 +264,38 @@ def render_markdown(reports: Iterable[dict[str, Any]]) -> str:
             "MRR@10 cos/model | Recall@10 cos/model |",
             "|---|---|---|---|---|---|---|---|",
         ]
-        for key, label in (("time_holdout", "time (latest 15%)"),
-                           ("project_holdout", "project " + rep["holdout_project"])):
-            r = rep[key]["overall"]
+        rows = [("time_holdout", "time (latest window)"),
+                ("project_holdout", f"project {rep.get('holdout_project')}")]
+        rows += [(f"slice:{name}", f"time, {name.replace('_', ' ')}")
+                 for name in (rep.get("time_holdout_slices") or {})]
+        for key, label in rows:
+            if key.startswith("slice:"):
+                block = rep["time_holdout_slices"][key[len("slice:"):]]
+            else:
+                block = rep.get(key)
+            if not block:
+                continue
+            r = block["overall"]
             ci = r["ndcg"].get("rel_gain_ci95", [None, None])
             lines.append(
-                f"| {label} | {r['ndcg']['n_queries']} | {r['ndcg']['cosine']:.4f} | "
-                f"{r['ndcg']['model']:.4f} | {_fmt_pct(r['ndcg']['rel_gain'])} | "
+                f"| {label} | {r['ndcg']['n_queries']} | {_fmt_num(r['ndcg']['cosine'], 4)} | "
+                f"{_fmt_num(r['ndcg']['model'], 4)} | {_fmt_pct(r['ndcg']['rel_gain'])} | "
                 f"{_fmt_pct(ci[0])} .. {_fmt_pct(ci[1])} | "
-                f"{r['mrr']['cosine']:.3f} / {r['mrr']['model']:.3f} | "
-                f"{r['recall']['cosine']:.3f} / {r['recall']['model']:.3f} |"
+                f"{_fmt_num(r['mrr']['cosine'])} / {_fmt_num(r['mrr']['model'])} | "
+                f"{_fmt_num(r['recall']['cosine'])} / {_fmt_num(r['recall']['model'])} |"
             )
-        lines += ["", "Per project (time hold-out, NDCG@10):", ""]
+        lines += ["", "Per project (time hold-out; NDCG@10, cited-node MRR@10):", ""]
+        mrr_rows = rep["time_holdout"].get("per_project_mrr") or {}
         for proj, row in rep["time_holdout"]["per_project_ndcg"].items():
             flag = "" if row["judged"] else " (too few queries to judge)"
+            m = mrr_rows.get(proj)
+            mtxt = "" if m is None else (
+                f"; MRR cosine {_fmt_num(m['cosine'])}, model {_fmt_num(m['model'])} on "
+                f"{m['n_queries']} citing queries"
+                + ("" if m["judged"] else " (too few to judge)"))
             lines.append(
                 f"- {proj}: {row['n_queries']} queries, cosine {row['cosine']:.4f}, "
-                f"model {row['model']:.4f} ({_fmt_pct(row['rel_gain'])}){flag}"
+                f"model {row['model']:.4f} ({_fmt_pct(row['rel_gain'])}){flag}{mtxt}"
             )
         if dec["reasons"]:
             lines += ["", "Why not:", ""] + [f"- {r}" for r in dec["reasons"]]

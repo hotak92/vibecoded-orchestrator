@@ -16,8 +16,9 @@ const ROW = {
   embedding_source: 'qwen3',
   serving: 0,
   reason:
-    'check 7: NDCG@10 +0.80% vs plain cosine on 900 queries scored before training, ' +
-    'lower bound -1.20% at confidence 99.8%; the bound needs +2.00%',
+    'check 7: NDCG@10 +0.80% vs plain cosine on 900 queries scored before training; the ' +
+    'evidence that the gain is at least +2.00% is 0.41 of the 10 needed (anytime-valid at ' +
+    'confidence 90.0%, lower bound -1.20%)',
   training_enabled: 1,
   events_seen: 900,
   queries_trained: 880,
@@ -30,7 +31,7 @@ const ROW = {
   cited_queries: 124,
   ndcg_gain_lb: -0.012,
   mrr_diff_lb: -0.08,
-  gate_confidence: 1 - 0.1 / 56,
+  gate_confidence: 0.9,
   record_queries: 900,
   min_queries: 300,
   min_cited_queries: 50,
@@ -73,17 +74,19 @@ describe('summarizeOnlineState', () => {
     const d = s.details.join('\n');
     expect(d).toMatch(/900 citation events received, 880 trained on/);
     expect(d).toMatch(
-      /Record \(each query scored before the model trained on it\): 900 queries, 124 of them name a node — a verdict needs 300 and 50; NDCG@10 \+0\.80% vs plain cosine, cited-node MRR@10 0\.310 vs 0\.330/,
+      /Record \(each query scored before the model trained on it\): 900 queries, 124 of them name a node plain cosine ranks in its top 10 — a verdict needs 300 and 50; NDCG@10 \+0\.80% vs plain cosine, cited-node MRR@10 0\.310 vs 0\.330/,
     );
     expect(d).toMatch(
-      /Check 7 \(its one-sided lower bounds decide, at the confidence the reranking line names; 10% total error budget/,
+      /Check 7 \(anytime-valid evidence decides, at the confidence the reranking line names; 10% total error budget however many checks/,
     );
     // Review W5 L3: the confidence text comes ONLY from the container's own
     // reason (Python `_conf`) — the headline carries it verbatim, and the
     // panel formats no second copy from `gate_confidence`.
-    expect(s.headline).toContain('at confidence 99.8%');
+    expect(s.headline).toContain('at confidence 90.0%');
     expect(d).not.toMatch(/confidence \d|confidence 1 ?- ?\d/);
-    expect(d).toMatch(/NDCG@10 gain -1\.20% \(needs \+2\.00%\), cited-node MRR@10 difference -0\.080/);
+    expect(d).toMatch(
+      /lower bound of the NDCG@10 gain -1\.20% \(needs \+2\.00%\), of the cited-node MRR@10 difference -0\.080/,
+    );
     expect(d).not.toMatch(/Searches the model served/);
   });
 
@@ -95,14 +98,16 @@ describe('summarizeOnlineState', () => {
     });
     expect(s.key).toBe('waiting');
     const d = s.details.join('\n');
-    expect(d).toContain('120 queries, 30 of them name a node — a verdict needs 300 and 50');
+    expect(d).toContain(
+      '120 queries, 30 of them name a node plain cosine ranks in its top 10 — a verdict needs 300 and 50',
+    );
     expect(d).not.toMatch(/Check \d/);
   });
 
   it('on, served: the model reranks; served searches and stop count shown', () => {
     const s = summarizeOnlineState(true, null, {
       ...ROW, serving: 1, reason: 'check 12: NDCG@10 +3.40% over plain cosine', ndcg_gain: 0.034,
-      checks: 12, gate_confidence: 1 - 0.1 / 156, ndcg_gain_lb: 0.025, mrr_diff_lb: 0.04,
+      checks: 12, gate_confidence: 0.9, ndcg_gain_lb: 0.025, mrr_diff_lb: 0.04,
       serving_turned_off: 2, served_queries: 640, served_cited_queries: 81,
       served_ndcg_gain: 0.031, served_mrr: 0.52, served_cos_mrr: 0.4,
     });

@@ -15,12 +15,18 @@ bounded rounds with the offline trainer's objective (`objective.py`). A
 project's model reranks its searches only while it beats plain cosine
 ordering on the project's own cumulative PREQUENTIAL record — every query
 scored, at the first round after it arrived, by the model in place at that
-round, before that model trained on it — judged on one-sided lower bounds (the NDCG@10 gain at least +2% AND the
-cited node's MRR@10 minus cosine's at least 0; `ranking_metrics.paired_normal_bounds`)
-at an anytime-valid confidence: the k-th check runs at `1 - 0.10 / (k (k+1))`
-(`ranking_metrics.check_confidence`), so re-checking after every round keeps
-the total false-pass probability at or below 10%. No verdict before the
-record holds 300 queries and 50 that cite a node. Until it passes, and from
+round, before that model trained on it. The bar has two halves: the NDCG@10 gain
+over cosine at least +2% AND the cited node's MRR@10 not below cosine's. Each
+half is judged by an anytime-valid betting e-process over the whole record
+(`ranking_metrics.gate_evidence`); the model is served while BOTH reach
+1 / 0.10, so the chance of ever serving a model that never meets a half is at
+most 10% however many checks are made (Ville's inequality). The MRR half
+counts only citations of nodes plain cosine ranks in its own top 10 of the
+candidates (`ranking_metrics.GATE_EXPOSURE_TOP_K`, an explicit cut — not the
+3-item hook injection), so a served model cannot confirm its own order. A new
+project's model starts as exact cosine (the `v2r` network: cosine plus a
+learned residual whose last layer starts at zero). No verdict before the
+record holds 300 queries and 50 that cite such a node. Until it passes, and from
 the first check it fails, the server hands the client its own search order
 back. The
 MCP-side client is `claude_mcp_servers/rl_client`.
@@ -54,7 +60,7 @@ launcher-driven model-lifecycle management.
 | POST   | `/reset`            | Fork (or fork + offline-specialize) this project's local model from the global checkpoint, or (`"strategy": "bundled"`) re-seed it from the shipped checkpoint — 404 "not trained" when none ships. |
 | POST   | `/finetune`         | Spawn an async offline-training pass on the project's events log. Returns `job_id`. |
 | GET    | `/finetune_status`  | Poll the state of a `job_id` returned by `/finetune` or `/reset` or `/global/retrain`. |
-| POST   | `/global/retrain`   | Async retrain of the global model from N projects' events (online or offline). Returns `job_id`. |
+| POST   | `/global/retrain`   | Refused (409 `global_weights_refused`): global weights need data from at least 3 distinct users and a leave-one-user-out evaluation, which one machine's events cannot give (owner rule 2026-12-11). |
 
 #### Wire shapes (v0.1.1)
 
@@ -135,18 +141,15 @@ launcher-driven model-lifecycle management.
 `POST /global/retrain`
 
 ```jsonc
-// Request (v0.2.11+, DB-only). project_ids is the DATA DRIVER: each project's
-// events are read from launcher.db via the hub. mode="online" replays each
-// project's pairs through the global model; mode="offline" trains on the union.
-{
-  "mode":         "online",
-  "project_ids":  ["proj-a", "proj-b"],
-  "days":         30
-  // "events_paths" is no longer used (DB-only); ignored if present
-}
+// Request (DB-only). The body is still validated (400 on a bad shape) ...
+{ "mode": "online", "project_ids": ["proj-a", "proj-b"], "days": 30 }
 
-// 202 Accepted — poll via /finetune_status?job_id=…
-{ "job_id": "9d2e7…" }
+// ... but the retrain itself is refused: one machine is one user, and global
+// weights need ranking_metrics.MIN_GLOBAL_USERS (3) distinct users plus a
+// passing leave-one-user-out run (training/transfer.py louo) — see
+// "Training the shipped weights".
+// 409 Conflict
+{ "error": "global_weights_refused", "detail": "<the reason>" }
 ```
 
 #### Security notes
@@ -294,44 +297,91 @@ an orchestrator update then rebuilds the image.
 `training/` (kept out of the image) holds the offline pipeline:
 
 ```bash
-# 1. export: launcher.db (read-only) -> text-free float16 shards; FIELDS.md documents every field
+# 1. export: launcher.db (read-only) -> text-free float16 shards; FIELDS.md documents every field.
+#    Each export is ONE user (a salted pseudonym) and keeps, per project, the newest
+#    --max-events retrievals and citations (default 250000 each; "all" = everything;
+#    env RL_TRAINING_MAX_EVENTS). Events are read page by page, never all in memory.
 python -m claude_mcp_servers.rl_reranker.training.export --list-projects
-python -m claude_mcp_servers.rl_reranker.training.export --out <dir>
-# 2. train + evaluate one profile against plain cosine ordering (both hold-outs)
+python -m claude_mcp_servers.rl_reranker.training.export --out <dir> [--profile qwen3 --profile arctic]
+# 2a. per-project: train + evaluate ONE project's own model (time hold-out + per-project rows)
 python -m claude_mcp_servers.rl_reranker.training.shard_trainer train \
-    --data <dir> [--data <volunteer dir> ...] --profile qwen3 --out <run dir> --version <semver>
-# 3. install the checkpoints into weights/ — refused unless BOTH profiles pass the unlock bar
+    --data <dir> --profile qwen3 --out <run dir> --version <semver> --per-project <project hash>
+# 2b. global: train + evaluate one profile on every project (time hold-out + a held-out project)
+python -m claude_mcp_servers.rl_reranker.training.shard_trainer train \
+    --data <dir> --data <volunteer dir> ... --profile qwen3 --out <run dir> --version <semver>
+# 3. leave-one-USER-out: required before any global weights ship
+python -m claude_mcp_servers.rl_reranker.training.transfer louo \
+    --data <dir> --data <volunteer dir> ... --profile qwen3 --out <run dir>
+# 4. install global checkpoints into weights/ — refused unless BOTH profiles pass the bar on
+#    every split, the data spans >= 3 distinct users, and the leave-one-user-out run passes
 python -m claude_mcp_servers.rl_reranker.training.shard_trainer ship \
     --report <run dir>/report_qwen3.json --report <run dir>/report_arctic.json \
+    --louo-report <run dir>/louo_qwen3.json --louo-report <run dir>/louo_arctic.json \
     --weights-root claude_mcp_servers/rl_reranker/weights
 ```
 
-The unlock bar (`training/eval_harness.py`): NDCG@10 at least 2% above plain
-cosine ordering on a later time window AND on a project never trained on, and
-no project worse than cosine.
+**What the model learns from** (`objective.py`, `LossConfig`; the server's
+online rounds use the same objective). Only queries with a literal citation
+train, and within a query only two kinds of candidate get a label:
+
+- a node the agent was SHOWN (`shown_rank` in the retrieval event): 1 if
+  literally cited, 0 if not — the agent saw it and did not use it;
+- a candidate that was NOT shown but was literally cited (the agent reached
+  it another way): its own label kind, `--unshown-cited-label` (default 0.5,
+  weaker than a shown citation; 0 turns the kind off).
+
+A candidate that was neither shown nor cited was never observable and gets no
+label at all — it is never a negative. The answer-cosine target only breaks
+ties (`--aux-weight`, default 0.1, always below the weakest positive label).
+The loss is within-query only (listwise by default; `--lambda-rank` adds
+pairs). The `v2r` network scores `cos(query, node)` plus a learned residual
+whose last layer starts at zero, so training starts from exact cosine.
+
+**How a run is judged.** The time hold-out is separated from training by a
+purge gap (`--purge-hours`, default 24, `shard_trainer.DEFAULT_PURGE_HOURS`)
+so one working session cannot sit on both sides. The epoch (and learning
+rate) kept is the one that meets the two-legged bar on validation —
+NDCG@10 at least 2% above cosine AND the cited node's MRR@10 not below
+cosine's — and only then the best NDCG (`ranking_metrics.selection_key`).
+The unlock bar (`training/eval_harness.py`) applies both legs to every
+required split: the time hold-out, the held-out project (global runs), and
+every judged project's own row. A split is judged only from the serving
+gate's own minimums on — 300 evaluated queries and 50 citing ones
+(`eval_harness.MIN_SPLIT_QUERIES` / `MIN_SPLIT_CITED_QUERIES`); a smaller split
+fails rather than passing on noise. The report also carries memorisation slices of the time hold-out:
+queries whose cited node was never cited in training (`new_cited_nodes`),
+those whose was (`seen_cited_nodes`), and queries from sessions never seen
+in training (`new_sessions`). A gain that lives only on seen nodes is
+memorisation, not ranking.
+
+Global weights are refused unless the training data spans at least
+`ranking_metrics.MIN_GLOBAL_USERS` (3) distinct users AND every
+leave-one-user-out fold passes the bar; per-project models are not affected
+by that rule (and `ship` installs only global runs — a per-project run's
+model belongs to that project, through the server's online learning or
+`/reset`).
 
 One held-out project cannot tell a model that transfers from one that
 memorised which nodes of the training projects were useful (many nodes are
-shared across projects through the shared KG). Before shipping, check a design
-with leave-one-project-out, and see what learning per project would give:
+shared across projects through the shared KG). Check a design with
+leave-one-project-out, and see what learning per project would give:
 
 ```bash
-# one fold per project with >= 3000 queries; smaller judged projects stay out of every fold;
-# passes only if every fold passes the bar AND every unseen project gains >= 2% on its own
+# one fold per project with >= 3000 queries; smaller judged projects stay out of every fold
 python -m claude_mcp_servers.rl_reranker.training.transfer lopo \
-    --data <dir> --profile qwen3 --out <run dir> [training options, e.g. --rotation-augment --init cosine]
+    --data <dir> --profile qwen3 --out <run dir> [training options]
 # online per-project adaptation from a cosine-equivalent start (and from each fold's network)
 python -m claude_mcp_servers.rl_reranker.training.transfer adapt \
-    --data <dir> --profile qwen3 --out <run dir> --base-report <run dir>/lopo_qwen3.json --purge-hours 24
+    --data <dir> --profile qwen3 --out <run dir> --base-report <run dir>/lopo_qwen3.json
 ```
 
 To see what the SERVER's own online learning does on a project's real history,
 replay the export through it (the same `ProjectLearner` the server drives:
-rounds, the prequential record, the gate), per profile and project:
+rounds, the prequential record, the anytime-valid gate), per profile and project:
 
 ```bash
 python -m claude_mcp_servers.rl_reranker.training.transfer replay \
-    --data <dir> --profile qwen3 --out <run dir> [--lr 1e-4 --min-queries 300 --min-cited 50 --error-budget 0.10]
+    --data <dir> --profile qwen3 --out <run dir> [--project <hash> --min-queries 300 --min-cited 50 --error-budget 0.10]
 ```
 
 It reports the events each project needs before its model is served, the
@@ -341,11 +391,9 @@ how many of them cite a node, whether those served searches meet the bar on
 their point estimates (`acceptance`), the whole prequential record, the
 number of checks, and how often the gate stopped serving.
 
-The `lopo` / `adapt` commands take the `train` options (`--init none|cosine|<checkpoint>`,
-`--l2sp`, `--entity-dropout`, `--arch v2|v1`, `--purge-hours`, the loss
-weights) and report MRR@10 of literally cited nodes next to NDCG@10: the
-training target rewards nodes that are typical of the whole candidate set, so
-an NDCG gain alone can come with the named node ranked lower.
+The `lopo` / `louo` / `adapt` commands take the `train` options (`--init none|cosine|<checkpoint>`,
+`--l2sp`, `--entity-dropout`, `--arch v2r|v2|v1`, `--purge-hours`, the label and
+loss options) and report MRR@10 of literally cited nodes next to NDCG@10.
 
 ## License
 

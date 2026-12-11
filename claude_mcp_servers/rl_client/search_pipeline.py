@@ -267,6 +267,8 @@ async def rerank_and_emit(req: RerankRequest) -> RerankResult:
                 other_embedding_dim=req.other_embedding_dim,
                 other_embedding_model=req.other_embedding_model,
                 other_query_emb=req.other_query_emb,
+                # the order the caller is shown (see the docstring)
+                ranked=ranked,
             )
         except Exception as exc:
             logger.debug("rerank_and_emit: citation cache populate failed (%s)", exc)
@@ -986,8 +988,17 @@ def _populate_citation_cache(
     other_embedding_dim: int = 0,
     other_embedding_model: str = "",
     other_query_emb: Optional[list[float]] = None,
+    ranked: Optional[list[Any]] = None,
 ) -> None:
     """Write the per-task entry the answer monitor reads at citation time.
+
+    ``ranked``: the list the caller RETURNED (post-rerank). Its order is
+    stamped onto the cached nodes as ``shown_rank`` (``_stamp_shown_ranks``,
+    the one home), so the online ``/rl_update`` the monitor posts tells the
+    reranker which candidates the agent actually saw: training labels and the
+    serving gate's citations are judged on shown nodes only (owner-approved
+    method fix 2026-12-11). ``None`` (a caller without a shown list) stamps
+    nothing; the server then falls back to the ``tier`` index gate.
 
     Same entry shape as the pre-v0.2.52 inline write at
     ``server.py:4763``, stored COMPACTED (W6-MEM): float vectors packed into
@@ -1013,6 +1024,8 @@ def _populate_citation_cache(
     # over-fetched list we let the citation computation see candidates
     # the user-facing response truncated.
     cache_nodes = _build_log_nodes(candidates, limit)
+    if ranked is not None:
+        _stamp_shown_ranks(cache_nodes, ranked)
     ctx_dict: Optional[dict] = None
     try:
         project_id_for_cache: Optional[str] = None
@@ -1050,7 +1063,7 @@ def _populate_citation_cache(
         # the other-model cosine without re-fetching; suppressed when no node has
         # the other slot (the second citation event is then skipped downstream).
         if dual_log:
-            other_nodes = _build_other_slot_log_nodes(candidates, limit)
+            other_nodes = _build_other_slot_log_nodes(candidates, limit, ranked)
             if other_nodes:
                 ctx_dict["dual_log"] = True
                 ctx_dict["other_embedding_source"] = other_embedding_source

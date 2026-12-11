@@ -545,18 +545,20 @@ class TestFinetune:
 #
 # v0.2.11 — DB-only. events_paths in the body is IGNORED. project_ids drives
 # which DB rows are read from launcher.db via the hub. No live hub in tests
-# → background jobs soft-fail. Positive tests assert 202 + job_id only.
+# → background jobs soft-fail. A valid request is refused with 409 (global
+# weights need several users; one machine is one user).
 # ---------------------------------------------------------------------------
 
 class TestGlobalRetrain:
-    def test_schedules_job_with_valid_project_ids(
+    def test_a_valid_request_is_refused_one_machine_is_one_user(
         self, tmp_path, layout_paths, monkeypatch
     ):
-        """POST with valid project_ids + mode returns 202 + job_id.
-
-        v0.2.11: events_paths is ignored; project_ids drives DB reads.
-        No live hub → background job soft-fails, but endpoint contract is 202.
-        """
+        """Item 2 (owner ruling 2026-11-12: no global weights until data from
+        many users, evaluated leave-one-USER-out). A well-formed request is
+        refused with 409 and the reason, and no job starts: the server reads
+        ONE machine's launcher.db — one user's data — however many projects.
+        Before the 2026-12-11 method fix it answered 202 and trained global
+        weights from one user's projects."""
         srv = _make_server(tmp_path, layout_paths, monkeypatch)
 
         async def _body(client):
@@ -568,12 +570,14 @@ class TestGlobalRetrain:
                     "days": 30,
                 },
             )
-            assert resp.status == 202, await resp.text()
+            assert resp.status == 409, await resp.text()
             body = await resp.json()
-            assert "job_id" in body
-            assert isinstance(body["job_id"], str) and len(body["job_id"]) >= 16
+            assert body["ok"] is False and body["error"] == "global_weights_refused"
+            assert "at least 3 distinct users" in body["detail"]
+            assert "leave-one-user-out" in body["detail"]
 
         _run_async(_with_client(srv, _body))
+        assert not srv._jobs
 
     def test_rejects_empty_project_ids(
         self, tmp_path, layout_paths, monkeypatch
@@ -764,7 +768,8 @@ class TestCacheNodesSessionId:
 # are present.
 #
 # v0.2.11: events_paths is ignored. project_ids drives DB reads. Tests only
-# assert the endpoint contract (202/400), not job completion (no live hub).
+# assert the endpoint contract (400 = unparsable; 409 = parsed, then refused by
+# the global-weights gate: one machine is one user), not job completion.
 # ---------------------------------------------------------------------------
 
 
@@ -784,7 +789,7 @@ class TestGlobalRetrainEarliestDate:
                     "earliest_date": "2026-01-01",
                 },
             )
-            assert resp.status == 202, await resp.text()
+            assert resp.status == 409, await resp.text()  # parsed; refused at the global-weights gate
 
         _run_async(_with_client(srv, _body))
 
@@ -804,8 +809,8 @@ class TestGlobalRetrainEarliestDate:
                     "earliest_date": "2026-01-01",  # wins
                 },
             )
-            # 202 means parser didn't reject either field.
-            assert resp.status == 202, await resp.text()
+            # past the parser (no 400): the request reached the global-weights gate
+            assert resp.status == 409, await resp.text()  # parsed; refused at the global-weights gate
 
         _run_async(_with_client(srv, _body))
 
@@ -847,7 +852,7 @@ class TestGlobalRetrainEarliestDate:
                     "days": 30,                 # used
                 },
             )
-            assert resp.status == 202
+            assert resp.status == 409  # parsed; refused at the global-weights gate
 
         _run_async(_with_client(srv, _body))
 

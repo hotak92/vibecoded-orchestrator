@@ -19,6 +19,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The RL reranker trains, ships and serves by the owner's rules (2026-12-11).** Nothing is
+  trained or shipped by this change; it fixes the method before the next training run.
+  - *Serving:* a project's model reranks only while the evidence that it beats plain search stays
+    valid however often it is re-checked (a betting e-process per half of the bar, 10% total error
+    budget, still no verdict before 300 queries and 50 citing ones). The old per-check bounds were
+    only approximate and could be passed by a model with rare heavy losses. For the cited-node half
+    only citations of nodes plain cosine itself ranks in its top 10 count, so a served model can no
+    longer win by confirming its own order. Learner state written before this change is discarded
+    once, because its record measured the wrong citations.
+  - *Training:* the model learns from what the agent was shown. A shown node is labelled used if the
+    answer cited it and unused if not; a node the answer cited without having been shown is a
+    separate, weaker label (0.5 by default); a node that was neither shown nor cited is never
+    treated as a negative. The loss compares candidates within one query, and a new network starts
+    as exact cosine and learns a correction on top of it. Offline runs leave a 24-hour gap before
+    the time hold-out, keep the epoch that meets both halves of the bar (not just the best NDCG),
+    and report whether a gain survives on nodes and sessions never seen in training.
+  - *Shipping:* weights unlock only when NDCG@10 is at least 2% above cosine AND the cited node
+    ranks no lower than cosine ranks it, on the time hold-out, the held-out project and every
+    project's own row; a hold-out with fewer than 300 queries or 50 citing ones fails. Global weights also need data from at least 3 distinct users and a passing
+    leave-one-user-out run (`training/transfer.py louo`); from one machine's data the container's
+    `/global/retrain` is refused with the reason. Per-project models are unaffected.
+  - *Data:* offline training no longer reads only the newest 10,000 events. It streams the newest
+    250,000 retrievals and citations per project page by page (`RL_TRAINING_MAX_EVENTS`, `all`
+    for everything; the exporter's `--max-events` uses the same window), and exports now record
+    the user and session of each query.
+
 - **Every project's `CLAUDE.md` now explains how to use VCO secrets.** Agents are told that a key added in the launcher lives in the keychain and is resolved through `vct_secrets_resolve.sh` or `vco_lib.agent_secrets`, while `vct` reads only the file store — so `vct list` not showing a launcher-added key is expected — and what the resolver's exit codes 3, 6 and 7 mean. The section is written once and shared with the orchestrator root's own `CLAUDE.md`; it reaches existing projects on the next bundle update.
 
 - **Deleted, moved and renamed code leaves the graph.** One path-set reconciliation covers the project

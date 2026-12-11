@@ -3,7 +3,7 @@
     "id": "vct-rl-reranker",
     "name": "RL Reranker",
     "version": "0.3.2",
-    "description": "Reinforcement-learning reranker for Knowledge Graph retrieval, part of the orchestrator (AGPL-3.0, no licence needed). Per-text-embedding-source neural networks (qwen3 / arctic / openai) personalize on your local citation patterns. The container image is built locally from claude_mcp_servers/rl_reranker and carries the trained weights bundled in the repository (none shipped yet for a profile = the model reports 'not trained'). Supports hot-swap, reset, finetune, and global-retrain endpoints so the launcher can drive model lifecycle without restarting the container. Installed once per machine (install.scope=global) and routes requests to per-project model heads via the X-VCT-Project-ID header. RL scoring is opt-in per project (off by default): once turned on, a project's model learns online from that project's own citations and reranks its searches only while it beats plain cosine ordering on the project's own record of queries scored before training (NDCG@10 at least +2% and the cited node's MRR@10 not below cosine's, judged on confidence bounds with a 10% total error budget over all checks, from 300 queries and 50 citing ones on); otherwise searches keep their own order.",
+    "description": "Reinforcement-learning reranker for Knowledge Graph retrieval, part of the orchestrator (AGPL-3.0, no licence needed). Per-text-embedding-source neural networks (qwen3 / arctic / openai) personalize on your local citation patterns. The container image is built locally from claude_mcp_servers/rl_reranker and carries the trained weights bundled in the repository (none shipped yet for a profile = the model reports 'not trained'). Supports hot-swap, reset, finetune, and global-retrain endpoints so the launcher can drive model lifecycle without restarting the container. Installed once per machine (install.scope=global) and routes requests to per-project model heads via the X-VCT-Project-ID header. RL scoring is opt-in per project (off by default): once turned on, a project's model learns online from that project's own citations and reranks its searches only while it beats plain cosine ordering on the project's own record of queries scored before training (NDCG@10 at least +2% and the cited node's MRR@10 not below cosine's, judged on anytime-valid evidence with a 10% total error budget however many checks, counting only citations of nodes plain cosine ranks in its top 10, from 300 queries and 50 citing ones on); a new project's model starts as exact cosine and learns from the literal citations of the nodes it showed; otherwise searches keep their own order. Global weights are not trained from one machine's data (owner rule: several users and a leave-one-user-out evaluation first), so the global retrain buttons are refused with the reason.",
     "publisher": "VibeCoded Tools",
     "repository": "https://github.com/hotak92/vibecoded-orchestrator",
     "category": "core",
@@ -234,7 +234,7 @@
                 },
                 {
                     "title": "Global Model",
-                    "description": "Cross-project training of the shared global checkpoint. Only projects on the SAME embedding model as this project can mix; cross-source projects are auto-filtered to prevent silent garbage-output bugs.",
+                    "description": "Cross-project training of the shared global checkpoint. Only projects on the SAME embedding model as this project can mix; cross-source projects are auto-filtered to prevent silent garbage-output bugs. Global retraining is refused on one machine: global weights need data from at least 3 users and a passing leave-one-user-out evaluation (owner rule), built offline from several users' exports.",
                     "collapsible": true,
                     "initially_collapsed": true,
                     "controls": [
@@ -278,7 +278,7 @@
                             "kind": "button",
                             "id": "download_default_and_specialize",
                             "label": "Shipped weights + offline pass on top",
-                            "tooltip": "First reset to the trained checkpoint bundled with the orchestrator, then run an offline training pass using selected projects' events (from the chosen earliest date) on top of it.",
+                            "tooltip": "First reset to the trained checkpoint bundled with the orchestrator, then run an offline training pass using selected projects' events (from the chosen earliest date) on top of it. The training pass is a global retrain: refused until data from at least 3 users and a leave-one-user-out evaluation exist (one machine is one user).",
                             "action": {
                                 "kind": "chained_action",
                                 "stop_on_failure": true,
@@ -327,7 +327,7 @@
                             "kind": "button",
                             "id": "offline_pass_on_current",
                             "label": "Offline training pass on current model",
-                            "tooltip": "Run an offline training pass against the CURRENTLY-loaded global model (no download). Uses selected projects' events from the chosen earliest date. Trust current weights but specialize further.",
+                            "tooltip": "Run an offline training pass against the CURRENTLY-loaded global model (no download). Uses selected projects' events from the chosen earliest date. Trust current weights but specialize further. Refused until data from at least 3 users and a leave-one-user-out evaluation exist (one machine is one user).",
                             "action": {
                                 "kind": "http",
                                 "method": "POST",

@@ -33,8 +33,9 @@ aiohttp = pytest.importorskip("aiohttp")
 from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestServer  # noqa: E402
 
+from rl_reranker import hub_event_loader as hel  # noqa: E402
+from rl_reranker import offline_trainer  # noqa: E402
 from rl_reranker.offline_trainer import (  # noqa: E402
-    load_training_events,
     pair_events,
     extract_samples,
 )
@@ -168,6 +169,44 @@ async def _client_for(server: TestServer) -> _HubClient:
     return client
 
 
+def _over_http(events: list[dict[str, Any]], fn, *, page_size: int | None = None):
+    """Serve ``events`` from the mock hub and run ``fn(client)`` in a worker
+    thread (sync code, no running loop — how production reaches the hub)."""
+    import threading
+
+    result: dict[str, Any] = {}
+
+    async def _serve_and_drive():
+        app = _build_mock_events_hub(events, page_size=page_size)
+        server = TestServer(app)
+        async with server:
+            def _worker():
+                client = _HubClient(base_url=f"http://127.0.0.1:{server.port}",
+                                    module_id="vct-rl-reranker",
+                                    token_env="VCT_MODULE_TOKEN_TEST")
+                client._token = "test-token"
+                try:
+                    result["value"] = fn(client)
+                except BaseException as exc:  # noqa: BLE001 — surface to test
+                    result["error"] = exc
+                finally:
+                    try:
+                        asyncio.run(client.close())
+                    except Exception:
+                        pass
+
+            t = threading.Thread(target=_worker)
+            t.start()
+            while t.is_alive():
+                await asyncio.sleep(0.01)
+            t.join()
+
+    asyncio.run(_serve_and_drive())
+    if "error" in result:
+        raise result["error"]
+    return result["value"]
+
+
 def _hub_events(events: list[dict[str, Any]], *, emb_source: str = "", page_size: int | None = None):
     """Run the full hub read path the way PRODUCTION does and return events.
 
@@ -296,16 +335,109 @@ class DesignInvariants:
 
 
 class LoaderContract:
-    def test_load_training_events_requires_project_id(self) -> None:
+    def test_training_requires_project_id(self, tmp_path) -> None:
         with pytest.raises(ValueError, match="project_id is required"):
-            load_training_events(object(), "")
+            offline_trainer.train(tmp_path / "m.pt", hub_client=object(), project_id="")
 
-    def test_load_training_events_requires_client(self) -> None:
+    def test_training_requires_client(self, tmp_path) -> None:
         with pytest.raises(ValueError, match="hub_client is required"):
-            load_training_events(None, "some-project")
+            offline_trainer.train(tmp_path / "m.pt", hub_client=None, project_id="p")
+
+
+def _signature(queries) -> list[tuple]:
+    import numpy as np
+
+    return sorted((int(q.ts_ms), tuple(np.round(q.target, 6)), tuple(q.literal), tuple(q.shown))
+                  for q in queries)
+
+
+class StreamingReader:
+    """Item 6 (2026-12-11 method fix): training streams its events —
+    page by page, newest first, citations then retrievals — within a
+    documented window, and builds exactly the queries the list-based
+    pipeline built."""
+
+    def test_streamed_queries_equal_the_list_pipeline(self) -> None:
+        from rl_reranker.online_learning import VectorStore
+
+        events = _all_events()
+        listed = offline_trainer.queries_from_pairs(
+            pair_events(_hub_events(events, emb_source="qwen3")), VectorStore(4),
+            profile="qwen3")
+        for page_size in (None, 1, 2):
+            streamed, stats = _over_http(events, lambda c: hel.stream_training_queries(
+                c, "orchestrator-root", store=VectorStore(4), profile="qwen3",
+                filter_embedding_source="qwen3"), page_size=page_size)
+            assert _signature(streamed) == _signature(listed) and len(streamed) == 2
+            # the outcome event is never fetched: the reader asks for its two types
+            assert stats["citation_rows"] == 3 and stats["retrieval_rows"] == 3
+            # each query carries its hub row's time (the payload has only an ISO ts)
+            assert all(q.ts_ms >= 1_700_000_000_000 for q in streamed)
+
+    def test_the_window_keeps_the_newest_events_of_each_type(self) -> None:
+        from rl_reranker.online_learning import VectorStore
+
+        events = [e for i in range(6) for e in (_retrieval(f"t{i}"), _citation(f"t{i}"))]
+        q, stats = _over_http(events, lambda c: hel.stream_training_queries(
+            c, "orchestrator-root", store=VectorStore(4), profile="qwen3", max_events=2),
+            page_size=1)
+        # the newest 2 citations and 2 retrievals: tasks t4 and t5
+        assert len(q) == 2 and stats["citation_rows"] == 2 and stats["retrieval_rows"] == 2
+        assert stats["window_per_event_type"] == 2
+
+    def test_the_window_resolves_from_the_environment(self, monkeypatch) -> None:
+        monkeypatch.delenv(hel.MAX_EVENTS_ENV, raising=False)
+        assert hel.resolve_max_training_events() == hel.DEFAULT_MAX_TRAINING_EVENTS == 250_000
+        monkeypatch.setenv(hel.MAX_EVENTS_ENV, "5000")
+        assert hel.resolve_max_training_events() == 5000
+        monkeypatch.setenv(hel.MAX_EVENTS_ENV, "all")
+        assert hel.resolve_max_training_events() is None
+        assert hel.resolve_max_training_events("0") is None
+        assert hel.resolve_max_training_events(123) == 123
+        monkeypatch.setenv(hel.MAX_EVENTS_ENV, "lots")
+        with pytest.raises(ValueError, match="positive integer"):
+            hel.resolve_max_training_events()
+
+
+class _PagedStub:
+    """An in-process hub (no HTTP): the newest-first rows of the module
+    events route, through both client methods. ``list_rl_events`` keeps the
+    newest ``max_events`` rows of ALL types, as the real client does."""
+
+    def __init__(self, events: list[dict[str, Any]]):
+        self.rows = _wrap_as_hub_rows(events)
+        self.listed = 0
+
+    async def list_rl_events(self, project_id, *, event_type=None, max_events=None, **_kw):
+        self.listed += 1
+        rows = [r for r in reversed(self.rows) if not event_type or r["event_type"] == event_type]
+        rows = rows if max_events is None else rows[:max_events]
+        return list(reversed(rows))
+
+    async def iter_rl_event_pages(self, project_id, *, event_type=None, max_events=None, **_kw):
+        rows = [r for r in reversed(self.rows) if not event_type or r["event_type"] == event_type]
+        rows = rows if max_events is None else rows[:max_events]
+        for i in range(0, len(rows), 500):
+            yield rows[i:i + 500]
+
+
+def test_training_reads_beyond_the_old_ten_thousand_row_cap(tmp_path) -> None:
+    """Item 6 red-proof: 6,000 trainable tasks (12,000 rows) under 3,000
+    newer outcome rows. The old load kept the newest 10,000 rows of ALL types
+    (~3,500 tasks); the streamed window reads every task, and never holds
+    the rows of the window at once (no collecting call)."""
+    events = [e for i in range(6000) for e in (_retrieval(f"t{i}"), _citation(f"t{i}"))]
+    events += [_outcome(f"o{i}") for i in range(3000)]
+    hub = _PagedStub(events)
+    res = offline_trainer.train(tmp_path / "m.pt", hub_client=hub, project_id="orchestrator-root",
+                                epochs=0, filter_embedding_source="qwen3", emb_dim=4,
+                                device="cpu")
+    assert res["n_queries"] == 6000, res
+    assert hub.listed == 0
 
 
 # Allow running under both pytest classes and bare `python -m pytest`.
 TestHubLoaderCorrectness = HubLoaderCorrectness
 TestDesignInvariants = DesignInvariants
 TestLoaderContract = LoaderContract
+TestStreamingReader = StreamingReader

@@ -5,11 +5,13 @@
 Owner ruling 2026-11-12 (after the rlgate2 study): a project's model is served
 only while its record — every query scored, at the first round after it
 arrived, by the model in place at that round, before that model trained on
-it — shows, at an anytime-valid
-confidence (the k-th check at ``1 - 0.10 / (k (k+1))``), that (a) the NDCG@10
-gain over plain cosine is >= +2% AND (b) the cited node's MRR@10 minus
-cosine's is >= 0. The held-out window it replaces, re-tested every round,
-passed on lucky windows whose gain the following queries did not show.
+it — shows, with anytime-valid evidence (one betting e-process per half of
+the bar, both at >= 1 / 0.10; method fix 2026-12-11 replaced an
+alpha-spending normal approximation whose stated budget heavy-tailed losses
+broke), that (a) the NDCG@10 gain over plain cosine is >= +2% AND (b) the
+cited node's MRR@10 is not below cosine's. The held-out window it replaces,
+re-tested every round, passed on lucky windows whose gain the following
+queries did not show.
 
 The streams here run through the REAL learner (``ProjectLearner``: ingest,
 rounds, the gate, persistence) with the per-query metrics fixed at the metric
@@ -119,10 +121,12 @@ def _stream(n: int, *, gain, diff, cite_every: int = 4, seed: int = 0,
     gain = np.broadcast_to(np.asarray(gain, dtype=np.float64), (n,))
     diff = np.broadcast_to(np.asarray(diff, dtype=np.float64), (n,))
     c_ndcg = np.full(n, 0.6)
-    m_ndcg = c_ndcg * (1.0 + gain + noise * rng.normal(size=n))
+    # NDCG and MRR live in [0, 1]; the evidence relies on that range
+    m_ndcg = np.clip(c_ndcg * (1.0 + gain + noise * rng.normal(size=n)), 0.0, 1.0)
     cited = (np.arange(n) % cite_every) == 0
     c_mrr = np.where(cited, 0.5, np.nan)
-    m_mrr = np.where(cited, 0.5 + diff + 2 * noise * rng.normal(size=n), np.nan)
+    m_mrr = np.where(cited, np.clip(0.5 + diff + 2 * noise * rng.normal(size=n), 0.0, 1.0),
+                     np.nan)
     return Stream(m_ndcg, c_ndcg, m_mrr, c_mrr)
 
 
@@ -170,9 +174,10 @@ def test_a_consistently_better_model_is_served(tmp_path, monkeypatch):
     lr, _m, served = _drive(stream, tmp_path, monkeypatch)
     assert lr.serving is True, lr.reason
     first = int(np.flatnonzero(served)[0])
-    # it waited for a record of 300 queries / 50 citing ones, then was served
-    # from the first check on, and stayed served
-    assert 300 <= first <= 400 and served[first:].all()
+    # it waited for a record of 300 queries / 50 citing ones and for the
+    # anytime-valid evidence (a +4% model on a +2% bar needs a few hundred
+    # queries of it), then was served and stayed served
+    assert 300 <= first <= 600 and served[first:].all()
     assert lr.counters["serving_turned_off"] == 0
     assert "over plain cosine" in lr.reason
 
@@ -189,19 +194,73 @@ def test_the_record_holds_every_query_scored_before_training(tmp_path, monkeypat
     np.testing.assert_array_equal(lr.record.served, served)
 
 
-# ─── the confidence schedule ──────────────────────────────────────────
+# ─── the anytime-valid evidence ───────────────────────────────────────
 
 
-def test_the_kth_check_runs_at_one_minus_budget_over_k_k_plus_one():
-    assert rm.check_confidence(1) == pytest.approx(0.95)
-    assert rm.check_confidence(2) == pytest.approx(1 - 0.10 / 6)
-    assert rm.check_confidence(10) == pytest.approx(1 - 0.10 / 110)
-    # the error rates telescope to the budget
-    alphas = [1 - rm.check_confidence(k) for k in range(1, 10_001)]
-    assert sum(alphas) == pytest.approx(0.10 * (1 - 1 / 10_001))
-    assert sum(alphas) < rm.GATE_ERROR_BUDGET == 0.10
+def test_the_e_process_bets_only_on_the_past():
+    """Predictable: the bet on the t-th value depends on values 1..t-1 only,
+    so changing the t-th value changes log K from t on, never before, and
+    the increment at t is ``log(1 + lambda_t x_t)`` with the SAME lambda_t."""
+    rng = np.random.default_rng(20)
+    x = rng.uniform(-0.5, 0.8, 200)
+    a = rm.betting_log_e_process(x, lowest=-1.0)
+    y = x.copy()
+    y[100] = -0.9
+    b = rm.betting_log_e_process(y, lowest=-1.0)
+    np.testing.assert_array_equal(a[:100], b[:100])
+    lam = np.expm1(a[100] - a[99]) / x[100]
+    assert np.expm1(b[100] - b[99]) / y[100] == pytest.approx(lam)
+    assert 0.0 <= lam <= rm.BET_TRUNCATION + 1e-12
+    # NaN = undefined for that query: skipped
+    assert rm.betting_log_e_process(np.array([np.nan, 0.5, np.nan]), lowest=-1.0).shape == (1,)
     with pytest.raises(ValueError):
-        rm.check_confidence(0)
+        rm.betting_log_e_process(np.array([-2.0]), lowest=-1.0)
+    with pytest.raises(ValueError):
+        rm.betting_log_e_process(np.array([0.1]), lowest=0.0)
+
+
+def test_under_the_null_the_e_process_rarely_ever_reaches_one_over_alpha():
+    """Ville's inequality, checked: bounded values with mean exactly 0 (the
+    boundary of the null), 2,000 per stream; the share of streams whose e
+    EVER reaches 10 stays within 10% — at every step, not one fixed time."""
+    rng = np.random.default_rng(21)
+    ever = 0
+    trials = 300
+    for _ in range(trials):
+        x = rng.choice([-0.5, 0.5], size=2000)
+        ever += bool(np.max(rm.betting_log_e_process(x, lowest=-1.0)) >= np.log(10))
+    assert ever / trials <= 0.10, ever
+
+
+def test_the_evidence_grows_for_a_model_that_meets_the_bar():
+    n = 2000
+    rng = np.random.default_rng(22)
+    base = rng.uniform(0.4, 0.8, n)
+    cos = rm.QueryMetrics(ndcg=base, mrr=np.where(np.arange(n) % 4 == 0, 0.5, np.nan),
+                          recall=np.zeros(n))
+    good = rm.QueryMetrics(ndcg=base * 1.05, mrr=cos.mrr + 0.2, recall=np.zeros(n))
+    ev = rm.gate_evidence(good, cos, min_ndcg_gain=0.02)
+    assert ev.ndcg_shown and ev.mrr_shown and ev.threshold == pytest.approx(10.0)
+    assert 0.02 < ev.ndcg_gain_lb < 0.05 and 0.0 < ev.mrr_diff_lb < 0.2
+    assert (ev.n_ndcg, ev.n_cited) == (n, n // 4)
+    # equal to cosine: no evidence either way (e stays 1 or below), and the
+    # bounds do not clear the bar
+    same = rm.gate_evidence(cos, cos, min_ndcg_gain=0.02)
+    assert not same.ndcg_shown and not same.mrr_shown
+    assert same.ndcg_gain_lb < 0.02 and same.mrr_diff_lb < 0.0
+
+
+def test_undefined_evidence_fails():
+    e = rm.QueryMetrics(ndcg=np.zeros(0), mrr=np.zeros(0), recall=np.zeros(0))
+    ev = rm.gate_evidence(e, e, min_ndcg_gain=0.02)
+    assert ev.ndcg_e == ev.mrr_e == 1.0 and not ev.ndcg_shown and not ev.mrr_shown
+    assert ev.ndcg_gain_lb == ev.mrr_diff_lb == float("-inf")
+    one = rm.QueryMetrics(ndcg=np.array([0.5, 0.6]), mrr=np.array([1.0, np.nan]),
+                          recall=np.zeros(2))
+    with pytest.raises(ValueError):
+        rm.gate_evidence(e, one, min_ndcg_gain=0.02)
+    with pytest.raises(ValueError):
+        rm.gate_evidence(one, one, min_ndcg_gain=0.02, alpha=1.0)
 
 
 def test_each_round_that_adds_to_a_ready_record_is_the_next_check(tmp_path, monkeypatch):
@@ -210,23 +269,23 @@ def test_each_round_that_adds_to_a_ready_record_is_the_next_check(tmp_path, monk
     # rounds every 32 events; the first with >= 300 queries is after event 320
     assert lr.checks == (640 - 320) // 32 + 1
     assert lr.last_check is not None and lr.last_check.k == lr.checks
-    assert lr.last_check.confidence == pytest.approx(rm.check_confidence(lr.checks))
+    # anytime-valid: every check runs at the one budget, none needs a stricter one
+    assert lr.last_check.confidence == pytest.approx(1 - rm.GATE_ERROR_BUDGET)
     assert lr.last_check.n_queries == 640
 
 
 def test_repeated_checks_keep_the_false_pass_rate_within_the_budget():
-    """A model a hair WORSE than the bar on the cited node (-0.002), checked every
-    32 queries over 3,000: with the schedule the share of streams that EVER
-    pass stays within the 10% budget; at a constant 90% (what re-checking a
-    fixed-confidence bound amounts to) far more do."""
+    """A model a hair WORSE than the bar on the cited node (-0.002), checked
+    every 32 queries over 3,000: the share of streams that EVER pass stays
+    within the 10% budget."""
     cfg = ol.OnlineConfig()
-    passed_schedule = passed_constant = 0
+    passed = 0
     trials = 60
     for t in range(trials):
         s = _stream(3000, gain=0.06, diff=-0.002, seed=100 + t, noise=0.15)
         rec = ol.PrequentialRecord()
         k = 0
-        ever_s = ever_c = False
+        ever = False
         for lo in range(0, 3000, 32):
             hi = min(lo + 32, 3000)
             m = rm.QueryMetrics(ndcg=s.m_ndcg[lo:hi], mrr=s.m_mrr[lo:hi],
@@ -238,14 +297,59 @@ def test_repeated_checks_keep_the_false_pass_rate_within_the_budget():
             if not ol.ready_for_check(rec, cfg):
                 continue
             k += 1
-            ever_s |= ol.gate_decision(rec, k, cfg, at_ms=0).serve
-            mm, cc = rec.metrics()
-            b = rm.paired_normal_bounds(mm, cc, confidence=0.90)
-            ever_c |= b.ndcg_gain_lb >= 0.02 and b.mrr_diff_lb >= 0
-        passed_schedule += ever_s
-        passed_constant += ever_c
-    assert passed_schedule / trials <= 0.10, passed_schedule
-    assert passed_constant / trials >= 0.25, passed_constant
+            ever |= ol.gate_decision(rec, k, cfg, at_ms=0).serve
+        passed += ever
+    assert passed / trials <= 0.10, passed
+
+
+def _rare_loss_stream(n: int, seed: int, *, p_loss: float = 0.02) -> Stream:
+    """A model that clearly gains NDCG (+6%) but whose cited-node MRR
+    difference is +0.02 on most citing queries and -1.0 (the cited node lost
+    from the top 10) on a rare ``p_loss`` share: mean ``0.98 * 0.02 - 0.02 * 1``
+    = -0.0004, i.e. BELOW cosine. Every fourth query cites."""
+    rng = np.random.default_rng(seed)
+    c_ndcg = np.full(n, 0.6)
+    m_ndcg = c_ndcg * (1.06 + 0.05 * rng.normal(size=n))
+    cited = (np.arange(n) % 4) == 0
+    c_mrr = np.where(cited, 0.5, np.nan)
+    lost = rng.random(n) < p_loss
+    m_mrr = np.where(cited, np.where(lost, c_mrr - 1.0, c_mrr + 0.02), np.nan)
+    # an MRR is in [0, 1]: a loss of 1.0 from 0.5 is clipped by the metric's
+    # range, so the cosine side carries the full 1.0 instead
+    c_mrr = np.where(cited & lost, 1.0, c_mrr)
+    m_mrr = np.where(cited & lost, 0.0, m_mrr)
+    return Stream(m_ndcg, c_ndcg, m_mrr, c_mrr)
+
+
+def test_rare_heavy_losses_do_not_break_the_error_budget():
+    """Item 5 red-proof (review 2026-12-11 finding 5): the gate's stated
+    guarantee is that a model which does not meet the bar is EVER served
+    with probability at most 0.10. A model that usually keeps the cited node
+    (+0.02) but rarely loses it completely (-1.0) is below cosine on average;
+    a normal-approximation bound sees zero variance until the first loss and
+    passes it far more often than 10%. The anytime-valid evidence does not."""
+    cfg = ol.OnlineConfig()
+    served = 0
+    trials = 200
+    for t in range(trials):
+        s = _rare_loss_stream(2000, seed=1000 + t)
+        rec = ol.PrequentialRecord()
+        k = 0
+        ever = False
+        for lo in range(0, 2000, 32):
+            hi = min(lo + 32, 2000)
+            m = rm.QueryMetrics(ndcg=s.m_ndcg[lo:hi], mrr=s.m_mrr[lo:hi],
+                                recall=np.full(hi - lo, np.nan))
+            c = rm.QueryMetrics(ndcg=s.c_ndcg[lo:hi], mrr=s.c_mrr[lo:hi],
+                                recall=np.full(hi - lo, np.nan))
+            rec.append(ol.QueryScores(model=m, cosine=c, search=c,
+                                      served=np.zeros(hi - lo, bool)))
+            if not ol.ready_for_check(rec, cfg):
+                continue
+            k += 1
+            ever |= ol.gate_decision(rec, k, cfg, at_ms=0).serve
+        served += ever
+    assert served / trials <= cfg.error_budget, served
 
 
 # ─── no verdict before the minimums ───────────────────────────────────
@@ -288,49 +392,13 @@ def test_the_learner_spends_no_check_while_collecting(tmp_path, monkeypatch):
     assert lr.reason.startswith("collecting queries scored before training")
 
 
-# ─── the bounds ───────────────────────────────────────────────────────
-
-
-def test_the_bounds_are_paired_and_one_sided():
-    n = 400
-    rng = np.random.default_rng(8)
-    base = rng.uniform(0.3, 0.9, n)
-    cos = rm.QueryMetrics(ndcg=base, mrr=np.where(np.arange(n) % 2 == 0, base, np.nan),
-                          recall=np.zeros(n))
-    # model == cosine: both bounds exactly 0 (an unpaired bound would be < 0)
-    b = rm.paired_normal_bounds(cos, cos, confidence=0.95)
-    assert b.ndcg_gain_lb == 0.0 and b.mrr_diff_lb == 0.0
-    assert (b.n_ndcg, b.n_cited) == (n, n // 2)
-    # a constant +3% / +0.1: the bounds are the point values
-    m = rm.QueryMetrics(ndcg=base * 1.03, mrr=cos.mrr + 0.1, recall=np.zeros(n))
-    b = rm.paired_normal_bounds(m, cos, confidence=1 - 1e-9)
-    assert b.ndcg_gain_lb == pytest.approx(0.03) and b.mrr_diff_lb == pytest.approx(0.1)
-    # higher confidence, lower bound
-    noisy = rm.QueryMetrics(ndcg=base * (1.03 + 0.1 * rng.normal(size=n)),
-                            mrr=cos.mrr + 0.1 + 0.3 * rng.normal(size=n), recall=np.zeros(n))
-    lo = rm.paired_normal_bounds(noisy, cos, confidence=0.90)
-    hi = rm.paired_normal_bounds(noisy, cos, confidence=0.999)
-    assert hi.ndcg_gain_lb < lo.ndcg_gain_lb and hi.mrr_diff_lb < lo.mrr_diff_lb
-
-
-def test_undefined_bounds_fail():
-    e = rm.QueryMetrics(ndcg=np.zeros(0), mrr=np.zeros(0), recall=np.zeros(0))
-    b = rm.paired_normal_bounds(e, e, confidence=0.9)
-    assert b.ndcg_gain_lb == b.mrr_diff_lb == float("-inf")
-    one = rm.QueryMetrics(ndcg=np.array([0.5, 0.6]), mrr=np.array([1.0, np.nan]),
-                          recall=np.zeros(2))
-    b = rm.paired_normal_bounds(one, one, confidence=0.9)
-    assert b.mrr_diff_lb == float("-inf") and b.ndcg_gain_lb == 0.0  # one citing query
-    with pytest.raises(ValueError):
-        rm.paired_normal_bounds(e, one, confidence=0.9)
-    with pytest.raises(ValueError):
-        rm.paired_normal_bounds(one, one, confidence=1.0)
+# ─── the decision ─────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize("gain, diff, serve, needle", [
     (0.05, 0.10, True, "over plain cosine"),
-    (0.005, 0.10, False, "the bound needs +2.00%"),
-    (0.05, -0.10, False, "below 0"),
+    (0.005, 0.10, False, "the gain is at least +2.00% is"),
+    (0.05, -0.10, False, "not below cosine's is"),
 ])
 def test_gate_decision_is_the_owner_bar(gain, diff, serve, needle):
     rec = _record(_stream(2000, gain=gain, diff=diff, seed=9))

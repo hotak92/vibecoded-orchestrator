@@ -35,7 +35,9 @@ from aiohttp.test_utils import TestServer  # noqa: E402
 
 from rl_client import rerank_wire as wire  # noqa: E402
 from rl_reranker import objective, online_learning as ol, offline_trainer  # noqa: E402
-from rl_reranker.rl_model import N_ENTITY_TYPES, NODE_TYPES, RLModel, WEIGHT_DECAY  # noqa: E402
+from rl_reranker.rl_model import (  # noqa: E402
+    N_ENTITY_TYPES, NODE_TYPES, WEIGHT_DECAY, RLModel, checkpoint_arch,
+)
 from rl_reranker.rl_server import RLServer, _seeded_init  # noqa: E402
 
 D = 16
@@ -507,10 +509,69 @@ def test_rounds_run_off_the_event_loop_and_never_block_serving(tmp_path, monkeyp
     assert head.learner.counters["rounds"] == 1 and not head.learner.round_in_flight
 
 
+def _exposure_task(cited: str) -> dict:
+    """Twelve candidates; plain cosine ranks n0 > n1 > ... > n10 > n11 (n11
+    opposite the query, cosine rank 12 — outside cosine's top 10). The
+    SERVED model showed n11 first and n0 second (``shown_rank``, the 3-item
+    injection cut); the rest were not shown. ``cited`` is literally cited."""
+    e = np.eye(D, dtype=np.float32)
+    vecs = {f"n{i}": np.cos(0.25 * i) * e[0] + np.sin(0.25 * i) * e[1] for i in range(11)}
+    vecs["n11"] = -e[0] + 0.1 * e[2]
+    shown = {"n11": 0, "n0": 1}
+    nodes = []
+    for t, v in vecs.items():
+        nd = {"title": t, "node_type": "concept", "n_emb": v.tolist(),
+              "linked_embs": [], "linked_type_names": []}
+        if t in shown:
+            nd["shown_rank"] = shown[t]
+        nodes.append(nd)
+    return {"nodes_packed": nodes, "query_emb": e[0].tolist(),
+            "cosine_sims": {t: 0.5 for t in vecs}, "literal_cited": {cited: True},
+            "cross_encoder_cited": None}
+
+
+def test_the_gate_counts_only_citations_of_nodes_in_cosines_top_10(tmp_path, monkeypatch):
+    """Item 4 (review 2026-12-11 finding 2; coordinator 2026-12-11: k is
+    explicit — a fixed cut of the candidate list, not the 3-item injection
+    cut). While the model serves, the agent sees ITS order and cites what it
+    surfaced. A citation of n11 — shown only because the model put it first,
+    ranked 12th by cosine — is the model confirming its own order; it must
+    not count as the model beating cosine on the cited node. A citation of
+    n0 (cosine's own top node) counts, and so does one of n4: cosine rank 5,
+    NOT in the shown list, but inside cosine's top 10."""
+    assert ol.OnlineConfig().exposure_top_k == ol.GATE_EXPOSURE_TOP_K == 10
+    store = ol.VectorStore(D)
+    qs = [ol.labelled_query(_exposure_task(c), store, profile="qwen3", ts_ms=i)[0]
+          for i, c in enumerate(["n11", "n0", "n4"])]
+    tbl = ol.build_table(qs, store, profile="qwen3", device=torch.device("cpu"))
+    # the model ranks n11 first, n0 second, then n1, n2, ... (the order it served)
+    order = {"n11": 20.0, "n0": 19.0, **{f"n{i}": 18.0 - i for i in range(1, 11)}}
+    titles = [f"n{i}" for i in range(12)] * 3
+    monkeypatch.setattr(ol, "score_samples",
+                        lambda t, _net, sidx, **_kw: np.array([order[titles[i]] for i in sidx]))
+    m, c, _s = ol.score_queries(None, tbl)
+    # n11: no exposure-matched citation -> the query does not enter the MRR half
+    assert math.isnan(m.mrr[0]) and math.isnan(c.mrr[0])
+    # n0: counted; the model ranks it 2nd, cosine 1st
+    assert m.mrr[1] == pytest.approx(0.5) and c.mrr[1] == pytest.approx(1.0)
+    # n4: counted though unshown; the model ranks it 6th, cosine 5th
+    assert m.mrr[2] == pytest.approx(1 / 6) and c.mrr[2] == pytest.approx(1 / 5)
+    # a top-3 cut would have dropped n4 — k is the explicit top 10, not the shown count
+    _m3, c3, _ = ol.score_queries(None, tbl, exposure_top_k=3)
+    assert math.isnan(c3.mrr[2])
+
+
+def test_shown_flags_follow_shown_rank_then_tier_then_position():
+    assert ol.shown_flags([{"shown_rank": 0}, {}, {"shown_rank": 2}]) == [True, False, True]
+    assert ol.shown_flags([{"tier": "top_k"}, {"tier": "extra_reference"}]) == [True, False]
+    assert ol.shown_flags([{}] * 12) == [True] * ol.K + [False] * 2
+
+
 def test_nan_safe_ndcg_gain_property():
     chk = ol.Check(k=1, at_ms=0, confidence=0.95, n_queries=0, n_cited=0, ndcg=0.0,
                    cos_ndcg=0.0, mrr=float("nan"), cos_mrr=float("nan"),
-                   ndcg_gain_lb=float("-inf"), mrr_diff_lb=float("-inf"), serve=False, reason="")
+                   ndcg_gain_lb=float("-inf"), mrr_diff_lb=float("-inf"), ndcg_e=1.0,
+                   mrr_e=float("nan"), serve=False, reason="")
     assert math.isnan(chk.ndcg_gain)
     d = chk.as_dict()
     assert d["ndcg_gain"] is None and d["ndcg_gain_lb"] is None and d["mrr"] is None
@@ -645,15 +706,65 @@ def test_fit_steps_on_objective_batch_loss(tmp_path):
             assert torch.equal(v, m._net.state_dict()[k]), k
 
 
+class _StubPagedHub:
+    """The hub's module-scoped events route, as the streaming reader pages it
+    (``iter_rl_event_pages``: newest first, filtered by event type), serving
+    the given events as hub rows. Never the live hub."""
+
+    def __init__(self, events: list[dict]):
+        import json as _json
+
+        self.rows = [{"id": i + 1, "event_type": ev["event"], "schema_version": 3,
+                      "ts_ms": i, "task_id": ev.get("task_id", ""),
+                      "embedding_source": "qwen3", "payload_json": _json.dumps(ev)}
+                     for i, ev in enumerate(events)]
+
+    async def iter_rl_event_pages(self, project_id, *, event_type=None, max_events=None, **_kw):
+        rows = [r for r in reversed(self.rows)
+                if event_type is None or r["event_type"] == event_type]
+        rows = rows if max_events is None else rows[:max_events]
+        for i in range(0, len(rows), 3):
+            yield rows[i:i + 3]
+
+
+def _jsonable(events: list[dict]) -> list[dict]:
+    return [{k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in e.items()}
+            | ({"nodes": [{k: (v.tolist() if isinstance(v, np.ndarray) else v)
+                           for k, v in nd.items()} for nd in e["nodes"]]} if "nodes" in e else {})
+            for e in events]
+
+
+def test_global_retrain_job_refuses_one_users_data(tmp_path, monkeypatch):
+    """Item 2: the job itself (every entry point, not only the HTTP route)
+    refuses to train global weights from one machine's data."""
+    from rl_reranker.rl_server import JobState
+
+    srv = _server(tmp_path, monkeypatch)
+    rng = np.random.default_rng(15)
+    srv._hub_client = _StubPagedHub(_jsonable([e for pr in _db_pairs(rng, 8) for e in pr]))
+    gpath = tmp_path / "global" / "rl_model_qwen3_0.0.1.pt"
+
+    async def run():
+        srv._jobs["j0"] = JobState(job_id="j0", kind="global_offline", state="running")
+        await srv._run_global_retrain_job("j0", "offline", gpath, 30, ["pa"])
+        return srv._jobs["j0"]
+
+    job = asyncio.run(run())
+    assert job.state == "failed" and "at least 3 distinct users" in job.message
+    assert not gpath.exists()
+
+
 @pytest.mark.parametrize("mode", ["offline", "online"])
 def test_global_retrain_job_trains_with_the_one_objective(tmp_path, monkeypatch, mode):
+    """The training path behind the gate (the precondition is forced here:
+    one machine can never meet it)."""
     srv = _server(tmp_path, monkeypatch)
+    monkeypatch.setattr(srv, "_global_retrain_refusal", lambda: None)
     rng = np.random.default_rng(15)
     pairs = _db_pairs(rng, 16)
     events = [e for pr in pairs for e in pr]
-    monkeypatch.setattr(offline_trainer, "load_training_events", lambda *a, **k: list(events))
-    # the job needs A hub client (its events come from the hub); a stub, never the live hub
-    srv._hub_client = type("_StubHub", (), {})()  # type: ignore[assignment]
+    # the job reads its events from the hub (streamed); a stub, never the live hub
+    srv._hub_client = _StubPagedHub(_jsonable(events))
     gpath = tmp_path / "global" / "rl_model_qwen3_0.0.1.pt"
     job_id = "j1"
 
@@ -667,7 +778,8 @@ def test_global_retrain_job_trains_with_the_one_objective(tmp_path, monkeypatch,
     job = asyncio.run(run())
     assert job.state == "done", job.message
     assert gpath.is_file()
-    trained = RLModel(emb_dim=D, state_path=gpath, device="cpu", embedding_source="qwen3")
+    trained = RLModel(emb_dim=D, state_path=gpath, device="cpu", embedding_source="qwen3",
+                      arch_version=checkpoint_arch(gpath, "v2"))
     # batch_queries 4: offline = 3 epochs x 32 queries (two projects' 16) / 4;
     # online = one pass per project, 16 / 4 each
     assert trained.local_train_steps == (24 if mode == "offline" else 8)
@@ -683,10 +795,10 @@ def test_first_global_retrain_seeds_from_the_requesting_projects_newest_checkpoi
     from rl_reranker.rl_server import JobState, _global_retrain_seed
 
     srv = _server(tmp_path, monkeypatch)
+    monkeypatch.setattr(srv, "_global_retrain_refusal", lambda: None)
     rng = np.random.default_rng(16)
     events = [e for pr in _db_pairs(rng, 16) for e in pr]
-    monkeypatch.setattr(offline_trainer, "load_training_events", lambda *a, **k: list(events))
-    srv._hub_client = type("_StubHub", (), {})()  # type: ignore[assignment]
+    srv._hub_client = _StubPagedHub(_jsonable(events))
     pdir = srv._state_dir / "projects" / "pa"
     pdir.mkdir(parents=True)
 
@@ -715,6 +827,7 @@ def test_first_global_retrain_seeds_from_the_requesting_projects_newest_checkpoi
 
     job = asyncio.run(run())
     assert job.state == "done", job.message
-    trained = RLModel(emb_dim=D, state_path=gpath, device="cpu", embedding_source="qwen3")
+    trained = RLModel(emb_dim=D, state_path=gpath, device="cpu", embedding_source="qwen3",
+                      arch_version=checkpoint_arch(gpath, "v2"))
     # resumed from the seed's 7 steps, plus one online pass of 16 queries / 4
     assert trained.local_train_steps == 7 + 4
