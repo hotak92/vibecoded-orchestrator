@@ -757,7 +757,7 @@ $recovered = $script:recovered
 # changed something or could not (`--quiet`: applied, failed, or unreadable).
 & $RunPy -m vco_lib.weaviate_memory ensure-foreign-limit --quiet 2>$null | ForEach-Object { Write-Output $_ }
 
-# v0.2.111: /api/tags can stay green while every model load crashes. Run ONE
+# v0.2.111: the model listing can stay green while every embed fails. Run ONE
 # bounded real embed probe, detached like the rest of this session-start work;
 # the Python verb owns the verdict, ownership, toggle, pause and rate gates.
 # MUST MATCH ensure-containers.sh.

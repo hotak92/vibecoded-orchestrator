@@ -749,7 +749,10 @@ def overlay_candidates(provider: Optional[ComposeProvider],
     runtime's name. AMD (v0.2.111): ROCm — the canonical short name, then the
     legacy one — and the Vulkan overlay, Vulkan FIRST on a host whose AMD
     backend is Vulkan (no ``/dev/kfd``: ``amd_backend``, read from the host
-    by :func:`amd_gpu_backend` when not given)."""
+    by :func:`amd_gpu_backend` when not given). An AMD host with NEITHER
+    node gets no overlay at all (``()``: the base file's CPU image) — the
+    ROCm overlay's ``/dev/kfd`` device would stop the container from
+    starting (v0.2.111 review round 2, L1-L1)."""
     family = provider.label_family if provider else "unknown"
     if family == "unknown" and provider is not None:
         implied = provider_from_form(provider.form, runtime=provider.runtime)
@@ -759,6 +762,8 @@ def overlay_candidates(provider: Optional[ComposeProvider],
         rocm = (f"{stem}.rocm.yml", f"{stem}.amd-rocm.yml")
         vulkan = (f"{stem}.vulkan.yml",)
         backend = amd_backend if amd_backend is not None else amd_gpu_backend()
+        if backend is None:
+            return ()
         return vulkan + rocm if backend == AMD_BACKEND_VULKAN else rocm + vulkan
     return (f"{stem}.gpu.yml",)
 
@@ -768,10 +773,11 @@ def overlay_for_provider(provider: Optional[ComposeProvider], gpu_vendor: Option
                          amd_backend: Optional[str] = None) -> Optional[str]:
     """The overlay to add for ``provider``: with ``infra_dir``, the first
     candidate present there (``None`` when none is); without, the preferred
-    name. ``None`` for no provider."""
+    name. ``None`` for no provider, and for an AMD host with no GPU device
+    node (no overlay: CPU)."""
     if provider is None:
         return None
     cands = overlay_candidates(provider, gpu_vendor, amd_backend=amd_backend)
     if infra_dir is None:
-        return cands[0]
+        return cands[0] if cands else None
     return next((c for c in cands if (Path(infra_dir) / c).is_file()), None)

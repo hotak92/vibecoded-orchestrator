@@ -533,7 +533,7 @@ def test_ps1_session_start_tail_really_spawns_the_probe_on_the_resolved_path(tmp
 
     hooks = REPO_ROOT / "templates" / "hooks"
     tail = _hook_tail(hooks / "ensure-containers.ps1",
-                      "# v0.2.111: /api/tags can stay green",
+                      "# v0.2.111: the model listing can stay green",
                       "if ($started -gt 0)")
     stub, out = _stub_python(tmp_path)
     script = tmp_path / "tail.ps1"
@@ -553,7 +553,7 @@ def test_ps1_session_start_tail_really_spawns_the_probe_on_the_resolved_path(tmp
 
 def test_sh_session_start_tail_really_spawns_the_probe(tmp_path):
     tail = _hook_tail(REPO_ROOT / "templates" / "hooks" / "ensure-containers.sh",
-                      "# v0.2.111: /api/tags can stay green",
+                      "# v0.2.111: the model listing can stay green",
                       'if [ "$started" -gt 0 ]')
     stub, out = _stub_python(tmp_path)
     proc = subprocess.run(

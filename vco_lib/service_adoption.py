@@ -103,6 +103,7 @@ from vco_lib import compose_provider as _compose_provider
 from vco_lib import compose_recovery as _compose_recovery
 from vco_lib import gpu_verify as _gpu_verify
 from vco_lib.atomic import atomic_write_text
+from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH
 from vco_lib.console_text import console_print as _console_print
 from vco_lib.paths import vct_root_dir
 
@@ -1152,7 +1153,7 @@ FetchFn = Callable[[str, float], Optional[int]]
 
 HEALTH_PATHS: dict[str, str] = {
     "weaviate": "/v1/.well-known/ready",
-    "ollama": "/v1/models",  # v0.2.111: llama-server and Ollama both answer it
+    "ollama": MODELS_LIST_PATH,  # v0.2.111: llama-server and Ollama both answer it
     "code_embed": "/health",
 }
 

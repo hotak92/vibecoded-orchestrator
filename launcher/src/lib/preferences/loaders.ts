@@ -71,6 +71,14 @@ export const APP_STATE_KEY_HARDWARE_SNAPSHOT = 'launcher.hardware_snapshot';
  *  "Default ports". */
 export const OLLAMA_URL = 'http://localhost:11435';
 
+/** Why the local-model picker is empty against VCO's llama.cpp server: this
+ *  build's picker reads the Ollama model list (`/api/tags`), which llama.cpp's
+ *  server does not offer; the local summary client moves to it in a later
+ *  step of the migration. */
+export const LOCAL_MODEL_LIST_UNSUPPORTED =
+  "The local model server runs llama.cpp since v0.2.111 and has no Ollama model list; " +
+  'choosing the local summary model here is not available in this build.';
+
 /** `app_state_get`'s row shape. */
 export interface AppStateRow {
   key: string;
@@ -210,6 +218,9 @@ export const PREF_LOADERS = {
      *  connect timeout when Ollama is down, so it is lazy. */
     load: async (): Promise<string[]> => {
       const resp = await fetch(`${OLLAMA_URL}/api/tags`);
+      // v0.2.111 review round 2 (L1-M1): VCO's local model server runs
+      // llama.cpp and answers no Ollama route — say so instead of "HTTP 404".
+      if (resp.status === 404) throw new Error(LOCAL_MODEL_LIST_UNSUPPORTED);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data: { models?: Array<{ name: string }> } = await resp.json();
       return (data.models ?? []).map((m) => m.name).sort();

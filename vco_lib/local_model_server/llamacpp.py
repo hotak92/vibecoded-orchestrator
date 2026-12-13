@@ -48,6 +48,7 @@ if TYPE_CHECKING:  # pragma: no cover
 __all__ = [
     "EMBEDDINGS_PATH",
     "HEALTH_PATH",
+    "MODELS_LIST_PATH",
     "MODELS_PATH",
     "LlamaServerBackend",
     "embeddings_request_body",
@@ -60,6 +61,10 @@ __all__ = [
 EMBEDDINGS_PATH = "/v1/embeddings"
 HEALTH_PATH = "/health"
 MODELS_PATH = "/models"
+#: The OpenAI-shaped model listing: llama-server's router AND an adopted Ollama
+#: answer it, so readiness, presence, inventory and the watchdog read it (the
+#: ONE home of this path in Python — review round 2, L1-L3).
+MODELS_LIST_PATH = "/v1/models"
 
 #: llama-server's error ``type`` for an input that does not fit the window.
 _OVERFLOW_ERROR_TYPES = ("exceed_context_size_error",)

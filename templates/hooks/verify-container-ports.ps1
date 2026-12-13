@@ -230,10 +230,12 @@ function Get-VcoWatchList {
     @{ Name = "vco_weaviate";        Port = $wv; Kind = "http"; Endpoint = "/v1/meta" }
     @{ Name = "weaviate";            Port = $wv; Kind = "http"; Endpoint = "/v1/meta" }
     @{ Name = "weaviate_claude";     Port = $wv; Kind = "http"; Endpoint = "/v1/meta" }
-    # Ollama
-    @{ Name = "vco_ollama";          Port = $ol; Kind = "http"; Endpoint = "/api/tags" }
-    @{ Name = "ollama";              Port = $ol; Kind = "http"; Endpoint = "/api/tags" }
-    @{ Name = "ollama_claude";       Port = $ol; Kind = "http"; Endpoint = "/api/tags" }
+    # Local model server (`ollama` service; llama-server since v0.2.111).
+    # /v1/models: the one listing it AND an adopted Ollama answer — MUST
+    # MATCH vco_lib.service_adoption.HEALTH_PATHS["ollama"].
+    @{ Name = "vco_ollama";          Port = $ol; Kind = "http"; Endpoint = "/v1/models" }
+    @{ Name = "ollama";              Port = $ol; Kind = "http"; Endpoint = "/v1/models" }
+    @{ Name = "ollama_claude";       Port = $ol; Kind = "http"; Endpoint = "/v1/models" }
     # Code-embedding service
     @{ Name = "vco_code_embed";      Port = $ce; Kind = "tcp";  Endpoint = "" }
     @{ Name = "vct_code_embed";      Port = $ce; Kind = "tcp";  Endpoint = "" }

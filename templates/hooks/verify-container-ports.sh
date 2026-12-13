@@ -261,10 +261,12 @@ WATCH=(
     "vco_weaviate|$WEAVIATE_PROBE_PORT|http|/v1/meta"
     "weaviate|$WEAVIATE_PROBE_PORT|http|/v1/meta"
     "weaviate_claude|$WEAVIATE_PROBE_PORT|http|/v1/meta"
-    # Ollama
-    "vco_ollama|$OLLAMA_PROBE_PORT|http|/api/tags"
-    "ollama|$OLLAMA_PROBE_PORT|http|/api/tags"
-    "ollama_claude|$OLLAMA_PROBE_PORT|http|/api/tags"
+    # Local model server (`ollama` service; llama-server since v0.2.111).
+    # /v1/models: the one listing it AND an adopted Ollama answer — MUST
+    # MATCH vco_lib.service_adoption.HEALTH_PATHS["ollama"].
+    "vco_ollama|$OLLAMA_PROBE_PORT|http|/v1/models"
+    "ollama|$OLLAMA_PROBE_PORT|http|/v1/models"
+    "ollama_claude|$OLLAMA_PROBE_PORT|http|/v1/models"
     # Code-embedding service
     "vco_code_embed|$CODE_EMBED_PROBE_PORT|tcp|"
     "vct_code_embed|$CODE_EMBED_PROBE_PORT|tcp|"

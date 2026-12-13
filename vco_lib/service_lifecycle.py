@@ -431,9 +431,9 @@ def _weaviate_classes(port: int, fetch: FetchJsonFn) -> Optional[frozenset[str]]
     return frozenset(str(c["class"]) for c in classes if isinstance(c, dict) and c.get("class"))
 
 
-#: The local model server's model listing (v0.2.111: llama-server's router
-#: and an Ollama both answer it).
-_MODELS_LIST_PATH = "/v1/models"
+#: The local model server's model listing — the ONE constant (review round 2,
+#: L1-L3), from the wire home.
+from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH as _MODELS_LIST_PATH  # noqa: E402
 
 
 def _ollama_models(port: int, fetch: FetchJsonFn) -> Optional[frozenset[str]]:
@@ -602,7 +602,7 @@ def migrate_managed_service(
        (:func:`vco_lib.compose_image_prepull.build_space_shortfall`, v0.2.108)
        → ``refused``. No data mount, or a bind whose host path is
        missing/empty → ``refused``. The data inventory is read too (Weaviate's
-       class list ``/v1/schema``, Ollama's model list ``/api/tags``);
+       class list ``/v1/schema``, the local model server's ``/v1/models``);
        unreadable → ``refused``. The data proof is
        :func:`vco_lib.data_identity.guard_recreate` (v0.2.100 AD-4, the one
        home for every recreate): the live mount is recorded in the CURRENT
@@ -630,8 +630,8 @@ def migrate_managed_service(
     4. AFTER the up: the container carries the installer's project label,
        its data-mount key tuple is unchanged, it publishes *row*'s port(s),
        and the service answers as itself within *health_timeout_s*
-       (Weaviate: ready + gRPC reachable + the SAME class list; Ollama:
-       ``/api/tags`` answering with the SAME model list; code-embed:
+       (Weaviate: ready + gRPC reachable + the SAME class list; the local
+       model server: ``/v1/models`` answering with the SAME readable models; code-embed:
        ``/health`` with the model loaded). A
        failure restores ``infrastructure/.env`` and rolls back under the
        previous owner (the owning invocation for an adopted container; for

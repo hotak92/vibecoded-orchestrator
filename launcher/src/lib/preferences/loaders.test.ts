@@ -41,6 +41,7 @@ vi.mock('@tauri-apps/api/app', () => ({
 }));
 
 import {
+  LOCAL_MODEL_LIST_UNSUPPORTED,
   PREF_EAGER_IPC_BUDGET,
   PREF_LOADERS,
   PREF_LOADER_KEYS,
@@ -92,6 +93,19 @@ describe('mount budget', () => {
       'listen:vct-openai-key-invalidated',
       'listen:vct-openai-key-restored',
     ]);
+  });
+
+  it('the local-model picker names llama.cpp, never a bare HTTP 404 (v0.2.111 L1-M1)', async () => {
+    const real = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => new Response('File Not Found', { status: 404 })) as typeof fetch;
+    try {
+      expect(LOCAL_MODEL_LIST_UNSUPPORTED).toMatch(/runs llama\.cpp since v0\.2\.111/);
+      await expect(PREF_LOADERS.ollamaModels.load()).rejects.toThrow(/runs llama\.cpp since v0\.2\.111/);
+      globalThis.fetch = vi.fn(async () => new Response('', { status: 500 })) as typeof fetch;
+      await expect(PREF_LOADERS.ollamaModels.load()).rejects.toThrow('HTTP 500');
+    } finally {
+      globalThis.fetch = real;
+    }
   });
 
   it('the two slow probes are lazy', () => {

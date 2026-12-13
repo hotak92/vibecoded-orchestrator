@@ -188,30 +188,46 @@ def _norm(model: str) -> str:
     return model if ":" in model.rsplit("/", 1)[-1] else f"{model}:latest"
 
 
-def ollama_presence(base_url: str, model: str, *,
-                    get_json: Optional[Callable[[str, float], Any]] = None
-                    ) -> tuple[Optional[bool], Optional[int]]:
-    """``(present, size_bytes)`` from ``/api/tags``; ``(None, None)`` when
-    Ollama cannot be asked (unknown is not "absent")."""
+def _listing(base_url: str, get_json: Optional[Callable[[str, float], Any]]) -> Any:
+    """The ``/v1/models`` body, or ``None`` when it cannot be read."""
+    from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH
+
     if get_json is None:
         from vco_lib.ollama_pull import UrllibHttp
 
         get_json = UrllibHttp().get_json
     try:
-        body = get_json(f"{base_url.rstrip('/')}/api/tags", 5.0)
+        return get_json(f"{base_url.rstrip('/')}{MODELS_LIST_PATH}", 5.0)
     except (OSError, ValueError, urllib.error.URLError):
+        return None
+
+
+def _foreign_reason(base_url: str, body: Any,
+                    get_json: Optional[Callable[[str, float], Any]]) -> Optional[str]:
+    """Why the server is not VCO's own when its listing is a foreign one (an
+    adopted Ollama, named when it says so); ``None`` otherwise."""
+    from types import SimpleNamespace
+
+    from vco_lib.local_model_server import health
+    from vco_lib.ollama_pull import foreign_server_name
+
+    if health.listing_runtime(body) != health.RUNTIME_FOREIGN:
+        return None
+    http = SimpleNamespace(get_json=get_json) if get_json is not None else None
+    return health.foreign_server_text(body, who=foreign_server_name(base_url, http=http))
+
+
+def _presence(body: Any, model: str) -> tuple[Optional[bool], Optional[int]]:
+    from vco_lib.local_model_server.health import readable_models
+    from vco_lib.local_model_server.registry import lookup
+
+    names = readable_models(body)
+    if names is None:
         return None, None
-    models = body.get("models") if isinstance(body, dict) else None
-    if not isinstance(models, list):
-        return None, None
-    want = _norm(model)
-    for m in models:
-        if not isinstance(m, dict):
-            continue
-        if any(isinstance(m.get(k), str) and _norm(m[k]) == want for k in ("name", "model")):
-            size = m.get("size")
-            return True, int(size) if isinstance(size, (int, float)) and size > 0 else None
-    return False, None
+    if _norm(model) not in {_norm(n) for n in names}:
+        return False, None
+    spec = lookup(model)
+    return True, (spec.size_bytes if spec is not None else None)
 
 
 def _ollama_url(launcher_db: Optional[Path]) -> str:
@@ -253,9 +269,11 @@ def status(
     setting = resolve(env, db_path=launcher_db)
     model, model_source = target_model(root)
     url = base_url if base_url is not None else _ollama_url(launcher_db)
-    present, size = ollama_presence(url, model, get_json=get_json)
+    listing = _listing(url, get_json)
+    present, size = _presence(listing, model)
     owns, owner_detail = (owner or (lambda: _owner_check(root, launcher_db)))()
     return {
+        "foreign_server": _foreign_reason(url, listing, get_json),
         "ok": True,
         "enabled": setting.enabled,
         "source": setting.source,
@@ -338,12 +356,29 @@ def remove(
             f"VCO does not own this Ollama ({detail}) — remove {model} with that Ollama's "
             f"own tools (`ollama rm {model}`)"))
     url = base_url if base_url is not None else _ollama_url(launcher_db)
-    present, size = ollama_presence(url, model, get_json=get_json)
+    from vco_lib.local_model_server import health
+
+    listing = _listing(url, get_json)
+    present, size = _presence(listing, model)
     if present is None:
-        return refuse("ollama_unreachable", f"Ollama at {url} did not answer")
+        return refuse("ollama_unreachable", f"the local model server at {url} did not answer")
+    foreign = health.listing_runtime(listing) == health.RUNTIME_FOREIGN
+    if foreign:
+        # An Ollama-era container VCO still owns (before its migration): the
+        # file is held under the Ollama tag, which it deletes itself.
+        present = _norm(model) in {_norm(m) for m in health.listed_models(listing) or ()}
     if not present:
         out.update(ok=True, reason="absent")
         return out
+    if not foreign:
+        # v0.2.111 review round 2 (L1-M1): VCO's llama.cpp server has no
+        # delete route — its model files are placed by VCO's provisioning
+        # step, which owns removing them too. Refuse loudly rather than send
+        # an Ollama-only request that could only fail.
+        return refuse("not_supported", (
+            f"{model} is a file in VCO's local model store; removing it from the launcher "
+            "is not available in this build (the provisioning step that places model files "
+            "is not part of it yet) — the file stays where it is"))
     try:
         code = (delete or _http_delete)(f"{url}/api/delete", {"model": model, "name": model}, 60.0)
     except (OSError, urllib.error.URLError) as exc:
@@ -369,12 +404,15 @@ def doctor_probe(st: Optional[Mapping[str, Any]]) -> list:
     model while ON is the pull step's own deferral
     (``ollama_model_pull_failed``), and a model left on disk while OFF is
     the user's data. ``st=None`` (the status could not be read) is UNKNOWN."""
-    from vco_lib.doctor import STATUS_OK, STATUS_UNKNOWN, Finding
+    from vco_lib.doctor import STATUS_OK, STATUS_PROBLEM, STATUS_UNKNOWN, Finding
 
     if st is None:
         return [Finding(probe="local_summary_model", status=STATUS_UNKNOWN,
                         summary="local summary model setting could not be read")]
-    return [Finding(probe="local_summary_model", status=STATUS_OK, summary=describe(st),
+    # v0.2.111 review round 2 (L1-M2): a foreign server (an adopted Ollama)
+    # serves none of the names VCO sends — that is a problem, never "OK".
+    status = STATUS_PROBLEM if st.get("foreign_server") else STATUS_OK
+    return [Finding(probe="local_summary_model", status=status, summary=describe(st),
                     detail=dict(st))]
 
 
@@ -392,12 +430,14 @@ def describe(st: Mapping[str, Any]) -> str:
            SOURCE_DEFAULT: "default"}.get(st["source"], st["source"])
     size = st.get("size_bytes") or st.get("approx_size_bytes")
     if st["present"] is None:
-        held = f"{st['model']}: Ollama not reachable, presence unknown"
+        held = f"{st['model']}: the local model server is not reachable, presence unknown"
     elif st["present"]:
         held = f"{st['model']} downloaded ({_gb(size)})"
     else:
         held = f"{st['model']} not downloaded"
     line = f"local summary model {state} ({src}) — {held}"
+    if st.get("foreign_server"):
+        line += f"; {st['foreign_server']}"
     if not st["enabled"] and st["present"]:
         line += ("; still on disk — remove it from launcher Preferences → KG Summaries "
                  "(VCO never deletes it on its own)")

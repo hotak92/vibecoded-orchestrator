@@ -4,13 +4,16 @@
 //! owner ruling 2026-11-11: "the hub manages unloading").
 //!
 //! The ONE owner of a model's lifetime is `vct-hub` (`vct_hub::ollama_lifetime`):
-//! it watches Ollama's `/api/ps` and unloads a model once no VCO request has
-//! used it for the idle time the user picked in Preferences. This module is
-//! what the hub and the launcher share:
+//! it watches the local model server (llama.cpp's router since v0.2.111:
+//! `GET /models` status and each loaded model's `/slots`) and unloads a model
+//! (`POST /models/unload`) once no request has used it for the idle time the
+//! user picked in Preferences. This module is what the hub and the launcher
+//! share:
 //!
-//! * the numbers in `vco_lib/ollama_model_lifetime.toml` — the keep_alive the
-//!   Python callers send (the fail-safe that expires on its own when the hub
-//!   is down), the default idle time and the largest one the hub accepts;
+//! * the numbers in `vco_lib/ollama_model_lifetime.toml` — `caller_keep_alive`
+//!   (the fail-safe: the server preset's `sleep-idle-seconds`, which releases
+//!   a model on its own when the hub is down), the default idle time and the
+//!   largest one the hub accepts;
 //! * the `app_state` key the preference lives in;
 //! * the ONE duration parser (Preferences validates with it, the hub resolves
 //!   with it), so a value the GUI accepts is a value the hub honours.

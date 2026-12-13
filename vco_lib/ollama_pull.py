@@ -60,6 +60,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Protocol, Sequenc
 from vco_lib.embedding_pull_plan import PullPlan, code_embed_unavailable_entry
 from vco_lib.containers import runtime_command_hint
 from vco_lib.local_model_server import health as _health
+from vco_lib.local_model_server import llamacpp as _llamacpp
 
 NOT_READY_CID = "ollama_not_ready_at_update"
 PULL_FAILED_CID = "ollama_model_pull_failed"
@@ -245,7 +246,7 @@ def _norm(model: str) -> str:
 
 #: The model listing both runtimes answer (llama-server router and Ollama):
 #: readiness and presence read it, so an adopted server is judged the same way.
-MODELS_LIST_PATH = "/v1/models"
+MODELS_LIST_PATH = _llamacpp.MODELS_LIST_PATH
 
 
 def wait_ready(
@@ -310,19 +311,6 @@ def foreign_server_name(base_url: str, *, http: Optional[Any] = None) -> str:
         return ""
     version = body.get("version") if isinstance(body, dict) else None
     return f"Ollama {version}" if isinstance(version, str) and version else ""
-
-
-def foreign_server_reason(base_url: str, *, http: Optional[OllamaHttp] = None) -> Optional[str]:
-    """Why the server at ``base_url`` cannot serve VCO when it is a FOREIGN
-    model server (an adopted Ollama), else ``None`` (VCO's own server, an
-    empty listing, or no answer)."""
-    try:
-        body = _http(http).get_json(f"{base_url.rstrip('/')}{MODELS_LIST_PATH}", 10.0)
-    except _PROBE_ERRORS + (TimeoutError,):
-        return None
-    if _health.listing_runtime(body) != _health.RUNTIME_FOREIGN:
-        return None
-    return _health.foreign_server_text(body, who=foreign_server_name(base_url, http=http))
 
 
 class PullFailed(RuntimeError):

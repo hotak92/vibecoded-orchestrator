@@ -114,15 +114,15 @@ export function envOverrideNote(state: OllamaIdleState): string | null {
 
 // ── Services → Ollama models ────────────────────────────────────────────
 
-export type Holder = 'hub' | 'caller' | 'busy';
+export type Holder = 'hub' | 'busy';
 
-/** Mirrors `vct_hub::ollama_lifetime::ModelView`. */
+/** Mirrors `vct_hub::ollama_lifetime::ModelView`. Since v0.2.111 the hub
+ *  reads llama.cpp's server: it reports a model's `status`, not its memory,
+ *  and no request carries its own keep-alive any more. */
 export interface OllamaModelView {
   name: string;
-  size: number;
-  size_vram: number;
+  status: string;
   holder: Holder;
-  ollama_expires_at: string | null;
   last_use: string | null;
   unload_at: string | null;
   unload_requested: boolean;
@@ -157,20 +157,10 @@ export function unloadOllamaModel(deps: InvokeDeps, model: string): Promise<unkn
   return deps.invoke('ollama_unload_model', { model });
 }
 
-/** Bytes as GB/MB with one decimal. */
-export function formatBytes(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return '0 MB';
-  const gb = n / 1024 ** 3;
-  return gb >= 1 ? `${gb.toFixed(1)} GB` : `${(n / 1024 ** 2).toFixed(0)} MB`;
-}
-
-/** Where the model's memory is: all in VRAM, all in RAM, or split. */
+/** The model's state as llama.cpp's server reports it (it reports no
+ *  per-model memory size). */
 export function memoryLine(m: OllamaModelView): string {
-  const vram = Math.min(m.size_vram, m.size);
-  const ram = Math.max(m.size - vram, 0);
-  if (vram === 0) return `${formatBytes(m.size)} RAM`;
-  if (ram === 0) return `${formatBytes(m.size)} VRAM`;
-  return `${formatBytes(m.size)} (${formatBytes(vram)} VRAM + ${formatBytes(ram)} RAM)`;
+  return m.status === 'loading' ? 'Loading (size not reported)' : 'Loaded (size not reported)';
 }
 
 function clock(iso: string | null, now: Date): string {
@@ -186,14 +176,6 @@ function clock(iso: string | null, now: Date): string {
 /** What the card says about when a model goes, and who decides. */
 export function holderLine(m: OllamaModelView, now: Date = new Date()): string {
   if (m.holder === 'busy') return 'In use — a request is running; the hub will not unload it now.';
-  if (m.holder === 'caller') {
-    const exp = m.ollama_expires_at ? new Date(m.ollama_expires_at).getTime() : NaN;
-    const when =
-      Number.isFinite(exp) && exp - now.getTime() > 365 * 24 * 3600 * 1000
-        ? 'never on its own (use Unload now)'
-        : `at ${clock(m.ollama_expires_at, now)}`;
-    return `Kept by its caller: the last request asked Ollama for its own keep-alive (VCO_OLLAMA_KEEP_ALIVE or a non-VCO client), so Ollama unloads it ${when} — the hub leaves it alone.`;
-  }
   if (m.unload_requested) return 'Unloading…';
   return `The hub unloads it at ${clock(m.unload_at, now)} unless a VCO request uses it first.`;
 }

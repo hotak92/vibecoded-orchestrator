@@ -121,11 +121,9 @@ describe('Preferences field: presets and sentences', () => {
 
 describe('Services card: helpers and sentences', () => {
   const model: OllamaModelView = {
-    name: 'snowflake-arctic-embed2:latest',
-    size: 1_209_536_512,
-    size_vram: 0,
+    name: 'qwen3-embedding-0.6b',
+    status: 'loaded',
     holder: 'hub',
-    ollama_expires_at: '2026-11-11T15:33:32Z',
     last_use: '2026-11-11T15:00:00Z',
     unload_at: '2026-11-11T15:10:00Z',
     unload_requested: false,
@@ -141,12 +139,9 @@ describe('Services card: helpers and sentences', () => {
     ]);
   });
 
-  it('memory: RAM, VRAM or split', () => {
-    expect(memoryLine(model)).toBe('1.1 GB RAM');
-    expect(memoryLine({ ...model, size_vram: model.size })).toBe('1.1 GB VRAM');
-    expect(memoryLine({ ...model, size: 3 * 1024 ** 3, size_vram: 1024 ** 3 })).toBe(
-      '3.0 GB (1.0 GB VRAM + 2.0 GB RAM)',
-    );
+  it('memory: the llama.cpp server reports a state, never a fake 0 MB (v0.2.111 L1-H2)', () => {
+    expect(memoryLine(model)).toBe('Loaded (size not reported)');
+    expect(memoryLine({ ...model, status: 'loading' })).toBe('Loading (size not reported)');
   });
 
   it('who decides when it goes', () => {
@@ -154,12 +149,6 @@ describe('Services card: helpers and sentences', () => {
     expect(holderLine(model, now)).toContain('The hub unloads it');
     expect(holderLine(model, now)).toContain('in 5 min');
     expect(holderLine({ ...model, holder: 'busy' }, now)).toContain('request is running');
-    const caller = holderLine({ ...model, holder: 'caller' }, now);
-    expect(caller).toContain('VCO_OLLAMA_KEEP_ALIVE');
-    expect(caller).toContain('leaves it alone');
-    expect(holderLine({ ...model, holder: 'caller', ollama_expires_at: '2318-02-23T00:00:00Z' }, now)).toContain(
-      'never on its own',
-    );
   });
 });
 

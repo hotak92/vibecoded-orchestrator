@@ -106,6 +106,7 @@ __all__ = [
     "RUNTIME_FOREIGN",
     "RUNTIME_LLAMACPP",
     "foreign_server_text",
+    "holds_models",
     "listed_models",
     "listing_runtime",
     "missing_file_text",
@@ -341,6 +342,17 @@ def listed_models(payload: Any) -> Optional[frozenset[str]]:
     if not isinstance(data, list):
         return None
     return frozenset(model_id_for_served_name(e["id"]) for e in _models(payload))
+
+
+def holds_models(payload: Any) -> bool:
+    """Whether a listing's server holds model FILES a switch away from it
+    would leave behind: a llama-server entry whose file it could read, or
+    any entry of a foreign server (an adopted Ollama's models are the
+    user's data whatever VCO thinks of their names). Unreadable → False."""
+    for entry in _models(payload):
+        if entry.get("owned_by") != LLAMACPP_OWNER or _has_file(entry):
+            return True
+    return False
 
 
 def listing_runtime(payload: Any) -> Optional[str]:

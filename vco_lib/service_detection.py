@@ -26,8 +26,9 @@ What it does, read-only:
 * **Fingerprints** — one marker list per service (below).
 * **Compatibility** — a Weaviate is adoptable only at version >=
   :data:`MIN_WEAVIATE_VERSION`, with anonymous access, and with a reachable
-  gRPC port (VCO's v4 client needs it). An Ollama is adoptable when
-  ``/api/tags`` answers. code-embed is never adopted (it is always VCO's).
+  gRPC port (VCO's v4 client needs it). A local model server is adoptable
+  when its model listing (``/v1/models``) answers; a llama.cpp server counts
+  as one only when it serves VCO's model preset (v0.2.111 review round 2). code-embed is never adopted (it is always VCO's).
 
 Every subprocess goes through ``run``, every HTTP GET through ``fetch``, every
 TCP check through ``tcp_open`` — tests drive the whole detector with fakes and
@@ -46,6 +47,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from vco_lib import containers as _containers
 from vco_lib import service_adoption as _service_adoption
+from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH
 from vco_lib.service_probe_http import open_probe
 from vco_lib.weaviate_helpers import schema_class_names
 
@@ -141,8 +143,12 @@ _CODE_EMBED_BODY_MARKERS: tuple[str, ...] = ("codesage", "code_embed")
 #: image reference, so registry prefixes and tags do not matter).
 _IMAGE_REPOS: dict[str, tuple[str, ...]] = {
     "weaviate": ("semitechnologies/weaviate",),
-    # v0.2.111: VCO's own `ollama` service runs llama.cpp's llama-server.
-    "ollama": ("ollama/ollama", "ggml-org/llama.cpp"),
+    # v0.2.111: VCO's own `ollama` service runs llama.cpp's llama-server, but
+    # that image is NOT matched here (review round 2, L1-L2): a user's own
+    # llama.cpp container is not VCO's local model server. VCO's container is
+    # recognised by its compose label / known names; a llama.cpp server on a
+    # probed port counts only when it serves VCO's preset (probe_endpoint).
+    "ollama": ("ollama/ollama",),
 }
 _COMPOSE_SERVICE_LABELS: tuple[str, ...] = (
     "com.docker.compose.service", "io.podman.compose.service",
@@ -159,7 +165,7 @@ _LEGACY_VCO_COMPOSE_DIRS: tuple[str, ...] = ("claude_mcp_servers",)
 #: ``service_status::health_path`` (pinned by tests/test_v02111_local_models_runtime.py).
 _HEALTH_PATHS: dict[str, str] = {
     "weaviate": "/v1/.well-known/ready",
-    "ollama": "/v1/models",
+    "ollama": MODELS_LIST_PATH,
     "code_embed": "/health",
 }
 
@@ -541,12 +547,19 @@ def probe_endpoint(service: str, base_url: str, *, fetch: FetchFn, timeout: floa
         if not isinstance(data, list):
             return Probe(service, base, answered=answered,
                          detail="answers, but not as a local model server")
+        from vco_lib.local_model_server.health import RUNTIME_LLAMACPP, listing_runtime
+
         entries = [m for m in data if isinstance(m, dict) and isinstance(m.get("id"), str)]
-        llama = any(m.get("owned_by") == "llamacpp" for m in entries)
+        llama = listing_runtime(listing) == RUNTIME_LLAMACPP
         # A served name maps back to VCO's model id; an Ollama id already is one.
         models = [model_id_for_served_name(m["id"]) for m in entries]
-        return Probe(service, base, answered=True, is_service=True,
-                     vco_markers=ollama_vco_markers(models),
+        markers = ollama_vco_markers(models)
+        if llama and not markers:
+            # Review round 2 (L1-L2): a llama.cpp server is VCO-shaped only
+            # when it serves VCO's preset (the table's served names).
+            return Probe(service, base, answered=answered,
+                         detail=f"a llama.cpp server without VCO's model preset; {len(models)} model(s)")
+        return Probe(service, base, answered=True, is_service=True, vco_markers=markers,
                      detail=f"{'llama-server' if llama else 'ollama'}; {len(models)} model(s)")
     body = (health.body or "").lower()
     ours = answered and any(m in body for m in _CODE_EMBED_BODY_MARKERS)

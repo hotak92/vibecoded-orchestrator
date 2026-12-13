@@ -226,6 +226,10 @@ def _gpu_overlay_args(plan: Step5Plan, hooks: Step5Hooks,
     engine = provider.engine if provider else "unknown compose"
     if name is None:
         tried = ", ".join(_cp.overlay_candidates(provider, vendor))
+        if not tried:
+            print("  WARNING: AMD GPU found, but this host has neither /dev/kfd (ROCm) nor "
+                  "/dev/dri (Vulkan) to give a container — running CPU-only")
+            return []
         print(f"  WARNING: GPU overlay not found for {engine} (tried: {tried}), running CPU-only")
         return []
     if vendor == "nvidia" and plan.runtime == "podman":

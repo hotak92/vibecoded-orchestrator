@@ -212,6 +212,24 @@ def test_an_amd_host_without_rocm_gets_the_vulkan_overlay_first():
     assert cp.overlay_candidates(prov, "nvidia") == ("podman-compose.gpu.yml",)
 
 
+def test_an_amd_host_without_any_gpu_node_gets_no_overlay(tmp_path, capsys, monkeypatch):
+    """Review round 2 (L1-L1): ``None`` is CPU — never the ROCm overlay whose
+    ``/dev/kfd`` device would stop the container from starting."""
+    from vco_lib import install_services_up as isu
+
+    prov = cp.provider_from_form("standalone", runtime="podman")
+    nodes = tmp_path / "dev"
+    nodes.mkdir()
+    real = cp.amd_gpu_backend
+    monkeypatch.setattr(cp, "amd_gpu_backend", lambda dev_dir=None: real(nodes))
+    assert cp.overlay_candidates(prov, "amd") == ()
+    assert cp.overlay_for_provider(prov, "amd") is None
+    assert cp.overlay_for_provider(prov, "amd", INFRA) is None
+    plan = SimpleNamespace(has_gpu=True, gpu_vendor="amd", infra_dir=INFRA, runtime="podman")
+    assert isu._gpu_overlay_args(plan, SimpleNamespace(), prov) == []  # type: ignore[arg-type]
+    assert "neither /dev/kfd" in capsys.readouterr().out
+
+
 # ── pre-pull: the overlay's image, and a disk estimate for a new repository ─
 
 
@@ -307,9 +325,19 @@ def test_detection_recognises_vcos_llama_server_and_maps_served_names():
     probe = sd.probe_endpoint("ollama", "http://localhost:11435", fetch=fetch)
     assert probe.is_service and probe.vco_markers == (QWEN,)
     assert "llama-server" in probe.detail
+    # Review round 2 (L1-L2): a user's own llama.cpp container or server is
+    # not VCO's local model server — only VCO's names/labels or its preset.
     llama_container = SimpleNamespace(labels={}, image="ghcr.io/ggml-org/llama.cpp:server-cuda",
                                       name="something_else")
-    assert sd.service_of_container(llama_container) == "ollama"  # type: ignore[arg-type]
+    assert sd.service_of_container(llama_container) is None  # type: ignore[arg-type]
+    vco_named = SimpleNamespace(labels={}, image="ghcr.io/ggml-org/llama.cpp:server-cuda",
+                                name="vco_ollama")
+    assert sd.service_of_container(vco_named) == "ollama"  # type: ignore[arg-type]
+    own_body = json.dumps({"data": [{"id": "my-llama-3", "owned_by": "llamacpp",
+                                     "context_length": 8192}]})
+    other = sd.probe_endpoint("ollama", "http://localhost:8080",
+                              fetch=lambda _u, _t: sd.HttpResponse(200, own_body))
+    assert not other.is_service and "without VCO's model preset" in other.detail
 
 
 # ── functional health on llama-server evidence (review M2) ─────────────────
@@ -532,6 +560,21 @@ def test_the_registry_column_must_be_a_boolean():
            "loads_on_pinned_build": "no"}
     with pytest.raises(RuntimeError, match="loads_on_pinned_build"):
         registry.parse_registry({"schema": 1, "model": [row]})
+
+
+# ── review round 2 (L1-M1): no reader asks VCO's server an Ollama route ─────
+
+
+def test_the_watchdog_probes_the_one_listing_in_both_siblings():
+    hooks = REPO_ROOT / "templates" / "hooks"
+    sh = (hooks / "verify-container-ports.sh").read_text(encoding="utf-8")
+    ps1 = (hooks / "verify-container-ports.ps1").read_text(encoding="utf-8")
+    want = sa.HEALTH_PATHS["ollama"]
+    assert want == op.MODELS_LIST_PATH == sl._MODELS_LIST_PATH  # one constant (L1-L3)
+    for name in ("vco_ollama", "ollama", "ollama_claude"):
+        assert f'"{name}|$OLLAMA_PROBE_PORT|http|{want}"' in sh
+        assert re.search(rf'Name = "{name}";\s+Port = \$ol; Kind = "http"; Endpoint = "{want}"', ps1)
+    assert "|/api/" not in sh and "Endpoint = \"/api/" not in ps1
 
 
 # ── review round 2 (L1-M2): an adopted Ollama is never "present" ────────────

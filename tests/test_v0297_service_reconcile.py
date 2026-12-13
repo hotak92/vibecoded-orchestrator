@@ -976,7 +976,10 @@ def test_the_dual_ollama_remedy_names_a_command_that_exists(monkeypatch):
     cmds = [ln for ln in entry.command_to_apply.splitlines() if ln.startswith("python -m vco_lib.service_endpoints")]
     assert cmds, entry.command_to_apply
     args = se._build_arg_parser().parse_args(cmds[0].split()[3:])
-    assert (args.service, args.url) == ("ollama", "http://localhost:11434")
+    # v0.2.111 review round 2 (L1-M1): VCO cannot use an Ollama any more, so
+    # the remedy is VCO's own server — never "adopt the other Ollama".
+    assert (args.verb, args.service, args.accept_empty_kg) == ("use-vco-copy", "ollama", True)
+    assert "adopt --service ollama" not in entry.command_to_apply
     assert "OLLAMA_PORT=" not in entry.command_to_apply
 
 

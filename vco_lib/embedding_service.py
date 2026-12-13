@@ -109,6 +109,7 @@ from vco_lib.embedding_selection import (
     TEXT_MODEL_QWEN3,
     model_id_for_active as _model_id_for_active_shared,
 )
+from vco_lib.local_model_server.llamacpp import HEALTH_PATH as _LOCAL_MODEL_HEALTH_PATH
 from vco_lib.paths import claude_metrics_dir
 from vco_lib.retry_after import (
     CODE_EMBED_CLIENT_TIMEOUT_SECS,
@@ -2515,7 +2516,8 @@ class EmbeddingService:
             from vco_lib.embed_outage import ollama_remedy
 
             errors["ollama"] = (
-                f"Ollama at {self.ollama_url} did not respond to GET /api/tags. "
+                f"The local model server at {self.ollama_url} did not respond to "
+                f"GET {_LOCAL_MODEL_HEALTH_PATH}. "
                 f"{ollama_remedy(self.text_model_id)}"
             )
         if not self.codeembed.is_reachable():
@@ -4164,8 +4166,8 @@ class EmbeddingService:
     ) -> list[ModelChoice]:
         """Catalogue of text-embedding models reachable right now.
 
-        Probes Ollama via ``/api/tags`` (filtered to embedding-capable
-        models), CodeEmbed is skipped here (it's a code-only backend),
+        Probes the local model server (``GET /health``, then its ``GET
+        /models`` listing filtered to embedding-capable models), CodeEmbed is skipped here (it's a code-only backend),
         OpenAI is probed via the free ``/v1/models/<model>`` endpoint
         if VCO's OpenAI slot resolves a key (or one is passed in).
 
@@ -4281,7 +4283,8 @@ class EmbeddingService:
                     backend="ollama",
                     available_now=False,
                     reason_unavailable=(
-                        f"Ollama at {ollama_url} did not respond to GET /api/tags."
+                        f"The local model server at {ollama_url} did not respond to "
+                        f"GET {_LOCAL_MODEL_HEALTH_PATH}."
                     ),
                 )
             )
