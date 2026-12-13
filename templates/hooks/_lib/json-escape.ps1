@@ -26,7 +26,7 @@ function ConvertTo-VcoJsonLine {
 }
 
 function ConvertTo-VcoJsonStringArray($items) {
-    if (-not $items) { return "[]" }
+    if ($null -eq $items -or @($items).Count -eq 0) { return "[]" }
     $strings = foreach ($it in $items) { [string]$it }
     return (ConvertTo-Json -InputObject @($strings) -Compress)
 }

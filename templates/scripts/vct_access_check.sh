@@ -61,6 +61,12 @@
 
 set -euo pipefail
 
+# The one hook JSON escaper, at the same relative location in the source and
+# installed layouts. A broken/missing helper skips only the optional metric.
+_ACCESS_JSON_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../hooks/_lib/json-escape.sh"
+# shellcheck source=../hooks/_lib/json-escape.sh disable=SC1091
+[ -f "$_ACCESS_JSON_LIB" ] && . "$_ACCESS_JSON_LIB"
+
 readonly RESOLVER_PROTOCOL_VERSION=1
 
 # ── Args ──────────────────────────────────────────────────────────────
@@ -193,6 +199,10 @@ emit_metric() {
     local cache_dir="$state_dir/cache"
     local jsonl="$cache_dir/dropped_writes.jsonl"
     mkdir -p "$cache_dir" 2>/dev/null || return 0
+    if ! command -v vco_json_escape >/dev/null 2>&1; then
+        printf '[vct-access-check] WARNING: json-escape.sh is missing; dropped_writes.jsonl row skipped\n' >&2
+        return 0
+    fi
     local ts
     ts=$(date +%s 2>/dev/null) || ts=0
     # printf writes plain UTF-8 with no BOM — the encoding the .ps1 sibling's
@@ -200,8 +210,8 @@ emit_metric() {
     # the jsonl's Python reader (vco_lib/access_resolver.py) sees the same
     # first row from either OS. Must match vct_access_check.ps1.
     printf '{"ts":%d,"project_id":"%s","collection":"%s","reason":"%s","fail_open":true}\n' \
-        "$ts" "$project_id" "$collection" "$reason" \
-        >> "$jsonl" 2>/dev/null || true
+        "$ts" "$(vco_json_escape "$project_id")" "$(vco_json_escape "$collection")" \
+        "$(vco_json_escape "$reason")" >> "$jsonl" 2>/dev/null || true
 }
 
 emit_warning() {

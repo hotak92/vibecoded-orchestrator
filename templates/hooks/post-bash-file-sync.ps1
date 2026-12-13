@@ -1,10 +1,10 @@
 # post-bash-file-sync.ps1 -- PostToolUse(Bash) hook (v0.2.95, lane F10)
 # PowerShell sibling of post-bash-file-sync.sh. MUST MATCH that file's
 # prefilter vocabulary, parser invocation and routing loop.
-# Parity-touch 2026-12-13 (v0.2.111): the .sh sibling dropped its private
-# `\`/`"` sed chain for the shared _lib/json-escape.sh (a tab or another
-# control character of a node path reached the kg-summary payload raw). No
-# .ps1-side change: the payload here is already built by ConvertTo-Json.
+# Parity-touch 2026-12-13 (v0.2.111 R4): the .sh sibling now reports a missing
+# json-escape.sh and skips the summary dispatch instead of sending an empty
+# file_path. No .ps1-side guard is needed: this payload has no helper dependency
+# and is already built completely by ConvertTo-Json.
 #
 # A file written from the CLI must sync exactly like a file written with
 # the Edit/Write tools. Before this hook it did not: post-file-edit.ps1 is

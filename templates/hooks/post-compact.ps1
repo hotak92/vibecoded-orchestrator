@@ -32,6 +32,10 @@ if (Test-Path $FindPy) { . $FindPy }
 # implementation for all four context hooks; see _lib/session-id.ps1.
 $SessionIdLib = Join-Path $LibDir "session-id.ps1"
 if (Test-Path $SessionIdLib) { . $SessionIdLib }
+# One JSON-line builder for the compaction row. A missing helper skips only
+# that row, never the state resets or the notification.
+$JsonEscapeLib = Join-Path $LibDir "json-escape.ps1"
+if (Test-Path -LiteralPath $JsonEscapeLib) { . $JsonEscapeLib }
 
 # Read stdin payload (may be empty).
 $Payload = ""
@@ -185,9 +189,10 @@ $MetricsLib = Join-Path $PSScriptRoot "_lib/metrics-dir.ps1"
 if (Test-Path -LiteralPath $MetricsLib -PathType Leaf) {
     . $MetricsLib
     $LogDir = Get-VcoMetricsDir
-    if ($LogDir) {
+    if ($LogDir -and (Get-Command ConvertTo-VcoJsonLine -ErrorAction SilentlyContinue)) {
         $ts = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-        $line = "{""timestamp"":""$ts"",""project"":""$ProjectName"",""trigger"":""$Trigger""}"
+        $row = [ordered]@{ timestamp = $ts; project = $ProjectName; trigger = $Trigger }
+        $line = ConvertTo-VcoJsonLine -Fields $row
         try { Add-Content -Path (Join-Path $LogDir "compactions.jsonl") -Value $line } catch { }
     }
 }

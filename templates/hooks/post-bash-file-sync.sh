@@ -221,6 +221,26 @@ PATHS=$(vco_bash_write_targets "$COMMAND" "$PROJECT_ROOT" "$SCAN_STATE" "$TOOL_N
 
 [ -z "$PATHS" ] && exit 0
 
+# A real target needs the summary payload below. Without the escaper, skip
+# before routing (whose missing-helper diagnostics may also need this lib) and
+# report the broken install once per session instead of dispatching an empty
+# file_path to kg-summary-generator.sh.
+if ! command -v vco_json_escape >/dev/null 2>&1; then
+    if command -v vco_report_missing_hook_lib >/dev/null 2>&1; then
+        _NOTICE_KEY="$SESSION_ID"
+        if [ -n "$AGENT_ID" ] && command -v vco_hook_agent_key_from_ids >/dev/null 2>&1; then
+            _NOTICE_KEY="$(vco_hook_agent_key_from_ids "$SESSION_ID" "$AGENT_ID")"
+        fi
+        vco_report_missing_hook_lib "$SCRIPT_DIR" "$PROJECT_ROOT" \
+            "$_NOTICE_KEY" "json-escape.sh"
+        if [ -n "${VCO_MISSING_LIB_NOTICE:-}" ] \
+            && command -v emit_additional_context >/dev/null 2>&1; then
+            emit_additional_context "$VCO_MISSING_LIB_NOTICE" PostToolUse
+        fi
+    fi
+    exit 0
+fi
+
 # ---------------------------------------------------------------------------
 # Route each path through the SHARED home
 # ---------------------------------------------------------------------------

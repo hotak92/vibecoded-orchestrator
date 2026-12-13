@@ -285,20 +285,25 @@ _kg_debounce_pid_live() {
 # shellcheck source=json-escape.sh disable=SC1091
 . "$(dirname "$_KG_DEBOUNCE_LIB")/json-escape.sh"
 
-# JSON-escape $1 with that ONE escaper, from whichever shell runs this lib.
-# vco_json_escape is pure bash (`${var//...}`), and the detached IMMEDIATE
-# runner is `sh -c` (`_kg_debounce_detach`): there it dies on a "Bad
-# substitution" and answers an EMPTY string, which once turned every field of
-# the failure row empty -- worse than no row. Under `sh` the escaper is
-# therefore asked in a bash child (one fork per value, on this failure path
-# only), the same `command -v bash` the detached flusher relies on.
-_kg_debounce_json() {
-    if [ -n "${BASH_VERSION:-}" ]; then
-        vco_json_escape "$1"
-    else
-        bash -c '. "$1"; vco_json_escape "$2"' _ \
-            "$(dirname "$_KG_DEBOUNCE_LIB")/json-escape.sh" "$1"
-    fi
+# Build the row with the ONE escaper. Every substitution is status-checked:
+# an escaper failure must produce NO row, never empty JSON fields.
+# $1=ts $2=project $3=channel $4=exit $5=session $6=agent_id
+# $7=agent_type $8=log $9=last_stderr
+_kg_debounce_failure_row() {
+    local ts="$1" proot="$2" chan="$3" rc="$4" session="$5"
+    local agent_id="$6" agent_type="$7" log="$8" tail_line="$9"
+    local e_ts e_proot e_chan e_session e_agent_id e_agent_type e_log e_tail
+    e_ts=$(vco_json_escape "$ts") || return 1
+    e_proot=$(vco_json_escape "$proot") || return 1
+    e_chan=$(vco_json_escape "$chan") || return 1
+    e_session=$(vco_json_escape "$session") || return 1
+    e_agent_id=$(vco_json_escape "$agent_id") || return 1
+    e_agent_type=$(vco_json_escape "$agent_type") || return 1
+    e_log=$(vco_json_escape "$log") || return 1
+    e_tail=$(vco_json_escape "$tail_line") || return 1
+    printf '{"ts":"%s","kind":"kg_sync_failed","project_root":"%s","channel":"%s","exit":%s,"session":"%s","agent_id":"%s","agent_type":"%s","log":"%s","last_stderr":"%s"}' \
+        "$e_ts" "$e_proot" "$e_chan" "$rc" "$e_session" \
+        "$e_agent_id" "$e_agent_type" "$e_log" "$e_tail"
 }
 
 # v0.2.103 SINGLE-FLIGHT PROBE: is a sync for this lock key IN FLIGHT right
@@ -403,13 +408,28 @@ _kg_debounce_session_key() {
     printf '%s' "$out"
 }
 
+# One visible diagnostic per skipped failure row, on stderr and in the same
+# project log whose final line the row would have quoted.
+_kg_debounce_skip_failure_metric() {
+    local proot="$1" log="$2" why="$3" line
+    line="kg-sync: kg_sync_failures.jsonl row skipped: $why"
+    printf '%s\n' "$line" >&2
+    if [ -z "$log" ]; then
+        log="$(_kg_debounce_log_path "$proot" 2>/dev/null || printf '')"
+    fi
+    if [ -n "$log" ]; then
+        printf '%s\n' "$line" >> "$log" 2>/dev/null || true
+    fi
+    return 0
+}
+
 # Record ONE failure row for this session+channel. Best-effort in every
 # direction: an unresolvable metrics dir, an unwritable sentinel or a missing
 # `date` all end in "no row", never in a failed sync path.
 #   $1 = project root · $2 = channel · $3 = exit code · $4 = stderr log path
 _kg_debounce_record_failure() {
     local proot="$1" chan="$2" rc="$3" log="$4"
-    local sentinel_dir sentinel metrics_dir tail_line ts row lib_dir
+    local sentinel_dir sentinel metrics_dir tail_line ts row lib_dir session
     [ -n "$proot" ] || return 0
 
     # Per-session, per-channel dedup. Same sentinel shape as the
@@ -434,24 +454,26 @@ _kg_debounce_record_failure() {
     fi
     ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '')"
 
-    # Every string value goes through the ONE escaper (truncated BEFORE
-    # escaping: cutting an escaped value can split an escape). It is pure
-    # bash and this lib also runs under `sh -c` (the detached IMMEDIATE
-    # runner, see `_kg_debounce_json`): with no bash to ask there, "no row".
-    [ -n "${BASH_VERSION:-}" ] || command -v bash >/dev/null 2>&1 || return 0
-    row="{\"ts\":\"$(_kg_debounce_json "$ts")\""
-    row="$row,\"kind\":\"kg_sync_failed\""
-    row="$row,\"project_root\":\"$(_kg_debounce_json "$proot")\""
-    row="$row,\"channel\":\"$(_kg_debounce_json "$chan")\""
-    row="$row,\"exit\":$rc"
-    row="$row,\"session\":\"$(_kg_debounce_json "$(_kg_debounce_session_key)")\""
-    # v0.2.102 W6-C2 (census F15): the subagent attribution the write hooks
-    # export for this child (post-file-edit / post-bash-file-sync). Empty for
-    # the main chat; session-start-retrieval-health names the lane.
-    row="$row,\"agent_id\":\"$(_kg_debounce_json "${VCT_AGENT_ID:-}")\""
-    row="$row,\"agent_type\":\"$(_kg_debounce_json "${VCT_AGENT_TYPE:-}")\""
-    row="$row,\"log\":\"$(_kg_debounce_json "${log:-}")\""
-    row="$row,\"last_stderr\":\"$(_kg_debounce_json "$tail_line")\"}"
+    # The escaper is pure bash and this lib also runs under `sh -c` (the
+    # detached IMMEDIATE runner). Build the whole row in ONE bash child there,
+    # and never commit a row when bash is absent or any escape fails.
+    if [ -z "${BASH_VERSION:-}" ] && ! command -v bash >/dev/null 2>&1; then
+        _kg_debounce_skip_failure_metric "$proot" "$log" "bash is unavailable"
+        return 0
+    fi
+    session="$(_kg_debounce_session_key)"
+    if [ -n "${BASH_VERSION:-}" ]; then
+        row=$(_kg_debounce_failure_row "$ts" "$proot" "$chan" "$rc" "$session" \
+            "${VCT_AGENT_ID:-}" "${VCT_AGENT_TYPE:-}" "${log:-}" "$tail_line") || row=""
+    else
+        row=$(bash -c '_KG_DEBOUNCE_LIB="$1"; . "$1"; shift; _kg_debounce_failure_row "$@"' \
+            _ "$_KG_DEBOUNCE_LIB" "$ts" "$proot" "$chan" "$rc" "$session" \
+            "${VCT_AGENT_ID:-}" "${VCT_AGENT_TYPE:-}" "${log:-}" "$tail_line") || row=""
+    fi
+    if [ -z "$row" ]; then
+        _kg_debounce_skip_failure_metric "$proot" "$log" "the JSON escaper failed"
+        return 0
+    fi
 
     printf '%s\n' "$row" >> "$metrics_dir/kg_sync_failures.jsonl" 2>/dev/null || return 0
     # Written only AFTER the row landed, so a failed append is retried by the

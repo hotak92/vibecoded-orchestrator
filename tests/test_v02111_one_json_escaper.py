@@ -24,6 +24,7 @@ Left alone on purpose, each with its reason recorded in
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -38,6 +39,7 @@ import pytest
 
 from tests.common.child_env import child_env
 from tests.common.pwsh import PWSH_BASE_FLAGS
+from tests.test_v0297_venv_rebuild_after_relaunch import _POSIX as SHELL_STUB_POSIX
 
 REPO = Path(__file__).resolve().parents[1]
 HOOKS = REPO / "templates" / "hooks"
@@ -52,9 +54,14 @@ NASTY = 'l1\nl2\tq"b\\s'
 #: its value carries one of each on top of the four.
 NASTY_PORT_CHECK = NASTY + "\rex\x1bescape"
 
-POSIX_ONLY = pytest.mark.skipif(
+#: Every C0 control Bash can carry (NUL cannot occur in a shell variable), plus
+#: the two JSON metacharacters and a non-ASCII character.
+NASTY_ALL_C0 = 'q"\\\n\r\t\b\f\x01\x02\x0b\x0e\x1b\x1f café'
+
+BASH_LEG = pytest.mark.skipif(
     sys.platform == "win32",
-    reason="the git / interpreter stubs are POSIX shell scripts")
+    reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")
+SIBLING_PARAMS = [pytest.param("sh", marks=BASH_LEG), "ps1"]
 
 
 def _need(exe: str) -> str:
@@ -170,8 +177,7 @@ def _nasty_subject_repo(tmp_path: Path) -> tuple[Path, dict]:
     return repo, env
 
 
-POSIX_ONLY
-@pytest.mark.parametrize("sibling", ["sh", "ps1"])
+@pytest.mark.parametrize("sibling", SIBLING_PARAMS)
 def test_post_git_commit_review_row_round_trips_a_nasty_subject(tmp_path, sibling):
     """A commit subject with a tab reached the row raw; the row is one line
     of a JSONL file every reader parses line by line."""
@@ -236,7 +242,7 @@ def test_verify_container_ports_row_round_trips_a_nasty_reason(tmp_path):
 # pre-bash-context-inject.ps1: the targets / symbols string arrays
 
 
-@POSIX_ONLY
+@SHELL_STUB_POSIX
 def test_pre_bash_context_inject_ps1_arrays_round_trip(tmp_path):
     """The private builder escaped only ``\\`` and ``"``: a target path with
     a tab (legal in a Windows file name) reached the pairing state and the
@@ -308,15 +314,187 @@ def test_the_powershell_array_helper_round_trips():
         "[Console]::Out.Write(\"`n\")\n"
         f"[Console]::Out.Write((ConvertTo-VcoJsonStringArray @('{value}')))\n"
         "[Console]::Out.Write(\"`n\")\n"
-        "[Console]::Out.Write((ConvertTo-VcoJsonStringArray @()))\n")
+        "[Console]::Out.Write((ConvertTo-VcoJsonStringArray @()))\n"
+        "[Console]::Out.Write(\"`n\")\n"
+        "[Console]::Out.Write((ConvertTo-VcoJsonStringArray @('')))\n"
+        "[Console]::Out.Write(\"`n\")\n"
+        "[Console]::Out.Write((ConvertTo-VcoJsonStringArray @($null)))\n")
     r = subprocess.run([pwsh, *PWSH_BASE_FLAGS, "-NonInteractive", "-Command", script],
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr
     lines = r.stdout.splitlines()
-    assert len(lines) == 3, r.stdout
+    assert len(lines) == 5, r.stdout
     assert json.loads(lines[0]) == [NASTY, "plain.md", ""], lines[0]
     assert json.loads(lines[1]) == [NASTY], lines[1]
     assert lines[2] == "[]", lines[2]
+    assert json.loads(lines[3]) == [""], lines[3]
+    assert json.loads(lines[4]) == [""], lines[4]
+
+
+def test_windows_bash_skips_leave_their_ps1_params_running():
+    """The marker must sit on each ``sh`` param, never bare or on both legs."""
+    from tests.test_v02103_win_skip_sibling_guard import (
+        PREFIX,
+        SAME_TEST_PS1,
+        _same_test_ps1_problem,
+        _win32_skips,
+    )
+
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    skips = [(call, reason) for call, reason in _win32_skips(tree)
+             if reason == PREFIX + SAME_TEST_PS1]
+    assert skips, "no compliant bash-leg skip found"
+    assert all(_same_test_ps1_problem(tree, call) is None for call, _ in skips)
+
+
+# F1: the deliberately self-contained resolver pair still escapes every C0.
+
+
+@pytest.mark.parametrize("sibling", SIBLING_PARAMS)
+def test_project_config_private_escaper_round_trips_every_c0(tmp_path, sibling):
+    """Self-containment permits a private implementation, not invalid JSON."""
+    if sibling == "sh":
+        _need("bash")
+        source = (TEMPLATES / "scripts" / "vct_project_config.sh").read_text(encoding="utf-8")
+        lib = tmp_path / "project-config-lib.sh"
+        lib.write_text(source.replace('\nmain "$@"\n', "\n"), encoding="utf-8")
+        r = subprocess.run(
+            ["bash", "-c", f'. {shlex.quote(str(lib))}; _rw_json_escape "$VCO_TEST_VALUE"'],
+            capture_output=True, text=True,
+            env=child_env(VCO_TEST_VALUE=NASTY_ALL_C0), timeout=30,
+        )
+    else:
+        pwsh = _need("pwsh")
+        from tests.test_resolver_ps1_ratelimit_rotate_f10 import _lib_only_ps1
+        lib = tmp_path / "project-config-lib.ps1"
+        lib.write_text(_lib_only_ps1(), encoding="utf-8")
+        quoted = str(lib).replace("'", "''")
+        script = (
+            f". '{quoted}'\n"
+            "[Console]::Out.Write((ConvertTo-RWJsonString -Value $env:VCO_TEST_VALUE))"
+        )
+        r = subprocess.run(
+            [pwsh, *PWSH_BASE_FLAGS, "-NonInteractive", "-Command", script],
+            capture_output=True, text=True,
+            env=child_env(VCO_TEST_VALUE=NASTY_ALL_C0), timeout=120,
+        )
+    assert r.returncode == 0, r.stderr
+    # Add the quotes the escaper deliberately leaves to its caller.
+    assert json.loads(f'"{r.stdout}"') == NASTY_ALL_C0, r.stdout
+
+
+# F2: post-compact's project name and payload-controlled trigger.
+
+
+@pytest.mark.parametrize("sibling", SIBLING_PARAMS)
+def test_post_compact_row_round_trips_nasty_project_and_trigger(tmp_path, sibling):
+    _need("bash")
+    # Backslash is not legal in a Windows directory leaf (Split-Path treats
+    # it as a separator on every host); the trigger below still covers it.
+    project_leaf = NASTY_PORT_CHECK if sibling == "sh" else NASTY_PORT_CHECK.replace("\\", "")
+    project = tmp_path / ("project-" + project_leaf)
+    (project / ".claude" / "state").mkdir(parents=True)
+    state = tmp_path / ("state-" + sibling)
+    env = child_env(
+        HOME=str(tmp_path / "home"),
+        CLAUDE_PROJECT_DIR=str(project),
+        VCT_STATE_DIR=str(state),
+        VCT_CLAUDE_DIR=str(tmp_path / "legacy"),
+        VCT_VENV=sys.executable,
+        STDERR_CAP_DISABLE="1",
+    )
+    env.pop("VCT_DISABLE_HOOKS", None)
+    payload = json.dumps({"trigger": NASTY_PORT_CHECK})
+    if sibling == "sh":
+        argv = ["bash", str(HOOKS / "post-compact.sh")]
+    else:
+        argv = [_need("pwsh"), *PWSH_BASE_FLAGS, "-NonInteractive", "-File",
+                str(HOOKS / "post-compact.ps1")]
+    r = subprocess.run(argv, input=payload, capture_output=True, text=True,
+                       env=env, timeout=120)
+    assert r.returncode == 0, r.stderr
+    ledger = state / "metrics" / "compactions.jsonl"
+    lines = [ln for ln in ledger.read_text(encoding="utf-8-sig").splitlines() if ln]
+    assert len(lines) == 1, lines
+    row = json.loads(lines[0])
+    assert row["project"] == project.name, row
+    assert row["trigger"] == NASTY_PORT_CHECK, row
+
+
+# F3: both dropped_writes.jsonl writers, in both shell flavours.
+
+
+@pytest.mark.parametrize("sibling", SIBLING_PARAMS)
+def test_access_check_metric_round_trips_nasty_cli_values(tmp_path, sibling):
+    """No token means the no-network fail-open path emits the metric."""
+    state = tmp_path / "state"
+    env = child_env(HOME=str(tmp_path / "home"), VCT_STATE_DIR=str(state),
+                    VCT_HUB_PORT="9", VCT_HUB_TOKEN="")
+    if sibling == "sh":
+        argv = ["bash", str(TEMPLATES / "scripts" / "vct_access_check.sh"),
+                NASTY_PORT_CHECK, NASTY_ALL_C0]
+    else:
+        argv = [_need("pwsh"), *PWSH_BASE_FLAGS, "-NonInteractive", "-File",
+                str(TEMPLATES / "scripts" / "vct_access_check.ps1"),
+                NASTY_PORT_CHECK, NASTY_ALL_C0]
+    r = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=120)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "write", r.stdout
+    lines = [ln for ln in (state / "cache" / "dropped_writes.jsonl")
+             .read_text(encoding="utf-8-sig").splitlines() if ln]
+    assert len(lines) == 1, lines
+    row = json.loads(lines[0])
+    assert row["project_id"] == NASTY_PORT_CHECK, row
+    assert row["collection"] == NASTY_ALL_C0, row
+
+
+@pytest.mark.parametrize("sibling", SIBLING_PARAMS)
+def test_route_gate_skipped_metric_round_trips_a_nasty_collection(tmp_path, sibling):
+    state = tmp_path / "state"
+    env = child_env(HOME=str(tmp_path / "home"), VCT_STATE_DIR=str(state))
+    if sibling == "sh":
+        lib = LIB / "route-touched-path.sh"
+        argv = ["bash", "-c", '. "$1"; _kg_emit_gate_skipped_metric "$2"',
+                "_", str(lib), NASTY_ALL_C0]
+    else:
+        lib = LIB / "route-touched-path.ps1"
+        quoted = str(lib).replace("'", "''")
+        argv = [_need("pwsh"), *PWSH_BASE_FLAGS, "-NonInteractive", "-Command",
+                f". '{quoted}'; Emit-KgGateSkippedMetric -Collection $env:VCO_TEST_VALUE"]
+        env["VCO_TEST_VALUE"] = NASTY_ALL_C0
+    r = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=120)
+    assert r.returncode == 0, r.stderr
+    lines = [ln for ln in (state / "cache" / "dropped_writes.jsonl")
+             .read_text(encoding="utf-8-sig").splitlines() if ln]
+    assert len(lines) == 1, lines
+    row = json.loads(lines[0])
+    assert row["collection"] == NASTY_ALL_C0, row
+    assert row["reason"] == "gate_skipped_no_project_id", row
+
+
+# F6: a missing escaper must be loud and must not dispatch an empty path.
+
+
+def test_post_bash_file_sync_missing_json_escaper_skips_summary_dispatch(tmp_path):
+    _need("bash")
+    from tests.test_v0295_bash_write_sync import _project, _run_hook
+
+    project = _project(tmp_path)
+    helper = project / ".claude" / "hooks" / "_lib" / "json-escape.sh"
+    helper.rename(helper.with_suffix(".sh.absent"))
+    summary_stdin = tmp_path / "summary-stdin.txt"
+    _executable(project / ".claude" / "hooks" / "kg-summary-generator.sh",
+                f'cat > "{summary_stdin}"\nexit 0\n')
+    node = project / "knowledge" / "node.md"
+    node.write_text("# node\n", encoding="utf-8")
+
+    result = _run_hook(project, "cat > knowledge/node.md <<'NODE'\n# node\nNODE")
+    time.sleep(0.5)  # let a pre-fix background dispatch reach its stub
+    assert result.returncode == 0, result.stderr
+    assert "json-escape.sh" in result.stderr, result.stderr
+    assert "broken install" in result.stderr.lower(), result.stderr
+    assert "json-escape.sh" in result.stdout, result.stdout
+    assert not summary_stdin.exists(), summary_stdin.read_text(encoding="utf-8")
 
 
 # what is left, and why

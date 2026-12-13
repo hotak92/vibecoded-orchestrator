@@ -190,15 +190,26 @@ _rw_maybe_rotate() {
     fi
 }
 
-# JSON-escape a string for embedding in a JSON value. Handles backslash,
-# double-quote, newline, tab, carriage return; drops other control bytes.
+# JSON-escape a string for embedding in a JSON value. Escape backslash,
+# double-quote, the five named controls and every other C0 control as \u00XX.
+# Self-contained by design: this resolver is relocated as a single file and
+# must never fail because a hooks/_lib helper is unavailable.
 _rw_json_escape() {
-    local s="$1"
+    local s="$1" i c esc
     s="${s//\\/\\\\}"
     s="${s//\"/\\\"}"
-    s="${s//$'\n'/ }"
-    s="${s//$'\r'/ }"
-    s="${s//$'\t'/ }"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/\\r}"
+    s="${s//$'\t'/\\t}"
+    s="${s//$'\b'/\\b}"
+    s="${s//$'\f'/\\f}"
+    for i in 1 2 3 4 5 6 7 11 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31; do
+        printf -v c '\\x%02x' "$i"
+        printf -v c '%b' "$c"
+        [[ "$s" == *"$c"* ]] || continue
+        printf -v esc '\\u%04x' "$i"
+        s="${s//"$c"/$esc}"
+    done
     printf '%s' "$s"
 }
 
