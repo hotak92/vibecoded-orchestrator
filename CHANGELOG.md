@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Local model files are placed by their sha256.** A new command,
+  `python -m vco_lib.local_model_server.provision`, puts the files of the local model server into a
+  directory and checks each one against the digest its table row pins. A file that is already there
+  with the right digest is left alone, so a second run changes nothing. An embedding model that
+  already exists as an Ollama file is linked in instead of downloaded (copied only where the disk
+  layout refuses a link), and the Ollama store is read, never written. A chat model is downloaded from
+  Hugging Face into a temporary file and moved into place only when its size and sha256 both match;
+  on any mismatch or failed download the temporary file is deleted and nothing is written. A file
+  with a different digest is reported and left alone — it is replaced only with `--replace`. Select
+  with `--model`, `--role embed|chat` or `--all`; `--dry-run` prints the plan without writing or
+  downloading, `--json` prints a machine-readable result. The installer does not call it yet.
 - **Working notes and documents are searchable.** Besides `docs/`, the knowledge search now also
   covers `documents/` (Markdown and PDF) and the `.claude/context/` folder where agents keep plans,
   reviews and handoffs. All three go into the project's Development collection through one indexing
