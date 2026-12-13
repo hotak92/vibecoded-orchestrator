@@ -920,6 +920,89 @@ def test_archived_shared_node_rows_leave_the_shared_collection(tmp_path, monkeyp
     assert sibling in shared.rows
 
 
+def test_archived_node_hashes_cover_every_live_previous_status():
+    """A2-L1: archived from `status: idea` / `draft` (not only active)."""
+    from vco_lib.kg_node_status import LIVE_STATUS_VALUES
+    from vco_lib.knowledge_residue import content_signature_excluding_updated as sig
+
+    after = "---\ntitle: N\nstatus: deprecated\n---\n# N\nbody\n"
+    hashes = drr.archived_node_hashes(after)
+    for live in ("idea", "draft", "open", "in-progress"):
+        assert live in LIVE_STATUS_VALUES
+        assert sig(after.replace("deprecated", live)) in hashes, live
+    # never an ARCHIVED value it did not have, never other content
+    assert sig(after.replace("deprecated", "nonsense")) not in hashes
+    assert sig(after.replace("body", "other")) not in hashes
+
+
+def test_archived_node_hashes_cover_the_prior_texts():
+    from vco_lib.knowledge_residue import content_signature_excluding_updated as sig
+
+    before = "---\ntitle: N\nstatus: idea\n---\n# N\nold body\n"
+    after = "---\ntitle: N\nstatus: archived\n---\n# N\nnew body\n"
+    assert sig(before) not in drr.archived_node_hashes(after)
+    assert sig(before) in drr.archived_node_hashes(after, prior_texts=[before, None])
+
+
+def _shared_server(mod, monkeypatch):
+    shared = _SyncColl("Shared_KG", ["file_path", "content_hash"])
+    own = _SyncColl("T_KnowledgeGraph", ["file_path", "content_hash"])
+    monkeypatch.setattr(mod, "SHARED_COLLECTION_NAME", "Shared_KG")
+    monkeypatch.setattr(mod, "COLLECTION_NAME", "T_KnowledgeGraph")
+    monkeypatch.delenv("SHARED_KG_WRITE_DISABLED", raising=False)
+    monkeypatch.delenv("SHARED_KG_OPT_OUT", raising=False)
+    server = SimpleNamespace(text_vector_slot="qwen3_embed", client=SimpleNamespace(
+        collections=SimpleNamespace(
+            get=lambda n: shared if n == "Shared_KG" else own,
+            exists=lambda n: True)))
+    return shared, server
+
+
+def test_archived_and_edited_shared_node_rows_leave_via_the_committed_text(repo, monkeypatch):
+    """A2-L1: archived AND edited in the same change (from `status: idea`).
+    The row carries the hash of the text this project last committed at that
+    path; RED before: it stayed. A sibling row stays either way."""
+    from vco_lib.knowledge_residue import content_signature_excluding_updated as sig
+
+    mod = _load_sync(repo, monkeypatch)
+    shared, server = _shared_server(mod, monkeypatch)
+    live = "---\ntitle: N\nscope: shared\nstatus: idea\n---\n# N\nbody\n"
+    _write(repo, "knowledge/c/n.md", live)
+    _write(repo, "knowledge/c/m.md", live.replace("# N", "# M"))
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "shared nodes")
+    archived = live.replace("status: idea", "status: archived").replace("body", "rewritten")
+    _write(repo, "knowledge/c/n.md", archived)
+    mine = shared.seed(1, file_path="knowledge/c/n.md", content_hash=sig(live))
+    sibling = shared.seed(2, file_path="knowledge/c/n.md", content_hash="theirs")
+    removed = mod._remove_archived_shared_rows(server, "knowledge/c/n.md", archived)
+    assert removed == 1 and mine in shared.deleted and sibling in shared.rows
+    # moved into archive/ AND edited: the pre-move path's committed text
+    m_live = live.replace("# N", "# M")
+    (repo / "knowledge/c/m.md").unlink()
+    m_arch = m_live.replace("body", "rewritten too")
+    _write(repo, "knowledge/c/archive/m.md", m_arch)
+    moved = shared.seed(3, file_path="knowledge/c/m.md", content_hash=sig(m_live))
+    elsewhere = shared.seed(4, file_path="knowledge/x/m.md", content_hash=sig(m_live))
+    removed = mod._remove_archived_shared_rows(server, "knowledge/c/archive/m.md", m_arch)
+    assert removed == 1 and moved in shared.deleted and elsewhere in shared.rows
+
+
+def test_archived_shared_node_without_a_committed_text_removes_nothing_unproven(repo, monkeypatch):
+    """Leave-alone: never committed (no prior text) and edited -> the row's
+    hash matches nothing provable: it stays (named by the notice)."""
+    from vco_lib.knowledge_residue import content_signature_excluding_updated as sig
+
+    mod = _load_sync(repo, monkeypatch)
+    shared, server = _shared_server(mod, monkeypatch)
+    live = "---\ntitle: U\nscope: shared\nstatus: idea\n---\n# U\nbody\n"
+    archived = live.replace("status: idea", "status: archived").replace("body", "edited")
+    _write(repo, "knowledge/c/u.md", archived)
+    row = shared.seed(1, file_path="knowledge/c/u.md", content_hash=sig(live))
+    assert mod._remove_archived_shared_rows(server, "knowledge/c/u.md", archived) == 0
+    assert row in shared.rows
+
+
 # L2-M2: every archive act is visible, nothing is left staged.
 
 

@@ -52,9 +52,10 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Set
 
-from vco_lib.codegraph_path_reconcile import NOT_GIT, ReconcileResult, reconcile_core
+from vco_lib.codegraph_path_reconcile import NOT_GIT, ReconcileResult, reconcile_core, rel_posix
 from vco_lib.codegraph_row_classify import path_reachable_on_disk
-from vco_lib.kg_node_status import ARCHIVE_DIR_SEGMENTS, is_archived_path
+from vco_lib.git_meta import run_git_binary
+from vco_lib.kg_node_status import ARCHIVE_DIR_SEGMENTS, LIVE_STATUS_VALUES, is_archived_path
 
 
 def _working_tree(_root: Path) -> "tuple[str, None]":
@@ -137,27 +138,60 @@ _STATUS_LINE_WITH_EOL = re.compile(_STATUS_LINE.pattern + r"\n?",
                                    re.MULTILINE | re.IGNORECASE)
 
 
-def archived_node_hashes(text: str) -> Set[str]:
+def archived_node_hashes(text: str,
+                         prior_texts: Iterable[Optional[str]] = ()) -> Set[str]:
     """The ``content_hash`` values a row of this ARCHIVED node's own content
     can carry (:func:`vco_lib.knowledge_residue.content_signature_excluding_updated`,
     the hash every KG row stores): the archived text itself (a file moved
     into an archive folder unchanged) and the text before its frontmatter
-    ``status`` was set to an archived value (the line absent, or
-    ``status: active``) — the content the last sync embedded. A row with
-    any other hash is not provably this node's (a sibling project's
-    ``scope: shared`` row at the same path), and is never removed by it."""
+    ``status`` was set to an archived value — the line absent, or any LIVE
+    status (:data:`vco_lib.kg_node_status.LIVE_STATUS_VALUES`: ``active``,
+    ``idea``, ``draft``, …) — the content the last sync embedded.
+
+    ``prior_texts`` (v0.2.111 round 3, A2-L1) are earlier texts of THIS node
+    that this project provably had — :func:`committed_text`, the last
+    committed version at its path (or at its pre-move path) — so a node
+    archived AND edited in the same change is still recognised; each one
+    contributes the same set (a ``None`` is skipped). A row with any other
+    hash is not provably this node's (a sibling project's ``scope: shared``
+    row at the same path), and is never removed by it."""
     from vco_lib.knowledge_residue import content_signature_excluding_updated as sig
 
-    out = {sig(text)}
-    if text.lstrip().startswith("---"):
-        head, sep, rest = text.partition("---")
+    out: Set[str] = set()
+    for one in (text, *prior_texts):
+        if one is None:
+            continue
+        out.add(sig(one))
+        if not one.lstrip().startswith("---"):
+            continue
+        head, sep, rest = one.partition("---")
         front, sep2, body = rest.partition("---")
         if sep and sep2 and _STATUS_LINE.search(front):
             removed = _STATUS_LINE_WITH_EOL.sub("", front, count=1)
-            active = _STATUS_LINE.sub("status: active", front, count=1)
             out.add(sig(head + sep + removed + sep2 + body))
-            out.add(sig(head + sep + active + sep2 + body))
+            for live in sorted(LIVE_STATUS_VALUES):
+                swapped = _STATUS_LINE.sub(f"status: {live}", front, count=1)
+                out.add(sig(head + sep + swapped + sep2 + body))
     return out
+
+
+def committed_text(project_root: Path, rel: str) -> Optional[str]:
+    """The text of ``rel`` (project-relative) in this project's last commit
+    (``git show HEAD:./<rel>``), read the way the sync reads a node (UTF-8,
+    universal newlines), or ``None`` — not a git checkout, not committed, not
+    UTF-8, or git could not run. Content this project provably had at that
+    path: :func:`archived_node_hashes`' ``prior_texts``."""
+    rel = (rel or "").replace("\\", "/").lstrip("/")
+    if not rel or rel.startswith("../") or "/../" in rel:
+        return None
+    rc, out, _err = run_git_binary(Path(project_root), ["show", f"HEAD:./{rel}"])
+    if rc != 0:
+        return None
+    try:
+        text = out.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def remove_archived_move_rows(
@@ -166,6 +200,7 @@ def remove_archived_move_rows(
     archived_rels: Iterable[str],
     *,
     require_hashes: Optional[Set[str]] = None,
+    prior_text: Optional[Callable[[str], Optional[str]]] = None,
     reachable: Optional[Callable[[str], bool]] = None,
 ) -> ReconcileResult:
     """Delete the rows of files that MOVED into an archive folder.
@@ -175,8 +210,12 @@ def remove_archived_move_rows(
     not itself under an archive segment, and its file name is explained by
     one of the archived files (:func:`move_explained`). With
     ``require_hashes`` (the shared-identity KG, and the shared collection)
-    the row's ``content_hash`` must also be one of them. ``reachable`` is a
-    test seam."""
+    the row's ``content_hash`` must also be one of them — or, with
+    ``prior_text`` (v0.2.111 round 3: the shared collection passes
+    :func:`committed_text`), one of :func:`archived_node_hashes` of the text
+    ``prior_text(<row path>)`` returns: what this project last had at the
+    pre-move path, for a node moved AND edited. ``reachable`` is a test
+    seam."""
     root = Path(project_root)
     archived = sorted({r.replace("\\", "/") for r in archived_rels if r})
     if not archived:
@@ -197,9 +236,23 @@ def remove_archived_move_rows(
     if require_hashes is not None:
         hashes = {h for h in require_hashes if h}
         guard_props = ("content_hash",)
+        prior_hashes: "dict[str, Set[str]]" = {}
+
+        def _prior(raw: str) -> Set[str]:
+            rel = rel_posix(raw, root) if raw else None
+            if prior_text is None or rel is None:
+                return set()
+            if rel not in prior_hashes:
+                prior = prior_text(rel)
+                prior_hashes[rel] = (archived_node_hashes(prior)
+                                     if prior is not None else set())
+            return prior_hashes[rel]
 
         def _hash_matches(props: dict) -> bool:
-            return str(props.get("content_hash") or "") in hashes
+            got = str(props.get("content_hash") or "")
+            if not got:
+                return False
+            return got in hashes or got in _prior(str(props.get("file_path") or ""))
 
         guard = _hash_matches
 
@@ -214,6 +267,7 @@ def remove_archived_move_rows(
 __all__ = [
     "DOCS_ROOT_UNRESOLVED",
     "archived_node_hashes",
+    "committed_text",
     "move_explained",
     "remove_archived_move_rows",
     "sweep_development_collection",

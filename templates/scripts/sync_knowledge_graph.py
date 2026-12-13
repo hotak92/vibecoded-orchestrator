@@ -4691,10 +4691,15 @@ def _remove_archived_shared_rows(server: "WeaviateMCPServer", fp_value: str,
     ``scope: shared`` node can sit at the same path. A row is removed only
     when its ``content_hash`` is one of
     :func:`vco_lib.doc_row_reconcile.archived_node_hashes` (this node's
-    archived text, or that text before its archiving status line) — the
-    exact-path rows here, and through
+    archived text, that text with its archiving status line absent or set to
+    any live status, or the text this project last committed at that path:
+    :func:`vco_lib.doc_row_reconcile.committed_text`) — the exact-path rows
+    here, and through
     :func:`vco_lib.doc_row_reconcile.remove_archived_move_rows` the rows it
-    left under the path it had before it was moved into an archive folder.
+    left under the path it had before it was moved into an archive folder
+    (matched the same way, with the pre-move path's committed text). A node
+    edited after its last commit and then archived with more edits matches
+    none of these: its row stays and is named.
     Anything kept is named by :func:`_notice_leftover_shared_rows`.
 
     Not run when there is no distinct shared collection (on the orchestrator
@@ -4712,7 +4717,11 @@ def _remove_archived_shared_rows(server: "WeaviateMCPServer", fp_value: str,
         return 0
     if not _shared_class_exists(server):
         return 0
-    hashes = _doc_rows.archived_node_hashes(text)
+    # The archived text and its pre-archive variants, plus (round 3,
+    # A2-L1) the text this project last COMMITTED at this path: a node
+    # archived and edited in the same change still matches its own rows.
+    hashes = _doc_rows.archived_node_hashes(
+        text, prior_texts=[_doc_rows.committed_text(PROJECT_ROOT, fp_value)])
     errors: List[Exception] = []
     removed = _delete_node_by_file_path(
         server, fp_value, on_error=errors.append,
@@ -4722,7 +4731,8 @@ def _remove_archived_shared_rows(server: "WeaviateMCPServer", fp_value: str,
     try:
         coll = server.client.collections.get(SHARED_COLLECTION_NAME)
         moved = _doc_rows.remove_archived_move_rows(
-            coll, PROJECT_ROOT, [fp_value], require_hashes=hashes)
+            coll, PROJECT_ROOT, [fp_value], require_hashes=hashes,
+            prior_text=lambda rel: _doc_rows.committed_text(PROJECT_ROOT, rel))
         removed += moved.deleted
     except Exception as e:  # noqa: BLE001 — best-effort cleanup
         print(f"  ↳ shared moved-into-archive cleanup skipped: {e}")

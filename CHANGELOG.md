@@ -24,7 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of waiting for the confirmation-gated maintenance sweep (only when it was moved into the
   `archive/` folder of its own folder). An archived knowledge node marked `scope: shared` also leaves
   the shared knowledge graph; only entries whose content matches the node are removed, so another
-  project's node at the same path stays. A docs folder renamed with `DEV_DOCS_ROOT` is read from the
+  project's node at the same path stays. The match also covers a node archived from any status
+  (`idea`, `draft`, …, not only `active`) and one edited in the same change, through the version
+  last committed at its path (or the path it was moved from); a node edited after its last commit
+  and then archived with more edits keeps its shared entries, and the sync names them. A docs folder renamed with `DEV_DOCS_ROOT` is read from the
   project's `.claude/settings.json` `env`, so updates, installs and terminal syncs use the same folder
   as a Claude Code session. When the folder a run uses differs from that saved value, or the settings
   cannot be read, the sweep deletes nothing and logs why.
