@@ -57,6 +57,11 @@ if ($env:CLAUDE_CODE_DISABLE_AUTO_MEMORY) { exit 0 }
 # .claude/settings.json) falls back to the repo toplevel, then the current
 # location - the pre-v0.2.103 behaviour.
 . "$PSScriptRoot/_lib/project-root.ps1"
+# The ONE JSON line builder for the kg-commit-reviews.jsonl row written below
+# (v0.2.111 replaced this hook's private `\`/`"` escaping, which wrote a tab
+# or another control character of a commit subject raw). MUST MATCH the .sh
+# sibling, which escapes every value through _lib/json-escape.sh.
+. "$PSScriptRoot/_lib/json-escape.ps1"
 $ProjectRoot = Get-VcoProjectRoot -Start (Get-Location).Path
 if (-not $ProjectRoot) {
     $ProjectRoot = (& git rev-parse --show-toplevel 2>$null | Out-String).Trim()
@@ -151,16 +156,18 @@ try {
     }
 
     $ts = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-    $msgEsc = $CommitMsg -replace '\\', '\\\\' -replace '"', '\"'
+    # One row from an ordered set of fields: same keys, same order as the
+    # .sh sibling; every string value is escaped by ConvertTo-VcoJsonLine.
+    $row = [ordered]@{
+        timestamp = $ts
+        commit    = $CommitHash
+        message   = $CommitMsg
+    }
     # A failed (or skipped) spawn leaves $proc null: record a JSON null
     # rather than the malformed `"pid":}`.
-    $pidVal = if ($proc) { $proc.Id } else { "null" }
-    $brokenField = ""
-    if ($BrokenInstall) {
-        $brokenEsc = $BrokenInstall -replace '\\', '\\\\' -replace '"', '\"'
-        $brokenField = ",""broken_install"":""$brokenEsc"""
-    }
-    $line = "{""timestamp"":""$ts"",""commit"":""$CommitHash"",""message"":""$msgEsc"",""pid"":$pidVal$brokenField}"
+    $row.pid = if ($proc) { $proc.Id } else { $null }
+    if ($BrokenInstall) { $row.broken_install = $BrokenInstall }
+    $line = ConvertTo-VcoJsonLine $row
     try { Add-Content -Path (Join-Path $LogDir "kg-commit-reviews.jsonl") -Value $line -ErrorAction Stop } catch { }
 
 # No stdout: PostToolUse plain stdout is dropped per the v2.1.x

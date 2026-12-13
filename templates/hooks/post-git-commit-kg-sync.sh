@@ -59,6 +59,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # then the cwd - the pre-v0.2.103 behaviour.
 # shellcheck source=_lib/project-root.sh disable=SC1091
 . "$SCRIPT_DIR/_lib/project-root.sh"
+# The ONE JSON escaper for the kg-commit-reviews.jsonl row written below
+# (v0.2.111 replaced this hook's private `\`/`"` sed chain, which wrote a tab
+# or another control character of a commit subject raw). MUST MATCH the .ps1
+# sibling, which builds its row with _lib/json-escape.ps1.
+# shellcheck source=_lib/json-escape.sh disable=SC1091
+. "$SCRIPT_DIR/_lib/json-escape.sh"
 PROJECT_ROOT="$(vco_project_root "$PWD" || true)"
 if [ -z "$PROJECT_ROOT" ]; then
     PROJECT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
@@ -140,15 +146,13 @@ else
     REVIEWER_PID=$!
 fi
 
-# Log the event
+# Log the event. Every string value goes through vco_json_escape (paths may
+# carry `\` or `"`; a subject may carry a tab); no python here.
 BROKEN_FIELD=""
 if [ -n "$BROKEN_INSTALL" ]; then
-    # JSON-escape the reason (paths may carry `\` or `"`); no python here.
-    BROKEN_ESC="$(printf '%s' "$BROKEN_INSTALL" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
-    BROKEN_FIELD=",\"broken_install\":\"${BROKEN_ESC}\""
+    BROKEN_FIELD=",\"broken_install\":\"$(vco_json_escape "$BROKEN_INSTALL")\""
 fi
-MSG_ESC="$(printf '%s' "$COMMIT_MSG" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
-echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"commit\":\"${COMMIT_HASH}\",\"message\":\"${MSG_ESC}\",\"pid\":${REVIEWER_PID}${BROKEN_FIELD}}" \
+echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"commit\":\"${COMMIT_HASH}\",\"message\":\"$(vco_json_escape "$COMMIT_MSG")\",\"pid\":${REVIEWER_PID}${BROKEN_FIELD}}" \
     >> "$LOG_DIR/kg-commit-reviews.jsonl" 2>/dev/null || true
 
 # No stdout: PostToolUse plain stdout is dropped per the v2.1.x

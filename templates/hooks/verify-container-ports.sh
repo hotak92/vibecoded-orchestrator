@@ -58,20 +58,18 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# The ONE JSON escaper for every string the run log below quotes (v0.2.111
+# replaced this hook's private `json_str`, which dropped a carriage return and
+# wrote every other control character of a runtime name or a refusal reason
+# raw). MUST MATCH the .ps1 sibling, which builds its row with ConvertTo-Json.
+# shellcheck source=_lib/json-escape.sh disable=SC1091
+. "$SCRIPT_DIR/_lib/json-escape.sh"
+
 # ── The run log (see the header) ─────────────────────────────────────────
 PORT_CHECK_LOG="${CLAUDE_PROJECT_DIR:-$(cd "$SCRIPT_DIR/../.." 2>/dev/null && pwd)}/.claude/logs/container_port_check.jsonl"
 LOG_RUNTIME=""
 LOG_SERVICES=""   # "service|container|port|result" lines, one per watched container
 LOG_RECOVERY=""   # "container|service|action|detail" lines
-json_str() {
-    local s="$1"
-    s="${s//\\/\\\\}"
-    s="${s//\"/\\\"}"
-    s="${s//$'\n'/\\n}"
-    s="${s//$'\r'/}"
-    s="${s//$'\t'/\\t}"
-    printf '"%s"' "$s"
-}
 # The per-service summary: the most telling state of the service's watched
 # containers (zombie > slow > healthy); absent when none of them runs.
 log_services_json() {
@@ -83,8 +81,8 @@ log_services_json() {
             case "$r" in zombie) rk=3 ;; slow) rk=2 ;; healthy) rk=1 ;; *) rk=0 ;; esac
             if [ "$rk" -gt "$rank" ]; then rank=$rk; best="$r"; bc="$c"; bp="$p"; fi
         done <<< "$LOG_SERVICES"
-        line="$(json_str "$svc"):{\"result\":$(json_str "$best")"
-        [ -n "$bc" ] && line="$line,\"container\":$(json_str "$bc")"
+        line="\"$(vco_json_escape "$svc")\":{\"result\":\"$(vco_json_escape "$best")\""
+        [ -n "$bc" ] && line="$line,\"container\":\"$(vco_json_escape "$bc")\""
         case "$bp" in ''|*[!0-9]*) ;; *) line="$line,\"port\":$bp" ;; esac
         out="${out:+$out,}$line}"
     done
@@ -94,15 +92,15 @@ log_recovery_json() {
     local out="" c s a d
     while IFS='|' read -r c s a d; do
         [ -n "$c" ] || continue
-        out="${out:+$out,}{\"container\":$(json_str "$c"),\"service\":$(json_str "$s"),\"action\":$(json_str "$a"),\"detail\":$(json_str "$d")}"
+        out="${out:+$out,}{\"container\":\"$(vco_json_escape "$c")\",\"service\":\"$(vco_json_escape "$s")\",\"action\":\"$(vco_json_escape "$a")\",\"detail\":\"$(vco_json_escape "$d")\"}"
     done <<< "$LOG_RECOVERY"
     printf '[%s]' "$out"
 }
 log_run() {  # $1 = action, $2 = reason ("" = none)
     local ts line
     ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
-    line="{\"timestamp\":$(json_str "$ts"),\"hook\":\"verify-container-ports\",\"runtime\":$(json_str "$LOG_RUNTIME"),\"services\":$(log_services_json),\"action\":$(json_str "$1")"
-    [ -n "${2:-}" ] && line="$line,\"reason\":$(json_str "$2")"
+    line="{\"timestamp\":\"$(vco_json_escape "$ts")\",\"hook\":\"verify-container-ports\",\"runtime\":\"$(vco_json_escape "$LOG_RUNTIME")\",\"services\":$(log_services_json),\"action\":\"$(vco_json_escape "$1")\""
+    [ -n "${2:-}" ] && line="$line,\"reason\":\"$(vco_json_escape "$2")\""
     [ -n "$LOG_RECOVERY" ] && line="$line,\"recovery\":$(log_recovery_json)"
     line="$line}"
     { mkdir -p "$(dirname "$PORT_CHECK_LOG")" && printf '%s\n' "$line" >> "$PORT_CHECK_LOG"; } 2>/dev/null || true

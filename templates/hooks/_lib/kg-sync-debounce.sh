@@ -274,6 +274,33 @@ _kg_debounce_pid_live() {
     vco_pid_live "$@"
 }
 
+# The ONE JSON escaper for every value of the kg_sync_failures.jsonl row
+# written by `_kg_debounce_record_failure` (v0.2.111 replaced this lib's
+# private sed chain, which STRIPPED a tab and every other control character
+# of a channel, a project root or an agent type -- and, sed being
+# line-based, wrote a newline raw, so the row reached the file as two broken
+# lines; both are escaped now). Sourced unconditionally for the same reason
+# as pid-live.sh above: a missing one is a broken install and must fail
+# loudly.
+# shellcheck source=json-escape.sh disable=SC1091
+. "$(dirname "$_KG_DEBOUNCE_LIB")/json-escape.sh"
+
+# JSON-escape $1 with that ONE escaper, from whichever shell runs this lib.
+# vco_json_escape is pure bash (`${var//...}`), and the detached IMMEDIATE
+# runner is `sh -c` (`_kg_debounce_detach`): there it dies on a "Bad
+# substitution" and answers an EMPTY string, which once turned every field of
+# the failure row empty -- worse than no row. Under `sh` the escaper is
+# therefore asked in a bash child (one fork per value, on this failure path
+# only), the same `command -v bash` the detached flusher relies on.
+_kg_debounce_json() {
+    if [ -n "${BASH_VERSION:-}" ]; then
+        vco_json_escape "$1"
+    else
+        bash -c '. "$1"; vco_json_escape "$2"' _ \
+            "$(dirname "$_KG_DEBOUNCE_LIB")/json-escape.sh" "$1"
+    fi
+}
+
 # v0.2.103 SINGLE-FLIGHT PROBE: is a sync for this lock key IN FLIGHT right
 # now? A claim dir "<base>.claimed.<pid>" whose pid is ALIVE AND PRE-DATES
 # the claim's stamp (see `_kg_debounce_pid_live` — guards against pid
@@ -351,13 +378,6 @@ _kg_debounce_log_path() {
     printf '%s' "$log"
 }
 
-# JSON-escape $1 for embedding in a double-quoted string: backslash first,
-# then quote, then strip control characters (a stderr tail can carry both).
-_kg_debounce_json_escape() {
-    printf '%s' "$1" \
-        | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/[[:cntrl:]]//g'
-}
-
 # The session key used to dedupe the failure row. Sanitised to the same
 # [A-Za-z0-9_-] charset `_lib/session-id.sh` enforces, because it is
 # interpolated into a FILE NAME; anything else collapses to "default", and an
@@ -414,19 +434,24 @@ _kg_debounce_record_failure() {
     fi
     ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '')"
 
-    row="{\"ts\":\"$(_kg_debounce_json_escape "$ts")\""
+    # Every string value goes through the ONE escaper (truncated BEFORE
+    # escaping: cutting an escaped value can split an escape). It is pure
+    # bash and this lib also runs under `sh -c` (the detached IMMEDIATE
+    # runner, see `_kg_debounce_json`): with no bash to ask there, "no row".
+    [ -n "${BASH_VERSION:-}" ] || command -v bash >/dev/null 2>&1 || return 0
+    row="{\"ts\":\"$(_kg_debounce_json "$ts")\""
     row="$row,\"kind\":\"kg_sync_failed\""
-    row="$row,\"project_root\":\"$(_kg_debounce_json_escape "$proot")\""
-    row="$row,\"channel\":\"$(_kg_debounce_json_escape "$chan")\""
+    row="$row,\"project_root\":\"$(_kg_debounce_json "$proot")\""
+    row="$row,\"channel\":\"$(_kg_debounce_json "$chan")\""
     row="$row,\"exit\":$rc"
-    row="$row,\"session\":\"$(_kg_debounce_json_escape "$(_kg_debounce_session_key)")\""
+    row="$row,\"session\":\"$(_kg_debounce_json "$(_kg_debounce_session_key)")\""
     # v0.2.102 W6-C2 (census F15): the subagent attribution the write hooks
     # export for this child (post-file-edit / post-bash-file-sync). Empty for
     # the main chat; session-start-retrieval-health names the lane.
-    row="$row,\"agent_id\":\"$(_kg_debounce_json_escape "${VCT_AGENT_ID:-}")\""
-    row="$row,\"agent_type\":\"$(_kg_debounce_json_escape "${VCT_AGENT_TYPE:-}")\""
-    row="$row,\"log\":\"$(_kg_debounce_json_escape "${log:-}")\""
-    row="$row,\"last_stderr\":\"$(_kg_debounce_json_escape "$tail_line")\"}"
+    row="$row,\"agent_id\":\"$(_kg_debounce_json "${VCT_AGENT_ID:-}")\""
+    row="$row,\"agent_type\":\"$(_kg_debounce_json "${VCT_AGENT_TYPE:-}")\""
+    row="$row,\"log\":\"$(_kg_debounce_json "${log:-}")\""
+    row="$row,\"last_stderr\":\"$(_kg_debounce_json "$tail_line")\"}"
 
     printf '%s\n' "$row" >> "$metrics_dir/kg_sync_failures.jsonl" 2>/dev/null || return 0
     # Written only AFTER the row landed, so a failed append is retried by the

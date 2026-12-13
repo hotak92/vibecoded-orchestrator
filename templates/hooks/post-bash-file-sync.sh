@@ -113,6 +113,12 @@ PROJECT_ROOT="${CLAUDE_PROJECT_DIR:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 # notices below. Conditional source, same discipline as the libs above.
 # shellcheck source=_lib/session-id.sh disable=SC1091
 [ -f "$SCRIPT_DIR/_lib/session-id.sh" ] && . "$SCRIPT_DIR/_lib/session-id.sh"
+# The ONE JSON escaper for the kg-summary re-dispatch payload below (v0.2.111
+# replaced this hook's private `\`/`"` sed chain, which wrote a tab or another
+# control character of a path raw and broke the payload for json.loads).
+# Conditional source, same discipline as the libs above.
+# shellcheck source=_lib/json-escape.sh disable=SC1091
+[ -f "$SCRIPT_DIR/_lib/json-escape.sh" ] && . "$SCRIPT_DIR/_lib/json-escape.sh"
 
 # ---------------------------------------------------------------------------
 # Hook input
@@ -242,11 +248,6 @@ fi
 
 vco_route_init "$SCRIPT_DIR" "$PROJECT_ROOT" "$PY"
 
-# JSON-escape a path for the kg-summary re-dispatch payload below.
-_pbfs_json_esc() {
-    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
-}
-
 while IFS= read -r _pbfs_path; do
     [ -z "$_pbfs_path" ] && continue
     vco_route_touched_path "$_pbfs_path" "$SESSION_ID" "$AGENT_ID"
@@ -262,7 +263,7 @@ while IFS= read -r _pbfs_path; do
         "$PROJECT_ROOT"/knowledge/*.md)
             if [ -f "$SCRIPT_DIR/kg-summary-generator.sh" ]; then
                 printf '{"tool_name":"Write","tool_input":{"file_path":"%s"}}' \
-                    "$(_pbfs_json_esc "$_pbfs_path")" \
+                    "$(vco_json_escape "$_pbfs_path")" \
                     | bash "$SCRIPT_DIR/kg-summary-generator.sh" >/dev/null 2>&1 &
             fi
             ;;
