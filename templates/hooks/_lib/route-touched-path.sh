@@ -43,6 +43,9 @@ _VCO_ROUTE_TOUCHED_PATH_SOURCED=1
 # shellcheck source=project-root.sh disable=SC1091
 [ -f "$(dirname "${BASH_SOURCE[0]}")/project-root.sh" ] \
     && . "$(dirname "${BASH_SOURCE[0]}")/project-root.sh"
+# shellcheck source=json-escape.sh disable=SC1091
+[ -f "$(dirname "${BASH_SOURCE[0]}")/json-escape.sh" ] \
+    && . "$(dirname "${BASH_SOURCE[0]}")/json-escape.sh"
 
 # Accumulates LLM-visible text the caller should emit (currently only the
 # pending duplicate-scan report). Callers read it after the call.
@@ -92,10 +95,14 @@ _kg_emit_gate_skipped_metric() {
     local cache_dir="$state_dir/cache"
     local jsonl="$cache_dir/dropped_writes.jsonl"
     mkdir -p "$cache_dir" 2>/dev/null || return 0
+    if ! command -v vco_json_escape >/dev/null 2>&1; then
+        printf '[VCO] json-escape.sh is missing; dropped_writes.jsonl row skipped\n' >&2
+        return 0
+    fi
     local ts
     ts=$(date +%s 2>/dev/null) || ts=0
     printf '{"ts":%d,"project_id":"","collection":"%s","reason":"gate_skipped_no_project_id","fail_open":true}\n' \
-        "$ts" "$coll" \
+        "$ts" "$(vco_json_escape "$coll")" \
         >> "$jsonl" 2>/dev/null || true
 }
 

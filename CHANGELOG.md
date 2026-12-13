@@ -287,7 +287,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`rl_doctor` says why reranking is off.** It now tells apart a port nothing answers on (naming the
   URL and the setting that chose it), a container in another embedding space (a `legacy` one was
   started without a profile) and a container that answers correctly but has no trained model yet.
-- **Every row of `.claude/logs/security_events.jsonl` is valid JSON.** The pre-tool-use hook wrote the refusal message and the command preview into that log unescaped (Bash) or with only `\` and `"` escaped (PowerShell), so a message with a newline, a tab or another control character — every refused delete has one — split the row. Both hooks now build each row through one helper (`_lib/json-escape.sh`, `_lib/json-escape.ps1`).
+- **Every row of `.claude/logs/security_events.jsonl` is valid JSON.** The pre-tool-use hook wrote the refusal message and the command preview into that log unescaped (Bash) or with only `\` and `"` escaped (PowerShell), so a message with a newline, a tab or another control character — every refused delete has one — split the row. Both hooks now build each row through one helper (`_lib/json-escape.sh`, `_lib/json-escape.ps1`). The same valid-row guarantee now covers compaction, access-gate and resolver-warning JSONL, and a missing or failing escaper skips rather than corrupts a row.
 
 - **Ollama health now means “can embed”, not merely “is running”.** A bounded real embedding probe
   detects a crashed or wedged model runner, a missing or busy model, and an NVIDIA driver/library

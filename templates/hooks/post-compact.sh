@@ -37,6 +37,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # implementation for all four context hooks; see _lib/session-id.sh.
 # shellcheck source=_lib/session-id.sh disable=SC1091
 [ -f "$SCRIPT_DIR/_lib/session-id.sh" ] && . "$SCRIPT_DIR/_lib/session-id.sh"
+# One escaper for the compaction JSONL row. A missing helper skips that row,
+# never the state resets above or the notification below.
+# shellcheck source=_lib/json-escape.sh disable=SC1091
+[ -f "$SCRIPT_DIR/_lib/json-escape.sh" ] && . "$SCRIPT_DIR/_lib/json-escape.sh"
 
 PAYLOAD=$(cat)
 # `trigger` is a label only (logged + shown in the notification) and never
@@ -185,8 +189,11 @@ if [ -f "$_PC_LIB" ]; then
     # shellcheck source=_lib/metrics-dir.sh disable=SC1091
     . "$_PC_LIB"
     LOG_DIR="$(vco_metrics_dir 2>/dev/null || printf '')"
-    if [ -n "$LOG_DIR" ]; then
-        echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"project\":\"$PROJECT_NAME\",\"trigger\":\"$TRIGGER\"}" >> "$LOG_DIR/compactions.jsonl"
+    if [ -n "$LOG_DIR" ] && command -v vco_json_escape >/dev/null 2>&1; then
+        printf '{"timestamp":"%s","project":"%s","trigger":"%s"}\n' \
+            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            "$(vco_json_escape "$PROJECT_NAME")" \
+            "$(vco_json_escape "$TRIGGER")" >> "$LOG_DIR/compactions.jsonl"
     fi
 fi
 

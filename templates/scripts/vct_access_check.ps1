@@ -228,9 +228,9 @@ function Write-AccessMetric {
         }
         $jsonl = Join-Path $cacheDir "dropped_writes.jsonl"
         $ts = [long][Math]::Floor(([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()))
-        # ConvertTo-Json with -Compress keeps it one row per line. Quote-
-        # escape via -ScriptBlock (uses PowerShell's own escaper) so a
-        # weird collection_name like `My"KG` doesn't break the JSONL.
+        # ConvertTo-Json with -Compress keeps it one row per line and escapes
+        # quotes, backslashes, newlines and every other C0 control. The .sh
+        # sibling reaches the same guarantee through _lib/json-escape.sh.
         $row = [pscustomobject]@{
             ts         = $ts
             project_id = $ProjectId
