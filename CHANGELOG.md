@@ -23,16 +23,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trained or shipped by this change; it fixes the method before the next training run.
   - *Serving:* a project's model reranks only while the evidence that it beats plain search stays
     valid however often it is re-checked (a betting e-process per half of the bar, 10% total error
-    budget, still no verdict before 300 queries and 50 citing ones). The old per-check bounds were
-    only approximate and could be passed by a model with rare heavy losses. For the cited-node half
-    only citations of nodes plain cosine itself ranks in its top 10 count, and searches the model
-    served are weighted by how likely plain search was to show each candidate compared with how
-    likely the model was (an inverse-propensity correction, capped at 5), so a served model can no
-    longer win by confirming its own order. The cited-node half is a non-inferiority test: the
+    budget). The old per-check bounds were only approximate and could be passed by a model with
+    rare heavy losses. For the cited-node half only citations of nodes plain cosine itself ranks in
+    its top 10 count, and on searches the model served, each node it showed is weighted by how
+    likely plain search was to show that node (an inverse-propensity correction, floored at 0.05),
+    so a served model can no longer win by confirming its own order, even when it promotes nodes
+    only now and then and from different ranks. The cited-node half is a non-inferiority test: the
     model may rank the cited node below plain cosine by at most 0.01, shown with confidence, so a
-    model that keeps the cited node where cosine puts it can be served on its NDCG gain. Learner
-    state written before this change is discarded once, because its record measured the wrong
-    citations.
+    model that keeps the cited node where cosine puts it can be served on its NDCG gain. The first
+    check comes at 300 queries and 50 citing ones, but that is a floor, not the expected wait: a
+    model that keeps the cited node where cosine does needs several hundred citing queries before
+    the evidence can serve it (about 460 when it ties cosine on every one, a median of about 600 to
+    3,800 when the difference varies). Learner state written before this change is discarded once,
+    because its record measured the wrong citations.
   - *Training:* the model learns from what the agent was shown. A shown node is labelled used if the
     answer cited it and unused if not; a node the answer cited without having been shown is a
     separate, weaker label (0.5 by default); a node that was neither shown nor cited is never
@@ -41,9 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the time hold-out, keep the epoch that meets both halves of the bar (not just the best NDCG),
     and report whether a gain survives on nodes and sessions never seen in training.
   - *Shipping:* weights unlock only when NDCG@10 is at least 2% above cosine AND the cited node
-    ranks no lower than cosine minus 0.01, with confidence (the same rule as serving), on the time
-    hold-out, the held-out project and every project's own row; a hold-out with fewer than 300
-    queries or 50 citing ones fails. The global weights VCO ships also need data from at least 3
+    ranks no lower than cosine minus 0.01, both with confidence by the same rules as serving
+    (including the same weighting of searches a served model answered), on the time hold-out, the
+    held-out project and every project's own row; a hold-out with fewer than 300 queries or 50
+    citing ones fails. The global weights VCO ships also need data from at least 3
     distinct users and a passing leave-one-user-out run (`training/transfer.py louo`).
   - *Global model, three choices per user:* keep the global model VCO distributes as it is, train
     this machine's copy from all your own projects, or tune per project (the default). "Use global
@@ -59,7 +63,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the user and session of each query. Citations are kept as their training targets only, never
     their answer embeddings or text, and what a load keeps in memory is capped at 2 GiB
     (`RL_TRAINING_MEMORY_BUDGET_MB`; the newest events are kept), so a full window stays well
-    inside the container's 8 GB.
+    inside the container's 8 GB. Training the global model from several projects shares that cap
+    fairly between them, so a project read late is no longer left with nothing, and the job names
+    any project that gave no training data.
+  - *Global model directory:* a project using the global model no longer reloads it on every
+    search when `RL_GLOBAL_WEIGHTS_DIR` points somewhere other than `/data/global` (each reload
+    restarted its check, so it was never served).
 
 - **Every project's `CLAUDE.md` now explains how to use VCO secrets.** Agents are told that a key added in the launcher lives in the keychain and is resolved through `vct_secrets_resolve.sh` or `vco_lib.agent_secrets`, while `vct` reads only the file store — so `vct list` not showing a launcher-added key is expected — and what the resolver's exit codes 3, 6 and 7 mean. The section is written once and shared with the orchestrator root's own `CLAUDE.md`; it reaches existing projects on the next bundle update.
 

@@ -457,25 +457,31 @@ def test_a_per_value_bound_keeps_every_factor_positive_and_the_bet_predictable()
         rm.betting_log_e_process(np.array([0.0, -2.0]), lowest=np.array([-5.0, -1.0]))
 
 
-def test_weighted_evidence_keeps_the_error_budget_under_the_null():
-    """Ville's inequality with weights: per query a weight in [0, 5] (half the
-    queries 'served'), a weighted MRR difference whose mean is exactly the
-    null boundary (-margin); the share of streams whose e EVER reaches 10
-    stays within 10%."""
+@pytest.mark.parametrize("w_lo,w_hi", [
+    # the per-observation estimator (round-4 R4-M1): a floored probability
+    (ol.PROPENSITY_FLOOR, 1.0),
+    # any weight up to the owner's clip: the e-process stays valid there too
+    (0.0, rm.IPW_MAX_WEIGHT),
+])
+def test_weighted_evidence_keeps_the_error_budget_under_the_null(w_lo, w_hi):
+    """Ville's inequality with weights: per query a weight in [w_lo, w_hi]
+    (half the queries 'served'), a weighted MRR difference whose mean is
+    exactly the null boundary (-margin); the share of 200 streams whose e
+    EVER reaches 10 stays within 10%."""
     rng = np.random.default_rng(41)
     ever = 0
     trials = 200
     n = 1500
     for _ in range(trials):
         served = rng.random(n) < 0.5
-        w = np.where(served, rng.uniform(0.0, rm.IPW_MAX_WEIGHT, n), 1.0)
+        w = np.where(served, rng.uniform(w_lo, w_hi, n), 1.0)
         # weighted difference w*d with E[w d] = -margin: d = -margin / E[w] + noise
         d = np.clip(-rm.MRR_NONINFERIORITY_MARGIN / w.clip(1e-3) + rng.choice([-0.4, 0.4], n),
                     -1.0, 1.0)
         d -= (np.mean(w * d) + rm.MRR_NONINFERIORITY_MARGIN) / np.mean(w)  # boundary exactly
         d = np.clip(d, -1.0, 1.0)
         stat, bound = rm.weighted_mrr_statistic(d, np.zeros(n), w,
-                                                np.where(served, rm.IPW_MAX_WEIGHT, 1.0))
+                                                np.where(served, w_hi, 1.0))
         lk = rm.betting_log_e_process(stat + rm.MRR_NONINFERIORITY_MARGIN,
                                       lowest=-bound + rm.MRR_NONINFERIORITY_MARGIN)
         ever += bool(lk.size and np.max(lk) >= np.log(10))

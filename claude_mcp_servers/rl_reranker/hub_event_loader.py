@@ -95,7 +95,9 @@ STREAM_PAGE_ROWS = 500
 #: (``CompactCitation.approx_bytes``, ``LabelledQuery.approx_bytes``,
 #: ``VectorStore.approx_bytes``). On reaching it the reader stops paging and
 #: keeps what it has (the NEWEST events: pages arrive newest first), and the
-#: stats say so (``memory_budget_reached``). Override with
+#: stats say so (``memory_budget_reached``). A run over several projects
+#: (``/global/retrain``) splits it per project (:func:`fair_share_limit`), so
+#: "the newest events" holds per project. Override with
 #: :data:`MEMORY_BUDGET_ENV`.
 #:
 #: The numbers (1024-dim profile, 30 candidates a retrieval, MAX_LINKED 5):
@@ -134,6 +136,27 @@ def resolve_memory_budget_bytes(value: "int | str | None" = None) -> int:
     if mb <= 0:
         raise ValueError(f"{MEMORY_BUDGET_ENV}={raw!r}: a positive integer of MiB")
     return mb * 1024 * 1024
+
+
+#: The share of a load's budget its citation pass may fill (round-4 review
+#: R4-L3): the rest is left for the retrievals the citations pair with, so a
+#: very large citation window can no longer leave the retrieval pass with
+#: nothing. A compact citation (~1 KB) is ~15% of what one trained pair
+#: retains (query ~4.5 KB + its vectors), so 25% never binds on a normal
+#: window; chosen a priori.
+CITATION_BUDGET_SHARE = 0.25
+
+
+def fair_share_limit(budget: int, retained_now: int, loads_left: int) -> int:
+    """The ``memory_budget_bytes`` to give the next of ``loads_left`` loads
+    that share one retained-memory ``budget`` (``/global/retrain`` reads
+    several projects into one run), ``retained_now`` bytes being held
+    already: an equal split of what is left, so a project read early can
+    take at most its share and none read later starts at zero; what a
+    project leaves unused is split among the ones after it (round-4 review
+    R4-L3). Every load gets at least ``budget / n`` of an ``n``-load run."""
+    left = max(0, int(budget) - int(retained_now))
+    return int(retained_now) + left // max(1, int(loads_left))
 
 
 def resolve_max_training_events(value: "int | str | None" = None) -> "int | None":
@@ -330,9 +353,12 @@ def stream_training_queries(
     (:func:`resolve_memory_budget_bytes`, default
     :data:`DEFAULT_MEMORY_BUDGET_MB`); ``retained_before``: bytes the caller
     already holds for the same training run (``/global/retrain`` reads
-    several projects into one store) — counted against it. On reaching the
-    budget the reader stops paging, keeps the newest events it read, and
-    sets ``memory_budget_reached`` in the stats. Returns the
+    several projects into one store) — counted against it; such a caller
+    gives each project its own share (:func:`fair_share_limit`). The
+    citation pass may fill at most :data:`CITATION_BUDGET_SHARE` of what the
+    load has left, the retrieval pass the rest. On reaching its limit a pass
+    stops paging, keeps the newest events it read, and sets
+    ``memory_budget_reached`` in the stats. Returns the
     queries (oldest first) and counts of what was kept and dropped. Raises
     ValueError on a schema_version < 2 event (the same refusal as
     :func:`load_events_from_hub`).
@@ -356,8 +382,13 @@ def stream_training_queries(
     def retained() -> int:
         return int(retained_before) + held["citations"] + held["queries"] + store.approx_bytes()
 
+    start = retained()
+    # the citation pass may fill at most CITATION_BUDGET_SHARE of what this
+    # load has to spend; the retrieval pass the whole of it
+    citation_limit = start + int(CITATION_BUDGET_SHARE * max(0, budget - start))
+
     def over_budget(phase: str) -> bool:
-        if retained() < budget:
+        if retained() < (citation_limit if phase == CITATION_EVENT else budget):
             return False
         stats["memory_budget_reached"] = 1
         if log is not None:
@@ -489,6 +520,6 @@ def _run_coro(coro: Any) -> Any:
     )
 
 
-__all__ = ["CITATION_EVENT", "RETRIEVAL_EVENT", "load_events_from_hub",
-           "resolve_max_training_events", "resolve_memory_budget_bytes",
-           "stream_training_queries"]
+__all__ = ["CITATION_BUDGET_SHARE", "CITATION_EVENT", "RETRIEVAL_EVENT", "fair_share_limit",
+           "load_events_from_hub", "resolve_max_training_events",
+           "resolve_memory_budget_bytes", "stream_training_queries"]

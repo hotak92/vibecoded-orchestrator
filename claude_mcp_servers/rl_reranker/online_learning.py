@@ -49,11 +49,12 @@ MCP posts to ``/rl_update`` (``RLServer._rl_update``):
    only citations of nodes plain cosine ranks in its own top
    :attr:`OnlineConfig.exposure_top_k` (10: a fixed cut of the candidate
    list, not the 3-item hook injection; :func:`exposure_matched_citations`),
-   and every query scored while the model was served is weighted by the
-   inverse-propensity ratio of :class:`ExposureTable` (how likely the plain
-   order was to show each candidate, over how likely the served model was),
-   so a served model cannot confirm its own order (owner ruling 2026-12-13;
-   the estimator and why the e-process stays valid:
+   and on every query scored while the model was served, each candidate the
+   model SHOWED is weighted by how likely the plain order was to show it
+   (the realized served exposure is 1; :class:`ExposureTable` estimates the
+   plain one), so a served model cannot confirm its own order (owner ruling
+   2026-12-13, per observation since round-4 review R4-M1; the estimator:
+   ``exposure`` module docstring; why the e-process stays valid:
    ``ranking_metrics`` module docstring). The model is served while BOTH e-processes are at least
    ``1 / error_budget`` (the chance of EVER serving a model that never meets
    a half is at most :attr:`OnlineConfig.error_budget`, however many checks)
@@ -79,7 +80,7 @@ Persistence (per project, beside its checkpoint): ``online_<profile>.json``
 (gate state, check count, counters) + ``online_<profile>.npz`` (the queued
 queries with their de-duplicated float16 vectors, the prequential record:
 per query six float32 metrics, the MRR exposure weight and a served flag — no
-vectors, 29 bytes a query — and the exposure table's counts). Both are
+vectors, 29 bytes a query — and the plain-exposure table's counts). Both are
 written atomically after every applied round. A state written
 for a different checkpoint (rotated / reset out of band) is discarded on load:
 its record measured another model.
@@ -110,6 +111,17 @@ import torch
 
 from vco_lib.atomic import atomic_write_bytes, atomic_write_json
 
+# The exposure correction's one home (re-exported: callers read
+# ``online_learning.ExposureTable`` / ``PROPENSITY_FLOOR``).
+from .exposure import (
+    PROPENSITY_FLOOR as PROPENSITY_FLOOR,
+    ExposureTable,
+    exposure_strata,
+    query_mrr_weights,
+    sample_weights,
+    served_weight_bound,
+    within_query_ranks as within_query_ranks,
+)
 from .objective import (
     LossConfig,
     batch_loss,
@@ -155,7 +167,11 @@ logger = logging.getLogger(__name__)
 #: 4 (2026-12-13, round-3 review): the record carries each query's MRR
 #: exposure weight and the state the exposure table (inverse-propensity
 #: correction of served queries); a format-3 state is discarded.
-STATE_FORMAT_VERSION = 4
+#: 5 (2026-12-13, round-4 review R4-M1): the weight of a served query is
+#: per observation (``exposure`` module) and the exposure table counts only
+#: the plain order, per (shown count, cosine rank); a format-4 state is
+#: discarded (its weights came from the averaged served shown-rate).
+STATE_FORMAT_VERSION = 5
 
 
 @dataclass(frozen=True)
@@ -639,9 +655,10 @@ class PrequentialRecord:
 
     def mrr_weights(self, cfg: "OnlineConfig") -> "tuple[np.ndarray, np.ndarray]":
         """Per query: the MRR exposure weight and its a-priori bound (1 for a
-        query answered with the plain order, ``cfg.ipw_max_weight`` for one
-        the model served — known when the query arrived)."""
-        bound = np.where(self.served, float(cfg.ipw_max_weight), 1.0)
+        query answered with the plain order; for one the model served,
+        ``exposure.served_weight_bound`` — every weight is a floored
+        probability — known when the query arrived)."""
+        bound = np.where(self.served, served_weight_bound(cfg.ipw_max_weight), 1.0)
         return self.column("mrr_w").astype(np.float64), bound
 
     def metrics(self) -> "tuple[QueryMetrics, QueryMetrics]":
@@ -836,108 +853,14 @@ def exposure_matched_citations(tbl: SampleTable, cos: np.ndarray,
     review finding 2): once the model serves, the agent sees the model's
     order and cites what the model surfaced; a citation of a candidate that
     plain cosine ranked below its top k is the model confirming its own
-    order, not evidence against cosine. Inside the cut, served queries are
-    weighted by :class:`ExposureTable` (owner ruling 2026-12-13): a
-    candidate cosine ranks in its top k but would rarely have SHOWN is still
-    mostly the served model's exposure. No randomised interleaving.
+    order, not evidence against cosine. Inside the cut, a candidate a served
+    query showed is weighted by how likely the plain order was to show it
+    (``exposure``, owner ruling 2026-12-13): one cosine ranks in its top k
+    but would rarely have SHOWN is still mostly the served model's exposure.
+    No randomised interleaving.
     """
     n_top = np.full(len(tbl.first), int(top_k), dtype=np.int64)
     return tbl.np_literal & top_n_mask(cos, tbl.first, tbl.count, n_top)
-
-
-def within_query_ranks(scores: np.ndarray, first: np.ndarray, count: np.ndarray) -> np.ndarray:
-    """Per sample: its 0-based rank within its query by ``scores``
-    (descending, stable — the ranking every metric here uses)."""
-    out = np.zeros(len(scores), dtype=np.int64)
-    for i in range(len(first)):
-        lo, hi = int(first[i]), int(first[i] + count[i])
-        order = np.argsort(-np.asarray(scores[lo:hi], dtype=np.float64), kind="stable")
-        out[lo + order] = np.arange(hi - lo, dtype=np.int64)
-    return out
-
-
-#: The smallest shown rate an exposure propensity takes (propensity
-#: clipping): bounds the ratio's noise where a policy rarely shows a stratum.
-PROPENSITY_FLOOR = 0.05
-
-
-class ExposureTable:
-    """The exposure propensities of the inverse-propensity correction
-    (owner ruling 2026-12-13, round-3 review B4-M1).
-
-    Counts per POLICY (0 = the query was answered with the plain order, 1 =
-    the project's model was served) and per STRATUM (a candidate's plain
-    cosine rank ``0 .. top_k - 1``; every rank from ``top_k`` on shares the
-    last stratum): how many candidates were seen and how many of them were
-    SHOWN to the agent (the logged ``shown_rank`` / tier, :func:`shown_flags`).
-
-    Estimator: ``p_pol(r) = max(PROPENSITY_FLOOR, shown / seen)`` — the
-    shown rate, floored (propensity clipping: a stratum neither policy shows
-    gets ``floor / floor`` = weight 1, not a ratio of two noisy zeros) — and
-    the weight of a candidate at stratum ``r`` on a SERVED query is
-    ``min(max_weight, p_plain(r) / p_served(r))``, or 1 while either policy
-    has not been seen at ``r`` yet (no evidence of a different exposure); on
-    a plain-order query it is exactly 1. Why this removes self-confirmation: a candidate the served
-    model pushes into its shown set from a cosine rank the plain order
-    rarely shows has ``p_served(r)`` high and ``p_plain(r)`` low, so its
-    citation — produced by the model's own exposure — counts for little,
-    while one the plain order shows as often as the model does keeps full
-    weight (Horvitz-Thompson importance weight from the logging policy to
-    plain cosine's exposure, position-based model; ``ranking_metrics``
-    module docstring has the validity argument).
-
-    A round is weighted with the table as it stood BEFORE that round
-    (:meth:`ProjectLearner.prepare_round` snapshots :meth:`weights`); the
-    round's own counts are added afterwards (:meth:`add`), so every weight is
-    predictable. The served half describes ONE model's exposure: it is
-    cleared when the model is replaced (:meth:`reset_served`).
-    """
-
-    def __init__(self, top_k: int = GATE_EXPOSURE_TOP_K) -> None:
-        self.top_k = int(top_k)
-        self.seen = np.zeros((2, self.top_k + 1), dtype=np.int64)
-        self.shown = np.zeros((2, self.top_k + 1), dtype=np.int64)
-
-    def propensities(self) -> "tuple[np.ndarray, np.ndarray]":
-        """(plain, served) floored shown rates per stratum; NaN where the
-        policy has not been seen at that stratum."""
-        with np.errstate(invalid="ignore", divide="ignore"):
-            p = np.where(self.seen > 0, self.shown / np.maximum(self.seen, 1), np.nan)
-        p = np.where(np.isnan(p), np.nan, np.maximum(PROPENSITY_FLOOR, p))
-        return p[0], p[1]
-
-    def weights(self, max_weight: float = IPW_MAX_WEIGHT) -> np.ndarray:
-        """Per stratum: the weight of a candidate on a SERVED query."""
-        plain, served = self.propensities()
-        known = ~np.isnan(plain) & ~np.isnan(served)
-        ratio = np.divide(plain, served, out=np.ones_like(plain), where=known)
-        return np.minimum(float(max_weight), np.where(known, ratio, 1.0))
-
-    def counts_of(self, strata: np.ndarray, shown: np.ndarray,
-                  served: np.ndarray) -> np.ndarray:
-        """``(2 [seen, shown], 2 [policy], strata)`` counts of samples."""
-        out = np.zeros((2, 2, self.top_k + 1), dtype=np.int64)
-        pol = np.asarray(served, dtype=np.int64)
-        np.add.at(out[0], (pol, strata), 1)
-        np.add.at(out[1], (pol, strata), np.asarray(shown, dtype=np.int64))
-        return out
-
-    def add(self, counts: np.ndarray) -> None:
-        self.seen += counts[0]
-        self.shown += counts[1]
-
-    def reset_served(self) -> None:
-        self.seen[1] = 0
-        self.shown[1] = 0
-
-    def arrays(self) -> "dict[str, np.ndarray]":
-        return {"exp_seen": self.seen.copy(), "exp_shown": self.shown.copy()}
-
-    def load_arrays(self, d: "dict[str, np.ndarray]") -> None:
-        seen, shown = np.asarray(d["exp_seen"]), np.asarray(d["exp_shown"])
-        if seen.shape != self.seen.shape or shown.shape != self.shown.shape:
-            raise ValueError("exposure table of another shape")
-        self.seen, self.shown = seen.astype(np.int64), shown.astype(np.int64)
 
 
 def _score_table(net: Any, tbl: SampleTable, k: int, exposure_top_k: int,
@@ -966,30 +889,29 @@ def score_queries(net: Any, tbl: SampleTable, k: int = K,
     return m, c, s
 
 
-def score_round(net: Any, tbl: SampleTable, served: np.ndarray, stratum_weights: np.ndarray,
-                *, exposure: ExposureTable, k: int = K,
-                exposure_top_k: int = GATE_EXPOSURE_TOP_K) -> QueryScores:
+def score_round(net: Any, tbl: SampleTable, served: np.ndarray, exposure: ExposureTable,
+                *, k: int = K, exposure_top_k: int = GATE_EXPOSURE_TOP_K,
+                max_weight: float = IPW_MAX_WEIGHT) -> QueryScores:
     """A round's arriving queries scored for the prequential record, with
-    the inverse-propensity correction (:class:`ExposureTable`): on a query
-    the model served, every candidate's gain is weighted by its stratum's
-    weight (``stratum_weights``, the table BEFORE this round) and the
-    query's MRR weight is the mean weight of its counted cited candidates;
-    a plain-order query weighs 1 throughout. Also returns what the round
-    adds to the table."""
+    the exposure correction (``exposure`` module docstring, the one home of
+    the rule): on a query the model served, every candidate it SHOWED has
+    its gain weighted by ``p_plain(n, r)`` — how likely the plain order was
+    to show a candidate at its cosine rank on a query showing as many — read
+    from ``exposure``, the table as it stood BEFORE this round; every other
+    candidate, and every plain-order query, weighs 1. The query's MRR weight
+    is the mean weight of its counted cited candidates. Also returns what the
+    round adds to the table (its plain-order queries' exposure)."""
     served = np.asarray(served, dtype=bool)
     cs = cosine_scores(tbl, np.arange(len(tbl.np_target), dtype=np.int64))
-    strata = np.minimum(within_query_ranks(cs, tbl.first, tbl.count), exposure.top_k)
+    rank, n_shown = exposure_strata(cs, tbl.np_shown, tbl.first, tbl.count, exposure.top_k)
     served_s = np.repeat(served, tbl.count)
-    w_s = np.where(served_s, np.asarray(stratum_weights, dtype=np.float64)[strata], 1.0)
+    w_s = sample_weights(exposure.propensities(), rank, n_shown, tbl.np_shown, served_s,
+                         max_weight)
     m, c, s, _cs, rel = _score_table(net, tbl, k, exposure_top_k, w_s.astype(np.float32))
-    mrr_w = np.ones(len(tbl.first), dtype=np.float32)
-    for i in range(len(tbl.first)):
-        lo, hi = int(tbl.first[i]), int(tbl.first[i] + tbl.count[i])
-        r = rel[lo:hi]
-        if served[i] and r.any():
-            mrr_w[i] = float(np.mean(w_s[lo:hi][r]))
+    mrr_w = query_mrr_weights(w_s, rel, tbl.first, tbl.count).astype(np.float32)
     return QueryScores(model=m, cosine=c, search=s, served=served, mrr_weight=mrr_w,
-                       exposure_counts=exposure.counts_of(strata, tbl.np_shown, served_s))
+                       exposure_counts=exposure.counts_of(rank, n_shown, tbl.np_shown,
+                                                          served_s))
 
 
 # ---------------------------------------------------------------------------
@@ -1067,12 +989,11 @@ def _compute_round(job: RoundJob) -> RoundResult:
     scores = None
     if job.fresh is not None:
         # Prequential: the model in place, before it trains on these queries;
-        # served queries weighted with the exposure table as it stood before
-        # this round (predictable weights).
-        scores = score_round(net, job.fresh, job.fresh_served,
-                             job.exposure.weights(job.cfg.ipw_max_weight),
-                             exposure=job.exposure, k=job.cfg.k,
-                             exposure_top_k=job.cfg.exposure_top_k)
+        # served queries weighted with the plain-exposure table as it stood
+        # before this round.
+        scores = score_round(net, job.fresh, job.fresh_served, job.exposure,
+                             k=job.cfg.k, exposure_top_k=job.cfg.exposure_top_k,
+                             max_weight=job.cfg.ipw_max_weight)
     trained = 0
     state = opt_state = None
     if job.train is not None and job.steps:
@@ -1296,7 +1217,8 @@ class ProjectLearner:
         self._pending.clear()
         self._store = VectorStore(self.emb_dim)
         self.record.clear()
-        self.exposure.reset_served()  # the served half described the old model
+        # self.exposure is kept: it counts how the PLAIN order shows
+        # candidates, which does not depend on the project's model
         self.checks = 0
         self.counters["model_replaced"] += 1
         self.counters["dropped_untrained"] += dropped
@@ -1333,13 +1255,13 @@ class ProjectLearner:
                     "citations_counted": f"only of nodes plain cosine ranks in its top "
                                          f"{cfg.exposure_top_k} (the model cannot confirm "
                                          "its own order)",
-                    "exposure_correction": "queries the model served are weighted by "
-                                           "min(ipw_max_weight, p_plain(r) / p_served(r)) "
-                                           "per candidate at plain cosine rank r (the "
-                                           "share of such candidates shown under each "
-                                           "policy); plain-order queries weigh 1",
-                    "exposure_weights": [round(float(x), 4) for x in
-                                         self.exposure.weights(cfg.ipw_max_weight)],
+                    "exposure_correction": "on a query the model served, each candidate it "
+                                           "showed weighs p_plain(n, r): how likely the "
+                                           "plain order was to show a candidate at plain "
+                                           "cosine rank r on a query showing n (floored "
+                                           "at 0.05); every other candidate and every "
+                                           "plain-order query weighs 1",
+                    "plain_show_rates": self.exposure.as_status(),
                     "ipw_max_weight": cfg.ipw_max_weight,
                     "evidence": "anytime-valid betting e-processes, one per half of the "
                                 "bar; both must reach 1 / error_budget (Ville's inequality: "

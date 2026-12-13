@@ -73,6 +73,7 @@ import numpy as np
 
 from . import eval_harness
 from .export import load_profile_shard
+from ..exposure import ExposureTable, exposure_strata, plain_table, sample_weights
 from ..ranking_metrics import K as RANK_K, selection_key, top_n_mask
 from ..rl_model import (
     DEFAULT_NEW_ARCH,
@@ -149,6 +150,7 @@ class TrainData:
     q_project: np.ndarray
     q_task_type: np.ndarray
     q_session: np.ndarray        # global session group (-1 = unknown)
+    q_rl_used: np.ndarray        # int8: 1 = a served model's order, 0 = plain, -1 = unknown
     project_names: list[str]
     task_type_names: list[str]
     project_users: list[str]     # per project: the pseudonymous user of its export
@@ -206,6 +208,9 @@ def load_training_data(export_dirs: list[Path], profile: str, device: str = "aut
         sess = (np.full(nq, -1, dtype=np.int64) if sess is None
                 else np.where(sess >= 0, sess.astype(np.int64) + sess_off, -1))
         sess_off = max(sess_off, int(sess.max()) + 1) if nq else sess_off
+        used = sh.queries.get("rl_used")  # absent before export format 2
+        rl_used = (np.full(nq, -1, dtype=np.int8) if used is None
+                   else np.asarray(used, dtype=np.int8))
         t_map = []
         for t in sh.task_types:
             if t not in task_types:
@@ -241,6 +246,7 @@ def load_training_data(export_dirs: list[Path], profile: str, device: str = "aut
             "project": p_map[q["project"].astype(np.int64)],
             "task_type": t_map_arr[q["task_type"].astype(np.int64)],
             "session": sess,
+            "rl_used": rl_used,
         })
         vec_parts.append(np.asarray(sh.vectors))
         v_off += V
@@ -283,6 +289,7 @@ def load_training_data(export_dirs: list[Path], profile: str, device: str = "aut
         q_project=cat("project", per_query),
         q_task_type=cat("task_type", per_query),
         q_session=cat("session", per_query),
+        q_rl_used=cat("rl_used", per_query),
         project_names=projects,
         task_type_names=task_types,
         project_users=project_users,
@@ -683,11 +690,49 @@ def train_one(
                      runtime_s=time.time() - started, best_key=best[0])
 
 
+def exposure_weights(data: TrainData, qids: np.ndarray, sidx: np.ndarray, first: np.ndarray,
+                     count: np.ndarray, cos_sc: np.ndarray,
+                     ) -> "tuple[Optional[np.ndarray], np.ndarray]":
+    """The live gate's exposure weights for the queries ``qids`` (samples
+    ``sidx``, re-based ``first`` / ``count``, their cosine scores
+    ``cos_sc``): ``(per-sample weights or None, per-query served flags)``.
+
+    A query is served when its export row says a served model's order was
+    shown (``rl_used`` = 1; unknown = plain, as every query before the
+    flag existed). The plain-exposure table of each project (the cohort is
+    the project within this profile, as live) is built from ALL of that
+    project's plain-order queries in the data — exposure only (which
+    candidates were shown), never a citation, so no weight depends on the
+    outcome it multiplies. The rule itself is ``exposure.sample_weights``,
+    the one the live gate applies."""
+    served_q = data.q_rl_used[qids] == 1
+    if not served_q.any():
+        return None, served_q
+    shown = data.np_shown[sidx]
+    rank, n_shown = exposure_strata(cos_sc, shown, first, count)
+    served_s = np.repeat(served_q, count)
+    proj_s = np.repeat(data.q_project[qids], count)
+    w = np.ones(len(sidx), dtype=np.float64)
+    for p in np.unique(data.q_project[qids][served_q]):
+        plain_q = np.flatnonzero((data.q_project == p) & (data.q_rl_used != 1))
+        if plain_q.size:
+            ps, pf, pc = _split_arrays(data, plain_q)
+            table = plain_table(cosine_scores(data, ps), data.np_shown[ps], pf, pc,
+                                np.zeros(plain_q.size, dtype=bool))
+        else:
+            table = ExposureTable()  # no plain evidence: every rank at the floor
+        sel = proj_s == p
+        w[sel] = sample_weights(table.propensities(), rank[sel], n_shown[sel], shown[sel],
+                                served_s[sel])
+    return w, served_q
+
+
 def _evaluate_qids(data: TrainData, net: Any, qids: np.ndarray,
                    n_boot: int = 1000) -> dict[str, Any]:
     sidx, first, count = _split_arrays(data, qids)
     model_sc = score_samples(data, net, sidx)
     cos_sc = cosine_scores(data, sidx)
+    weight, served = exposure_weights(data, qids, sidx, first, count, cos_sc)
     shown = data.np_shown_rank[sidx].astype(np.float64)
     extra = {
         "logged_cos_qn": np.nan_to_num(data.np_cos_qn[sidx], nan=-1.0),
@@ -700,7 +745,7 @@ def _evaluate_qids(data: TrainData, net: Any, qids: np.ndarray,
         first=first, count=count,
         project=data.q_project[qids], task_type=data.q_task_type[qids],
         project_names=data.project_names, task_type_names=data.task_type_names,
-        extra_baselines=extra, n_boot=n_boot,
+        extra_baselines=extra, n_boot=n_boot, sample_weight=weight, served=served,
     )
 
 

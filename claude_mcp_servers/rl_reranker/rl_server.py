@@ -1923,8 +1923,8 @@ class RLServer:
         for projects with rl_use_global=true. Key = embedding_source.
 
         Called from /rotate_weights when the rotated-in file lives under
-        /data/global/ (i.e. the rotation targeted the global slot rather
-        than a per-project local checkpoint).
+        ``RL_GLOBAL_WEIGHTS_DIR`` (``_is_global_weights_path``: the rotation
+        targeted the global slot rather than a per-project local checkpoint).
 
         Soft-fails like _push_rl_weights_state.
         """
@@ -2037,6 +2037,21 @@ class RLServer:
         self._project_flags_cached_at = now
         return flags
 
+    def _is_global_weights_path(self, path: "Path | str | None") -> bool:
+        """Whether ``path`` is a checkpoint in this server's global slot —
+        under ``self._global_weights_dir`` (``RL_GLOBAL_WEIGHTS_DIR``, the
+        one place the global-model directory is defined), compared after
+        resolving ``..`` and symlinks. Round-4 review R4-L5: a hard-coded
+        ``/data/global/`` prefix made every ``/cache_nodes`` of an
+        ``rl_use_global`` project reload the checkpoint when the directory
+        was configured elsewhere, restarting its gate on every request."""
+        if not path:
+            return False
+        try:
+            return Path(path).resolve().is_relative_to(self._global_weights_dir.resolve())
+        except (OSError, RuntimeError, ValueError):
+            return False
+
     async def _ensure_global_model_loaded(self) -> None:
         """Swap the in-memory RLModel to the global model for this source,
         if not already loaded: this user's own global checkpoint (the latest
@@ -2056,7 +2071,7 @@ class RLServer:
         a cheap path-compare with no I/O.
         """
         # Already pointing at a global slot? No work.
-        if str(self._state_path).startswith("/data/global/"):
+        if self._is_global_weights_path(self._state_path):
             return
 
         candidates = _glob_weights_files(self._global_weights_dir, self._rl_model_tag)
@@ -2690,10 +2705,10 @@ class RLServer:
             )
             # v0.2.6 — refresh hub state cache + bump last_rotated_at.
             # v0.2.8 — also bump rl_global_weights_state when rotating to
-            # a global slot (any .pt under /data/global/).
+            # a global slot (any .pt under RL_GLOBAL_WEIGHTS_DIR).
             await self._push_rl_state()
             await self._push_rl_weights_state(last_rotated=True)
-            if str(weights).startswith("/data/global/"):
+            if self._is_global_weights_path(weights):
                 await self._push_rl_global_weights_state(last_rotated=True)
             self._capture_head_state(head)
         return web.json_response(
@@ -3441,7 +3456,11 @@ class RLServer:
         used before is gone).
         """
         try:
-            from .hub_event_loader import stream_training_queries as _stream_queries
+            from .hub_event_loader import (
+                fair_share_limit as _fair_share_limit,
+                resolve_memory_budget_bytes as _resolve_memory_budget,
+                stream_training_queries as _stream_queries,
+            )
             from .online_learning import VectorStore as _VectorStore, fit as _fit
 
             if self._hub_client is None:
@@ -3482,18 +3501,30 @@ class RLServer:
             )
 
             store = _VectorStore(self._rl_emb_dim)
+            budget = _resolve_memory_budget()
+            empty: "list[str]" = []
 
-            def _fetch_queries(pid: str, held: "list[Any] | None" = None) -> "list[Any]":
+            def _fetch_queries(pid: str, loads_left: int,
+                               held: "list[Any] | None" = None) -> "list[Any]":
                 """One project's training queries, streamed from the hub into
                 the shared ``store`` (``hub_event_loader.stream_training_queries``:
-                the training window, memory-bounded). ``held``: queries of
-                this run already in memory (the offline union) — counted
-                against the one retained-memory budget of the run."""
-                queries, _stats = _stream_queries(
+                the training window, memory-bounded). The run has ONE
+                retained-memory budget; this project may fill an equal share
+                of what is left of it among the ``loads_left`` projects still
+                to read (``fair_share_limit``, round-4 review R4-L3: before,
+                the first-listed projects could fill it and the later ones
+                got nothing). ``held``: queries of this run already in memory
+                (the offline union), counted with the shared store."""
+                held_bytes = sum(q.approx_bytes() for q in (held or ()))
+                limit = _fair_share_limit(budget, held_bytes + store.approx_bytes(), loads_left)
+                queries, stats = _stream_queries(
                     self._hub_client, pid, store=store, profile=self._rl_model_tag,
                     filter_embedding_source=self._active_emb_source, since_ms=since_ms,
-                    retained_before=sum(q.approx_bytes() for q in (held or ())),
+                    memory_budget_bytes=limit, retained_before=held_bytes,
                 )
+                if not queries:
+                    empty.append(f"{pid} (memory budget)" if stats.get("memory_budget_reached")
+                                 else str(pid))
                 return queries
 
             # Load the global model once (both modes resume-from / write-to it).
@@ -3524,7 +3555,8 @@ class RLServer:
                         percent=20 + int(20 * idx / max(1, len(project_ids))),
                         message=f"Reading project {idx+1}/{len(project_ids)}…",
                     )
-                    all_q.extend(await asyncio.to_thread(_fetch_queries, pid, all_q))
+                    all_q.extend(await asyncio.to_thread(
+                        _fetch_queries, pid, len(project_ids) - idx, all_q))
                 total_pairs = len(all_q)
                 await self._update_job(
                     job_id, percent=40,
@@ -3539,7 +3571,8 @@ class RLServer:
                         percent=20 + int(70 * idx / max(1, len(project_ids))),
                         message=f"Replaying project {idx+1}/{len(project_ids)}…",
                     )
-                    qs = await asyncio.to_thread(_fetch_queries, pid)  # oldest first
+                    qs = await asyncio.to_thread(  # oldest first
+                        _fetch_queries, pid, len(project_ids) - idx)
                     total_pairs += len(qs)
                     await asyncio.to_thread(
                         lambda q=qs: _train(q, epochs=1, shuffle=False))
@@ -3554,7 +3587,9 @@ class RLServer:
                 job_id,
                 state="done",
                 percent=100,
-                message=f"Global {mode} retrain complete ({len(project_ids)} projects, {total_pairs} pairs)",
+                message=(f"Global {mode} retrain complete ({len(project_ids)} projects, "
+                         f"{total_pairs} pairs)"
+                         + (f"; no training queries from: {', '.join(empty)}" if empty else "")),
                 result_weights_path=str(global_path),
             )
             logger.info(

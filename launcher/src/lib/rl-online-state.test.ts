@@ -74,7 +74,7 @@ describe('summarizeOnlineState', () => {
     const d = s.details.join('\n');
     expect(d).toMatch(/900 citation events received, 880 trained on/);
     expect(d).toMatch(
-      /Record \(each query scored before the model trained on it\): 900 queries, 124 of them name a node plain cosine ranks in its top 10 — a verdict needs 300 and 50; NDCG@10 \+0\.80% vs plain cosine, cited-node MRR@10 0\.310 vs 0\.330/,
+      /Record \(each query scored before the model trained on it\): 900 queries, 124 of them name a node plain cosine ranks in its top 10 — the first check needs 300 and 50 \(a floor: a model that only ties plain search on the cited node usually needs several hundred citing queries before it is served\); NDCG@10 \+0\.80% vs plain cosine, cited-node MRR@10 0\.310 vs 0\.330/,
     );
     expect(d).toMatch(
       /Check 7 \(anytime-valid evidence decides, at the confidence the reranking line names; 10% total error budget however many checks/,
@@ -99,7 +99,7 @@ describe('summarizeOnlineState', () => {
     expect(s.key).toBe('waiting');
     const d = s.details.join('\n');
     expect(d).toContain(
-      '120 queries, 30 of them name a node plain cosine ranks in its top 10 — a verdict needs 300 and 50',
+      '120 queries, 30 of them name a node plain cosine ranks in its top 10 — the first check needs 300 and 50 (a floor: a model that only ties plain search on the cited node usually needs several hundred citing queries before it is served)',
     );
     expect(d).not.toMatch(/Check \d/);
   });

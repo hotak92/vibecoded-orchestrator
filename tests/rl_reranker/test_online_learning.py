@@ -823,6 +823,133 @@ def test_global_retrain_job_trains_with_the_one_objective(tmp_path, monkeypatch,
     assert trained.local_train_steps == (24 if mode == "offline" else 8)
 
 
+class _PerProjectPagedHub(_StubPagedHub):
+    """``_StubPagedHub`` with each project's own events."""
+
+    def __init__(self, by_project: "dict[str, list[dict]]"):
+        self.hubs = {pid: _StubPagedHub(evs) for pid, evs in by_project.items()}
+
+    async def iter_rl_event_pages(self, project_id, **kw):
+        async for page in self.hubs[project_id].iter_rl_event_pages(project_id, **kw):
+            yield page
+
+
+@pytest.mark.parametrize("mode", ["offline", "online"])
+def test_global_retrain_shares_the_memory_budget_fairly_across_projects(
+        tmp_path, monkeypatch, mode):
+    """R4-L3: one retained-memory budget for the whole run. Before the fix
+    the first-listed project could fill it and the projects read after it
+    contributed nothing; now each gets an equal share of what is left, and
+    the job names any project that still gave no query."""
+    from rl_reranker import hub_event_loader as hel
+    from rl_reranker.rl_server import JobState
+
+    by_project = {pid: _jsonable([e for pr in _db_pairs(np.random.default_rng(40 + i), 16)
+                                  for e in pr])
+                  for i, pid in enumerate(("pa", "pb", "pc"))}
+    # what ONE project retains when read alone, unbounded
+    _q, alone = hel.stream_training_queries(
+        _PerProjectPagedHub(by_project), "pa", store=ol.VectorStore(D), profile="qwen3",
+        filter_embedding_source="qwen3", memory_budget_bytes=1 << 40)
+    assert len(_q) == 16
+    budget = int(1.3 * alone["retained_bytes"])  # room for ~1.3 projects of three
+    monkeypatch.setattr(hel, "resolve_memory_budget_bytes", lambda *_a, **_k: budget)
+    got: "dict[str, int]" = {}
+    real = hel.stream_training_queries
+
+    def spy(hub, pid, **kw):
+        qs, stats = real(hub, pid, **kw)
+        got[pid] = len(qs)
+        return qs, stats
+
+    monkeypatch.setattr(hel, "stream_training_queries", spy)
+    srv = _server(tmp_path, monkeypatch)
+    srv._hub_client = _PerProjectPagedHub(by_project)
+    gpath = tmp_path / "global" / "rl_model_qwen3_0.0.1.pt"
+
+    async def run():
+        srv._jobs["j"] = JobState(job_id="j", kind=f"global_{mode}", state="running")
+        await srv._run_global_retrain_job("j", mode, gpath, 30, ["pa", "pb", "pc"])
+        return srv._jobs["j"]
+
+    job = asyncio.run(run())
+    assert job.state == "done", job.message
+    assert set(got) == {"pa", "pb", "pc"}
+    assert all(n > 0 for n in got.values()), got          # nobody starved
+    assert got["pa"] < 16, got                              # the first one is capped
+    assert "no training queries from" not in job.message
+
+
+def test_the_fair_share_never_starts_a_later_load_at_zero():
+    from rl_reranker import hub_event_loader as hel
+
+    budget, n = 900, 3
+    used = 0
+    for left in range(n, 0, -1):
+        limit = hel.fair_share_limit(budget, used, left)
+        assert limit - used >= budget // n            # at least budget / n each
+        used = limit                                  # the load spends all of it
+    assert used <= budget
+    # an over-full run still gives no negative share
+    assert hel.fair_share_limit(100, 150, 2) == 150
+
+
+def test_a_huge_citation_window_leaves_room_for_the_retrievals():
+    """R4-L3 (inside one project): the citation pass may fill at most a
+    quarter of the load's budget, so the retrieval pass is never left with
+    nothing by a large citation window."""
+    from rl_reranker import hub_event_loader as hel
+
+    events = _jsonable([e for pr in _db_pairs(np.random.default_rng(41), 30) for e in pr])
+    # what the citations alone retain (a hub holding only them)
+    _none, cit = hel.stream_training_queries(
+        _StubPagedHub([e for e in events if e["event"] == "citation"]), "pa",
+        store=ol.VectorStore(D), profile="qwen3", filter_embedding_source="qwen3",
+        memory_budget_bytes=1 << 40)
+    cit_bytes = cit["retained_bytes"]
+    # a budget the citations alone would fill: the old reader stopped there
+    # and read no retrieval at all
+    qs, st = hel.stream_training_queries(
+        _StubPagedHub(events), "pa", store=ol.VectorStore(D), profile="qwen3",
+        filter_embedding_source="qwen3", memory_budget_bytes=int(cit_bytes * 0.9))
+    assert st["retrieval_rows"] > 0, st
+    assert st["memory_budget_reached"] == 1
+
+
+def test_the_global_slot_is_recognised_wherever_rl_global_weights_dir_points(
+        tmp_path, monkeypatch):
+    """R4-L5: the global slot is ``RL_GLOBAL_WEIGHTS_DIR`` (here a temporary
+    directory, not ``/data/global``). A project path is not global; a path in
+    the slot is, ``..`` escapes are not; and once the global model is loaded
+    a second ``rl_use_global`` request does NOT reload it (a reload replaces
+    the model and restarts the project's gate on every request)."""
+    srv = _server(tmp_path, monkeypatch)
+    gdir = tmp_path / "global"
+    assert srv._global_weights_dir == gdir
+    gpath = gdir / "rl_model_qwen3_0.0.1.pt"
+    gpath.parent.mkdir(parents=True)
+    with _seeded_init(3, enabled=True):
+        RLModel(emb_dim=D, state_path=gpath, device="cpu", embedding_source="qwen3").save()
+    project_pt = tmp_path / "project" / "rl_model_qwen3_local.pt"
+    srv._state_path = project_pt
+
+    async def run():
+        await srv._ensure_global_model_loaded()
+        first = srv._rl._rl_model
+        state = srv._state_path
+        await srv._ensure_global_model_loaded()
+        return first, state, srv._rl._rl_model
+
+    first, state, again = asyncio.run(run())
+    assert state == gpath and first is not None
+    assert again is first  # no reload on the second request
+    assert srv._is_global_weights_path(gpath) is True
+    assert srv._is_global_weights_path(str(gpath)) is True
+    assert srv._is_global_weights_path(project_pt) is False
+    assert srv._is_global_weights_path(gdir / ".." / "project" / "x.pt") is False
+    assert srv._is_global_weights_path(None) is False
+
+
 def test_first_global_retrain_seeds_from_the_requesting_projects_newest_checkpoint(
         tmp_path, monkeypatch):
     """F1: with no global model yet, the job starts from the requesting
@@ -894,10 +1021,11 @@ _TITLES12 = [f"n{i}" for i in range(12)]
 
 def _ipw_round(store, monkeypatch, *, n: int, shown: "list[str]", cited: str,
                model_order: "list[str]", served: bool, exposure: "ol.ExposureTable",
-               weights: "np.ndarray | None" = None) -> "ol.QueryScores":
+               weighted: bool = True) -> "ol.QueryScores":
     """One round of ``n`` identical queries scored by ``score_round``: the
     answer drew on the cited node (target 0.9, the rest 0.3), the model ranks
-    by ``model_order``."""
+    by ``model_order``. ``weighted=False``: every weight 1 (scored as if not
+    served, then flagged as it was)."""
     targets = {t: (0.9 if t == cited else 0.3) for t in _TITLES12}
     qs = [ol.labelled_query(_ipw_task(shown, cited), store, profile="qwen3", ts_ms=i,
                             targets=targets)[0] for i in range(n)]
@@ -905,8 +1033,10 @@ def _ipw_round(store, monkeypatch, *, n: int, shown: "list[str]", cited: str,
     rank = {t: float(len(model_order) - j) for j, t in enumerate(model_order)}
     monkeypatch.setattr(ol, "score_samples", lambda _t, _net, sidx, **_kw: np.array(
         [rank.get(_TITLES12[int(i) % 12], -1.0 - int(i) % 12) for i in sidx]))
-    w = exposure.weights() if weights is None else weights
-    return ol.score_round(None, tbl, np.full(n, served), w, exposure=exposure)
+    sc = ol.score_round(None, tbl, np.full(n, served and weighted), exposure)
+    if not weighted:
+        sc.served = np.full(n, served)
+    return sc
 
 
 def _ipw_record(monkeypatch, served_model_order: "list[str]", served_shown: "list[str]",
@@ -923,39 +1053,61 @@ def _ipw_record(monkeypatch, served_model_order: "list[str]", served_shown: "lis
                         shown=served_shown if srv else ["n0", "n1", "n2"],
                         cited=served_cited if srv else "n1",
                         model_order=served_model_order if srv else plain,
-                        served=srv, exposure=table,
-                        weights=None if weighted else np.ones(table.top_k + 1))
+                        served=srv, exposure=table, weighted=weighted)
         rec.append(sc)
         table.add(sc.exposure_counts)
     return rec
 
 
-def test_the_exposure_table_estimates_shown_rates_per_cosine_rank():
+def test_the_exposure_table_estimates_plain_show_rates_per_shown_count_and_rank():
     t = ol.ExposureTable()
     assert t.top_k == ol.GATE_EXPOSURE_TOP_K == 10
-    np.testing.assert_array_equal(t.weights(), np.ones(11))  # no data: weight 1
-    strata = np.tile(np.arange(11), 100)
-    # the plain order shows cosine ranks 0-2; the served model shows 0, 1 and 6
-    t.add(t.counts_of(strata, np.isin(strata, [0, 1, 2]), np.zeros(len(strata), bool)))
-    np.testing.assert_array_equal(t.weights(), np.ones(11))  # served half unseen
-    t.add(t.counts_of(strata, np.isin(strata, [0, 1, 6]), np.ones(len(strata), bool)))
-    w = t.weights()
-    assert w[0] == w[1] == pytest.approx(1.0)
-    # the model's own exposure: plain shows rank 6 never (floor 0.05), served always
-    assert w[6] == pytest.approx(ol.PROPENSITY_FLOOR / 1.0)
-    # plain shows rank 2 always, the model never: 1 / 0.05 = 20, clipped
-    assert w[2] == pytest.approx(rm.IPW_MAX_WEIGHT)
-    # neither shows rank 8: floor / floor = 1, not a ratio of two noisy zeros
-    assert w[8] == pytest.approx(1.0)
-    t.reset_served()
-    np.testing.assert_array_equal(t.weights(), np.ones(11))
+    # no data: every rank counts as never shown (the floor, conservative)
+    np.testing.assert_allclose(t.propensities(), ol.PROPENSITY_FLOOR)
+    rank = np.tile(np.arange(11), 100)
+    # hook-like plain queries show cosine ranks 0-2 (n = 3) ...
+    t.add(t.counts_of(rank, np.full(len(rank), 3), rank < 3, np.zeros(len(rank), bool)))
+    # ... and served queries add nothing, whatever they showed
+    t.add(t.counts_of(rank, np.full(len(rank), 3), np.isin(rank, [0, 1, 6]),
+                      np.ones(len(rank), bool)))
+    p = t.propensities()
+    assert p[3, 0] == p[3, 2] == pytest.approx(1.0)
+    assert p[3, 6] == pytest.approx(ol.PROPENSITY_FLOOR)
+    # a shown count never seen gets the rank's pooled rate (all from n = 3)
+    assert p[10, 1] == pytest.approx(1.0) and p[10, 7] == pytest.approx(ol.PROPENSITY_FLOOR)
+    # MCP-like plain queries show ranks 0-9 (n = 10): their own cell converges
+    # to 1 at rank 7 while the hook cell stays at the floor
+    t.add(t.counts_of(rank, np.full(len(rank), 10), rank < 10, np.zeros(len(rank), bool)))
+    p = t.propensities()
+    assert p[10, 7] > 0.9 and p[3, 7] == pytest.approx(ol.PROPENSITY_FLOOR)
+    # the table survives a save / load round trip and refuses another shape
+    t2 = ol.ExposureTable()
+    t2.load_arrays(t.arrays())
+    np.testing.assert_array_equal(t2.propensities(), p)
+    with pytest.raises(ValueError):
+        t2.load_arrays({"exp_seen": np.zeros((2, 11)), "exp_shown": np.zeros((2, 11))})
 
 
-def test_score_round_weights_only_the_queries_the_model_served(monkeypatch):
+def test_the_weight_is_per_observation_and_never_above_one():
+    """The served policy showed each shown candidate with probability 1, so
+    its weight is p_plain(n, r) alone, whatever share of served queries
+    promote from that rank; unshown candidates and plain queries weigh 1."""
+    p = np.full((11, 11), 0.5)
+    p[3, 6] = ol.PROPENSITY_FLOOR
+    rank = np.array([0, 6, 8, 6])
+    n_shown = np.array([3, 3, 3, 3])
+    shown = np.array([True, True, False, True])
+    served = np.array([True, True, True, False])
+    w = ol.sample_weights(p, rank, n_shown, shown, served)
+    np.testing.assert_allclose(w, [0.5, ol.PROPENSITY_FLOOR, 1.0, 1.0])
+    assert ol.served_weight_bound() == 1.0 <= rm.IPW_MAX_WEIGHT
+    assert ol.served_weight_bound(0.5) == 0.5  # the owner's clip still caps it
+
+
+def test_score_round_weights_only_what_the_served_model_showed(monkeypatch):
     table = ol.ExposureTable()
-    strata = np.tile(np.arange(11), 100)
-    table.add(table.counts_of(strata, np.isin(strata, [0, 1, 2]), np.zeros(len(strata), bool)))
-    table.add(table.counts_of(strata, np.isin(strata, [0, 1, 6]), np.ones(len(strata), bool)))
+    rank = np.tile(np.arange(11), 100)
+    table.add(table.counts_of(rank, np.full(len(rank), 3), rank < 3, np.zeros(len(rank), bool)))
     store = ol.VectorStore(D)
     order = ["n6", "n0", "n1"] + [f"n{i}" for i in (2, 3, 4, 5, 7, 8, 9, 10, 11)]
     served = _ipw_round(store, monkeypatch, n=2, shown=["n6", "n0", "n1"], cited="n6",
@@ -966,9 +1118,10 @@ def test_score_round_weights_only_the_queries_the_model_served(monkeypatch):
     np.testing.assert_allclose(served.mrr_weight, ol.PROPENSITY_FLOOR, rtol=1e-6)
     np.testing.assert_array_equal(plain.mrr_weight, [1.0, 1.0])
     assert served.model.mrr[0] == pytest.approx(1.0) and served.cosine.mrr[0] == pytest.approx(1 / 7)
-    # what the round adds to the table: 2 queries x 12 candidates, served policy
-    assert served.exposure_counts[0, 1].sum() == 24 and served.exposure_counts[0, 0].sum() == 0
-    assert served.exposure_counts[1, 1, 6] == 2  # n6 shown at stratum 6, twice
+    # what a round adds to the table: only its plain-order queries
+    assert served.exposure_counts.sum() == 0
+    assert plain.exposure_counts[0].sum() == 24  # 2 queries x 12 candidates seen
+    assert plain.exposure_counts[1, 3, 6] == 2   # n6 shown at stratum 6, n = 3, twice
 
 
 def test_a_model_confirming_its_own_exposure_is_not_served(monkeypatch):
@@ -995,3 +1148,85 @@ def test_a_genuinely_better_model_is_still_served_with_the_weights(monkeypatch):
     assert np.all(rec.column("mrr_w") == pytest.approx(1.0))
     chk = ol.gate_decision(rec, 1, ol.OnlineConfig(), at_ms=0)
     assert chk.serve is True, chk.reason
+
+
+# ─── round-4 review R4-M1: promotions spread over many cosine ranks ───
+
+def _promotion_round(store, monkeypatch, *, round_no: int, n: int, served: bool,
+                     exposure: "ol.ExposureTable", flag_served: bool = True,
+                     ) -> "ol.QueryScores":
+    """One round of ``n`` queries scored on the REAL round path
+    (``compute_round``). Plain order: the agent is shown cosine's top 3 and
+    names n1. Served model: on 30% of its queries it promotes ONE node from a
+    cosine rank that varies with the query (3..9) to the top, shows it with
+    n0 and n1 and the agent names what the model put first; on the rest it
+    shows cosine's own top 3 in cosine order and the agent names n1.
+    ``flag_served=False`` scores the same stream as if no query had been
+    served (every weight 1: the record without any correction)."""
+    tasks, orders = [], []
+    for j in range(n):
+        g = round_no * n + j
+        if served and g % 10 < 3:
+            promoted = f"n{3 + (g // 10) % 7}"
+            shown, cited = [promoted, "n0", "n1"], promoted
+            order = [promoted] + [t for t in _TITLES12 if t != promoted]
+        else:
+            shown, cited, order = ["n0", "n1", "n2"], "n1", list(_TITLES12)
+        tasks.append((shown, cited))
+        orders.append({t: float(len(order) - i) for i, t in enumerate(order)})
+    qs = []
+    for i, (shown, cited) in enumerate(tasks):
+        targets = {t: (0.9 if t == cited else 0.3) for t in _TITLES12}
+        qs.append(ol.labelled_query(_ipw_task(shown, cited), store, profile="qwen3",
+                                    ts_ms=round_no * n + i, targets=targets)[0])
+    tbl = ol.build_table(qs, store, profile="qwen3", device=torch.device("cpu"))
+    monkeypatch.setattr(ol, "score_samples", lambda _t, _net, sidx, **_kw: np.array(
+        [orders[int(i) // 12][_TITLES12[int(i) % 12]] for i in sidx]))
+    job = ol.RoundJob(generation=0, net=None, opt_state={}, profile="qwen3",
+                      device=torch.device("cpu"), train=None, steps=[], fresh=tbl,
+                      fresh_served=np.full(n, served and flag_served),
+                      exposure=copy.deepcopy(exposure),
+                      seed=round_no, cfg=ol.OnlineConfig(), now_ms=round_no)
+    return ol.compute_round(job).scores
+
+
+def test_a_model_confirming_its_own_exposure_from_varied_ranks_is_not_served(monkeypatch):
+    """R4-M1 red-proof: the usual self-confirmation is spread out — the
+    served model promotes a node on 30% of its queries, each time from a
+    different cosine rank (3..9), and the agent names what it was shown.
+    A shown-rate averaged over the served queries is then ~4% per rank, at
+    the 0.05 floor on both sides, and the weight came out at 1 (no
+    correction). Unweighted the record serves this model; the per-observation
+    correction must not."""
+    store = ol.VectorStore(D)
+    table = ol.ExposureTable()
+    rec = ol.PrequentialRecord()
+    for r in range(50):
+        srv = r >= 12  # 384 plain-order queries, then 1,216 the model served
+        sc = _promotion_round(store, monkeypatch, round_no=r, n=32, served=srv, exposure=table)
+        rec.append(sc)
+        table.add(sc.exposure_counts)
+    cfg = ol.OnlineConfig()
+    # without the correction the model's own exposure qualifies it ...
+    unweighted = _promotion_unweighted(monkeypatch)
+    assert ol.gate_decision(unweighted, 1, cfg, at_ms=0).serve is True
+    # ... with it, the promoted citations count for little and it is not served
+    chk = ol.gate_decision(rec, 1, cfg, at_ms=0)
+    assert chk.serve is False, chk.reason
+    # every promoted citation weighs the floor, on every query it happened
+    # on; the served queries that showed cosine's own top 3 keep weight 1
+    g = np.arange(len(rec))
+    promoted = rec.served & (g % 10 < 3)
+    np.testing.assert_allclose(rec.column("mrr_w")[promoted], ol.PROPENSITY_FLOOR, rtol=1e-6)
+    np.testing.assert_array_equal(rec.column("mrr_w")[~promoted], 1.0)
+
+
+def _promotion_unweighted(monkeypatch) -> "ol.PrequentialRecord":
+    """The same stream scored with every weight 1 (no query flagged served:
+    what the record says without any correction)."""
+    store = ol.VectorStore(D)
+    rec = ol.PrequentialRecord()
+    for r in range(50):
+        rec.append(_promotion_round(store, monkeypatch, round_no=r, n=32, served=r >= 12,
+                                    exposure=ol.ExposureTable(), flag_served=False))
+    return rec

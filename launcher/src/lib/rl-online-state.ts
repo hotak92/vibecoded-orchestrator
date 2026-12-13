@@ -8,14 +8,17 @@
 // round, before that model trained on it. Since the 2026-12-11 method fix the
 // evidence is anytime-valid (one betting e-process per half of the bar, both
 // at >= 1 / 0.10: a 10% total error budget however many checks are made), and
-// only citations of nodes plain cosine ranks in its top 10 count, and queries
-// the model served are weighted by an inverse-propensity correction (owner
-// ruling 2026-12-13), so the model cannot confirm its own order. The model
+// only citations of nodes plain cosine ranks in its top 10 count, and on
+// queries the model served each node it showed is weighted by how likely the
+// plain order was to show it (inverse-propensity correction, owner ruling
+// 2026-12-13), so the model cannot confirm its own order. The model
 // reranks only while the evidence shows NDCG@10 >= +2% over plain cosine AND
 // the cited node's MRR@10 NOT INFERIOR to cosine's (below it by at most a
 // small margin, named in the container's reason — owner ruling 2026-12-13);
-// no verdict before the record holds `min_queries` queries and
-// `min_cited_queries` citing ones.
+// the first check comes once the record holds `min_queries` queries and
+// `min_cited_queries` citing ones — a floor, not the expected wait (round-4
+// review R4-L4: a model that ties cosine on the cited node needs several
+// hundred citing queries before its evidence can serve it).
 //
 // Inputs (both read-only):
 //   * whether RL scoring is ON for the project — the enable cascade
@@ -166,8 +169,10 @@ export function summarizeOnlineState(
   details.push(
     `Record (each query scored before the model trained on it): ${n(row.record_queries)} ` +
       `queries, ${n(row.cited_queries)} of them name a node plain cosine ranks in its top 10 ` +
-      `— a verdict needs ` +
-      `${n(row.min_queries)} and ${n(row.min_cited_queries)}` +
+      `— the first check needs ` +
+      `${n(row.min_queries)} and ${n(row.min_cited_queries)} (a floor: a model that only ties ` +
+      `plain search on the cited node usually needs several hundred citing queries before it ` +
+      `is served)` +
       (isNum(row.ndcg_gain)
         ? `; NDCG@10 ${pct(row.ndcg_gain)} vs plain cosine, cited-node MRR@10 ` +
           `${num(row.mrr)} vs ${num(row.cos_mrr)}`

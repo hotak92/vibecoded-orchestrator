@@ -25,16 +25,23 @@ half is judged by an anytime-valid betting e-process over the whole record
 most 10% however many checks are made (Ville's inequality). The MRR half
 counts only citations of nodes plain cosine ranks in its own top 10 of the
 candidates (`ranking_metrics.GATE_EXPOSURE_TOP_K`, an explicit cut — not the
-3-item hook injection), and every query scored while the model was served is
-weighted by an inverse-propensity correction (`online_learning.ExposureTable`:
-per candidate at plain cosine rank r, `min(5, p_plain(r) / p_served(r))`, the
-shown rates under the plain order and under the served model, each floored at
-0.05; plain-order queries weigh 1; the estimator and why the e-process stays
-valid with weighted observations are in the `ranking_metrics` docstring), so a
-served model cannot confirm its own order. A new
+3-item hook injection), and on every query scored while the model was served
+each candidate the model SHOWED is weighted by how likely the plain order was to
+show it (the `exposure` module, the one home of the rule, used offline too: the
+served model showed it with probability 1, so its inverse-propensity weight is
+`p_plain(n, r)`, the plain order's show rate at plain cosine rank r on a query
+showing n candidates, floored at 0.05; every other candidate and every
+plain-order query weighs 1; the derivation is in the `exposure` docstring, why
+the e-process stays valid with weighted observations in `ranking_metrics`), so a
+served model cannot confirm its own order, however rarely and from however many
+ranks it promotes. A new
 project's model starts as exact cosine (the `v2r` network: cosine plus a
-learned residual whose last layer starts at zero). No verdict before the
-record holds 300 queries and 50 that cite such a node. Until it passes, and from
+learned residual whose last layer starts at zero). The first check comes once
+the record holds 300 queries and 50 that cite such a node; that is a floor, not
+the expected wait: a model that keeps the cited node where cosine does needs
+several hundred citing queries before the evidence can serve it (about 460 when
+it ties cosine on every one, a median of about 600 to 3,800 when the difference
+varies from query to query). Until it passes, and from
 the first check it fails, the server hands the client its own search order
 back. The
 MCP-side client is `claude_mcp_servers/rl_client`.
@@ -58,7 +65,7 @@ launcher-driven model-lifecycle management.
 | GET    | `/health`      | Liveness + weights state: `{ "ok": true, "model": "RLModel loaded" \| "not trained", "trained": bool, "weights": { "profile", "loaded_version", "bundled_version" }, "per_project_gate": true, "online_learning": { "projects_loaded", "projects_serving_model", "bar" }, ... }`. |
 | POST   | `/cache_nodes` | Score one search's candidates with the routed project's model and return the reranked order + scores (`scored: true`, `serving: "model"`) — or, while that project's model does not pass its own check (or the request has no project id), the identity order with `scored: false`, `serving: "search_order"` and the `reason`. The client sends the vectors it already logs (query vector, node vectors, linked vectors, node types) as float16 in a `features` block (`claude_mcp_servers/rl_client/rerank_wire.py`, wire protocol 2); the container embeds nothing. A body without `features` gets 422. |
 | POST   | `/rl_update`   | Submit citation events (`tasks: {task_id: {nodes_packed, query_emb, cosine_sims, literal_cited, cross_encoder_cited}}`, `RLClient.rl_update_v3`) to the routed project's online learner; every 32 events a round runs off the event loop: it scores the events that arrived since the last round with the model in place, then trains on them, then checks the gate on the cumulative record. No project id = nothing learned (`skipped: "no_project_id"`). |
-| GET    | `/project_status` | The routed project's online learning and serving gate: serving yes/no and why; the prequential record (`record`: queries, citing queries, NDCG@10 / cited-node MRR@10 of the model, of cosine and of the search order); the check count `checks` and the last check (`last_check`: k, its confidence, the lower bounds that decided — `ndcg_gain_lb`, `mrr_diff_lb`); what the searches the model actually served got (`served_searches`); the bar (`bar`: +2%, error budget 0.10, minimum 300 queries / 50 citing); events seen / trained, how often serving was stopped. |
+| GET    | `/project_status` | The routed project's online learning and serving gate: serving yes/no and why; the prequential record (`record`: queries, citing queries, NDCG@10 / cited-node MRR@10 of the model, of cosine and of the search order); the check count `checks` and the last check (`last_check`: k, its confidence, the lower bounds that decided — `ndcg_gain_lb`, `mrr_diff_lb`); what the searches the model actually served got (`served_searches`); the bar (`bar`: +2%, error budget 0.10, first check at 300 queries / 50 citing; `plain_show_rates`: the plain order's show rates the exposure weights read); events seen / trained, how often serving was stopped. |
 
 ### v0.1.1 — model lifecycle (launcher-driven)
 
@@ -68,7 +75,7 @@ launcher-driven model-lifecycle management.
 | POST   | `/reset`            | Fork (or fork + offline-specialize) this project's local model from the global checkpoint, or (`"strategy": "bundled"`) re-seed it from the shipped checkpoint — 404 "not trained" when none ships. |
 | POST   | `/finetune`         | Spawn an async offline-training pass on the project's events log. Returns `job_id`. |
 | GET    | `/finetune_status`  | Poll the state of a `job_id` returned by `/finetune` or `/reset` or `/global/retrain`. |
-| POST   | `/global/retrain`   | Train this machine's global model from the user's own projects (`base: "bundled"` starts it from the shipped checkpoint; 404 "not trained" before any change when none ships). The training read is streamed within `RL_TRAINING_MAX_EVENTS` (250 000 per event type) and a retained-memory budget `RL_TRAINING_MEMORY_BUDGET_MB` (2048; citations are kept as compact target maps, never their answer embeddings — `hub_event_loader.DEFAULT_MEMORY_BUDGET_MB` has the numbers). |
+| POST   | `/global/retrain`   | Train this machine's global model from the user's own projects (`base: "bundled"` starts it from the shipped checkpoint; 404 "not trained" before any change when none ships). The training read is streamed within `RL_TRAINING_MAX_EVENTS` (250 000 per event type) and a retained-memory budget `RL_TRAINING_MEMORY_BUDGET_MB` (2048; citations are kept as compact target maps, never their answer embeddings — `hub_event_loader.DEFAULT_MEMORY_BUDGET_MB` has the numbers). The budget is shared fairly: each project may fill an equal share of what is left among the projects still to read (`hub_event_loader.fair_share_limit`), its citation pass at most a quarter of its share, and the job result names any project that gave no training query. |
 
 #### Wire shapes (v0.1.1)
 
@@ -379,10 +386,13 @@ so one working session cannot sit on both sides. The epoch (and learning
 rate) kept is the one that meets the two-legged bar on validation —
 NDCG@10 at least 2% above cosine AND the cited node's MRR@10 not below
 cosine's by more than 0.01 — and only then the best NDCG (`ranking_metrics.selection_key`).
-On the hold-outs the MRR leg is the live gate's rule: the non-inferiority
-e-value (`ranking_metrics.mrr_noninferiority_e`) must reach 10, and a judged
-project row fails when its point estimate is below cosine's by more than the
-margin.
+On the hold-outs both legs are the live gate's rules: the NDCG gain's e-value
+(`ranking_metrics.ndcg_gain_e`) and the MRR non-inferiority e-value
+(`ranking_metrics.mrr_noninferiority_e`) must each reach 10 beside their point
+estimates, a judged project row fails when its point estimate is below cosine's
+(by more than the margin for MRR), and queries a served model answered (the
+export's `rl_used`) carry the live gate's exposure weights (`exposure` module,
+the plain-order exposure of the same project).
 The unlock bar (`training/eval_harness.py`) applies both legs to every
 required split: the time hold-out, the held-out project (global runs), and
 every judged project's own row. A split is judged only from the serving

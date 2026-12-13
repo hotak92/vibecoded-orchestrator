@@ -257,7 +257,9 @@ def test_doctor_reads_project_status_through_the_client():
              "client_active_embedding": "qwen3"},
             {"enabled": True, "project_id": "proj-1"})
     assert got["status"] == "not_serving" and got["reason"] == "collecting"
-    assert "prequential record 3 queries (1 citing; a verdict needs 300 / 50)" in got["detail"]
+    assert ("prequential record 3 queries (1 citing; the first check needs 300 / 50, a floor: "
+            "a model that only ties plain search on the cited node usually needs several "
+            "hundred citing queries before it is served)") in got["detail"]
     assert "0 checks" in got["detail"] and "no search served by the model yet" in got["detail"]
     assert t.headers["X-VCT-Project-ID"] == "proj-1"
 

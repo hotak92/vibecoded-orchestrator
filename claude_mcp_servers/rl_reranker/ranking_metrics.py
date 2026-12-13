@@ -58,54 +58,62 @@ misses it on others: the gate then serves while the evidence accumulated over
 the whole record clears both halves.
 
 Exposure correction while serving (owner ruling 2026-12-13, round-3 review
-B4-M1). Citations happen to nodes the agent was SHOWN; once the model serves,
-the agent sees the model's order, so a citation of a node the model promoted
-is partly the model's own exposure. Two measures keep the record about
-ranking quality rather than exposure: the cosine top-``GATE_EXPOSURE_TOP_K``
-cut (a citation counts only when plain cosine also ranks the node in its top
-10), and an inverse-propensity weight on every query scored while serving
-(``online_learning.ExposureTable``): a candidate at cosine rank ``r`` gets
+B4-M1; per observation since round-4 review R4-M1). Citations happen to nodes
+the agent was SHOWN; once the model serves, the agent sees the model's order,
+so a citation of a node the model promoted is partly the model's own
+exposure. Two measures keep the record about ranking quality rather than
+exposure: the cosine top-``GATE_EXPOSURE_TOP_K`` cut (a citation counts only
+when plain cosine also ranks the node in its top 10), and an exposure weight
+on every query scored while serving. Its one home, with the derivation, is the
+``exposure`` module: on a served query the served policy showed each shown
+candidate with probability 1, so the Horvitz-Thompson weight of a shown
+candidate at plain cosine rank ``r`` on a query showing ``n`` candidates is
 
-    w(r) = min(IPW_MAX_WEIGHT, p_plain(r) / p_served(r))
+    w = min(IPW_MAX_WEIGHT, max(PROPENSITY_FLOOR, p_plain(n, r)))
 
-where ``p_plain(r)`` is the share of candidates at cosine rank ``r`` that were
-SHOWN on queries answered with the plain order, and ``p_served(r)`` the same
-share on queries answered by the served model (each floored at
-``online_learning.PROPENSITY_FLOOR`` = 0.05; weight 1 while either policy has
-no data at ``r``; ranks beyond the cut share one stratum). This is
-the Horvitz-Thompson importance weight of a position-based exposure model:
-the logging policy's chance to show the node goes in the denominator and the
-plain order's chance in the numerator, so a citation the served model's own
-exposure produced (high ``p_served``, low ``p_plain``) weighs little, and the
-weighted record estimates what the queries would show under plain cosine's
-exposure (for the citations; on the NDCG half's answer-cosine gains the same
-weights are a heuristic extension — an answer draws on what it was shown —
-stated, not proven). Queries answered with the plain order weigh exactly 1 (logging and
-reference policy coincide). The weight is PREDICTABLE: a round's queries are
-weighted with the table as it stood before that round (their own shown flags
-enter it afterwards). Clipping at :data:`IPW_MAX_WEIGHT` bounds the variance
-(clipped IPS, Bottou et al. 2013) at the price of a bias toward plain cosine
-on served queries — the conservative side. The NDCG half uses the weights on
-its gains (per candidate; NDCG stays in [0, 1], so its bound is unchanged);
-the MRR half multiplies the query's difference by the mean weight of its
-counted cited nodes, so a served query's statistic lies in
-``[-IPW_MAX_WEIGHT, IPW_MAX_WEIGHT]`` and the e-process bets at most
-``BET_TRUNCATION / (IPW_MAX_WEIGHT - margin)`` on it (the per-observation
-bound of :func:`betting_log_e_process`), keeping ``1 + lambda * x >= 1/2``.
-With the bet predictable and every factor positive, ``K`` is still a
-nonnegative supermartingale under the weighted null and Ville's inequality
-still gives the 0.10 bound; how well the weighted null matches "no better
-under cosine's exposure" rests on the position-based model and the
-estimated propensities (stated, not proven).
+with ``p_plain`` how often the plain order shows such a candidate (estimated
+from the plain-order queries' shown flags, floored at 0.05); every other
+candidate and every plain-order query weighs 1. So every weight lies in
+``[0.05, 1]`` and the clip at :data:`IPW_MAX_WEIGHT` never binds. The NDCG half
+uses the weights on its gains (per candidate; NDCG stays in [0, 1], so its
+bound is unchanged); the MRR half multiplies the query's difference by the
+mean weight of its counted cited nodes, so a served query's statistic lies in
+``[-1, 1]`` (``exposure.served_weight_bound``, known before the query
+arrives) and the e-process bets at most ``BET_TRUNCATION / (1 - margin)`` on
+it (the per-observation bound of :func:`betting_log_e_process`), keeping
+``1 + lambda * x >= 1/2``. With the bet predictable and every factor
+positive, ``K`` is still a nonnegative supermartingale under the weighted null
+and Ville's inequality still gives the 0.10 bound; how well the weighted null
+matches "no better under the plain order's exposure" rests on the
+position-based model and the estimated propensities (stated, not proven; the
+floor biases served queries toward plain cosine, the conservative side).
 
 Offline (``training/eval_harness.ship_decision``) the same bar is applied on
-every required split: the NDCG half to the point estimate, the MRR half by
-the same non-inferiority e-value (:func:`mrr_noninferiority_e`, a hold-out is
-plain-order data, so unweighted), and :func:`global_weights_refusal`
-holds back GLOBAL weights (one model for every user) until the data spans at
-least :data:`MIN_GLOBAL_USERS` users and a leave-one-USER-out evaluation
-passes (owner ruling 2026-11-12: "no global weights until data from many
-users exists").
+every required split by the same rules (round-4 review R4-L4): the NDCG half
+by the same e-value (:func:`ndcg_gain_e`, beside the point estimate it
+reports) and the MRR half by the same non-inferiority e-value
+(:func:`mrr_noninferiority_e`), both at ``1 /`` :data:`GATE_ERROR_BUDGET`, over
+the split's queries in order, with the same exposure weights on the queries a
+served model answered (``exposure`` module, the logged ``rl_used`` flag;
+plain-order queries weigh 1). A split is judged once, so the anytime
+guarantee is more than it needs, but one rule keeps a shipped model from
+clearing offline on a point estimate the live gate would not accept.
+:func:`global_weights_refusal` holds back GLOBAL weights (one model for every
+user) until the data spans at least :data:`MIN_GLOBAL_USERS` users and a
+leave-one-USER-out evaluation passes (owner ruling 2026-11-12: "no global
+weights until data from many users exists").
+
+How long serving takes (disclosed, round-4 review R4-L4): the minimums
+(:data:`GATE_MIN_QUERIES`, :data:`GATE_MIN_CITED_QUERIES`) are when the FIRST
+check happens, not when a model is served. A model that keeps the cited node
+exactly where cosine does must build evidence that its MRR difference is above
+``-margin`` from a mean of 0. With the 0.01 margin that takes about 460
+citing queries when it ties cosine on every one, and a median of about 600
+to 3,800 (with a long tail) when the difference varies from query to query
+(+-0.3 on 10% of them to +-0.5 on 30%; simulated with
+:func:`betting_log_e_process`, 50 runs each, round-4 review R4-L4). A model
+with a clear MRR gain qualifies sooner; the NDCG half needs its own
+evidence too.
 """
 from __future__ import annotations
 
@@ -148,10 +156,10 @@ GATE_EXPOSURE_TOP_K = K
 #: with confidence (live: the e-process; offline: the same e-value over a
 #: hold-out). Chosen a priori.
 MRR_NONINFERIORITY_MARGIN = 0.01
-#: Largest inverse-propensity weight of a served query (clipped IPS; see the
-#: module docstring). 5 = the plain order shows a candidate up to five times
-#: as often as the served model did; the e-process's bet on a served query
-#: shrinks by the same factor.
+#: Largest exposure weight a candidate may take (clipped IPS, owner ruling
+#: 2026-12-13: w <= 5). The per-observation weight of the ``exposure``
+#: module is a floored probability, at most 1, so the clip never binds; it
+#: stays the stated ceiling of any weight the gate accepts.
 IPW_MAX_WEIGHT = 5.0
 #: Global weights (ONE model shipped for every user) are refused unless the
 #: training data spans at least this many distinct users. The owner ruled
@@ -282,8 +290,8 @@ def betting_log_e_process(x: np.ndarray, *, lowest: "float | np.ndarray") -> np.
     is one bound for every value, or one per value (same length as ``x``):
     a per-value bound must be known BEFORE the value arrives (the
     exposure-weighted MRR statistic is bounded by 1 on a plain-order query
-    and by ``IPW_MAX_WEIGHT`` on a served one — known when the query
-    arrives), so the bet stays predictable. Under the null ``K`` is a
+    and by ``exposure.served_weight_bound`` on a served one — known when the
+    query arrives), so the bet stays predictable. Under the null ``K`` is a
     nonnegative supermartingale starting at 1, so ``P(sup_t K_t >= 1/alpha)
     <= alpha`` (Ville's inequality): valid at every ``t`` at once, for any
     rule of when to look, without a normal approximation. NaN values are
@@ -314,6 +322,27 @@ def ndcg_gain_statistic(model: np.ndarray, base: np.ndarray, gain: float) -> np.
     m = np.asarray(model, dtype=np.float64)
     b = np.asarray(base, dtype=np.float64)
     return m - (1.0 + float(gain)) * b
+
+
+def ndcg_gain_log_e(model_ndcg: np.ndarray, base_ndcg: np.ndarray, gain: float) -> float:
+    """``log`` of the NDCG half's e-process over the queries both rankers
+    define (arrival order): the null is "the relative NDCG gain is below
+    ``gain``" (:func:`ndcg_gain_statistic`, lowest ``-(1 + max(gain, 0))``).
+    The ONE rule of the NDCG half: the live gate (:func:`gate_evidence`) and
+    the offline ship decision (``training/eval_harness``) both call it."""
+    m = np.asarray(model_ndcg, dtype=np.float64)
+    b = np.asarray(base_ndcg, dtype=np.float64)
+    ok = ~np.isnan(m) & ~np.isnan(b)
+    lk = betting_log_e_process(ndcg_gain_statistic(m[ok], b[ok], gain),
+                               lowest=-(1.0 + max(float(gain), 0.0)))
+    return float(lk[-1]) if lk.size else 0.0
+
+
+def ndcg_gain_e(model_ndcg: np.ndarray, base_ndcg: np.ndarray, *,
+                gain: float = UNLOCK_MIN_REL_GAIN) -> float:
+    """The e-value that the relative NDCG gain is at least ``gain`` (``>= 1 /
+    alpha`` = shown at error ``alpha``)."""
+    return math.exp(min(ndcg_gain_log_e(model_ndcg, base_ndcg, gain), 700.0))
 
 
 @dataclass(frozen=True)
@@ -461,9 +490,7 @@ def gate_evidence(model: QueryMetrics, base: QueryMetrics, *, min_ndcg_gain: flo
     d, bound = weighted_mrr_statistic(m_mr, b_mr, mrr_weight, mrr_weight_max)
 
     def nd_log_e(g: float) -> float:
-        lk = betting_log_e_process(ndcg_gain_statistic(m_nd, b_nd, g),
-                                   lowest=-(1.0 + max(g, 0.0)))
-        return float(lk[-1]) if lk.size else 0.0
+        return ndcg_gain_log_e(m_nd, b_nd, g)
 
     def mr_log_e(t: float) -> float:
         # null: E[d] <= t (the margin is folded in by the caller's t)

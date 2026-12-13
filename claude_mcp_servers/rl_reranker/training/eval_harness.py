@@ -35,7 +35,12 @@ passes when the e-value that the cited node's MRR is not below cosine's by
 more than ``MRR_NONINFERIORITY_MARGIN`` (0.01) reaches ``1 /
 GATE_ERROR_BUDGET`` (``ranking_metrics.mrr_noninferiority_e``) and the point
 estimate is within the margin; a judged project row fails when its point
-estimate is below cosine's by more than the margin. A project with
+estimate is below cosine's by more than the margin. The NDCG leg likewise
+needs the point estimate at the bar AND the live gate's e-value that the gain
+is at least the bar (``ranking_metrics.ndcg_gain_e``, round-4 review R4-L4:
+one rule offline and live). Queries a served model answered (the logged
+``rl_used``) carry the live gate's exposure weights (``exposure`` module,
+built by the caller: :func:`evaluate_split` ``sample_weight``). A project with
 fewer than ``min_project_queries`` evaluated queries (``MIN_PROJECT_CITED_QUERIES``
 citing ones for the MRR leg) is reported but not judged (too few queries to
 tell a regression from noise). A whole split is judged only from the serving
@@ -60,6 +65,7 @@ from ..ranking_metrics import (  # noqa: F401 — re-exported API
     GATE_MIN_QUERIES,
     MRR_NONINFERIORITY_MARGIN as MRR_NONINFERIORITY_MARGIN,
     mrr_noninferiority_e,
+    ndcg_gain_e,
     K as K,
     MIN_GLOBAL_USERS as MIN_GLOBAL_USERS,
     UNLOCK_MIN_REL_GAIN as UNLOCK_MIN_REL_GAIN,
@@ -73,6 +79,7 @@ from ..ranking_metrics import (  # noqa: F401 — re-exported API
     recall_at_k as recall_at_k,
     relative_gain as relative_gain,
 )
+from ..exposure import query_mrr_weights, served_weight_bound
 
 #: Projects with fewer evaluated queries than this are reported, not judged.
 MIN_PROJECT_QUERIES = 100
@@ -143,24 +150,49 @@ def evaluate_split(
     min_project_queries: int = MIN_PROJECT_QUERIES,
     k: int = K,
     n_boot: int = 1000,
+    sample_weight: Optional[np.ndarray] = None,
+    served: Optional[np.ndarray] = None,
 ) -> dict[str, Any]:
-    """Model vs cosine on one evaluation split (arrays cover only its queries)."""
+    """Model vs cosine on one evaluation split (arrays cover only its queries).
+
+    ``sample_weight`` (per sample) / ``served`` (per query): the exposure
+    weights of the queries a served model answered — the live gate's rule,
+    ``exposure.sample_weights`` (the caller builds them: it knows each
+    query's project and logged ``rl_used``). ``None`` = every query was
+    answered with the plain order (weight 1). The gains are weighted per
+    sample and the MRR leg's statistic per query (the mean weight of its
+    cited candidates, bounded by ``exposure.served_weight_bound``), exactly
+    as ``online_learning.score_round`` does."""
+    gains = np.asarray(gains)
+    if sample_weight is not None:
+        gains = gains * np.asarray(sample_weight, dtype=gains.dtype)
     m = per_query_metrics(model_scores, gains, relevant, first, count, k)
     b = per_query_metrics(cosine_scores, gains, relevant, first, count, k)
+    srv = (np.zeros(len(first), dtype=bool) if served is None
+           else np.asarray(served, dtype=bool))
+    mrr_w = (None if sample_weight is None else
+             query_mrr_weights(np.asarray(sample_weight, dtype=np.float64), relevant,
+                               first, count))
+    mrr_w_max = np.where(srv, served_weight_bound(), 1.0)
     allq = np.ones(len(first), dtype=bool)
     report: dict[str, Any] = {
         "k": k,
         "n_queries": int(len(first)),
         "n_samples": int(count.sum()),
+        "n_served_queries": int(srv.sum()),
         "overall": _summ(m, b, allq),
     }
     lo, hi = bootstrap_rel_gain_ci(m.ndcg, b.ndcg, n_boot=n_boot)
     report["overall"]["ndcg"]["rel_gain_ci95"] = [round(lo, 5), round(hi, 5)]
-    # the MRR leg's non-inferiority evidence, queries in split order (the
-    # live gate's rule: ranking_metrics.mrr_noninferiority_e)
+    # Both legs' evidence, queries in split order, by the live gate's rules
+    # (ranking_metrics.ndcg_gain_e / mrr_noninferiority_e; round-4 R4-L4).
+    report["overall"]["ndcg"]["gain_e_bar"] = UNLOCK_MIN_REL_GAIN
+    report["overall"]["ndcg"]["gain_e"] = float(
+        min(ndcg_gain_e(m.ndcg, b.ndcg, gain=UNLOCK_MIN_REL_GAIN), 1e300))
     report["overall"]["mrr"]["margin"] = MRR_NONINFERIORITY_MARGIN
     report["overall"]["mrr"]["noninferiority_e"] = float(
-        min(mrr_noninferiority_e(m.mrr, b.mrr, margin=MRR_NONINFERIORITY_MARGIN), 1e300))
+        min(mrr_noninferiority_e(m.mrr, b.mrr, margin=MRR_NONINFERIORITY_MARGIN,
+                                 weight=mrr_w, weight_max=mrr_w_max), 1e300))
     if extra_baselines:
         report["other_baselines_ndcg"] = {}
         for name, sc in extra_baselines.items():
@@ -202,12 +234,25 @@ def split_bar_reasons(name: str, rep: dict[str, Any], *,
     if n < MIN_SPLIT_QUERIES:
         reasons.append(f"{name}: only {n} evaluated queries; a split is judged from "
                        f"{MIN_SPLIT_QUERIES} on")
-    g = rep["overall"]["ndcg"]["rel_gain"]
+    nd = rep["overall"]["ndcg"]
+    g = nd["rel_gain"]
+    need = 1.0 / GATE_ERROR_BUDGET
     if g is None or not np.isfinite(g) or g < min_rel_gain:
         reasons.append(
             f"{name}: NDCG@{k} relative gain {g if g is None else round(100 * g, 2)}% "
             f"< required {round(100 * min_rel_gain, 2)}%"
         )
+    elif "gain_e" not in nd:
+        reasons.append(f"{name}: the report has no NDCG@{k} gain evidence (made before the "
+                       "2026-12-13 rule); evaluate again")
+    elif nd.get("gain_e_bar") != min_rel_gain:
+        reasons.append(f"{name}: the NDCG@{k} gain evidence was computed for a bar of "
+                       f"{nd.get('gain_e_bar')!r}, not {min_rel_gain:g}; evaluate again")
+    elif not nd["gain_e"] >= need:
+        reasons.append(f"{name}: the evidence that the NDCG@{k} gain is at least "
+                       f"{round(100 * min_rel_gain, 2)}% is {nd['gain_e']:.3g} of the "
+                       f"{need:g} needed ({nd.get('n_queries')} queries; point estimate "
+                       f"{round(100 * g, 2)}%)")
     mrr = rep["overall"]["mrr"]
     if (mrr["n_queries"] or 0) < MIN_SPLIT_CITED_QUERIES:
         reasons.append(f"{name}: only {mrr['n_queries'] or 0} queries cite a node; the "

@@ -618,3 +618,125 @@ def test_ship_decision_refuses_a_judged_project_that_loses_the_cited_node():
     old = json.loads(json.dumps(good))
     del old["per_project_mrr"]
     assert ev.ship_decision(old, good)["passes"] is False
+
+
+# ─── round-4 review R4-L4 / R4-M1: one rule offline and live ──────────
+
+
+def test_the_offline_ndcg_leg_needs_the_live_gates_evidence():
+    """R4-L4: offline used the NDCG point estimate while the live gate needs
+    the anytime-valid e-value. A split whose point gain clears +2% but whose
+    evidence does not reach 10 must not ship, and a report made before the
+    rule (no evidence) is not trusted."""
+    good = _split_report(True)
+    nd = good["overall"]["ndcg"]
+    assert nd["gain_e"] >= 10.0 and nd["gain_e_bar"] == ev.UNLOCK_MIN_REL_GAIN
+    assert ev.ship_decision(good, good)["passes"] is True
+    weak = json.loads(json.dumps(good))
+    weak["overall"]["ndcg"]["gain_e"] = 4.0
+    d = ev.ship_decision(weak, good)
+    assert d["passes"] is False
+    assert any("evidence that the NDCG@10 gain is at least 2.0%" in r for r in d["reasons"]), \
+        d["reasons"]
+    old = json.loads(json.dumps(good))
+    del old["overall"]["ndcg"]["gain_e"]
+    d = ev.ship_decision(old, good)
+    assert d["passes"] is False and any("no NDCG@10 gain evidence" in r for r in d["reasons"])
+
+
+def test_a_noisy_ndcg_gain_above_the_bar_fails_offline_on_the_evidence():
+    """R4-L4 red-proof: a point estimate well above +2% on a noisy split (the
+    model wins 55% of 320 queries outright and loses the rest) shipped before
+    on the point estimate alone; its anytime-valid evidence is ~3 of the 10
+    the live gate needs, so it no longer ships. (Its cited-node MRR ties
+    cosine on all 320 citing queries — below the ~460 such a tie needs for
+    its own evidence, R4-L4's disclosed time-to-serve.)"""
+    rng = np.random.default_rng(1)
+    n, c = 320, 6
+    first = np.arange(n) * c
+    count = np.full(n, c)
+    gains = rng.random(n * c)
+    gains[first] = 0.0
+    win = np.repeat(rng.random(n) < 0.55, c)
+    model = np.where(win, gains, -gains)
+    cos = np.where(win, -gains, gains)
+    relevant = np.zeros(n * c, bool)
+    relevant[first] = True
+    model[first] = cos[first] = 10.0  # the cited node first for both
+    rep = ev.evaluate_split(model_scores=model, cosine_scores=cos, gains=gains,
+                            relevant=relevant, first=first, count=count,
+                            project=np.zeros(n, int), task_type=np.zeros(n, int),
+                            project_names=["p0"], task_type_names=["t"], n_boot=50)
+    nd = rep["overall"]["ndcg"]
+    assert nd["rel_gain"] > 0.04 and nd["gain_e"] < 10.0, nd
+    reasons = ev.split_bar_reasons("time hold-out", rep)
+    assert any("evidence that the NDCG@10 gain is at least 2.0%" in r and "point estimate 4.37%" in r
+               for r in reasons), reasons
+    assert any("cited-node MRR@10 is not below" in r for r in reasons), reasons
+
+
+def _served_export(tmp_path):
+    """The synthetic export with exposure: plain-order queries (every second
+    one) show cosine's top 3; the others were answered by a served model
+    that showed cosine's ranks 0, 1 and 4 (``rl_used`` = 1)."""
+    root = make_synthetic_export(tmp_path / "export", profiles=("qwen3",))
+    d = root / "qwen3"
+    q = dict(np.load(d / "queries.npz"))
+    s = dict(np.load(d / "samples.npz"))
+    nq = len(q["vec"])
+    q["rl_used"] = (np.arange(nq) % 2).astype(np.int8)
+    shown_rank = np.full(len(s["query"]), -1, np.int16)
+    for i in range(nq):
+        lo, c = int(q["first_sample"][i]), int(q["n_samples"][i])
+        order = np.argsort(-s["score"][lo:lo + c], kind="stable")
+        picks = order[[0, 1, 4]] if q["rl_used"][i] == 1 else order[:3]
+        shown_rank[lo + picks] = np.arange(3)
+    s["shown_rank"] = shown_rank
+    np.savez(d / "queries.npz", **q)
+    np.savez(d / "samples.npz", **s)
+    return root
+
+
+def test_offline_weights_served_queries_by_the_live_rule(tmp_path):
+    """R4-M1 "offline and live use the same rule": the offline evaluation
+    weights the queries a served model answered with exactly
+    ``exposure.sample_weights`` over the project's plain-order exposure."""
+    from rl_reranker import exposure as xp
+
+    data = st.load_training_data([_served_export(tmp_path)], "qwen3", device="cpu")
+    assert set(np.unique(data.q_rl_used)) == {0, 1}
+    qids = np.arange(len(data.q_first))
+    sidx, first, count = st._split_arrays(data, qids)
+    cos = st.cosine_scores(data, sidx)
+    w, served = st.exposure_weights(data, qids, sidx, first, count, cos)
+    assert w is not None and served.sum() == len(qids) // 2
+    rank, n_shown = xp.exposure_strata(cos, data.np_shown[sidx], first, count)
+    srv_s = np.repeat(served, count)
+    hit = srv_s & data.np_shown[sidx]
+    # the promoted node (cosine rank 4, never shown by the plain order): floor
+    np.testing.assert_allclose(w[hit & (rank == 4)], xp.PROPENSITY_FLOOR)
+    # what the plain order shows too (ranks 0, 1), and everything else: 1
+    np.testing.assert_allclose(w[hit & (rank < 2)], 1.0)
+    np.testing.assert_allclose(w[~hit], 1.0)
+    # the evaluation report goes through the same weights: it counts the
+    # served queries, and its MRR evidence is the weighted one
+    net = st.new_net(DIM, data.device, 0)
+    rep = st._evaluate_qids(data, net, qids, n_boot=20)
+    assert rep["n_served_queries"] == served.sum()
+    unweighted = ev.evaluate_split(
+        model_scores=st.score_samples(data, net, sidx), cosine_scores=cos,
+        gains=data.np_target[sidx], relevant=data.np_literal[sidx] > 0, first=first,
+        count=count, project=data.q_project[qids], task_type=data.q_task_type[qids],
+        project_names=data.project_names, task_type_names=data.task_type_names, n_boot=20)
+    assert unweighted["n_served_queries"] == 0
+    assert rep["overall"]["ndcg"]["model"] != unweighted["overall"]["ndcg"]["model"]
+
+
+def test_an_export_without_rl_used_is_all_plain(shard):
+    data = st.load_training_data([shard], "qwen3", device="cpu")
+    assert np.all(data.q_rl_used == -1)
+    qids = np.arange(len(data.q_first))
+    sidx, first, count = st._split_arrays(data, qids)
+    w, served = st.exposure_weights(data, qids, sidx, first, count,
+                                    st.cosine_scores(data, sidx))
+    assert w is None and not served.any()
