@@ -23,8 +23,11 @@ function Test-WtrecName([string]$name) {
 
 # $extra (v0.2.102 W6-AA): optional one-line JSON object of STRING fields
 # merged into the record (a lane reservation's binding); the fixed fields
-# always win. Must match wtrec_write in the .sh sibling.
-function Write-WtrecRecord([string]$root, [string]$name, [string]$mode, [string]$path, [string]$base, [string]$toplevel, [string]$extra = "") {
+# always win. $launchSession / $launchTranscript (v0.2.111): the
+# WorktreeCreate payload's session_id and transcript_path, stored as
+# launch_session / launch_transcript when non-empty (Invoke-WtrecSweep rule c).
+# Must match wtrec_write in the .sh sibling.
+function Write-WtrecRecord([string]$root, [string]$name, [string]$mode, [string]$path, [string]$base, [string]$toplevel, [string]$extra = "", [string]$launchSession = "", [string]$launchTranscript = "") {
     if (-not (Test-WtrecName $name)) { return }
     try {
         $dir = Join-Path $root $script:WtrecSubdir
@@ -44,6 +47,9 @@ function Write-WtrecRecord([string]$root, [string]$name, [string]$mode, [string]
         $rec["toplevel"] = $toplevel
         $rec["status"] = "created"
         $rec["created_at"] = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        $rec.Remove("launch_session"); $rec.Remove("launch_transcript")
+        if ($launchSession) { $rec["launch_session"] = $launchSession }
+        if ($launchTranscript) { $rec["launch_transcript"] = $launchTranscript }
         Set-VcoUtf8Content -Path (Join-Path $dir "wt-$name.json") -Value ($rec | ConvertTo-Json -Compress)
     } catch { }
 }
@@ -200,8 +206,8 @@ function Test-WtrecKeptAlertOnce([string]$file, [string]$sessionId, [string]$pat
 # transcript retention) from the user settings
 # ($env:CLAUDE_CONFIG_DIR, else ~/.claude) and the project's settings.json +
 # settings.local.json, floored at 30. Only that one key is read; a bool,
-# negative or non-number value is ignored. Must match the python block in
-# wtrec_prune (.sh sibling).
+# negative or non-number value is ignored. Used by Remove-WtrecStale and
+# Invoke-WtrecSweep's rule d. Must match _wtrec_retention_days (.sh sibling).
 function Get-WtrecCleanupDays([string]$root) {
     $cfg = $env:CLAUDE_CONFIG_DIR
     if (-not $cfg) { $cfg = Join-Path $HOME ".claude" }
@@ -238,8 +244,20 @@ function Get-WtrecCleanupDays([string]$root) {
 # max(30, cleanupPeriodDays) + 30 days, so a resumed subagent still finds
 # its record. A `wt-*.json.tmp` (or `.bak`) left by a crash between
 # Test-WtrecKeptAlertOnce's tmp write and its rename ages out on that same
-# window (nothing reads it - every lookup is by exact name). Must match
-# wtrec_prune in the .sh sibling.
+# window (nothing reads it - every lookup is by exact name). v0.2.111: never
+# a record of a reapable worktree (mode head|snapshot|reservation) whose
+# `path` is still a directory -- it is the sweep's only pointer to that
+# worktree. Must match wtrec_prune in the .sh sibling.
+function Test-WtrecPointsAtWorktree($item) {
+    if ($item.Name -notlike 'wt-*.json') { return $false }
+    $rec = Read-WtrecRecord $item.FullName
+    if ($null -eq $rec -or $rec -isnot [System.Management.Automation.PSCustomObject]) { return $false }
+    if (@("head", "snapshot", "reservation") -cnotcontains [string]$rec.mode) { return $false }
+    $p = $rec.path
+    if ($p -isnot [string] -or -not $p) { return $false }
+    return (Test-Path -LiteralPath $p -PathType Container)
+}
+
 function Remove-WtrecStale([string]$root) {
     $dir = Join-Path $root $script:WtrecSubdir
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return }
@@ -255,6 +273,7 @@ function Remove-WtrecStale([string]$root) {
         $recCut = (Get-Date).AddDays(-$window)
         Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue |
             Where-Object { ($_.Name -like 'wt-*.json' -or $_.Name -like 'wt-*.json.tmp' -or $_.Name -like 'wt-*.json.bak') -and -not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and $_.LastWriteTime -lt $recCut } |
+            Where-Object { -not (Test-WtrecPointsAtWorktree $_) } |
             Remove-Item -Force -ErrorAction SilentlyContinue
     } catch { }
 }
@@ -344,6 +363,67 @@ function Remove-WtrecLanesParent([string]$top, [string]$path) {
 # the worktree and its record (deferred, retried at the next sweep) and logs
 # the reason.
 $script:WtrecAbandonDays = 7  # MUST MATCH WTREC_ABANDON_DAYS in the .sh
+# v0.2.111 additions (see the .sh "Reaping" block for the WHY): (b) also takes
+# a lane whose every commit is already in the main branch as an equivalent
+# patch (`git cherry`, no `+` line; with a merge commit in the range, every
+# path the lane changed must also be identical in main:
+# Test-WtrecMergesCarried); (c) a kept worktree whose HEAD still equals its
+# base, and a `created` record of ANOTHER session (launch_session), go after
+# the same idle window through the unchanged decision (ACTION remove_idle);
+# (d) a `created` record written before v0.2.111 (no launch_session key)
+# goes through that same decision once idle for max(30, cleanupPeriodDays)
+# (Get-WtrecCleanupDays) + 7 days; that decision ignores the generated
+# caches and build output listed in _lib/worktree-generated-paths.txt.
+
+# The committed table of generated caches / build output, next to this
+# library. MUST MATCH WTREC_GENERATED_TABLE in the .sh.
+$script:WtrecGeneratedTable = Join-Path $PSScriptRoot "worktree-generated-paths.txt"
+
+# Select-WtrecNotGenerated LINES -- the `git status --porcelain` lines minus
+# every IGNORED entry (`!! <path>`) the generated-paths table matches; other
+# lines pass unchanged (a quoted path never matches). A missing table is a
+# broken install: one stderr line, nothing dropped. Patterns use `*` and `?`
+# only, matched case-sensitively against one path component; a row ending in
+# `/` is a directory name (any directory component), any other row a file
+# name (the last component of a file entry). Must match _wtrec_drop_generated
+# in the .sh.
+function Select-WtrecNotGenerated([string[]]$lines) {
+    if ($null -eq $lines) { $lines = @() }
+    $t = $script:WtrecGeneratedTable
+    if (-not $t -or -not (Test-Path -LiteralPath $t -PathType Leaf)) {
+        [Console]::Error.WriteLine("[VCO broken install] $t is missing; generated caches keep agent worktrees")
+        return $lines
+    }
+    $dirs = New-Object System.Collections.Generic.List[string]
+    $files = New-Object System.Collections.Generic.List[string]
+    foreach ($row in [System.IO.File]::ReadAllLines($t)) {
+        $r = $row.Trim()
+        if (-not $r -or $r.StartsWith("#")) { continue }
+        if ($r.EndsWith("/")) { $dirs.Add($r.Substring(0, $r.Length - 1)) } else { $files.Add($r) }
+    }
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($l in $lines) {
+        $gen = $false
+        if ($l.StartsWith("!! ")) {
+            $p = $l.Substring(3)
+            if ($p -and -not $p.StartsWith('"')) {
+                $isDir = $p.EndsWith("/")
+                if ($isDir) { $p = $p.Substring(0, $p.Length - 1) }
+                $parts = $p.Split("/")
+                $last = if ($isDir) { $parts.Count } else { $parts.Count - 1 }
+                for ($i = 0; $i -lt $last -and -not $gen; $i++) {
+                    foreach ($d in $dirs) { if ($parts[$i] -clike $d) { $gen = $true; break } }
+                }
+                if (-not $gen -and -not $isDir) {
+                    foreach ($f in $files) { if ($parts[$parts.Count - 1] -clike $f) { $gen = $true; break } }
+                }
+            }
+        }
+        if (-not $gen) { $out.Add($l) }
+    }
+    # Enumerated (no unary comma): callers wrap the result in @().
+    return $out.ToArray()
+}
 
 # Invoke-WtrecReap: SubagentStop's step -- decide the agent's worktree WITHOUT
 # removing it. Returns $null when the agent has no record, else an object
@@ -476,8 +556,10 @@ function Test-WtrecProbeLeftover([string]$path) {
     } catch { return $true }
 }
 
-# Invoke-WtrecSweep ROOT CURRENT_SESSION -- run the two sweep rules over every
-# record whose stop session is known and is not the starting session. Returns
+# Invoke-WtrecSweep ROOT CURRENT_SESSION -- run the sweep rules over every
+# record whose stop session (rules a, b, c-kept) or launch session (rule
+# c-created) is known and is not the starting session, plus (rule d) a
+# pre-v0.2.111 `created` record idle past max(30, cleanupPeriodDays) + 7 days. Returns
 # one object per decision (Decision, Reason, Path, Name). Must match
 # wtrec_sweep in the .sh.
 function Invoke-WtrecSweep([string]$root, [string]$currentSession) {
@@ -486,6 +568,10 @@ function Invoke-WtrecSweep([string]$root, [string]$currentSession) {
     $out = New-Object System.Collections.Generic.List[object]
     $now = [DateTime]::UtcNow
     $window = [TimeSpan]::FromDays($script:WtrecAbandonDays)
+    # Rule d: a pre-v0.2.111 `created` record (no launch_session key) waits
+    # out the transcript retention plus the abandon days. $null = no window.
+    $legacyWindow = $null
+    try { $legacyWindow = [TimeSpan]::FromDays((Get-WtrecCleanupDays $root) + $script:WtrecAbandonDays) } catch { }
     $files = @(Get-ChildItem -LiteralPath $dir -File -Filter "wt-*.json" -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -like 'wt-*.json' -and -not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) } |
         Sort-Object Name -CaseSensitive)
@@ -494,19 +580,38 @@ function Invoke-WtrecSweep([string]$root, [string]$currentSession) {
             $rec = Read-WtrecRecord $f.FullName
             if (-not $rec -or $rec -isnot [System.Management.Automation.PSCustomObject]) { continue }
             $sid = $rec.reap_session
-            if ($sid -isnot [string] -or -not $sid -or $sid -ceq $currentSession) { continue }
-            $status = [string]$rec.status
-            $r = $null
-            if ($status -ceq "kept") {
-                $r = Invoke-WtrecReapMerged $f.FullName
-            } elseif ($status -ceq "reap_candidate") {
-                $last = $f.LastWriteTimeUtc
-                $t = [string]$rec.reap_transcript
-                if ($t -and (Test-Path -LiteralPath $t -PathType Leaf)) {
+            $lsid = $rec.launch_session
+            if ($sid -is [string] -and $currentSession -and $sid -ceq $currentSession) { continue }
+            if ($lsid -is [string] -and $lsid -and $lsid -ceq $currentSession) { continue }
+            # Idle = the LATER of the record, the stop transcript and the
+            # launching session transcript.
+            $last = $f.LastWriteTimeUtc
+            foreach ($key in @("reap_transcript", "launch_transcript")) {
+                $t = $rec.$key
+                if ($t -is [string] -and $t -and (Test-Path -LiteralPath $t -PathType Leaf)) {
                     $tl = (Get-Item -LiteralPath $t).LastWriteTimeUtc
                     if ($tl -gt $last) { $last = $tl }
                 }
-                if (($now - $last) -lt $window) { continue }
+            }
+            $idle = (($now - $last) -ge $window)
+            $status = [string]$rec.status
+            $r = $null
+            if ($status -ceq "created") {
+                if (@("head", "snapshot", "reservation") -cnotcontains [string]$rec.mode) { continue }
+                if ($lsid -is [string] -and $lsid) {
+                    # Rule c: the launching session died before the agent stop.
+                    if ($idle) { $r = Invoke-WtrecReapRecord $f.FullName "remove_idle" "" "" }
+                } elseif ($null -eq $rec.PSObject.Properties["launch_session"] -and $null -ne $legacyWindow -and (($now - $last) -ge $legacyWindow)) {
+                    # Rule d: a record written before v0.2.111 (no session to
+                    # tell), past the window no session can resume the agent.
+                    $r = Invoke-WtrecReapRecord $f.FullName "remove_idle" "" ""
+                }
+            } elseif ($sid -isnot [string] -or -not $sid -or $sid -ceq $currentSession) {
+                continue
+            } elseif ($status -ceq "kept") {
+                $r = Invoke-WtrecReapMerged $f.FullName $idle
+            } elseif ($status -ceq "reap_candidate") {
+                if (-not $idle) { continue }
                 $r = Invoke-WtrecReapRecord $f.FullName "remove" "" ""
             }
             if ($r) {
@@ -541,7 +646,9 @@ function Write-WtrecReapLog([string]$log, [string]$hook, [string]$agent, [string
 # sweep rule a). Same conditions as _wtrec_reap_rec in the .sh sibling,
 # including `deferred` (record left a candidate) for a locked worktree or one
 # a process works in (or when that cannot be told), and on Windows for a
-# removal git could not complete.
+# removal git could not complete. ACTION remove_idle (v0.2.111, sweep rule c)
+# takes a `kept` or `created` record and returns $null for every outcome but
+# removed / deferred, writing the record only on removal.
 function Invoke-WtrecReapRecord([string]$file, [string]$action, [string]$sessionId, [string]$transcript) {
     $rec = Read-WtrecRecord $file
     if (-not $rec) { return $null }
@@ -549,6 +656,15 @@ function Invoke-WtrecReapRecord([string]$file, [string]$action, [string]$session
     $base = [string]$rec.base; $top = [string]$rec.toplevel
     $out = {
         param($d, $r)
+        if ($action -eq "remove_idle") {
+            # Rule c: only a removal writes the record, only a removal or a
+            # deferral is reported; anything else leaves it as it was.
+            if ($d -eq "removed") { Set-WtrecStatus $file $d $r }
+            if ($d -eq "removed" -or $d -eq "deferred") {
+                return [pscustomobject]@{ Decision = $d; Reason = $r; Path = $path }
+            }
+            return $null
+        }
         if ($d -ne "skipped" -and $d -ne "deferred") {
             if ($action -eq "candidate") { Set-WtrecStatus $file $d $r $sessionId $transcript -WithSession }
             else { Set-WtrecStatus $file $d $r }
@@ -559,7 +675,9 @@ function Invoke-WtrecReapRecord([string]$file, [string]$action, [string]$session
     if ($mode -eq "reservation_existing") { return (& $out "skipped" "reservation_existing_never_removed") }
     if (@("head", "snapshot", "reservation") -notcontains $mode) { return (& $out "skipped" "unknown_mode") }
     $status = [string]$rec.status
-    $allowed = if ($action -eq "candidate") { @("created", "reap_candidate") } else { @("reap_candidate") }
+    $allowed = if ($action -eq "candidate") { @("created", "reap_candidate") }
+               elseif ($action -eq "remove_idle") { @("kept", "created") }
+               else { @("reap_candidate") }
     if ($allowed -cnotcontains $status) { return (& $out "skipped" "already_handled") }
     if (-not $path -or -not $base -or -not $top -or $path -eq $top) { return (& $out "kept" "incomplete_record") }
     if (-not (Test-Path -LiteralPath $path -PathType Container)) {
@@ -575,8 +693,9 @@ function Invoke-WtrecReapRecord([string]$file, [string]$action, [string]$session
     $head = ""
     try { $head = [string](& git -C $path rev-parse HEAD 2>$null | Select-Object -First 1) } catch { }
     if ($head.Trim() -ne $base) { return (& $out "kept" "head_moved_or_commits") }
-    $st = (& git -C $path status --porcelain --untracked-files=all --ignored=matching 2>$null | Out-String)
+    $stLines = @(& git -C $path status --porcelain --untracked-files=all --ignored=matching 2>$null)
     if ($LASTEXITCODE -ne 0) { return (& $out "kept" "status_unreadable") }
+    $st = (@(Select-WtrecNotGenerated ([string[]]$stLines) | Where-Object { $_ }) -join "`n")
     if ($st.Trim()) { return (& $out "kept" "has_changes") }
     if ($action -eq "candidate") {
         Set-WtrecCandidate $file $sessionId $transcript
@@ -613,7 +732,35 @@ function Invoke-WtrecReapRecord([string]$file, [string]$action, [string]$session
     # Windows (in-use asked of Windows itself): a refusal after the probe
     # passed keeps the record a candidate, so the next sweep asks again.
     if ($use -eq "unsupported") { return (& $out "deferred" "git_refused: $msg") }
+    # Rule c writes nothing but a removal; a refusal is reported deferred.
+    if ($action -eq "remove_idle") { return (& $out "deferred" "git_refused: $msg") }
     return (& $out "kept" "git_refused: $msg")
+}
+
+# Test-WtrecMergesCarried MAIN MHEAD HEAD -- rule (b)'s check for a lane the
+# cherry rule found patch-equivalent (v0.2.111 B2-M1): `git cherry` skips
+# merge commits, whose own content may exist nowhere else. 0 = no merge
+# commit in MHEAD..HEAD, or every path the lane changed since its merge
+# base(s) with MHEAD is identical in MHEAD and HEAD; 1 = one differs (keep);
+# 2 = a git command failed (keep). Must match _wtrec_merges_carried (.sh).
+function Test-WtrecMergesCarried([string]$main, [string]$mhead, [string]$head) {
+    $merges = @(& git -C $main rev-list --merges "$mhead..$head" 2>$null)
+    if ($LASTEXITCODE -ne 0) { return 2 }
+    if (@($merges | Where-Object { $_ }).Count -eq 0) { return 0 }
+    $bases = @(& git -C $main merge-base --all $mhead $head 2>$null)
+    if ($LASTEXITCODE -ne 0) { return 2 }
+    $bases = @($bases | Where-Object { $_ })
+    if ($bases.Count -eq 0) { return 2 }
+    $lane = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    foreach ($b in $bases) {
+        $one = @(& git -C $main diff --no-renames --name-only ([string]$b).Trim() $head 2>$null)
+        if ($LASTEXITCODE -ne 0) { return 2 }
+        foreach ($n in $one) { if ($n) { [void]$lane.Add([string]$n) } }
+    }
+    $differ = @(& git -C $main diff --no-renames --name-only $mhead $head 2>$null)
+    if ($LASTEXITCODE -ne 0) { return 2 }
+    foreach ($n in $differ) { if ($n -and $lane.Contains([string]$n)) { return 1 } }
+    return 0
 }
 
 # Invoke-WtrecReapMerged FILE -- sweep rule (b): remove a KEPT worktree whose
@@ -621,8 +768,14 @@ function Invoke-WtrecReapRecord([string]$file, [string]$action, [string]$session
 # (Decision removed|deferred, Reason, Path) when it removed the worktree or a
 # doubt held a merged one back, and $null when the worktree is simply not
 # eligible (wrong mode or status, gone, unchanged, not merged yet). Writes
-# the record only on removal. Must match _wtrec_reap_merged in the .sh.
-function Invoke-WtrecReapMerged([string]$file) {
+# the record only on removal. $idle (v0.2.111): the sweep found the record
+# idle for WtrecAbandonDays -- a kept worktree whose HEAD still equals its
+# base then goes to the unchanged decision (Invoke-WtrecReapRecord
+# remove_idle). "Merged" is also "every commit already in the main branch as
+# an equivalent patch" (`git cherry`, no `+` line; reason merged_equivalent);
+# a failing `git cherry` defers (ancestry_unknown). Must match
+# _wtrec_reap_merged in the .sh.
+function Invoke-WtrecReapMerged([string]$file, [bool]$idle = $false) {
     $rec = Read-WtrecRecord $file
     if (-not $rec) { return $null }
     $mode = [string]$rec.mode; $path = [string]$rec.path
@@ -637,7 +790,11 @@ function Invoke-WtrecReapMerged([string]$file) {
     $o = @(& git -C $path rev-parse --verify -q HEAD 2>$null)
     if ($LASTEXITCODE -ne 0 -or $o.Count -lt 1) { return $null }
     $head = ([string]$o[0]).Trim()
-    if (-not $head -or $head -eq $base) { return $null }
+    if (-not $head) { return $null }
+    if ($head -eq $base) {
+        if ($idle) { return (Invoke-WtrecReapRecord $file "remove_idle" "" "") }
+        return $null
+    }
     $listed = @(& git -C $top worktree list --porcelain 2>$null)
     if ($LASTEXITCODE -ne 0) { return (& $defer "worktree_list_failed") }
     # The MAIN checkout is the first entry git lists (the main worktree).
@@ -654,8 +811,23 @@ function Invoke-WtrecReapMerged([string]$file) {
     $mhead = ([string]$o[0]).Trim()
     & git -C $main merge-base --is-ancestor $head $mhead 2>$null | Out-Null
     $rc = $LASTEXITCODE
-    if ($rc -eq 1) { return $null }
-    if ($rc -ne 0) { return (& $defer "ancestry_unknown") }
+    $reason = "merged"
+    if ($rc -eq 1) {
+        # Not an ancestor: merged only when every commit is already upstream
+        # as an equivalent patch (no `+` line, and at least one `-` line).
+        $cherry = @(& git -C $main cherry $mhead $head 2>$null)
+        if ($LASTEXITCODE -ne 0) { return (& $defer "ancestry_unknown") }
+        $cherry = @($cherry | Where-Object { $_ })
+        if ($cherry.Count -eq 0) { return $null }
+        if (@($cherry | Where-Object { ([string]$_).StartsWith("+") }).Count -gt 0) { return $null }
+        if (@($cherry | Where-Object { -not ([string]$_).StartsWith("- ") }).Count -gt 0) { return (& $defer "ancestry_unknown") }
+        # `git cherry` compares only NON-merge commits: with a merge commit in
+        # the range, every path the lane changed must be identical in main.
+        $carried = Test-WtrecMergesCarried $main $mhead $head
+        if ($carried -eq 1) { return $null }
+        if ($carried -ne 0) { return (& $defer "ancestry_unknown") }
+        $reason = "merged_equivalent"
+    } elseif ($rc -ne 0) { return (& $defer "ancestry_unknown") }
     # -- merged: every doubt below keeps it --
     $block = Get-WtrecWorktreeBlock $listed $path
     if ($null -eq $block) { return (& $defer "not_a_registered_worktree") }
@@ -685,7 +857,6 @@ function Invoke-WtrecReapMerged([string]$file) {
         if ($msg.Length -gt 200) { $msg = $msg.Substring(0, 200) }
         return (& $defer "git_refused: $msg")
     }
-    $reason = "merged"
     if ($mode -eq "reservation") {
         # Only the branch VCO created for the lane, and only through
         # `git branch -d` in the main checkout (refuses an unmerged branch).
