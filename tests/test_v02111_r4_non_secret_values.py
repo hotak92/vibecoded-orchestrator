@@ -61,7 +61,7 @@ def test_a_real_secret_value_is_still_offered(tmp_path, key, value):
     ("/abs/sa.json", True), ("~", True), ("~/x.json", True), ("D:/c.json", True),
     ("\\\\server\\share\\c.json", True), ("24", True), ("-1", True), ("0.5", True),
     ("TRUE", True), ("off", True), (" 1 ", True),
-    ("https://u:t@host", False), ("ghp_realvalue", False), ("24h", False),
+    ("https://u:t@host", False), ("12345678", False), ("+12345", False), ("ghp_realvalue", False), ("24h", False),
     ("trueish", False), ("/abc+def/ghi=", False), ("", False),
 ])
 def test_the_value_predicate(value, expected):

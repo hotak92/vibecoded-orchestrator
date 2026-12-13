@@ -179,8 +179,10 @@ non_secret_value_patterns = [
     # Windows drive path (`C:\…`, `C:/…`) and UNC path (`\\server\share`)
     '[A-Za-z]:[/\\][^+=]*',
     '\\\\[^+=]*',
-    # a plain number (`24`, `-1`, `0.5`)
-    '[+-]?[0-9]+(?:\.[0-9]+)?',
+    # a short plain number (`24`, `-1`, `0.5`, a `0`/`1` flag): at most 4
+    # integer digits, so an all-digit password (`PGPASSWORD=12345678`) is
+    # still offered for the keychain
+    '[+-]?[0-9]{1,4}(?:\.[0-9]+)?',
     # a boolean flag
     '(?i:true|false|yes|no|on|off)',
 ]
