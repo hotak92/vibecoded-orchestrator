@@ -172,16 +172,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   yet tested on AMD hardware; an AMD machine with no usable GPU device runs the CPU build). Every
   model's settings come from one generated file, `infrastructure/local-models.ini`, built from VCO's
   model table: embedding models get their full window in one batch, and chat models have thinking
-  turned off. The embedding models are read straight
-  from the existing Ollama model store, mounted read-only: the same files, so nothing is downloaded
-  and nothing is re-embedded. The summary models are downloaded from Hugging Face as GGUF files
-  pinned by checksum: Google's own quantised Gemma, and Q4_K_M conversions of the Qwen models.
+  turned off. The embedding models other than snowflake-arctic-embed2 are read straight
+  from the existing Ollama model store, mounted read-only: the same files, so nothing is re-embedded
+  and nothing extra is downloaded. snowflake-arctic-embed2 is downloaded instead as a 16-bit
+  conversion of Snowflake's own model, pinned by checksum, because this build cannot read its Ollama
+  file; no arctic vector needs re-embedding, since on 300 texts the downloaded file gives the same
+  vectors the Ollama model did (cosine similarity at least 0.99987 on the NVIDIA build and 0.99976 on
+  the CPU build, and the same nearest neighbour for every text). The summary models are downloaded
+  from Hugging Face as GGUF files pinned by checksum: Google's own quantised Gemma, and Q4_K_M
+  conversions of the Qwen models.
   Readiness, the model check, the service watchdog, the launcher's service
   status and service detection read the server's model list; another llama.cpp server on the machine
   is not mistaken for VCO's. The health check judges the server's own answers and unloads models
   through the server before any restart. A model the server cannot load (a missing file, or one this
-  llama.cpp build cannot read, such as the current snowflake-arctic-embed2 file) is reported as a model
-  problem with its own remedy and never restarts the container; every other model keeps serving.
+  llama.cpp build cannot read) is reported as a model problem with its own remedy and never restarts
+  the container; every other model keeps serving.
   Because the server does not say why a load failed, and a load that ran out of GPU memory fails the
   same way, the remedy for a model VCO does not already know to be unloadable says when one manual
   restart is worth trying (the model loaded before). A

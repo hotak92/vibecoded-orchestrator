@@ -19,9 +19,10 @@
 #   served_as     the router's model name (the models.ini section header) —
 #                 what goes in the request's "model" field on the wire.
 #   file          GGUF file name in VCO's model directory.
-#   sha256        sha256 of that file. Embedding rows: the Ollama blob digest
+#   sha256        sha256 of that file. `ollama-blob:` rows: the Ollama blob digest
 #                 of the SAME bytes (survey Appendix B), so the existing blob is
-#                 reused and no vector is re-embedded. Chat rows: the HF file.
+#                 reused and no vector is re-embedded. `hf:` rows (the chat
+#                 models, and arctic): the downloaded file.
 #   size_bytes    the file's size.
 #   source        where the provisioner (P3) obtains the file when it is absent:
 #                 "ollama-blob:<tag>" (reuse by digest) or
@@ -63,11 +64,12 @@
 #                 cannot fix a model the build cannot read. Absent = true.
 #   finalise      set on a row a later phase must still verify before it
 #                 ships (P3 provisioning: download/load/validate). Absent =
-#                 verified on the P0 spike machine.
+#                 verified: on the P0 spike machine, or by P3 (downloaded,
+#                 loaded, validated).
 
 schema = 1
 
-# ── Embedding models (the "no re-download, no re-embed" set) ────────────────
+# ── Embedding models (the "no re-embed" set; arctic alone is downloaded) ────
 
 [[model]]
 id = "qwen3-embedding:0.6b"
@@ -113,20 +115,26 @@ aliases = ["snowflake-arctic-embed2", "snowflake-arctic-embed2:568m"]
 role = "embed"
 served_as = "snowflake-arctic-embed2"
 file = "snowflake-arctic-embed2.gguf"
-sha256 = "8c625c9569c3c799f5f9595b5a141f91d224233055608189d66746347c14e613"
-size_bytes = 1160285024
-source = "ollama-blob:snowflake-arctic-embed2:latest"
+# A 16-bit GGUF of Snowflake's arctic-embed-l-v2.0 (revision ac6544c8), made
+# with llama.cpp's own converter and published on Hugging Face by a community
+# publisher (Snowflake ships safetensors and ONNX only). It replaces the
+# Ollama blob the pinned build cannot read: the same 389 tensors byte for
+# byte, and cosine at least 0.99976 against Ollama's vectors over 300 texts
+# with the nearest neighbour unchanged on 300/300 (P3, 2026-12-14, CUDA and
+# CPU builds), so nothing is re-embedded. One known difference: text
+# containing the literal "<mask>" is tokenized differently.
+sha256 = "19227acecdaead5b4272216bda90c9025fa25c243f2abffe755cf89c7fc1b719"
+size_bytes = 1157672160
+source = "hf:hherb/snowflake-arctic-embed-l-v2.0-gguf/snowflake-arctic-embed-l-v2.0-F16.gguf"
 dim = 1024
 slot = "arctic2_embed"
 context = 4096
 ubatch = 4096
 batch = 4096
-# arctic-embed-l-v2.0 is a CLS-pooled XLM-R model; not loaded in the P0 spike.
+# arctic-embed-l-v2.0 is a CLS-pooled XLM-R model.
 pooling = "cls"
 embd_normalize = 2
 tier = "kg-text-secondary"
-loads_on_pinned_build = false
-finalise = "P3: the reused Ollama blob does NOT load on llama.cpp b13119 (P2 smoke 2026-12-10: 'invalid gguf type for tokenizer.ggml.precompiled_charsmap'); arctic needs an upstream-loadable GGUF, and since those are different bytes, an owner decision on re-embedding the arctic2_embed slot, before it ships"
 
 # ── Chat models (re-provisioned from Hugging Face; Ollama blobs do not load) ─
 

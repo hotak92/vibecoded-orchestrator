@@ -88,10 +88,14 @@ def test_served_name_round_trip_and_passthrough():
     assert registry.model_id_for_served_name("someone-else") == "someone-else"
 
 
-def test_embedding_sha256_are_the_ollama_blob_digests():
+def test_embedding_sha256_pin_each_verified_file():
+    """qwen and jina reuse their Ollama blobs by digest. arctic is the
+    downloaded 16-bit file the pinned llama.cpp build loads (its Ollama blob
+    it does not), pinned by the digest P3 verified against the vectors Ollama
+    produced."""
     assert _spec(QWEN).sha256.startswith("06507c7b4268")
     assert _spec(JINA).sha256.startswith("33a8a1b6a1cb")
-    assert _spec(ARCTIC).sha256.startswith("8c625c9569c3")
+    assert _spec(ARCTIC).sha256.startswith("19227acecdae")
 
 
 def test_embedding_windows_match_the_client_side_bound():
