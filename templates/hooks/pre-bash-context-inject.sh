@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Parity-touch 2026-12-13 (v0.2.111): the .ps1 sibling dropped its private
+# targets/symbols JSON builder for _lib/json-escape.ps1
+# (ConvertTo-VcoJsonStringArray). No .sh-side change: the same arrays are
+# built here by Python's json.dumps.
 # Pre-bash context injection hook — THIN WRAPPER (v0.2.101 injection redesign,
 # PLAN-V02101 §C1). Fires BEFORE the Bash tool executes.
 #

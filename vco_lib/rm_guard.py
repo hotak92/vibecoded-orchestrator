@@ -411,6 +411,71 @@ def confirm_message(targets: List[str], note: str = "") -> str:
     return msg + (" " + note if note else "")
 
 
+#: The longest command :func:`user_handoff` repeats in full; a longer one is
+#: referred to as "the command you just ran" (the agent still has it).
+HANDOFF_MAX_CHARS = 2000
+
+#: The shared "no workaround" clause of both lines below.
+_NO_WORKAROUND = ("no other tool, agent or session, no rewritten, split or "
+                  "renamed command")
+
+
+def user_handoff(cmd: str, shell: str = "bash", after_retry: bool = False) -> str:
+    """The hand-off line of a refused delete whose target an agent MAY
+    delete (owner ruling 2026-12-13): the confirm-once refusal of a deeper
+    path. Such a delete is never retried in another form, through another
+    tool, agent or session, or by renaming; when it is really needed and
+    the sanctioned retry is refused too, the USER runs it. The agent gives
+    the user the exact command, literally, plus one line on what it deletes
+    and why that is safe.
+
+    Never used for a never-delete target (the home directory itself,
+    ``/home``, ``/``, a system directory, a drive root or profile root):
+    those get :func:`never_delete_note`, which prints NO command — a printed
+    command is shipped code, and the guard's own position is that an agent
+    never deletes those (review R4-H1).
+
+    ``after_retry`` is the confirm-once variant: the identical retry is the
+    sanctioned path, and the hand-off applies when that retry is refused
+    too — by this check or by Claude Code's own permission system.
+    ``shell`` names the terminal ("powershell" for the PowerShell tool)."""
+    terminal = ("their own PowerShell terminal" if shell == "powershell"
+                else "their own terminal")
+    text = cmd.strip() if isinstance(cmd, str) else ""
+    if text and len(text) <= HANDOFF_MAX_CHARS:
+        command = "exactly this command:\n    %s\n" % text
+    else:
+        command = ("exactly the command you just ran (%d characters, too long "
+                   "to repeat here), " % len(text))
+    lead = ("If that retry is refused as well (by this check or by Claude "
+            "Code's permission system), do not work around it"
+            if after_retry else "Do not work around this refusal")
+    return ("%s: %s. If the deletion is really needed, stop and hand "
+            "it to the user: ask them to run, in %s, %sand tell them in one "
+            "line what it deletes and why that is safe."
+            % (lead, _NO_WORKAROUND, terminal, command))
+
+
+def never_delete_note() -> str:
+    """The closing line of a refusal whose target is NEVER deleted by an
+    agent — the HARD tier of :func:`classify_target` (via
+    :func:`hard_message`), the scanner's flat ``rm_root`` text backstop and
+    the PowerShell ``ps_remove_root`` rule (a drive root, the Windows or
+    Users folder, the profile root). It carries NO command: an agent does
+    not delete these targets, and it does not hand their deletion to the
+    user either (review R4-H1). It asks for the deeper path the agent
+    meant, or for the intent in words, so the user decides."""
+    return ("This target is never deleted by an agent, and its deletion is "
+            "not handed to the user as a command either. Do not work around "
+            "this refusal (%s) and do not write a delete command for the "
+            "user. If you meant a deeper path, name that path and delete it "
+            "instead. If you really meant this target, stop and tell the user "
+            "in words what you wanted to remove and why; the decision is "
+            "theirs. If the command only mentions such a delete as text (a "
+            "commit message, a note), put that text in a file instead."
+            % _NO_WORKAROUND)
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # The confirm-once store
 # ═══════════════════════════════════════════════════════════════════════
@@ -478,8 +543,7 @@ def confirm_once(cmd: str, session: str, agent: str, state_dir: str,
     refuse with the reason in ``note`` (fail-closed)."""
     if not session:
         return False, ("(This check has no chat session id to remember a "
-                       "confirmation by, so the command stays refused; run it "
-                       "yourself in a terminal if it is right.)")
+                       "confirmation by, so the command stays refused.)")
     if not state_dir:
         return False, ("(This check has no state directory to remember a "
                        "confirmation in, so the command stays refused.)")

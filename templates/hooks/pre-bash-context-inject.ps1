@@ -86,6 +86,10 @@ try {
 if (Test-Path "$PSScriptRoot/_lib/emit-context.ps1") {
     . "$PSScriptRoot/_lib/emit-context.ps1"
 }
+# The ONE JSON home for the targets/symbols string arrays read back below
+# (ConvertTo-VcoJsonStringArray; v0.2.111 replaced this hook's private builder,
+# which wrote a tab or another control character of a target path raw).
+. "$PSScriptRoot/_lib/json-escape.ps1"
 
 $ScriptDir = $PSScriptRoot
 $ProjectRoot = if ($env:CLAUDE_PROJECT_DIR) {
@@ -190,18 +194,7 @@ try {
 if ($null -eq $Inject) { $Inject = "" }
 
 # === Read the classification back (WP-D 2 gate for state + outcome) ===
-# Manual JSON string-array building (not ConvertTo-Json -AsArray, which is
-# PS7+ only -- the resolve-powershell ladder still supports 5.1 machines).
-function ConvertTo-VcoJsonStringArray($items) {
-    if (-not $items) { return "[]" }
-    $parts = @()
-    foreach ($it in @($items)) {
-        $s = [string]$it
-        $s = $s.Replace('\', '\\').Replace('"', '\"')
-        $parts += ('"' + $s + '"')
-    }
-    return '[' + ($parts -join ',') + ']'
-}
+# The targets/symbols arrays come from _lib/json-escape.ps1.
 $Intent = ""
 $TargetsJson = "[]"
 $SymbolsJson = "[]"

@@ -91,6 +91,12 @@ _ptu_budget_s() {
 # still decodes the full payload for the security + Build-Anchor branches.
 
 . "$(dirname "${BASH_SOURCE[0]}")/_lib/stderr-cap.sh"
+# Every security_events.jsonl value goes through vco_json_escape (review
+# R4-L6: a newline, `"` or `\` in a refusal or a command preview broke the
+# row). MUST MATCH pre-tool-use.ps1, which writes its rows through
+# _lib/json-escape.ps1.
+# shellcheck source=_lib/json-escape.sh disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/_lib/json-escape.sh"
 # Source emit-context.sh ONLY if the file exists. If the helper is
 # missing (partial install or just-after-clone before _lib/ is fully
 # populated), the hook still runs its other branches (logging,
@@ -384,7 +390,7 @@ if [ -n "$_PTU_MARKER" ]; then
             _PTU_PRIOR_TOOLS="${_PTU_PRIOR_TOOLS:+$_PTU_PRIOR_TOOLS, }$_ptu_t"
             printf '%s\n' "$_ptu_t" >> "$_PTU_MARKER" 2>/dev/null || true
         done
-        echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"event\":\"pre_tool_use_incomplete\",\"tools\":\"${_ptu_tools[*]}\",\"session_key\":\"$_PTU_KEY\",\"age_ms\":$_ptu_age_ms,\"reason\":\"$_ptu_why\"}" >> "$SECURITY_LOG" 2>/dev/null || true
+        echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"event\":\"pre_tool_use_incomplete\",\"tools\":\"$(vco_json_escape "${_ptu_tools[*]}")\",\"session_key\":\"$(vco_json_escape "$_PTU_KEY")\",\"age_ms\":$_ptu_age_ms,\"reason\":\"$(vco_json_escape "$_ptu_why")\"}" >> "$SECURITY_LOG" 2>/dev/null || true
     done
     if [ "$_PTU_PRIOR_N" -gt 0 ]; then
         # Fixed ASCII text; tool names are [A-Za-z0-9_.:-] only, so the
@@ -471,7 +477,7 @@ for _ptu_g in "$SESSION_STATE_DIR"/ptu_inflight_*; do
         [ -n "$_ptu_t" ] && _ptu_gtools="${_ptu_gtools:+$_ptu_gtools }${_ptu_t:0:100}"
     done < "$_ptu_g" 2>/dev/null
     rm "$_ptu_g" 2>/dev/null || continue   # the delete is the claim
-    echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"event\":\"pre_tool_use_incomplete\",\"tools\":\"${_ptu_gtools:-unknown}\",\"session_key\":\"$_ptu_gkey\",\"age_ms\":$(( _PTU_T0_MS - _ptu_gms )),\"reason\":\"session_ended\"}" >> "$SECURITY_LOG" 2>/dev/null || true
+    echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"event\":\"pre_tool_use_incomplete\",\"tools\":\"$(vco_json_escape "${_ptu_gtools:-unknown}")\",\"session_key\":\"$(vco_json_escape "$_ptu_gkey")\",\"age_ms\":$(( _PTU_T0_MS - _ptu_gms )),\"reason\":\"session_ended\"}" >> "$SECURITY_LOG" 2>/dev/null || true
 done
 # v0.2.104: same 14-day GC for the post-compact markers (compacted_*.txt).
 # The same find backstops the marker loop above (it runs AFTER it): a
@@ -549,11 +555,8 @@ if [[ "$TOOL_NAME" == "WebFetch" ]]; then
                     echo "🔒 SSRF guard: '$URL' was blocked because $_SSRF_WHY."
                 fi
             } >&2
-            # JSON-escape `\` and `"` (the backslash URLs above are exactly
-            # what this line logs), as the .ps1 sibling does.
-            _SSRF_URL_ESC="${URL//\\/\\\\}"
-            _SSRF_URL_ESC="${_SSRF_URL_ESC//\"/\\\"}"
-            echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"event\":\"ssrf_blocked\",\"url\":\"$_SSRF_URL_ESC\"}" >> "$SECURITY_LOG" 2>/dev/null || true
+            # The backslash URLs above are exactly what this line logs.
+            echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"event\":\"ssrf_blocked\",\"url\":\"$(vco_json_escape "$URL")\"}" >> "$SECURITY_LOG" 2>/dev/null || true
             _ptu_exit 2
         fi
     fi
@@ -627,7 +630,7 @@ if [[ "$TOOL_NAME" == "Bash" || "$TOOL_NAME" == "PowerShell" ]]; then
             echo "   This check reads the whole command text. Only a plain heredoc file write (cat > file <<'EOF', tee file <<'EOF') or a plain python edit script (python3 - <<'EOF'), with a quoted delimiter and nothing else in the command, has its body exempted."
             echo "   To write a file whose content mentions this text, use the Write tool or such a heredoc. If the command is intentional, run it manually in a terminal."
         } >&2
-        echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"event\":\"shell_injection_blocked\",\"pattern\":\"$INJECTION_FOUND\",\"cmd_preview\":\"${CMD:0:80}\"}" >> "$SECURITY_LOG" 2>/dev/null || true
+        echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"event\":\"shell_injection_blocked\",\"pattern\":\"$(vco_json_escape "$INJECTION_FOUND")\",\"cmd_preview\":\"$(vco_json_escape "${CMD:0:80}")\"}" >> "$SECURITY_LOG" 2>/dev/null || true
         _ptu_exit 2
     fi
 
@@ -680,7 +683,7 @@ if [[ "$TOOL_NAME" == "Bash" || "$TOOL_NAME" == "PowerShell" ]]; then
                 echo "🚨 $TOOL_NAME security scanner blocked this command:"
                 echo "   $SECURITY_RESULT"
             } >&2
-            echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"event\":\"bash_security_blocked\",\"detail\":\"${SECURITY_RESULT:0:200}\",\"cmd_preview\":\"${CMD:0:80}\"}" >> "$SECURITY_LOG" 2>/dev/null || true
+            echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"event\":\"bash_security_blocked\",\"detail\":\"$(vco_json_escape "${SECURITY_RESULT:0:200}")\",\"cmd_preview\":\"$(vco_json_escape "${CMD:0:80}")\"}" >> "$SECURITY_LOG" 2>/dev/null || true
             _ptu_exit 2
         fi
     fi
@@ -834,7 +837,7 @@ if [[ "$TOOL_NAME" == "Write" ]] || [[ "$TOOL_NAME" == "Edit" ]]; then
                         echo "⚠️  Build Anchor Protocol: '$BASENAME' has not been Read this session."
                         echo "    Use the Read tool on this file before overwriting it with Write."
                     } >&2
-                    echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"event\":\"anchor_blocked\",\"file\":\"$FILE_PATH\",\"tool\":\"Write\"}" >> "$SECURITY_LOG" 2>/dev/null || true
+                    echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"event\":\"anchor_blocked\",\"file\":\"$(vco_json_escape "$FILE_PATH")\",\"tool\":\"Write\"}" >> "$SECURITY_LOG" 2>/dev/null || true
                     _ptu_exit 2
                 fi
             fi

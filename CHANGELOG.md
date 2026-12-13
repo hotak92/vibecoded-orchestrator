@@ -76,6 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   true/false flag (`GOOGLE_APPLICATION_CREDENTIALS=/home/me/sa.json`, `WEBHOOK_MAX_AGE_HOURS=24`) is left
   alone: it is not offered for the keychain and not reported as a secret. A longer all-digit value
   (`PGPASSWORD=12345678`) is still treated as a password.
+- **A refused delete is no longer silently dropped or retried in another form.** When VCO's security check refuses a delete, its message now ends by telling the agent not to work around it (no other tool, agent or session, no rewritten or renamed command). A recursive delete inside your home folder still asks the agent to retry the same command once to confirm; if that retry is refused too, by VCO or by Claude Code's own permission prompt, the agent gives you the exact command to run in your own terminal, with one line on what it deletes and why that is safe. The home folder itself, `/`, a system folder, or a Windows drive root or home folder are never deleted by an agent, and the agent does not hand you a command for them either: it names the deeper path it meant, or tells you in words what it wanted removed and why. The shipped `CLAUDE.md` says the same for coordinators: when a lane cannot delete something and the coordinator's own attempt is refused as well, the coordinator asks you to run the command.
 
 - **Every project's `CLAUDE.md` now explains how to use VCO secrets.** Agents are told that a key added in the launcher lives in the keychain and is resolved through `vct_secrets_resolve.sh` or `vco_lib.agent_secrets`, while `vct` reads only the file store — so `vct list` not showing a launcher-added key is expected — and what the resolver's exit codes 3, 6 and 7 mean. The section is written once and shared with the orchestrator root's own `CLAUDE.md`; it reaches existing projects on the next bundle update.
 
@@ -218,6 +219,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`rl_doctor` says why reranking is off.** It now tells apart a port nothing answers on (naming the
   URL and the setting that chose it), a container in another embedding space (a `legacy` one was
   started without a profile) and a container that answers correctly but has no trained model yet.
+- **Every row of `.claude/logs/security_events.jsonl` is valid JSON.** The pre-tool-use hook wrote the refusal message and the command preview into that log unescaped (Bash) or with only `\` and `"` escaped (PowerShell), so a message with a newline, a tab or another control character — every refused delete has one — split the row. Both hooks now build each row through one helper (`_lib/json-escape.sh`, `_lib/json-escape.ps1`).
+
 - **Ollama health now means “can embed”, not merely “is running”.** A bounded real embedding probe
   detects a crashed or wedged model runner, a missing or busy model, and an NVIDIA driver/library
   mismatch. When a query fails, VCO records a heal request for the hub; the hub and a detached
