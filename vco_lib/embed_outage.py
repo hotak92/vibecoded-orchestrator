@@ -78,7 +78,10 @@ def _hint(args: str) -> str:
 
 def ollama_remedy(model: str, *, state: Optional[str] = None,
                   exc: Optional[BaseException] = None) -> str:
-    """The state-correct Ollama remedy shared by every failure surface."""
+    """The state-correct remedy for VCO's local model server (the ``ollama``
+    service, container ``vco_ollama``: llama-server since v0.2.111), shared by
+    every failure surface. Worded for the runtime-neutral verdicts of
+    :mod:`vco_lib.local_model_server.health`."""
     if state is None:
         if exc is not None:
             from vco_lib.ollama_pull import classify_ollama_exception
@@ -89,24 +92,53 @@ def ollama_remedy(model: str, *, state: Optional[str] = None,
 
             state = OLLAMA_UNAVAILABLE
     from vco_lib import ollama_pull as op
+    from vco_lib.local_model_server import health as _health
 
+    logs = _hint('logs --tail 50 ' + OLLAMA_CONTAINER)
     if state == op.OLLAMA_DRIVER_MISMATCH:
         return ("Remedy: reboot the machine — the NVIDIA driver was updated without a "
                 "reboot and its kernel module no longer matches the userspace library; "
                 "a container restart cannot fix this.")
     if state == op.OLLAMA_MODEL_MISSING:
-        return (f"Remedy: pull the missing model {model} with "
-                "`python -m vco_lib.embedding_pull_plan ensure`.")
+        return (f"Remedy: the local model server does not have {model}; "
+                "`python -m vco_lib.embedding_pull_plan ensure` names every missing model "
+                "and where the server looks for its file.")
+    if state == _health.MODEL_UNLOADABLE:
+        if _health.table_marks_unloadable(model):
+            return (f"Remedy: the local model server cannot load {model} — VCO's model table "
+                    "records it as not loading on the server's llama.cpp build, a file problem: "
+                    "every other model keeps serving and a restart cannot fix it (VCO never "
+                    "restarts the server over it). Choose another embedding model in launcher "
+                    f"Preferences (logs: `{logs}`).")
+        return (f"Remedy: the local model server cannot load {model}. Usually that is its file "
+                "(unreadable, incomplete or not supported), which a restart cannot fix: "
+                "`python -m vco_lib.embedding_pull_plan ensure` names where the server reads "
+                "each model's file. A load also fails this way when GPU memory was briefly "
+                "exhausted: if this model loaded before, restart the server once with "
+                f"`{_hint('restart ' + OLLAMA_CONTAINER)}`. Every other model keeps serving, "
+                f"and VCO never restarts the server over it itself (logs: `{logs}`).")
+    if state == _health.FOREIGN_SERVER:
+        return ("Remedy: the local model server VCO is pointed at is not VCO's own (an adopted "
+                "server such as an Ollama) and does not serve the model names VCO sends; VCO "
+                "leaves it and its models alone. Let VCO run its own local model server "
+                "instead: `python -m vco_lib.service_endpoints use-vco-copy --service ollama "
+                "--accept-empty`.")
+    if state == op.OLLAMA_MISCONFIGURED:
+        return ("Remedy: the local model server's model settings do not match VCO's model "
+                "table (it refused a one-word input as too long). Run "
+                f"`{_hint('restart ' + OLLAMA_CONTAINER)}` so it re-reads "
+                "infrastructure/local-models.ini, then `python install.py --update` if it "
+                f"persists (logs: `{logs}`).")
     if state in (op.OLLAMA_LOAD_CRASHED, op.OLLAMA_WEDGED):
-        return ("The model runner is crashing, wedged, or returning unusable vectors; VCO "
-                "automatically restarts its own container when auto-restart is enabled. "
-                f"Remedy: `{_hint('restart ' + OLLAMA_CONTAINER)}` (logs: "
-                f"`{_hint('logs --tail 50 ' + OLLAMA_CONTAINER)}`).")
+        return ("The model runner crashed, is wedged, or returned unusable "
+                "vectors; VCO automatically restarts its own container when auto-restart "
+                f"is enabled. Remedy: `{_hint('restart ' + OLLAMA_CONTAINER)}` (logs: "
+                f"`{logs}`).")
     if state == op.OLLAMA_BUSY:
-        return "Remedy: Retry shortly; Ollama is busy or still loading the model."
+        return "Remedy: retry shortly; the local model server is busy or still loading the model."
     if state == op.OLLAMA_UNKNOWN:
-        return (f"Remedy: inspect `{_hint('logs --tail 50 ' + OLLAMA_CONTAINER)}` and "
-                "`vco doctor`; the container answered, but did not produce a usable embedding.")
+        return (f"Remedy: inspect `{logs}` and `vco doctor`; the local model server "
+                "answered, but did not produce a usable embedding.")
     return f"Remedy: `{_hint('start ' + OLLAMA_CONTAINER)}`."
 
 
@@ -134,8 +166,8 @@ def code_backend_unavailable_message(model: str, code_embed_url: str,
                 "Check the OpenAI key (Preferences → OpenAI API key) and the network; "
                 "the code graph is never queried with a different embedding model.")
     where = ollama_url or os.environ.get("OLLAMA_URL", "the configured OLLAMA_URL")
-    return (f"Code-embedding backend unavailable: Ollama ({OLLAMA_CONTAINER}) serving "
-            f"{model} cannot produce an embedding at {where}; "
+    return (f"Code-embedding backend unavailable: the local model server ({OLLAMA_CONTAINER}) "
+            f"serving {model} cannot produce an embedding at {where}; "
             f"{watchdog_state(OLLAMA_CONTAINER)}. {ollama_remedy(model, state=state)} "
             "The code graph is never queried with a different embedding model.")
 
@@ -155,7 +187,8 @@ def text_backend_unavailable_message(model: str, ollama_url: Optional[str] = Non
                 "Check the OpenAI key and the network; the KG is never queried with a "
                 "different embedding model.")
     where = ollama_url or os.environ.get("OLLAMA_URL", "the configured OLLAMA_URL")
-    return (f"KG embedding backend unavailable: Ollama ({OLLAMA_CONTAINER}) serving {model} "
+    return (f"KG embedding backend unavailable: the local model server ({OLLAMA_CONTAINER}) "
+            f"serving {model} "
             f"cannot produce an embedding at {where}; {watchdog_state(OLLAMA_CONTAINER)}. "
             f"{ollama_remedy(model, state=state)} The KG is never queried with a "
             "different embedding model.")

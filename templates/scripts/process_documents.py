@@ -498,9 +498,12 @@ Summary:"""
         if response.status_code == 200:
             summary = response.json()["response"].strip()
             return summary
-        else:
-            print("  ⚠️  Failed to generate summary, using default")
+        if response.status_code == 404:
+            # v0.2.111 review round 2 (L1-M1): say WHY, never a bare failure.
+            print(f"  ⚠️  {_sb.local_client_unsupported(OLLAMA_URL, 404)} — using the default summary")
             return f"Document about {title}"
+        print(f"  ⚠️  Failed to generate summary (HTTP {response.status_code}), using default")
+        return f"Document about {title}"
 
     except Exception as e:
         print(f"  ⚠️  Summary generation failed: {e}")

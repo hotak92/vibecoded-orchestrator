@@ -82,6 +82,35 @@ BUILT_SERVICES: tuple[str, ...] = ("code_embed",)
 PULL_SPACE_FACTOR = 1.5
 _GIB = 1024 ** 3
 
+#: v0.2.111 — the on-disk (uncompressed) size of each image VCO pins from a
+#: repository a machine may not hold yet, keyed by ``repository:tag`` (the
+#: digest ignored). The first update after the local model server moved from
+#: ``ollama/ollama`` to llama.cpp finds no image of the new repository, so the
+#: "same repository" estimate above has nothing to read and the pull would run
+#: unchecked — the exact ~10 GB case A-021 was written for. The estimate is
+#: then the LARGER of this size and any installed image of the repository (a
+#: CPU image present does not size a CUDA pull). Measured on build b13119
+#: (``podman image inspect --format {{.Size}}``) for the CPU and CUDA images;
+#: the ROCm and Vulkan images were not pulled on the measuring machine, so
+#: their sizes are ESTIMATES from the published compressed layer sizes (7.75 GB
+#: / 0.33 GB) times the measured CPU-image expansion (about 2.9×), rounded up.
+#: A tag missing here is "unknown" (the pull then runs as before). Pinned
+#: against every compose pin by tests/test_v02111_local_models_runtime.py.
+NOMINAL_IMAGE_BYTES: dict[str, int] = {
+    "ghcr.io/ggml-org/llama.cpp:server": 899_879_553,
+    "ghcr.io/ggml-org/llama.cpp:server-cuda": 4_433_728_090,
+    "ghcr.io/ggml-org/llama.cpp:server-rocm": 22_500_000_000,
+    "ghcr.io/ggml-org/llama.cpp:server-vulkan": 1_000_000_000,
+}
+
+
+def nominal_image_size(image: str) -> Optional[tuple[int, str]]:
+    """``(bytes, basis)`` from :data:`NOMINAL_IMAGE_BYTES` for *image*
+    (its ``repository:tag``, digest dropped), or ``None``."""
+    ref = (image or "").strip().split("@", 1)[0]
+    size = NOMINAL_IMAGE_BYTES.get(ref)
+    return (size, f"{ref} (VCO's recorded size)") if size else None
+
 RunFn = Callable[..., Any]
 
 
@@ -324,8 +353,10 @@ def pull_space_shortfall(service: str, runtime: str, image: str, *,
     ``None`` — including whenever the size or the free space cannot be read
     (then the pull runs as before). Never raises."""
     try:
-        return _shortfall(service, image, installed_repo_size(runtime, image, run=run),
-                          runtime, run=run, free=free)
+        sizes = [x for x in (installed_repo_size(runtime, image, run=run),
+                             nominal_image_size(image)) if x is not None]
+        previous = max(sizes, key=lambda x: x[0]) if sizes else None
+        return _shortfall(service, image, previous, runtime, run=run, free=free)
     except Exception:  # noqa: BLE001 — a probe fault never blocks the pull
         return None
 
@@ -616,19 +647,34 @@ def drop_unfittable_builds(build_services: list, services_to_recreate: list,
                      log_event=log_event)
 
 
+def pinned_for_overlay(gpu_overlay: Optional[str]) -> Callable[[str, Path], Optional[str]]:
+    """The ``pinned`` reader for a compose chain that carries *gpu_overlay*
+    (v0.2.111: the GPU overlays swap the local model server's image)."""
+    from vco_lib.service_adoption import pinned_image  # noqa: PLC0415
+
+    def pinned(service: str, root: Path) -> Optional[str]:
+        return pinned_image(service, root, gpu_overlay=gpu_overlay)
+
+    return pinned
+
+
 def drop_unpullable_recreates(services_to_recreate: list, *, runtime: str, root: Path,
                               deferral_report: Any, rerun: str,
                               run: Optional[RunFn] = None, timeout: float = 900.0,
-                              log_event: Optional[Callable[..., None]] = None) -> None:
+                              log_event: Optional[Callable[..., None]] = None,
+                              gpu_overlay: Optional[str] = None) -> None:
     """Step 5's call: check that each new image fits (A-021), pull first, then
     remove (in place) every service whose image does not fit or could not be
     pulled from *services_to_recreate*, print why, and record
-    :data:`CID_NO_DISK_SPACE` / :data:`CID_PULL_FAILED`. Never raises."""
+    :data:`CID_NO_DISK_SPACE` / :data:`CID_PULL_FAILED`. *gpu_overlay* is the
+    overlay file the compose run carries (its image is the one checked).
+    Never raises."""
     if not services_to_recreate or not runtime:
         return
+    pinned = pinned_for_overlay(gpu_overlay)
     try:
         fits, short = split_no_space(list(services_to_recreate), runtime=runtime,
-                                     root=root, run=run)
+                                     root=root, run=run, pinned=pinned)
     except Exception as exc:  # noqa: BLE001 — a probe fault keeps the old plan
         print(f"  [!] image disk-space check failed ({exc}); continuing as planned")
         fits, short = list(services_to_recreate), []
@@ -642,7 +688,7 @@ def drop_unpullable_recreates(services_to_recreate: list, *, runtime: str, root:
     try:
         keep, refused = split_recreates(list(services_to_recreate), runtime=runtime,
                                         root=root, run=run, timeout=timeout,
-                                        note=_mirror_reporter(log_event))
+                                        pinned=pinned, note=_mirror_reporter(log_event))
     except Exception as exc:  # noqa: BLE001 — a probe fault keeps the old plan
         print(f"  [!] image pre-pull check failed ({exc}); recreating as planned")
         return
@@ -672,17 +718,19 @@ def _mirror_reporter(log_event: Optional[Callable[..., None]]) -> Callable[[str]
 def prepull_starts(services_to_start: Sequence[str], *, runtime: str, root: Path,
                    run: Optional[RunFn] = None, timeout: float = 900.0,
                    log_event: Optional[Callable[..., None]] = None,
-                   pinned: Optional[Callable[[str, Path], Optional[str]]] = None) -> None:
-    """Step 5, services it STARTS (a fresh install's Weaviate / Ollama): pull
-    their pinned image first through :func:`ensure_image`, so a registry rate
-    limit is answered by the mirror before ``compose up`` would hit it. A
-    failure changes nothing — ``compose up`` then pulls and reports exactly as
-    before. Never raises."""
+                   pinned: Optional[Callable[[str, Path], Optional[str]]] = None,
+                   gpu_overlay: Optional[str] = None) -> None:
+    """Step 5, services it STARTS (a fresh install's Weaviate / local model
+    server): pull their pinned image first through :func:`ensure_image`, so a
+    registry rate limit is answered by the mirror before ``compose up`` would
+    hit it. *gpu_overlay* as for :func:`drop_unpullable_recreates`. A failure
+    changes nothing — ``compose up`` then pulls and reports exactly as before.
+    Never raises."""
     if not services_to_start or not runtime:
         return
     try:
         if pinned is None:
-            from vco_lib.service_adoption import pinned_image as pinned  # noqa: PLC0415
+            pinned = pinned_for_overlay(gpu_overlay)
         note = _mirror_reporter(log_event)
         for svc in services_to_start:
             image = pinned(svc, root) if svc in PULLED_SERVICES else None

@@ -1,0 +1,42 @@
+# AMD Vulkan overlay (v0.2.111) — PODMAN-SPECIFIC. For an AMD GPU host WITHOUT
+# the ROCm compute node (/dev/kfd absent, /dev/dri present: the amdgpu driver
+# without ROCm). Apply with:
+#
+#   podman-compose -f docker-compose.yml -f podman-compose.vulkan.yml --profile gpu up -d
+#
+# install.py picks it automatically for an AMD host that has /dev/dri but no
+# /dev/kfd (vco_lib.compose_provider.overlay_candidates); a host with
+# /dev/kfd gets the ROCm overlay instead, and a host with neither runs the
+# base file's CPU image.
+#
+# Why a separate file from docker-compose.vulkan.yml: rootless Podman keeps
+# the host user's supplementary groups (video, render) with `keep-groups`,
+# which Docker does not have (same split as the ROCm overlays).
+#
+# Prerequisites: the amdgpu kernel driver loaded, /dev/dri/renderD* readable
+# by the user running Podman (`sudo usermod -aG video,render $USER`, then log
+# out and in). Only the device nodes are passed in; the Vulkan userspace is
+# the image's.
+#
+# The local model server's Vulkan build is the SAME llama.cpp build (b13119)
+# as the base file's CPU image, pinned by digest. Runtime UNVERIFIED on AMD
+# hardware (the P0 spike machine is NVIDIA-only); verify on an AMD host before
+# relying on it — `podman logs vco_ollama` must list a Vulkan device when a
+# model loads, otherwise the model runs on the CPU.
+#
+# References:
+#   - llama.cpp Docker images: https://github.com/ggml-org/llama.cpp/blob/master/docs/docker.md
+#   - Podman GPU access:       https://podman-desktop.io/docs/podman/gpu
+
+services:
+  ollama:
+    image: ghcr.io/ggml-org/llama.cpp:server-vulkan@sha256:3056c94574162f99d1d7e77f49366575bed481388d0ef56348e9b7409597dd4f
+    devices:
+      - /dev/dri
+    # `keep-groups` is Podman-specific; preserves host supplementary groups
+    # (video, render) inside the rootless container.
+    group_add:
+      - keep-groups
+
+  # code_embed: intentionally NOT defined (no AMD build path; see
+  # docker-compose.vulkan.yml).

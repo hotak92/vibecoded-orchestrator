@@ -2252,17 +2252,20 @@ def _runtime() -> Optional[str]:
 
 def _holds_data(service: str, url: str, fetch: Optional[_det.FetchFn]) -> bool:
     """Does the instance at *url* hold data a switch away from it would
-    leave behind? Weaviate: VCO's classes (``/v1/schema``). Ollama
-    (v0.2.100, L1-F20): ANY pulled model (``/api/tags``) — the user's models
-    are data too, whether VCO pulled them or not. Unreadable → ``False``
-    (the Weaviate rule; nothing is claimed that was not seen)."""
+    leave behind? Weaviate: VCO's classes (``/v1/schema``). The local model
+    server (v0.2.100, L1-F20; v0.2.111 review round 2, L1-M1): ANY model file
+    it holds, read from the one listing both runtimes answer (``/v1/models``,
+    :func:`vco_lib.local_model_server.health.holds_models`) — the user's
+    models are data too, whether VCO placed them or not. Unreadable →
+    ``False`` (the Weaviate rule; nothing is claimed that was not seen)."""
     fetch = fetch or _det.default_fetch
     if service == "weaviate":
         return bool(_det.probe_endpoint(service, url, fetch=fetch).vco_markers)
     if service == "ollama":
-        tags = _det._json(fetch(f"{url.rstrip('/')}/api/tags", 3.0))
-        return bool(isinstance(tags, dict) and isinstance(tags.get("models"), list)
-                    and tags["models"])
+        from vco_lib.local_model_server.health import holds_models  # noqa: PLC0415
+        from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH  # noqa: PLC0415
+
+        return holds_models(_det._json(fetch(f"{url.rstrip('/')}{MODELS_LIST_PATH}", 3.0)))
     return False
 
 
@@ -2278,8 +2281,8 @@ def _current_holds_data(service: str, rows: Mapping[str, _se.EndpointRow],
 _EMPTY_SWITCH_HINT = {
     "weaviate": ("The Weaviate VCO uses now holds VCO data", "--accept-empty-kg",
                  "the KG re-seeds from knowledge/, the code graph re-analyses"),
-    "ollama": ("The Ollama VCO uses now holds pulled models", "--accept-empty",
-               "every model VCO needs is pulled again; your other models stay where they are"),
+    "ollama": ("The local model server VCO uses now holds model files", "--accept-empty",
+               "the new server needs every model VCO uses; the models already there stay where they are"),
 }
 
 

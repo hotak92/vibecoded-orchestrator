@@ -127,37 +127,40 @@ async def get_ollama_embedding(text: str) -> list[float] | None:
             return await asyncio.to_thread(svc.embed_text, text)
         except Exception as e:
             server.logger.warning("EmbeddingService.embed_text failed (%s); falling back to inline Ollama", e)
-    # Inline fallback: direct Ollama call (preserves pre-v0.2.18 path).
-    # v0.2.102 W4-E: the body comes from the ONE shared builder
-    # (vco_lib.embedding_providers.ollama.embed_request_body) so this leg
-    # sends the IDENTICAL load options per model as the canonical adapter —
-    # one runner shared across projects, never a second copy. Import is
-    # soft — a broken vco_lib is loud elsewhere; here we degrade to the
-    # pre-R40 conservative shape rather than break the embed.
-    try:
-        from vco_lib.embedding_providers.ollama import embed_request_body
-    except Exception:
-        def embed_request_body(model: str, *, prompt=None, input=None, num_ctx=None):  # type: ignore[misc,assignment]
-            # Degraded standalone shape (vco_lib missing = broken install):
-            # explicit 2048 floor (stated choice, not an omission — an UNSET
-            # num_ctx means Ollama's 2048 default and silent tail loss).
-            return {
-                "model": model,
-                "prompt": prompt,
-                "options": {"num_ctx": num_ctx if num_ctx is not None else 2048},
-                "truncate": False,
-            }
+    # Inline fallback: a direct call to the local model server (preserves the
+    # pre-v0.2.18 "this helper hits the local model" contract).
+    return await local_server_embed(server.EMBEDDING_MODEL, text)
+
+
+async def local_server_embed(model: str, text: str, *, timeout_s: float = 30.0) -> list[float]:
+    """ONE async embed against the local model server (v0.2.111).
+
+    The aiohttp twin of ``OllamaAdapter.embed`` for the MCP's inline legs:
+    the URL, the body and the response parse (order, count, the zero /
+    non-finite gate) all come from the one wire home,
+    ``vco_lib.local_model_server.llamacpp`` — only the transport is local, so
+    the shapes cannot drift. ``vco_lib`` failing to import is a broken
+    install and raises (no degraded Ollama-shaped body any more). Raises the
+    local-model-server errors on a non-2xx or poisoned answer.
+    """
+    from . import server
+    from vco_lib.local_model_server.llamacpp import (
+        embeddings_url,
+        http_error,
+        parse_embeddings_response,
+    )
+    from vco_lib.ollama_embed_body import embed_request_body
+
     async with aiohttp.ClientSession() as session:
         async with session.post(
-            f"{server.OLLAMA_URL}/api/embeddings",
-            json=embed_request_body(server.EMBEDDING_MODEL, prompt=text),
-            timeout=aiohttp.ClientTimeout(total=30)
+            embeddings_url(server.OLLAMA_URL),
+            json=embed_request_body(model, input=text),
+            timeout=aiohttp.ClientTimeout(total=timeout_s),
         ) as response:
             if response.status != 200:
-                text_body = await response.text()
-                raise Exception(f"Failed to get Ollama embedding: {text_body}")
-            data = await response.json()
-            return data["embedding"]
+                raise http_error(response.status, await response.text(), model=model)
+            payload = await response.json()
+    return parse_embeddings_response(payload, model=model, expected=1).vectors[0]
 
 
 async def get_legacy_text_embedding(text: str) -> list[float] | None:
@@ -166,30 +169,8 @@ async def get_legacy_text_embedding(text: str) -> list[float] | None:
     Used to populate the old 'ollama_embed' named vector for backward compatibility.
     """
     from . import server
-    # v0.2.102 W4-E: ONE shared body builder — identical load options per
-    # model as the canonical adapter (see get_ollama_embedding).
     try:
-        from vco_lib.embedding_providers.ollama import embed_request_body
-    except Exception:
-        def embed_request_body(model: str, *, prompt=None, input=None, num_ctx=None):  # type: ignore[misc,assignment]
-            return {
-                "model": model,
-                "prompt": prompt,
-                "options": {"num_ctx": num_ctx if num_ctx is not None else 2048},
-                "truncate": False,
-            }
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                f"{server.OLLAMA_URL}/api/embeddings",
-                json=embed_request_body(server.LEGACY_TEXT_EMBEDDING_MODEL, prompt=text),
-                timeout=aiohttp.ClientTimeout(total=30)
-            ) as response:
-                if response.status != 200:
-                    server.logger.warning("Legacy text embedding failed: HTTP %s", response.status)
-                    return None
-                data = await response.json()
-                return data["embedding"]
+        return await local_server_embed(server.LEGACY_TEXT_EMBEDDING_MODEL, text)
     except Exception as e:
         server.logger.warning("Legacy text embedding error: %s", e)
         return None
@@ -815,34 +796,10 @@ async def get_legacy_code_embedding(text: str) -> list[float] | None:
     Used to populate the old 'ollama_code_embed' named vector for backward compatibility.
     """
     from . import server
-    # v0.2.102 W4-E: ONE shared body builder — identical load options per
-    # model as the canonical adapter (see get_ollama_embedding).
     try:
-        from vco_lib.embedding_providers.ollama import embed_request_body
-    except Exception:
-        def embed_request_body(model: str, *, prompt=None, input=None, num_ctx=None):  # type: ignore[misc,assignment]
-            return {
-                "model": model,
-                "prompt": prompt,
-                "options": {"num_ctx": num_ctx if num_ctx is not None else 2048},
-                "truncate": False,
-            }
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                f"{server.OLLAMA_URL}/api/embeddings",
-                json=embed_request_body(
-                    "unclemusclez/jina-embeddings-v2-base-code:latest",
-                    prompt=text,
-                ),
-                timeout=aiohttp.ClientTimeout(total=30)
-            ) as response:
-                if response.status == 200:
-                    data = await response.json()
-                    return data["embedding"]
-                else:
-                    server.logger.warning("Legacy code embedding failed: HTTP %s", response.status)
-                    return None
+        return await local_server_embed(
+            "unclemusclez/jina-embeddings-v2-base-code:latest", text
+        )
     except Exception as e:
         server.logger.warning("Legacy code embedding error: %s", e)
         return None

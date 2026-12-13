@@ -32,7 +32,7 @@ step      work skipped                      verifier
                                             loads from the checkout with no
                                             site-packages copy; weaviate_mcp
                                             submodules import
-7/10      model pulls                       ``/api/tags`` lists every planned model
+7/10      model pulls                       ``/v1/models`` lists every planned model
                                             (``vco_lib.ollama_pull.ensure``)
 ========  ================================  ===========================================
 

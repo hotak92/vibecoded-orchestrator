@@ -195,7 +195,9 @@ def retry_world(monkeypatch, tmp_path):
     folder = tmp_path / "root"
     (folder / "templates" / "scripts").mkdir(parents=True)
     (folder / "templates" / "scripts" / "sync_knowledge_graph.py").write_text("# fake\n")
-    fake = FakeOllama(ready=True, present=set())
+    # v0.2.111: the server cannot download, so the owed check passes only
+    # once the planned models are on it (the files were placed meanwhile).
+    fake = FakeOllama(ready=True, present={QWEN, GEMMA})
     monkeypatch.setattr(op, "UrllibHttp", lambda: fake)
     monkeypatch.setattr(op.time, "sleep", lambda _s: None)
     monkeypatch.setattr("vco_lib.service_endpoints.machine_service_urls",
@@ -233,7 +235,7 @@ def _dispatch(world, monkeypatch, *, through_registry=False):
 def test_retry_completes_both_pulls_and_seed_once_ollama_answers(retry_world, monkeypatch):
     res = _dispatch(retry_world, monkeypatch)
     assert [r.status for r in res] == [dr.RETRIED], res
-    assert retry_world.fake.pulled == [QWEN, GEMMA]                    # the pulls
+    assert retry_world.fake.gets[-1] == f"{BASE}/v1/models"            # the model check
     assert any("sync_knowledge_graph.py" in " ".join(a) for a in retry_world.seeds)  # the seed
     assert _ledger(retry_world.folder) == []                           # cleared on proof
 

@@ -3788,13 +3788,17 @@
           <ClaudeAccounts />
         </section>
         {:else if id === 'ollama-unloading'}
-        <!-- v0.2.106 (owner ruling 2026-11-11): how long Ollama keeps a model
-             loaded after VCO last used it. Machine-wide, app_state
-             `ollama.idle_unload`, applied by the hub (it owns unloading); the
-             component carries the field, its help text and the override note. -->
+        <!-- v0.2.106 (owner ruling 2026-11-11): how long the local model server
+             keeps a model loaded after VCO last used it. Machine-wide, app_state
+             `ollama.idle_unload`, applied by the hub (it owns unloading).
+             v0.2.111: the Keep loaded list (`local_models.keep_loaded`) is in
+             the same component; the component carries the fields and their
+             help text. -->
         <section class="pr-section" aria-labelledby="pr-ollama-idle-title">
           <h2 class="pr-section-title" id="pr-ollama-idle-title">Ollama model unloading</h2>
-          <p class="pr-plain">How long a local model stays in memory after VCO last used it.</p>
+          <p class="pr-plain">
+            How long a local model stays in memory after VCO last used it, and which ones to keep loaded for good.
+          </p>
           <OllamaIdleUnload />
         </section>
         {:else if id === 'subscription-usage'}

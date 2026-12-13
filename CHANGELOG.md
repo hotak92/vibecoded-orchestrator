@@ -45,6 +45,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   graph entries are deleted (files on disk are untouched), and the panel explains that Disable also
   removes the entries and Enable re-indexes them.
 
+- **Local embeddings move to one local model server layer (llama.cpp `llama-server`).** Every
+  embedding request (knowledge graph, code graph, migrations, the code-embed container's local
+  tier) now goes through `vco_lib/local_model_server` and speaks the OpenAI-compatible
+  `/v1/embeddings` endpoint, with batch results put back in input order. Model ids, vector slots
+  and windows are unchanged, so nothing stored is re-embedded. The served window is set on the
+  server, and an input that does not fit is refused there and split or shortened by the client as
+  before. The models VCO serves are listed in one table (`model_registry.toml`), which also checks
+  that each embedding model's batch sizes can hold its whole window. Vectors from the code-embed
+  service are now checked too: an all-zero or NaN/infinite vector is rejected on writes and
+  queries. The code-embed container gives a batch 30 s per text instead of 30 s per request, and
+  a timeout or connection failure there is reported as the usual 502 with the reason.
+- **VCO's local model container now runs llama.cpp instead of Ollama.** The `vco_ollama` container
+  keeps its name, its port (11435) and its place in the launcher, but runs upstream llama.cpp
+  `llama-server`, pinned by digest: the CPU build by default, the CUDA build on NVIDIA, the ROCm build
+  on AMD with ROCm, and a new Vulkan build for AMD graphics cards without ROCm (the AMD builds are not
+  yet tested on AMD hardware; an AMD machine with no usable GPU device runs the CPU build). Every
+  model's settings come from one generated file, `infrastructure/local-models.ini`, built from VCO's
+  model table: embedding models get their full window in one batch, and chat models have thinking
+  turned off. The embedding models are read straight
+  from the existing Ollama model store, mounted read-only: the same files, so nothing is downloaded
+  and nothing is re-embedded. Readiness, the model check, the service watchdog, the launcher's service
+  status and service detection read the server's model list; another llama.cpp server on the machine
+  is not mistaken for VCO's. The health check judges the server's own answers and unloads models
+  through the server before any restart. A model the server cannot load (a missing file, or one this
+  llama.cpp build cannot read, such as the current snowflake-arctic-embed2 file) is reported as a model
+  problem with its own remedy and never restarts the container; every other model keeps serving.
+  Because the server does not say why a load failed, and a load that ran out of GPU memory fails the
+  same way, the remedy for a model VCO does not already know to be unloadable says when one manual
+  restart is worth trying (the model loaded before). A
+  local model server that is an adopted Ollama is reported as such by the model check, the health
+  check and `vco doctor` instead of looking ready while every embed fails. The background hub's
+  idle unloading (Preferences: the model unloading time) works on the new server, and a heal request
+  from a failed query is handled even when the model list cannot be read. Before an update downloads
+  the new image it checks that the image fits on the disk. The local summary model still uses the
+  Ollama API in this build: its tier, the Preferences model list and the remove button say so
+  instead of failing silently. Still to land before this release ships: providing the chat model
+  files and switching an existing install over.
+- **Model unloading has one owner, and you can keep chosen models loaded.** The background hub alone
+  decides when a local model leaves memory: the server's own idle timer is now off (left on, it
+  released a model's memory whatever the hub or your setting said). Preferences → Ollama model
+  unloading gains **Never**, which unloads nothing for being idle, and a **Keep loaded** list where
+  you tick the models to keep in memory: the hub never unloads a ticked model for being idle and asks
+  the server to load it once each time the server starts, so it is ready before the first lookup. A
+  ticked model the server cannot load is reported once (in the hub log and on Services → Ollama
+  models), not retried in a loop; models the server cannot load at all cannot be ticked. A model that
+  is not loaded is still loaded by its first request, as before. The hub loads the ticked models
+  again only after a real server restart (a reading that found nothing listening), never after a
+  reading that merely timed out on a busy server, so a model you unloaded by hand stays unloaded.
+  While the hub is not running nothing is unloaded, and Services → Ollama models says so. `VCO_OLLAMA_KEEP_ALIVE` is retired and no longer read: use the Keep loaded list instead.
+
 ### Fixed
 
 - **Ollama health now means “can embed”, not merely “is running”.** A bounded real embedding probe

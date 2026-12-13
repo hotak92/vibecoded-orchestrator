@@ -111,8 +111,10 @@ class FakeMachine:
                     return det.HttpResponse(401, "")
                 return det.HttpResponse(200, json.dumps(
                     {"classes": [{"class": c} for c in spec.get("classes", [])]}))
-        if kind == "ollama" and path == "/api/tags":
-            return det.HttpResponse(200, json.dumps({"models": [{"name": m} for m in spec["models"]]}))
+        if kind == "ollama" and path == "/v1/models":
+            # v0.2.111: the listing both runtimes answer (an Ollama's ids are its tags).
+            return det.HttpResponse(200, json.dumps(
+                {"object": "list", "data": [{"id": m, "owned_by": "library"} for m in spec["models"]]}))
         if kind == "code_embed" and path == "/health":
             return det.HttpResponse(200, spec["body"])
         return det.HttpResponse(404, "")
@@ -960,7 +962,7 @@ def test_install_takes_no_port_from_env(monkeypatch):
     with mock.patch.object(install.urllib.request, "urlopen", side_effect=fake_urlopen), \
          mock.patch.object(install.time, "sleep", side_effect=Stop()), pytest.raises(Stop):
         install._wait_for_ollama()
-    assert urls == ["http://localhost:11434/api/tags"]
+    assert urls == ["http://localhost:11434/v1/models"]
     assert install._bootstrap_weaviate_endpoints()["base"] == "http://localhost:18081"
 
 
@@ -974,7 +976,10 @@ def test_the_dual_ollama_remedy_names_a_command_that_exists(monkeypatch):
     cmds = [ln for ln in entry.command_to_apply.splitlines() if ln.startswith("python -m vco_lib.service_endpoints")]
     assert cmds, entry.command_to_apply
     args = se._build_arg_parser().parse_args(cmds[0].split()[3:])
-    assert (args.service, args.url) == ("ollama", "http://localhost:11434")
+    # v0.2.111 review round 2 (L1-M1): VCO cannot use an Ollama any more, so
+    # the remedy is VCO's own server — never "adopt the other Ollama".
+    assert (args.verb, args.service, args.accept_empty_kg) == ("use-vco-copy", "ollama", True)
+    assert "adopt --service ollama" not in entry.command_to_apply
     assert "OLLAMA_PORT=" not in entry.command_to_apply
 
 

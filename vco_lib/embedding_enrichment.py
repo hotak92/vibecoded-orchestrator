@@ -82,7 +82,7 @@ Output (``--json``):
       "skipped": 30,
       "failed": 5,
       "failures": [
-        {"uuid": "...", "error": "Ollama /api/embed network error: ..."},
+        {"uuid": "...", "error": "llama-server /v1/embeddings network error: ..."},
         ...
       ]
     }

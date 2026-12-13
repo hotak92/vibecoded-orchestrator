@@ -41,7 +41,7 @@ MODEL = "qwen3.5:9b"
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
-    for k in ("VCO_OLLAMA_KEEP_ALIVE", og.GENERATE_NUM_CTX_ENV, "KG_SUMMARY_OLLAMA_OPTIONS"):
+    for k in (og.GENERATE_NUM_CTX_ENV, "KG_SUMMARY_OLLAMA_OPTIONS"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("VCO_EMBED_503_RETRY_DELAY", "0")
 

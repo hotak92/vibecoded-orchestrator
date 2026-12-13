@@ -1597,10 +1597,13 @@ def _bootstrap_build_envelope(root: Path) -> dict:
     # Endpoints — NEW-4 SSOT: weaviate health is `/v1/.well-known/ready`;
     # built by _bootstrap_weaviate_endpoints() from the env-resolved base.
     weaviate_endpoints = _bootstrap_weaviate_endpoints()
+    # v0.2.111: the `ollama` service is VCO's local model server (llama.cpp
+    # llama-server, router mode) on the same port; it lists models at
+    # /v1/models and answers liveness at /health (it has no pull endpoint).
     ollama_endpoints = {
         "base": "http://localhost:11435",
-        "tags": "http://localhost:11435/api/tags",
-        "pull": "http://localhost:11435/api/pull",
+        "models": "http://localhost:11435/v1/models",
+        "health": "http://localhost:11435/health",
     }
     code_embed_endpoints = {
         "base": "http://localhost:11440",
@@ -11041,8 +11044,9 @@ def _detect_existing_services(weaviate_port: int = DEFAULT_WEAVIATE_PORT,
         "weaviate_url": _probe_http(
             f"http://localhost:{weaviate_port}/v1/.well-known/ready"
         ),
+        # v0.2.111: the local model server's listing (an Ollama answers it too).
         "ollama_url": _probe_http(
-            f"http://localhost:{ollama_port}/api/tags"
+            f"http://localhost:{ollama_port}/v1/models"
         ),
         "code_embed_url": _probe_http(
             f"http://localhost:{code_embed_port}/health"
@@ -11871,7 +11875,15 @@ def _probe_dual_ollama_instances(
     11435) hit "where did my model go?" confusion because the two
     instances have independent model caches. This probe returns
     ``(alternate_port, canonical_port)`` when BOTH respond to
-    ``/api/tags`` within ``timeout_s`` seconds; the caller can then emit
+    ``/api/tags`` within ``timeout_s`` seconds;
+
+    v0.2.111 (review round 2, L1-M1): this reads Ollama's own API on
+    purpose — it detects real Ollama daemons. VCO's own local model server
+    runs llama.cpp since v0.2.111 and answers no ``/api/tags``, so with it on
+    the canonical port the probe stays quiet by design (there are no "two
+    Ollamas" to reconcile); it fires only while the canonical port still
+    serves an Ollama (an adopted one, or a container not yet moved), and its
+    remedy then names the way back to VCO's own server. the caller can then emit
     a UPDATE_DEFERRED.md warning so the user sees the divergence at
     install-time AND post-install (the deferral file persists).
 
@@ -11985,12 +11997,13 @@ def _emit_dual_ollama_deferral(
             "and reconcile."
         ),
         command_to_apply=(
-            f"# VCO uses :{canon} (the launcher-managed "
-            f"container) as canonical.\n"
-            f"# If you want VCO to use your personal Ollama "
-            f"instead (checked first, then every client follows):\n"
-            f"python -m vco_lib.service_endpoints adopt --service ollama "
-            f"--url http://localhost:{alt}\n"
+            f"# VCO's local model server answers on :{canon} with the "
+            f"Ollama API, so it is still an Ollama (or an adopted one).\n"
+            f"# Since v0.2.111 VCO runs its own llama.cpp server and "
+            f"cannot use an Ollama; let VCO run its own server (both "
+            f"Ollamas and their models are left alone):\n"
+            f"python -m vco_lib.service_endpoints use-vco-copy --service ollama "
+            f"--accept-empty\n"
             f"# If you want to stop the personal instance:\n"
             f"#   systemctl --user stop ollama   # Linux\n"
             f"#   killall ollama                 # macOS / generic\n"

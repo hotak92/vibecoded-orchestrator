@@ -6,7 +6,9 @@ Owner ruling (2026-10-08, after the live measurement: one KG search pinned
 qwen3-embedding 2.4 GB + arctic 1.15 GB in VRAM for 24 h each):
 
 * the default ``keep_alive`` VCO sends on every Ollama request drops from
-  ``24h`` to ``10m`` (``VCO_OLLAMA_KEEP_ALIVE`` keeps its override semantics);
+  ``24h`` to ``10m`` (since v0.2.106 ``45m`` for the legacy Ollama-API generate
+  body only; ``VCO_OLLAMA_KEEP_ALIVE``, its former override, is retired —
+  v0.2.111);
 * every VCO caller must request a model with IDENTICAL load options
   (``num_ctx`` from the ONE table ``chunking.MODEL_TOKEN_LIMITS``) so Ollama
   never loads a second runner of the same model;
@@ -54,16 +56,10 @@ _MODELS = (
 
 
 @pytest.fixture(autouse=True)
-def _clean_keep_alive_env():
-    saved = os.environ.get("VCO_OLLAMA_KEEP_ALIVE")
-    os.environ.pop("VCO_OLLAMA_KEEP_ALIVE", None)
+def _fast_503_retry():
     saved503 = os.environ.get("VCO_EMBED_503_RETRY_DELAY")
     os.environ["VCO_EMBED_503_RETRY_DELAY"] = "0"  # zero-delay: fast, finite
     yield
-    if saved is None:
-        os.environ.pop("VCO_OLLAMA_KEEP_ALIVE", None)
-    else:
-        os.environ["VCO_OLLAMA_KEEP_ALIVE"] = saved
     if saved503 is None:
         os.environ.pop("VCO_EMBED_503_RETRY_DELAY", None)
     else:
@@ -74,26 +70,30 @@ def _clean_keep_alive_env():
 
 
 def test_keep_alive_default_is_the_shared_caller_value():
-    assert ollama_mod._keep_alive() == "45m"  # v0.2.106: 10m until the hub took over unloading
+    # v0.2.106: 10m until the hub took over unloading; since v0.2.111 the
+    # value of the legacy Ollama-API generate body only (llama.cpp reads none).
+    assert ollama_mod._keep_alive() == "45m"
 
 
-def test_compose_ollama_keep_alive_and_queue():
-    infra = (
-        _REPO_ROOT / "infrastructure" / "docker-compose.yml"
-    ).read_text("utf-8")
-    mcp_compose = (
-        _REPO_ROOT / "claude_mcp_servers" / "compose.yaml"
-    ).read_text("utf-8")
-    for name, text in (("infrastructure", infra), ("compose.yaml", mcp_compose)):
-        assert 'OLLAMA_KEEP_ALIVE: "24h"' not in text, (
-            f"{name}: a stale 24h keep_alive default survived"
-        )
-        assert 'OLLAMA_KEEP_ALIVE: "10m"' in text, (
-            f"{name}: OLLAMA_KEEP_ALIVE must be the 10m default"
-        )
-        assert 'OLLAMA_MAX_QUEUE: "1000"' in text, (
-            f"{name}: OLLAMA_MAX_QUEUE must be >=1000 (owner: never lower)"
-        )
+def test_no_server_side_idle_release_and_one_copy_per_model():
+    """v0.2.111: the local model server is llama-server. The Ollama-era
+    server env (``OLLAMA_KEEP_ALIVE`` 10m backstop, ``OLLAMA_MAX_QUEUE``
+    1000) is superseded by the router preset: the server's OWN idle timer is
+    off (``sleep-idle-seconds = -1`` — the background hub is the one owner of
+    unloading: the Preferences idle time and the Keep loaded list), and every
+    model runs ONE slot (one copy, one FIFO queue — llama-server queues
+    excess requests instead of answering 503 at a cap)."""
+    from vco_lib.local_model_server import preset
+
+    text = preset.PRESET_FILE.read_text("utf-8")
+    assert f"sleep-idle-seconds = {preset.SLEEP_IDLE_DISABLED}" in text
+    assert preset.SLEEP_IDLE_DISABLED == -1
+    for name in ("infrastructure/docker-compose.yml", "claude_mcp_servers/compose.yaml"):
+        compose = (_REPO_ROOT / name).read_text("utf-8")
+        assert "OLLAMA_KEEP_ALIVE" not in compose and "OLLAMA_MAX_QUEUE" not in compose, name
+        assert "local-models.ini" in compose, f"{name}: the router must read the preset"
+    sections = [s for s in text.split("\n[") if not s.startswith("*]") and "model = " in s]
+    assert sections and all("\nnp = 1\n" in s for s in sections)
 
 
 def test_canonical_env_targets_not_24h():
@@ -110,11 +110,23 @@ def test_canonical_env_targets_not_24h():
 # ── Item 2: ONE options builder, identical per model across callers ──────
 
 
+# v0.2.111 (llama.cpp P1): the load options left the request. The local model
+# server holds ONE preset per model (window = registry ``context``, pinned
+# equal to MODEL_TOKEN_LIMITS), so "one copy per model" no longer depends on
+# every caller sending identical options — but every caller must still send
+# the IDENTICAL body, built by the ONE builder: model = the registry's served
+# name, input = the text. These tests pin that for every caller.
+
+
+def _v1(n: int = 1) -> dict:
+    return {"data": [{"embedding": [0.1, 0.2], "index": i} for i in range(n)]}
+
+
 class _FakeResp:
     status_code = 200
 
     def json(self):
-        return {"embeddings": [[0.1, 0.2]]}
+        return _v1()
 
     @property
     def text(self):
@@ -125,15 +137,19 @@ def _capture_adapter_body(model: str, method: str) -> dict:
     captured: dict = {}
 
     def _fake_bounded_post(session, url, json=None, timeout=None):  # noqa: A002
+        captured["url"] = url
         captured["json"] = json
         return _FakeResp()
 
-    with mock.patch.object(ollama_mod, "bounded_post", _fake_bounded_post):
+    from vco_lib.embedding_providers import _http
+
+    with mock.patch.object(_http, "bounded_post", _fake_bounded_post):
         adapter = ollama_mod.OllamaAdapter("http://x:11435", session=mock.MagicMock())
         if method == "embed":
             adapter.embed(model, "hello")
         else:
             adapter.embed_batch(model, ["hello"])
+    assert captured["url"] == "http://x:11435/v1/embeddings"
     return captured["json"]
 
 
@@ -141,33 +157,19 @@ def test_embed_request_builder_canonical_shape():
     builder = getattr(ollama_mod, "embed_request_body", None)
     assert builder is not None, "ONE shared embed body builder must exist"
     body = builder("qwen3-embedding:0.6b", prompt="x")
-    assert body == {
-        "model": "qwen3-embedding:0.6b",
-        "prompt": "x",
-        "options": {"num_ctx": 10_240},
-        "truncate": False,
-        "keep_alive": "45m",
-    }
+    assert body == {"model": "qwen3-embedding-0.6b", "input": "x"}
     batch = builder("qwen3-embedding:0.6b", input=["x", "y"])
-    assert batch["input"] == ["x", "y"] and "prompt" not in batch
-    assert batch["options"] == {"num_ctx": 10_240}
+    assert batch == {"model": "qwen3-embedding-0.6b", "input": ["x", "y"]}
 
 
 def test_options_identity_adapter_matches_builder():
-    """For each embedding model, the canonical adapter's outgoing options
-    dict is EXACTLY the shared builder's (one runner, one load shape)."""
+    """For each embedding model, the canonical adapter's outgoing body is
+    EXACTLY the shared builder's."""
     builder = ollama_mod.embed_request_body
-    from claude_mcp_servers.weaviate_mcp.chunking import MODEL_TOKEN_LIMITS
-
     for model in _MODELS:
-        expected = builder(model, prompt="x")
-        for method in ("embed", "embed_batch"):
-            got = _capture_adapter_body(model, method)
-            assert got["options"] == expected["options"] == {
-                "num_ctx": MODEL_TOKEN_LIMITS[model]
-            }, (model, method, got)
-            assert got["keep_alive"] == expected["keep_alive"] == "45m"
-            assert got["truncate"] is False
+        assert _capture_adapter_body(model, "embed") == builder(model, input="hello")
+        # A one-item batch goes out as the single-input shape (same server answer).
+        assert _capture_adapter_body(model, "embed_batch") == builder(model, input="hello")
 
 
 # ── aiohttp fakes for the weaviate-MCP inline Ollama legs ────────────────
@@ -205,7 +207,7 @@ class _CaptureAioSession:
     def post(self, url, json=None, timeout=None):  # noqa: A002
         self._capture.append({"url": url, "json": json})
         value = (
-            _FakeAioResp({"embedding": [0.1, 0.2]})
+            _FakeAioResp(_v1())
             if self._responder is None
             else self._responder()
         )
@@ -237,8 +239,8 @@ def _fake_client_session(capture, responder=None):
 
 
 def test_options_identity_weaviate_mcp_inline_legs(monkeypatch):
-    """The three inline Ollama fallbacks in the MCP send the SAME options
-    dict as the shared builder for their models."""
+    """The three inline fallbacks in the MCP send the SAME body as the shared
+    builder for their models, to ``/v1/embeddings``."""
     import weaviate_mcp.embeddings as emb
     import weaviate_mcp.server as wserver
 
@@ -262,15 +264,13 @@ def test_options_identity_weaviate_mcp_inline_legs(monkeypatch):
         "unclemusclez/jina-embeddings-v2-base-code:latest",
     )
     for call, model in zip(captured, expected_models):
-        want = builder(model, prompt="hello")
-        assert call["json"]["options"] == want["options"], (model, call)
-        assert call["json"]["keep_alive"] == want["keep_alive"] == "45m", model
-        assert call["json"]["truncate"] is False, model
+        assert call["json"] == builder(model, input="hello"), (model, call)
+        assert call["url"].endswith("/v1/embeddings"), call
 
 
 def test_options_identity_code_embed_service_ollama_tier(monkeypatch):
-    """The code-embed service's Ollama fallback tier sends the same options
-    dict as the shared builder (and now carries keep_alive at all)."""
+    """The code-embed service's local-model tier sends the same body as the
+    shared builder, to ``/v1/embeddings``."""
     ces = importlib.import_module(
         "claude_mcp_servers.code_embedding_service.server"
     )
@@ -280,7 +280,7 @@ def test_options_identity_code_embed_service_ollama_tier(monkeypatch):
         captured.append({"url": url, "json": json})
         resp = mock.MagicMock()
         resp.status_code = 200
-        resp.json.return_value = {"embedding": [0.1, 0.2]}
+        resp.json.return_value = _v1(len(json["input"]))
         return resp
 
     # requests is imported function-local in _embed_ollama — patch the module.
@@ -289,35 +289,32 @@ def test_options_identity_code_embed_service_ollama_tier(monkeypatch):
     ces._embed_ollama(["hello"], is_query=False)
 
     builder = ollama_mod.embed_request_body
-    want = builder("unclemusclez/jina-embeddings-v2-base-code:latest", prompt="hello")
-    assert captured[0]["json"]["options"] == want["options"] == {"num_ctx": 2_048}
-    assert captured[0]["json"]["keep_alive"] == "45m"
+    want = builder("unclemusclez/jina-embeddings-v2-base-code:latest", input=["hello"])
+    assert captured[0]["json"] == want
+    assert captured[0]["url"].endswith("/v1/embeddings")
 
 
 def test_options_identity_migrate_and_search_fallbacks(monkeypatch):
-    """The migrate script's and the search CLI's legacy inline-Ollama legs
-    route through the ONE builder (keep_alive present, num_ctx from the
-    SSOT table)."""
+    """The migrate script's fallback leg goes through the canonical adapter,
+    so its body is the ONE builder's."""
     builder = ollama_mod.embed_request_body
 
     # migrate_to_new_embeddings.get_text_embedding fallback
     mig = importlib.import_module("claude_mcp_servers.scripts.migrate_to_new_embeddings")
     captured: list = []
 
-    def _fake_post(url, json=None, timeout=None):  # noqa: A002
+    def _fake_bounded_post(session, url, json=None, timeout=None):  # noqa: A002
         captured.append({"url": url, "json": json})
-        resp = mock.MagicMock()
-        resp.status_code = 200
-        resp.json.return_value = {"embedding": [0.1]}
-        return resp
+        return _FakeResp()
+
+    from vco_lib.embedding_providers import _http
 
     monkeypatch.setattr(mig, "HAS_EMBEDDING_SERVICE", False)
-    monkeypatch.setattr(mig.requests, "post", _fake_post)
+    monkeypatch.setattr(_http, "bounded_post", _fake_bounded_post)
     monkeypatch.delenv("EMBEDDING_MODEL", raising=False)
-    mig.get_text_embedding("hello")
-    want = builder("qwen3-embedding:0.6b", prompt="hello")
-    assert captured[0]["json"]["options"] == want["options"], captured
-    assert captured[0]["json"]["keep_alive"] == "45m", captured
+    assert mig.get_text_embedding("hello") == [0.1, 0.2]
+    assert captured[0]["json"] == builder("qwen3-embedding:0.6b", input="hello"), captured
+    assert captured[0]["url"].endswith("/v1/embeddings")
 
     # (search_knowledge.get_embedding's direct-Ollama leg was removed in
     # v0.2.102 W6-B2 — owner ruling 2026-10-10, no other embedding model.)

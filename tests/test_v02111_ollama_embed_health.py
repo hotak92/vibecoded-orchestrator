@@ -28,16 +28,36 @@ from vco_lib import containers as _c  # noqa: E402
 from vco_lib import embed_outage as eo  # noqa: E402
 from vco_lib import ollama_pull as op  # noqa: E402
 from vco_lib.deferral_report import DeferralReport  # noqa: E402
+from vco_lib.embedding_providers import _http as _http_mod  # noqa: E402
 from vco_lib.embedding_providers import ollama as adapter_mod  # noqa: E402
+
+
+def _v1(vectors):
+    """A local model server ``/v1/embeddings`` 200 body (v0.2.111: the
+    adapter speaks llama-server; the zero / non-finite gate is unchanged)."""
+    return {"data": [{"embedding": v, "index": i} for i, v in enumerate(vectors)]}
+
 
 BASE = "http://127.0.0.1:11435"
 QWEN = "qwen3-embedding:0.6b"
-CRASH = '{"error":"llama-server process has terminated: signal: segmentation fault (core dumped)"}'
-DRIVER = '{"error":"Failed to initialize NVML: Driver/library version mismatch"}'
+# v0.2.111 (P2, review M2): the local model server is llama-server; these are
+# its error bodies (build b13119).
+CRASH = ('{"error":{"code":500,"message":"model name=qwen3-embedding-0.6b: child process has terminated",'
+         '"type":"server_error"}}')
+# A child the router could not start (measured on b13119): a model problem.
+LOAD_FAILED = ('{"error":{"code":500,"message":"model name=qwen3-embedding-0.6b failed to load",'
+               '"type":"server_error"}}')
+DRIVER = ('{"error":{"code":500,"message":"Failed to initialize NVML: Driver/library version '
+          'mismatch","type":"server_error"}}')
+
+
+def _err(status, message, kind="server_error"):
+    return json.dumps({"error": {"code": status, "message": message, "type": kind}})
 
 
 class FakeEmbedHttp:
-    def __init__(self, status=200, text='{"embeddings": [[0.1, 0.2]]}', exc=None):
+    def __init__(self, status=200, text='{"data": [{"embedding": [0.1, 0.2], "index": 0}]}',
+                 exc=None):
         self.status = status
         self.text = text
         self.exc = exc
@@ -105,25 +125,28 @@ def _verbs(rt):
 @pytest.mark.parametrize(
     ("status", "body", "expected"),
     [
-        (200, '{"embeddings": [[0.1]]}', "ready"),
-        (200, '{"embeddings": [[0.0, 0.0]]}', "load_crashed"),
-        (200, '{"embeddings": [[NaN]]}', "load_crashed"),
-        (200, '{"embeddings": []}', "unknown"),
-        (404, '{"error":"model \'qwen3\' not found"}', "model_missing"),
-        (503, '{"error":"server busy"}', "busy"),
+        (200, '{"data": [{"embedding": [0.1], "index": 0}]}', "ready"),
+        (200, '{"data": [{"embedding": [0.0, 0.0], "index": 0}]}', "load_crashed"),
+        (200, '{"data": [{"embedding": [NaN], "index": 0}]}', "load_crashed"),
+        (200, '{"data": []}', "unknown"),
+        (400, _err(400, "model 'qwen3' not found", "invalid_request_error"), "model_missing"),
+        (503, _err(503, "Loading model", "unavailable_error"), "busy"),
         (500, CRASH, "load_crashed"),
-        (500, '{"error":"signal: killed"}', "load_crashed"),
+        (500, _err(500, "child terminated unexpectedly"), "load_crashed"),
         (500, DRIVER, "driver_mismatch"),
-        (500, '{"error":"something else"}', "unknown"),
-        # L6: a crash body that says "not found" is a crash, not a pull.
-        (500, '{"error":"llama runner process has terminated: libcuda.so.1 not found '
-              'while loading model"}', "load_crashed"),
-        (500, '{"error":"model weights not found in cache"}', "unknown"),
-        (404, "404 page not found", "unknown"),
+        (500, _err(500, "something else"), "unknown"),
+        # L6: a load failure whose text says "not found" is not a missing model; review
+        # round 2 (L1-H1): it is a model the server cannot load — never a restart.
+        (500, LOAD_FAILED, "model_unloadable"),
+        (500, _err(500, "model name=x failed to load: libcuda.so.1 not found"), "model_unloadable"),
+        (500, _err(500, "model weights not found in cache"), "unknown"),
+        (404, _err(404, "File Not Found", "not_found_error"), "unknown"),
     ],
 )
 def test_response_classification_is_pure(status, body, expected):
-    state, _why = op.classify_ollama_embed_response(status, body)
+    from vco_lib.local_model_server import health
+
+    state, _why = health.classify_embed_answer(status, body, model=QWEN)
     assert state == expected
 
 
@@ -135,10 +158,9 @@ def test_probe_makes_one_tiny_embed_with_the_shared_body():
     assert state == op.OLLAMA_READY
     assert len(http.calls) == 1
     url, body, timeout = http.calls[0]
-    assert url == BASE + "/api/embed"
-    assert body["input"] == "health"
-    assert body["model"] == QWEN
-    assert body["options"]["num_ctx"] == 10_240
+    assert url == BASE + "/v1/embeddings"
+    # The embed path's own body: the registry's served name, no Ollama options.
+    assert body == {"model": "qwen3-embedding-0.6b", "input": "health"}
     assert timeout == 123
 
 
@@ -168,7 +190,7 @@ def test_unreachable_and_cold_or_wedged_loads_are_distinguished():
         container=lambda: op.ContainerRun(exists=True, running=True, started_at=0.0),
         now=lambda: 100_000.0,
         driver_probe=lambda: False,
-        resident=lambda: {QWEN: "2026-12-10T10:00:00Z"},
+        activity=lambda: {"qwen3-embedding-0.6b": ("loading", None)},
     )
     # M1: one timeout is a strike (STALLED), never WEDGED by itself.
     assert state == op.OLLAMA_STALLED
@@ -176,10 +198,11 @@ def test_unreachable_and_cold_or_wedged_loads_are_distinguished():
 
 def test_a_timeout_while_ollama_finishes_other_work_is_busy_not_stalled():
     """M1 leave-alone: an old container serving a long queue times the probe out,
-    but /api/ps moves while the probe waits, so it is BUSY and never a strike."""
+    but the server's task counter moves while the probe waits, so it is BUSY and
+    never a strike."""
     readings = iter([
-        {"jina": "2026-12-10T10:00:00Z"},
-        {"jina": "2026-12-10T10:03:00Z"},
+        {"jina": ("loaded", ((0, 40, True),))},
+        {"jina": ("loaded", ((0, 97, True),))},
     ])
     state, why = op.ollama_embed_verdict(
         BASE,
@@ -188,10 +211,44 @@ def test_a_timeout_while_ollama_finishes_other_work_is_busy_not_stalled():
         container=lambda: op.ContainerRun(exists=True, running=True, started_at=0.0),
         now=lambda: 100_000.0,
         driver_probe=lambda: False,
-        resident=lambda: next(readings),
+        activity=lambda: next(readings),
     )
     assert state == op.OLLAMA_BUSY
     assert "serving a queue" in why
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        # The hub unloaded the idle model; the probe's own request starts the
+        # router's autoload and the load is still running when it times out.
+        ("unloaded", "loading"),
+        # The hub's Keep loaded request started the load; it finished while
+        # the probe waited.
+        ("loading", "loaded"),
+    ],
+)
+def test_a_timeout_during_a_normal_model_load_is_busy_never_a_strike(before, after):
+    """v0.2.111 (the hub owns loading and unloading): on llama-server a request
+    for a model that is not loaded WAITS for the load (measured on the pinned
+    build). A probe that times out while the model goes from unloaded to
+    loading, or from loading to loaded, saw the server make progress — BUSY,
+    never a STALLED strike, so a normal load can never lead to a restart, even
+    on an old container."""
+    readings = iter([
+        {"qwen3-embedding-0.6b": (before, None)},
+        {"qwen3-embedding-0.6b": (after, ((0, -1, False),) if after == "loaded" else None)},
+    ])
+    state, _why = op.ollama_embed_verdict(
+        BASE,
+        QWEN,
+        http=FakeEmbedHttp(exc=TimeoutError("cold load")),
+        container=lambda: op.ContainerRun(exists=True, running=True, started_at=0.0),
+        now=lambda: 100_000.0,
+        driver_probe=lambda: False,
+        activity=lambda: next(readings),
+    )
+    assert state == op.OLLAMA_BUSY
 
 
 def test_host_driver_mismatch_is_detected_without_a_container_restart_hint():
@@ -380,9 +437,12 @@ def test_running_ollama_http_500_gets_restart_not_start_only_remedy(monkeypatch)
     ("state", "required", "forbidden"),
     [
         ("driver_mismatch", "reboot the machine", "podman restart"),
-        ("model_missing", "pull", "podman start"),
-        ("busy", "Retry shortly", "podman restart"),
+        ("model_missing", "embedding_pull_plan ensure", "podman start"),
+        ("busy", "retry shortly", "podman restart"),
         ("unavailable", "podman start vco_ollama", "podman restart"),
+        ("model_unloadable", "if this model loaded before, restart the server once",
+         "podman start"),
+        ("foreign_server", "use-vco-copy --service ollama", "podman restart"),
     ],
 )
 def test_remedy_is_split_by_verdict(monkeypatch, state, required, forbidden):
@@ -396,7 +456,7 @@ def test_remedy_is_split_by_verdict(monkeypatch, state, required, forbidden):
 
 def test_adapter_http_errors_carry_status_structurally(monkeypatch):
     response = SimpleNamespace(status_code=500, text=CRASH)
-    monkeypatch.setattr(adapter_mod, "bounded_post", lambda *a, **k: response)
+    monkeypatch.setattr(_http_mod, "bounded_post", lambda *a, **k: response)
     adapter = adapter_mod.OllamaAdapter(BASE, session=adapter_mod.requests.Session())
     with pytest.raises(RuntimeError) as caught:
         adapter.embed(QWEN, "x")
@@ -416,7 +476,7 @@ class AdapterResponse:
 
 def _adapter_with_payload(monkeypatch, payload):
     monkeypatch.setattr(
-        adapter_mod, "bounded_post", lambda *a, **k: AdapterResponse(payload)
+        _http_mod, "bounded_post", lambda *a, **k: AdapterResponse(payload)
     )
     return adapter_mod.OllamaAdapter(BASE, session=adapter_mod.requests.Session())
 
@@ -433,7 +493,7 @@ def _service_with_adapter(adapter):
 
 
 def test_zero_vector_is_rejected_on_the_single_write_path(monkeypatch, caplog):
-    adapter = _adapter_with_payload(monkeypatch, {"embeddings": [[0.0, 0.0]]})
+    adapter = _adapter_with_payload(monkeypatch, _v1([[0.0, 0.0]]))
     svc = _service_with_adapter(adapter)
     with pytest.raises(adapter_mod.OllamaInvalidEmbeddingError, match="all-zero"):
         svc.embed_text("a node to store")
@@ -442,7 +502,7 @@ def test_zero_vector_is_rejected_on_the_single_write_path(monkeypatch, caplog):
 
 def test_zero_vector_is_rejected_on_the_batch_write_path(monkeypatch):
     adapter = _adapter_with_payload(
-        monkeypatch, {"embeddings": [[0.2, 0.3], [0.0, 0.0]]}
+        monkeypatch, _v1([[0.2, 0.3], [0.0, 0.0]])
     )
     with pytest.raises(adapter_mod.OllamaInvalidEmbeddingError, match="all-zero"):
         adapter.embed_batch(QWEN, ["good node", "poisoned node"])
@@ -450,13 +510,13 @@ def test_zero_vector_is_rejected_on_the_batch_write_path(monkeypatch):
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
 def test_non_finite_vector_is_rejected(monkeypatch, bad):
-    adapter = _adapter_with_payload(monkeypatch, {"embeddings": [[0.2, bad]]})
+    adapter = _adapter_with_payload(monkeypatch, _v1([[0.2, bad]]))
     with pytest.raises(adapter_mod.OllamaInvalidEmbeddingError, match="non-finite"):
         adapter.embed(QWEN, "a node to store")
 
 
 def test_normal_vector_still_passes(monkeypatch):
-    adapter = _adapter_with_payload(monkeypatch, {"embeddings": [[0.2, -0.3]]})
+    adapter = _adapter_with_payload(monkeypatch, _v1([[0.2, -0.3]]))
     assert adapter.embed(QWEN, "a normal node") == [0.2, -0.3]
 
 
@@ -466,7 +526,7 @@ def test_zero_vector_query_is_loud_load_crash_and_writes_only_a_marker(
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(eo, "_hint", lambda args: f"podman {args}")
     monkeypatch.setattr(eo, "watchdog_state", lambda _c: "watchdog running")
-    adapter = _adapter_with_payload(monkeypatch, {"embeddings": [[0.0, 0.0]]})
+    adapter = _adapter_with_payload(monkeypatch, _v1([[0.0, 0.0]]))
     svc = _service_with_adapter(adapter)
     with pytest.raises(eo.EmbeddingBackendUnavailable) as caught:
         eo.embed_query_or_raise("kg", svc, "query that must never use a zero vector")
@@ -524,7 +584,7 @@ def test_ps1_session_start_tail_really_spawns_the_probe_on_the_resolved_path(tmp
 
     hooks = REPO_ROOT / "templates" / "hooks"
     tail = _hook_tail(hooks / "ensure-containers.ps1",
-                      "# v0.2.111: /api/tags can stay green",
+                      "# v0.2.111: the model listing can stay green",
                       "if ($started -gt 0)")
     stub, env, out = _stub_probe_module(tmp_path)
     script = tmp_path / "tail.ps1"
@@ -545,7 +605,7 @@ def test_ps1_session_start_tail_really_spawns_the_probe_on_the_resolved_path(tmp
 
 def test_sh_session_start_tail_really_spawns_the_probe(tmp_path):
     tail = _hook_tail(REPO_ROOT / "templates" / "hooks" / "ensure-containers.sh",
-                      "# v0.2.111: /api/tags can stay green",
+                      "# v0.2.111: the model listing can stay green",
                       'if [ "$started" -gt 0 ]')
     stub, out = _stub_python(tmp_path)
     proc = subprocess.run(
@@ -629,18 +689,19 @@ class _Heal:
 
 
 def test_busy_queue_on_an_old_container_never_restarts(tmp_path):
-    """Leave-alone: old container + timeout while /api/ps moves → BUSY → no restart,
-    however many session starts probe it."""
+    """Leave-alone: old container + timeout while the server's tasks move → BUSY →
+    no restart, however many session starts probe it."""
     heal = _Heal(tmp_path)
-    for _ in range(op.OLLAMA_WEDGED_MIN_STRIKES + 2):
-        readings = iter([{"jina": "t0"}, {"jina": "t1"}])
+    for n in range(op.OLLAMA_WEDGED_MIN_STRIKES + 2):
+        readings = iter([{"jina": ("loaded", ((0, n, True),))},
+                         {"jina": ("loaded", ((0, n + 1, True),))}])
         verdict, _ = op.ollama_embed_verdict(
             BASE, QWEN,
             http=FakeEmbedHttp(exc=TimeoutError("long queue")),
             container=lambda: op.ContainerRun(exists=True, running=True, started_at=0.0),
             now=lambda: heal.clock,
             driver_probe=lambda: False,
-            resident=lambda: next(readings),
+            activity=lambda: next(readings),
         )
         action, _ = heal(verdict)
         assert action == "not_restartable"
@@ -719,20 +780,21 @@ class _UnloadHttp:
         self.posts = []
 
     def get_json(self, url, timeout):
-        assert url == BASE + "/api/ps"
-        return {"models": [{"name": m, "expires_at": "x"} for m in self.models]}
+        assert url == BASE + "/models"
+        return {"data": [{"id": m, "status": {"value": v}} for m, v in self.models.items()]}
 
     def post_json(self, url, payload, timeout):
         self.posts.append((url, dict(payload)))
-        return SimpleNamespace(status_code=200, text="{}")
+        return SimpleNamespace(status_code=200, text='{"success":true}')
 
 
-def test_unload_sends_the_ollama_stop_request_for_every_resident_model():
-    http = _UnloadHttp(["jina", QWEN])
-    assert op.unload_resident_ollama_models(BASE, http=http) == sorted(["jina", QWEN])
+def test_unload_asks_the_router_to_unload_every_model_holding_memory():
+    http = _UnloadHttp({"jina": "loading", "qwen": "loaded", "arctic": "unloaded",
+                        "q9": "sleeping"})
+    assert op.unload_server_models(BASE, http=http) == ["jina", "qwen"]
     assert http.posts == [
-        (BASE + "/api/generate", {"model": "jina", "keep_alive": 0}),
-        (BASE + "/api/generate", {"model": QWEN, "keep_alive": 0}),
+        (BASE + "/models/unload", {"model": "jina"}),
+        (BASE + "/models/unload", {"model": "qwen"}),
     ]
 
 

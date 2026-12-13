@@ -197,7 +197,7 @@ def emit_no_backend(install_root: Path, exc: BaseException) -> bool:
         title="Code-graph analysis skipped: no embedding backend reachable",
         detected=(
             "analyze_code_graph.py could not reach any configured embedding "
-            f"backend (CodeEmbed / Ollama / OpenAI). Error: {exc}"
+            f"backend (CodeEmbed / the local model server / OpenAI). Error: {exc}"
         ),
         why_deferred=(
             "Soft-fail policy: install must never block on transient service "
@@ -235,7 +235,7 @@ def _service_hint(slot: str) -> tuple[str, str]:
     from vco_lib.embed_outage import ollama_remedy
 
     return (
-        "Ollama (vco_ollama container on port 11435)",
+        "the local model server (vco_ollama container on port 11435)",
         ollama_remedy("the configured model"),
     )
 

@@ -189,8 +189,13 @@ class ServiceWorld:
                 return {}
             if path == "/v1/schema":
                 return {"classes": [{"class": c} for c in self.visible_classes]}
-        if self.service == "ollama" and path == "/api/tags":
-            return {"models": [{"name": m} for m in self.visible_models]}
+        if self.service == "ollama" and path == "/v1/models":
+            # v0.2.111: the local model server's router listing — a model it
+            # can read carries its context_length.
+            from vco_lib.local_model_server.registry import served_name
+
+            return {"data": [{"id": served_name(m), "owned_by": "llamacpp", "context_length": 8192}
+                             for m in self.visible_models]}
         return None
 
     def tcp_open(self, _host: str, port: int, _timeout: float) -> bool:

@@ -673,7 +673,7 @@ async fn probe_http(url: String) -> Option<String> {
 ///
 /// Probes the three default endpoints in parallel:
 ///   - http://localhost:8081/v1/meta                (Weaviate)
-///   - http://localhost:11435/api/tags             (Ollama)
+///   - http://localhost:11435/v1/models            (the local model server)
 ///   - http://localhost:11440/health               (code_embed)
 ///
 /// Weaviate endpoint note (v0.2.53 NEW-4 correction): `install.py`'s
@@ -8812,7 +8812,7 @@ mod tests {
         ))
         .unwrap();
         let (_w, o, _c) = detect_probe_urls();
-        assert_eq!(o, "http://gpu.lan:11434/api/tags");
+        assert_eq!(o, "http://gpu.lan:11434/v1/models");
     }
 
     // ── v0.2.60 Piece 5: min_upgradable_from version floor ──────────────

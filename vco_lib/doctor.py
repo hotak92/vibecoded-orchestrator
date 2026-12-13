@@ -118,9 +118,10 @@ install.py's re-probe pass runs — and one of those may poll the local hub's
 ``/api/v1/health`` on the resolved port. Loopback-only, sub-second, and the
 same verdict install.py would have reached; noted here so the "exactly one"
 sentence above stays about the DOCTOR's own probes, which it still is.
-Likewise ``local_summary_model`` (v0.2.106) asks the machine's own Ollama
-``/api/tags`` (the ``service_endpoints`` URL, bounded at 5 s, read-only)
-whether the summary model is downloaded — a local service, not the wire,
+Likewise ``local_summary_model`` (v0.2.106) asks the machine's own local
+model server's ``/v1/models`` (v0.2.111; the ``service_endpoints`` URL,
+bounded at 5 s, read-only) whether the summary model is downloaded, and
+whether that server is a foreign one (an adopted Ollama) — a local service, not the wire,
 behind the ``local_summary_status`` seam.
 """
 from __future__ import annotations

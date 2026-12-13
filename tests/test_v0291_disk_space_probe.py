@@ -89,6 +89,10 @@ def _hermetic_resolvers() -> doctor.DoctorResolvers:
         },
         mcp_entries=dict,
         pin_rows=list,
+        # v0.2.111 review round 2: the local-summary probe asks the machine's
+        # local model server (and reports a foreign one as a problem) — never
+        # the real one from a hermetic test.
+        local_summary_status=lambda: None,
     )
 
 

@@ -35,7 +35,7 @@
 
 services:
   ollama:
-    image: docker.io/ollama/ollama:0.40.5-rocm
+    image: ghcr.io/ggml-org/llama.cpp:server-rocm@sha256:d7040f60a566068c334a51eda2dacf7942ebd5f807f6fd4cc43930d9bef60aa7
     devices:
       - /dev/kfd
       - /dev/dri
@@ -47,6 +47,6 @@ services:
       - keep-groups
 
   # code_embed has no ROCm build path today (CodeSage runs on CUDA or
-  # CPU only). AMD users get the Ollama-based code embedding fallback
+  # CPU only). AMD users get the local-model-server code embedding fallback
   # (jina-v2-base-code) automatically when install.py picks the "cpu"
   # embedding profile.

@@ -286,8 +286,9 @@ class RocmOverlayShipsTests(unittest.TestCase):
             provider = cp.ComposeProvider(
                 "standalone", engine, (), "podman" if stem == "podman-compose" else "docker",
                 "podman")
-            self.assertEqual(cp.overlay_candidates(provider, "amd"),
-                             (f"{stem}.rocm.yml", f"{stem}.amd-rocm.yml"))
+            # v0.2.111: on a ROCm host the Vulkan overlay is the last resort.
+            self.assertEqual(cp.overlay_candidates(provider, "amd", amd_backend="rocm"),
+                             (f"{stem}.rocm.yml", f"{stem}.amd-rocm.yml", f"{stem}.vulkan.yml"))
 
 
 if __name__ == "__main__":

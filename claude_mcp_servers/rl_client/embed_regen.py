@@ -16,7 +16,8 @@ Reuses the EXISTING primitives — does NOT write a new embedder or chunker:
   * the embed call routed through the SAME ``EmbeddingService.embed_text`` the
     answer chunks use (guaranteeing the regenerated vector lives in the active
     model's space — the F-D cross-model invariant holds by construction), which
-    itself wraps ``vco_lib/embedding_providers/ollama.py``'s ``/api/embed``.
+    itself wraps ``vco_lib/embedding_providers/ollama.py`` (the local model
+    server's ``/v1/embeddings`` since v0.2.111).
 
 Imported by ``weaviate_mcp.server._rl_regenerate_node_vector`` (the MCP +
 hook enrich path both route through it) so there is exactly one copy of this

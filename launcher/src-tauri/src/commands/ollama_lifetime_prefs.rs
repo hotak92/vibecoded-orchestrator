@@ -1,27 +1,39 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 VibeCoded Tools
 //! v0.2.106 (owner ruling 2026-11-11) — the GUI side of "the hub manages how
-//! long Ollama keeps a model loaded".
+//! long the local model server keeps a model loaded"; v0.2.111 (llama.cpp)
+//! adds which models it keeps loaded for good.
 //!
 //! * Preferences → **Ollama model unloading**: one machine-wide idle time in
-//!   `app_state[ollama.idle_unload]`. The hub
+//!   `app_state[ollama.idle_unload]`, or `never`. The hub
 //!   (`vct_hub::ollama_lifetime`) reads it on every check (every 5–30 s), so
 //!   a change takes effect on the hub's next check — no project refresh, no
-//!   MCP restart: VCO's callers send the same keep_alive whatever the setting.
-//! * Services → **Ollama models**: the hub's list of loaded models (size,
-//!   RAM/VRAM, who holds each one, when the hub will unload it) and its
-//!   "Unload now" route. Both go through the hub, never to Ollama directly,
-//!   so the list and the unloader share one tracker.
+//!   MCP restart.
+//! * Preferences → **Keep loaded**: the models the hub never unloads for
+//!   being idle and loads once the server is up, in
+//!   `app_state[local_models.keep_loaded]` (VCO model ids). The hub reads it
+//!   on every check too. `VCO_OLLAMA_KEEP_ALIVE` is retired (it used to be
+//!   the way to keep a model loaded for good): the server's own idle timer is
+//!   off and no caller sends a keep-alive any more, so the list is the one
+//!   home of that choice.
+//! * Services → **Ollama models**: the hub's list of loaded models (who
+//!   holds each one, when the hub will unload it) and its "Unload now"
+//!   route. Both go through the hub, never to the server directly, so the
+//!   list and the unloader share one tracker.
 //!
-//! The parser, the bounds and the key live in
-//! `vct_launcher_core::services::ollama_lifetime` — the hub resolves with the
-//! same code, so a value this command accepts is one the hub honours.
+//! The parser, the bounds, the keys and the model table live in
+//! `vct_launcher_core::services::ollama_lifetime` and
+//! `vct_launcher_core::services::local_models_keep_loaded` — the hub resolves
+//! with the same code, so a value these commands accept is one the hub
+//! honours.
 
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{command, State};
 
 use crate::db::Db;
+use vct_launcher_core::services::local_models_keep_loaded as keep;
+use vct_launcher_core::services::local_models_keep_loaded::RegistryModel;
 use vct_launcher_core::services::ollama_lifetime as lt;
 
 /// What the Preferences field shows.
@@ -29,45 +41,34 @@ use vct_launcher_core::services::ollama_lifetime as lt;
 pub struct OllamaIdleState {
     /// The stored value (`None` = no row: the default applies).
     pub stored: Option<String>,
-    /// The idle time the hub uses, e.g. `"10m"` (`"0"` = as soon as idle).
+    /// The idle time the hub uses, e.g. `"10m"` (`"0"` = as soon as idle),
+    /// or `"never"`: it unloads nothing for being idle.
     pub effective: String,
-    pub effective_secs: u64,
+    /// [`Self::effective`] in seconds; `None` when it is `"never"`.
+    pub effective_secs: Option<u64>,
     /// A stored value the hub cannot honour (hand-edited row): the default
     /// applies and the GUI says so.
     pub stored_invalid: bool,
     pub default_idle: String,
     pub max_idle: String,
-    /// The keep_alive VCO's callers send — how long a model stays loaded on
-    /// its own if the hub is not running.
-    pub caller_keep_alive: String,
-    /// `VCO_OLLAMA_KEEP_ALIVE` as this launcher's environment holds it
-    /// (`None` when unset). Processes that inherit it send that keep_alive
-    /// instead, and the hub leaves those models to Ollama's own timer.
-    pub env_override: Option<String>,
 }
 
-fn state_from(db: &Db, env_override: Option<String>) -> OllamaIdleState {
+fn state_from(db: &Db) -> OllamaIdleState {
     let idle = lt::idle_from_db(db);
     let table = lt::table();
     OllamaIdleState {
         stored: idle.stored.clone(),
-        effective: lt::format_secs(idle.secs),
+        effective: lt::format_idle(idle.secs),
         effective_secs: idle.secs,
         stored_invalid: idle.stored_invalid,
         default_idle: lt::format_secs(table.default_idle_secs),
         max_idle: lt::format_secs(table.max_idle_secs),
-        caller_keep_alive: lt::format_secs(table.caller_keep_alive_secs),
-        env_override,
     }
-}
-
-fn launcher_env_override() -> Option<String> {
-    std::env::var(lt::CALLER_OVERRIDE_ENV).ok()
 }
 
 /// Free-function core of [`get_ollama_idle_unload`].
 pub fn ollama_idle_state(db: &Db) -> OllamaIdleState {
-    state_from(db, launcher_env_override())
+    state_from(db)
 }
 
 /// Validate and store the idle time (`None` = back to the default).
@@ -86,6 +87,45 @@ pub fn set_ollama_idle_with_db(db: &Db, value: Option<&str>) -> Result<OllamaIdl
     Ok(ollama_idle_state(db))
 }
 
+/// What the Preferences **Keep loaded** control shows.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct KeepLoadedState {
+    /// The models on the list, as VCO names them (model ids), sorted.
+    pub models: Vec<String>,
+    /// Every model VCO's local model server serves — the control's options.
+    pub registry: Vec<RegistryModel>,
+    /// Stored ids the model table does not list: ignored by the hub.
+    pub unknown: Vec<String>,
+    /// The stored value is not a list of model ids (hand-edited row): the
+    /// list is empty and the GUI says so.
+    pub stored_invalid: bool,
+}
+
+fn keep_loaded_from(setting: keep::KeepLoadedSetting) -> KeepLoadedState {
+    KeepLoadedState {
+        models: setting.models,
+        registry: keep::registry().to_vec(),
+        unknown: setting.unknown,
+        stored_invalid: setting.stored_invalid,
+    }
+}
+
+/// Free-function core of [`get_local_models_keep_loaded`].
+pub fn local_models_keep_loaded_state(db: &Db) -> KeepLoadedState {
+    keep_loaded_from(keep::from_db(db))
+}
+
+/// Validate and store the Keep loaded list (`None` or empty = clear it).
+/// Refuses an id the hub could not honour rather than storing one the hub
+/// would silently ignore.
+pub fn set_local_models_keep_loaded_with_db(
+    db: &Db,
+    models: Option<&[String]>,
+) -> Result<KeepLoadedState, String> {
+    keep::set(db, models)?;
+    Ok(local_models_keep_loaded_state(db))
+}
+
 #[command]
 pub async fn get_ollama_idle_unload(db: State<'_, Db>) -> Result<OllamaIdleState, String> {
     Ok(ollama_idle_state(&db))
@@ -98,6 +138,22 @@ pub async fn set_ollama_idle_unload(
     db: State<'_, Db>,
 ) -> Result<OllamaIdleState, String> {
     set_ollama_idle_with_db(&db, value.as_deref())
+}
+
+/// The Keep loaded list and the models that can be on it (hub route:
+/// nothing — the list is `app_state`, which the hub reads on every check).
+#[command]
+pub async fn get_local_models_keep_loaded(db: State<'_, Db>) -> Result<KeepLoadedState, String> {
+    Ok(local_models_keep_loaded_state(&db))
+}
+
+/// `models` `null` or empty = keep nothing loaded for good.
+#[command]
+pub async fn set_local_models_keep_loaded(
+    models: Option<Vec<String>>,
+    db: State<'_, Db>,
+) -> Result<KeepLoadedState, String> {
+    set_local_models_keep_loaded_with_db(&db, models.as_deref())
 }
 
 /// The hub's list of loaded Ollama models (`GET /api/v1/ollama/models`).
@@ -127,12 +183,12 @@ mod tests {
     #[test]
     fn unset_reports_the_default() {
         let db = Db::open_in_memory().unwrap();
-        let st = state_from(&db, None);
+        let st = state_from(&db);
         assert_eq!(st.stored, None);
         assert_eq!(st.effective, "10m");
+        assert_eq!(st.effective_secs, Some(600));
         assert_eq!(st.default_idle, "10m");
         assert_eq!(st.max_idle, "30m");
-        assert_eq!(st.caller_keep_alive, "45m");
     }
 
     /// Round trip: what the command stores is what the hub resolves.
@@ -141,10 +197,30 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let st = set_ollama_idle_with_db(&db, Some(" 120 ")).unwrap();
         assert_eq!(st.stored.as_deref(), Some("2m"), "stored normalised");
-        assert_eq!(st.effective_secs, 120);
-        assert_eq!(lt::idle_from_db(&db).secs, 120, "the hub reads the same value");
+        assert_eq!(st.effective_secs, Some(120));
+        assert_eq!(lt::idle_from_db(&db).secs, Some(120), "the hub reads the same value");
         let st = set_ollama_idle_with_db(&db, Some("0")).unwrap();
         assert_eq!(st.effective, "0");
+    }
+
+    /// "never" is a choice the field offers: stored as `never`, and the hub
+    /// does not fall back to the default for it.
+    #[test]
+    fn never_round_trips_through_the_hub_resolver() {
+        let db = Db::open_in_memory().unwrap();
+        let st = set_ollama_idle_with_db(&db, Some(" never ")).unwrap();
+        assert_eq!(st.stored.as_deref(), Some("never"));
+        let hub = lt::idle_from_db(&db);
+        assert!(!hub.stored_invalid, "the hub must not fall back to the default for never");
+    }
+
+    /// What "never" means to the hub: no idle time at all.
+    #[test]
+    fn never_means_no_idle_time() {
+        let db = Db::open_in_memory().unwrap();
+        let st = set_ollama_idle_with_db(&db, Some(" never ")).unwrap();
+        assert_eq!((st.effective.as_str(), st.effective_secs), ("never", None));
+        assert!(lt::idle_from_db(&db).secs.is_none());
     }
 
     #[test]
@@ -154,7 +230,7 @@ mod tests {
         for bad in ["-1", "forever", "31m", "1.5m"] {
             assert!(set_ollama_idle_with_db(&db, Some(bad)).is_err(), "{bad}");
         }
-        assert_eq!(lt::idle_from_db(&db).secs, 300);
+        assert_eq!(lt::idle_from_db(&db).secs, Some(300));
     }
 
     #[test]
@@ -162,7 +238,7 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         set_ollama_idle_with_db(&db, Some("30m")).unwrap();
         let st = set_ollama_idle_with_db(&db, None).unwrap();
-        assert_eq!((st.stored, st.effective_secs), (None, 600));
+        assert_eq!((st.stored.clone(), st.effective_secs), (None, Some(600)));
         let st = set_ollama_idle_with_db(&db, Some("  ")).unwrap();
         assert_eq!(st.stored, None);
     }
@@ -170,15 +246,72 @@ mod tests {
     #[test]
     fn a_hand_edited_row_is_flagged_not_honoured() {
         let db = Db::open_in_memory().unwrap();
-        db.app_state_set(lt::IDLE_APP_STATE_KEY, "never").unwrap();
-        let st = state_from(&db, None);
+        db.app_state_set(lt::IDLE_APP_STATE_KEY, "sometime").unwrap();
+        let st = state_from(&db);
         assert!(st.stored_invalid);
-        assert_eq!(st.effective_secs, 600);
+        assert_eq!(st.effective_secs, Some(600));
+    }
+
+    const QWEN: &str = "qwen3-embedding:0.6b";
+    const JINA: &str = "unclemusclez/jina-embeddings-v2-base-code:latest";
+
+    #[test]
+    fn an_empty_list_offers_every_served_model() {
+        let db = Db::open_in_memory().unwrap();
+        let st = local_models_keep_loaded_state(&db);
+        assert!(st.models.is_empty() && st.unknown.is_empty() && !st.stored_invalid);
+        let ids: Vec<&str> = st.registry.iter().map(|m| m.id.as_str()).collect();
+        assert!(ids.contains(&QWEN) && ids.contains(&JINA) && ids.contains(&"qwen3.5:9b"), "{ids:?}");
+    }
+
+    /// Round trip: what the command stores is the list the hub reads, by
+    /// VCO id, and the hub reaches the router by the served name.
+    #[test]
+    fn the_list_round_trips_through_the_hub_reader() {
+        let db = Db::open_in_memory().unwrap();
+        let st = set_local_models_keep_loaded_with_db(&db, Some(&[JINA.to_string(), QWEN.to_string(), JINA.to_string()])).unwrap();
+        assert_eq!(st.models, vec![QWEN.to_string(), JINA.to_string()], "sorted, without repeats");
+        assert_eq!(keep::from_db(&db).served_names(), vec!["jina-embeddings-v2-base-code".to_string(), "qwen3-embedding-0.6b".to_string()]);
+        let cleared = set_local_models_keep_loaded_with_db(&db, None).unwrap();
+        assert!(cleared.models.is_empty());
+        assert!(db.app_state_get(keep::APP_STATE_KEY).unwrap().is_none(), "clearing removes the row");
+        set_local_models_keep_loaded_with_db(&db, Some(&[QWEN.to_string()])).unwrap();
+        set_local_models_keep_loaded_with_db(&db, Some(&[])).unwrap();
+        assert!(db.app_state_get(keep::APP_STATE_KEY).unwrap().is_none(), "an empty list removes the row");
     }
 
     #[test]
-    fn the_env_override_is_reported() {
+    fn a_list_the_hub_could_not_honour_is_refused_and_leaves_the_row_alone() {
         let db = Db::open_in_memory().unwrap();
-        assert_eq!(state_from(&db, Some("-1".into())).env_override.as_deref(), Some("-1"));
+        set_local_models_keep_loaded_with_db(&db, Some(&[QWEN.to_string()])).unwrap();
+        let unknown = set_local_models_keep_loaded_with_db(&db, Some(&["no-such-model".into()])).unwrap_err();
+        assert!(unknown.contains("not a model"), "{unknown}");
+        let arctic = set_local_models_keep_loaded_with_db(&db, Some(&["snowflake-arctic-embed2:latest".into()])).unwrap_err();
+        assert!(arctic.contains("cannot be loaded"), "{arctic}");
+        assert_eq!(keep::from_db(&db).models, vec![QWEN.to_string()]);
+    }
+
+    /// A row a release removed from the table (or a hand-edited one) is
+    /// reported, not silently dropped.
+    #[test]
+    fn an_id_the_table_does_not_list_is_reported_as_unknown() {
+        let db = Db::open_in_memory().unwrap();
+        db.app_state_set(keep::APP_STATE_KEY, &format!("[\"{QWEN}\",\"gone-model\"]")).unwrap();
+        let st = local_models_keep_loaded_state(&db);
+        assert_eq!(st.models, vec![QWEN.to_string()]);
+        assert_eq!(st.unknown, vec!["gone-model".to_string()]);
+        assert!(!st.stored_invalid);
+        db.app_state_set(keep::APP_STATE_KEY, "not a list").unwrap();
+        let bad = local_models_keep_loaded_state(&db);
+        assert!(bad.stored_invalid && bad.models.is_empty());
+    }
+
+    /// The field must be able to offer every model the table says the pinned
+    /// build can load, and to grey out the one it cannot.
+    #[test]
+    fn the_options_say_which_model_the_build_cannot_load() {
+        let rows = keep::registry();
+        assert!(rows.iter().any(|m| !m.loads_on_pinned_build), "the table records one such row");
+        assert!(rows.iter().filter(|m| m.loads_on_pinned_build).count() >= 2);
     }
 }

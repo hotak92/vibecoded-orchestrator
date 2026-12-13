@@ -112,50 +112,19 @@ NEW_KG_VECTOR = "qwen3_embed"
 NEW_CODE_VECTOR = "codesage_embed"
 
 
-def _fallback_num_ctx(model: str) -> int:
-    """``num_ctx`` for the legacy inline-Ollama legs (v0.2.92 R40, m-R5-4).
+def _fallback_embed(model: str, text: str, *, timeout: float) -> list[float]:
+    """One embed on the inline fallback legs (v0.2.111).
 
-    Routed through the ONE resolver
-    (``vco_lib.embedding_providers.ollama._num_ctx_for_model`` — the same
-    SSOT the canonical adapter uses, which reads
-    ``chunking.MODEL_TOKEN_LIMITS``) instead of a hardcoded 8192. This
-    script re-embeds a whole corpus when the user switches models, so a
-    hard 8192 on a model whose window is larger (qwen3: 10 240) silently
-    truncated tails on every chunk between 8 192 and 10 240 tokens.
-
-    Soft-fail: when ``vco_lib`` isn't importable at all (the half-install
-    case that also sets ``HAS_EMBEDDING_SERVICE = False``), fall back to
-    the pre-v0.2.47 conservative 8192 rather than refusing to run.
+    Goes through the canonical adapter (``OllamaAdapter`` — the local model
+    server's ``/v1/embeddings``), so this script never keeps a second copy of
+    the wire. Without ``vco_lib`` there is no local-model client at all: the
+    import error propagates to the caller's handler (a broken install,
+    reported — never a hand-built body for another server's API).
     """
-    try:
-        from vco_lib.embedding_providers.ollama import _num_ctx_for_model
-        return int(_num_ctx_for_model(model))
-    except Exception:
-        return 8_192
+    from vco_lib.embedding_providers.ollama import OllamaAdapter
 
-
-def _fallback_embed_request_body(model: str, prompt: str) -> dict:
-    """Body for the legacy inline-Ollama legs (v0.2.102 W4-E).
-
-    Routed through the ONE shared builder
-    (``vco_lib.embedding_providers.ollama.embed_request_body``) so this
-    script sends the IDENTICAL load options per model as every other VCO
-    caller (one runner, never a second copy) and carries the shared
-    keep_alive policy. Soft-fail: without vco_lib (the half-install case
-    that also sets ``HAS_EMBEDDING_SERVICE = False``) keep the pre-W4-E
-    conservative shape (explicit SSOT-or-8192 num_ctx, truncate=False, no
-    keep_alive) rather than refusing to run.
-    """
-    try:
-        from vco_lib.embedding_providers.ollama import embed_request_body
-        return embed_request_body(model, prompt=prompt)
-    except Exception:
-        return {
-            "model": model,
-            "prompt": prompt,
-            "options": {"num_ctx": _fallback_num_ctx(model)},
-            "truncate": False,
-        }
+    with requests.Session() as session:
+        return OllamaAdapter(OLLAMA_URL, session, timeout=timeout).embed(model, text)
 
 
 def _active_kg_slot() -> str:
@@ -258,20 +227,10 @@ def get_text_embedding(text: str) -> list[float] | None:
             logger.warning("EmbeddingService unavailable for text embed: %s", e)
         except Exception as e:
             logger.warning("EmbeddingService text embed failed (%s); falling back to inline Ollama", e)
-    # Legacy fallback: direct Ollama call.
+    # Fallback: a direct call to the local model server through the adapter.
     fallback_model = os.getenv("EMBEDDING_MODEL", "qwen3-embedding:0.6b")
     try:
-        resp = requests.post(
-            f"{OLLAMA_URL}/api/embeddings",
-            # v0.2.102 W4-E: ONE shared body builder — identical load options
-            # per model as the canonical adapter (see _fallback_embed_request_body).
-            json=_fallback_embed_request_body(fallback_model, text),
-            timeout=60,
-        )
-        if resp.status_code == 200:
-            return resp.json()["embedding"]
-        logger.warning("Text embedding failed: HTTP %s", resp.status_code)
-        return None
+        return _fallback_embed(fallback_model, text, timeout=60)
     except Exception as e:
         logger.warning("Text embedding error: %s", e)
         return None
@@ -555,17 +514,10 @@ def main():
         # Legacy fallback (pre-v0.2.18 path).
         embedding_model_for_probe = os.getenv("EMBEDDING_MODEL", "qwen3-embedding:0.6b")
         try:
-            resp = requests.post(
-                f"{OLLAMA_URL}/api/embeddings",
-                # v0.2.102 W4-E: ONE shared body builder (see
-                # _fallback_embed_request_body) — identical load options per model.
-                json=_fallback_embed_request_body(embedding_model_for_probe, "test"),
-                timeout=10,
-            )
-            assert resp.status_code == 200, f"Ollama embedding failed: {resp.status_code}"
-            logger.info("Ollama (%s) reachable", embedding_model_for_probe)
+            _fallback_embed(embedding_model_for_probe, "test", timeout=10)
+            logger.info("Local model server (%s) reachable", embedding_model_for_probe)
         except Exception as e:
-            logger.error("Ollama not reachable: %s", e)
+            logger.error("Local model server not reachable: %s", e)
             sys.exit(1)
 
         try:

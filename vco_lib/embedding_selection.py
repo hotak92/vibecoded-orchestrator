@@ -384,8 +384,8 @@ SUMMARY_GPU_TIER_MODELS: tuple = (_SUMMARY_BACKEND_QWEN35_9B, _SUMMARY_BACKEND_Q
 #: cores >= SUMMARY_CPU_MIN_CORES).
 SUMMARY_CPU_TIER_MODEL = _SUMMARY_BACKEND_GEMMA
 
-#: Nominal on-disk size (MiB) of each tier model as Ollama reports it in
-#: ``/api/tags`` ``size`` — the sum of the model's blobs (weights + vision
+#: Nominal on-disk size (MiB) of each tier model as Ollama reported it in
+#: ``/api/tags`` ``size`` (the Ollama-era record these sizes were taken from) — the sum of the model's blobs (weights + vision
 #: projector + draft), which is exactly what the runtime floor is sized from.
 #: Taken from the Ollama registry manifests of the tags install pulls
 #: (2026-10-15) and, where a local copy existed, the larger of the two:

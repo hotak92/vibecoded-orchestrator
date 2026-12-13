@@ -1,42 +1,64 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 VibeCoded Tools
-//! The hub owns how long Ollama keeps a model loaded (v0.2.106, owner ruling
-//! 2026-11-11: "the hub manages unloading").
+//! The hub owns how long the local model server keeps a model loaded
+//! (v0.2.106, owner ruling 2026-11-11: "the hub manages unloading"; ported to
+//! llama.cpp's `llama-server` router in v0.2.111, review round 2 L1-H2).
 //!
 //! ## Mechanism
 //!
-//! * **Callers do not own the timer.** Every VCO request to Ollama carries the
-//!   same `keep_alive` (`caller_keep_alive` in `vco_lib/ollama_model_lifetime.toml`,
-//!   45 min) — longer than any idle time the hub accepts (30 min at most), so
-//!   Ollama never unloads first while the hub runs, and short enough that a
-//!   model still unloads on its own when the hub is down (fail-safe).
+//! * **The hub is the only one that unloads for idleness.** The router preset
+//!   turns the server's own timer off (`sleep-idle-seconds = -1`). Measured
+//!   on build b13119 (2026-12-13): that timer runs in each model's child
+//!   whatever the hub does, and when it fires the child releases its weights
+//!   (about 2 GB of VRAM for the KG embedder) — it would unload a model the
+//!   user put on the Keep loaded list, or any model with "Never" picked. While
+//!   the hub is not running, nothing unloads a model.
 //! * **The hub decides.** Every few seconds (a quarter of the idle time,
-//!   5–30 s) this task reads Ollama's `GET /api/ps`. Ollama sets a model's
-//!   `expires_at` to "end of the last request + that request's keep_alive"
-//!   each time a request finishes (observed read-only on this machine:
-//!   `expires_at` ≈ now + the 10 m the callers sent seconds before), so a
-//!   change of `expires_at` between two reads means the model was used, and
-//!   `expires_at − caller_keep_alive` is the moment it was last used. When
-//!   that is longer ago than the idle time from Preferences
-//!   (`app_state[ollama.idle_unload]`, 10 min when unset), the hub unloads the
-//!   model the way `ollama stop` does — `POST /api/generate` with the model
-//!   and `keep_alive: 0`, no prompt — and logs it.
-//! * **A model someone else pinned is left alone.** When the `expires_at` a
-//!   request left behind does not match the callers' keep_alive, the request
-//!   carried another value: a user's own `VCO_OLLAMA_KEEP_ALIVE`, or a client
-//!   that is not VCO. That model is shown as held by its caller and Ollama's
-//!   own timer applies — the explicit override wins over the hub.
-//! * **Reading never loads.** `/api/ps` lists what is resident; it loads
-//!   nothing. The service probes (`/api/tags`,
-//!   `vct_launcher_core::services::service_status::health_path`) do not load
-//!   a model either.
+//!   5–30 s; every 30 s when the idle time is "never") this task reads the
+//!   router's `GET /models`: a model whose status is `loaded` or `loading`
+//!   holds memory. For a `loaded` model it also reads `GET /slots?model=<name>`:
+//!   each slot's `id_task` and `is_processing`. A task id that changed between
+//!   two readings means the model served a request; a slot processing, or a
+//!   model still loading, is busy. When no request used a model for the idle
+//!   time from Preferences (`app_state[ollama.idle_unload]`, 10 min when
+//!   unset; `never` = never) the hub unloads it with `POST /models/unload`
+//!   and logs it.
+//! * **The Keep loaded list wins.** A model on
+//!   `app_state[local_models.keep_loaded]` (Preferences → Keep loaded; VCO
+//!   model ids, mapped to the router's names through VCO's model table —
+//!   `vct_launcher_core::services::local_models_keep_loaded`) is never
+//!   unloaded for being idle, and is asked to load (`POST /models/load`) ONCE
+//!   each time the server comes up, so it is really resident (a listed model
+//!   the hub finds already resident counts as that one load). One request:
+//!   the router also unloads on its own when a new model needs a slot
+//!   (`--models-max`, its idle LRU goes first — measured), and asking again
+//!   would only make two models evict each other. "Unload now" (Services)
+//!   is the user's own request and is honoured: the model then stays unloaded
+//!   until the server or the hub restarts.
+//! * **A load that fails is said once.** The router records a failed start as
+//!   `status.failed`; the hub logs it and shows it (Services), and does not
+//!   ask again until the server comes back up.
+//! * **Reading never loads.** `/models` lists what the router knows; `/slots`
+//!   is asked ONLY of a `loaded` model (for any other status the router would
+//!   load the model to answer). The service probes (`/v1/models`,
+//!   `vct_launcher_core::services::service_status::health_path`) load nothing.
+//! * **No evidence, no unload.** A loaded model whose slots cannot be read is
+//!   counted as used now: the hub never unloads what it cannot see is idle.
+//! * **The heal request is independent.** The query-path heal marker is
+//!   handed to the Python health CLI on every tick, whatever the model reading
+//!   says — an unreachable or unreadable server is exactly when it matters.
+//!
+//! * **A restart needs positive evidence.** The hub takes the server as
+//!   restarted — every model unloaded, each listed model asked to load once
+//!   more — only after a reading found nothing listening (the connection
+//!   refused, reset or closed before any answer). A reading that timed out
+//!   (a busy server) or answered an error is not a restart: the models the
+//!   user unloaded by hand, or the router evicted, stay as they are.
 //!
 //! What it cannot see: a single request that runs longer than the idle time
-//! (Ollama refreshes `expires_at` when a request finishes). Unloading then
-//! does not break the request — Ollama unloads the model after it finishes —
-//! but the next request reloads it (about 2 s). A model whose `expires_at`
-//! has already passed while it is still listed is treated as busy, never
-//! idle.
+//! with no other slot activity is seen as busy (`is_processing`), never idle;
+//! and a server restart shorter than one poll interval (5–30 s) — the listed
+//! models are then loaded by their first request, and are never unloaded.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -55,52 +77,99 @@ use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use vct_launcher_core::process::CommandExt as _;
+use vct_launcher_core::services::local_models_keep_loaded as keep;
 use vct_launcher_core::services::ollama_lifetime as lt;
 use vct_launcher_core::services::service_endpoints;
 
 use super::modules_api::LauncherDbHandle;
 use crate::http_error::error_response;
 
-/// Tolerance when matching an `expires_at` against the callers' keep_alive
-/// (clock skew between host and container, request duration).
-pub const CLASSIFY_SLACK_MS: i64 = 120_000;
-/// An `expires_at` this far in the past, on a model still listed, means a
-/// request is still running (Ollama refreshes it only when one finishes).
-pub const BUSY_PAST_MS: i64 = 5_000;
-/// After asking Ollama to unload a model, wait this long before asking again.
+/// After asking the server to unload a model, wait this long before asking again.
 pub const UNLOAD_RETRY_MS: i64 = 60_000;
 pub const MIN_POLL_SECS: u64 = 5;
 pub const MAX_POLL_SECS: u64 = 30;
 const RECENT_UNLOADS_CAP: usize = 20;
-const PS_TIMEOUT: Duration = Duration::from_secs(5);
+const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 const UNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
+const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How often the hub reads `/api/ps` for a given idle time.
+// llama-server router routes (build b13119). The model listing and the unload
+// MUST MATCH `vco_lib/local_model_server/llamacpp.py` `MODELS_PATH` and
+// `vco_lib/local_model_server/health.py` `SLOTS_PATH` / `UNLOAD_PATH`.
+const MODELS_PATH: &str = "/models";
+const SLOTS_PATH: &str = "/slots";
+const UNLOAD_PATH: &str = "/models/unload";
+const LOAD_PATH: &str = "/models/load";
+/// The router's statuses for a model that holds, or is taking, memory.
+const STATUS_LOADED: &str = "loaded";
+const STATUS_LOADING: &str = "loading";
+
+/// How often the hub reads the model listing for a given idle time.
 pub fn poll_secs(idle_secs: u64) -> u64 {
     (idle_secs / 4).clamp(MIN_POLL_SECS, MAX_POLL_SECS)
 }
 
-// ─── Ollama wire shapes ─────────────────────────────────────────────────
+/// The poll interval for an idle setting: a quarter of the idle time; the
+/// maximum when the hub never unloads (it still loads the Keep loaded models
+/// and refreshes the Services card).
+pub fn poll_for(idle: &lt::IdleSetting) -> u64 {
+    idle.secs.map(poll_secs).unwrap_or(MAX_POLL_SECS)
+}
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-pub struct PsModel {
+// ─── Router wire shapes ─────────────────────────────────────────────────
+
+/// One slot's progress evidence: `(slot id, id_task, is_processing)`.
+pub type SlotSig = (i64, i64, bool);
+
+/// One model the router lists, with its slots when it is loaded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RouterModel {
     pub name: String,
-    #[serde(default)]
-    pub size: u64,
-    #[serde(default)]
-    pub size_vram: u64,
-    #[serde(default)]
-    pub expires_at: Option<String>,
+    /// `status.value` of `GET /models` (`loaded`, `loading`, `sleeping`,
+    /// `unloaded`, …).
+    pub status: String,
+    /// The slots of a LOADED model (`None`: not loaded, or unreadable).
+    pub slots: Option<Vec<SlotSig>>,
 }
 
-#[derive(Debug, Deserialize)]
-struct PsResponse {
-    #[serde(default)]
-    models: Vec<PsModel>,
+impl RouterModel {
+    fn resident(&self) -> bool {
+        self.status == STATUS_LOADED || self.status == STATUS_LOADING
+    }
 }
 
-fn parse_ms(rfc3339: Option<&str>) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(rfc3339?).ok().map(|d| d.timestamp_millis())
+/// `(name, status)` for every entry of a `GET /models` body.
+pub fn parse_models(body: &serde_json::Value) -> Option<Vec<(String, String)>> {
+    let data = body.get("data")?.as_array()?;
+    Some(
+        data.iter()
+            .filter_map(|e| {
+                let name = e.get("id")?.as_str()?.to_string();
+                let status = e.get("status");
+                let value = status
+                    .and_then(|s| s.get("value").and_then(|v| v.as_str()).or_else(|| s.as_str()))
+                    .unwrap_or("")
+                    .to_string();
+                Some((name, value))
+            })
+            .collect(),
+    )
+}
+
+/// The slot signatures of a `GET /slots?model=` body.
+pub fn parse_slots(body: &serde_json::Value) -> Option<Vec<SlotSig>> {
+    Some(
+        body.as_array()?
+            .iter()
+            .map(|s| {
+                (
+                    s.get("id").and_then(|v| v.as_i64()).unwrap_or(-1),
+                    s.get("id_task").and_then(|v| v.as_i64()).unwrap_or(-1),
+                    s.get("is_processing").and_then(|v| v.as_bool()).unwrap_or(false),
+                )
+            })
+            .collect(),
+    )
 }
 
 fn iso(ms: i64) -> Option<String> {
@@ -114,41 +183,37 @@ pub fn now_ms() -> i64 {
 
 // ─── The pure decision ──────────────────────────────────────────────────
 
-/// Who decides when a loaded model goes.
+/// Who decides when a resident model goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Holder {
-    /// Loaded by VCO's callers with the shared keep_alive: the hub unloads it
-    /// after the idle time.
+    /// Idle-tracked by the hub: unloaded after the idle time.
     Hub,
-    /// The last request carried another keep_alive (`VCO_OLLAMA_KEEP_ALIVE`
-    /// or a non-VCO client): Ollama's own timer applies; the hub leaves it.
-    Caller,
-    /// Still listed after its `expires_at` passed: a request is running.
+    /// On the Keep loaded list: the hub never unloads it for being idle.
+    KeepLoaded,
+    /// Loading, or a slot is processing a request: never unloaded now.
     Busy,
 }
 
 #[derive(Debug, Clone)]
 struct Track {
-    expires_at_ms: Option<i64>,
-    expires_at_raw: Option<String>,
+    status: String,
+    slots: Option<Vec<SlotSig>>,
+    /// The last reading could not see the slots: no evidence of idleness.
+    unseen: bool,
     last_use_ms: i64,
     holder: Holder,
     unload_requested_ms: Option<i64>,
-    size: u64,
-    size_vram: u64,
 }
 
-/// What the Services card shows for one loaded model.
+/// What the Services card shows for one resident model.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ModelView {
     pub name: String,
-    pub size: u64,
-    pub size_vram: u64,
+    /// The router's status (`loaded` / `loading`).
+    pub status: String,
     pub holder: Holder,
-    /// Ollama's own expiry for the model (its keep_alive timer).
-    pub ollama_expires_at: Option<String>,
-    /// When a VCO request last used it, as far as the hub can tell.
+    /// When a request last used it, as far as the hub can tell.
     pub last_use: Option<String>,
     /// When the hub will unload it (`holder == hub` only).
     pub unload_at: Option<String>,
@@ -158,85 +223,68 @@ pub struct ModelView {
 #[derive(Debug, Default)]
 pub struct Tracker {
     tracks: HashMap<String, Track>,
+    /// The router names on the Keep loaded list (`set_keep_loaded`).
+    keep: Vec<String>,
 }
 
 impl Tracker {
-    /// Fold one `/api/ps` reading in. `poll_ms` bounds how long ago a
-    /// request seen as a changed `expires_at` can have finished.
-    pub fn observe(&mut self, models: &[PsModel], now: i64, caller_ka_ms: i64, poll_ms: i64) {
-        self.tracks.retain(|name, _| models.iter().any(|m| &m.name == name));
-        for m in models {
-            let exp = parse_ms(m.expires_at.as_deref());
-            let busy = exp.map(|e| e < now - BUSY_PAST_MS).unwrap_or(false);
+    /// The Keep loaded list, as the router names its models.
+    pub fn set_keep_loaded(&mut self, served_names: &[String]) {
+        self.keep = served_names.to_vec();
+    }
+
+    /// The holder the Services card shows: a listed model is `KeepLoaded`
+    /// unless it is busy right now.
+    fn holder_of(&self, name: &str, holder: Holder) -> Holder {
+        if holder == Holder::Hub && self.keep.iter().any(|k| k.as_str() == name) {
+            Holder::KeepLoaded
+        } else {
+            holder
+        }
+    }
+
+    /// Fold one router reading in. Only resident models are tracked; a
+    /// model that stopped being resident is forgotten.
+    pub fn observe(&mut self, models: &[RouterModel], now: i64) {
+        self.tracks.retain(|name, _| models.iter().any(|m| &m.name == name && m.resident()));
+        for m in models.iter().filter(|m| m.resident()) {
+            let processing = m.slots.as_ref().map(|s| s.iter().any(|x| x.2)).unwrap_or(false);
+            let busy = m.status == STATUS_LOADING || processing;
+            // A loaded model whose slots could not be read: no evidence it is
+            // idle, so it counts as used now (never unload what cannot be seen).
+            let unseen = m.status == STATUS_LOADED && m.slots.is_none();
+            let holder = if busy { Holder::Busy } else { Holder::Hub };
             match self.tracks.get_mut(&m.name) {
                 None => {
                     // First sight (a new load, or the hub just started): the
                     // last use is not knowable, so count it as now — the hub
                     // never unloads a model sooner than the idle time after
                     // it first sees it.
-                    let holder = if busy {
-                        Holder::Busy
-                    } else {
-                        match exp {
-                            Some(e) if e - now <= caller_ka_ms + CLASSIFY_SLACK_MS => Holder::Hub,
-                            _ => Holder::Caller,
-                        }
-                    };
                     self.tracks.insert(
                         m.name.clone(),
                         Track {
-                            expires_at_ms: exp,
-                            expires_at_raw: m.expires_at.clone(),
+                            status: m.status.clone(),
+                            slots: m.slots.clone(),
+                            unseen,
                             last_use_ms: now,
                             holder,
                             unload_requested_ms: None,
-                            size: m.size,
-                            size_vram: m.size_vram,
                         },
                     );
                 }
                 Some(t) => {
-                    t.size = m.size;
-                    t.size_vram = m.size_vram;
-                    let changed = match (t.expires_at_ms, exp) {
-                        (Some(a), Some(b)) => (a - b).abs() > 1_000,
-                        (a, b) => a.is_some() != b.is_some(),
-                    };
-                    t.expires_at_raw = m.expires_at.clone();
-                    t.expires_at_ms = exp;
-                    if busy {
-                        t.holder = Holder::Busy;
+                    // A new task id (or slot set) means a request was served.
+                    let used = t.slots != m.slots || t.status != m.status;
+                    t.status = m.status.clone();
+                    t.slots = m.slots.clone();
+                    t.unseen = unseen;
+                    if used {
+                        t.unload_requested_ms = None;
+                    }
+                    if busy || unseen || used || t.holder == Holder::Busy {
                         t.last_use_ms = now;
-                        continue;
                     }
-                    if !changed {
-                        if t.holder == Holder::Busy {
-                            // Was running, expiry unchanged: count it as just used.
-                            t.holder = Holder::Hub;
-                            t.last_use_ms = now;
-                        }
-                        continue;
-                    }
-                    // A request finished since the last reading.
-                    t.unload_requested_ms = None;
-                    match exp {
-                        Some(e) => {
-                            let remaining = e - now;
-                            let hub_shaped = remaining <= caller_ka_ms + CLASSIFY_SLACK_MS
-                                && remaining >= caller_ka_ms - poll_ms - CLASSIFY_SLACK_MS;
-                            if hub_shaped {
-                                t.holder = Holder::Hub;
-                                t.last_use_ms = (e - caller_ka_ms).min(now);
-                            } else {
-                                t.holder = Holder::Caller;
-                                t.last_use_ms = now;
-                            }
-                        }
-                        None => {
-                            t.holder = Holder::Caller;
-                            t.last_use_ms = now;
-                        }
-                    }
+                    t.holder = holder;
                 }
             }
         }
@@ -247,8 +295,11 @@ impl Tracker {
         let mut out: Vec<String> = self
             .tracks
             .iter()
-            .filter(|(_, t)| {
+            .filter(|(name, t)| {
                 t.holder == Holder::Hub
+                    && !self.keep.iter().any(|k| k.as_str() == name.as_str())
+                    && t.status == STATUS_LOADED
+                    && !t.unseen
                     && now - t.last_use_ms >= idle_ms
                     && t.unload_requested_ms.map(|r| now - r >= UNLOAD_RETRY_MS).unwrap_or(true)
             })
@@ -268,15 +319,16 @@ impl Tracker {
         let mut out: Vec<ModelView> = self
             .tracks
             .iter()
-            .map(|(name, t)| ModelView {
-                name: name.clone(),
-                size: t.size,
-                size_vram: t.size_vram,
-                holder: t.holder,
-                ollama_expires_at: t.expires_at_raw.clone(),
-                last_use: iso(t.last_use_ms),
-                unload_at: (t.holder == Holder::Hub).then(|| iso(t.last_use_ms + idle_ms)).flatten(),
-                unload_requested: t.unload_requested_ms.is_some(),
+            .map(|(name, t)| {
+                let holder = self.holder_of(name, t.holder);
+                ModelView {
+                    name: name.clone(),
+                    status: t.status.clone(),
+                    holder,
+                    last_use: iso(t.last_use_ms),
+                    unload_at: (holder == Holder::Hub).then(|| iso(t.last_use_ms + idle_ms)).flatten(),
+                    unload_requested: t.unload_requested_ms.is_some(),
+                }
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -296,6 +348,36 @@ pub struct UnloadEvent {
     pub error: Option<String>,
 }
 
+/// A Keep loaded model the server could not load (the Services card shows it).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct LoadEvent {
+    pub model: String,
+    pub at: Option<String>,
+    pub error: String,
+}
+
+/// What the Keep loaded step remembers between two readings.
+#[derive(Debug, Default)]
+struct KeepStep {
+    /// Listed models already loaded once since the server was last seen
+    /// down — asked by the hub, found resident, or unloaded by the user's
+    /// "Unload now" — so the hub never asks for them again (see the module doc).
+    requested: Vec<String>,
+    /// Listed models whose failed start was already reported.
+    failed: Vec<String>,
+    /// The list the previous reading saw (`None` before the first one): an
+    /// entry added since is a new one.
+    listed: Option<Vec<String>>,
+    /// A reading since the last good one proved the server gone (a refused
+    /// or reset connection: [`ReadError::server_gone`]). The next good
+    /// reading is then a restarted server, which starts with every model
+    /// unloaded. A reading that only timed out or answered an error leaves
+    /// this false: a busy server did not restart, and taking it for one would
+    /// load back the models the user unloaded by hand or the router evicted
+    /// (review round 3, B1-L1).
+    seen_gone: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct LifetimeState {
     tracker: Tracker,
@@ -303,12 +385,19 @@ pub struct LifetimeState {
     last_error: Option<String>,
     last_poll_ms: Option<i64>,
     recent_unloads: VecDeque<UnloadEvent>,
+    recent_load_failures: VecDeque<LoadEvent>,
+    keep_step: KeepStep,
 }
 
 impl LifetimeState {
     fn record(&mut self, ev: UnloadEvent) {
         self.recent_unloads.push_front(ev);
         self.recent_unloads.truncate(RECENT_UNLOADS_CAP);
+    }
+
+    fn record_load_failure(&mut self, ev: LoadEvent) {
+        self.recent_load_failures.push_front(ev);
+        self.recent_load_failures.truncate(RECENT_UNLOADS_CAP);
     }
 }
 
@@ -347,36 +436,155 @@ impl OllamaLifetimeApi {
     fn idle(&self) -> lt::IdleSetting {
         lt::idle_from_db(&self.db.0)
     }
-}
 
-pub async fn fetch_ps(base: &str) -> Result<Vec<PsModel>, String> {
-    let url = format!("{base}/api/ps");
-    let client = vct_launcher_core::services::loopback_http::client_for(&url, PS_TIMEOUT)?;
-    let resp = client.get(&url).send().await.map_err(|e| format!("GET {url}: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("GET {url}: HTTP {}", resp.status().as_u16()));
+    fn keep_loaded(&self) -> keep::KeepLoadedSetting {
+        keep::from_db(&self.db.0)
     }
-    resp.json::<PsResponse>()
-        .await
-        .map(|r| r.models)
-        .map_err(|e| format!("GET {url}: unreadable reply: {e}"))
 }
 
-/// Unload `model` the way `ollama stop` does: a generate request with no
-/// prompt and `keep_alive: 0`. Loads nothing (Ollama answers it before it
-/// schedules a runner) and works for embedding models too.
-pub async fn send_unload(base: &str, model: &str) -> Result<(), String> {
-    let url = format!("{base}/api/generate");
-    let client = vct_launcher_core::services::loopback_http::client_for(&url, UNLOAD_TIMEOUT)?;
+/// A reading that failed, and whether the failure is positive evidence that
+/// no server is listening any more.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadError {
+    pub message: String,
+    /// True only when the request never reached a server: the connection was
+    /// refused, reset or closed before any answer (nothing listens on the
+    /// port — the server is stopped or restarting). A reading that timed out
+    /// (a busy server), answered an HTTP error or an unreadable body (a
+    /// server that is there) is NOT that evidence. See [`server_gone`].
+    pub server_gone: bool,
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Whether a failed send proves the server is gone (see [`ReadError`]): a
+/// transport failure that is not a timeout. Pure over the two facts reqwest
+/// reports, so both arms are unit-tested.
+pub fn server_gone(is_timeout: bool, is_transport: bool) -> bool {
+    is_transport && !is_timeout
+}
+
+async fn get_json(base: &str, path: &str) -> Result<serde_json::Value, ReadError> {
+    let url = format!("{base}{path}");
+    let answered = |message: String| ReadError { message, server_gone: false };
+    let client =
+        vct_launcher_core::services::loopback_http::client_for(&url, LIST_TIMEOUT).map_err(answered)?;
+    let resp = client.get(&url).send().await.map_err(|e| ReadError {
+        message: format!("GET {url}: {e}"),
+        server_gone: server_gone(e.is_timeout(), e.is_connect() || e.is_request()),
+    })?;
+    if !resp.status().is_success() {
+        return Err(answered(format!("GET {url}: HTTP {}", resp.status().as_u16())));
+    }
+    resp.json::<serde_json::Value>()
+        .await
+        .map_err(|e| answered(format!("GET {url}: unreadable reply: {e}")))
+}
+
+/// Percent-encode a model name for a query value (RFC 3986 unreserved kept).
+fn urlencoding_component(raw: &str) -> String {
+    raw.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// One reading of the router: its models, each LOADED one with its slots, and
+/// the ones whose last start it records as failed. `/slots` is never asked of
+/// a model that is not loaded (the router would load it to answer — measured:
+/// it wakes a sleeping one too); an unreadable slot view is `None` — no
+/// evidence, never "idle".
+pub async fn fetch_listing(base: &str) -> Result<Listing, ReadError> {
+    let body = get_json(base, MODELS_PATH).await?;
+    let listed = parse_models(&body).ok_or_else(|| ReadError {
+        message: format!("GET {base}{MODELS_PATH}: not a model listing"),
+        server_gone: false,
+    })?;
+    let mut models = Vec::with_capacity(listed.len());
+    for (name, status) in listed {
+        let slots = if status == STATUS_LOADED {
+            let query = format!("{SLOTS_PATH}?model={}", urlencoding_component(&name));
+            get_json(base, &query).await.ok().as_ref().and_then(parse_slots)
+        } else {
+            None
+        };
+        models.push(RouterModel { name, status, slots });
+    }
+    Ok(Listing { models, failed: parse_failed_models(&body).unwrap_or_default() })
+}
+
+/// What one `GET /models` reading holds.
+#[derive(Debug, Default)]
+pub struct Listing {
+    pub models: Vec<RouterModel>,
+    /// The models whose `status.failed` is true.
+    pub failed: Vec<String>,
+}
+
+/// The names a `GET /models` body marks as failed, in its order.
+pub fn parse_failed_models(body: &serde_json::Value) -> Option<Vec<String>> {
+    let data = body.get("data")?.as_array()?;
+    Some(
+        data.iter()
+            .filter(|e| e.get("status").and_then(|s| s.get("failed")).and_then(|v| v.as_bool()) == Some(true))
+            .filter_map(|e| e.get("id")?.as_str().map(str::to_string))
+            .collect(),
+    )
+}
+
+/// The router's models, each LOADED one with its slots (see [`fetch_listing`]).
+pub async fn fetch_models(base: &str) -> Result<Vec<RouterModel>, String> {
+    fetch_listing(base).await.map(|l| l.models).map_err(|e| e.message)
+}
+
+/// Ask the router to load `model` (`POST /models/load`). The load itself is
+/// asynchronous: the router answers at once and the model's status becomes
+/// `loading`. A model that is already loaded, loading or asleep answers
+/// "already running" — not a failure.
+pub async fn send_load(base: &str, model: &str) -> Result<(), String> {
+    let url = format!("{base}{LOAD_PATH}");
+    let client = vct_launcher_core::services::loopback_http::client_for(&url, LOAD_TIMEOUT)?;
     let resp = client
         .post(&url)
-        .json(&serde_json::json!({ "model": model, "keep_alive": 0 }))
+        .json(&serde_json::json!({ "model": model }))
         .send()
         .await
         .map_err(|e| format!("POST {url}: {e}"))?;
     if !resp.status().is_success() {
         let code = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
+        if code == 400 && body.contains("already running") {
+            return Ok(());
+        }
+        return Err(format!("POST {url}: HTTP {code} {}", body.trim()));
+    }
+    Ok(())
+}
+
+/// Unload `model` through the router (`POST /models/unload`): its child
+/// exits and its memory is released. A model the router reports as not
+/// running is already unloaded — not a failure.
+pub async fn send_unload(base: &str, model: &str) -> Result<(), String> {
+    let url = format!("{base}{UNLOAD_PATH}");
+    let client = vct_launcher_core::services::loopback_http::client_for(&url, UNLOAD_TIMEOUT)?;
+    let resp = client
+        .post(&url)
+        .json(&serde_json::json!({ "model": model }))
+        .send()
+        .await
+        .map_err(|e| format!("POST {url}: {e}"))?;
+    if !resp.status().is_success() {
+        let code = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        if code == 400 && body.contains("not running") {
+            return Ok(());
+        }
         return Err(format!("POST {url}: HTTP {code} {}", body.trim()));
     }
     Ok(())
@@ -467,9 +675,9 @@ fn spawn_ollama_health(api: &OllamaLifetimeApi) {
     });
 }
 
-/// One reading + the unloads it makes due. Returns the poll interval to
-/// sleep before the next one. Never fails: an unreachable Ollama is recorded
-/// and retried next tick.
+/// One reading + the unloads it makes due, then the heal-marker step.
+/// Returns the poll interval to sleep before the next one. Never fails: an
+/// unreachable server is recorded and retried next tick.
 pub async fn tick(api: &OllamaLifetimeApi, now: i64) -> u64 {
     tick_with_health(api, now, spawn_ollama_health).await
 }
@@ -478,49 +686,140 @@ async fn tick_with_health<F>(api: &OllamaLifetimeApi, now: i64, health: F) -> u6
 where
     F: FnOnce(&OllamaLifetimeApi) + Send,
 {
+    let poll = reconcile(api, now).await;
+    // The heal request does not depend on the model reading: an unreachable
+    // or unreadable server is exactly when a queued request matters (L1-H2).
+    health(api);
+    poll
+}
+
+/// One reading, then what it makes the hub do: load the Keep loaded models
+/// that are not resident (once each), report a load the server records as
+/// failed (once), unload what the idle time made due. Returns the poll
+/// interval to sleep before the next one. Never fails: an unreachable server
+/// is recorded and retried next tick.
+async fn reconcile(api: &OllamaLifetimeApi, now: i64) -> u64 {
     let idle = api.idle();
-    let poll = poll_secs(idle.secs);
-    let caller_ka_ms = (lt::table().caller_keep_alive_secs * 1000) as i64;
-    let idle_ms = (idle.secs * 1000) as i64;
+    let poll = poll_for(&idle);
+    let keep_names = api.keep_loaded().served_names();
     let base = api.base_url();
-    let models = match fetch_ps(&base).await {
-        Ok(m) => m,
+    let listing = match fetch_listing(&base).await {
+        Ok(l) => l,
         Err(e) => {
             let mut st = api.life.lock();
             if st.reachable != Some(false) {
-                tracing::debug!("[vct-hub] ollama lifetime: Ollama not reachable ({e}); retrying");
+                tracing::debug!("[vct-hub] local model lifetime: the local model server is not readable ({e}); retrying");
             }
             st.reachable = Some(false);
-            st.last_error = Some(e);
             st.last_poll_ms = Some(now);
+            if e.server_gone {
+                st.keep_step.seen_gone = true;
+            }
+            st.last_error = Some(e.message);
             return poll;
         }
     };
-    let due = {
+    let (due, to_load, newly_failed) = {
         let mut st = api.life.lock();
         st.reachable = Some(true);
         st.last_error = None;
         st.last_poll_ms = Some(now);
-        st.tracker.observe(&models, now, caller_ka_ms, (poll * 1000) as i64);
-        let due = st.tracker.due(now, idle_ms);
+        if st.keep_step.seen_gone {
+            // The server was gone (nothing listened) and answers again: a
+            // restarted server, every model starts unloaded.
+            st.keep_step.requested.clear();
+            st.keep_step.failed.clear();
+            st.keep_step.seen_gone = false;
+        }
+        for name in &keep_names {
+            if st.keep_step.listed.as_ref().is_some_and(|l| !l.contains(name)) {
+                // Added to the list since the last reading: a new entry.
+                st.keep_step.requested.retain(|r| r != name);
+                st.keep_step.failed.retain(|r| r != name);
+            }
+        }
+        st.keep_step.listed = Some(keep_names.clone());
+        let to_load: Vec<String> = keep_names
+            .iter()
+            .filter(|n| {
+                !listing.models.iter().any(|m| &m.name == *n && m.resident())
+                    && !st.keep_step.requested.contains(*n)
+            })
+            .cloned()
+            .collect();
+        st.keep_step.requested.extend(to_load.iter().cloned());
+        // A listed model already resident counts as its one load: when it
+        // later leaves memory (Unload now, or the router making room for
+        // another model) it is not asked for again.
+        for name in &keep_names {
+            if listing.models.iter().any(|m| &m.name == name && m.resident())
+                && !st.keep_step.requested.contains(name)
+            {
+                st.keep_step.requested.push(name.clone());
+            }
+        }
+        let newly_failed: Vec<String> = keep_names
+            .iter()
+            .filter(|n| listing.failed.contains(*n) && !st.keep_step.failed.contains(*n))
+            .cloned()
+            .collect();
+        st.keep_step.failed.extend(newly_failed.iter().cloned());
+        st.tracker.set_keep_loaded(&keep_names);
+        st.tracker.observe(&listing.models, now);
+        let due = match idle.secs {
+            Some(secs) => st.tracker.due(now, (secs * 1000) as i64),
+            None => Vec::new(),
+        };
         for name in &due {
             st.tracker.mark_unload_requested(name, now);
         }
-        due
+        (due, to_load, newly_failed)
     };
+    for model in newly_failed {
+        tracing::warn!(
+            model = %model,
+            "[vct-hub] local model lifetime: the server could not load {model}, which is on the Keep \
+             loaded list (Preferences → Ollama model unloading). It is not asked again until the \
+             server restarts"
+        );
+        api.life.lock().record_load_failure(LoadEvent {
+            model,
+            at: iso(now),
+            error: "the local model server records its last start as failed (a missing or unreadable \
+                    model file)"
+                .into(),
+        });
+    }
+    for model in to_load {
+        match send_load(&base, &model).await {
+            Ok(()) => tracing::info!(
+                model = %model,
+                "[vct-hub] local model lifetime: loading {model} — it is on the Keep loaded list \
+                 (Preferences → Ollama model unloading)"
+            ),
+            Err(e) => {
+                tracing::warn!(
+                    model = %model,
+                    "[vct-hub] local model lifetime: could not ask the server to load {model} (Keep \
+                     loaded list): {e}; not asked again until the server restarts"
+                );
+                api.life.lock().record_load_failure(LoadEvent { model, at: iso(now), error: e });
+            }
+        }
+    }
     for model in due {
         let result = send_unload(&base, &model).await;
         match &result {
             Ok(()) => tracing::info!(
                 model = %model,
-                idle = %lt::format_secs(idle.secs),
-                "[vct-hub] ollama lifetime: unloaded {model} — no VCO request used it for {} \
+                idle = %lt::format_idle(idle.secs),
+                "[vct-hub] local model lifetime: unloaded {model} — no request used it for {} \
                  (Preferences → Ollama model unloading)",
-                lt::format_secs(idle.secs)
+                lt::format_idle(idle.secs)
             ),
             Err(e) => tracing::warn!(
                 model = %model,
-                "[vct-hub] ollama lifetime: could not unload {model}: {e}; retrying in {}s",
+                "[vct-hub] local model lifetime: could not unload {model}: {e}; retrying in {}s",
                 UNLOAD_RETRY_MS / 1000
             ),
         }
@@ -532,16 +831,15 @@ where
             error: result.err(),
         });
     }
-    health(api);
     poll
 }
 
 /// Start the unloader. Runs for the hub's lifetime; every failure is soft.
 pub fn spawn_ollama_lifetime(api: OllamaLifetimeApi) {
     tracing::info!(
-        caller_keep_alive = %lt::format_secs(lt::table().caller_keep_alive_secs),
-        "[vct-hub] ollama lifetime: the hub unloads idle Ollama models (idle time: \
-         Preferences → Ollama model unloading)"
+        "[vct-hub] local model lifetime: the hub is the one that unloads idle local models (idle \
+         time and the Keep loaded list: Preferences → Ollama model unloading); the server's own \
+         idle timer is off"
     );
     tokio::spawn(async move {
         loop {
@@ -563,31 +861,32 @@ pub fn router() -> Router<OllamaLifetimeApi> {
 pub struct ModelsStatus {
     pub reachable: bool,
     pub error: Option<String>,
-    pub idle_secs: u64,
+    /// `None` = never (the hub unloads nothing for being idle).
+    pub idle_secs: Option<u64>,
     pub idle: String,
     pub idle_stored_invalid: bool,
-    pub caller_keep_alive: String,
+    /// The Keep loaded list, as the router names its models.
+    pub keep_loaded: Vec<String>,
     pub poll_secs: u64,
     pub models: Vec<ModelView>,
     pub recent_unloads: Vec<UnloadEvent>,
+    /// Listed models the server could not load (newest first).
+    pub recent_load_failures: Vec<LoadEvent>,
 }
 
 async fn get_models(State(api): State<OllamaLifetimeApi>) -> impl IntoResponse {
     let idle = api.idle();
-    let poll = poll_secs(idle.secs);
+    let poll = poll_for(&idle);
+    let keep_names = api.keep_loaded().served_names();
     let now = now_ms();
     // A fresh reading, folded into the same tracker the unloader uses, so
-    // the card never shows a stale list. Reading /api/ps loads nothing.
-    let fetched = fetch_ps(&api.base_url()).await;
+    // the card never shows a stale list. Reading the router loads nothing.
+    let fetched = fetch_models(&api.base_url()).await;
     let mut st = api.life.lock();
     let (reachable, error) = match fetched {
         Ok(models) => {
-            st.tracker.observe(
-                &models,
-                now,
-                (lt::table().caller_keep_alive_secs * 1000) as i64,
-                (poll * 1000) as i64,
-            );
+            st.tracker.set_keep_loaded(&keep_names);
+            st.tracker.observe(&models, now);
             (true, None)
         }
         Err(e) => (false, Some(e)),
@@ -596,12 +895,17 @@ async fn get_models(State(api): State<OllamaLifetimeApi>) -> impl IntoResponse {
         reachable,
         error,
         idle_secs: idle.secs,
-        idle: lt::format_secs(idle.secs),
+        idle: lt::format_idle(idle.secs),
         idle_stored_invalid: idle.stored_invalid,
-        caller_keep_alive: lt::format_secs(lt::table().caller_keep_alive_secs),
+        keep_loaded: keep_names,
         poll_secs: poll,
-        models: if reachable { st.tracker.views((idle.secs * 1000) as i64) } else { Vec::new() },
+        models: if reachable {
+            st.tracker.views(idle.secs.map(|s| (s * 1000) as i64).unwrap_or(0))
+        } else {
+            Vec::new()
+        },
         recent_unloads: st.recent_unloads.iter().cloned().collect(),
+        recent_load_failures: st.recent_load_failures.iter().cloned().collect(),
     })
 }
 
@@ -619,11 +923,19 @@ async fn post_unload(
         return error_response(StatusCode::BAD_REQUEST, "model_required", "name the model to unload");
     }
     let now = now_ms();
-    api.life.lock().tracker.mark_unload_requested(&model, now);
+    {
+        let mut st = api.life.lock();
+        st.tracker.mark_unload_requested(&model, now);
+        // The user's own unload is honoured for a Keep loaded model too: the
+        // hub does not load it back until the server comes up again.
+        if !st.keep_step.requested.contains(&model) {
+            st.keep_step.requested.push(model.clone());
+        }
+    }
     let result = send_unload(&api.base_url(), &model).await;
     match &result {
-        Ok(()) => tracing::info!(model = %model, "[vct-hub] ollama lifetime: unloaded {model} on request (Services → Unload now)"),
-        Err(e) => tracing::warn!(model = %model, "[vct-hub] ollama lifetime: Unload now failed for {model}: {e}"),
+        Ok(()) => tracing::info!(model = %model, "[vct-hub] local model lifetime: unloaded {model} on request (Services → Unload now)"),
+        Err(e) => tracing::warn!(model = %model, "[vct-hub] local model lifetime: Unload now failed for {model}: {e}"),
     }
     api.life.lock().record(UnloadEvent {
         model: model.clone(),
@@ -637,7 +949,7 @@ async fn post_unload(
         Err(e) => error_response(
             StatusCode::BAD_GATEWAY,
             "ollama_unload_failed",
-            format!("Ollama did not unload {model}: {e}"),
+            format!("the local model server did not unload {model}: {e}"),
         ),
     }
 }
@@ -647,17 +959,10 @@ mod tests {
     use super::*;
     use axum::routing::{get as aget, post as apost};
 
-    const K: i64 = 45 * 60 * 1000;
-    const POLL: i64 = 30_000;
     const MIN: i64 = 60_000;
 
-    fn ps(name: &str, expires_ms: i64) -> PsModel {
-        PsModel { name: name.into(), size: 1_000, size_vram: 500, expires_at: iso_ms(expires_ms) }
-    }
-
-    fn iso_ms(ms: i64) -> Option<String> {
-        chrono::DateTime::from_timestamp_millis(ms)
-            .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    fn loaded(name: &str, task: i64) -> RouterModel {
+        RouterModel { name: name.into(), status: STATUS_LOADED.into(), slots: Some(vec![(0, task, false)]) }
     }
 
     #[test]
@@ -668,32 +973,33 @@ mod tests {
         assert_eq!(poll_secs(1800), MAX_POLL_SECS);
     }
 
-    /// The core claim: a VCO-loaded model is unloaded after the idle time,
-    /// not before.
+    /// The core claim: a model is unloaded after the idle time since its
+    /// last served task, not before.
     #[test]
     fn unloads_after_idle_not_before() {
         let idle = 10 * MIN;
         let mut t = Tracker::default();
         let t0 = 1_800_000_000_000;
-        t.observe(&[ps("arctic", t0 + K)], t0, K, POLL); // first sight
-        t.observe(&[ps("arctic", t0 + 5 * MIN + K)], t0 + 5 * MIN + 10_000, K, POLL); // used at t0+5m
+        t.observe(&[loaded("qwen", 1)], t0); // first sight
+        t.observe(&[loaded("qwen", 2)], t0 + 5 * MIN); // a task at t0+5m
+        t.observe(&[loaded("qwen", 2)], t0 + 10 * MIN);
         assert!(t.due(t0 + 14 * MIN, idle).is_empty(), "9 min idle is not 10");
-        assert_eq!(t.due(t0 + 15 * MIN + 1_000, idle), vec!["arctic".to_string()]);
+        assert_eq!(t.due(t0 + 15 * MIN, idle), vec!["qwen".to_string()]);
         let v = &t.views(idle)[0];
-        assert_eq!(v.holder, Holder::Hub);
+        assert_eq!((v.holder, v.status.as_str()), (Holder::Hub, "loaded"));
         assert_eq!(v.last_use, iso(t0 + 5 * MIN));
     }
 
-    /// A model in use keeps being refreshed and is never due.
+    /// A model serving tasks keeps being refreshed and is never due.
     #[test]
     fn keeps_a_model_in_use() {
         let idle = 2 * MIN;
         let mut t = Tracker::default();
         let t0 = 1_800_000_000_000;
         for i in 0..20 {
-            let now = t0 + i * POLL;
-            t.observe(&[ps("qwen3", now - 1_000 + K)], now, K, POLL);
-            assert!(t.due(now, idle).is_empty(), "used every 30 s, never idle (step {i})");
+            let now = t0 + i * 30_000;
+            t.observe(&[loaded("qwen", i)], now);
+            assert!(t.due(now, idle).is_empty(), "a new task every 30 s, never idle (step {i})");
         }
     }
 
@@ -702,100 +1008,66 @@ mod tests {
     fn first_sight_counts_as_now() {
         let mut t = Tracker::default();
         let t0 = 1_800_000_000_000;
-        // Last used 40 min ago by the expiry, but the hub just started.
-        t.observe(&[ps("arctic", t0 + 5 * MIN)], t0, K, POLL);
+        t.observe(&[loaded("m", 9)], t0);
         assert!(t.due(t0 + 9 * MIN, 10 * MIN).is_empty());
         assert_eq!(t.due(t0 + 10 * MIN, 10 * MIN).len(), 1);
     }
 
-    /// A user's own VCO_OLLAMA_KEEP_ALIVE (or another client) wins: a model
-    /// whose expiry does not match the callers' keep_alive is left alone.
+    /// A processing slot, a loading model and an unreadable slot view are
+    /// never idle; asleep / unloaded models are not tracked at all.
     #[test]
-    fn a_caller_pinned_model_is_left_alone() {
+    fn busy_unseen_and_non_resident_models_are_never_due() {
         let mut t = Tracker::default();
         let t0 = 1_800_000_000_000;
-        t.observe(&[ps("arctic", t0 + K)], t0, K, POLL);
-        // VCO_OLLAMA_KEEP_ALIVE=2h on the next request.
-        t.observe(&[ps("arctic", t0 + MIN + 120 * MIN)], t0 + MIN, K, POLL);
+        let models = [
+            RouterModel { name: "working".into(), status: STATUS_LOADED.into(), slots: Some(vec![(0, 1, true)]) },
+            RouterModel { name: "coming".into(), status: STATUS_LOADING.into(), slots: None },
+            RouterModel { name: "unseen".into(), status: STATUS_LOADED.into(), slots: None },
+            RouterModel { name: "asleep".into(), status: "sleeping".into(), slots: None },
+        ];
+        for i in 0..5 {
+            t.observe(&models, t0 + i * 10 * MIN);
+        }
         assert!(t.due(t0 + 100 * MIN, 0).is_empty());
-        // ...and =-1 (never): Ollama reports a far-future expiry.
-        let mut t2 = Tracker::default();
-        t2.observe(&[PsModel { expires_at: Some("2318-02-23T00:00:00Z".into()), ..ps("m", 0) }], t0, K, POLL);
-        assert_eq!(t2.views(0)[0].holder, Holder::Caller);
-        assert!(t2.due(t0 + 1000 * MIN, 0).is_empty());
-        // ...and a shorter one (2m): Ollama's timer, not the hub's.
-        t.observe(&[ps("arctic", t0 + 3 * MIN + 2 * MIN)], t0 + 3 * MIN, K, POLL);
-        assert_eq!(t.views(0)[0].holder, Holder::Caller);
-    }
-
-    /// A model still listed after its expiry is running a request: busy.
-    #[test]
-    fn a_running_request_is_never_idle() {
-        let mut t = Tracker::default();
-        let t0 = 1_800_000_000_000;
-        t.observe(&[ps("big", t0 - MIN)], t0, K, POLL);
+        let names: Vec<String> = t.views(0).into_iter().map(|v| v.name).collect();
+        assert_eq!(names, vec!["coming".to_string(), "unseen".to_string(), "working".to_string()]);
         assert_eq!(t.views(0)[0].holder, Holder::Busy);
-        assert!(t.due(t0 + 100 * MIN, 0).is_empty());
     }
 
     #[test]
     fn a_failed_unload_is_retried_after_a_minute() {
         let mut t = Tracker::default();
         let t0 = 1_800_000_000_000;
-        t.observe(&[ps("m", t0 + K)], t0, K, POLL);
+        t.observe(&[loaded("m", 1)], t0);
         t.mark_unload_requested("m", t0 + 10 * MIN);
         assert!(t.due(t0 + 10 * MIN + 30_000, 10 * MIN).is_empty());
         assert_eq!(t.due(t0 + 11 * MIN, 10 * MIN).len(), 1);
     }
 
     #[test]
-    fn a_model_gone_from_ps_is_forgotten() {
+    fn a_model_no_longer_resident_is_forgotten() {
         let mut t = Tracker::default();
         let t0 = 1_800_000_000_000;
-        t.observe(&[ps("m", t0 + K)], t0, K, POLL);
-        t.observe(&[], t0 + POLL, K, POLL);
+        t.observe(&[loaded("m", 1)], t0);
+        t.observe(&[RouterModel { name: "m".into(), status: "unloaded".into(), slots: None }], t0 + MIN);
         assert!(t.views(0).is_empty());
     }
 
-    // ── Against a fake Ollama ──────────────────────────────────────────
-
-    #[derive(Clone, Default)]
-    struct Fake {
-        models: Arc<Mutex<Vec<PsModel>>>,
-        unloads: Arc<Mutex<Vec<serde_json::Value>>>,
-        fail_unload: Arc<Mutex<bool>>,
-    }
-
-    async fn spawn_fake(fake: Fake) -> String {
-        let f1 = fake.clone();
-        let f2 = fake.clone();
-        let app = Router::new()
-            .route(
-                "/api/ps",
-                aget(move || {
-                    let f = f1.clone();
-                    async move { Json(serde_json::json!({ "models": *f.models.lock().unwrap() })) }
-                }),
-            )
-            .route(
-                "/api/generate",
-                apost(move |Json(body): Json<serde_json::Value>| {
-                    let f = f2.clone();
-                    async move {
-                        if *f.fail_unload.lock().unwrap() {
-                            return (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response();
-                        }
-                        let name = body["model"].as_str().unwrap_or("").to_string();
-                        f.unloads.lock().unwrap().push(body);
-                        f.models.lock().unwrap().retain(|m| m.name != name);
-                        Json(serde_json::json!({ "done": true, "done_reason": "unload" })).into_response()
-                    }
-                }),
-            );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        format!("http://{addr}")
+    /// The wire parsers read build b13119's shapes (status object, slots list).
+    #[test]
+    fn the_router_bodies_parse() {
+        let models = serde_json::json!({ "data": [
+            { "id": "a", "owned_by": "llamacpp", "status": { "value": "loaded" } },
+            { "id": "b", "owned_by": "llamacpp", "status": { "value": "unloaded", "failed": true, "exit_code": 1 } }
+        ] });
+        assert_eq!(
+            parse_models(&models),
+            Some(vec![("a".to_string(), "loaded".to_string()), ("b".to_string(), "unloaded".to_string())])
+        );
+        assert_eq!(parse_models(&serde_json::json!({ "models": [] })), None);
+        let slots = serde_json::json!([{ "id": 0, "id_task": 3, "is_processing": false, "n_ctx": 2048 }]);
+        assert_eq!(parse_slots(&slots), Some(vec![(0, 3, false)]));
+        assert_eq!(urlencoding_component("a b/c:d"), "a%20b%2Fc%3Ad");
     }
 
     fn api_for(base: &str) -> OllamaLifetimeApi {
@@ -807,125 +1079,16 @@ mod tests {
         }
     }
 
-    /// End to end against a fake Ollama: the hub reads /api/ps, unloads the
-    /// idle model with keep_alive 0, and leaves the model in use loaded.
+    /// Fail-safe: the server down → nothing breaks, nothing is unloaded, the
+    /// status says unreachable. (With the hub down entirely, the preset's
+    /// `sleep-idle-seconds` releases a model on its own.)
     #[tokio::test]
-    async fn tick_unloads_the_idle_model_and_keeps_the_used_one() {
-        let fake = Fake::default();
-        let base = spawn_fake(fake.clone()).await;
-        let api = api_for(&base);
-        api.db.0.app_state_set(lt::IDLE_APP_STATE_KEY, "2m").unwrap();
-        let t0 = now_ms();
-        *fake.models.lock().unwrap() = vec![ps("idle-model", t0 + K), ps("busy-model", t0 + K)];
-        assert_eq!(tick(&api, t0).await, 30, "2 min idle → 30 s poll");
-        assert!(fake.unloads.lock().unwrap().is_empty(), "first sight never unloads");
-
-        // 3 minutes on: busy-model was used a second ago, idle-model not.
-        let t1 = t0 + 3 * MIN;
-        *fake.models.lock().unwrap() = vec![ps("idle-model", t0 + K), ps("busy-model", t1 - 1_000 + K)];
-        tick(&api, t1).await;
-        let unloads = fake.unloads.lock().unwrap().clone();
-        assert_eq!(unloads, vec![serde_json::json!({ "model": "idle-model", "keep_alive": 0 })]);
-        let names: Vec<String> = fake.models.lock().unwrap().iter().map(|m| m.name.clone()).collect();
-        assert_eq!(names, vec!["busy-model".to_string()]);
-        let ev = &api.life.lock().recent_unloads[0];
-        assert_eq!((ev.model.as_str(), ev.reason.as_str(), ev.ok), ("idle-model", "idle", true));
-    }
-
-    /// Unset preference = 10 minutes, exactly the pre-v0.2.106 behaviour.
-    #[tokio::test]
-    async fn unset_preference_means_ten_minutes() {
-        let fake = Fake::default();
-        let base = spawn_fake(fake.clone()).await;
-        let api = api_for(&base);
-        let t0 = now_ms();
-        *fake.models.lock().unwrap() = vec![ps("m", t0 + K)];
-        tick(&api, t0).await;
-        tick(&api, t0 + 9 * MIN).await;
-        assert!(fake.unloads.lock().unwrap().is_empty());
-        tick(&api, t0 + 10 * MIN).await;
-        assert_eq!(fake.unloads.lock().unwrap().len(), 1);
-    }
-
-    /// Fail-safe: Ollama down → nothing breaks, nothing is unloaded, the
-    /// status says unreachable. (With the hub down entirely, the callers'
-    /// 45-minute keep_alive expires on its own — pinned in the Python suite.)
-    #[tokio::test]
-    async fn an_unreachable_ollama_is_reported_not_fatal() {
+    async fn an_unreachable_server_is_reported_not_fatal() {
         let api = api_for("http://127.0.0.1:9");
         assert_eq!(tick(&api, now_ms()).await, poll_secs(600));
         let st = api.life.lock();
         assert_eq!(st.reachable, Some(false));
         assert!(st.last_error.is_some());
-    }
-
-    #[tokio::test]
-    async fn a_failed_unload_is_logged_and_retried() {
-        let fake = Fake::default();
-        *fake.fail_unload.lock().unwrap() = true;
-        let base = spawn_fake(fake.clone()).await;
-        let api = api_for(&base);
-        api.db.0.app_state_set(lt::IDLE_APP_STATE_KEY, "0").unwrap();
-        let t0 = now_ms();
-        *fake.models.lock().unwrap() = vec![ps("m", t0 + K)];
-        tick(&api, t0).await; // first sight; idle 0 → due at once
-        let ev = api.life.lock().recent_unloads.front().cloned().unwrap();
-        assert!(!ev.ok && ev.error.is_some());
-        tick(&api, t0 + 10_000).await;
-        assert_eq!(api.life.lock().recent_unloads.len(), 1, "no retry within a minute");
-        tick(&api, t0 + 61_000).await;
-        assert_eq!(api.life.lock().recent_unloads.len(), 2, "retried after a minute");
-    }
-
-    /// The routes: the status lists the loaded models with the hub's plan,
-    /// and Unload now unloads through Ollama.
-    #[tokio::test]
-    async fn routes_report_and_unload() {
-        let fake = Fake::default();
-        let base = spawn_fake(fake.clone()).await;
-        let api = api_for(&base);
-        *fake.models.lock().unwrap() = vec![ps("arctic", now_ms() + K)];
-        let app = router().with_state(api.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = reqwest::Client::new();
-
-        let status: serde_json::Value = client
-            .get(format!("http://{addr}/ollama/models"))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(status["reachable"], true);
-        assert_eq!(status["idle"], "10m");
-        assert_eq!(status["caller_keep_alive"], "45m");
-        assert_eq!(status["models"][0]["name"], "arctic");
-        assert_eq!(status["models"][0]["holder"], "hub");
-        assert!(status["models"][0]["unload_at"].is_string());
-
-        let resp = client
-            .post(format!("http://{addr}/ollama/models/unload"))
-            .json(&serde_json::json!({ "model": "arctic" }))
-            .send()
-            .await
-            .unwrap();
-        assert!(resp.status().is_success());
-        assert_eq!(
-            fake.unloads.lock().unwrap().clone(),
-            vec![serde_json::json!({ "model": "arctic", "keep_alive": 0 })]
-        );
-        assert_eq!(api.life.lock().recent_unloads[0].reason, "manual");
-
-        let bad = client
-            .post(format!("http://{addr}/ollama/models/unload"))
-            .json(&serde_json::json!({ "model": "  " }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(bad.status().as_u16(), 400);
     }
 
     /// The hub's service probe for Ollama must not load a model.
@@ -934,7 +1097,16 @@ mod tests {
         use vct_launcher_core::services::service_endpoints::CoreService;
         let path = vct_launcher_core::services::service_status::health_path(CoreService::Ollama);
         assert!(
-            !["/api/generate", "/api/embed", "/api/embeddings", "/api/chat"].contains(&path),
+            ![
+                "/api/generate",
+                "/api/embed",
+                "/api/embeddings",
+                "/api/chat",
+                "/v1/embeddings",
+                "/v1/chat/completions",
+                "/models/load"
+            ]
+            .contains(&path),
             "{path} would load a model just to probe"
         );
     }
@@ -989,8 +1161,8 @@ mod tests {
 
     #[tokio::test]
     async fn tick_invokes_the_functional_health_consumer_once() {
-        let fake = Fake::default();
-        let base = spawn_fake(fake).await;
+        let fake = FakeRouter::default();
+        let base = spawn_router(fake).await;
         let api = api_for(&base);
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = calls.clone();
@@ -999,5 +1171,644 @@ mod tests {
         })
         .await;
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    // ── Against a fake llama-server router (v0.2.111 review round 2, L1-H2) ─
+
+    /// One router model: `(status, id_task, is_processing)` — the shape
+    /// build b13119 answers on `GET /models` and `GET /slots?model=`.
+    #[derive(Clone, Default)]
+    struct FakeRouter {
+        models: Arc<Mutex<Vec<(String, String, i64, bool)>>>,
+        unloads: Arc<Mutex<Vec<serde_json::Value>>>,
+        slot_reads: Arc<Mutex<Vec<String>>>,
+        fail_unload: Arc<Mutex<bool>>,
+        /// Every `POST /models/load` body, in order.
+        loads: Arc<Mutex<Vec<serde_json::Value>>>,
+        /// Models whose start fails (the router lists them `unloaded` with
+        /// `status.failed`, as build b13119 does).
+        fail_load_for: Arc<Mutex<Vec<String>>>,
+        /// When set, `GET /models` answers this HTTP status instead of the
+        /// listing (a server that is there but failing).
+        models_error: Arc<Mutex<Option<u16>>>,
+    }
+
+    impl FakeRouter {
+        fn set(&self, models: &[(&str, &str, i64, bool)]) {
+            *self.models.lock().unwrap() =
+                models.iter().map(|(n, s, t, p)| (n.to_string(), s.to_string(), *t, *p)).collect();
+        }
+        fn status_of(&self, name: &str) -> Option<String> {
+            self.models.lock().unwrap().iter().find(|m| m.0 == name).map(|m| m.1.clone())
+        }
+    }
+
+    async fn spawn_router(fake: FakeRouter) -> String {
+        use axum::extract::Query;
+        let (f1, f2, f3, f4) = (fake.clone(), fake.clone(), fake.clone(), fake.clone());
+        let app = Router::new()
+            .route(
+                "/models",
+                aget(move || {
+                    let f = f1.clone();
+                    async move {
+                        if let Some(code) = *f.models_error.lock().unwrap() {
+                            return (StatusCode::from_u16(code).unwrap(), "busy").into_response();
+                        }
+                        let data: Vec<serde_json::Value> = f
+                            .models
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .map(|(n, s, _, _)| serde_json::json!({
+                                "id": n, "object": "model", "owned_by": "llamacpp",
+                                "status": if f.fail_load_for.lock().unwrap().contains(n) {
+                                    serde_json::json!({ "value": s, "failed": true, "exit_code": 1 })
+                                } else {
+                                    serde_json::json!({ "value": s })
+                                }
+                            }))
+                            .collect();
+                        Json(serde_json::json!({ "object": "list", "data": data })).into_response()
+                    }
+                }),
+            )
+            .route(
+                "/slots",
+                aget(move |Query(q): Query<HashMap<String, String>>| {
+                    let f = f2.clone();
+                    async move {
+                        let name = q.get("model").cloned().unwrap_or_default();
+                        f.slot_reads.lock().unwrap().push(name.clone());
+                        let found = f.models.lock().unwrap().iter().find(|m| m.0 == name).cloned();
+                        match found {
+                            Some((_, s, t, p)) if s == "loaded" => Json(serde_json::json!([
+                                { "id": 0, "id_task": t, "is_processing": p }
+                            ]))
+                            .into_response(),
+                            // The router answers this by LOADING the model.
+                            _ => (StatusCode::INTERNAL_SERVER_ERROR, "would load").into_response(),
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/models/unload",
+                apost(move |Json(body): Json<serde_json::Value>| {
+                    let f = f3.clone();
+                    async move {
+                        if *f.fail_unload.lock().unwrap() {
+                            return (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response();
+                        }
+                        let name = body["model"].as_str().unwrap_or("").to_string();
+                        let mut models = f.models.lock().unwrap();
+                        match models.iter_mut().find(|m| m.0 == name) {
+                            Some(m) if m.1 == "loaded" || m.1 == "loading" => {
+                                m.1 = "unloaded".into();
+                                f.unloads.lock().unwrap().push(body);
+                                Json(serde_json::json!({ "success": true })).into_response()
+                            }
+                            _ => (
+                                StatusCode::BAD_REQUEST,
+                                Json(serde_json::json!({ "error": {
+                                    "code": 400, "message": "model is not running",
+                                    "type": "invalid_request_error" } })),
+                            )
+                                .into_response(),
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/models/load",
+                apost(move |Json(body): Json<serde_json::Value>| {
+                    let f = f4.clone();
+                    async move {
+                        let name = body["model"].as_str().unwrap_or("").to_string();
+                        f.loads.lock().unwrap().push(body.clone());
+                        let mut models = f.models.lock().unwrap();
+                        match models.iter_mut().find(|m| m.0 == name) {
+                            None => (
+                                StatusCode::NOT_FOUND,
+                                Json(serde_json::json!({ "error": {
+                                    "message": "File Not Found", "type": "not_found_error", "code": 404 } })),
+                            )
+                                .into_response(),
+                            Some(m) if m.1 != "unloaded" => (
+                                StatusCode::BAD_REQUEST,
+                                Json(serde_json::json!({ "error": {
+                                    "code": 400, "message": "model is already running",
+                                    "type": "invalid_request_error" } })),
+                            )
+                                .into_response(),
+                            // As build b13119: the answer comes at once; the
+                            // start then fails, or the model reads `loading`.
+                            Some(m) => {
+                                let fails = f.fail_load_for.lock().unwrap().contains(&name);
+                                m.1 = if fails { "unloaded".into() } else { "loading".into() };
+                                m.2 = 0;
+                                Json(serde_json::json!({ "success": true })).into_response()
+                            }
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    /// The core claim on llama-server: a model whose slots show no new task
+    /// for the idle time is unloaded through the router; a used one stays.
+    #[tokio::test]
+    async fn the_router_unloads_the_idle_model_and_keeps_the_used_one() {
+        let fake = FakeRouter::default();
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        api.db.0.app_state_set(lt::IDLE_APP_STATE_KEY, "2m").unwrap();
+        let t0 = now_ms();
+        fake.set(&[("idle-model", "loaded", 3, false), ("busy-model", "loaded", 3, false)]);
+        assert_eq!(tick(&api, t0).await, 30, "2 min idle → 30 s poll");
+        assert!(fake.unloads.lock().unwrap().is_empty(), "first sight never unloads");
+        // busy-model served a request (a new task id); idle-model did not.
+        fake.set(&[("idle-model", "loaded", 3, false), ("busy-model", "loaded", 7, false)]);
+        tick(&api, t0 + MIN).await;
+        // 2.5 min after idle-model's last task; 1.5 min after busy-model's.
+        tick(&api, t0 + 2 * MIN + 30_000).await;
+        assert_eq!(fake.unloads.lock().unwrap().clone(), vec![serde_json::json!({ "model": "idle-model" })]);
+        assert_eq!(fake.status_of("busy-model").as_deref(), Some("loaded"));
+        let ev = api.life.lock().recent_unloads[0].clone();
+        assert_eq!((ev.model.as_str(), ev.reason.as_str(), ev.ok), ("idle-model", "idle", true));
+    }
+
+    /// Unset preference = 10 minutes on the router too.
+    #[tokio::test]
+    async fn the_router_follows_the_ten_minute_default() {
+        let fake = FakeRouter::default();
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        let t0 = now_ms();
+        fake.set(&[("m", "loaded", 1, false)]);
+        tick(&api, t0).await;
+        tick(&api, t0 + 9 * MIN).await;
+        assert!(fake.unloads.lock().unwrap().is_empty());
+        tick(&api, t0 + 10 * MIN).await;
+        assert_eq!(fake.unloads.lock().unwrap().len(), 1);
+    }
+
+    /// A request in flight or a load in progress is never idle, and a model
+    /// that is not loaded is never asked for its slots (that would load it).
+    #[tokio::test]
+    async fn a_processing_or_loading_model_is_never_unloaded_or_woken() {
+        let fake = FakeRouter::default();
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        api.db.0.app_state_set(lt::IDLE_APP_STATE_KEY, "0").unwrap();
+        let t0 = now_ms();
+        fake.set(&[
+            ("working", "loaded", 4, true),
+            ("coming", "loading", 0, false),
+            ("asleep", "sleeping", 0, false),
+            ("gone", "unloaded", 0, false),
+        ]);
+        tick(&api, t0).await;
+        tick(&api, t0 + 2 * MIN).await;
+        assert!(fake.unloads.lock().unwrap().is_empty());
+        assert!(fake.slot_reads.lock().unwrap().iter().all(|n| n == "working"));
+        let names: Vec<String> = api.life.lock().tracker.views(0).into_iter().map(|v| v.name).collect();
+        assert_eq!(names, vec!["coming".to_string(), "working".to_string()], "only resident models are listed");
+    }
+
+    /// L1-H2: the heal marker is consumed whatever the residency read says —
+    /// a listing the hub cannot read never starves the health consumer.
+    #[tokio::test]
+    async fn the_heal_step_runs_even_when_the_model_listing_fails() {
+        let api = api_for("http://127.0.0.1:9");
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        tick_with_health(&api, now_ms(), move |_| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })
+        .await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(api.life.lock().reachable, Some(false));
+    }
+
+    #[tokio::test]
+    async fn a_failed_router_unload_is_logged_and_retried() {
+        let fake = FakeRouter::default();
+        *fake.fail_unload.lock().unwrap() = true;
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        api.db.0.app_state_set(lt::IDLE_APP_STATE_KEY, "0").unwrap();
+        let t0 = now_ms();
+        fake.set(&[("m", "loaded", 1, false)]);
+        tick(&api, t0).await;
+        let ev = api.life.lock().recent_unloads.front().cloned().unwrap();
+        assert!(!ev.ok && ev.error.is_some());
+        tick(&api, t0 + 10_000).await;
+        assert_eq!(api.life.lock().recent_unloads.len(), 1, "no retry within a minute");
+        tick(&api, t0 + 61_000).await;
+        assert_eq!(api.life.lock().recent_unloads.len(), 2, "retried after a minute");
+    }
+
+    /// Services → Unload now goes through the router; a model that already
+    /// stopped counts as unloaded, not as a failure.
+    #[tokio::test]
+    async fn the_routes_report_and_unload_through_the_router() {
+        let fake = FakeRouter::default();
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        fake.set(&[("qwen", "loaded", 2, false)]);
+        let app = router().with_state(api.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        let status: serde_json::Value = client
+            .get(format!("http://{addr}/ollama/models"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status["reachable"], true);
+        assert_eq!(status["idle"], "10m");
+        assert_eq!(status["models"][0]["name"], "qwen");
+        assert_eq!(status["models"][0]["holder"], "hub");
+        assert!(status["models"][0]["unload_at"].is_string());
+        for _ in 0..2 {
+            let resp = client
+                .post(format!("http://{addr}/ollama/models/unload"))
+                .json(&serde_json::json!({ "model": "qwen" }))
+                .send()
+                .await
+                .unwrap();
+            assert!(resp.status().is_success(), "the second unload finds it already stopped");
+        }
+        assert_eq!(fake.unloads.lock().unwrap().clone(), vec![serde_json::json!({ "model": "qwen" })]);
+        assert_eq!(api.life.lock().recent_unloads[0].reason, "manual");
+    }
+
+    // ── Keep loaded (v0.2.111, owner 2026-12-11: "it is the keep-alive") ──
+
+    /// The list as it is stored: `app_state[local_models.keep_loaded]`, a
+    /// JSON array of VCO model ids. The router names the KG embedder
+    /// `qwen3-embedding-0.6b` (the table's `served_as` for that id).
+    const KEEP_KEY: &str = "local_models.keep_loaded";
+    const QWEN_ID: &str = "qwen3-embedding:0.6b";
+    const QWEN: &str = "qwen3-embedding-0.6b";
+    const JINA_ID: &str = "unclemusclez/jina-embeddings-v2-base-code:latest";
+    const JINA: &str = "jina-embeddings-v2-base-code";
+
+    fn keep(api: &OllamaLifetimeApi, ids: &[&str]) {
+        api.db.0.app_state_set(KEEP_KEY, &serde_json::to_string(ids).unwrap()).unwrap();
+    }
+
+    fn loads(fake: &FakeRouter) -> Vec<String> {
+        fake.loads.lock().unwrap().iter().map(|b| b["model"].as_str().unwrap_or("").to_string()).collect()
+    }
+
+    fn holder_of(api: &OllamaLifetimeApi, name: &str) -> serde_json::Value {
+        let views = api.life.lock().tracker.views(0);
+        serde_json::to_value(&views.iter().find(|v| v.name == name).expect("tracked").holder).unwrap()
+    }
+
+    /// The promise: a listed model is never unloaded for being idle, however
+    /// short the idle time and however long it sits unused; other models still go.
+    #[tokio::test]
+    async fn a_listed_model_is_never_unloaded_for_being_idle() {
+        let fake = FakeRouter::default();
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        keep(&api, &[QWEN_ID]);
+        api.db.0.app_state_set(lt::IDLE_APP_STATE_KEY, "0").unwrap();
+        let t0 = now_ms();
+        fake.set(&[(QWEN, "loaded", 1, false), ("other-model", "loaded", 1, false)]);
+        tick(&api, t0).await;
+        assert_eq!(holder_of(&api, "other-model"), "hub");
+        tick(&api, t0 + 5 * MIN).await;
+        tick(&api, t0 + 6 * 60 * MIN).await;
+        assert_eq!(
+            fake.unloads.lock().unwrap().clone(),
+            vec![serde_json::json!({ "model": "other-model" })],
+            "only the unlisted model is unloaded"
+        );
+        assert_eq!(fake.status_of(QWEN).as_deref(), Some("loaded"));
+        assert_eq!(holder_of(&api, QWEN), "keep_loaded");
+        let views = api.life.lock().tracker.views(0);
+        assert!(views.iter().find(|v| v.name == QWEN).unwrap().unload_at.is_none(), "a listed model has no unload time");
+        assert!(fake.loads.lock().unwrap().is_empty(), "a listed model that is already resident is not asked to load");
+    }
+
+    /// The idle time "never" (Preferences) is what happens: nothing is
+    /// unloaded, however long it sits unused.
+    #[tokio::test]
+    async fn the_never_setting_unloads_nothing() {
+        let fake = FakeRouter::default();
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        api.db.0.app_state_set(lt::IDLE_APP_STATE_KEY, "never").unwrap();
+        let t0 = now_ms();
+        fake.set(&[("m", "loaded", 1, false), ("n", "loaded", 4, false)]);
+        assert_eq!(tick(&api, t0).await, MAX_POLL_SECS, "never polls at the maximum interval");
+        tick(&api, t0 + 30 * MIN).await;
+        tick(&api, t0 + 48 * 60 * MIN).await;
+        assert!(fake.unloads.lock().unwrap().is_empty());
+        assert_eq!((fake.status_of("m").as_deref(), fake.status_of("n").as_deref()), (Some("loaded"), Some("loaded")));
+        assert!(!api.life.lock().tracker.views(0).is_empty());
+    }
+
+    /// A listed model is asked to load once when the server is up — once,
+    /// not on every tick.
+    #[tokio::test]
+    async fn a_listed_model_is_loaded_once_when_the_server_is_up() {
+        let fake = FakeRouter::default();
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        keep(&api, &[JINA_ID, QWEN_ID]);
+        let t0 = now_ms();
+        fake.set(&[(QWEN, "unloaded", 0, false), (JINA, "unloaded", 0, false), ("other-model", "unloaded", 0, false)]);
+        tick(&api, t0).await;
+        assert_eq!(loads(&fake), vec![JINA.to_string(), QWEN.to_string()], "only the listed models, once each");
+        // The loads complete; the models then sit idle far past the idle time.
+        fake.set(&[(QWEN, "loaded", 0, false), (JINA, "loaded", 0, false), ("other-model", "unloaded", 0, false)]);
+        for step in [5_000, 30_000, 5 * MIN, 30 * MIN, 3 * 60 * MIN] {
+            tick(&api, t0 + step).await;
+        }
+        assert_eq!(loads(&fake).len(), 2, "asked once, not again");
+        assert!(fake.unloads.lock().unwrap().is_empty());
+        assert_eq!(fake.slot_reads.lock().unwrap().iter().filter(|n| n.as_str() == "other-model").count(), 0);
+    }
+
+    /// "Unload now" is the user's own request and is honoured; the hub does
+    /// not load the model straight back.
+    #[tokio::test]
+    async fn unload_now_is_honoured_for_a_listed_model() {
+        let fake = FakeRouter::default();
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        keep(&api, &[QWEN_ID]);
+        let t0 = now_ms();
+        fake.set(&[(QWEN, "unloaded", 0, false)]);
+        tick(&api, t0).await;
+        fake.set(&[(QWEN, "loaded", 0, false)]);
+        tick(&api, t0 + MIN).await;
+        send_unload(&base, QWEN).await.unwrap();
+        assert_eq!(fake.status_of(QWEN).as_deref(), Some("unloaded"));
+        tick(&api, t0 + 2 * MIN).await;
+        tick(&api, t0 + 20 * MIN).await;
+        assert_eq!(loads(&fake).len(), 1, "not loaded back");
+        assert_eq!(fake.unloads.lock().unwrap().len(), 1, "the one unload asked for");
+    }
+
+    /// Services -> "Unload now" through the hub's own route.
+    async fn unload_now(api: &OllamaLifetimeApi, model: &str) {
+        let app = router().with_state(api.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let resp = reqwest::Client::new()
+            .post(format!("http://{addr}/ollama/models/unload"))
+            .json(&serde_json::json!({ "model": model }))
+            .send()
+            .await
+            .unwrap();
+        assert!(resp.status().is_success(), "{}", resp.status());
+    }
+
+    /// A listed model the hub first sees already resident (the hub started
+    /// after the server, or a request loaded it first) counts as loaded once:
+    /// when it later leaves memory — "Unload now", or the router making room
+    /// for another model — the hub does not load it straight back.
+    #[tokio::test]
+    async fn a_listed_model_found_resident_is_not_loaded_back_after_it_leaves() {
+        let fake = FakeRouter::default();
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        keep(&api, &[QWEN_ID, JINA_ID]);
+        let t0 = now_ms();
+        fake.set(&[(QWEN, "loaded", 1, false), (JINA, "loaded", 1, false)]);
+        tick(&api, t0).await;
+        assert!(loads(&fake).is_empty(), "already resident: nothing to load");
+        // Services -> Unload now for one, the router's eviction for the other.
+        unload_now(&api, QWEN).await;
+        fake.set(&[(QWEN, "unloaded", 0, false), (JINA, "unloaded", 0, false)]);
+        tick(&api, t0 + MIN).await;
+        tick(&api, t0 + 20 * MIN).await;
+        assert!(loads(&fake).is_empty(), "neither is loaded back: {:?}", loads(&fake));
+    }
+
+    /// Unload now before the hub's first reading: honoured too.
+    #[tokio::test]
+    async fn unload_now_before_the_first_reading_is_not_undone() {
+        let fake = FakeRouter::default();
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        keep(&api, &[QWEN_ID]);
+        fake.set(&[(QWEN, "loaded", 1, false)]);
+        unload_now(&api, QWEN).await;
+        tick(&api, now_ms()).await;
+        assert!(loads(&fake).is_empty(), "the user's unload is not undone: {:?}", loads(&fake));
+    }
+
+    /// A server that was down and answers again starts with every model
+    /// unloaded: each listed model is asked once more.
+    #[tokio::test]
+    async fn a_listed_model_is_asked_again_after_the_server_comes_back() {
+        let fake = FakeRouter::default();
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        keep(&api, &[QWEN_ID]);
+        let t0 = now_ms();
+        fake.set(&[(QWEN, "unloaded", 0, false)]);
+        tick(&api, t0).await;
+        assert_eq!(loads(&fake).len(), 1);
+        // The same tracker and setting, pointed at a server that is down.
+        let down = OllamaLifetimeApi {
+            db: api.db.clone(),
+            life: api.life.clone(),
+            ollama_url: Some("http://127.0.0.1:9".into()),
+        };
+        tick(&down, t0 + MIN).await;
+        assert_eq!(api.life.lock().reachable, Some(false));
+        // Back up, with every model unloaded as a restarted server starts.
+        fake.set(&[(QWEN, "unloaded", 0, false)]);
+        tick(&api, t0 + 2 * MIN).await;
+        assert_eq!(loads(&fake).len(), 2, "asked again once the server is back");
+        tick(&api, t0 + 3 * MIN).await;
+        assert_eq!(loads(&fake).len(), 2);
+    }
+
+    /// A listener that accepts every connection and never answers: a server
+    /// so busy that the reading times out.
+    async fn spawn_silent_server() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = listener.accept().await {
+                held.push(sock);
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn pointed_at(api: &OllamaLifetimeApi, base: &str) -> OllamaLifetimeApi {
+        OllamaLifetimeApi { db: api.db.clone(), life: api.life.clone(), ollama_url: Some(base.into()) }
+    }
+
+    /// Review round 3 (B1-L1): one failed reading that is not evidence of a
+    /// restart — a timeout on a busy server, or an HTTP error from a server
+    /// that is there — must not undo the user's "Unload now" (nor a router
+    /// eviction): the next good reading loads nothing back.
+    #[tokio::test]
+    async fn a_timed_out_or_failing_reading_is_not_a_restart() {
+        let fake = FakeRouter::default();
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        keep(&api, &[QWEN_ID, JINA_ID]);
+        let t0 = now_ms();
+        fake.set(&[(QWEN, "unloaded", 0, false), (JINA, "unloaded", 0, false)]);
+        tick(&api, t0).await;
+        assert_eq!(loads(&fake).len(), 2);
+        fake.set(&[(QWEN, "loaded", 1, false), (JINA, "loaded", 1, false)]);
+        tick(&api, t0 + MIN).await;
+        // The user unloads one by hand; the router evicts the other.
+        unload_now(&api, QWEN).await;
+        fake.set(&[(QWEN, "unloaded", 0, false), (JINA, "unloaded", 0, false)]);
+        // A reading that times out (a busy server) ...
+        let silent = spawn_silent_server().await;
+        tick(&pointed_at(&api, &silent), t0 + 2 * MIN).await;
+        assert_eq!(api.life.lock().reachable, Some(false));
+        tick(&api, t0 + 3 * MIN).await;
+        assert_eq!(loads(&fake).len(), 2, "a timeout is not a restart: {:?}", loads(&fake));
+        // ... and a reading the server answers with an error.
+        *fake.models_error.lock().unwrap() = Some(503);
+        tick(&api, t0 + 4 * MIN).await;
+        assert_eq!(api.life.lock().reachable, Some(false));
+        *fake.models_error.lock().unwrap() = None;
+        tick(&api, t0 + 5 * MIN).await;
+        assert_eq!(loads(&fake).len(), 2, "an HTTP error is not a restart: {:?}", loads(&fake));
+        // A refused connection is: then each listed model is asked once more.
+        tick(&pointed_at(&api, "http://127.0.0.1:9"), t0 + 6 * MIN).await;
+        tick(&api, t0 + 7 * MIN).await;
+        assert_eq!(loads(&fake).len(), 4, "{:?}", loads(&fake));
+    }
+
+    /// Which failed send counts as "nothing listens": a transport failure
+    /// that is not a timeout.
+    #[test]
+    fn only_a_transport_failure_that_is_not_a_timeout_proves_the_server_gone() {
+        assert!(server_gone(false, true));
+        assert!(!server_gone(true, true), "a timeout is a busy server");
+        assert!(!server_gone(false, false));
+        assert!(!server_gone(true, false));
+    }
+
+    /// A model added to the list is asked to load; the others are not asked again.
+    #[tokio::test]
+    async fn a_model_added_to_the_list_is_asked_once() {
+        let fake = FakeRouter::default();
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        keep(&api, &[QWEN_ID]);
+        let t0 = now_ms();
+        fake.set(&[(QWEN, "unloaded", 0, false), (JINA, "unloaded", 0, false)]);
+        tick(&api, t0).await;
+        keep(&api, &[QWEN_ID, JINA_ID]);
+        tick(&api, t0 + MIN).await;
+        assert_eq!(loads(&fake), vec![QWEN.to_string(), JINA.to_string()]);
+        tick(&api, t0 + 2 * MIN).await;
+        assert_eq!(loads(&fake).len(), 2);
+    }
+
+    /// A load the server cannot do (a missing or unreadable file) is reported
+    /// once — never a request loop, one log line, one entry for the card.
+    #[tokio::test]
+    async fn a_load_failure_for_a_listed_model_is_reported_once_not_looped() {
+        let fake = FakeRouter::default();
+        *fake.fail_load_for.lock().unwrap() = vec!["qwen3.5-9b".to_string()];
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        keep(&api, &["qwen3.5:9b"]);
+        let t0 = now_ms();
+        fake.set(&[("qwen3.5-9b", "unloaded", 0, false)]);
+        for step in [0, 30_000, MIN, 5 * MIN, 30 * MIN, 4 * 60 * MIN] {
+            tick(&api, t0 + step).await;
+        }
+        assert_eq!(loads(&fake).len(), 1, "asked once");
+        assert!(fake.unloads.lock().unwrap().is_empty());
+        let app = router().with_state(api.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let status: serde_json::Value = reqwest::Client::new()
+            .get(format!("http://{addr}/ollama/models"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status["recent_load_failures"].as_array().map(Vec::len), Some(1), "{status}");
+        assert_eq!(status["recent_load_failures"][0]["model"], "qwen3.5-9b");
+    }
+
+    /// The router's own failed-start record (`status.failed`) is read from the listing.
+    #[test]
+    fn the_failed_starts_parse() {
+        let body = serde_json::json!({ "data": [
+            { "id": "a", "status": { "value": "unloaded", "failed": true, "exit_code": 1 } },
+            { "id": "b", "status": { "value": "loaded" } },
+            { "id": "c", "status": "unloaded" }
+        ] });
+        assert_eq!(parse_failed_models(&body), Some(vec!["a".to_string()]));
+        assert_eq!(parse_failed_models(&serde_json::json!({ "data": [] })), Some(vec![]));
+        assert_eq!(parse_failed_models(&serde_json::json!({})), None);
+    }
+
+    /// Services sees the list, the "never" setting and who holds what.
+    #[tokio::test]
+    async fn the_status_route_reports_the_list_and_the_never_setting() {
+        let fake = FakeRouter::default();
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        keep(&api, &[QWEN_ID]);
+        api.db.0.app_state_set(lt::IDLE_APP_STATE_KEY, "never").unwrap();
+        fake.set(&[(QWEN, "loaded", 2, false)]);
+        let app = router().with_state(api.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let status: serde_json::Value = reqwest::Client::new()
+            .get(format!("http://{addr}/ollama/models"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status["keep_loaded"], serde_json::json!(["qwen3-embedding-0.6b"]));
+        assert_eq!(status["models"][0]["holder"], "keep_loaded");
+        assert!(status["models"][0]["unload_at"].is_null());
+        assert_eq!(status["idle"], "never");
+        assert!(status["idle_secs"].is_null());
+        assert_eq!(status["poll_secs"], MAX_POLL_SECS);
+    }
+
+    /// The hub and the launcher share the two Preferences keys and read the
+    /// same model table (the constant, not a copy of it, is what the hub uses).
+    #[test]
+    fn the_keys_and_the_table_are_the_shared_ones() {
+        use vct_launcher_core::services::local_models_keep_loaded as keep;
+        assert_eq!(keep::APP_STATE_KEY, KEEP_KEY);
+        assert_eq!(keep::registry_model(QWEN_ID).unwrap().served_as, QWEN);
+        let api = api_for("http://127.0.0.1:9");
+        keep(&api, &[QWEN_ID]);
+        assert_eq!(keep::from_db(&api.db.0).served_names(), vec![QWEN.to_string()]);
+        assert_eq!(keep::resolve(None).served_names(), Vec::<String>::new());
     }
 }

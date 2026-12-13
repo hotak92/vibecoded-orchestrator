@@ -451,7 +451,7 @@ def test_profile_replay_prints_verified_and_no_resume_redetects(monkeypatch):
     assert "verified, skipped" not in buf.getvalue()
 
 
-# ── step 7: /api/tags lists every planned model ─────────────────────────────
+# ── step 7: /v1/models lists every planned model as readable ──────────────
 
 
 def test_step_7_verified_skipped_when_every_model_is_present():
@@ -465,11 +465,11 @@ def test_step_7_verified_skipped_when_every_model_is_present():
     assert "verified, skipped (2 models present)" in buf.getvalue()
 
 
-def test_step_7_no_resume_pulls_even_present_models():
+def test_step_7_no_resume_reprovisions_even_present_models():
     fake = FakeOllama(present={QWEN, GEMMA})
     buf = io.StringIO()
     with redirect_stdout(buf):
         op.ensure_plan_step(PullPlan(embedding=(QWEN,), inference=(GEMMA,)),
                             {"ollama_url": BASE}, None, log_event=lambda *a, **k: None,
-                            resume=False, http=fake)
+                            resume=False, http=fake, provision=fake.provision)
     assert fake.pulled == [QWEN, GEMMA] and "verified, skipped" not in buf.getvalue()

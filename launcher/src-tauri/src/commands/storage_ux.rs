@@ -4181,7 +4181,7 @@ mod volumes_tests {
             port
         }
         let weaviate_port = mock("/v1/meta").await;
-        let ollama_port = mock("/api/tags").await;
+        let ollama_port = mock("/v1/models").await;
         let db = crate::db::Db::open().unwrap();
         use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
         let mut w = ServiceEndpointRow::new("weaviate", EndpointMode::VcoManaged, "127.0.0.1", weaviate_port);
@@ -4198,7 +4198,7 @@ mod volumes_tests {
             healthy_probe_urls(),
             vec![
                 format!("http://127.0.0.1:{}/v1/meta", weaviate_port),
-                format!("http://127.0.0.1:{}/api/tags", ollama_port),
+                format!("http://127.0.0.1:{}/v1/models", ollama_port),
             ]
         );
         assert_eq!(

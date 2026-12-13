@@ -103,6 +103,7 @@ from vco_lib import compose_provider as _compose_provider
 from vco_lib import compose_recovery as _compose_recovery
 from vco_lib import gpu_verify as _gpu_verify
 from vco_lib.atomic import atomic_write_text
+from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH
 from vco_lib.console_text import console_print as _console_print
 from vco_lib.paths import vct_root_dir
 
@@ -688,16 +689,23 @@ def _compose_entrypoints(need_gpu: bool, gpu_overlay: Optional[str],
     return files, cfg or {}
 
 
-def pinned_image(service: str, root: Path) -> Optional[str]:
+def pinned_image(service: str, root: Path, *, gpu_overlay: Optional[str] = None) -> Optional[str]:
     """The image VCO's compose pins for *service* — the base file plus the
     managed overrides, read through the SAME chain :func:`_compose_entrypoints`
-    builds for ``hand-to-vco`` (so it names the image a hand-over would run).
-    No GPU overlay: the NVIDIA overlays set no ``image:``, and a ROCm variant
-    differs from the base pin only by its ``-rocm`` suffix, which callers
-    compare away (:func:`vco_lib.service_reconcile.image_drift`). ``None``
-    when the chain cannot be read or the service names no image."""
+    builds for ``hand-to-vco`` (so it names the image a hand-over would run),
+    plus *gpu_overlay* (a file name in ``infrastructure/``) when given.
+
+    v0.2.111: every GPU overlay swaps the local model server's image (the
+    base file pins the CPU build; ``server-cuda`` / ``server-rocm`` /
+    ``server-vulkan`` come from the overlays), so a caller that is about to
+    compose WITH an overlay — install step 5's pre-pull and disk check — must
+    pass it, or it would pull and size the CPU image while compose then pulls
+    the GPU one. Without it this is the base pin (the version comparison of
+    :func:`vco_lib.service_reconcile.image_drift`, which reads only the
+    version). ``None`` when the chain cannot be read or the service names no
+    image."""
     infra_dir = Path(root) / "infrastructure"
-    _files, cfg = _compose_entrypoints(False, None, infra_dir,
+    _files, cfg = _compose_entrypoints(bool(gpu_overlay), gpu_overlay, infra_dir,
                                        infrastructure_env_for_substitution(infra_dir))
     image = ((cfg.get("services") or {}).get(service) or {}).get("image")
     return (image.strip() or None) if isinstance(image, str) else None
@@ -1145,7 +1153,7 @@ FetchFn = Callable[[str, float], Optional[int]]
 
 HEALTH_PATHS: dict[str, str] = {
     "weaviate": "/v1/.well-known/ready",
-    "ollama": "/api/tags",
+    "ollama": MODELS_LIST_PATH,  # v0.2.111: llama-server and Ollama both answer it
     "code_embed": "/health",
 }
 

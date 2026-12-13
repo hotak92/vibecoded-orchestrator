@@ -434,14 +434,30 @@ def test_vco_copy_never_inherits_an_adopted_containers_mount(tmp_path):
 
 
 class _Tags:
+    """An adopted Ollama's model listing, as it answers ``/v1/models`` (the
+    one listing VCO reads since v0.2.111 review round 2, L1-M1 — VCO's own
+    llama-server answers no Ollama route)."""
+
     def __init__(self, models_by_port: dict):
         self.models = models_by_port
 
     def __call__(self, url: str, _t: float):
         port = int(url.split("://", 1)[1].split("/", 1)[0].rsplit(":", 1)[1])
-        if url.endswith("/api/tags") and port in self.models:
-            return det.HttpResponse(200, json.dumps({"models": [{"name": m} for m in self.models[port]]}))
+        if url.endswith("/v1/models") and port in self.models:
+            return det.HttpResponse(200, json.dumps({"object": "list", "data": [
+                {"id": m, "object": "model", "owned_by": "library"} for m in self.models[port]]}))
         return None
+
+
+def test_vcos_llama_server_holds_data_only_for_files_it_can_read():
+    def listing(entries):
+        return lambda _u, _t: det.HttpResponse(200, json.dumps({"data": entries}))
+
+    preset_only = [{"id": "qwen3.5-9b", "owned_by": "llamacpp", "status": {"value": "unloaded"}}]
+    with_file = preset_only + [{"id": "qwen3-embedding-0.6b", "owned_by": "llamacpp",
+                                "context_length": 32768}]
+    assert sr._holds_data("ollama", "http://localhost:11435", listing(preset_only)) is False
+    assert sr._holds_data("ollama", "http://localhost:11435", listing(with_file)) is True
 
 
 def _adopted_ollama(port=11434) -> se.EndpointRow:

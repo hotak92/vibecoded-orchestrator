@@ -73,29 +73,16 @@ class _FakeTagsResponse:
         return False
 
 
-class _FakePullHttp:
-    """v0.2.100: the pull moved to ``vco_lib.ollama_pull`` behind an injectable
-    HTTP layer; this fake fails the pulls of ``failing_models``."""
-
-    def __init__(self, failing_models: set[str]) -> None:
-        self.failing = failing_models
-        self.present: set[str] = set()
-
-    def get_json(self, url: str, timeout: float):  # noqa: ARG002
-        return {"models": [{"name": m} for m in self.present]}
-
-    def post_lines(self, url: str, payload, timeout: float):  # noqa: ARG002
-        if payload["name"] in self.failing:
-            raise urllib.error.URLError(f"simulated failure for {payload['name']}")
-        self.present.add(payload["name"])
-        yield b'{"status":"success"}\n'
-
-
 def _pull(models, embedding_models, failing):
+    """v0.2.111: presence on the local model server, a missing model handed to
+    the provisioning step (the shared fake of tests/test_v02100_ollama_pull.py);
+    ``failing`` models fail their provisioning."""
+    from tests.test_v02100_ollama_pull import BASE, FakeOllama
     from vco_lib import ollama_pull
 
-    return ollama_pull.ensure("http://127.0.0.1:1", models, load_bearing=embedding_models,
-                              http=_FakePullHttp(failing))
+    fake = FakeOllama(outcomes={m: f"simulated failure for {m}" for m in failing})
+    return ollama_pull.ensure(BASE, models, load_bearing=embedding_models, http=fake,
+                              provision=fake.provision)
 
 
 # ---------------------------------------------------------------------------

@@ -1,27 +1,33 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
 #
-# How long Ollama keeps a model loaded after VCO last used it (v0.2.106,
-# owner ruling 2026-11-11: "the hub manages unloading").
+# How long the local model server keeps a model loaded after VCO last used it
+# (v0.2.106, owner ruling 2026-11-11: "the hub manages unloading"; on
+# llama.cpp's llama-server since v0.2.111).
 #
-# ONE table, two readers (A>B>C option B: the Python callers cannot ask the
-# hub on every embed without adding latency to the hook path):
-#   * vco_lib/ollama_embed_body.py reads `caller_keep_alive` and sends it on
-#     every Ollama request VCO makes (embeds, generate calls, the code-embed
-#     container's body template);
+# The hub (vct-hub) is the ONE owner of the idle time. It unloads a model
+# after the idle time the user picks in Preferences (stored in launcher.db,
+# `app_state[ollama.idle_unload]`; `default_idle` when unset, at most
+# `max_idle`; the value `never` unloads nothing) and never unloads a model on
+# the Keep loaded list (`app_state[local_models.keep_loaded]`). The server's
+# own timer is OFF — the router preset's `sleep-idle-seconds` is `-1`
+# (vco_lib/local_model_server/preset.py): measured on build b13119, it fired
+# in each model's child whatever the hub did and released the weights, so it
+# would have unloaded a model the user said to keep. While the hub is not
+# running, nothing unloads a model.
+#
+# Readers:
 #   * launcher/src-tauri/vct-launcher-core/src/services/ollama_lifetime.rs
 #     embeds this file (include_str!) for the hub's unloader and the
-#     launcher's Preferences field.
+#     launcher's Preferences field: `default_idle`, `max_idle`.
+#   * vco_lib/ollama_embed_body.py reads `caller_keep_alive` — since v0.2.111
+#     only the legacy Ollama-API GENERATE body still carries it
+#     (vco_lib/ollama_generate.py, until the chat client moves to llama.cpp).
+#     No llama-server route reads a keep-alive: the embed body and the
+#     code-embed container's body carry none. `VCO_OLLAMA_KEEP_ALIVE` is retired
+#     (it was that value's override) — the Keep loaded list replaced it.
 #
-# The hub unloads a model after the idle time the user picks in Preferences
-# (stored in launcher.db, `app_state[ollama.idle_unload]`; `default_idle`
-# when unset, at most `max_idle`). The callers' keep_alive is the fail-safe:
-# it is longer than any idle time the hub accepts, so Ollama never unloads
-# first while the hub runs, and a model still unloads on its own after
-# `caller_keep_alive` when the hub is down.
-#
-# Durations use Ollama's notation restricted to whole h/m/s units ("45m",
-# "1m30s"); "0" means zero.
+# Durations use whole h/m/s units ("45m", "1m30s"); "0" means zero.
 caller_keep_alive = "45m"
 default_idle = "10m"
 max_idle = "30m"

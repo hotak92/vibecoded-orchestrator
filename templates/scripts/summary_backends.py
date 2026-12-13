@@ -2101,6 +2101,20 @@ def local_summary_model_off() -> "str | None":
     return f"the local summary model is turned off ({via})"
 
 
+def local_client_unsupported(url: str, status: int) -> str:
+    """The loud line for the local tier against VCO's llama.cpp server.
+
+    v0.2.111 (review round 2, L1-M1): VCO's local model server runs llama.cpp
+    ``llama-server`` and answers no Ollama route (HTTP 404). This build's
+    local summary client (``call_ollama`` / ``process_documents``) still
+    speaks the Ollama generate API — the chat client moves to the server's
+    ``/v1/chat/completions`` in a later step of the migration — so the tier
+    says WHY it is unavailable instead of reading as "model not pulled"."""
+    return (f"the local model server at {url} answered HTTP {status} to the Ollama API this "
+            "build's local summary client speaks — VCO's local model server runs llama.cpp "
+            "since v0.2.111, and the local summary client has not moved to it in this build")
+
+
 def ollama_available() -> bool:
     """The Ollama tier is usable only when Ollama answers AND already HOLDS
     the summary model (``OLLAMA_DEFAULT_MODEL``).
@@ -2142,7 +2156,12 @@ def ollama_available() -> bool:
             if resp.status != 200:
                 return False
             body = json.loads(resp.read().decode("utf-8") or "{}")
-    except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError):
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            _log(f"  Local summary tier unavailable: {local_client_unsupported(OLLAMA_URL, 404)}; "
+                 "trying the next summary backend")
+        return False
+    except (urllib.error.URLError, OSError, ValueError):
         return False
     models = body.get("models") if isinstance(body, dict) else None
     size_mb: "int | None" = None
@@ -2198,8 +2217,15 @@ def call_ollama(prompt: str, model: str = "") -> str:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            # A pinned/forced local tier against VCO's llama.cpp server: fail
+            # with the reason, not a bare "HTTP Error 404".
+            raise RuntimeError(local_client_unsupported(OLLAMA_URL, 404)) from exc
+        raise
     return _strip_think_blocks(data.get("response", "").strip())
 
 

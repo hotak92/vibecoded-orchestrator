@@ -23,7 +23,7 @@ OLLAMA_NEW = "docker.io/ollama/ollama:0.40.5"
 GIB = 1024 ** 3
 
 
-def _pinned(svc, _root):
+def _pinned(svc, _root, gpu_overlay=None):
     return {"ollama": OLLAMA_NEW}.get(svc)
 
 

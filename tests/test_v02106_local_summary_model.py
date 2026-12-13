@@ -212,6 +212,28 @@ def test_ladder_on_still_asks_ollama(monkeypatch):
     assert calls and calls[0].endswith("/api/tags")
 
 
+def _not_found(url, *a, **k):
+    import urllib.error
+
+    raise urllib.error.HTTPError(str(getattr(url, "full_url", url)), 404, "File Not Found",
+                                 None, None)  # type: ignore[arg-type]
+
+
+def test_the_local_tier_against_vcos_llama_server_says_why(monkeypatch):
+    """v0.2.111 review round 2 (L1-M1): VCO's llama.cpp server answers no
+    Ollama route; the tier must say so, never fall through silently."""
+    sb = _load_sb()
+    lines: list[str] = []
+    sb.set_logger(lines.append)
+    monkeypatch.setattr(sb.urllib.request, "urlopen", _not_found)
+    monkeypatch.setattr(sb, "OLLAMA_DEFAULT_MODEL", TIER, raising=False)
+    monkeypatch.setenv(lsm.ENV_SWITCH, "on")
+    assert sb.ollama_available() is False
+    assert any("runs llama.cpp since v0.2.111" in line for line in lines), lines
+    with pytest.raises(RuntimeError, match="runs llama.cpp since v0.2.111"):
+        sb.call_ollama("prompt", TIER)
+
+
 def test_ladder_reads_the_preferences_toggle(monkeypatch, tmp_path):
     sb = _load_sb()
     monkeypatch.setenv("VCT_LAUNCHER_DB_PATH", str(_db(tmp_path, "false")))
@@ -244,14 +266,34 @@ def test_document_summary_does_not_call_ollama_when_off(monkeypatch):
 
 
 def _tags(models: dict):
+    """An Ollama-era container (or an adopted Ollama) answering the one
+    listing VCO reads, ``/v1/models`` (v0.2.111 review round 2, L1-M1)."""
     def get_json(url, timeout):
-        assert url.endswith("/api/tags")
-        return {"models": [{"name": m, "size": s} for m, s in models.items()]}
+        if url.endswith("/api/version"):
+            return {"version": "0.40.5"}
+        assert url.endswith("/v1/models"), url
+        return {"object": "list", "data": [{"id": m, "object": "model", "owned_by": "library"}
+                                           for m in models]}
+    return get_json
+
+
+def _router(models: dict):
+    """VCO's llama-server: every table model listed, a readable file for ``models``."""
+    from vco_lib.local_model_server.registry import load_registry, served_name
+
+    held = {served_name(m) for m in models}
+
+    def get_json(url, timeout):
+        assert url.endswith("/v1/models"), url
+        return {"object": "list", "data": [
+            {"id": s.served_as, "owned_by": "llamacpp",
+             **({"context_length": s.context} if s.served_as in held else {})}
+            for s in load_registry()]}
     return get_json
 
 
 def _remove(tmp_path, *, confirmed=True, env=None, owns=True, plan=(EMBED,),
-            held=None, code=200):
+            held=None, code=200, listing=None):
     _record(tmp_path)
     deleted: list = []
 
@@ -262,16 +304,28 @@ def _remove(tmp_path, *, confirmed=True, env=None, owns=True, plan=(EMBED,),
     res = lsm.remove(
         tmp_path, confirmed=confirmed, launcher_db=tmp_path / "absent.db",
         env={"VCT_LOCAL_SUMMARY_MODEL": "off"} if env is None else env,
-        base_url="http://127.0.0.1:9", get_json=_tags({TIER: 6_000_000_000} if held is None else held),
+        base_url="http://127.0.0.1:9",
+        get_json=(listing or _tags)({TIER: 6_000_000_000} if held is None else held),
         delete=delete, owner=lambda: (owns, "VCO's own container vco_ollama" if owns else "adopted"),
         plan_models=lambda: plan)
     return res, deleted
 
 
 def test_remove_deletes_exactly_the_model_when_every_guard_holds(tmp_path):
+    """An Ollama-era container VCO still owns deletes the tag itself."""
     res, deleted = _remove(tmp_path)
-    assert res["ok"] and res["removed"] and res["freed_bytes"] == 6_000_000_000
+    assert res["ok"] and res["removed"] and res["freed_bytes"] == lsm.approx_size_bytes(TIER)
     assert deleted == [("http://127.0.0.1:9/api/delete", {"model": TIER, "name": TIER})]
+
+
+def test_remove_on_vcos_llama_server_refuses_loudly_and_deletes_nothing(tmp_path):
+    """v0.2.111 review round 2 (L1-M1): llama-server has no delete route;
+    the file belongs to VCO's provisioning step — never a silent 404."""
+    res, deleted = _remove(tmp_path, listing=_router)
+    assert not res["ok"] and res["reason"] == "not_supported" and deleted == []
+    assert "stays where it is" in res["error"]
+    res, deleted = _remove(tmp_path, listing=_router, held={})
+    assert res["ok"] and res["reason"] == "absent" and deleted == []
 
 
 @pytest.mark.parametrize("kwargs,reason", [
@@ -299,20 +353,33 @@ def test_a_refused_delete_is_reported(tmp_path):
 # ── status, vco doctor, low disk ───────────────────────────────────────────
 
 
-def _status(tmp_path, env, held):
+def _status(tmp_path, env, held, listing=None):
     _record(tmp_path)
     return lsm.status(tmp_path, launcher_db=tmp_path / "absent.db", env=env,
-                      base_url="http://127.0.0.1:9", get_json=_tags(held),
+                      base_url="http://127.0.0.1:9", get_json=(listing or _router)(held),
                       owner=lambda: (True, "VCO's own container"))
 
 
 def test_status_reports_setting_model_and_presence(tmp_path):
-    st = _status(tmp_path, {"VCT_LOCAL_SUMMARY_MODEL": "off"}, {TIER: 6 * 1024 ** 3})
+    st = _status(tmp_path, {"VCT_LOCAL_SUMMARY_MODEL": "off"}, {TIER: None})
     assert st["ok"] and st["enabled"] is False and st["source"] == "env"
-    assert st["model"] == TIER and st["present"] is True and st["size_bytes"] == 6 * 1024 ** 3
-    assert st["vco_owns_ollama"] is True
+    # Presence from the router's listing; the size is the model table's file.
+    assert st["model"] == TIER and st["present"] is True and st["size_bytes"] == 5680522464
+    assert st["vco_owns_ollama"] is True and st["foreign_server"] is None
     line = lsm.describe(st)
-    assert "OFF" in line and "6.0 GB" in line and "remove it" in line
+    assert "OFF" in line and "5.3 GB" in line and "remove it" in line
+    assert _status(tmp_path, {}, {})["present"] is False
+
+
+def test_status_names_an_adopted_ollama_and_the_doctor_flags_it(tmp_path):
+    """v0.2.111 review round 2 (L1-M2): an adopted Ollama holding the tag is
+    NOT "downloaded" for VCO — its names are not the ones VCO sends."""
+    st = _status(tmp_path, {}, {TIER: None}, listing=_tags)
+    assert st["present"] is False and "Ollama 0.40.5" in st["foreign_server"]
+    res = doctor.DoctorResolvers(local_summary_status=lambda: st)
+    probe, _scopes = doctor.PROBES["local_summary_model"]
+    [f] = probe(tmp_path, res, {})
+    assert f.status == doctor.STATUS_PROBLEM and "Ollama 0.40.5" in f.summary
 
 
 def test_status_with_ollama_down_is_unknown_not_absent(tmp_path):

@@ -216,7 +216,7 @@ def test_cpu_only_jina_graph_passes_the_gate_without_any_container(monkeypatch):
     assert cr.walk_uses_container("Acme") is False
 
 
-def test_jina_graph_defers_when_ollama_lacks_the_model(monkeypatch):
+def test_jina_graph_defers_when_the_local_model_server_lacks_the_model(monkeypatch):
     from vco_lib import codegraph_resync as cr
     from vco_lib import ollama_pull
 
@@ -224,7 +224,7 @@ def test_jina_graph_defers_when_ollama_lacks_the_model(monkeypatch):
     monkeypatch.setattr(cr, "code_embed_service_healthy", lambda *a, **k: True)
     monkeypatch.setattr(ollama_pull, "verify_present", lambda base, models, **k: ([], list(models)))
     label, used = cr.code_backend_down("Acme")
-    assert "Ollama" in label and JINA in label and used is False
+    assert "local model server" in label and JINA in label and used is False
 
 
 def test_codesage_graph_still_needs_the_container(monkeypatch):

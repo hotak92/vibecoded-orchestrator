@@ -1,77 +1,70 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""Ollama embedding adapter.
+"""The local-model embedding adapter (historical name: ``OllamaAdapter``).
 
-Ollama exposes two embedding endpoints with different shapes:
+v0.2.111 (P1 of the Ollama → llama.cpp migration): VCO's local embeddings are
+served by upstream llama.cpp ``llama-server`` in router mode. This module keeps
+the public names every importer uses — :class:`OllamaAdapter`,
+:data:`KNOWN_OLLAMA_DIMS`, :func:`looks_like_embedding_model`,
+:func:`embed_request_body`, :class:`OllamaHTTPError`,
+:class:`OllamaInvalidEmbeddingError` — and DELEGATES the wire to the one home,
+:mod:`vco_lib.local_model_server` (``POST /v1/embeddings``, ``GET /health``,
+``GET /models``). Nothing here speaks Ollama's ``/api/embed`` any more; the
+legacy ``/api/embeddings`` fallback went with it (there is no older server to
+fall back to).
 
-  * ``POST /api/embed`` (newer, v0.4+) — accepts ``{"model", "input"}``
-    where ``input`` is ``str`` OR ``list[str]``, returns
-    ``{"model", "embeddings": [[...], ...]}`` (always plural, always a
-    list of lists, even for single-item input).
-  * ``POST /api/embeddings`` (legacy, pre-v0.4) — accepts
-    ``{"model", "prompt"}`` where ``prompt`` is a single ``str``,
-    returns ``{"embedding": [...]}`` (single vector).
+What did NOT change, by design:
 
-This adapter tries ``/api/embed`` first (one HTTP call per batch even
-for multi-item inputs) and falls back to per-item ``/api/embeddings``
-calls if the server returns 404 (= old Ollama). The fallback path is
-N HTTP calls for a batch of N — slower but functionally equivalent.
+* Model ids are the Ollama-era strings (``qwen3-embedding:0.6b``,
+  ``unclemusclez/jina-embeddings-v2-base-code:latest``,
+  ``snowflake-arctic-embed2:latest``): stored vectors, slots and records are
+  keyed on them. The registry maps each to the router's served name.
+* Windows: the served window is the registry's ``context`` (10 240 qwen,
+  2 048 jina, 4 096 arctic) — pinned equal to ``chunking.MODEL_TOKEN_LIMITS``,
+  which the client-side bound in ``vco_lib.embedding_service`` sizes text by.
+  llama-server REFUSES an over-long input (it never truncates), the same
+  contract ``truncate: false`` gave on Ollama; the refusal is structural
+  (:attr:`LocalModelHTTPError.context_overflow`).
+* ``embed_batch`` is one request per batch and returns vectors in input order
+  (from each item's ``index``), refusing a count it cannot map back.
+* Every vector passes the one zero / non-finite gate
+  (:func:`vco_lib.local_model_server.provider.validated_embedding`).
 
-Embedding-capable models on Ollama (as of 2026-05):
-
-  * ``qwen3-embedding:0.6b`` — 1024 dim, the VCO default for KG.
-    Window 10 240 (arch supports 32k): VCO sends ``num_ctx=10240``
-    (see ``MODEL_TOKEN_LIMITS``) while the chunk policy caps chunks at
-    8 192 units — deliberate headroom, because the unit counter
-    under-counts real tokens by 1.5-18% and an equal window would
-    truncate the largest chunks (R40).
-  * ``snowflake-arctic-embed2:latest`` — 1024 dim, legacy default
-    preserved by the multi-slot schema (``ollama_embed`` slot).
-  * ``snowflake-arctic-embed-l-v2.0`` / ``arctic-embed:*`` — 1024 dim,
-    on-prem arctic variants surfaced by the GUI dropdown.
-  * ``mxbai-embed-large`` — 1024 dim.
-  * ``unclemusclez/jina-embeddings-v2-base-code:latest`` — 768 dim,
-    CPU code-embedding fallback when the GPU CodeEmbed service is
-    not available.
-  * ``nomic-embed-text`` — 768 dim.
-
-The model list is queried dynamically from ``/api/tags`` so the user
-sees whatever they have pulled — we don't hardcode it. The filter
-predicate is "looks like an embedding model" (substring match on
-common embedding-model name fragments).
+Catalog discovery lists the router's models (``GET /models``) keyed by VCO
+id; the "looks like an embedding model" filter still applies to ids the
+registry does not list.
 """
 
 from __future__ import annotations
 
-import logging
-import math
 from typing import Any
 
 import requests
 
-from vco_lib.embedding_providers._http import bounded_post
+from vco_lib.local_model_server.llamacpp import LlamaServerBackend
+from vco_lib.local_model_server.provider import (
+    InvalidEmbeddingError,
+    LocalModelHTTPError,
+    validated_embedding,
+)
+from vco_lib.local_model_server.registry import lookup as _registry_lookup
 
-# v0.2.103 (Windows field run F1): the Ollama embed BODY policy — num_ctx
-# from the one table, keep_alive, truncate:false and the builder itself —
-# moved to the stdlib-only ``vco_lib.ollama_embed_body`` so install's
-# compose writer can project it into the code_embed container (which ships
-# without vco_lib) without importing ``requests``. Re-exported here so every
-# existing caller and the adapter below keep one name for it.
+# The embed BODY and the window resolver live in the stdlib-only
+# ``vco_lib.ollama_embed_body`` (install's compose writer projects the body
+# into the code_embed container, which ships without vco_lib). Re-exported here
+# so every existing importer keeps one name for them.
 from vco_lib.ollama_embed_body import (  # noqa: F401 — re-export
     _KEEP_ALIVE_DEFAULT as _KEEP_ALIVE_DEFAULT,
     _NUM_CTX_FALLBACK as _NUM_CTX_FALLBACK,
     _keep_alive as _keep_alive,
-    _num_ctx_for_model,
+    _num_ctx_for_model as _num_ctx_for_model,
     _with_keep_alive as _with_keep_alive,
-    embed_request_body,
+    embed_request_body as embed_request_body,
 )
 
-# Model-name substrings that flag an Ollama model as embedding-capable.
-# Ollama doesn't tell us via /api/tags whether a model can embed; the
-# canonical signal is the model's metadata in /api/show, but probing
-# every model individually is too slow for catalog discovery. The
-# substring filter is good enough — false positives just show up
-# greyed-out in the GUI dropdown if the embed call fails downstream.
+# Model-name substrings that flag a model as embedding-capable. Used for ids
+# the registry does not list (a user's own model on the server); a registered
+# row's role is authoritative.
 _EMBEDDING_MODEL_HINTS: tuple[str, ...] = (
     "embed",       # qwen3-embedding, mxbai-embed, arctic-embed, ...
     "embedding",   # text-embedding-3-small, voyage-embedding, ...
@@ -80,7 +73,8 @@ _EMBEDDING_MODEL_HINTS: tuple[str, ...] = (
 # Per-model dim mappings for known embedding models. Used by catalog
 # discovery when the dim can't be cheaply probed. Falls back to "unknown"
 # (0) for models not in this list — the caller can probe by making a
-# 1-token embed call if it really needs the dim.
+# 1-token embed call if it really needs the dim. The registered rows' dims are
+# pinned equal to the registry's (tests/test_v02111_local_model_server.py).
 KNOWN_OLLAMA_DIMS: dict[str, int] = {
     "qwen3-embedding:0.6b": 1024,
     "qwen3-embedding": 1024,
@@ -100,75 +94,42 @@ KNOWN_OLLAMA_DIMS: dict[str, int] = {
 
 
 def looks_like_embedding_model(name: str) -> bool:
-    """Return True if `name` looks like an Ollama embedding model."""
+    """Return True if ``name`` is (or looks like) an embedding model."""
+    spec = _registry_lookup(name)
+    if spec is not None:
+        return spec.is_embedding
     lowered = name.lower()
     return any(hint in lowered for hint in _EMBEDDING_MODEL_HINTS)
 
 
-_LOG = logging.getLogger(__name__)
-
-
-class OllamaHTTPError(RuntimeError):
-    """A non-2xx Ollama response with its status available structurally."""
-
-    def __init__(self, message: str, status_code: int) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-
-
-class OllamaInvalidEmbeddingError(RuntimeError):
-    """Ollama answered 200 but returned a vector that would poison a graph.
-
-    Ollama issue #17878 is an all-zero vector with HTTP 200. NaN and infinity
-    are equally unusable. The health classifier treats this as a model-runner
-    crash: the transport is alive, but the answer is not an embedding.
-    """
+#: The pre-v0.2.111 names of the structured errors, kept importable: the
+#: health classifier (``vco_lib.ollama_pull``) and callers catch these names.
+#: They ARE the local-model-server classes, so a status code, the
+#: context-overflow flag and the poisoned-vector verdict travel unchanged.
+OllamaHTTPError = LocalModelHTTPError
+OllamaInvalidEmbeddingError = InvalidEmbeddingError
 
 
 def _validated_embedding(values: list[Any], model: str) -> list[float]:
-    """The ONE validation gate for every Ollama vector (write and query).
-
-    Called after each modern, batch and legacy response parse. Returning from
-    this function is the only way the adapter returns an embedding, so a zero
-    or non-finite vector can never reach a write or a query by another path.
-    """
-    vector = [float(value) for value in values]
-    reason = ""
-    if any(not math.isfinite(value) for value in vector):
-        reason = "non-finite"
-    elif math.hypot(*vector) <= 1e-12:
-        reason = "all-zero"
-    if reason:
-        _LOG.error("Ollama model %s returned a %s embedding vector; rejecting it", model, reason)
-        raise OllamaInvalidEmbeddingError(
-            f"Ollama model {model} returned a {reason} embedding vector; "
-            "the model runner is unhealthy (Ollama issue #17878)"
-        )
-    return vector
+    """Kept name for the one vector gate (``validated_embedding``)."""
+    return validated_embedding(values, model)
 
 
 class OllamaAdapter:
-    """Adapter for Ollama's embedding endpoints.
+    """VCO's local-model embedding adapter (llama-server underneath).
 
-    The adapter is stateless apart from its injected
-    :class:`requests.Session` (used so callers can pool HTTP
-    connections across many calls). It does NOT own the session —
-    the caller is responsible for ``close()``.
+    Stateless apart from its injected :class:`requests.Session` (connection
+    pooling; the caller owns and closes it).
 
     Attributes:
-        base_url: Root URL of the Ollama HTTP API
+        base_url: Root URL of the local model server
             (e.g. ``"http://localhost:11435"``). No trailing slash.
-        session: Injected ``requests.Session`` for connection pooling.
-        timeout: TOTAL per-request wall-clock deadline in seconds. Default
-            60s when constructed bare; EmbeddingService threads the resolved
-            ``VCT_EMBED_REQUEST_TIMEOUT_SECS`` value (180s default) in.
-            v0.2.70 FIX A: embed POSTs go through :func:`bounded_post`, which
-            enforces this as a *total* deadline for the whole request rather
-            than the inter-byte read gap a scalar ``requests`` timeout gives —
-            so a dribbling/wedged Ollama socket fails THIS chunk's request
-            instead of hanging forever. Health/discovery GETs keep the plain
-            scalar ``min(timeout, 5s)`` (a probe that dribbles isn't the wedge
-            we're guarding, and clamping keeps liveness checks snappy).
+        session: Injected ``requests.Session``.
+        timeout: TOTAL per-request deadline in seconds for an embed (default
+            60 s bare; EmbeddingService threads ``VCT_EMBED_REQUEST_TIMEOUT_SECS``
+            in). Enforced by ``bounded_post`` inside the backend, so a
+            dribbling socket fails THIS request instead of hanging; probes
+            clamp to ``min(timeout, 5s)``.
     """
 
     def __init__(
@@ -181,115 +142,68 @@ class OllamaAdapter:
         self.session = session
         self.timeout = timeout
 
+    def _server(self) -> LlamaServerBackend:
+        # Built per call from the live attributes, so a caller (or a test)
+        # that swaps ``session`` / ``timeout`` after construction is honoured.
+        return LlamaServerBackend(self.base_url, self.session, self.timeout)
+
     # ---- health / discovery -------------------------------------------------
 
     def is_reachable(self) -> bool:
-        """Return True if the Ollama server responds to ``GET /api/tags``."""
-        try:
-            response = self.session.get(
-                f"{self.base_url}/api/tags",
-                timeout=min(self.timeout, 5.0),
-            )
-        except requests.RequestException:
-            return False
-        return response.status_code == 200
+        """True if the server answers ``GET /health`` with 200."""
+        return self._server().is_reachable()
 
     def list_models(self) -> list[dict[str, Any]]:
-        """List all locally-pulled Ollama models via ``GET /api/tags``.
+        """Models the server serves (``GET /models``), keyed by VCO id.
 
-        Returns a list of dicts shaped like Ollama's response:
-        ``[{"name": "qwen3-embedding:0.6b", "size": ..., "modified_at": ...}, ...]``.
-        Returns an empty list on any error.
-        """
-        try:
-            response = self.session.get(
-                f"{self.base_url}/api/tags",
-                timeout=min(self.timeout, 5.0),
-            )
-            response.raise_for_status()
-        except requests.RequestException:
-            return []
-        try:
-            data = response.json()
-        except ValueError:
-            return []
-        return list(data.get("models", []))
+        Returns ``[{"name": <VCO id>, "model": <served name>, "status": ...}]``
+        (``name`` is the long-standing catalog field). Empty on any error."""
+        return [
+            {"name": m.id, "model": m.served_as, "status": m.status}
+            for m in self._server().list_models()
+        ]
 
     def list_embedding_models(self) -> list[dict[str, Any]]:
-        """Subset of ``list_models()`` that look like embedding models."""
+        """Subset of ``list_models()`` that are (or look like) embedding models."""
         return [m for m in self.list_models() if looks_like_embedding_model(str(m.get("name", "")))]
 
     # ---- embed --------------------------------------------------------------
 
+    @staticmethod
+    def _check_window(model: str, num_ctx: "int | None") -> None:
+        """``num_ctx`` no longer travels on the wire — the server's window is
+        the registry's ``context``. A caller asking for MORE than a registered
+        model is served with would be silently held to the smaller window, so
+        it is refused; ``None`` or a window within the served one is fine (the
+        client-side bound sizes text by the same table)."""
+        if num_ctx is None:
+            return
+        spec = _registry_lookup(model)
+        if spec is not None and num_ctx > spec.context:
+            raise ValueError(
+                f"num_ctx {num_ctx} exceeds the window {spec.context} that "
+                f"{model} is served with (vco_lib/local_model_server/model_registry.toml)"
+            )
+
+    def embed_with_usage(self, model: str, text: str) -> "tuple[list[float], int | None]":
+        """Embed one text; return its vector and the server's token count."""
+        result = self._server().embed(model, [text])
+        return result.vectors[0], result.prompt_tokens
+
     def embed(self, model: str, text: str, num_ctx: int | None = None) -> list[float]:
-        """Embed a single text with the named model.
-
-        Tries ``/api/embed`` first (newer Ollama), falls back to
-        ``/api/embeddings`` on 404 (older Ollama).
-
-        ``num_ctx`` controls the Ollama context window. When the caller
-        passes ``None`` (the v0.2.47+ default), it's auto-resolved from
-        ``MODEL_TOKEN_LIMITS`` in ``claude_mcp_servers.weaviate_mcp.chunking``
-        so it matches the chunker's per-model target. Pre-v0.2.47 default
-        was a hard 8192 which silently truncated longer inputs for
-        qwen3-embedding: the then-preset packed chunks up to ~13.5k tokens,
-        32% above qwen3's 10 240 num_ctx — the overflow bug the v0.2.47
-        chunker overhaul fixed. Chunks are now capped at the 8192 R39
-        policy ceiling (``CHUNK_TOKEN_POLICY_CEILING`` in chunking), below
-        qwen3's window, so the auto-resolved num_ctx never truncates a
-        legal chunk.
+        """Embed a single text with the named model (``POST /v1/embeddings``).
 
         Raises:
-            RuntimeError: On non-2xx responses other than the 404 that
-                triggers the legacy fallback.
+            LocalModelHTTPError (= ``OllamaHTTPError``): non-2xx; carries
+                ``status_code`` and ``context_overflow``.
+            LocalModelUnreachable: no HTTP answer (refused / deadline).
+            InvalidEmbeddingError (= ``OllamaInvalidEmbeddingError``): a zero
+                or non-finite vector.
+            MalformedResponseError: a 200 that is not the wire shape.
+            ValueError: ``num_ctx`` above the served window.
         """
-        if num_ctx is None:
-            num_ctx = _num_ctx_for_model(model)
-        # Try the modern batched endpoint first.
-        # v0.2.70 FIX A: bounded_post enforces a TOTAL per-request deadline so a
-        # dribbling/wedged socket fails this single chunk instead of hanging.
-        # v0.2.102 W4-E: the body comes from the ONE shared builder
-        # (embed_request_body) so every VCO caller sends identical load
-        # options per model — one runner, no second copy.
-        try:
-            response = bounded_post(
-                self.session,
-                f"{self.base_url}/api/embed",
-                json=embed_request_body(model, input=text, num_ctx=num_ctx),
-                timeout=self.timeout,
-            )
-        except requests.RequestException as exc:
-            raise RuntimeError(f"Ollama /api/embed network error: {exc}") from exc
-
-        if response.status_code == 404:
-            # Old Ollama — fall back to /api/embeddings (single-item only).
-            return self._embed_legacy(model, text, num_ctx)
-
-        if response.status_code != 200:
-            raise OllamaHTTPError(
-                f"Ollama /api/embed returned HTTP {response.status_code}: "
-                f"{response.text[:500]}",
-                status_code=response.status_code,
-            )
-
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise RuntimeError(
-                f"Ollama /api/embed returned non-JSON: {response.text[:500]}"
-            ) from exc
-
-        embeddings = payload.get("embeddings")
-        if not embeddings or not isinstance(embeddings, list):
-            raise RuntimeError(
-                f"Ollama /api/embed returned no embeddings: {payload!r}"
-            )
-        first = embeddings[0]
-        if not isinstance(first, list):
-            raise RuntimeError(
-                f"Ollama /api/embed returned malformed embeddings: {payload!r}"
-            )
-        return _validated_embedding(first, model)
+        self._check_window(model, num_ctx)
+        return self.embed_with_usage(model, text)[0]
 
     def embed_batch(
         self,
@@ -297,134 +211,14 @@ class OllamaAdapter:
         texts: list[str],
         num_ctx: int | None = None,
     ) -> list[list[float]]:
-        """Embed a batch of texts with the named model.
+        """Embed a batch in ONE request; vectors in input order.
 
-        On modern Ollama this is ONE HTTP call per batch (server handles
-        the loop). On legacy Ollama (``/api/embed`` returns 404) we fall
-        back to one HTTP call per text. Order is preserved in both
-        cases.
-
-        An empty ``texts`` list returns an empty list without making
-        any HTTP call.
-
-        ``num_ctx`` matches ``embed()``'s behavior — None auto-resolves
-        via ``_num_ctx_for_model``. See ``embed`` docstring for rationale.
-
-        Raises:
-            RuntimeError: On non-2xx responses other than the 404 that
-                triggers the legacy fallback.
+        An empty ``texts`` list returns ``[]`` without any HTTP call. Raises
+        what :meth:`embed` raises; a response whose count or indices cannot be
+        mapped back to the inputs raises ``MalformedResponseError`` ("order
+        cannot be reconstructed").
         """
         if not texts:
             return []
-
-        if num_ctx is None:
-            num_ctx = _num_ctx_for_model(model)
-
-        # v0.2.70 FIX A: a batch is still ONE HTTP request — the bounded total
-        # deadline applies per-batch (the embed unit), never per-node.
-        # v0.2.102 W4-E: body from the ONE shared builder (see embed()).
-        try:
-            response = bounded_post(
-                self.session,
-                f"{self.base_url}/api/embed",
-                json=embed_request_body(model, input=texts, num_ctx=num_ctx),
-                timeout=self.timeout,
-            )
-        except requests.RequestException as exc:
-            raise RuntimeError(f"Ollama /api/embed network error: {exc}") from exc
-
-        if response.status_code == 404:
-            # Legacy Ollama: loop per-item over /api/embeddings.
-            return [self._embed_legacy(model, t, num_ctx) for t in texts]
-
-        if response.status_code != 200:
-            raise OllamaHTTPError(
-                f"Ollama /api/embed returned HTTP {response.status_code}: "
-                f"{response.text[:500]}",
-                status_code=response.status_code,
-            )
-
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise RuntimeError(
-                f"Ollama /api/embed returned non-JSON: {response.text[:500]}"
-            ) from exc
-
-        embeddings = payload.get("embeddings")
-        if not embeddings or not isinstance(embeddings, list):
-            raise RuntimeError(
-                f"Ollama /api/embed returned no embeddings: {payload!r}"
-            )
-        if len(embeddings) != len(texts):
-            raise RuntimeError(
-                f"Ollama /api/embed returned {len(embeddings)} embeddings "
-                f"for {len(texts)} inputs — order cannot be reconstructed"
-            )
-        result: list[list[float]] = []
-        for i, vec in enumerate(embeddings):
-            if not isinstance(vec, list):
-                raise RuntimeError(
-                    f"Ollama /api/embed returned malformed embedding at "
-                    f"index {i}: {vec!r}"
-                )
-            result.append(_validated_embedding(vec, model))
-        return result
-
-    # ---- legacy fallback ----------------------------------------------------
-
-    def _embed_legacy(
-        self, model: str, text: str, num_ctx: int | None = None
-    ) -> list[float]:
-        """Single-item embed via legacy ``/api/embeddings`` endpoint.
-
-        Carries the SAME window and truncation policy as ``/api/embed``
-        (round-6). This path shipped with neither ``num_ctx`` nor
-        ``truncate``, so on an older Ollama daemon — the only condition
-        under which it runs — every embed silently truncated at the
-        server's default window and returned HTTP 200. That is precisely
-        the defect R40 and R45 exist to remove, surviving on the
-        compatibility path because the gate that scans embed request sites
-        could not see this file (its URL is built from an attribute, and it
-        is passed as ``bounded_post``'s SECOND argument).
-
-        The legacy endpoint answers an over-window input with HTTP **500**
-        rather than 400, carrying the same message — which is why the
-        overflow detector matches on the message, not the status.
-        """
-        if num_ctx is None:
-            num_ctx = _num_ctx_for_model(model)
-        # v0.2.70 FIX A: bounded total deadline, same per-request granularity.
-        # v0.2.102 W4-E: body from the ONE shared builder (see embed()).
-        try:
-            response = bounded_post(
-                self.session,
-                f"{self.base_url}/api/embeddings",
-                json=embed_request_body(model, prompt=text, num_ctx=num_ctx),
-                timeout=self.timeout,
-            )
-        except requests.RequestException as exc:
-            raise RuntimeError(
-                f"Ollama /api/embeddings network error: {exc}"
-            ) from exc
-
-        if response.status_code != 200:
-            raise OllamaHTTPError(
-                f"Ollama /api/embeddings returned HTTP {response.status_code}: "
-                f"{response.text[:500]}",
-                status_code=response.status_code,
-            )
-
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise RuntimeError(
-                f"Ollama /api/embeddings returned non-JSON: {response.text[:500]}"
-            ) from exc
-
-        vec = payload.get("embedding")
-        if not vec or not isinstance(vec, list):
-            raise RuntimeError(
-                f"Ollama /api/embeddings returned no embedding: {payload!r}"
-            )
-        return _validated_embedding(vec, model)
+        self._check_window(model, num_ctx)
+        return self._server().embed(model, texts).vectors
