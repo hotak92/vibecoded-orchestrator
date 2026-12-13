@@ -206,8 +206,8 @@ function Test-WtrecKeptAlertOnce([string]$file, [string]$sessionId, [string]$pat
 # transcript retention) from the user settings
 # ($env:CLAUDE_CONFIG_DIR, else ~/.claude) and the project's settings.json +
 # settings.local.json, floored at 30. Only that one key is read; a bool,
-# negative or non-number value is ignored. Must match the python block in
-# wtrec_prune (.sh sibling).
+# negative or non-number value is ignored. Used by Remove-WtrecStale and
+# Invoke-WtrecSweep's rule d. Must match _wtrec_retention_days (.sh sibling).
 function Get-WtrecCleanupDays([string]$root) {
     $cfg = $env:CLAUDE_CONFIG_DIR
     if (-not $cfg) { $cfg = Join-Path $HOME ".claude" }
@@ -365,11 +365,15 @@ function Remove-WtrecLanesParent([string]$top, [string]$path) {
 $script:WtrecAbandonDays = 7  # MUST MATCH WTREC_ABANDON_DAYS in the .sh
 # v0.2.111 additions (see the .sh "Reaping" block for the WHY): (b) also takes
 # a lane whose every commit is already in the main branch as an equivalent
-# patch (`git cherry`, no `+` line); (c) a kept worktree whose HEAD still
-# equals its base, and a `created` record of ANOTHER session
-# (launch_session), go after the same idle window through the unchanged
-# decision (ACTION remove_idle); that decision ignores the generated caches
-# and build output listed in _lib/worktree-generated-paths.txt.
+# patch (`git cherry`, no `+` line; with a merge commit in the range, every
+# path the lane changed must also be identical in main:
+# Test-WtrecMergesCarried); (c) a kept worktree whose HEAD still equals its
+# base, and a `created` record of ANOTHER session (launch_session), go after
+# the same idle window through the unchanged decision (ACTION remove_idle);
+# (d) a `created` record written before v0.2.111 (no launch_session key)
+# goes through that same decision once idle for max(30, cleanupPeriodDays)
+# (Get-WtrecCleanupDays) + 7 days; that decision ignores the generated
+# caches and build output listed in _lib/worktree-generated-paths.txt.
 
 # The committed table of generated caches / build output, next to this
 # library. MUST MATCH WTREC_GENERATED_TABLE in the .sh.
@@ -554,7 +558,8 @@ function Test-WtrecProbeLeftover([string]$path) {
 
 # Invoke-WtrecSweep ROOT CURRENT_SESSION -- run the sweep rules over every
 # record whose stop session (rules a, b, c-kept) or launch session (rule
-# c-created) is known and is not the starting session. Returns
+# c-created) is known and is not the starting session, plus (rule d) a
+# pre-v0.2.111 `created` record idle past max(30, cleanupPeriodDays) + 7 days. Returns
 # one object per decision (Decision, Reason, Path, Name). Must match
 # wtrec_sweep in the .sh.
 function Invoke-WtrecSweep([string]$root, [string]$currentSession) {
@@ -563,6 +568,10 @@ function Invoke-WtrecSweep([string]$root, [string]$currentSession) {
     $out = New-Object System.Collections.Generic.List[object]
     $now = [DateTime]::UtcNow
     $window = [TimeSpan]::FromDays($script:WtrecAbandonDays)
+    # Rule d: a pre-v0.2.111 `created` record (no launch_session key) waits
+    # out the transcript retention plus the abandon days. $null = no window.
+    $legacyWindow = $null
+    try { $legacyWindow = [TimeSpan]::FromDays((Get-WtrecCleanupDays $root) + $script:WtrecAbandonDays) } catch { }
     $files = @(Get-ChildItem -LiteralPath $dir -File -Filter "wt-*.json" -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -like 'wt-*.json' -and -not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) } |
         Sort-Object Name -CaseSensitive)
@@ -588,8 +597,13 @@ function Invoke-WtrecSweep([string]$root, [string]$currentSession) {
             $status = [string]$rec.status
             $r = $null
             if ($status -ceq "created") {
-                # Rule c: the launching session died before the agent stop.
-                if ($lsid -is [string] -and $lsid -and $idle -and (@("head", "snapshot", "reservation") -ccontains [string]$rec.mode)) {
+                if (@("head", "snapshot", "reservation") -cnotcontains [string]$rec.mode) { continue }
+                if ($lsid -is [string] -and $lsid) {
+                    # Rule c: the launching session died before the agent stop.
+                    if ($idle) { $r = Invoke-WtrecReapRecord $f.FullName "remove_idle" "" "" }
+                } elseif ($null -eq $rec.PSObject.Properties["launch_session"] -and $null -ne $legacyWindow -and (($now - $last) -ge $legacyWindow)) {
+                    # Rule d: a record written before v0.2.111 (no session to
+                    # tell), past the window no session can resume the agent.
                     $r = Invoke-WtrecReapRecord $f.FullName "remove_idle" "" ""
                 }
             } elseif ($sid -isnot [string] -or -not $sid -or $sid -ceq $currentSession) {
@@ -718,7 +732,35 @@ function Invoke-WtrecReapRecord([string]$file, [string]$action, [string]$session
     # Windows (in-use asked of Windows itself): a refusal after the probe
     # passed keeps the record a candidate, so the next sweep asks again.
     if ($use -eq "unsupported") { return (& $out "deferred" "git_refused: $msg") }
+    # Rule c writes nothing but a removal; a refusal is reported deferred.
+    if ($action -eq "remove_idle") { return (& $out "deferred" "git_refused: $msg") }
     return (& $out "kept" "git_refused: $msg")
+}
+
+# Test-WtrecMergesCarried MAIN MHEAD HEAD -- rule (b)'s check for a lane the
+# cherry rule found patch-equivalent (v0.2.111 B2-M1): `git cherry` skips
+# merge commits, whose own content may exist nowhere else. 0 = no merge
+# commit in MHEAD..HEAD, or every path the lane changed since its merge
+# base(s) with MHEAD is identical in MHEAD and HEAD; 1 = one differs (keep);
+# 2 = a git command failed (keep). Must match _wtrec_merges_carried (.sh).
+function Test-WtrecMergesCarried([string]$main, [string]$mhead, [string]$head) {
+    $merges = @(& git -C $main rev-list --merges "$mhead..$head" 2>$null)
+    if ($LASTEXITCODE -ne 0) { return 2 }
+    if (@($merges | Where-Object { $_ }).Count -eq 0) { return 0 }
+    $bases = @(& git -C $main merge-base --all $mhead $head 2>$null)
+    if ($LASTEXITCODE -ne 0) { return 2 }
+    $bases = @($bases | Where-Object { $_ })
+    if ($bases.Count -eq 0) { return 2 }
+    $lane = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    foreach ($b in $bases) {
+        $one = @(& git -C $main diff --no-renames --name-only ([string]$b).Trim() $head 2>$null)
+        if ($LASTEXITCODE -ne 0) { return 2 }
+        foreach ($n in $one) { if ($n) { [void]$lane.Add([string]$n) } }
+    }
+    $differ = @(& git -C $main diff --no-renames --name-only $mhead $head 2>$null)
+    if ($LASTEXITCODE -ne 0) { return 2 }
+    foreach ($n in $differ) { if ($n -and $lane.Contains([string]$n)) { return 1 } }
+    return 0
 }
 
 # Invoke-WtrecReapMerged FILE -- sweep rule (b): remove a KEPT worktree whose
@@ -779,6 +821,11 @@ function Invoke-WtrecReapMerged([string]$file, [bool]$idle = $false) {
         if ($cherry.Count -eq 0) { return $null }
         if (@($cherry | Where-Object { ([string]$_).StartsWith("+") }).Count -gt 0) { return $null }
         if (@($cherry | Where-Object { -not ([string]$_).StartsWith("- ") }).Count -gt 0) { return (& $defer "ancestry_unknown") }
+        # `git cherry` compares only NON-merge commits: with a merge commit in
+        # the range, every path the lane changed must be identical in main.
+        $carried = Test-WtrecMergesCarried $main $mhead $head
+        if ($carried -eq 1) { return $null }
+        if ($carried -ne 0) { return (& $defer "ancestry_unknown") }
         $reason = "merged_equivalent"
     } elseif ($rc -ne 0) { return (& $defer "ancestry_unknown") }
     # -- merged: every doubt below keeps it --

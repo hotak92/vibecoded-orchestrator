@@ -301,6 +301,43 @@ print("emit")
     return 0
 }
 
+# _wtrec_retention_days PROJECT_ROOT — print max(30, cleanupPeriodDays):
+# Claude Code's transcript retention, so how long a subagent can still be
+# resumed. `cleanupPeriodDays` is the ONLY key read, from
+# ${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json and the project's
+# .claude/settings.json + settings.local.json; the largest valid value wins.
+# A bool, negative, non-finite or non-number value is ignored. Fails (prints
+# nothing) without python. Used by wtrec_prune and wtrec_sweep's legacy rule.
+# MUST MATCH Get-WtrecCleanupDays in the .ps1.
+_wtrec_retention_days() {
+    [ -n "${PY:-}" ] || return 1
+    WTREC_ROOT="$1" "$PY" -c '
+import json, math, os
+e = os.environ
+cfg = e.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+root = e["WTREC_ROOT"]
+days = 30.0
+for p in (os.path.join(cfg, "settings.json"),
+          os.path.join(root, ".claude", "settings.json"),
+          os.path.join(root, ".claude", "settings.local.json")):
+    try:
+        with open(p, encoding="utf-8-sig") as fh:
+            v = json.load(fh).get("cleanupPeriodDays")
+    except Exception:
+        continue
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        continue
+    try:
+        fv = float(v)
+    except OverflowError:
+        continue  # beyond a double: invalid (PowerShell cannot parse it either)
+    if math.isnan(fv) or math.isinf(fv) or fv < 0:
+        continue
+    days = max(days, fv)
+print(repr(days))
+' 2>/dev/null
+}
+
 # wtrec_prune PROJECT_ROOT — keep the directory bounded without breaking a
 # resume. A record outlives its worktree on purpose: a resumed subagent's
 # SubagentStart must still find it (isolation-check), or the skipped-isolation
@@ -331,34 +368,16 @@ print("emit")
 #     before.
 # MUST MATCH Remove-WtrecStale in _lib/worktree-records.ps1.
 wtrec_prune() {
-    local root="$1" d="$1/$WTREC_SUBDIR"
+    local root="$1" d="$1/$WTREC_SUBDIR" days
     [ -d "$d" ] || return 0
     find "$d" -maxdepth 1 -type f -name 'notice-*.txt' -mtime +30 \
         -exec rm -f {} + 2>/dev/null || true
     [ -n "${PY:-}" ] || return 0
-    WTREC_DIR="$d" WTREC_ROOT="$root" "$PY" -c '
-import json, math, os, time
+    days="$(_wtrec_retention_days "$root")" || return 0
+    WTREC_DIR="$d" WTREC_RETENTION="$days" "$PY" -c '
+import json, os, time
 e = os.environ
-cfg = e.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
-root = e["WTREC_ROOT"]
-days = 30.0
-for p in (os.path.join(cfg, "settings.json"),
-          os.path.join(root, ".claude", "settings.json"),
-          os.path.join(root, ".claude", "settings.local.json")):
-    try:
-        with open(p, encoding="utf-8-sig") as fh:
-            v = json.load(fh).get("cleanupPeriodDays")
-    except Exception:
-        continue
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
-        continue
-    try:
-        fv = float(v)
-    except OverflowError:
-        continue  # beyond a double: invalid (PowerShell cannot parse it either)
-    if math.isnan(fv) or math.isinf(fv) or fv < 0:
-        continue
-    days = max(days, fv)
+days = float(e["WTREC_RETENTION"])
 cut = time.time() - (days + 30.0) * 86400.0
 d = e["WTREC_DIR"]
 for n in os.listdir(d):
@@ -489,7 +508,9 @@ _wtrec_lexnorm() {
 #          in the MAIN checkout's current branch — HEAD is an ancestor of it,
 #          or (v0.2.111) every commit since the merge base is already there
 #          as an equivalent patch (`git cherry` lists no `+` line: a
-#          cherry-pick or rebase) — whose `git status --porcelain
+#          cherry-pick or rebase; with a merge commit in the range, which
+#          `git cherry` cannot see, also every path the lane changed must be
+#          identical in the main branch: _wtrec_merges_carried) — whose `git status --porcelain
 #          --untracked-files=all` is empty (ignored files do not count),
 #          together with the branch VCO created for it (`git branch -d`,
 #          which refuses an unmerged branch on its own);
@@ -501,6 +522,12 @@ _wtrec_lexnorm() {
 #          transcript) and only through rule (a)'s own unchanged-and-clean
 #          decision (_wtrec_reap_rec ACTION remove_idle). A worktree that is
 #          not clean is left alone silently (no record write, no log line).
+#      (d) v0.2.111: a `created` record written BEFORE v0.2.111 (no
+#          launch_session key: its session cannot be told) once its record
+#          has been idle for the transcript retention (_wtrec_retention_days,
+#          max(30, cleanupPeriodDays): no session can resume the agent after
+#          that) plus WTREC_ABANDON_DAYS — through the same remove_idle
+#          decision, so only unchanged, clean, unlocked and unused ones go.
 #      The unchanged decision ignores generated caches and build output
 #      (_lib/worktree-generated-paths.txt; VCO's py-compile hook itself
 #      writes __pycache__/ into a worktree).
@@ -838,9 +865,41 @@ _wtrec_reap_rec() {
         # probe passed keeps the record a candidate, so the next sweep asks
         # again.
         _wtrec_out deferred "git_refused: $(printf '%s' "$err" | tr '\t\n' '  ' | cut -c1-200)"
+    elif [ "$action" = "remove_idle" ]; then
+        # Rule (c) writes nothing but a removal; a refusal is reported as
+        # deferred (logged, asked again next sweep), as on Windows.
+        _wtrec_out deferred "git_refused: $(printf '%s' "$err" | tr '\t\n' '  ' | cut -c1-200)"
     else
         _wtrec_out kept "git_refused: $(printf '%s' "$err" | tr '\t\n' '  ' | cut -c1-200)"
     fi
+}
+
+# _wtrec_merges_carried MAIN MHEAD HEAD — rule (b)'s check for a lane the
+# cherry rule found patch-equivalent (v0.2.111 B2-M1). `git cherry` skips
+# merge commits, so a merge commit in MHEAD..HEAD may hold content of its own
+# that exists nowhere else. Returns 0 when there is no merge commit in the
+# range, or when every path the lane changed since its merge base(s) with
+# MHEAD has the same content in MHEAD as in HEAD; 1 when one differs (not
+# provably merged: keep); 2 when a git command failed (a doubt: keep).
+# MUST MATCH Test-WtrecMergesCarried in the .ps1.
+_wtrec_merges_carried() {
+    local main="$1" mhead="$2" head="$3" merges bases b lane="" one differ
+    merges="$(git -C "$main" rev-list --merges "$mhead..$head" 2>/dev/null)" || return 2
+    [ -n "$merges" ] || return 0
+    bases="$(git -C "$main" merge-base --all "$mhead" "$head" 2>/dev/null)" || return 2
+    [ -n "$bases" ] || return 2
+    for b in $bases; do
+        one="$(git -C "$main" diff --no-renames --name-only "$b" "$head" 2>/dev/null)" || return 2
+        lane="$lane$one
+"
+    done
+    differ="$(git -C "$main" diff --no-renames --name-only "$mhead" "$head" 2>/dev/null)" || return 2
+    lane="$(printf '%s' "$lane" | sed '/^$/d')"
+    [ -n "$lane" ] && [ -n "$differ" ] || return 0
+    if printf '%s\n' "$lane" | grep -qxF -f <(printf '%s\n' "$differ"); then
+        return 1
+    fi
+    return 0
 }
 
 # _wtrec_reap_merged RECORD_FILE — wtrec_sweep's rule (b): remove a KEPT
@@ -900,6 +959,16 @@ _wtrec_reap_merged() {
         [ -n "$cherry" ] || return 0
         printf '%s\n' "$cherry" | grep -q '^+' && return 0
         printf '%s\n' "$cherry" | grep -qv '^- ' && { _wtrec_defer ancestry_unknown; return 0; }
+        # `git cherry` compares only NON-merge commits: a merge commit's own
+        # content (a conflict resolution, an evil merge) is invisible to it.
+        # With a merge commit in the range, the lane counts as merged only
+        # when every path it changed is identical in the main branch.
+        _wtrec_merges_carried "$main" "$mhead" "$head"
+        case $? in
+            0) ;;
+            1) return 0 ;;
+            *) _wtrec_defer ancestry_unknown; return 0 ;;
+        esac
         reason=merged_equivalent
     elif [ "$rc" != 0 ]; then
         _wtrec_defer ancestry_unknown; return 0
@@ -990,15 +1059,21 @@ except Exception:
 # No python → nothing is swept (eligibility cannot be read).
 # MUST MATCH Invoke-WtrecSweep in the .ps1.
 wtrec_sweep() {
-    local root="$1" d="$1/$WTREC_SUBDIR" f rule
+    local root="$1" d="$1/$WTREC_SUBDIR" f rule retention
     [ -d "$d" ] || return 0
     [ -n "${PY:-}" ] || return 0
-    WTREC_DIR="$d" WTREC_SID="${2:-}" WTREC_DAYS="$WTREC_ABANDON_DAYS" "$PY" -c '
+    retention="$(_wtrec_retention_days "$root")" || retention=""
+    WTREC_DIR="$d" WTREC_SID="${2:-}" WTREC_DAYS="$WTREC_ABANDON_DAYS" \
+    WTREC_RETENTION="$retention" "$PY" -c '
 import json, os, time
 e = os.environ
 d = e["WTREC_DIR"]
 cur = e.get("WTREC_SID", "")
 window = float(e["WTREC_DAYS"]) * 86400.0
+try:
+    legacy_window = (float(e.get("WTREC_RETENTION") or "nan") + float(e["WTREC_DAYS"])) * 86400.0
+except ValueError:
+    legacy_window = float("nan")
 now = time.time()
 for n in sorted(os.listdir(d)):
     if not (n.startswith("wt-") and n.endswith(".json")):
@@ -1031,9 +1106,18 @@ for n in sorted(os.listdir(d)):
         idle = now - last >= window
         status = rec.get("status")
         if status == "created":
-            # Rule (c): the launching session died before the agent stop.
-            if (isinstance(lsid, str) and lsid and idle
-                    and rec.get("mode") in ("head", "snapshot", "reservation")):
+            if rec.get("mode") not in ("head", "snapshot", "reservation"):
+                continue
+            if isinstance(lsid, str) and lsid:
+                # Rule (c): the launching session died before the agent stop.
+                if idle:
+                    print("idle\t" + p)
+            elif "launch_session" not in rec and now - last >= legacy_window:
+                # Rule (d): a record written before v0.2.111 (no
+                # launch_session key at all). Its session is unknown, so it
+                # waits out the transcript retention plus the abandon days:
+                # past that no session can resume the agent. NaN (retention
+                # unreadable) compares False: nothing is swept.
                 print("idle\t" + p)
             continue
         if not isinstance(sid, str) or not sid or sid == cur:

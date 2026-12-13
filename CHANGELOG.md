@@ -73,12 +73,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for a leftover file that is gone; a worktree whose only extra files are caches and build output
   (`__pycache__`, `node_modules`, `target`, … — one list both the Linux/macOS and the Windows hook
   read, including the `__pycache__` VCO's own Python syntax check writes); a lane whose commits
-  reached the main branch by cherry-pick or rebase; and the worktree of an agent whose chat ended
-  before the agent stopped. A worktree without merged commits still waits 7 idle days (a chat can
-  be resumed), and the existing checks still apply: never a worktree of the chat that is starting, never one with real
-  changes, never one in use or locked, and any git error keeps it. The record-file cleanup no
-  longer deletes the record of a worktree that still exists, which used to leave that worktree on
-  disk for ever.
+  reached the main branch by cherry-pick or rebase (when the lane holds a merge commit, which that
+  comparison cannot see, only if every file the lane changed is identical on the main branch); and
+  the worktree of an agent whose chat ended before the agent stopped. A worktree without merged
+  commits still waits 7 idle days (a chat can be resumed); one recorded by an older VCO, which does
+  not say which chat launched it, waits until Claude Code's transcript retention (30 days, or your
+  `cleanupPeriodDays`) plus those 7 days have passed. The existing checks still apply: never a
+  worktree of the chat that is starting, never one with uncommitted or unmerged work, never one in
+  use or locked, and any git error keeps it. A removal git refuses is now logged on Linux and macOS
+  too. The record-file cleanup no longer deletes the record of a worktree that still exists, which
+  used to leave that worktree on disk for ever.
 
 ## [0.2.110] - 2026-12-07
 

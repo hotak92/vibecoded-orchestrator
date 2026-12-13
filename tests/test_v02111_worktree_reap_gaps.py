@@ -180,6 +180,32 @@ def test_kept_unchanged_worktree_a_process_works_in_is_deferred(flavour: str, tm
     assert (row["decision"], row["reason"]) == ("reap_deferred", _IN_USE_REASON)
 
 
+@pytest.mark.parametrize("flavour", FLAVOURS)
+def test_idle_removal_git_refuses_is_logged_as_deferred(
+        flavour: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B2-L1: a refused `git worktree remove` under rule (c) was swallowed on
+    Linux/macOS (no row, silent retry every session start)."""
+    repo = _committed_repo(tmp_path / "proj")
+    wt = _kept_unchanged(flavour, repo, "kpu007")
+    _age(repo, "kpu007", 8)
+    real = shutil.which("git")
+    assert real
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "git").write_text(
+        "#!/bin/sh\ncase \" $* \" in *\" worktree remove \"*) echo 'fatal: refused by test' >&2; exit 1;; esac\n"
+        f'exec "{real}" "$@"\n', encoding="utf-8")
+    (shim / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
+    _session(flavour, "SessionStart", repo, "s2")
+    assert wt.is_dir() and _registered(repo, wt)
+    rec = _record(repo, "kpu007")
+    assert (rec["status"], rec["status_reason"]) == ("kept", "has_changes"), "record untouched"
+    row = _sweep_rows(repo)[-1]
+    assert row["decision"] == "reap_deferred"
+    assert row["reason"].startswith("git_refused:") and "refused by test" in row["reason"]
+
+
 # ── 2. generated caches do not make a worktree "changed" ────────────────────
 
 
@@ -378,6 +404,78 @@ def test_cherry_lookup_that_fails_keeps_the_lane(flavour: str, tmp_path: Path,
     assert (row["decision"], row["reason"]) == ("reap_deferred", "ancestry_unknown")
 
 
+def _lane_with_merge(flavour: str, repo: Path, agent_id: str, evil: bool) -> Path:
+    """A detached lane whose HEAD is a MERGE commit (lane commit + side
+    commit), with both ordinary commits then cherry-picked onto main. With
+    ``evil`` the merge commit carries a file of its own (a conflict
+    resolution / evil merge) that exists nowhere else."""
+    wt = _kept_with_commit(flavour, repo, agent_id)
+    lane = _git(wt, "rev-parse", "HEAD").stdout.strip()
+    base = _record(repo, agent_id)["base"]
+    _git(wt, "switch", "-q", "--detach", base)
+    (wt / "side.py").write_text("S = 1\n", encoding="utf-8")
+    _git(wt, "add", "side.py")
+    _git(wt, "commit", "-qm", "side work")
+    side = _git(wt, "rev-parse", "HEAD").stdout.strip()
+    _git(wt, "switch", "-q", "--detach", lane)
+    _git(wt, "merge", "-q", "--no-ff", "--no-commit", side)
+    if evil:
+        (wt / "evil.py").write_text("E = 1  # only in the merge commit\n", encoding="utf-8")
+        _git(wt, "add", "evil.py")
+    _git(wt, "commit", "-qm", "merge side")
+    assert _git(wt, "rev-list", "--merges", "-1", "HEAD").stdout.strip()
+    (repo / "other.py").write_text("O = 1\n", encoding="utf-8")
+    _git(repo, "add", "other.py")
+    _git(repo, "commit", "-qm", "main moves on")
+    _git(repo, "cherry-pick", lane)
+    _git(repo, "cherry-pick", side)
+    cherry = _git(repo, "cherry", "HEAD", _git(wt, "rev-parse", "HEAD").stdout.strip()).stdout
+    assert cherry and all(x.startswith("- ") for x in cherry.splitlines()), cherry
+    return wt
+
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
+def test_lane_whose_merge_commit_holds_unique_content_is_kept(flavour: str, tmp_path: Path) -> None:
+    """B2-M1: `git cherry` skips merge commits, so the cherry rule alone read
+    this lane as merged and removed the only copy of evil.py."""
+    repo = _committed_repo(tmp_path / "proj")
+    wt = _lane_with_merge(flavour, repo, "chp005", evil=True)
+    _session(flavour, "SessionStart", repo, "s2")
+    assert (wt / "evil.py").is_file() and _registered(repo, wt)
+    assert _record(repo, "chp005")["status"] == "kept"
+    assert _sweep_rows(repo) == [], "not provably merged: kept silently, like a `+` line"
+
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
+def test_lane_whose_merge_commit_adds_nothing_of_its_own_is_removed(flavour: str, tmp_path: Path) -> None:
+    repo = _committed_repo(tmp_path / "proj")
+    wt = _lane_with_merge(flavour, repo, "chp006", evil=False)
+    _session(flavour, "SessionStart", repo, "s2")
+    assert not wt.exists() and not _registered(repo, wt)
+    rec = _record(repo, "chp006")
+    assert (rec["status"], rec["status_reason"]) == ("removed", "merged_equivalent")
+
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
+def test_lane_with_a_merge_commit_whose_content_check_fails_is_deferred(
+        flavour: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _committed_repo(tmp_path / "proj")
+    wt = _lane_with_merge(flavour, repo, "chp007", evil=False)
+    real = shutil.which("git")
+    assert real
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "git").write_text(
+        "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --merges ] && exit 128; done\n"
+        f'exec "{real}" "$@"\n', encoding="utf-8")
+    (shim / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
+    _session(flavour, "SessionStart", repo, "s2")
+    assert wt.is_dir() and _record(repo, "chp007")["status"] == "kept"
+    row = _sweep_rows(repo)[-1]
+    assert (row["decision"], row["reason"]) == ("reap_deferred", "ancestry_unknown")
+
+
 # ── 4. created records of a session that died before SubagentStop ──────────
 
 
@@ -458,18 +556,72 @@ def test_changed_created_worktree_stays_silently(flavour: str, change: str, tmp_
     assert _sweep_rows(repo) == []
 
 
-@pytest.mark.parametrize("flavour", FLAVOURS)
-def test_created_worktree_without_a_launch_session_stays(flavour: str, tmp_path: Path) -> None:
-    """Records written before v0.2.111 carry no launch_session: nothing says
-    whose they are, so they are never swept."""
-    repo = _committed_repo(tmp_path / "proj")
-    wt, _ = _orphan(flavour, repo, tmp_path, "org006", days=30)
-    rec = _record(repo, "org006")
+def _legacy(flavour: str, repo: Path, tmp_path: Path, agent_id: str, days: float) -> Path:
+    """A `created` record as worktree-guard wrote it before v0.2.111: no
+    launch_session, no launch_transcript."""
+    wt, transcript = _orphan(flavour, repo, tmp_path, agent_id, days=days)
+    rec = _record(repo, agent_id)
     del rec["launch_session"]
-    _rec_file(repo, "org006").write_text(json.dumps(rec), encoding="utf-8")
-    _age(repo, "org006", 30, tmp_path / "parent-org006.jsonl")
+    rec.pop("launch_transcript", None)
+    _rec_file(repo, agent_id).write_text(json.dumps(rec), encoding="utf-8")
+    _age(repo, agent_id, days, transcript)
+    return wt
+
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
+def test_created_worktree_without_a_launch_session_stays_within_retention(
+        flavour: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Records written before v0.2.111 carry no launch_session: nothing says
+    whose they are, so they wait out the transcript retention (max(30,
+    cleanupPeriodDays)) plus the 7 abandon days: 30 days is not enough."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    repo = _committed_repo(tmp_path / "proj")
+    wt = _legacy(flavour, repo, tmp_path, "org006", days=30)
     _session(flavour, "SessionStart", repo, "s2")
     assert wt.is_dir() and _record(repo, "org006")["status"] == "created"
+    assert _sweep_rows(repo) == []
+
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
+def test_legacy_created_worktree_past_retention_is_removed(
+        flavour: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B2-L2: past retention no session can resume the agent; unchanged and
+    clean, it goes through the same decision as rule (c)."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    repo = _committed_repo(tmp_path / "proj")
+    wt = _legacy(flavour, repo, tmp_path, "org010", days=38)
+    _session(flavour, "SessionStart", repo, "s2")
+    assert not wt.exists() and not _registered(repo, wt)
+    rec = _record(repo, "org010")
+    assert (rec["status"], rec["status_reason"]) == ("removed", "clean")
+    row = _sweep_rows(repo)[-1]
+    assert (row["decision"], row["agent_id"]) == ("reap_removed", "org010")
+
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
+def test_legacy_created_worktree_within_a_longer_cleanup_period_stays(
+        flavour: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    repo = _committed_repo(tmp_path / "proj")
+    (repo / ".claude").mkdir(exist_ok=True)
+    (repo / ".claude" / "settings.local.json").write_text(
+        json.dumps({"cleanupPeriodDays": 90}), encoding="utf-8")
+    wt = _legacy(flavour, repo, tmp_path, "org011", days=38)
+    _session(flavour, "SessionStart", repo, "s2")
+    assert wt.is_dir() and _record(repo, "org011")["status"] == "created"
+
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
+def test_legacy_created_worktree_with_changes_stays_silently(
+        flavour: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    repo = _committed_repo(tmp_path / "proj")
+    wt = _legacy(flavour, repo, tmp_path, "org012", days=38)
+    (wt / "work.py").write_text("W = 1\n", encoding="utf-8")
+    _age(repo, "org012", 38)
+    _session(flavour, "SessionStart", repo, "s2")
+    assert (wt / "work.py").is_file() and _record(repo, "org012")["status"] == "created"
+    assert _sweep_rows(repo) == []
 
 
 @pytest.mark.parametrize("flavour", FLAVOURS)
