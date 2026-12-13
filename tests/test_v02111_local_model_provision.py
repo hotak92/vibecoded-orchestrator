@@ -981,7 +981,9 @@ def test_the_module_runs_as_a_command_with_the_real_argument_parser(world: World
 def test_every_shipped_row_has_a_source_this_module_understands(world: World, shipped_rows: None):
     for spec in registry.load_registry():
         source = pp.parse_source(spec.source, spec)
-        assert source.kind == ("ollama-blob" if spec.is_embedding else "hf"), spec.id
+        # a row's kind is its own: an embedder may come from either (the arctic
+        # row is a downloaded file, the others reuse an Ollama blob)
+        assert source.kind == spec.source.split(":", 1)[0], spec.id
         # Ollama's ``library/`` namespace is spelled out; everything else is the row's own text.
         expected = spec.source
         if source.kind == "ollama-blob" and "/" not in expected.removeprefix("ollama-blob:").partition(":")[0]:
@@ -992,8 +994,8 @@ def test_every_shipped_row_has_a_source_this_module_understands(world: World, sh
 
 def test_the_shipped_embedders_plan_as_blob_reuse_and_the_chat_models_as_downloads(
         world: World, dest: Path, capsys, shipped_rows: None):
-    """The real rows, a store that does not exist, a dry run: the embedders
-    fail naming their tag (nothing is fetched), the chat models plan a
+    """The real rows, a store that does not exist, a dry run: every blob-reuse
+    row fails naming its tag (nothing is fetched), every HF row plans a
     download from the pinned repo and file."""
     code = pv.main(["--all", "--dest", str(dest), "--ollama-store", str(dest / "no-store"),
                     "--dry-run", "--json"])
@@ -1001,10 +1003,14 @@ def test_the_shipped_embedders_plan_as_blob_reuse_and_the_chat_models_as_downloa
     payload = json.loads(capsys.readouterr().out)
     assert code == 1 and payload["ok"] is False
     rows = {r["model"]: r for r in payload["results"]}
-    embedders, talkers = registry.embedding_models(), registry.chat_models()
-    assert [rows[s.id]["status"] for s in embedders] == ["failed"] * len(embedders)
+    all_rows = registry.load_registry()
+    assert set(rows) == {s.id for s in all_rows}
+    reusers = [s for s in all_rows if s.source.startswith("ollama-blob:")]
+    talkers = [s for s in all_rows if s.source.startswith("hf:")]
+    assert reusers and talkers and len(reusers) + len(talkers) == len(all_rows)
+    assert [rows[s.id]["status"] for s in reusers] == ["failed"] * len(reusers)
     assert [rows[s.id]["status"] for s in talkers] == ["downloaded"] * len(talkers)
-    for spec in embedders:
+    for spec in reusers:
         detail = rows[spec.id]["detail"]
         assert "no readable manifest" in detail and spec.source.removeprefix("ollama-blob:") in detail
         assert spec.sha256 in detail and "NOT used" in detail
