@@ -1,6 +1,10 @@
 ﻿# Parity: kept in step with verify-container-ports.sh (this file's UTF-8 BOM serves
 # Windows PowerShell 5.1 only and has no Bash-side counterpart; every
 # behaviour must match the verify-container-ports.sh sibling).
+# Parity-touch 2026-12-13 (v0.2.111): the .sh sibling dropped its private
+# json_str for the shared _lib/json-escape.sh (a carriage return was lost,
+# other control characters written raw). No .ps1-side change: this file
+# already builds the same row with ConvertTo-Json, which escapes them.
 # Scrub sensitive env vars before any subprocess
 # Canonical list: _lib/scrub-env.ps1; the inline list is the fallback for a missing lib.
 if ([System.IO.File]::Exists("$PSScriptRoot/_lib/scrub-env.ps1")) { . "$PSScriptRoot/_lib/scrub-env.ps1"; Invoke-VctScrubSecretEnv } else {
