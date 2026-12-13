@@ -213,6 +213,66 @@ def test_mixed_units_only_the_vco_one_gets_commands(tmp_path):
     assert note[0].command == "" and "lab-rl.service" in note[0].summary
 
 
+def _unit_text(home: Path, name: str, body: str) -> Path:
+    d = home / ".config" / "systemd" / "user"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / name
+    p.write_text(body, encoding="utf-8")
+    return p
+
+
+def test_r4_l2_a_foreign_generic_rl_server_module_is_left_alone(tmp_path):
+    """v0.2.111 R4-L2 leave-alone: ``-m rl_server.rl_server`` is what any
+    project with its own ``rl_server/rl_server.py`` runs. Without a VCO marker
+    (an ``rl-server-<slug>`` name, a VCO RL port, this install's path) it is
+    described only — no disable command is printed."""
+    home = tmp_path / "home"
+    root = tmp_path / "vco"
+    path = _unit_text(home, "lab-rl.service",
+                      "[Service]\nEnvironment=PORT=8000 MODE=train\n"
+                      "ExecStart=/opt/lab/.venv/bin/python -m rl_server.rl_server --port 8000\n")
+    before = path.read_bytes()
+    units = rl_legacy.find_rl_units(home=home, install_root=root, platform="linux")
+    assert [(u.name, u.vco_legacy) for u in units] == [("lab-rl.service", False)]
+    assert units[0].stop_commands() == []
+    [finding] = _run(doctor.DoctorResolvers(rl_units=lambda: units), tmp_path, "rl_server_units")
+    assert not finding.is_problem and finding.command == ""
+    assert "disable" not in finding.summary and "left alone" in finding.summary
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("name, body", [
+    # the name older VCO gave the unit
+    ("rl-server-acme.service",
+     "[Service]\nExecStart=/elsewhere/.venv/bin/python -m rl_server.rl_server\n"),
+    # a VCO RL port on the command line
+    ("lab.service",
+     "[Service]\nExecStart=/elsewhere/.venv/bin/python -m rl_server.rl_server --port 11439\n"),
+    # a per-project window port in the environment
+    ("lab.service",
+     "[Service]\nEnvironment=\"RL_SERVER_PORT=11533\"\n"
+     "ExecStart=/elsewhere/.venv/bin/python -m rl_server.rl_server\n"),
+])
+def test_r4_l2_vco_legacy_generic_module_with_a_marker_is_recognised(tmp_path, name, body):
+    home = tmp_path / "home"
+    _unit_text(home, name, body)
+    units = rl_legacy.find_rl_units(home=home, install_root=tmp_path / "vco", platform="linux")
+    assert [(u.name, u.vco_root, u.vco_legacy) for u in units] == [(name, False, True)]
+    assert units[0].stop_commands()[-1] == f"systemctl --user disable --now {name}"
+
+
+@pytest.mark.parametrize("cmd, env, hit", [
+    ("-m rl_server.rl_server --port 114390", "", False),
+    ("-m rl_server.rl_server --port=11442", "", True),
+    ("-m rl_server.rl_server --host 0.0.0.0:11900", "", True),
+    ("-m rl_server.rl_server", "RL_SERVER_URL=http://localhost:11438", True),
+    ("-m rl_server.rl_server", "RL_SERVER_PORT=11901", False),
+    ("-m rl_server.rl_server --port 11440", "", False),
+])
+def test_r4_l2_port_marker(cmd, env, hit):
+    assert rl_legacy.RLUnit("systemd", "lab.service", cmd, env=env).vco_legacy is hit
+
+
 def test_no_rl_unit_no_finding(tmp_path):
     res = doctor.DoctorResolvers(rl_units=lambda: [])
     assert _run(res, tmp_path, "rl_server_units") == []
@@ -225,7 +285,8 @@ def test_launchd_and_schtasks_shapes(tmp_path):
     agents = home / "Library" / "LaunchAgents"
     agents.mkdir(parents=True)
     (agents / "rl.plist").write_bytes(plistlib.dumps(
-        {"Label": "local.rl", "ProgramArguments": ["/py", "-m", "rl_server.rl_server"]}))
+        {"Label": "local.rl", "ProgramArguments": ["/py", "-m", "rl_server.rl_server"],
+         "EnvironmentVariables": {"RL_SERVER_PORT": "11533"}}))
     (agents / "other.plist").write_bytes(plistlib.dumps(
         {"Label": "local.other", "ProgramArguments": ["/bin/true"]}))
     units = rl_legacy.find_rl_units(home=home, install_root=tmp_path, platform="darwin")
@@ -233,7 +294,7 @@ def test_launchd_and_schtasks_shapes(tmp_path):
     assert units[0].stop_commands()[0].startswith("launchctl bootout gui/$(id -u) ")
 
     csv = ('"HostName","TaskName","Task To Run"\r\n'
-           '"PC","\\RL server","C:\\py\\python.exe -m rl_server.rl_server --port 1"\r\n'
+           '"PC","\\RL server","C:\\py\\python.exe -m rl_server.rl_server --port 11439"\r\n'
            '"PC","\\Other","C:\\x.exe"\r\n')
     units = rl_legacy.find_rl_units(home=home, install_root=tmp_path, platform="win32",
                                     schtasks=lambda argv: csv)

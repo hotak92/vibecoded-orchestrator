@@ -33,6 +33,8 @@ Public API
 * :func:`is_secret_shaped_env_key` — same predicate as
   ``install.py::_is_secret_shaped_env_key`` (matches the needle segments —
   ``TOKEN``, ``SECRET``, ``PASSWORD``, ``DSN``, ``WEBHOOK``, … — and trailing ``_KEY``).
+* :func:`is_non_secret_value` — a value that is a path, number or flag is
+  not a secret VALUE, whatever its key is called.
 * :func:`audit_env_secrets` — parse a ``.env`` file, return list of
   ``(key, value)`` pairs that look like credentials and carry real values.
 * :func:`rewrite_env_with_sentinels` — replace migrated values with the
@@ -62,6 +64,7 @@ import stat
 import platform
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import List, Sequence, Tuple
 
@@ -140,6 +143,32 @@ def is_secret_shaped_env_key(key: str) -> bool:
     return False
 
 
+@lru_cache(maxsize=1)
+def _non_secret_value_res() -> Tuple["re.Pattern[str]", ...]:
+    from vco_lib import mcp_scan_rules
+
+    return tuple(re.compile(p) for p in mcp_scan_rules.non_secret_value_patterns())
+
+
+def is_non_secret_value(value: str) -> bool:
+    """True iff ``value`` is not a secret VALUE even under a secret-shaped key.
+
+    A path (absolute POSIX or Windows, ``~/``, UNC), a plain number or a
+    boolean flag: ``GOOGLE_APPLICATION_CREDENTIALS=/abs/sa.json`` names a
+    credential FILE, ``WEBHOOK_MAX_AGE_HOURS=24`` is a setting. Replacing
+    either with :data:`KEYCHAIN_SENTINEL` would break the app that reads it,
+    so the migration offer and the in-tree-value findings skip them. The
+    patterns live in ``vco_lib/mcp_scan_rules.toml``
+    ([env].non_secret_value_patterns), which the launcher's Rust audit reads
+    too; each must match the WHOLE value (after surrounding whitespace is
+    stripped — callers pass a parsed, unquoted value). The key-only drop rule for
+    ``~/.claude.json`` does not consult this — dropping a path there is
+    harmless.
+    """
+    val = value.strip()
+    return any(rx.fullmatch(val) for rx in _non_secret_value_res())
+
+
 @dataclass(frozen=True)
 class EnvSecret:
     """One ``(key, value)`` pair from ``.env`` that looks like a credential.
@@ -191,7 +220,8 @@ def _is_placeholder_value(value: str) -> bool:
 
 def audit_env_secrets(env_path: Path) -> List[EnvSecret]:
     """Parse ``.env`` and return entries whose key is secret-shaped AND
-    whose value is non-placeholder.
+    whose value is non-placeholder and secret-shaped (not a path, number or
+    flag — :func:`is_non_secret_value`).
 
     Returns an empty list when the file does not exist, is unreadable,
     or contains zero qualifying entries. Soft-fail by design — the
@@ -271,7 +301,7 @@ def audit_env_secrets(env_path: Path) -> List[EnvSecret]:
             if hash_pos >= 0:
                 stripped = stripped[:hash_pos].rstrip()
         value = _strip_inline_quotes(stripped)
-        if _is_placeholder_value(value):
+        if _is_placeholder_value(value) or is_non_secret_value(value):
             continue
         out.append(EnvSecret(key=key, value=value, line_number=lineno))
     return out

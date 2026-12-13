@@ -11,7 +11,11 @@
 //! `tests/test_env_secrets_migrate_parity.py`). The secret-shape predicate is
 //! NOT duplicated: both sides consume `crate::mcp_registration::
 //! is_secret_shaped_env_key` (Python twin parity-tested in
-//! `tests/test_secret_shaped_needles_parity.py`).
+//! `tests/test_secret_shaped_needles_parity.py`). Nor is the VALUE rule (a
+//! path, number or flag is not a secret, v0.2.111 round 4): it is the
+//! `[env].non_secret_value_patterns` entry of `vco_lib/mcp_scan_rules.toml`,
+//! read through `vct_launcher_core::mcp_scan_rules::is_non_secret_value` here
+//! and `vco_lib.secrets_audit.is_non_secret_value` in Python.
 //!
 //! The sentinel REWRITE is not here any more (v0.2.97): it writes the
 //! project's `.env`, which has ONE writer — `vco_lib.env_template.
@@ -21,6 +25,7 @@
 //! confirmed migrated are touched; a key the audit missed keeps its raw value.
 
 use crate::mcp_registration::is_secret_shaped_env_key;
+use vct_launcher_core::mcp_scan_rules::is_non_secret_value;
 
 /// Sentinel written to `.env` after a key migrates to the keychain.
 /// Downstream resolvers (`templates/scripts/vct_secrets_resolve.sh`) treat
@@ -87,7 +92,8 @@ fn is_placeholder_value(value: &str) -> bool {
 }
 
 /// Parse `.env` text and return entries whose key is secret-shaped AND whose
-/// value is non-placeholder.
+/// value is non-placeholder and not a path, number or flag
+/// ([`is_non_secret_value`]).
 ///
 /// Comments (`#` at start of trimmed line) are skipped. `export KEY=val` is
 /// supported. Lines without an `=` are skipped. Line-based, like
@@ -124,7 +130,7 @@ pub fn audit_env_secrets(text: &str) -> Vec<EnvSecret> {
             }
         }
         let value = strip_inline_quotes(&stripped);
-        if is_placeholder_value(&value) {
+        if is_placeholder_value(&value) || is_non_secret_value(&value) {
             continue;
         }
         out.push(EnvSecret {
@@ -187,6 +193,31 @@ B_SECRET=\"has # inside quotes\"
             vec![
                 EnvSecret { key: "A_TOKEN".into(), value: "abc".into() },
                 EnvSecret { key: "B_SECRET".into(), value: "has # inside quotes".into() },
+            ]
+        );
+    }
+
+    /// v0.2.111 round 4 (R4-L1): a credential-FILE path, a number or a flag
+    /// under a secret-shaped key is not offered for keychain migration
+    /// (the sentinel would replace the path the app reads); real secret
+    /// values under the same needles still are.
+    #[test]
+    fn audit_leaves_paths_numbers_and_flags_alone() {
+        let env = concat!(
+            "GOOGLE_APPLICATION_CREDENTIALS=/abs/sa.json\n",
+            "VCT_MODEL_GATEWAY_CREDENTIALS=~/x.json\n",
+            "AWS_SHARED_CREDENTIALS_FILE=\"C:\\Users\\u\\.aws\\credentials\"\n",
+            "WEBHOOK_MAX_AGE_HOURS=24\n",
+            "VCT_GIT_CREDENTIAL_QUIET=true\n",
+            "GIT_CREDENTIALS=https://u:t@host\n",
+            "SENTRY_DSN=https://k@o.ingest/1\n",
+        );
+        let got = audit_env_secrets(env);
+        assert_eq!(
+            got,
+            vec![
+                EnvSecret { key: "GIT_CREDENTIALS".into(), value: "https://u:t@host".into() },
+                EnvSecret { key: "SENTRY_DSN".into(), value: "https://k@o.ingest/1".into() },
             ]
         );
     }
