@@ -1334,10 +1334,9 @@ _PROJECT_ENV_SCAFFOLD = _PROJECT_ENV_SCAFFOLD_HEADER + """\
 # === GitHub access for code-search MCP (optional) ===
 # GITHUB_TOKEN=
 
-# === RL retrieval module (Pro tier — uncomment when installed) ===
-# RL_SERVER_URL=http://localhost:8090
-# RL_SERVER_PORT=8090
-# RL_PROJECT_ROOT={project_root}
+# === RL retrieval reranker ===
+# Nothing to set: vct-hub runs the reranker as the vct-rl-reranker
+# container and every project reaches it through the hub.
 
 # === Telemetry (off by default; on=opt-in only) ===
 # VCT_TELEMETRY=off
@@ -1356,11 +1355,17 @@ _REFERENCE_BANNER = """\
 """
 
 
-def render_project_env_scaffold(project_folder: Path) -> str:
+def render_project_env_scaffold() -> str:
     """The text a new project ``.env`` starts with (see
-    :data:`_PROJECT_ENV_SCAFFOLD`); ``RL_PROJECT_ROOT``'s placeholder
-    carries the real folder."""
-    return _PROJECT_ENV_SCAFFOLD.format(project_root=str(project_folder))
+    :data:`_PROJECT_ENV_SCAFFOLD`).
+
+    v0.2.111: the scaffold no longer carries the commented per-project RL
+    server lines (``RL_SERVER_URL`` / ``RL_SERVER_PORT`` / ``RL_PROJECT_ROOT``
+    with the folder filled in). They described the retired per-project RL
+    server, superseded by the hub-managed ``vct-rl-reranker`` container, and
+    uncommenting them created the stale pin ``rl_server_env_pin_stale``
+    reports — so the text no longer depends on the project folder."""
+    return _PROJECT_ENV_SCAFFOLD
 
 
 def write_env_reference(keys: Mapping[str, str], *, project_folder: Path) -> Path:
@@ -1374,7 +1379,7 @@ def write_env_reference(keys: Mapping[str, str], *, project_folder: Path) -> Pat
     project_folder.mkdir(parents=True, exist_ok=True)
     sidecar = project_folder / (".env" + SAFE_ADD_SIDECAR_SUFFIX)
     body = _merge_managed_block(
-        render_project_env_scaffold(project_folder), _build_managed_block(keys)
+        render_project_env_scaffold(), _build_managed_block(keys)
     )
     _atomic_write_text(sidecar, _REFERENCE_BANNER + body)
     return sidecar
@@ -1423,7 +1428,7 @@ def _cli_apply(args: argparse.Namespace) -> int:
     folder = Path(args.project_folder)
     try:
         report = apply_env_template(
-            keys, project_folder=folder, scaffold=render_project_env_scaffold(folder)
+            keys, project_folder=folder, scaffold=render_project_env_scaffold()
         )
     except (OSError, UnicodeDecodeError, ConfigProjectionError) as exc:
         _cli_error("apply_failed", str(exc))

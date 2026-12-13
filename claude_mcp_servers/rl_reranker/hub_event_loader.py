@@ -49,12 +49,13 @@ import json
 import logging
 from typing import Any
 
+from vco_lib.rl_event_types import RETRIEVAL, TRAINING_PAIR
 from vco_lib.rl_vector_codec import decode_event_vectors
 
 logger = logging.getLogger(__name__)
 
 # Event types the trainer consumes. PERMANENT — see module docstring.
-_TRAINABLE_EVENT_TYPES = ("retrieval", "citation")
+_TRAINABLE_EVENT_TYPES = TRAINING_PAIR
 
 #: MCPREAD-05 (v0.2.107): the rows one training load keeps — the NEWEST of the
 #: window. Every row is held (parsed, as float lists) until pairing, so the
@@ -168,7 +169,7 @@ def load_events_from_hub(
             continue
 
         # Per-source filter applies to retrieval events only.
-        if filter_embedding_source and etype == "retrieval":
+        if filter_embedding_source and etype == RETRIEVAL:
             if ev.get("embedding_source") != filter_embedding_source:
                 continue
 

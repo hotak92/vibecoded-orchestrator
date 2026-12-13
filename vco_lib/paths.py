@@ -383,12 +383,14 @@ def legacy_claude_rl_data_dir() -> Path:
     metrics archive got a verified COPY because its stream has live readers
     that must see one continuous history; this one did not, because the sink
     has been frozen since v0.2.47 (the vct-hub ``rl_events`` table replaced it)
-    and its four remaining consumers all address this location BY NAME in three
-    languages: the paid RL container's bind mount, the launcher dashboard's
-    ``rl_events_<slug>.jsonl`` reader, the Preferences "delete local retrieval
-    data" action, and ``claude_mcp_servers/scripts/migrate_rl_jsonl_to_db.py``.
-    Copying gigabytes to a location nothing reads would buy nothing; MOVING it
-    would break all four.
+    and its remaining consumers all address this location BY NAME: the launcher
+    dashboard's ``rl_events_<slug>.jsonl`` reader,
+    ``claude_mcp_servers/scripts/migrate_rl_jsonl_to_db.py`` and (v0.2.111)
+    ``vco doctor``'s ``rl_legacy_corpus`` notice. (The former paid RL container
+    bind-mounted it; the Preferences "Clear local cache" action deleted from it
+    until v0.2.110 and now clears ``<vct_root>/retrieval_rl_data``.) Copying
+    gigabytes to a location nothing reads would buy nothing; MOVING it would
+    break its readers.
 
     The CURRENT home is ``claude_mcp_servers/rl_client/rl_logger.py::
     default_rl_data_dir()`` — ``vct_root_dir() / "retrieval_rl_data"``. This

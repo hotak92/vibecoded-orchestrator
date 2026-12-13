@@ -54,16 +54,25 @@ def test_hub_resolved_port_wires_the_doctor(monkeypatch):
     res = _probe_container()
     assert res["status"] != "disabled", res
     assert res["client_base_url"] == "http://127.0.0.1:11450", res
+    # v0.2.111: and says which setting chose it.
+    assert res["port_source"] == "hub rl_server_port", res
 
 
 def test_env_url_wins_over_the_hub_port(monkeypatch):
     """An explicit RL_SERVER_URL overrides the hub-resolved port (the same
-    precedence the MCP applies)."""
-    monkeypatch.setenv("RL_SERVER_URL", "http://127.0.0.1:11439/")
-    _fake_hub_config(monkeypatch, 11450)
+    precedence the MCP applies). v0.2.111: with no hub port to fall back to,
+    the pin is what the doctor probes and reports (the fallback to the hub's
+    container is tests/test_v02111_rl_env_pin_fallback.py)."""
+    monkeypatch.setenv("RL_SERVER_URL", "http://127.0.0.1:9/")
+    _fake_hub_config(monkeypatch, None)
     res = _probe_container()
     assert res["status"] != "disabled", res
-    assert res["client_base_url"] == "http://127.0.0.1:11439", res
+    assert res["client_base_url"] == "http://127.0.0.1:9", res
+    assert res["port_source"] == "env RL_SERVER_URL", res
+    from claude_mcp_servers.rl_client.client import resolve_wired_base_url_with_source
+
+    assert resolve_wired_base_url_with_source(11450) == (
+        "http://127.0.0.1:9", "env RL_SERVER_URL")
 
 
 def test_no_env_and_no_hub_port_is_still_disabled(monkeypatch):
@@ -92,10 +101,12 @@ def test_mcp_get_rl_client_uses_the_shared_resolver(monkeypatch):
     import claude_mcp_servers.weaviate_mcp.server as srv
     import claude_mcp_servers.rl_client.client as rlc
 
-    # resolve_wired_base_url is imported INSIDE _get_rl_client, so patch the
-    # defining module.
+    # resolve_wired_endpoint (v0.2.111: the endpoint + env-pin fallback built
+    # on resolve_wired_base_url) is imported INSIDE _get_rl_client, so patch
+    # the defining module.
     monkeypatch.setattr(
-        rlc, "resolve_wired_base_url", lambda hub_port=None: f"stubbed:{hub_port}"
+        rlc, "resolve_wired_endpoint",
+        lambda hub_port=None: rlc.WiredEndpoint(url=f"stubbed:{hub_port}", source="stub"),
     )
     srv._rl_client_instances.clear()
     try:

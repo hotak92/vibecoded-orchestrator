@@ -676,19 +676,15 @@ pub async fn start_container_after_install(
     let ctx = PlaceholderCtx::new(&manifest.id);
     let container_name = start_container_for_module(manifest, &ctx, project, rl_port, db).await?;
     db.set_module_container_name(&project.id, &manifest.id, &container_name)?;
-    // TODO(paid-modules, v0.2.40 R2): the RL container should fetch
-    // `rl_use_global` / `rl_online_training_disabled` /
-    // `rl_global_training_source_flag` from
-    // `GET /api/v1/projects/{id}/config` on a refresh cadence (e.g. at
-    // startup AND on a periodic re-poll, so a runtime checkbox toggle
-    // takes effect without a container restart). The hub side ships the
-    // fields in v0.2.40 (see `launcher/src-tauri/vct-hub/src/config_api.rs`
-    // `ProjectConfigResponse::rl_*`); the container-side consumer lives
-    // in the paid-modules tree (`vct-rl-reranker` source) which is not
-    // co-located with this clone. Closing this loop is tracked as item 3
-    // of the v0.2.40 pre-push multi-Opus review synthesis (see
-    // `discovery-A2-dashboard-widget-archaeology.md` F9 for the
-    // verification recipe).
+    // The RL container re-reads `rl_use_global` /
+    // `rl_online_training_disabled` / `rl_global_training_source_flag` from
+    // the hub on a 30 s cache (`RLServer._fetch_project_flags` in
+    // `claude_mcp_servers/rl_reranker/rl_server.py`, through the
+    // module-scoped `/api/v1/modules/{module_id}/projects/{pid}/config`
+    // route; the hub side is `vct-hub/src/config_api.rs`
+    // `ProjectConfigResponse::rl_*`), so a checkbox toggle takes effect
+    // without a container restart. (This was an open TODO while the
+    // container's source lived outside this repository, before v0.2.106.)
     Ok(container_name)
 }
 
@@ -708,7 +704,7 @@ pub async fn start_container_after_install(
 ///
 /// THE BUG THIS FIXES: after a module migrates to global scope
 /// (`auto_migrate_per_project_to_global`), there is ONE container serving all
-/// projects on `GLOBAL_RL_PORT` (11443), and the per-project `module_ports`
+/// projects on `GLOBAL_RL_PORT` (11450), and the per-project `module_ports`
 /// rows are gone — the global supervisor never writes one. The finetune /
 /// rotate path used `get_project_rl_port(project_id)` (= `get_module_port(pid,
 /// "vct-rl-reranker")`), which now returns `None`/stale for a global install,
@@ -1151,12 +1147,21 @@ pub(crate) async fn auto_migrate_per_project_to_global_with(
         let install_path = per_project_rows[0].install_path.clone();
         let module_version = per_project_rows[0].module_version.clone();
 
-        // Delete every per-project row.
+        // Delete every per-project row — and (v0.2.111) its per-project port
+        // row: the global container listens on one port, and a left-over
+        // per-project port names nothing (migration 054 clears the ones
+        // earlier migrations left behind).
         for row in &per_project_rows {
             if let Some(pid) = row.project_id.as_deref() {
                 if let Err(e) = db.delete_module_install(pid, &module_id) {
                     tracing::error!(
                         "[auto_migrate] delete_module_install({}, {}) failed: {}",
+                        pid, module_id, e
+                    );
+                }
+                if let Err(e) = db.delete_module_port(pid, &module_id) {
+                    tracing::error!(
+                        "[auto_migrate] delete_module_port({}, {}) failed: {}",
                         pid, module_id, e
                     );
                 }
@@ -5905,7 +5910,11 @@ mod tests {
                 .expect("pp insert");
                 db.set_module_status(id, "vct-rl-reranker", ModuleStatus::Installed, None)
                     .expect("set installed");
+                // Each per-project container had its own allocated port.
+                db.set_project_rl_port(id, 11738).expect("per-project port");
             }
+            // Another module's port is not the migration's business.
+            db.set_module_port("p1", "other-module", 12001).expect("other port");
 
             // Manifest now declares scope=global.
             let mut manifest = make_manifest(true, true, PROD_RL_LOGS_HOST);
@@ -5927,6 +5936,12 @@ mod tests {
                 0,
                 "per-project rows must be deleted after migration"
             );
+            // v0.2.111: and their per-project ports with them (they named
+            // per-project containers that no longer exist).
+            for id in ["p1", "p2", "p3"] {
+                assert_eq!(db.get_project_rl_port(id).unwrap(), None, "{id} port left");
+            }
+            assert_eq!(db.get_module_port("p1", "other-module").unwrap(), Some(12001));
 
             // One global row created.
             let g_row = db
@@ -6058,7 +6073,7 @@ mod tests {
         db.insert_project("p1", "Test", "/tmp/p1", ProjectHost::Base, "p1-slug")
             .expect("insert project");
         // A STALE per-project port row exists (the pre-migration value) — the
-        // resolver must IGNORE it for a global install and return 11443.
+        // resolver must IGNORE it for a global install and return GLOBAL_RL_PORT.
         db.set_project_rl_port("p1", 11533).expect("set stale per-project port");
         // Global install row present.
         db.insert_global_module_install(
@@ -6072,7 +6087,7 @@ mod tests {
         let port = resolve_rl_port_for_project(&db, "p1").expect("resolve");
         assert_eq!(
             port, GLOBAL_RL_PORT,
-            "global install must use GLOBAL_RL_PORT (11443), not the stale per-project 11533"
+            "global install must use GLOBAL_RL_PORT, not the stale per-project 11533"
         );
     }
 

@@ -428,7 +428,7 @@ export interface AdminRebindResult {
 /**
  * v0.2.40 L1: per-paid-module license key summary surface.
  *
- * Each paid module (RL Reranker, MAO, etc.) owns a row keyed by
+ * Each paid module (MAO, etc.) owns a row keyed by
  * `module_id`. The reserved value `'__orchestrator__'` identifies the
  * legacy single-key root tier (preserves v0.2.39 single-key UX after
  * upgrade). The raw key value NEVER crosses the IPC boundary —

@@ -6,6 +6,11 @@ URL to the **latest default RL weights bundle** for a given
 default weights" manifest button (v0.2.32 #D) via
 `launcher/src-tauri/src/commands/module_default_weights.rs`.
 
+> **Status (v0.2.106, owner 2026-11-12):** kept deployed as paid-module
+> infrastructure for future paid modules. The RL reranker is bundled and
+> free; the launcher never calls this function for it, and the RL examples
+> below describe the paid era (v0.2.21-v0.2.105).
+
 ## Why this exists separately from `rl-latest-version`
 
 The two endpoints query the SAME `paid_module_releases` table and reuse

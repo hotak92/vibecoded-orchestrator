@@ -127,7 +127,7 @@ Non-blocking (background). Container names configurable via `VCT_REQUIRED_CONTAI
 Auto-start the code embedding service container if it exists and is stopped. Silent no-op when the container doesn't exist (CPU-only users who haven't enabled `code_embed` in `compose.yaml`). The container it inspects/starts is named `code_embed` by default — override with `VCT_CODE_EMBED_CONTAINER` if yours is named differently; the port probe follows `CODE_EMBED_PORT` (default `11440`).
 
 ### `session-start-kg-loader.sh` — SessionStart (startup, blocking)
-Display KG resource paths at session start. Optionally launches the RL server if installed (Pro tier; silent no-op when absent).
+Display KG resource paths at session start. It no longer starts any RL server (v0.2.111): the reranker is the hub-managed `vct-rl-reranker` container.
 
 ### `context-size-check.sh` — SessionStart (startup, blocking)
 Size check for `CONTEXT_STATE.md`: an alert at `CONTEXT_STATE_MAX_LINES` (default 500) and a notice from 60 % of it (300 lines by default), each suggesting the `doc-maintainer` agent; plus a notice when the project's `MEMORY.md` passes `MEMORY_MAX_LINES` (default 200 — Claude Code loads only its first 200 lines). It never truncates anything.

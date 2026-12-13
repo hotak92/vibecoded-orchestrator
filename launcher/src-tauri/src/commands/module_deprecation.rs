@@ -90,7 +90,7 @@ const POLL_INTERVAL_SECS: i64 = 0; // immediate for tests
 /// the canonical write order (matches the spec). Stripping a deprecation
 /// state iterates this same list — single source of truth.
 ///
-/// Module-scoped today (RL Reranker). When future paid modules also report
+/// Module-scoped today (RL Reranker). When other modules also report
 /// deprecation, the key names stay the same — Claude-visible code (RLClient
 /// and any future analogue) checks the BOOLEAN env first, then the message
 /// keys. We deliberately do NOT scope the key name to the module id (e.g.

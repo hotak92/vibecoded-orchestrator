@@ -71,6 +71,8 @@ pub mod lockfile;
 pub mod mcp_liveness;
 pub mod mcp_tool_grants_api;
 pub mod module_identity;
+// v0.2.111: a running global module container follows its manifest env.
+pub mod module_env_follow;
 // v0.2.97 (lane V): the `runtime.health_check` poller — module up/down/unknown.
 pub mod module_health;
 pub mod module_supervisor;

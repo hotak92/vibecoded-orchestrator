@@ -1072,9 +1072,9 @@ volumes:
 
 Or, for shared access across multiple containers: `:z` (lowercase, shared label).
 
-## RL retrieval reranking looks off (Pro/MAO) — run rl-doctor
+## RL retrieval reranking looks off — run rl-doctor
 
-If retrieval reranking (the paid RL module) seems to be underperforming, not
+If retrieval reranking (the bundled RL reranker) seems to be underperforming, not
 learning, or silently falling back to plain cosine order, run the built-in
 diagnostic:
 

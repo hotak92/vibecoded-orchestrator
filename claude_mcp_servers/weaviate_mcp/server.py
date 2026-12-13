@@ -106,7 +106,7 @@ if __package__ in (None, ""):
     # importing a SECOND, uninitialised ``weaviate_mcp.server`` — which would
     # desync the re-exported functions (config read twice, test patches missed).
     sys.modules["weaviate_mcp.server"] = sys.modules["__main__"]
-    # FN-4: the paid-tier rl_client imports the server via its REPO-ROOT
+    # FN-4: the bundled rl_client imports the server via its REPO-ROOT
     # package path (``from claude_mcp_servers.weaviate_mcp.server import …``
     # / ``from claude_mcp_servers.weaviate_mcp import server`` — see
     # rl_client/citation_compute.py:87, search_pipeline.py, etc.). Under the
@@ -137,9 +137,9 @@ if __package__ in (None, ""):
     except ImportError:
         # Repo-root package not importable (e.g. a relocated/renamed install
         # tree where ``claude_mcp_servers`` isn't a top-level package name).
-        # rl_client is a PAID optional module; its call-time imports already
-        # soft-fail when absent, so a missing repo-root alias degrades to
-        # "RL features off", not a crash. The short ``weaviate_mcp.server``
+        # rl_client ships with VCO (the RL reranker is bundled and free since
+        # v0.2.106); its call-time imports soft-fail, so a missing repo-root
+        # alias degrades to "RL features off", not a crash. The short ``weaviate_mcp.server``
         # alias above is the load-bearing one and is unconditional.
         pass
 
@@ -1095,16 +1095,17 @@ weaviate_client = None
 # container built from this repository; this MCP talks to it via
 # ``RLClient`` instead of importing the server code directly.
 #
-# ``RL_SERVER_URL`` / ``RL_SERVER_PORT`` unset → ``RLClient`` runs in
-# "disabled mode" and ``cache_nodes`` returns inputs unchanged. Container
-# running (and the scoring lock lifted) → real reranking + online training.
+# Where the client talks: ``rl_client.client.resolve_wired_endpoint`` — an
+# ``RL_SERVER_URL`` / ``RL_SERVER_PORT`` env pin first, else the RL port the
+# hub reports for this project (the global container, 11450); nothing → the
+# client runs in "disabled mode" and ``cache_nodes`` returns inputs
+# unchanged. A pin that does not answer or answers without protocol v2 is
+# dropped for the hub's container (v0.2.111).
 #
-# ``RL_SERVER_URL`` retained as a back-compat env var read by
-# ``rl_client.client._resolve_base_url``. Default kept at the legacy
-# 11439 only for back-compat with installs that explicitly set this
-# variable; the canonical channel today is ``RL_SERVER_PORT`` (set
-# by the launcher's ``allocate_rl_port`` flow).
-RL_SERVER_URL = os.getenv("RL_SERVER_URL", "http://localhost:11439")
+# v0.2.111: the module constant ``RL_SERVER_URL`` (default
+# ``http://localhost:11439``, the port of the pre-container per-project RL
+# server) is retired. Nothing read it — the client resolves from the env
+# itself — and its default named a server VCO no longer runs.
 # ─── RL reranking + telemetry state (v0.2.75 P3g / M-1 remainder) ────────
 # The RL mutable caches + tuning constants now DEFINE in ``rl_state`` (this
 # module is importer-only for them). They are re-exported into server's
@@ -5034,9 +5035,9 @@ async def _hybrid_search_body(
     try:
         # FN-4: canonical package path (was bare ``rl_client``) so this
         # resolves to the ONE rl_client package identity, not a second
-        # top-level copy on the bare-script sys.path. RL is a PAID optional
-        # module, so the deprecation-banner surface stays best-effort
-        # (soft-fail when absent) — legitimate, not broken-install masking.
+        # top-level copy on the bare-script sys.path. The deprecation banner
+        # is an optional surface (RL ships with VCO, but a missing banner must
+        # never block a search), so it stays best-effort.
         from claude_mcp_servers.rl_client import _deprecation_warning as _rl_dep_warning
         dep_banner = _rl_dep_warning()
     except Exception:  # noqa: BLE001 — best-effort surface, never block

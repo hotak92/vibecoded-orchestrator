@@ -126,6 +126,21 @@ impl Db {
         Ok(())
     }
 
+    /// Delete a project's port row for a module (v0.2.111). `Ok(())` whether
+    /// or not the row existed. Used when a module's per-project installs
+    /// become ONE global install: the per-project ports name nothing then
+    /// (migration 054 clears the rows left by earlier migrations).
+    pub fn delete_module_port(&self, project_id: &str, module_id: &str) -> Result<(), String> {
+        let guard = self.lock();
+        guard
+            .execute(
+                "DELETE FROM module_ports WHERE project_id = ?1 AND module_id = ?2",
+                params![project_id, module_id],
+            )
+            .map_err(|e| format!("delete module_port: {}", e))?;
+        Ok(())
+    }
+
     /// Read-or-allocate: returns the existing port if present, otherwise
     /// invokes `allocator` to choose a fresh value, persists it, and
     /// returns it.

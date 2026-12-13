@@ -182,14 +182,60 @@ pub struct RlLocalCacheClearResult {
     pub bytes_freed: u64,
 }
 
+/// The directory "Clear local cache" clears (v0.2.111): the live local JSONL
+/// home `<vct_root>/retrieval_rl_data` — the same answer as Python's
+/// `rl_client.rl_logger.default_rl_data_dir()` (`vco_lib.paths.vct_root_dir()
+/// / "retrieval_rl_data"`).
+///
+/// NEVER the frozen pre-v0.2.92 corpus under `~/.claude/retrieval_rl_data`:
+/// until v0.2.110 this action deleted that directory's `rl_events*.jsonl`,
+/// the only copy of RL events from before launcher.db and the bundled
+/// container (owner ruling 2026-12-11: RL data is preserved). VCO keeps that
+/// corpus byte-identical; `vco doctor` names it (`rl_legacy_corpus`).
+pub(crate) fn rl_local_cache_dir() -> PathBuf {
+    vct_launcher_core::paths::vct_root_dir().join("retrieval_rl_data")
+}
+
+/// Delete the `rl_events*.jsonl` logs directly in `dir` (rotated
+/// `rl_events.<timestamp>.jsonl` included; `.v1.bak` archives kept).
+/// Returns `(deleted_files, bytes_freed)`; per-file delete errors are
+/// skipped. A missing `dir` deletes nothing.
+pub(crate) fn clear_rl_logs_in(dir: &std::path::Path) -> Result<(u32, u64), String> {
+    if !dir.exists() {
+        return Ok((0, 0));
+    }
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("read_dir({:?}): {}", dir, e))?;
+    let mut deleted: u32 = 0;
+    let mut bytes_freed: u64 = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue; };
+        let is_log = name.starts_with("rl_events") && name.contains(".jsonl");
+        let is_v1_bak = name.ends_with(".v1.bak");
+        if !is_log || is_v1_bak || !path.is_file() {
+            continue;
+        }
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        if std::fs::remove_file(&path).is_ok() {
+            deleted += 1;
+            bytes_freed = bytes_freed.saturating_add(size);
+        }
+    }
+    Ok((deleted, bytes_freed))
+}
+
 /// Delete machine-wide local RL retrieval-data JSONL logs.
 ///
-/// Scope: every file matching ``~/.claude/retrieval_rl_data/rl_events*.jsonl``
-/// (and rotated archives like ``rl_events.<timestamp>.jsonl``).
+/// Scope: the `rl_events*.jsonl` files in [`rl_local_cache_dir`]
+/// (`<vct_root>/retrieval_rl_data`, rotated archives included).
 ///
 /// Excluded:
 ///   * ``.v1.bak`` backups (the user explicitly keeps those — see
 ///     "never-delete-RL-data" rule in the orchestrator KG).
+///   * the frozen pre-v0.2.92 corpus under ``~/.claude/retrieval_rl_data``
+///     (v0.2.111: never touched — see [`rl_local_cache_dir`]).
+///   * launcher.db's ``rl_events`` table (the canonical store) and the RL
+///     container's own data under ``<vct_root>/data/vct-rl-reranker``.
 ///   * Per-project ``<project>/.claude/rl-data/`` directories — those
 ///     are per-project caches; clear them via the project-level
 ///     "Reset bundle" flow.
@@ -199,36 +245,7 @@ pub struct RlLocalCacheClearResult {
 /// render a "Freed N MB" toast.
 #[command]
 pub async fn telemetry_clear_rl_local_cache(db: State<'_, Db>) -> Result<RlLocalCacheClearResult, String> {
-    let dir = directories::UserDirs::new()
-        .map(|d| d.home_dir().join(".claude").join("retrieval_rl_data"))
-        .ok_or_else(|| "could not resolve home dir".to_string())?;
-
-    if !dir.exists() {
-        return Ok(RlLocalCacheClearResult { deleted_files: 0, bytes_freed: 0 });
-    }
-
-    let mut deleted: u32 = 0;
-    let mut bytes_freed: u64 = 0;
-
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(e) => e,
-        Err(e) => return Err(format!("read_dir({:?}): {}", dir, e)),
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue; };
-        let is_log = name.starts_with("rl_events") && name.contains(".jsonl");
-        let is_v1_bak = name.ends_with(".v1.bak");
-        if !is_log || is_v1_bak {
-            continue;
-        }
-        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-        if std::fs::remove_file(&path).is_ok() {
-            deleted += 1;
-            bytes_freed = bytes_freed.saturating_add(size);
-        }
-    }
+    let (deleted, bytes_freed) = clear_rl_logs_in(&rl_local_cache_dir())?;
 
     db.audit(
         "telemetry_clear_rl_local_cache",
@@ -294,4 +311,41 @@ fn queue_last_upload() -> Result<(Option<i64>, Option<String>), String> {
         .ok()
         .flatten();
     Ok((ts.map(|f| (f * 1000.0) as i64), None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// v0.2.111: "Clear local cache" deletes the rl_events logs of the live
+    /// local home and keeps the `.v1.bak` archives and every other file.
+    #[test]
+    fn clear_rl_logs_in_deletes_only_event_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["rl_events.jsonl", "rl_events.20261201.jsonl", "rl_events.jsonl.v1.bak", "notes.txt"] {
+            std::fs::write(dir.path().join(name), b"0123456789").unwrap();
+        }
+        let (deleted, freed) = clear_rl_logs_in(dir.path()).unwrap();
+        assert_eq!((deleted, freed), (2, 20));
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["notes.txt", "rl_events.jsonl.v1.bak"]);
+        assert_eq!(clear_rl_logs_in(&dir.path().join("absent")).unwrap(), (0, 0));
+    }
+
+    /// v0.2.111 (owner ruling 2026-12-11, RL data is preserved): the action
+    /// clears `<vct_root>/retrieval_rl_data`, never the frozen corpus under
+    /// the user's Claude folder that it deleted until v0.2.110.
+    #[test]
+    fn the_local_cache_dir_is_the_vct_root_home_not_the_legacy_corpus() {
+        let dir = rl_local_cache_dir();
+        assert_eq!(dir, vct_launcher_core::paths::vct_root_dir().join("retrieval_rl_data"));
+        assert!(
+            !dir.components().any(|c| c.as_os_str() == ".claude"),
+            "{dir:?} is under a .claude folder"
+        );
+    }
 }

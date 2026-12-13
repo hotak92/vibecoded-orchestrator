@@ -5,6 +5,11 @@ Supabase edge function that issues short-lived GHCR pull tokens for the
 `installer_engine::container_pull` (in `launcher/src-tauri/src/installer_engine.rs`)
 before each `podman pull` / `docker pull` of the private image.
 
+> **Status (v0.2.106, owner 2026-11-12):** kept deployed as paid-module
+> infrastructure for future paid modules. The RL reranker is bundled and
+> free; the launcher never calls this function for it, and the RL examples
+> below describe the paid era (v0.2.21-v0.2.105).
+
 ## ⚠️ Supabase has TWO independent "secrets" systems — get this right or nothing works
 
 Before configuring this function, internalize the following. **Confusing

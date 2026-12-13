@@ -2467,6 +2467,11 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 use tauri::Manager;
                 let db = rl_resume_handle.state::<crate::db::Db>();
+                // v0.2.111: an installed bundled module's manifest follows
+                // the checkout at the same version (a manifest fix shipped
+                // without a module version bump reaches existing installs),
+                // BEFORE anything below starts a module from it.
+                crate::commands::bundled_modules::refresh_installed_bundled_manifests();
                 // v0.2.49 Stream A: ALWAYS run the global auto-migration
                 // before the resume sweep. Idempotent — re-running after
                 // a successful migration is a no-op. Resolves manifests

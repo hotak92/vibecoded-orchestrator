@@ -51,15 +51,18 @@
         "type": "service",
         "ports": [
             {
-                "host": "11450",
+                "host": "{RL_SERVER_PORT}",
                 "container": 11450
             }
         ],
+        "env_derived": {
+            "ACTIVE_EMBEDDING": "{active_embedding}"
+        },
         "image_ref": "{module_image}",
         "container_name_template": "{module_id}",
         "health_check": {
             "type": "http_get",
-            "url": "http://localhost:11450/health",
+            "url": "http://localhost:{RL_SERVER_PORT}/health",
             "timeout_s": 5,
             "interval_s": 30
         },

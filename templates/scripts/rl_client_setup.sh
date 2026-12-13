@@ -48,10 +48,11 @@
 # **The pre-v0.2.92 corpus stays exactly where it is.** Nothing here moves,
 # copies, reads or deletes `~/.claude/retrieval_rl_data`. That corpus is
 # frozen (v0.2.47 replaced the JSONL sink with the vct-hub `rl_events` table)
-# and its four remaining consumers all address the OLD path BY NAME — the paid
-# RL container's bind mount, the launcher dashboard reader, the Preferences
-# "delete local retrieval data" action, and
-# `claude_mcp_servers/scripts/migrate_rl_jsonl_to_db.py`. Only the WRITE
+# and its remaining consumers all address the OLD path BY NAME — the launcher
+# dashboard reader, `claude_mcp_servers/scripts/migrate_rl_jsonl_to_db.py` and
+# `vco doctor`'s `rl_legacy_corpus` notice. (The former paid RL container
+# bind-mounted it; the Preferences "Clear local cache" action deleted from it
+# until v0.2.110 and now clears `<vct_root>/retrieval_rl_data`.) Only the WRITE
 # DEFAULT moved; the archive is deleted by nobody but the user.
 #
 # **Why the state root is resolved inline here** rather than through

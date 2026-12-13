@@ -139,7 +139,7 @@ v0.2.53 Track F adds a case-insensitive resolver: `launcher/src-tauri/vct-hub/sr
 | `DEVELOPMENT_COLLECTION` | `""` | Project docs collection |
 | `CODE_GRAPH_PROJECT` | `""` | Project name prefix for code collections |
 | `ACTIVE_EMBEDDING` | `qwen3` | Which embedding model drives search vectors |
-| `RL_SERVER_URL` | `http://localhost:11439` | Optional RL reranking endpoint |
+| `RL_SERVER_URL` | unset | Optional pin of the RL reranker endpoint (default: the port vct-hub reports, the global container on 11450) |
 | `WEAVIATE_URL` | `http://localhost:8081` | Weaviate HTTP endpoint |
 | `OLLAMA_URL` | `http://localhost:11435` | Ollama endpoint for embeddings |
 

@@ -119,8 +119,7 @@ use vct_launcher_core::services::model_gateway_port::{
 /// * 11439 — legacy RL server (`weaviate_mcp/server.py`'s `RL_SERVER_URL`).
 /// * 11440 — code-embed service (`vco_lib/code_embed_image.py::DEFAULT_PORT`).
 /// * 11442 — `module_service.rs::ORCHESTRATOR_ROOT_RL_PORT`.
-/// * 11443 — `container_runtime.rs::GLOBAL_RL_PORT`.
-/// * 11450 — module-manifest container-port example.
+/// * 11450 — `container_runtime.rs::GLOBAL_RL_PORT` (the global RL module).
 /// * 11500..=11900 — per-project RL allocation window
 ///   (`module_service.rs::RL_PORT_RANGE_LO`/`_HI`).
 ///
@@ -2747,8 +2746,7 @@ mod tests {
             11439u16, // legacy RL server
             11440,    // code-embed service
             11442,    // ORCHESTRATOR_ROOT_RL_PORT
-            11443,    // GLOBAL_RL_PORT
-            11450,    // module-manifest container-port example
+            vct_launcher_core::services::container_runtime::GLOBAL_RL_PORT,
             11500,    // RL_PORT_RANGE_LO (per-project allocation window)
         ] {
             assert!(

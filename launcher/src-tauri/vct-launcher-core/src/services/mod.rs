@@ -100,6 +100,10 @@ pub mod compose_args;
 // container plumbing (run args, image refs, pulls, the reaper) and the
 // ownership guard.
 pub mod container_runtime;
+// v0.2.111: the global RL reranker's port + embedding space, checked
+// against the shipped manifest / Dockerfile / compose (tests only).
+#[cfg(test)]
+mod rl_global_port_contract;
 // v0.2.106 (review W5 M2): the host-user mapping for module containers —
 // podman-version-aware (`keep-id:uid=` needs podman >= 4.3).
 pub mod host_user_mapping;

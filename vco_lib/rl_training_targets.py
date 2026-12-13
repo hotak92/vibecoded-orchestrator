@@ -73,9 +73,9 @@ def compute_unified_targets(
         literal_cited: ``{node_title: bool}`` — True iff the node's identity
             (title / slug / wikilink / file_path) appears in the ANSWER text
             via word-boundary regex. Missing entries default to False.
-        cross_encoder_cited: ``{node_title: bool}`` — Pro-tier cross-encoder
-            verdict. None or empty when no reranker ran (free tier OR Pro
-            without reranker enabled). Missing entries default to False.
+        cross_encoder_cited: ``{node_title: bool}`` — the cross-encoder
+            verdict. None or empty when no cross-encoder ran (reranking off
+            or not yet serving for the project). Missing entries default to False.
         beta_z: weight for the z-score relative-differentiation term.
         bonus_mult: multiplicative boost factor per active bonus flag.
         bonus_add: additive boost per active bonus flag.

@@ -1356,7 +1356,12 @@ pub async fn start_global_container_supervisor(
     // container and open a transient-401 window while the new container
     // boots). This delivers the "one recreate per boot" the resume comment
     // promises and makes a racing launcher-delegated start a true no-op.
+    //
+    // v0.2.111: unless the container's manifest env no longer matches
+    // launcher.db (`module_env_follow`, e.g. the global embedding profile
+    // changed): then the recreate below IS the requested change.
     if crate::module_identity::resolve_registered(module_id)
+        && !crate::module_env_follow::env_drifted(module_id, manifest)
         && is_container_running(&container_name).await.unwrap_or(false)
     {
         tracing::info!(
@@ -1415,6 +1420,11 @@ pub async fn start_global_container_supervisor(
     // its training corpus, so failing loudly beats spawning a container
     // that 401s on every hub read.
     let module_token = crate::module_identity::mint_and_register(module_id)?;
+    // v0.2.111: the manifest env this spawn carries, resolved BEFORE the args
+    // (a launcher.db change landing in between costs one extra re-spawn on
+    // the next follow pass, never a missed one); recorded once the run
+    // succeeds.
+    let spawned_env = crate::module_env_follow::current_env(manifest);
 
     // v0.2.61 (Option H, BLOCKER-INT fix): also inject VCT_HUB_BASE_URL so
     // the container knows where the hub is. `build_podman_run_args_global`
@@ -1493,6 +1503,7 @@ pub async fn start_global_container_supervisor(
             stderr.chars().take(500).collect::<String>()
         ));
     }
+    crate::module_env_follow::record_spawn(module_id, spawned_env);
 
     // v0.2.75 P1a (task 1b): post-start container→hub reachability probe.
     // NEVER silent — a loopback-bound (or otherwise unreachable) hub

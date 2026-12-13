@@ -373,5 +373,5 @@ class TestThresholdConstants:
         )
 
     def test_min_title_len_is_3(self) -> None:
-        # Pinning at 3 — same rule as the paid module.
+        # Pinning at 3 — same rule as the RL reranker module.
         assert _RL_LITERAL_CITED_MIN_TITLE_LEN == 3

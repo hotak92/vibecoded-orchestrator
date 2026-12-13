@@ -1334,41 +1334,6 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
-    /// A minimal `tracing` subscriber that records every event's message, so
-    /// a test can assert on what the fetch ladder LOGGED. (`cfg(unix)`: its
-    /// only user drives the POSIX fake git.)
-    #[cfg(unix)]
-    struct CaptureLogs(Arc<std::sync::Mutex<Vec<String>>>);
-
-    #[cfg(unix)]
-    struct MessageOf(String);
-    #[cfg(unix)]
-    impl tracing::field::Visit for MessageOf {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            if field.name() == "message" {
-                self.0 = format!("{value:?}");
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    impl tracing::Subscriber for CaptureLogs {
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn event(&self, event: &tracing::Event<'_>) {
-            let mut m = MessageOf(String::new());
-            event.record(&mut m);
-            self.0.lock().unwrap().push(m.0);
-        }
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-    }
 
     /// POSIX fake `git`: a `sh` script in a fresh dir, put first on THIS
     /// thread's lookup PATH by the caller. `body` runs after the invocation
@@ -1721,8 +1686,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn fetch_log_lines_name_the_real_caller() {
-        let logs = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let _sub = tracing::subscriber::set_default(CaptureLogs(logs.clone()));
+        // The one shared capture (`vct_launcher_core::test_logs`).
+        let capture = vct_launcher_core::test_logs::LogCapture::start();
         let git = fake_git("exit 1");
         let repo = tempfile::tempdir().unwrap();
         let (fut, call_line) =
@@ -1731,7 +1696,7 @@ mod tests {
             });
         let _ = fut.await;
         let want = format!("git fetch ({}:{call_line})", file!());
-        let logs = logs.lock().unwrap();
+        let logs = capture.messages();
         assert!(
             logs.iter().any(|l| l.contains(&want) && l.contains("attempt 1/2 failed")),
             "no log line names the caller {want}: {logs:#?}"

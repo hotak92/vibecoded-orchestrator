@@ -134,7 +134,12 @@ pub async fn container_build(
         inputs.context_dir.display(),
         inputs.dockerfile.display()
     );
-    let output = Command::new(runtime)
+    // v0.2.111: every failure is LOGGED here (launcher / hub log), not only
+    // returned: the caller turns it into a toast and a `last_error` that the
+    // next install clears, so a failed build used to leave no trace on disk.
+    // The build's argv carries only the image ref, the variant and two paths
+    // (no secret), and the stderr tail is the same text the toast shows.
+    let output = match Command::new(runtime)
         .silent()
         .args(build_argv(image_ref, variant, inputs))
         .stdin(Stdio::null())
@@ -142,7 +147,14 @@ pub async fn container_build(
         .stderr(Stdio::piped())
         .output()
         .await
-        .map_err(|e| format!("spawn {} build: {}", runtime, e))?;
+    {
+        Ok(o) => o,
+        Err(e) => {
+            let err = format!("spawn {} build: {}", runtime, e);
+            tracing::error!(image = %image_ref, error = %err, "[container_build] image build could not start");
+            return Err(err);
+        }
+    };
     if output.status.success() {
         return Ok(());
     }
@@ -152,13 +164,16 @@ pub async fn container_build(
         let start = chars.len().saturating_sub(2000);
         chars[start..].iter().collect()
     };
-    Err(format!(
-        "{} build of {} failed (exit {}): {}",
-        runtime,
-        image_ref,
-        output.status.code().unwrap_or(-1),
-        tail.trim()
-    ))
+    let code = output.status.code().unwrap_or(-1);
+    tracing::error!(
+        image = %image_ref,
+        variant,
+        exit = code,
+        stderr_tail = %tail.trim(),
+        "[container_build] {} build failed",
+        runtime
+    );
+    Err(format!("{} build of {} failed (exit {}): {}", runtime, image_ref, code, tail.trim()))
 }
 
 /// True iff `image_ref` exists in the local image store. Never raises: an
@@ -375,13 +390,41 @@ mod tests {
             let mut perms = std::fs::metadata(&script).unwrap().permissions();
             perms.set_mode(0o755);
             std::fs::set_permissions(&script, perms).unwrap();
+            let capture = crate::test_logs::LogCapture::start();
             let err = ensure_bundled_image_in(
                 root.path(), &manifest(), Some(GpuMode::Cpu), script.to_str().unwrap(),
             )
             .await
             .unwrap_err();
             assert!(err.contains("failed") && err.contains("boom"), "{err}");
+            // v0.2.111: the failure is LOGGED with the failing step and the
+            // engine's stderr tail, not only returned to the toast.
+            let lines = capture.lines();
+            assert!(
+                lines.iter().any(|l| l.contains("build failed")
+                    && l.contains("exit=7")
+                    && l.contains("stderr_tail=boom")
+                    && l.contains("localhost/vco-rl-reranker:0.3.0-cpu")),
+                "no log line for the failed build: {lines:#?}"
+            );
         }
+    }
+
+    /// v0.2.111: an engine that cannot even be spawned is logged too.
+    #[tokio::test]
+    async fn an_engine_that_cannot_start_is_logged() {
+        let root = checkout_with();
+        let inputs = build_inputs(root.path(), &manifest()).unwrap();
+        let capture = crate::test_logs::LogCapture::start();
+        let err = container_build("no-such-engine-v02111", "img:1", "cpu", &inputs)
+            .await
+            .unwrap_err();
+        assert!(err.contains("spawn no-such-engine-v02111 build"), "{err}");
+        let lines = capture.lines();
+        assert!(
+            lines.iter().any(|l| l.contains("could not start") && l.contains(&err)),
+            "no log line for the unstartable engine: {lines:#?}"
+        );
     }
 
     #[tokio::test]

@@ -102,9 +102,26 @@ fn ollama_url_placeholder() -> String {
 /// Fixed host port the GLOBAL (machine-wide) RL reranker container listens
 /// on, used after a module migrates from per-project to global scope
 /// (`auto_migrate_per_project_to_global`): there is ONE container serving
-/// every project, so it can't use a per-project allocated port. 11443 sits
-/// just above the orchestrator-root RL pin (11442) and below the per-project
-/// allocation range (11500..=11900) so it collides with neither.
+/// every project, so it can't use a per-project allocated port. 11450 sits
+/// above the orchestrator-root RL pin (11442) and below both the model
+/// gateway's fallback window (11460..=11468) and the per-project allocation
+/// range (11500..=11900), so it collides with none of them.
+///
+/// v0.2.111: the hub's `/config` answer (`rl_server_port`), the launcher's
+/// finetune/rotate path, the hub's health probe AND the published host port
+/// all derive from THIS value: the shipped manifest
+/// (`claude_mcp_servers/rl_reranker/vct-module.json`) publishes on
+/// `{RL_SERVER_PORT}` and probes `http://localhost:{RL_SERVER_PORT}/health`,
+/// which a global spawn resolves to this constant. Until v0.2.110 the value
+/// was 11443 while the manifest published a literal 11450, so every client
+/// was told a port nothing listened on and the reranker never reranked.
+/// 11450 (not 11443) because that is where every existing install's
+/// container is already published and where the image's own `RL_PORT`,
+/// `EXPOSE`, `HEALTHCHECK` and the standalone compose service listen —
+/// choosing it means the normal update needs no port migration. The
+/// container-internal port mirrors (Dockerfile, compose, manifest
+/// `container`) are locked to this value by
+/// `rl_global_port_contract::the_image_listens_on_the_global_rl_port`.
 ///
 /// CANONICAL SOURCE OF TRUTH. Previously this value was duplicated across
 /// three call sites with "keep in sync" / "the hub can't import the launcher
@@ -114,7 +131,7 @@ fn ollama_url_placeholder() -> String {
 ///   * `src-tauri/src/commands/module_service.rs` (re-exported via `pub use`)
 ///   * `vct-hub/src/module_supervisor.rs`
 ///   * `vct-hub/src/config_api.rs`
-pub const GLOBAL_RL_PORT: u16 = 11443;
+pub const GLOBAL_RL_PORT: u16 = 11450;
 
 /// v0.2.47: doc-test-friendly constant that pins the call-site identity
 /// of this module. Both `launcher/src-tauri/src/commands/module_service.rs`
@@ -706,6 +723,45 @@ fn resolve_env_value(
     )
 }
 
+/// The manifest's own container env, resolved: every `runtime.env_fixed`
+/// pair, then every `runtime.env_derived` pair, each value through the
+/// placeholder resolvers (a later `-e` of the same key wins, as on argv).
+/// Each map is emitted in key order, so the same manifest and the same
+/// placeholder values always give the same list — what the hub compares to
+/// tell whether a running global container still carries the env it would
+/// be spawned with now (`vct_hub::module_env_follow`, v0.2.111). The ONE
+/// place the `podman run` builders read these two maps from.
+pub fn resolved_manifest_env(
+    manifest: &ModuleManifest,
+    ctx: &PlaceholderCtx,
+    placeholders: &HashMap<String, String>,
+) -> Vec<(String, String)> {
+    let runtime = &manifest.runtime;
+    let sorted = |m: &HashMap<String, String>| {
+        let mut pairs: Vec<(String, String)> =
+            m.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        pairs.sort();
+        pairs
+    };
+    sorted(&runtime.env_fixed)
+        .into_iter()
+        .chain(sorted(&runtime.env_derived))
+        .map(|(k, v)| {
+            let resolved = resolve_env_value(&v, ctx, placeholders);
+            (k, resolved)
+        })
+        .collect()
+}
+
+/// [`resolved_manifest_env`] for a GLOBAL container — the placeholder map a
+/// global spawn uses ([`rl_placeholders_global`] at [`GLOBAL_RL_PORT`]).
+pub fn resolved_manifest_env_global(
+    manifest: &ModuleManifest,
+    ctx: &PlaceholderCtx,
+) -> Vec<(String, String)> {
+    resolved_manifest_env(manifest, ctx, &rl_placeholders_global(GLOBAL_RL_PORT))
+}
+
 /// Two-layer placeholder resolver:
 ///   1. Launcher-wide tokens (`{VCT_DATA}`, `{HOME}`, `{install_dir}`,
 ///      `{MODULE_ID}`, etc.) via `PlaceholderCtx::resolve`.
@@ -1012,17 +1068,10 @@ pub fn build_podman_run_args_with_env(
 
     // Env vars: env_fixed first (literal values still get placeholder
     // substitution in case authors used `{RL_SERVER_PORT}` etc. inside),
-    // then env_derived. HashMap iteration is non-deterministic — tests
-    // must assert on set membership, not exact ordering.
-    for (k, v) in &runtime.env_fixed {
-        let resolved = resolve_env_value(v, ctx, &placeholders);
+    // then env_derived — [`resolved_manifest_env`].
+    for (k, v) in resolved_manifest_env(manifest, ctx, &placeholders) {
         args.push("-e".into());
-        args.push(format!("{}={}", k, resolved));
-    }
-    for (k, v) in &runtime.env_derived {
-        let resolved = resolve_env_value(v, ctx, &placeholders);
-        args.push("-e".into());
-        args.push(format!("{}={}", k, resolved));
+        args.push(format!("{}={}", k, v));
     }
     for (k, v) in extra_env {
         args.push("-e".into());
@@ -1238,15 +1287,9 @@ pub fn build_podman_run_args_global_inheriting(
         args.push(build_volume_arg(vol, ctx, &placeholders));
     }
 
-    for (k, v) in &runtime.env_fixed {
-        let resolved = resolve_env_value(v, ctx, &placeholders);
+    for (k, v) in resolved_manifest_env(manifest, ctx, &placeholders) {
         args.push("-e".into());
-        args.push(format!("{}={}", k, resolved));
-    }
-    for (k, v) in &runtime.env_derived {
-        let resolved = resolve_env_value(v, ctx, &placeholders);
-        args.push("-e".into());
-        args.push(format!("{}={}", k, resolved));
+        args.push(format!("{}={}", k, v));
     }
 
     // v0.2.61 (Option H): caller-injected env, last so it can't be
@@ -5479,8 +5522,10 @@ mod tests {
             placeholders.get("{RL_SERVER_PORT}").map(|s| s.as_str()),
             Some(GLOBAL_RL_PORT.to_string().as_str())
         );
-        // Pin the value too so an accidental const change is caught loudly.
-        assert_eq!(GLOBAL_RL_PORT, 11443);
+        // Pin the value too so an accidental const change is caught loudly
+        // (the image's own listen port is locked to it by
+        // `rl_global_port_contract`).
+        assert_eq!(GLOBAL_RL_PORT, 11450);
     }
 
     /// `build_podman_run_args_global` rejects non-container runtime types

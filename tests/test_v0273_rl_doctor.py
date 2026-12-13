@@ -251,6 +251,65 @@ def test_scoring_state_names_the_gate(lock, toggle, container, status, needle):
     assert needle in state["detail"]
 
 
+def test_scoring_state_names_the_true_cause():
+    """v0.2.111: the three ways a reachable-looking install keeps the search
+    order are told apart — nothing answers at the resolved URL (and which
+    setting chose it), the container is in another embedding space (and a
+    'legacy' one was started without ACTIVE_EMBEDDING), or it answers in the
+    right space but ships no trained model."""
+    unreachable = rl_doctor._scoring_state(_UNLOCKED, _ENABLED, {
+        "status": "unreachable",
+        "client_base_url": "http://127.0.0.1:11443",
+        "port_source": "hub rl_server_port",
+    })
+    assert unreachable["status"] == "off_unreachable"
+    assert "http://127.0.0.1:11443/health" in unreachable["detail"]
+    assert "hub rl_server_port" in unreachable["detail"]
+
+    mismatch = rl_doctor._scoring_state(_UNLOCKED, _ENABLED, {
+        "status": "embedding_space_mismatch",
+        "server_embedding_space": "legacy",
+        "client_active_embedding": "qwen3",
+    })
+    assert mismatch["status"] == "off_embedding_space_mismatch"
+    assert "'legacy'" in mismatch["detail"] and "'qwen3'" in mismatch["detail"]
+    assert "without ACTIVE_EMBEDDING" in mismatch["detail"]
+    real_mismatch = rl_doctor._scoring_state(_UNLOCKED, _ENABLED, {
+        "status": "embedding_space_mismatch",
+        "server_embedding_space": "arctic",
+        "client_active_embedding": "qwen3",
+    })
+    assert "without ACTIVE_EMBEDDING" not in real_mismatch["detail"]
+
+    untrained = rl_doctor._scoring_state(
+        _UNLOCKED, _ENABLED,
+        {"status": "compatible", "per_project_gate": True, "trained": False},
+        {"status": "not_serving", "reason": "record too short"},
+    )
+    assert untrained["status"] == "off_not_served"
+    assert "no trained base model" in untrained["detail"]
+    for other in (unreachable, mismatch):
+        assert "no trained base model" not in other["detail"]
+
+
+def test_the_resolver_reports_which_setting_chose_the_url(monkeypatch):
+    """The shared resolver names the rung that chose the URL (what the probe
+    reports as ``port_source``), in the V52-AA precedence."""
+    from claude_mcp_servers.rl_client.client import resolve_wired_base_url_with_source
+
+    monkeypatch.delenv("RL_SERVER_URL", raising=False)
+    monkeypatch.delenv("RL_SERVER_PORT", raising=False)
+    assert resolve_wired_base_url_with_source(None) == (None, None)
+    assert resolve_wired_base_url_with_source(11450) == (
+        "http://127.0.0.1:11450", "hub rl_server_port")
+    monkeypatch.setenv("RL_SERVER_PORT", "11999")
+    assert resolve_wired_base_url_with_source(11450) == (
+        "http://127.0.0.1:11999", "env RL_SERVER_PORT")
+    monkeypatch.setenv("RL_SERVER_URL", "http://127.0.0.1:12000/")
+    assert resolve_wired_base_url_with_source(11450) == (
+        "http://127.0.0.1:12000", "env RL_SERVER_URL")
+
+
 def test_not_trained_container_is_a_legitimate_off_state():
     report = _run_with_probes(
         toggle=_ENABLED,

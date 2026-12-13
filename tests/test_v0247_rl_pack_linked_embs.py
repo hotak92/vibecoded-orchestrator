@@ -3,7 +3,7 @@
 """v0.2.47 RL-6a: tests for ``_rl_pack_linked_embs_for_node``.
 
 The helper packs MAX_LINKED linked-slot vectors per node in the exact order
-the paid-module's online training step builds them
+the RL module's online training step builds them
 (``retrieval_rl.py::_train_rl_model:914-918``):
 
     linked_raws = extra_chunks_of_same_node + actual_linked_nodes

@@ -351,9 +351,111 @@ pub fn install_complete_payload(
     })
 }
 
+/// The install steps whose failure `install_module_for_project` logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallStep {
+    /// `installer_engine::run_install` — fetch / pull / local image build.
+    RunInstall,
+    /// The post-install container start.
+    ContainerStart,
+}
+
+impl InstallStep {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::RunInstall => "run_install (fetch / pull / image build)",
+            Self::ContainerStart => "post-install container start",
+        }
+    }
+}
+
+/// What `install_module_for_project` records when an install step fails:
+/// the log line ([`log_install_step_failure`]) FIRST — so a DB that cannot
+/// be written still leaves the reason on disk — then the install row flipped
+/// to `error` with the reason as `last_error`, and for a failed container
+/// start the `module_container_start_failed` audit row. The GUI events stay
+/// with the caller (they need the `AppHandle`).
+pub fn record_install_step_failure(
+    db: &vct_launcher_core::db::Db,
+    step: InstallStep,
+    project_id: Option<&str>,
+    module_id: &str,
+    error: &str,
+) -> Result<(), String> {
+    use vct_launcher_core::db::models::ModuleStatus;
+    log_install_step_failure(step, project_id, module_id, error);
+    if step == InstallStep::ContainerStart {
+        let _ = db.audit(
+            "module_container_start_failed",
+            project_id,
+            Some(module_id),
+            &serde_json::json!({
+                "error": error,
+                "scope": if project_id.is_none() { "global" } else { "per_project" },
+            }),
+        );
+    }
+    match project_id {
+        None => db.set_global_module_status(module_id, ModuleStatus::Error, Some(error.to_string())),
+        Some(pid) => db.set_module_status(pid, module_id, ModuleStatus::Error, Some(error.to_string())),
+    }
+}
+
+/// v0.2.111: LOG a failed install step (launcher log), with the module, the
+/// scope and the error text — the same text the toast and `last_error` show
+/// (an engine's stderr tail at most; secrets reach a container only through
+/// its environment, never this text). Before this a failed install left a
+/// toast and a `last_error` the next install clears, and nothing on disk.
+pub fn log_install_step_failure(
+    step: InstallStep,
+    project_id: Option<&str>,
+    module_id: &str,
+    error: &str,
+) {
+    tracing::error!(
+        module_id,
+        scope = if project_id.is_none() { "global" } else { "per_project" },
+        project_id = project_id.unwrap_or("-"),
+        step = step.as_str(),
+        error,
+        "[modules] install of {} failed at {}",
+        module_id,
+        step.as_str()
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.2.111: both failing steps are LOGGED with the module, the scope,
+    /// the step and the error text, and the row still records the reason.
+    #[test]
+    fn a_failed_install_step_is_logged_and_recorded() {
+        let db = vct_launcher_core::db::Db::open_in_memory().unwrap();
+        db.insert_global_module_install("g", "vct-rl-reranker", "0.3.2", "").unwrap();
+        db.insert_project("p1", "P1", "/nonexistent/p1", vct_launcher_core::db::models::ProjectHost::Base, "p1")
+            .unwrap();
+        db.insert_module_install("r2", "p1", "m2", "1", "").unwrap();
+        let build_err = "podman build of localhost/vco-rl-reranker:0.3.2-cuda failed (exit 125): no space";
+
+        let capture = vct_launcher_core::test_logs::LogCapture::start();
+        record_install_step_failure(&db, InstallStep::RunInstall, None, "vct-rl-reranker", build_err)
+            .unwrap();
+        record_install_step_failure(&db, InstallStep::ContainerStart, Some("p1"), "m2", "not starting: owned")
+            .unwrap();
+        let global = db.get_global_module_install("vct-rl-reranker").unwrap().unwrap();
+        assert_eq!(global.last_error.as_deref(), Some(build_err));
+        let per_project = db.get_module_install("p1", "m2").unwrap().unwrap();
+        assert_eq!(per_project.last_error.as_deref(), Some("not starting: owned"));
+        let lines: Vec<String> =
+            capture.lines().into_iter().filter(|l| l.contains("[modules] install of")).collect();
+        assert_eq!(lines.len(), 2, "{lines:#?}");
+        assert!(lines[0].contains("install of vct-rl-reranker failed at run_install"), "{}", lines[0]);
+        assert!(lines[0].contains("scope=global") && lines[0].contains("exit 125): no space"), "{}", lines[0]);
+        assert!(lines[1].contains("post-install container start"), "{}", lines[1]);
+        assert!(lines[1].contains("project_id=p1") && lines[1].contains("error=not starting: owned"));
+    }
 
     fn manifest(method: &str, image: &str) -> ModuleManifest {
         let json = serde_json::json!({

@@ -812,49 +812,10 @@ mod tests {
 
     /// Capture every tracing event `f` emits (message field only), so the
     /// provenance-emission tests assert REAL output rather than a code
-    /// reading. Same shape as `upstream_fetch.rs`'s CaptureLogs.
+    /// reading: the one shared capture (`vct_launcher_core::test_logs`).
     #[cfg(unix)]
     fn capture_tracing(f: impl FnOnce()) -> Vec<String> {
-        struct MessageOf(String);
-        impl tracing::field::Visit for MessageOf {
-            fn record_debug(
-                &mut self,
-                field: &tracing::field::Field,
-                value: &dyn std::fmt::Debug,
-            ) {
-                if field.name() == "message" {
-                    self.0 = format!("{value:?}");
-                }
-            }
-        }
-        struct CaptureLogs(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
-        impl tracing::Subscriber for CaptureLogs {
-            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-                true
-            }
-            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-                tracing::span::Id::from_u64(1)
-            }
-            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-            fn record_follows_from(
-                &self,
-                _: &tracing::span::Id,
-                _: &tracing::span::Id,
-            ) {
-            }
-            fn event(&self, event: &tracing::Event<'_>) {
-                let mut m = MessageOf(String::new());
-                event.record(&mut m);
-                self.0.lock().unwrap().push(m.0);
-            }
-            fn enter(&self, _: &tracing::span::Id) {}
-            fn exit(&self, _: &tracing::span::Id) {}
-        }
-        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let _sub = tracing::subscriber::set_default(CaptureLogs(logs.clone()));
-        f();
-        let out = logs.lock().unwrap().clone();
-        out
+        vct_launcher_core::test_logs::capture_tracing(f)
     }
 
     /// A directory `resolve_orchestrator_root` accepts as a clone (install.py

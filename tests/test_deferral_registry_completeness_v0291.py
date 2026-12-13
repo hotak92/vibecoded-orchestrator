@@ -798,6 +798,9 @@ class TestRegistryCompleteness(unittest.TestCase):
             # service + container on every emit (pinned by
             # tests/test_v02107_container_upgrade.py).
             "container_upgrade_refused", "container_upgrade_rolled_back",
+            # v0.2.111: vco_lib.rl_legacy.doctor_entry attaches the stale pin
+            # set (pinned by tests/test_v02111_rl_legacy_doctor.py).
+            "rl_server_env_pin_stale",
         }
         for spec in self.dr.all_specs():
             if not spec.dismiss_key:

@@ -23,7 +23,7 @@ the pytest function calls ``asyncio.run(_arun())``.
 Wire-format compatibility: the launcher (rl_service.rs::run_finetune_then_rotate
 in the orchestrator) treats ``state == "done"`` as success and
 ``state in {"failed", "error"}`` as failure. The tests below pin those
-exact strings — drift here ripples into a broken paid-module integration.
+exact strings — drift here ripples into a broken RL module integration.
 """
 from __future__ import annotations
 

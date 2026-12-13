@@ -49,6 +49,7 @@ from typing import Any, Iterable, Iterator, Optional
 
 import numpy as np
 
+from vco_lib.rl_event_types import CITATION, RETRIEVAL, TRAINING_PAIR
 from vco_lib.rl_vector_codec import decode_event_vectors
 
 from ..offline_trainer import citation_targets
@@ -70,7 +71,7 @@ EXPORT_PROFILES: tuple[str, ...] = ("qwen3", "arctic")
 
 #: Event types the trainer pairs. Outcome events (pre_bash / bash_outcome /
 #: edit_outcome) are not training input (``hub_event_loader``).
-_PAIR_EVENT_TYPES = ("retrieval", "citation")
+_PAIR_EVENT_TYPES = TRAINING_PAIR
 
 #: Arctic twins are only trusted from the moment a project ran v0.2.101 (the
 #: query-prefix fix for the twin's query vector, rl_enrichment "caller audit
@@ -180,7 +181,7 @@ def build_inventory(conn: sqlite3.Connection, salt: bytes) -> Inventory:
     sql = (
         "SELECT project_id, project_name, event_type, embedding_source, task_type, "
         "count(*), min(ts) FROM rl_events "
-        "WHERE event_type IN ('retrieval', 'citation') "
+        f"WHERE event_type IN ({', '.join(repr(t) for t in _PAIR_EVENT_TYPES)}) "
         "GROUP BY project_id, project_name, event_type, embedding_source, task_type"
     )
     for pid, pname, etype, source, task_type, n, min_ts in conn.execute(sql):
@@ -204,7 +205,7 @@ def build_inventory(conn: sqlite3.Connection, salt: bytes) -> Inventory:
             if info.first_v0_2_101_ts is None or min_ts < info.first_v0_2_101_ts:
                 info.first_v0_2_101_ts = int(min_ts)
     projects = sorted(by_id.values(), key=lambda p: (-sum(
-        c["retrieval"] for c in p.rows.values()), p.name.casefold()))
+        c[RETRIEVAL] for c in p.rows.values()), p.name.casefold()))
     return Inventory(projects=projects, unattributed_rows=unattributed)
 
 
@@ -242,8 +243,8 @@ def format_inventory(inventory: Inventory, selected: list[ProjectInfo]) -> str:
         a = p.rows.get("arctic", Counter())
         lines.append(
             f"  {mark:<8}{p.hashed_id:<18}"
-            f"{q['retrieval']:>8}/{q['citation']:<8}"
-            f"{a['retrieval']:>9}/{a['citation']:<8}  {p.name}"
+            f"{q[RETRIEVAL]:>8}/{q[CITATION]:<8}"
+            f"{a[RETRIEVAL]:>9}/{a[CITATION]:<8}  {p.name}"
         )
     if inventory.unattributed_rows:
         parts = ", ".join(f"{k}={v}" for k, v in sorted(inventory.unattributed_rows.items()))
@@ -410,10 +411,10 @@ def _latest_retrieval_ids(
     out: dict[str, tuple[str, int]] = {}
     sql = (
         "SELECT task_id, embedding_source, max(id) FROM rl_events "
-        "WHERE project_id = ? AND event_type = 'retrieval' AND embedding_source IN ({}) "
+        "WHERE project_id = ? AND event_type = ? AND embedding_source IN ({}) "
         "GROUP BY task_id, embedding_source"
     ).format(",".join("?" * len(sources)))
-    for tid, source, max_id in conn.execute(sql, (project_id, *sources)):
+    for tid, source, max_id in conn.execute(sql, (project_id, RETRIEVAL, *sources)):
         prev = out.get(tid)
         if prev is None or max_id > prev[1]:
             out[tid] = (source, int(max_id))
@@ -479,7 +480,7 @@ def export_project(
     citations: dict[str, Optional[_CitationRecord]] = {}
     seen_cit: Counter = Counter()
     for _id, _ts, tid, _tt, _src, payload_json in _iter_payloads(
-            conn, project.project_id, "citation", sources):
+            conn, project.project_id, CITATION, sources):
         if tid not in wanted:
             src = _src if _src in writers else None
             if src is not None:
@@ -498,7 +499,7 @@ def export_project(
 
     # Phase B: retrievals (only the latest row per task_id).
     for row_id, ts, tid, task_type, source, payload_json in _iter_payloads(
-            conn, project.project_id, "retrieval", sources):
+            conn, project.project_id, RETRIEVAL, sources):
         if source not in writers:
             continue
         w = writers[source]

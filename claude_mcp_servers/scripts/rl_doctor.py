@@ -242,16 +242,20 @@ def _probe_container() -> Dict[str, Any]:
     except Exception:  # noqa: BLE001 — hub down: env-only resolution, as before
         hub_rl_server_port = None
     try:
-        from claude_mcp_servers.rl_client.client import resolve_wired_base_url
+        from claude_mcp_servers.rl_client.client import resolve_wired_endpoint
 
-        base_url = resolve_wired_base_url(hub_rl_server_port)
+        # v0.2.111: the SAME endpoint (and env-pin fallback) the MCP builds.
+        endpoint = resolve_wired_endpoint(hub_rl_server_port)
+        base_url, port_source = endpoint.url, endpoint.source
         # Only pass ``base_url`` when something is actually wired: the plain
         # ``RLClient(text_dim=..., active_embedding=...)`` call shape is the
         # seam tests use to inject their own transport (and matches the
         # env-only resolution RLClient applies internally).
         if base_url is not None:
             client = RLClient(
-                text_dim=text_dim, active_embedding=active, base_url=base_url
+                text_dim=text_dim, active_embedding=active, base_url=base_url,
+                fallback_base_url=endpoint.fallback_url,
+                pin_source=endpoint.source, pin_raw=endpoint.pin_raw,
             )
         else:
             client = RLClient(text_dim=text_dim, active_embedding=active)
@@ -288,6 +292,19 @@ def _probe_container() -> Dict[str, Any]:
         "server_embedding_dim": neg.server_embedding_dim,
         "server_embedding_space": neg.server_embedding_space,
         "client_base_url": client.base_url,
+        # v0.2.111: WHERE the URL came from, so "unreachable" names the knob
+        # that set the port (until v0.2.110 the hub's answer named a port no
+        # container listened on, and nothing said so).
+        "port_source": (
+            "hub rl_server_port" if getattr(client, "pin_ignored", None) else port_source
+        ),
+        # v0.2.111: an env pin the client dropped for the hub's container (it
+        # did not answer, or answered without protocol v2) — the pinned URL
+        # and why. None when no pin was dropped. `vco doctor` names the file
+        # that carries it (condition rl_server_env_pin_stale).
+        "pinned_url_ignored": getattr(client, "pin_ignored", None),
+        "pinned_url_ignored_reason": getattr(client, "pin_ignored_reason", None),
+        "pin_source": port_source if getattr(client, "pin_ignored", None) else None,
         # NEW-3: surface what the CLIENT side resolved, so a mismatch report
         # shows both halves of the comparison.
         "client_text_dim": text_dim,
@@ -420,9 +437,19 @@ def _scoring_state(
         o = online or {}
         online_status = o.get("status")
         if online_status == "not_serving":
+            # v0.2.111: the container is reachable and in the right space —
+            # say whether it also ships no trained base model, so "untrained"
+            # reads as the cause rather than a connection problem.
+            untrained = (
+                " The container answers and is in this project's embedding space, but "
+                "ships no trained base model: the project's own model must pass its "
+                "check first."
+                if container.get("trained") is False else ""
+            )
             return {"status": "off_not_served", "scoring": False,
                     "detail": "searches keep their plain order: this project's model is not "
-                              f"served ({o.get('reason') or 'it has not passed its check'})."}
+                              f"served ({o.get('reason') or 'it has not passed its check'})."
+                              + untrained}
         if online_status == "serving":
             return {"status": "on", "scoring": True,
                     "detail": "searches are reranked by this project's own model "
@@ -438,10 +465,38 @@ def _scoring_state(
     return {
         "status": f"off_{status}",
         "scoring": False,
-        "detail": _SCORING_OFF_REASONS.get(
-            status, f"container state unknown: {container.get('detail', '')}"
-        ),
+        "detail": _scoring_off_detail(status, container),
     }
+
+
+def _scoring_off_detail(status: str, container: Dict[str, Any]) -> str:
+    """Why scoring is off, naming the TRUE cause (v0.2.111): which URL did not
+    answer and which setting chose it; which two embedding spaces disagree —
+    a container reporting ``legacy`` was started without ``ACTIVE_EMBEDDING``.
+    Pure."""
+    base = _SCORING_OFF_REASONS.get(
+        status, f"container state unknown: {container.get('detail', '')}"
+    )
+    if status == "unreachable":
+        url = container.get("client_base_url")
+        if url:
+            source = container.get("port_source") or "an unknown setting"
+            base += (
+                f" Nothing answers at {url}/health (the URL comes from {source}); "
+                "check that the RL module container runs and is published on that port."
+            )
+    elif status == "embedding_space_mismatch":
+        srv = container.get("server_embedding_space")
+        mine = container.get("client_active_embedding")
+        if srv or mine:
+            base += f" The container serves {srv!r}; this project searches in {mine!r}."
+        if srv == "legacy":
+            base += (
+                " 'legacy' means the container was started without ACTIVE_EMBEDDING: "
+                "restart the RL module (the launcher passes the global embedding profile "
+                "at start)."
+            )
+    return base
 
 
 def _probe_fallback_counter(project_root: str) -> Dict[str, Any]:
