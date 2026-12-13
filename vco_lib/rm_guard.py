@@ -411,6 +411,40 @@ def confirm_message(targets: List[str], note: str = "") -> str:
     return msg + (" " + note if note else "")
 
 
+#: The longest command :func:`user_handoff` repeats in full; a longer one is
+#: referred to as "the command you just ran" (the agent still has it).
+HANDOFF_MAX_CHARS = 2000
+
+
+def user_handoff(cmd: str, shell: str = "bash", after_retry: bool = False) -> str:
+    """The hand-off line appended to every refused delete (owner ruling
+    2026-12-13): a refused delete is never retried in another form, through
+    another tool, agent or session, or by renaming; when it is really
+    needed, the USER runs it. The agent gives the user the exact command,
+    literally, plus one line on what it deletes and why that is safe.
+
+    ``after_retry`` is the confirm-once variant: the identical retry is the
+    sanctioned path, and the hand-off applies when that retry is refused
+    too — by this check or by Claude Code's own permission system.
+    ``shell`` names the terminal ("powershell" for the PowerShell tool)."""
+    terminal = ("their own PowerShell terminal" if shell == "powershell"
+                else "their own terminal")
+    text = cmd.strip() if isinstance(cmd, str) else ""
+    if text and len(text) <= HANDOFF_MAX_CHARS:
+        command = "exactly this command:\n    %s\n" % text
+    else:
+        command = ("exactly the command you just ran (%d characters, too long "
+                   "to repeat here), " % len(text))
+    lead = ("If that retry is refused as well (by this check or by Claude "
+            "Code's permission system), do not work around it"
+            if after_retry else "Do not work around this refusal")
+    return ("%s: no other tool, agent or session, no rewritten, split or "
+            "renamed command. If the deletion is really needed, stop and hand "
+            "it to the user: ask them to run, in %s, %sand tell them in one "
+            "line what it deletes and why that is safe."
+            % (lead, terminal, command))
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # The confirm-once store
 # ═══════════════════════════════════════════════════════════════════════
@@ -478,8 +512,7 @@ def confirm_once(cmd: str, session: str, agent: str, state_dir: str,
     refuse with the reason in ``note`` (fail-closed)."""
     if not session:
         return False, ("(This check has no chat session id to remember a "
-                       "confirmation by, so the command stays refused; run it "
-                       "yourself in a terminal if it is right.)")
+                       "confirmation by, so the command stays refused.)")
     if not state_dir:
         return False, ("(This check has no state directory to remember a "
                        "confirmation in, so the command stays refused.)")

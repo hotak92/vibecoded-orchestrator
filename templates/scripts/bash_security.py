@@ -1435,9 +1435,41 @@ def check_command(cmd: str, _depth: int = 0, shell: str = "bash") -> tuple[bool,
     """
     confirms: list = []
     safe, reason = _check_command(cmd, _depth, shell, confirms)
-    if not safe or not confirms:
+    if safe and confirms:
+        safe, reason = _rm_confirm_decision(cmd, confirms)
+    if safe:
         return safe, reason
-    return _rm_confirm_decision(cmd, confirms)
+    return False, _with_delete_handoff(cmd, shell, reason)
+
+
+#: The refusals of a DELETE that end with the hand-off to the user (owner
+#: ruling 2026-12-13), by the tag the reason starts with: ``False`` = refused
+#: outright, ``True`` = the confirm-once refusal (hand-off after a refused
+#: retry). The text lives in ONE home, ``vco_lib.rm_guard.user_handoff``.
+_DELETE_HANDOFF_TAGS: dict[str, bool] = {
+    "[rm_root]": False,
+    "[ps_remove_root]": False,
+    "[rm_confirm]": True,
+}
+
+
+def _with_delete_handoff(cmd: str, shell: str, reason: str) -> str:
+    """``reason`` plus the hand-off line when it refuses a delete. Applied
+    once, at the top level, so the line quotes the command the agent ran
+    (never an inner ``bash -c`` payload)."""
+    after_retry = next((v for tag, v in _DELETE_HANDOFF_TAGS.items()
+                        if reason.startswith(tag)), None)
+    if after_retry is None:
+        return reason
+    try:
+        from vco_lib.rm_guard import user_handoff
+    except ImportError as exc:
+        return (f"{reason}\n[rm_guard] The hand-off text could not load "
+                f"(import vco_lib.rm_guard failed: {exc}). This is a broken VCO "
+                "install: re-run the orchestrator's install / update. Do not "
+                "work around this refusal; if the deletion is really needed, "
+                "ask the user to run the exact command in their own terminal.")
+    return f"{reason}\n{user_handoff(cmd, shell, after_retry=after_retry)}"
 
 
 def _check_command(cmd: str, _depth: int, shell: str,
