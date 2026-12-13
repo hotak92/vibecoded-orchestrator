@@ -9,7 +9,7 @@ state (``/data/state/projects/<project_id>/``, ``rl_server.py``), the event
 logs (``/data/logs``) and the global model (``/data/global``). This pins:
 
 * the shipped manifest mounts every root the server writes
-  (``rl_server._SAFE_PATH_ROOTS``) and the paths the image's env points at;
+  (``rl_server.safe_path_roots()``) and the paths the image's env points at;
 * the mounts are ONE global host directory set (the container is
   ``install.scope = global``) under ``<data>/<module id>/_bundled/``, never
   the former paid module's per-slug ``<data>/vct-rl-reranker/<slug>/state`` dirs,
@@ -53,7 +53,7 @@ def test_every_root_the_server_writes_is_a_host_mount():
 
     mounts = [v["container"] for v in _manifest()["runtime"].get("volumes", [])]
     assert mounts, "the manifest mounts nothing: every recreate loses the learnt models"
-    for root in rl_server._SAFE_PATH_ROOTS:
+    for root in rl_server.safe_path_roots(rl_server.DEFAULT_GLOBAL_WEIGHTS_DIR):
         assert _mounted(root, mounts), f"{root} lives in the container's writable layer"
 
 

@@ -165,10 +165,12 @@ def layout_paths(tmp_path, monkeypatch):
     """Build a /data-equivalent layout under tmp_path and patch the
     safe-path validators to accept those tmp dirs.
 
-    The production layout has hardcoded /data/state, /data/global roots
-    (``_WEIGHTS_ROOTS``). For tests we point that attribute at the same
-    dirs under tmp_path, so the REAL validators (containment + the
-    listing-rebuilt path a checkpoint is read from) run on every request.
+    The production layout has a fixed /data/state root (``_WEIGHTS_ROOTS``)
+    plus the configured global dir (``RL_GLOBAL_WEIGHTS_DIR``, set to the
+    tmp global dir by :func:`_make_server`). For tests we point the fixed
+    root at the state dir under tmp_path, so the REAL validators
+    (containment + the listing-rebuilt path a checkpoint is read from) run on
+    every request, with the global root derived as in production.
     """
     data_root = tmp_path / "data"
     state_dir = data_root / "state"
@@ -178,9 +180,7 @@ def layout_paths(tmp_path, monkeypatch):
         d.mkdir(parents=True)
 
     # The real validators run; only their roots move to the tmp tree.
-    monkeypatch.setattr(
-        rl_server_mod, "_WEIGHTS_ROOTS", (f"{state_dir}/", f"{global_dir}/"),
-    )
+    monkeypatch.setattr(rl_server_mod, "_WEIGHTS_ROOTS", (f"{state_dir}/",))
 
     return {
         "root": data_root,
@@ -545,18 +545,19 @@ class TestFinetune:
 #
 # v0.2.11 — DB-only. events_paths in the body is IGNORED. project_ids drives
 # which DB rows are read from launcher.db via the hub. No live hub in tests
-# → background jobs soft-fail. Positive tests assert 202 + job_id only.
+# → background jobs soft-fail. A valid request starts a job (202): it trains
+# THIS user's global model from their own projects (owner ruling 2026-12-13;
+# the multi-user rule governs the global weights VCO ships, not this one).
 # ---------------------------------------------------------------------------
 
 class TestGlobalRetrain:
-    def test_schedules_job_with_valid_project_ids(
+    def test_a_valid_request_trains_this_users_global_model(
         self, tmp_path, layout_paths, monkeypatch
     ):
-        """POST with valid project_ids + mode returns 202 + job_id.
-
-        v0.2.11: events_paths is ignored; project_ids drives DB reads.
-        No live hub → background job soft-fails, but endpoint contract is 202.
-        """
+        """Owner ruling 2026-12-13: VCO distributes one global model and each
+        user may train it from all their own projects. A well-formed request
+        starts the job (202). Before the round-3 fix it was refused with 409
+        on the multi-user rule, which governs SHIPPED global weights."""
         srv = _make_server(tmp_path, layout_paths, monkeypatch)
 
         async def _body(client):
@@ -569,11 +570,35 @@ class TestGlobalRetrain:
                 },
             )
             assert resp.status == 202, await resp.text()
-            body = await resp.json()
-            assert "job_id" in body
-            assert isinstance(body["job_id"], str) and len(body["job_id"]) >= 16
+            assert (await resp.json())["job_id"]
 
         _run_async(_with_client(srv, _body))
+        assert len(srv._jobs) == 1
+
+    def test_the_shipped_base_is_refused_before_any_change_when_nothing_ships(
+        self, tmp_path, layout_paths, monkeypatch
+    ):
+        """Round-3 review B4-M3: "Shipped weights + offline pass on top" is one
+        request; with no trained checkpoint shipped it answers 404 "not
+        trained" and starts nothing (the former chain reset the model first)."""
+        srv = _make_server(tmp_path, layout_paths, monkeypatch)
+        srv._bundled_weights = None
+
+        async def _body(client):
+            resp = await client.post(
+                "/global/retrain",
+                json={"mode": "offline", "base": "bundled", "project_ids": ["proj-a"]},
+            )
+            assert resp.status == 404, await resp.text()
+            assert "not trained" in (await resp.json())["error"]
+            bad = await client.post(
+                "/global/retrain",
+                json={"mode": "offline", "base": "elsewhere", "project_ids": ["proj-a"]},
+            )
+            assert bad.status == 400
+
+        _run_async(_with_client(srv, _body))
+        assert not srv._jobs
 
     def test_rejects_empty_project_ids(
         self, tmp_path, layout_paths, monkeypatch
@@ -764,7 +789,8 @@ class TestCacheNodesSessionId:
 # are present.
 #
 # v0.2.11: events_paths is ignored. project_ids drives DB reads. Tests only
-# assert the endpoint contract (202/400), not job completion (no live hub).
+# assert the endpoint contract (400 = unparsable; 202 = parsed, job started),
+# not job completion.
 # ---------------------------------------------------------------------------
 
 
@@ -784,7 +810,7 @@ class TestGlobalRetrainEarliestDate:
                     "earliest_date": "2026-01-01",
                 },
             )
-            assert resp.status == 202, await resp.text()
+            assert resp.status == 202, await resp.text()  # parsed; job started
 
         _run_async(_with_client(srv, _body))
 
@@ -804,8 +830,8 @@ class TestGlobalRetrainEarliestDate:
                     "earliest_date": "2026-01-01",  # wins
                 },
             )
-            # 202 means parser didn't reject either field.
-            assert resp.status == 202, await resp.text()
+            # past the parser (no 400): the job started
+            assert resp.status == 202, await resp.text()  # parsed; job started
 
         _run_async(_with_client(srv, _body))
 
@@ -847,7 +873,7 @@ class TestGlobalRetrainEarliestDate:
                     "days": 30,                 # used
                 },
             )
-            assert resp.status == 202
+            assert resp.status == 202  # parsed; job started
 
         _run_async(_with_client(srv, _body))
 
@@ -991,6 +1017,97 @@ class TestRequestSuppliedPathsContained:
             assert srv._state_path == ckpt
 
         _run_async(_with_client(srv, _body))
+
+
+class TestConfiguredGlobalRootInRequestPaths:
+    """The request-path allowlist's global root is ``RL_GLOBAL_WEIGHTS_DIR``
+    (the dir ``RLServer._is_global_weights_path`` compares with), resolved —
+    never a hard-coded ``/data/global/``."""
+
+    def _server_with_global_elsewhere(self, tmp_path, layout, monkeypatch):
+        elsewhere = tmp_path / "configured" / "global"
+        elsewhere.mkdir(parents=True)
+        srv = _make_server(tmp_path, {**layout, "global": elsewhere}, monkeypatch)
+        assert srv._global_weights_dir == elsewhere
+        return srv, elsewhere
+
+    def test_a_request_may_name_the_configured_global_dir(
+        self, tmp_path, layout_paths, monkeypatch,
+    ):
+        srv, gdir = self._server_with_global_elsewhere(tmp_path, layout_paths, monkeypatch)
+        ckpt = gdir / "rl_model_global.pt"
+        _write_fake_checkpoint(ckpt, emb_dim=1024)
+
+        async def _body(client):
+            resp = await client.post("/rotate_weights", json={"weights_path": str(ckpt)})
+            assert resp.status == 200, await resp.text()
+            assert (await resp.json())["loaded"] == str(ckpt)
+            assert srv._is_global_weights_path(srv._state_path)
+
+        _run_async(_with_client(srv, _body))
+
+    def test_data_global_is_refused_when_another_dir_is_configured(
+        self, tmp_path, layout_paths, monkeypatch,
+    ):
+        srv, _gdir = self._server_with_global_elsewhere(tmp_path, layout_paths, monkeypatch)
+        assert "/data/global/" not in srv._request_weights_roots()
+
+        async def _body(client):
+            resp = await client.post(
+                "/rotate_weights", json={"weights_path": "/data/global/rl_model_arctic.pt"})
+            assert resp.status == 400
+            assert "must be an absolute path under" in (await resp.json())["error"]
+            resp = await client.post(
+                "/finetune",
+                json={"base_weights_path": "/data/global/rl_model_arctic.pt", "days": 30},
+                headers={"X-VCT-Project-ID": "proj-ok"})
+            assert resp.status == 400
+            assert "must be absolute and under" in (await resp.json())["error"]
+
+        _run_async(_with_client(srv, _body))
+
+    def test_data_global_stays_allowed_when_it_is_a_configured_root(self, monkeypatch):
+        monkeypatch.delenv("RL_GLOBAL_WEIGHTS_DIR", raising=False)
+        assert rl_server_mod.configured_global_weights_dir() == Path("/data/global")
+        assert _safe_weights_path("/data/global/rl_model_arctic.pt") is not None
+        monkeypatch.setenv("RL_GLOBAL_WEIGHTS_DIR", "/srv/rl/global")
+        assert _safe_weights_path("/data/global/rl_model_arctic.pt") is None
+        assert _safe_weights_path("/srv/rl/global/rl_model_arctic.pt") is not None
+        # a fixed root that is also /data/global keeps it nameable
+        monkeypatch.setattr(rl_server_mod, "_WEIGHTS_ROOTS", ("/data/state/", "/data/global/"))
+        assert _safe_weights_path("/data/global/rl_model_arctic.pt") is not None
+
+    def test_dotdot_and_symlink_escapes_of_the_configured_dir_are_refused(
+        self, tmp_path, layout_paths, monkeypatch,
+    ):
+        srv, gdir = self._server_with_global_elsewhere(tmp_path, layout_paths, monkeypatch)
+        outside = tmp_path / "outside.pt"
+        _write_fake_checkpoint(outside, emb_dim=srv._rl_emb_dim)
+        link = gdir / "rl_model_link.pt"
+        link.symlink_to(outside)
+        sibling = gdir.parent / "global-x" / "a.pt"
+        _write_fake_checkpoint(sibling, emb_dim=srv._rl_emb_dim)
+
+        async def _body(client):
+            for path in (str(link), str(gdir / ".." / ".." / "outside.pt"), str(sibling)):
+                resp = await client.post("/rotate_weights", json={"weights_path": path})
+                assert resp.status == 400, path
+
+        _run_async(_with_client(srv, _body))
+
+    def test_the_configured_root_is_resolved_and_never_the_filesystem_root(
+        self, tmp_path, monkeypatch,
+    ):
+        real = tmp_path / "real-global"
+        real.mkdir()
+        alias = tmp_path / "alias-global"
+        alias.symlink_to(real)
+        assert rl_server_mod.weights_roots(alias)[-1] == f"{real}/"
+        assert _safe_weights_path(str(alias / "a.pt"), rl_server_mod.weights_roots(alias)) \
+            == real / "a.pt"
+        monkeypatch.setenv("RL_GLOBAL_WEIGHTS_DIR", "/")
+        assert rl_server_mod.weights_roots() == rl_server_mod._WEIGHTS_ROOTS
+        assert _safe_weights_path("/etc/passwd") is None
 
 
 class TestInternalErrorsHideExceptionText:

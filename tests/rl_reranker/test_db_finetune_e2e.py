@@ -103,7 +103,7 @@ def _stub_hub(srv, events: list[dict]):
     """
     import json as _json
 
-    async def _fake_list_rl_events(project_id, **kwargs):
+    def _rows(project_id):
         return [
             {
                 "id": i + 1, "event_type": ev["event"], "schema_version": 3,
@@ -116,7 +116,20 @@ def _stub_hub(srv, events: list[dict]):
             for i, ev in enumerate(events)
         ]
 
+    async def _fake_list_rl_events(project_id, **kwargs):
+        return _rows(project_id)
+
+    async def _fake_pages(project_id, *, event_type=None, max_events=None, **kwargs):
+        # the hub's order: newest first, filtered server-side by event type
+        rows = [r for r in reversed(_rows(project_id))
+                if event_type is None or r["event_type"] == event_type]
+        if max_events is not None:
+            rows = rows[:max_events]
+        for i in range(0, len(rows), 2):
+            yield rows[i:i + 2]
+
     srv._hub_client.list_rl_events = _fake_list_rl_events  # type: ignore[assignment]
+    srv._hub_client.iter_rl_event_pages = _fake_pages  # type: ignore[assignment]
     # Neutralize the hub-state WRITES (they'd try real HTTP); record the calls
     # so we can assert the finetune still attempts to push status.
     pushed = []

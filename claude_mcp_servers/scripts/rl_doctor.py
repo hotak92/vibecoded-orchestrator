@@ -384,8 +384,10 @@ def _probe_project_online(container: Dict[str, Any], toggle: Dict[str, Any]) -> 
             f"{counters.get('events_seen', 0)} citation events, "
             f"{counters.get('queries_trained', 0)} trained on, prequential record "
             f"{record.get('queries', 0)} queries ({record.get('cited_queries', 0)} citing; "
-            f"a verdict needs {bar.get('min_queries', '?')} / "
-            f"{bar.get('min_cited_queries', '?')}), {online.get('checks', 0)} checks, "
+            f"the first check needs {bar.get('min_queries', '?')} / "
+            f"{bar.get('min_cited_queries', '?')}, a floor: a model that only ties plain "
+            f"search on the cited node usually needs several hundred citing queries before "
+            f"it is served), {online.get('checks', 0)} checks, "
             f"served-then-stopped {counters.get('serving_turned_off', 0)}x; {served_txt}"
         ),
         "last_check": last or None,

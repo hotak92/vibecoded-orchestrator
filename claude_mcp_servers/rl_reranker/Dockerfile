@@ -146,6 +146,7 @@ COPY --chown=app:app claude_mcp_servers/rl_reranker/bundled_weights.py          
 COPY --chown=app:app claude_mcp_servers/rl_reranker/objective.py                /app/rl_reranker/objective.py
 COPY --chown=app:app claude_mcp_servers/rl_reranker/online_learning.py          /app/rl_reranker/online_learning.py
 COPY --chown=app:app claude_mcp_servers/rl_reranker/ranking_metrics.py          /app/rl_reranker/ranking_metrics.py
+COPY --chown=app:app claude_mcp_servers/rl_reranker/exposure.py                 /app/rl_reranker/exposure.py
 COPY --chown=app:app claude_mcp_servers/rl_client/rl_logger.py                 /app/rl_client/rl_logger.py
 COPY --chown=app:app claude_mcp_servers/rl_client/rerank_wire.py                /app/rl_client/rerank_wire.py
 COPY --chown=app:app vco_lib/rl_training_targets.py                             /app/vco_lib/rl_training_targets.py

@@ -5,11 +5,15 @@
 OWNER RULINGS (2026-11-12): the product is PER-PROJECT ONLINE adaptation; it
 ships OPT-IN; no global weights ship; a project's model is SERVED only while
 its NDCG@10 is at least +2% above plain cosine ordering AND the MRR@10 of the
-literally cited node is not below cosine's — judged on the project's
+literally cited node is not inferior to cosine's (not below it by more than
+``ranking_metrics.MRR_NONINFERIORITY_MARGIN``, with confidence; owner ruling
+2026-12-13) — judged on the project's
 CUMULATIVE PREQUENTIAL record with an anytime-valid error budget (the rlgate2
 study, 2026-11-12: a held-out window re-tested every round passed on lucky
 windows whose gains the following queries did not show). Otherwise the
-project keeps its own search order, exactly as with RL scoring off.
+project keeps its own search order, exactly as with RL scoring off. A new
+project's network is the cosine-residual one (``rl_model.DEFAULT_NEW_ARCH``),
+which starts as exact cosine.
 
 What one project's :class:`ProjectLearner` does with the citation events the
 MCP posts to ``/rl_update`` (``RLServer._rl_update``):
@@ -17,8 +21,14 @@ MCP posts to ``/rl_update`` (``RLServer._rl_update``):
 1. **Ingest** (:meth:`ProjectLearner.ingest`): the event's targets are the
    unified target formula (``vco_lib.rl_training_targets``, the one copy) over
    its answer cosines + literal citations, its vectors the frozen
-   retrieval-time ones. The query waits, unscored, for the next round; it
-   remembers whether the project was being served the model when it arrived.
+   retrieval-time ones, and which nodes the agent was SHOWN
+   (:func:`shown_flags`). Training uses the usage label
+   (``objective.LossConfig``: the shown nodes, cited or not, plus the cited
+   candidates that were not shown as a weaker label kind of their own —
+   never an unshown, uncited one; the answer-cosine target only breaks
+   ties). The query waits, unscored, for
+   the next round; it remembers whether the project was being served the
+   model when it arrived.
 2. **Round** (every :attr:`OnlineConfig.round_every` new events — bounded
    compute, never per event): first the queries that arrived since the last
    round are SCORED by the model in place — model, plain cosine and the
@@ -33,15 +43,25 @@ MCP posts to ``/rl_update`` (``RLServer._rl_update``):
    record was therefore scored by a model that had not trained on it.
 3. **Gate** (:func:`gate_decision`, after every round that added to the
    record): once the record holds :attr:`OnlineConfig.min_queries` queries
-   and :attr:`OnlineConfig.min_cited_queries` citing ones, the k-th check
-   computes ``ranking_metrics.paired_normal_bounds`` over the WHOLE record at
-   confidence ``ranking_metrics.check_confidence(k)`` = ``1 - 0.10/(k(k+1))``
-   (total false-pass probability <= :attr:`OnlineConfig.error_budget` over
-   every check of the model). The model is served while BOTH lower bounds
-   clear the bar and stops being served at the first check that fails. Until
-   then — and whenever it stops passing — the server answers with the
-   client's own search order (``RLServer._cache_nodes``): a project starts at
-   exactly the behaviour it has without the reranker.
+   and :attr:`OnlineConfig.min_cited_queries` citing ones, every check
+   computes ``ranking_metrics.gate_evidence`` over the WHOLE record: one
+   anytime-valid betting e-process per half of the bar. The MRR half counts
+   only citations of nodes plain cosine ranks in its own top
+   :attr:`OnlineConfig.exposure_top_k` (10: a fixed cut of the candidate
+   list, not the 3-item hook injection; :func:`exposure_matched_citations`),
+   and on every query scored while the model was served, each candidate the
+   model SHOWED is weighted by how likely the plain order was to show it
+   (the realized served exposure is 1; :class:`ExposureTable` estimates the
+   plain one), so a served model cannot confirm its own order (owner ruling
+   2026-12-13, per observation since round-4 review R4-M1; the estimator:
+   ``exposure`` module docstring; why the e-process stays valid:
+   ``ranking_metrics`` module docstring). The model is served while BOTH e-processes are at least
+   ``1 / error_budget`` (the chance of EVER serving a model that never meets
+   a half is at most :attr:`OnlineConfig.error_budget`, however many checks)
+   and stops being served at the first check where one is not. Until then —
+   and whenever it stops passing — the server answers with the client's own
+   search order (``RLServer._cache_nodes``): a project starts at exactly the
+   behaviour it has without the reranker.
 
 A round runs in three steps so a slow round never blocks serving:
 :meth:`ProjectLearner.prepare_round` (under the server's lock: copies the
@@ -58,9 +78,10 @@ a query it had trained on).
 
 Persistence (per project, beside its checkpoint): ``online_<profile>.json``
 (gate state, check count, counters) + ``online_<profile>.npz`` (the queued
-queries with their de-duplicated float16 vectors, and the prequential record:
-per query six float32 metrics and a served flag — no vectors, 25 bytes a
-query). Both are written atomically after every applied round. A state written
+queries with their de-duplicated float16 vectors, the prequential record:
+per query six float32 metrics, the MRR exposure weight and a served flag — no
+vectors, 29 bytes a query — and the plain-exposure table's counts). Both are
+written atomically after every applied round. A state written
 for a different checkpoint (rotated / reset out of band) is discarded on load:
 its record measured another model.
 
@@ -71,6 +92,7 @@ round number, and the bounds are closed-form.
 from __future__ import annotations
 
 import copy
+import hashlib
 import io
 import json
 import logging
@@ -89,6 +111,17 @@ import torch
 
 from vco_lib.atomic import atomic_write_bytes, atomic_write_json
 
+# The exposure correction's one home (re-exported: callers read
+# ``online_learning.ExposureTable`` / ``PROPENSITY_FLOOR``).
+from .exposure import (
+    PROPENSITY_FLOOR as PROPENSITY_FLOOR,
+    ExposureTable,
+    exposure_strata,
+    query_mrr_weights,
+    sample_weights,
+    served_weight_bound,
+    within_query_ranks as within_query_ranks,
+)
 from .objective import (
     LossConfig,
     batch_loss,
@@ -98,13 +131,17 @@ from .objective import (
 )
 from .ranking_metrics import (
     GATE_ERROR_BUDGET,
+    GATE_EXPOSURE_TOP_K,
     GATE_MIN_CITED_QUERIES,
+    GATE_MIN_QUERIES,
+    IPW_MAX_WEIGHT,
     K,
+    MRR_NONINFERIORITY_MARGIN,
     UNLOCK_MIN_REL_GAIN,
     QueryMetrics,
-    check_confidence,
+    exposure_matched_relevance,
+    gate_evidence,
     nan_mean,
-    paired_normal_bounds,
     per_query_metrics,
     relative_gain,
 )
@@ -123,7 +160,18 @@ logger = logging.getLogger(__name__)
 #: On-disk format of the learner state (``online_<profile>.json`` / ``.npz``).
 #: 2 (2026-11-12): the prequential record replaced the held-out window; a
 #: format-1 state is discarded on load (its window queries were never scored).
-STATE_FORMAT_VERSION = 2
+#: 3 (2026-12-11 method fix): the record's MRR columns count only citations
+#: of nodes plain cosine ranks in its top ``exposure_top_k``, and queued
+#: queries carry which nodes were shown; a format-2 state is discarded (its record measured the
+#: model's own exposure).
+#: 4 (2026-12-13, round-3 review): the record carries each query's MRR
+#: exposure weight and the state the exposure table (inverse-propensity
+#: correction of served queries); a format-3 state is discarded.
+#: 5 (2026-12-13, round-4 review R4-M1): the weight of a served query is
+#: per observation (``exposure`` module) and the exposure table counts only
+#: the plain order, per (shown count, cosine rank); a format-4 state is
+#: discarded (its weights came from the averaged served shown-rate).
+STATE_FORMAT_VERSION = 5
 
 
 @dataclass(frozen=True)
@@ -132,19 +180,19 @@ class OnlineConfig:
     server runs; the replay simulation passes the same object.
 
     The gate: no verdict before the prequential record holds ``min_queries``
-    queries AND ``min_cited_queries`` that literally cite a node (the MRR half
-    of the bar needs them); from then on every round that adds to the record
-    is a check, the k-th at confidence ``1 - error_budget / (k (k+1))``, and
-    the model is served iff both lower bounds clear the bar
-    (``min_ndcg_gain`` relative NDCG@``k`` gain, cited-node MRR@``k``
-    difference >= 0).
+    queries AND ``min_cited_queries`` that cite a node plain cosine ranks in
+    its top ``exposure_top_k`` (the MRR half of the bar needs them); from then on every round that
+    adds to the record is a check, and the model is served iff the
+    anytime-valid evidence on both halves (``ranking_metrics.gate_evidence``:
+    ``min_ndcg_gain`` relative NDCG@``k`` gain, cited-node MRR@``k`` not below
+    cosine's by more than ``mrr_margin``) has reached ``1 / error_budget``.
     ``round_every``: new events between two rounds. ``batch_queries``: queries
     per AdamW step. ``max_steps_per_round``: compute bound of one round.
     ``max_pending_queries``: trainable queries kept waiting at most (the
     oldest are dropped untrained beyond it).
     """
 
-    min_queries: int = 300
+    min_queries: int = GATE_MIN_QUERIES
     min_cited_queries: int = GATE_MIN_CITED_QUERIES
     round_every: int = 32
     batch_queries: int = 8
@@ -155,6 +203,9 @@ class OnlineConfig:
     min_ndcg_gain: float = UNLOCK_MIN_REL_GAIN
     error_budget: float = GATE_ERROR_BUDGET
     k: int = K
+    exposure_top_k: int = GATE_EXPOSURE_TOP_K
+    mrr_margin: float = MRR_NONINFERIORITY_MARGIN
+    ipw_max_weight: float = IPW_MAX_WEIGHT
     seed: int = 1234
 
     def as_dict(self) -> dict[str, Any]:
@@ -170,6 +221,19 @@ DEFAULT_CONFIG = OnlineConfig()
 # Data held per project
 # ---------------------------------------------------------------------------
 
+def _vector_key(h: np.ndarray) -> bytes:
+    """The de-duplication key of a float16 vector: a 16-byte BLAKE2b digest
+    of its bytes (keying on the bytes themselves held every vector twice;
+    a collision at 128 bits is not a practical concern)."""
+    return hashlib.blake2b(h.tobytes(), digest_size=16).digest()
+
+
+#: Per stored vector, beyond its float16 data: the ndarray object, the list
+#: slot, the 16-byte digest key and its dict entry (measured on CPython 3.12:
+#: ~112 + 8 + 49 + ~100 bytes).
+_STORE_ROW_OVERHEAD = 270
+
+
 class VectorStore:
     """De-duplicated float16 vectors (the shared KG repeats nodes a lot)."""
 
@@ -181,6 +245,10 @@ class VectorStore:
     def __len__(self) -> int:
         return len(self._rows)
 
+    def approx_bytes(self) -> int:
+        """What the store holds, O(1): rows x (float16 data + per-row overhead)."""
+        return len(self._rows) * (2 * self.dim + _STORE_ROW_OVERHEAD)
+
     def add(self, vec: Any) -> int:
         """Row of ``vec`` (added if new); ``-1`` for a wrong width / non-finite."""
         try:
@@ -190,7 +258,7 @@ class VectorStore:
         if v.shape[0] != self.dim or not np.all(np.isfinite(v)):
             return -1
         h = v.astype(np.float16)
-        key = h.tobytes()
+        key = _vector_key(h)
         row = self._index.get(key)
         if row is None:
             row = len(self._rows)
@@ -216,7 +284,7 @@ class VectorStore:
                 got = len(new._rows)
                 vec = self._rows[r]
                 new._rows.append(vec)
-                new._index[vec.tobytes()] = got
+                new._index[_vector_key(vec)] = got
                 remap[r] = got
             return got
 
@@ -242,6 +310,7 @@ class LabelledQuery:
     target: np.ndarray         # (n,) float32
     literal: np.ndarray        # (n,) bool
     search_pos: np.ndarray     # (n,) int64 — position in the client's order
+    shown: np.ndarray          # (n,) bool — the node was shown to the agent
     weight: float = 1.0        # sample weight (offline soft-label policy; online 1.0)
     served: bool = False       # online: the project was served the model when it arrived
     trainable: bool = True     # online: False when training was off for the project
@@ -253,6 +322,13 @@ class LabelledQuery:
     @property
     def cites(self) -> bool:
         return bool(self.literal.any())
+
+    def approx_bytes(self) -> int:
+        """Retained size of the query itself (its index arrays and the
+        object; the vectors live in the store and are counted there)."""
+        arrays = (self.node_rows, self.linked_rows, self.linked_types, self.node_types,
+                  self.target, self.literal, self.search_pos, self.shown)
+        return 300 + sum(int(a.nbytes) + 112 for a in arrays)
 
 @dataclass
 class SampleTable:
@@ -269,9 +345,12 @@ class SampleTable:
     target: Any
     weight: Any
     sample_query: Any
+    literal: Any
+    shown: Any
     np_target: np.ndarray
     np_literal: np.ndarray
     np_search_pos: np.ndarray
+    np_shown: np.ndarray
     first: np.ndarray
     count: np.ndarray
 
@@ -280,6 +359,7 @@ def build_table(queries: "list[LabelledQuery]", store: VectorStore, *,
                 profile: str, device: Any) -> SampleTable:
     """Samples of ``queries`` with the vectors they use, remapped compactly."""
     count = np.array([q.n for q in queries], dtype=np.int64)
+    shown = np.concatenate([q.shown for q in queries]).astype(bool)
     first = np.concatenate(([0], np.cumsum(count)[:-1])).astype(np.int64)
     qv = np.repeat(np.array([q.q_row for q in queries], dtype=np.int64), count)
     nv = np.concatenate([q.node_rows for q in queries]).astype(np.int64)
@@ -306,7 +386,9 @@ def build_table(queries: "list[LabelledQuery]", store: VectorStore, *,
         weight=t(np.repeat(np.array([q.weight for q in queries], dtype=np.float32), count),
                  torch.float32),
         sample_query=t(np.repeat(np.arange(len(queries), dtype=np.int64), count), torch.long),
-        np_target=tg, np_literal=lit, np_search_pos=sp, first=first, count=count,
+        literal=t(lit, torch.bool), shown=t(shown, torch.bool),
+        np_target=tg, np_literal=lit, np_search_pos=sp, np_shown=shown,
+        first=first, count=count,
     )
 
 
@@ -353,8 +435,10 @@ def labelled_query(task: dict, store: VectorStore, *, profile: str, ts_ms: int,
     q_row = store.add(q_emb if q_emb is not None else [])
     if q_row < 0:
         return None, "query vector missing or of the wrong width"
+    packed = task.get("nodes_packed") or []
+    seen_flags = shown_flags(packed)
     by_title: dict[str, tuple[int, dict]] = {}
-    for pos, node in enumerate(task.get("nodes_packed") or []):
+    for pos, node in enumerate(packed):
         if isinstance(node, dict) and node.get("n_emb") is not None:
             by_title[str(node.get("title", ""))] = (pos, node)
     masked = linked_slots_masked(profile)
@@ -365,6 +449,7 @@ def labelled_query(task: dict, store: VectorStore, *, profile: str, ts_ms: int,
     tgt: list[float] = []
     lit: list[bool] = []
     pos_l: list[int] = []
+    shown_l: list[bool] = []
     for title, target in targets.items():
         hit = by_title.get(title)
         if hit is None:
@@ -395,6 +480,7 @@ def labelled_query(task: dict, store: VectorStore, *, profile: str, ts_ms: int,
         tgt.append(float(target))
         lit.append(bool((literal_cited or {}).get(title)))
         pos_l.append(int(pos))
+        shown_l.append(seen_flags[pos])
     if not rows:
         return None, "no node carries both a target and a vector"
     return LabelledQuery(
@@ -406,8 +492,28 @@ def labelled_query(task: dict, store: VectorStore, *, profile: str, ts_ms: int,
         target=np.array(tgt, dtype=np.float32),
         literal=np.array(lit, dtype=bool),
         search_pos=np.array(pos_l, dtype=np.int64),
+        shown=np.array(shown_l, dtype=bool),
         weight=float(weight),
     ), ""
+
+
+def shown_flags(nodes: "list[Any]") -> "list[bool]":
+    """Per packed node (search order): was it SHOWN to the agent?
+
+    The logged ``shown_rank`` (the node's position in the list the caller
+    returned; absent = truncated out of it — ``search_pipeline._stamp_shown_ranks``)
+    decides whenever any node of the search carries one. Searches logged
+    without it fall back to the ``tier`` index gate (``top_k`` = within the
+    requested limit in search order — exactly what was shown while the model
+    was not serving), and with neither to the first :data:`K` positions.
+    """
+    dicts = [n if isinstance(n, dict) else {} for n in nodes]
+    if any("shown_rank" in n for n in dicts):
+        return [isinstance(n.get("shown_rank"), int) and not isinstance(n.get("shown_rank"), bool)
+                and n["shown_rank"] >= 0 for n in dicts]
+    if any("tier" in n for n in dicts):
+        return [n.get("tier") == "top_k" for n in dicts]
+    return [pos < K for pos in range(len(dicts))]
 
 
 def fit(model: Any, queries: "list[LabelledQuery]", store: VectorStore, *, profile: str,
@@ -460,7 +566,10 @@ def fit(model: Any, queries: "list[LabelledQuery]", store: VectorStore, *, profi
 
 #: The record's per-query columns (float32; NaN = undefined for that query:
 #: NDCG when the query's ideal DCG is 0, MRR when it cites no node).
-RECORD_COLUMNS = ("model_ndcg", "cos_ndcg", "search_ndcg", "model_mrr", "cos_mrr", "search_mrr")
+#: ``mrr_w``: the query's MRR exposure weight (1 for a query answered with the
+#: plain order; :class:`ExposureTable`).
+RECORD_COLUMNS = ("model_ndcg", "cos_ndcg", "search_ndcg", "model_mrr", "cos_mrr", "search_mrr",
+                  "mrr_w")
 
 
 @dataclass
@@ -473,6 +582,10 @@ class QueryScores:
     cosine: QueryMetrics
     search: QueryMetrics
     served: np.ndarray        # (n,) bool
+    #: (n,) the MRR exposure weight of each query (1 when not served)
+    mrr_weight: "np.ndarray | None" = None
+    #: what these queries add to the exposure table (``ExposureTable.counts_of``)
+    exposure_counts: "np.ndarray | None" = None
 
     def __len__(self) -> int:
         return int(len(self.served))
@@ -482,9 +595,9 @@ class PrequentialRecord:
     """A project's cumulative prequential record: per query, the metrics of
     the model in place at the first round after it arrived (before that
     model trained on it), of plain
-    cosine and of the client's search order, and whether the model was being
-    served. Column buffers that double when full (amortised O(1) append);
-    25 bytes a query, no vectors."""
+    cosine, of the client's search order, the query's MRR exposure weight,
+    and whether the model was being served. Column buffers that double when
+    full (amortised O(1) append); 29 bytes a query, no vectors."""
 
     def __init__(self) -> None:
         self._n = 0
@@ -520,9 +633,12 @@ class PrequentialRecord:
         self._n += m
 
     def append(self, scores: QueryScores) -> None:
+        w = (np.ones(len(scores), dtype=np.float32) if scores.mrr_weight is None
+             else scores.mrr_weight)
         self._put({"model_ndcg": scores.model.ndcg, "cos_ndcg": scores.cosine.ndcg,
                    "search_ndcg": scores.search.ndcg, "model_mrr": scores.model.mrr,
-                   "cos_mrr": scores.cosine.mrr, "search_mrr": scores.search.mrr},
+                   "cos_mrr": scores.cosine.mrr, "search_mrr": scores.search.mrr,
+                   "mrr_w": w},
                   scores.served)
 
     def column(self, name: str) -> np.ndarray:
@@ -536,6 +652,14 @@ class PrequentialRecord:
     def n_cited(self) -> int:
         """Queries that literally cite a node (their MRR is defined)."""
         return int(np.sum(~np.isnan(self.column("model_mrr"))))
+
+    def mrr_weights(self, cfg: "OnlineConfig") -> "tuple[np.ndarray, np.ndarray]":
+        """Per query: the MRR exposure weight and its a-priori bound (1 for a
+        query answered with the plain order; for one the model served,
+        ``exposure.served_weight_bound`` — every weight is a floored
+        probability — known when the query arrived)."""
+        bound = np.where(self.served, served_weight_bound(cfg.ipw_max_weight), 1.0)
+        return self.column("mrr_w").astype(np.float64), bound
 
     def metrics(self) -> "tuple[QueryMetrics, QueryMetrics]":
         """(model, plain cosine) per-query metrics of the whole record."""
@@ -590,8 +714,11 @@ class PrequentialRecord:
 @dataclass(frozen=True)
 class Check:
     """The k-th check of a project's model on its prequential record: the
-    point estimates over the whole record, the lower bounds at the check's
-    confidence, and the decision."""
+    point estimates over the whole record, the anytime-valid evidence on the
+    two halves of the bar (``ndcg_e`` / ``mrr_e``, needed: ``1 / (1 -
+    confidence)``) with the lower bounds it implies, and the decision.
+    ``confidence`` is ``1 - error_budget`` at EVERY check: the evidence is
+    valid uniformly over all of them, so no check needs a stricter one."""
 
     k: int
     at_ms: int
@@ -604,6 +731,8 @@ class Check:
     cos_mrr: float
     ndcg_gain_lb: float
     mrr_diff_lb: float
+    ndcg_e: float
+    mrr_e: float
     serve: bool
     reason: str
 
@@ -630,14 +759,18 @@ def _diff(x: float) -> str:
 
 
 def _conf(c: float) -> str:
-    """A check's confidence for a reason line: ``95.0%`` while the error rate
-    is >= 0.1%, else ``1-3.1e-08`` (late checks run at tiny error rates).
+    """A check's confidence for a reason line: ``90.0%`` while the error rate
+    is >= 0.1%, else ``1-3.1e-08``.
 
     The ONE formatter of this text: the launcher's RL panel shows it through
     the learner's ``reason`` (with a check made, always that check's verdict)
     and formats no copy of its own (review W5 L3)."""
     alpha = 1.0 - c
     return f"{100 * c:.1f}%" if alpha >= 1e-3 else f"1-{alpha:.1e}"
+
+
+def _ev(e: float) -> str:
+    return "n/a" if not math.isfinite(e) else (f"{e:.2f}" if e < 1e4 else f"{e:.1e}")
 
 
 def ready_for_check(record: PrequentialRecord, cfg: OnlineConfig) -> bool:
@@ -647,18 +780,23 @@ def ready_for_check(record: PrequentialRecord, cfg: OnlineConfig) -> bool:
 
 def collecting_reason(record: PrequentialRecord, cfg: OnlineConfig) -> str:
     return (f"collecting queries scored before training ({len(record)}/{cfg.min_queries} "
-            f"queries, {record.n_cited}/{cfg.min_cited_queries} citing a node); serving "
-            "plain search order meanwhile")
+            f"queries, {record.n_cited}/{cfg.min_cited_queries} citing a node plain cosine "
+            f"ranks in its top {cfg.exposure_top_k}); serving plain search order meanwhile")
 
 
 def gate_decision(record: PrequentialRecord, k: int, cfg: OnlineConfig, *,
                   at_ms: int) -> Check:
     """The ``k``-th check (``k >= 1``) of the model on ``record``: the owner's
-    bar applied to the one-sided lower bounds at ``check_confidence(k)`` over
-    the WHOLE record (the point estimates are reported, never decisive). Pure."""
-    conf = check_confidence(k, cfg.error_budget)
+    bar applied to the anytime-valid evidence over the WHOLE record
+    (``ranking_metrics.gate_evidence``; the point estimates are reported,
+    never decisive). The model is served iff BOTH halves' e-processes are at
+    least ``1 / error_budget``: under either half's null the chance of that
+    EVER happening is at most the budget, at every check alike. Pure."""
     model, cos = record.metrics()
-    b = paired_normal_bounds(model, cos, confidence=conf)
+    w, w_bound = record.mrr_weights(cfg)
+    ev = gate_evidence(model, cos, min_ndcg_gain=cfg.min_ndcg_gain, alpha=cfg.error_budget,
+                       mrr_margin=cfg.mrr_margin, mrr_weight=w, mrr_weight_max=w_bound)
+    conf = 1.0 - cfg.error_budget
     s = record.summary()
 
     def f(key: str) -> float:
@@ -667,42 +805,112 @@ def gate_decision(record: PrequentialRecord, k: int, cfg: OnlineConfig, *,
 
     ndcg, cos_ndcg, mrr, cos_mrr = f("ndcg"), f("cos_ndcg"), f("mrr"), f("cos_mrr")
     gain = relative_gain(ndcg, cos_ndcg)
-    glb, dlb = b.ndcg_gain_lb, b.mrr_diff_lb
+    glb, dlb = ev.ndcg_gain_lb, ev.mrr_diff_lb
     c, bar = _conf(conf), f"{100 * cfg.min_ndcg_gain:+.2f}%"
+    margin = f"{cfg.mrr_margin:g}"
+    need = f"{ev.threshold:g}"
     n, nc = len(record), record.n_cited
-    if not (glb >= cfg.min_ndcg_gain):  # NaN / -inf fail
+    if not ev.ndcg_shown:
         serve, why = False, (
             f"check {k}: NDCG@{cfg.k} {_pct(gain)} vs plain cosine on {n} queries scored "
-            f"before training, lower bound {_pct(glb)} at confidence {c}; the bound needs {bar}")
-    elif not (dlb >= 0.0):
+            f"before training; the evidence that the gain is at least {bar} is "
+            f"{_ev(ev.ndcg_e)} of the {need} needed (anytime-valid at confidence {c}, "
+            f"approximate lower bound {_pct(glb)})")
+    elif not ev.mrr_shown:
         serve, why = False, (
-            f"check {k}: NDCG@{cfg.k} {_pct(gain)} (bound {_pct(glb)}) but the cited node's "
-            f"MRR@{cfg.k} {mrr:.3f} vs plain cosine's {cos_mrr:.3f} on {nc} citing queries: "
-            f"the lower bound of the difference at confidence {c} is {_diff(dlb)}, below 0")
+            f"check {k}: NDCG@{cfg.k} {_pct(gain)} shown (approximate lower bound "
+            f"{_pct(glb)}) but the "
+            f"cited node's MRR@{cfg.k} {mrr:.3f} vs plain cosine's {cos_mrr:.3f} on {nc} "
+            f"queries citing a node plain cosine ranks in its top {cfg.exposure_top_k}: the "
+            f"evidence that it is not below cosine's by more than {margin} is "
+            f"{_ev(ev.mrr_e)} of the {need} needed (anytime-valid at "
+            f"confidence {c}, approximate lower bound of the exposure-weighted difference "
+            f"{_diff(dlb)})")
     else:
         serve, why = True, (
             f"check {k}: NDCG@{cfg.k} {_pct(gain)} over plain cosine on {n} queries scored "
-            f"before training (lower bound {_pct(glb)} >= {bar} at confidence {c}), "
-            f"cited-node MRR@{cfg.k} {mrr:.3f} vs {cos_mrr:.3f} on {nc} citing queries "
-            f"(lower bound of the difference {_diff(dlb)} >= 0)")
+            f"before training (evidence {_ev(ev.ndcg_e)} >= {need} for at least {bar}, "
+            f"approximate lower bound {_pct(glb)}), cited-node MRR@{cfg.k} {mrr:.3f} vs "
+            f"{cos_mrr:.3f} on {nc} "
+            f"queries citing a node plain cosine ranks in its top {cfg.exposure_top_k} "
+            f"(evidence {_ev(ev.mrr_e)} >= {need} that it is not below cosine's by more than "
+            f"{margin}, approximate lower bound of the exposure-weighted difference "
+            f"{_diff(dlb)}); anytime-valid at confidence {c}")
     return Check(k=int(k), at_ms=int(at_ms), confidence=conf, n_queries=n, n_cited=nc,
                  ndcg=ndcg, cos_ndcg=cos_ndcg, mrr=mrr, cos_mrr=cos_mrr,
-                 ndcg_gain_lb=glb, mrr_diff_lb=dlb, serve=serve, reason=why)
+                 ndcg_gain_lb=glb, mrr_diff_lb=dlb, ndcg_e=ev.ndcg_e, mrr_e=ev.mrr_e,
+                 serve=serve, reason=why)
 
 
-def score_queries(net: Any, tbl: SampleTable,
-                  k: int = K) -> "tuple[QueryMetrics, QueryMetrics, QueryMetrics]":
-    """Per-query metrics of ``tbl``'s queries: (``net``, plain cosine, the
-    client's search order)."""
+def exposure_matched_citations(tbl: SampleTable, cos: np.ndarray,
+                               top_k: int = GATE_EXPOSURE_TOP_K) -> np.ndarray:
+    """Per sample: literally cited AND among plain cosine's top ``top_k``
+    candidates of its search (``ranking_metrics.GATE_EXPOSURE_TOP_K`` = 10,
+    an explicit cut — not the number of nodes the search showed, which is 3
+    for a hook injection).
+
+    The serving gate's MRR half counts only these (owner default 2026-12-11,
+    review finding 2): once the model serves, the agent sees the model's
+    order and cites what the model surfaced; a citation of a candidate that
+    plain cosine ranked below its top k is the model confirming its own
+    order, not evidence against cosine. Inside the cut, a candidate a served
+    query showed is weighted by how likely the plain order was to show it
+    (``exposure``, owner ruling 2026-12-13): one cosine ranks in its top k
+    but would rarely have SHOWN is still mostly the served model's exposure.
+    No randomised interleaving.
+    """
+    return exposure_matched_relevance(tbl.np_literal, cos, tbl.first, tbl.count, top_k)
+
+
+def _score_table(net: Any, tbl: SampleTable, k: int, exposure_top_k: int,
+                 gain_weight: "np.ndarray | None",
+                 ) -> "tuple[QueryMetrics, QueryMetrics, QueryMetrics, np.ndarray, np.ndarray]":
     sidx = np.arange(len(tbl.np_target), dtype=np.int64)
     sc = score_samples(tbl, net, sidx)
     cs = cosine_scores(tbl, sidx)
-    gains, rel = tbl.np_target, tbl.np_literal
+    rel = exposure_matched_citations(tbl, cs, exposure_top_k)
+    gains = tbl.np_target if gain_weight is None else tbl.np_target * gain_weight
     m = per_query_metrics(sc, gains, rel, tbl.first, tbl.count, k)
     c = per_query_metrics(cs, gains, rel, tbl.first, tbl.count, k)
     s = per_query_metrics(-tbl.np_search_pos.astype(np.float64), gains, rel,
                           tbl.first, tbl.count, k)
+    return m, c, s, cs, rel
+
+
+def score_queries(net: Any, tbl: SampleTable, k: int = K,
+                  exposure_top_k: int = GATE_EXPOSURE_TOP_K,
+                  ) -> "tuple[QueryMetrics, QueryMetrics, QueryMetrics]":
+    """Per-query metrics of ``tbl``'s queries: (``net``, plain cosine, the
+    client's search order), unweighted. The MRR relevance is
+    :func:`exposure_matched_citations`. (Offline validation; the online
+    rounds use :func:`score_round`.)"""
+    m, c, s, _cs, _rel = _score_table(net, tbl, k, exposure_top_k, None)
     return m, c, s
+
+
+def score_round(net: Any, tbl: SampleTable, served: np.ndarray, exposure: ExposureTable,
+                *, k: int = K, exposure_top_k: int = GATE_EXPOSURE_TOP_K,
+                max_weight: float = IPW_MAX_WEIGHT) -> QueryScores:
+    """A round's arriving queries scored for the prequential record, with
+    the exposure correction (``exposure`` module docstring, the one home of
+    the rule): on a query the model served, every candidate it SHOWED has
+    its gain weighted by ``p_plain(n, r)`` — how likely the plain order was
+    to show a candidate at its cosine rank on a query showing as many — read
+    from ``exposure``, the table as it stood BEFORE this round; every other
+    candidate, and every plain-order query, weighs 1. The query's MRR weight
+    is the mean weight of its counted cited candidates. Also returns what the
+    round adds to the table (its plain-order queries' exposure)."""
+    served = np.asarray(served, dtype=bool)
+    cs = cosine_scores(tbl, np.arange(len(tbl.np_target), dtype=np.int64))
+    rank, n_shown = exposure_strata(cs, tbl.np_shown, tbl.first, tbl.count, exposure.top_k)
+    served_s = np.repeat(served, tbl.count)
+    w_s = sample_weights(exposure.propensities(), rank, n_shown, tbl.np_shown, served_s,
+                         max_weight)
+    m, c, s, _cs, rel = _score_table(net, tbl, k, exposure_top_k, w_s.astype(np.float32))
+    mrr_w = query_mrr_weights(w_s, rel, tbl.first, tbl.count).astype(np.float32)
+    return QueryScores(model=m, cosine=c, search=s, served=served, mrr_weight=mrr_w,
+                       exposure_counts=exposure.counts_of(rank, n_shown, tbl.np_shown,
+                                                          served_s))
 
 
 # ---------------------------------------------------------------------------
@@ -720,6 +928,7 @@ class RoundJob:
     steps: "list[np.ndarray]"     # per step: query indices into ``train``
     fresh: Optional[SampleTable]  # queries arrived since the last round: scored FIRST
     fresh_served: np.ndarray      # (n_fresh,) bool
+    exposure: "ExposureTable"     # a copy of the table BEFORE this round
     seed: int
     cfg: OnlineConfig
     now_ms: int
@@ -778,10 +987,12 @@ def _compute_round(job: RoundJob) -> RoundResult:
     net = job.net
     scores = None
     if job.fresh is not None:
-        # Prequential: the model in place, before it trains on these queries.
-        m, c, s = score_queries(net, job.fresh, job.cfg.k)
-        scores = QueryScores(model=m, cosine=c, search=s,
-                             served=np.asarray(job.fresh_served, dtype=bool))
+        # Prequential: the model in place, before it trains on these queries;
+        # served queries weighted with the plain-exposure table as it stood
+        # before this round.
+        scores = score_round(net, job.fresh, job.fresh_served, job.exposure,
+                             k=job.cfg.k, exposure_top_k=job.cfg.exposure_top_k,
+                             max_weight=job.cfg.ipw_max_weight)
     trained = 0
     state = opt_state = None
     if job.train is not None and job.steps:
@@ -835,6 +1046,7 @@ class ProjectLearner:
         self._fresh: list[LabelledQuery] = []           # arrived, not yet scored
         self._pending: Deque[LabelledQuery] = deque()   # scored, trainable, oldest first
         self.record = PrequentialRecord()
+        self.exposure = ExposureTable(cfg.exposure_top_k)
         self.checks = 0               # k: checks made on the current model's record
         self._generation = 0          # bumped when the model is replaced
         self._round_in_flight = False
@@ -919,6 +1131,7 @@ class ProjectLearner:
             opt_state=copy.deepcopy(model._opt.state_dict()), profile=self.profile,
             device=dev, train=train, steps=steps, fresh=fresh_tbl,
             fresh_served=np.array([q.served for q in fresh], dtype=bool),
+            exposure=copy.deepcopy(self.exposure),
             seed=cfg.seed + self.counters["rounds"], cfg=cfg, now_ms=now_ms,
         )
 
@@ -943,6 +1156,8 @@ class ProjectLearner:
         added = 0
         if result.scores is not None:
             self.record.append(result.scores)
+            if result.scores.exposure_counts is not None:
+                self.exposure.add(result.scores.exposure_counts)
             added = len(result.scores)
         if added:
             self._check(at_ms=result.now_ms)
@@ -1001,6 +1216,8 @@ class ProjectLearner:
         self._pending.clear()
         self._store = VectorStore(self.emb_dim)
         self.record.clear()
+        # self.exposure is kept: it counts how the PLAIN order shows
+        # candidates, which does not depend on the project's model
         self.checks = 0
         self.counters["model_replaced"] += 1
         self.counters["dropped_untrained"] += dropped
@@ -1029,12 +1246,27 @@ class ProjectLearner:
             "pending_train_queries": len(self._pending),
             "counters": dict(self.counters),
             "last_skip_reason": self.last_skip_reason or None,
-            "bar": {"min_ndcg_gain": cfg.min_ndcg_gain, "cited_mrr_not_below_cosine": True,
+            "bar": {"min_ndcg_gain": cfg.min_ndcg_gain,
+                    "cited_mrr_noninferiority_margin": cfg.mrr_margin,
                     "judged_on": "cumulative prequential record (each query scored, at the "
                                  "first round after it arrived, by the model in place at "
                                  "that round, before that model trained on it)",
-                    "bounds": "one-sided paired normal approximation",
-                    "confidence_schedule": "1 - error_budget / (k (k+1)) at the k-th check",
+                    "citations_counted": f"only of nodes plain cosine ranks in its top "
+                                         f"{cfg.exposure_top_k} (the model cannot confirm "
+                                         "its own order)",
+                    "exposure_correction": "on a query the model served, each candidate it "
+                                           "showed weighs p_plain(n, r): how likely the "
+                                           "plain order was to show a candidate at plain "
+                                           "cosine rank r on a query showing n (floored "
+                                           "at 0.05); every other candidate and every "
+                                           "plain-order query weighs 1",
+                    "plain_show_rates": self.exposure.as_status(),
+                    "ipw_max_weight": cfg.ipw_max_weight,
+                    "evidence": "anytime-valid betting e-processes, one per half of the "
+                                "bar; both must reach 1 / error_budget (Ville's inequality: "
+                                "at most error_budget chance of EVER serving a model that "
+                                "never meets a half, however many checks)",
+                    "evidence_needed": 1.0 / cfg.error_budget,
                     "error_budget": cfg.error_budget, "k": cfg.k,
                     "min_queries": cfg.min_queries, "min_cited_queries": cfg.min_cited_queries},
         }
@@ -1076,7 +1308,9 @@ class ProjectLearner:
             target=cat(lambda q: q.target, np.float32),
             literal=cat(lambda q: q.literal, np.int8),
             search_pos=cat(lambda q: q.search_pos, np.int64),
+            shown=cat(lambda q: q.shown, np.int8),
             **self.record.arrays(),
+            **self.exposure.arrays(),
         )
         atomic_write_bytes(directory / f"online_{self.profile}.npz", buf.getvalue())
         atomic_write_json(directory / f"online_{self.profile}.json", {
@@ -1147,6 +1381,7 @@ class ProjectLearner:
             lr_._pending.clear()
             lr_._store = VectorStore(emb_dim)
             lr_.record.clear()
+            lr_.exposure = ExposureTable(cfg.exposure_top_k)
             lr_.checks = 0
             lr_.serving = False
             lr_.reason = "prequential record lost (unreadable state); re-checking on new queries"
@@ -1163,6 +1398,7 @@ class ProjectLearner:
         with np.load(path, allow_pickle=False) as z:
             d = {k: z[k] for k in z.files}
         self.record = PrequentialRecord.from_arrays(d)
+        self.exposure.load_arrays(d)
         for row in d["vectors"]:
             self._store.add(row.astype(np.float32))
         # rows are unique, so store rows == file rows
@@ -1179,6 +1415,7 @@ class ProjectLearner:
                 target=d["target"][sl].astype(np.float32),
                 literal=d["literal"][sl].astype(bool),
                 search_pos=d["search_pos"][sl].astype(np.int64),
+                shown=d["shown"][sl].astype(bool),
                 weight=float(d["q_weight"][i]),
                 served=bool(d["q_served"][i]),
                 trainable=bool(d["q_trainable"][i]),

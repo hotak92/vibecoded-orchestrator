@@ -16,8 +16,9 @@ client side): ``online_learning.ProjectLearner`` — the offline objective in
 bounded rounds, every arriving query scored by the model in place before it
 trains on it (the project's cumulative prequential record), and a gate that
 serves the model only while that record shows it beats plain cosine
-(NDCG@10 >= +2% AND cited-node MRR@10 not below cosine's) at an
-anytime-valid confidence (the k-th check at 1 - 0.10/(k(k+1))).
+(NDCG@10 >= +2% AND cited-node MRR@10 not below cosine's by more than 0.01) at an
+anytime-valid confidence (betting e-processes, a total error budget of 0.10 over every
+check; queries the model served are exposure-weighted, ``ranking_metrics``).
 
 Endpoints:
   POST /cache_nodes      — candidates + serve-time features → the project's reranked order
@@ -77,6 +78,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     import aiohttp
 
 try:
@@ -96,7 +99,14 @@ from .bundled_weights import BundledWeights, resolve_bundled_weights
 from .online_learning import DEFAULT_CONFIG, OnlineConfig, ProjectLearner, compute_round
 from .retrieval_rl import RetrievalRL
 from rl_client.rl_logger import RLDataLogger, default_rl_log_path
-from .rl_model import N_ENTITY_TYPES, RLModel, linked_slots_masked
+from .rl_model import (
+    DEFAULT_NEW_ARCH,
+    N_ENTITY_TYPES,
+    VALID_ARCHS,
+    RLModel,
+    checkpoint_arch,
+    linked_slots_masked,
+)
 from rl_client.rerank_wire import RERANK_PROTOCOL_VERSION, sanitize_project_id
 
 logger = logging.getLogger(__name__)
@@ -396,20 +406,23 @@ def _sanitize_embedder_name(name: str) -> str:
 
 
 def _resolve_arch_version() -> str:
-    """Return the RLModel architecture version to instantiate.
+    """Return the architecture of every NEW network this server creates.
 
-    Default is "v2" (the transformer-tail rewrite landed 2026-05-22).
-    Set RL_ARCH_VERSION=v1 to roll back to the v0.1.x snapshot in
-    rl_model_v1.py — testing/comparison only, not a supported production
-    path. Any value other than "v1" / "v2" is a hard error so typos don't
-    silently load the wrong network.
+    Default ``rl_model.DEFAULT_NEW_ARCH`` ("v2r": the transformer tail plus
+    the cosine residual, which starts as exact cosine — owner ruling
+    2026-11-12, method fix 2026-12-11). An EXISTING checkpoint always loads
+    with its own architecture (``rl_model.checkpoint_arch``), so a project
+    trained before keeps its model. ``RL_ARCH_VERSION=v2`` / ``v1`` create
+    the older networks (comparison only). Any other value is a hard error so
+    typos don't silently load the wrong network.
     """
-    v = os.environ.get("RL_ARCH_VERSION", "v2").strip().lower()
-    if v not in ("v1", "v2"):
+    v = os.environ.get("RL_ARCH_VERSION", DEFAULT_NEW_ARCH).strip().lower()
+    if v not in ("v1", "v2", "v2r"):
         raise ValueError(
-            f"Unknown RL_ARCH_VERSION={v!r}. Allowed: 'v1' (legacy snapshot) "
-            f"or 'v2' (default, transformer-tail)."
+            f"Unknown RL_ARCH_VERSION={v!r}. Allowed: 'v2r' (default: transformer tail + "
+            "cosine residual), 'v2' (transformer tail) or 'v1' (legacy snapshot)."
         )
+    assert v in VALID_ARCHS
     return v
 
 
@@ -709,12 +722,39 @@ class _HubClient:
             List of raw hub row dicts (each carries ``payload_json`` +
             denormalized columns), ascending by ``(ts_ms, id)``.
         """
-        await self._maybe_refresh_token()
         collected: list[dict] = []
+        async for page in self.iter_rl_event_pages(
+            project_id, event_type=event_type, since_ms=since_ms, until_ms=until_ms,
+            page_limit=page_limit, max_events=max_events,
+        ):
+            collected.extend(page)
+        collected.reverse()
+        return collected
+
+    async def iter_rl_event_pages(
+        self,
+        project_id: str,
+        *,
+        event_type: "str | None" = None,
+        since_ms: "int | None" = None,
+        until_ms: "int | None" = None,
+        page_limit: int = 200,
+        max_events: "int | None" = None,
+    ) -> "AsyncIterator[list[dict]]":
+        """The pages of :meth:`list_rl_events`, NEWEST FIRST, one at a time.
+
+        The streaming training reader (``hub_event_loader.stream_training_queries``)
+        consumes a page and drops it before the next is fetched, so a load's
+        memory does not grow with the window. Same route, keyset cursor,
+        ``max_events`` cut (the last page is trimmed) and soft-fail as
+        :meth:`list_rl_events` (an error ends the iteration, logged).
+        """
+        await self._maybe_refresh_token()
         cursor: "tuple[int, int] | None" = None
         per_page = max(1, min(int(page_limit), 10_000))
         if max_events is not None and max_events <= 0:
-            return []
+            return
+        seen = 0
         try:
             session = await self._ensure_session()
             base = (
@@ -736,9 +776,8 @@ class _HubClient:
                 ) as resp:
                     if resp.status != 200:
                         logger.warning(
-                            "_HubClient.list_rl_events(%s): status=%d (returning %d "
-                            "collected so far)",
-                            log_safe(project_id), resp.status, len(collected),
+                            "_HubClient.list_rl_events(%s): status=%d (stopping after %d "
+                            "rows)", log_safe(project_id), resp.status, seen,
                         )
                         break
                     body = await resp.json()
@@ -752,20 +791,19 @@ class _HubClient:
                     # A page that does not move past the cursor (a hub that
                     # ignores it): keep nothing from it and stop, never loop.
                     break
-                collected.extend(rows)
-                if max_events is not None and len(collected) >= max_events:
-                    del collected[max_events:]
+                if max_events is not None and seen + len(rows) >= max_events:
+                    yield rows[: max_events - seen]
                     break
+                seen += len(rows)
+                yield rows
                 if keyset is None:
                     break  # no usable keyset on this page — cannot page further
                 cursor = keyset
         except Exception as exc:
             logger.debug(
-                "_HubClient.list_rl_events(%s) soft-failed: %s (returning %d collected)",
-                log_safe(project_id), exc, len(collected),
+                "_HubClient.list_rl_events(%s) soft-failed: %s (after %d rows)",
+                log_safe(project_id), exc, seen,
             )
-        collected.reverse()
-        return collected
 
     async def close(self) -> None:
         """Close the underlying aiohttp session. Idempotent."""
@@ -781,13 +819,51 @@ class _HubClient:
 # Job tracking (v0.1.1)
 # ---------------------------------------------------------------------------
 
+#: The global-model directory when ``RL_GLOBAL_WEIGHTS_DIR`` is unset (the
+#: image's bind mount).
+DEFAULT_GLOBAL_WEIGHTS_DIR = "/data/global"
+
+
+def configured_global_weights_dir() -> Path:
+    """The global-model directory: ``RL_GLOBAL_WEIGHTS_DIR`` (unset or empty =
+    :data:`DEFAULT_GLOBAL_WEIGHTS_DIR`). The ONE reader of that variable:
+    ``RLServer._global_weights_dir`` (the slot ``_is_global_weights_path``
+    compares with) and the request-path allowlists (:func:`weights_roots`,
+    :func:`safe_path_roots`) all come from it."""
+    return Path(os.environ.get("RL_GLOBAL_WEIGHTS_DIR") or DEFAULT_GLOBAL_WEIGHTS_DIR)
+
+
+def _global_root(global_dir: "Path | str | None") -> "tuple[str, ...]":
+    """The configured global dir as an allowlist root, resolved for ``..``
+    and symlinks (``vco_lib.safe_paths`` compares resolved paths), or no
+    root at all when it resolves to the filesystem root — a misconfigured
+    ``RL_GLOBAL_WEIGHTS_DIR=/`` must not open every file to a request."""
+    d = configured_global_weights_dir() if global_dir is None else Path(global_dir)
+    try:
+        real = os.path.realpath(os.fspath(d))
+    except (TypeError, ValueError, OSError):
+        return ()
+    if not os.path.isabs(real) or real == os.path.dirname(real):
+        return ()
+    return (real + os.sep,)
+
+
 # Roots permitted as path prefixes when validating request-supplied paths.
 # Both /rotate_weights and /finetune accept paths only INSIDE these roots
 # so a hostile request can't make the container open arbitrary files
 # (e.g. /etc/passwd). The list is intentionally narrow — anything the
 # legitimate caller (the host launcher) writes lives under /data/state,
-# /data/logs, or /data/global inside the container bind mount.
-_SAFE_PATH_ROOTS: tuple[str, ...] = ("/data/state/", "/data/logs/", "/data/global/")
+# /data/logs, or the configured global dir (``RL_GLOBAL_WEIGHTS_DIR``,
+# default /data/global) inside the container bind mount. The fixed roots;
+# :func:`safe_path_roots` adds the configured global dir.
+_SAFE_PATH_ROOTS: tuple[str, ...] = ("/data/state/", "/data/logs/")
+
+
+def safe_path_roots(global_dir: "Path | str | None" = None) -> "tuple[str, ...]":
+    """Every root the server reads or writes under: :data:`_SAFE_PATH_ROOTS`
+    plus the configured global dir (``global_dir``, default
+    :func:`configured_global_weights_dir`)."""
+    return (*_SAFE_PATH_ROOTS, *_global_root(global_dir))
 
 
 @dataclass
@@ -946,16 +1022,28 @@ class JobState:
     error: "str | None" = None
 
 
-#: Where a request may name a weights file: /rotate_weights and /finetune
-#: legitimately reference checkpoints in the state and global dirs. A module
-#: attribute so the test suite can point it at a tmp ``/data`` tree.
-_WEIGHTS_ROOTS: tuple[str, ...] = ("/data/state/", "/data/global/")
+#: Where a request may name a weights file, besides the configured global
+#: dir: /rotate_weights and /finetune legitimately reference checkpoints in
+#: the state dir and the global dir. A module attribute so the test suite can
+#: point it at a tmp ``/data`` tree. The global dir is NOT listed here: it is
+#: ``RL_GLOBAL_WEIGHTS_DIR`` (:func:`weights_roots`), so a configured global
+#: dir elsewhere is nameable and ``/data/global`` is then refused unless it
+#: is a configured root too.
+_WEIGHTS_ROOTS: tuple[str, ...] = ("/data/state/",)
 
 
-def _safe_weights_path(p: str) -> "Path | None":
+def weights_roots(global_dir: "Path | str | None" = None) -> "tuple[str, ...]":
+    """The roots a request may name a weights file under:
+    :data:`_WEIGHTS_ROOTS` plus the configured global dir (``global_dir``,
+    default :func:`configured_global_weights_dir`; the server passes its own
+    ``_global_weights_dir``, read from the same variable)."""
+    return (*_WEIGHTS_ROOTS, *_global_root(global_dir))
+
+
+def _safe_weights_path(p: str, roots: "tuple[str, ...] | None" = None) -> "Path | None":
     """Validate a request-supplied weights path. Returns the RESOLVED path
-    (``..`` and symlinks gone) when it lies under one of
-    :data:`_WEIGHTS_ROOTS`, ``None`` when the path is empty, relative or
+    (``..`` and symlinks gone) when it lies under one of ``roots`` (default
+    :func:`weights_roots`), ``None`` when the path is empty, relative or
     anywhere else. ``/data/state-x`` is not ``/data/state``.
     """
     if not p or not isinstance(p, str):
@@ -965,17 +1053,19 @@ def _safe_weights_path(p: str) -> "Path | None":
     # container_weights_path() in rl_service.rs).
     if not os.path.isabs(p):
         return None
-    contained = contained_path(p, _WEIGHTS_ROOTS)
+    contained = contained_path(p, weights_roots() if roots is None else roots)
     return Path(contained) if contained is not None else None
 
 
-def _existing_weights_file(path: Path) -> "Path | None":
-    """The existing regular file ``path`` names under :data:`_WEIGHTS_ROOTS`,
+def _existing_weights_file(path: Path, roots: "tuple[str, ...] | None" = None,
+                           ) -> "Path | None":
+    """The existing regular file ``path`` names under ``roots`` (default
+    :func:`weights_roots`),
     rebuilt from the roots' directory listings
     (``vco_lib.safe_paths.locate_existing``) — the path a request-named
     checkpoint is deserialized from. ``None`` when it does not exist, is not
     a file, or lies outside the roots."""
-    found = locate_existing(path, _WEIGHTS_ROOTS)
+    found = locate_existing(path, weights_roots() if roots is None else roots)
     if found is None or not os.path.isfile(found):
         return None
     return Path(found)
@@ -1145,7 +1235,7 @@ class RLServer:
         rl_model = RLModel.load_or_create(
             state_path=state_path,
             emb_dim=rl_emb_dim,
-            arch_version=rl_arch_version,
+            arch_version=checkpoint_arch(state_path, rl_arch_version),
             device=rl_device,
             embedding_source=active_emb_source,  # v0.2.7 — enables R4 cross-source check
         )
@@ -1193,9 +1283,7 @@ class RLServer:
         self._jobs_lock = asyncio.Lock()
 
         # Global weights directory (used by /reset + /global/retrain).
-        self._global_weights_dir = Path(
-            os.environ.get("RL_GLOBAL_WEIGHTS_DIR", "/data/global")
-        )
+        self._global_weights_dir = configured_global_weights_dir()
 
         # v0.2.6 — vct-hub client for module-DB writes (rl_state + rl_weights_state).
         # v0.2.11 — the client is now built UNCONDITIONALLY. A GLOBAL-scope container
@@ -1432,9 +1520,26 @@ class RLServer:
             else:
                 candidate_files = []
                 self._routing_counters["project_head_superseded_by_bundled"] += 1
+        cosine_start = False
         if candidate_files:
             target_path = candidate_files[-1]
             is_fallback = False
+        elif self._base_is_untrained():
+            # No per-project weights and nothing trained to start from (no
+            # bundled weights, an untrained base): the project starts from a
+            # FRESH network of the default architecture — the cosine residual,
+            # which ranks exactly like plain cosine (owner ruling 2026-11-12,
+            # "exact-cosine start"). A clone of an untrained base would start
+            # from a random ranking instead.
+            target_path = project_state_dir / _build_weights_filename(self._rl_model_tag, "")
+            is_fallback = True
+            cosine_start = True
+            self._routing_counters["base_fallback_no_weights"] += 1
+            logger.info(
+                "routing: no_project_head_cosine_start project_id=%s source=%s (no trained "
+                "weights to start from); a fresh %s network ranks exactly like cosine",
+                log_safe(project_id), source, self._rl_arch_version,
+            )
         else:
             # No per-project weights yet → fall back to the base model.
             # We load_or_create FROM the base state_path; load_or_create
@@ -1458,11 +1563,11 @@ class RLServer:
                 new_model = RLModel.load_or_create(
                     state_path=target_path,
                     emb_dim=self._rl_emb_dim,
-                    arch_version=self._rl_arch_version,
+                    arch_version=checkpoint_arch(target_path, self._rl_arch_version),
                     device=self._rl_device_spec,
                     embedding_source=source,
                 )
-            if is_fallback:
+            if is_fallback and not cosine_start:
                 # Started from the base checkpoint: train and save under the
                 # project's own dir, never over the base file.
                 target_path = project_state_dir / _build_weights_filename(
@@ -1873,8 +1978,8 @@ class RLServer:
         for projects with rl_use_global=true. Key = embedding_source.
 
         Called from /rotate_weights when the rotated-in file lives under
-        /data/global/ (i.e. the rotation targeted the global slot rather
-        than a per-project local checkpoint).
+        ``RL_GLOBAL_WEIGHTS_DIR`` (``_is_global_weights_path``: the rotation
+        targeted the global slot rather than a per-project local checkpoint).
 
         Soft-fails like _push_rl_weights_state.
         """
@@ -1987,9 +2092,35 @@ class RLServer:
         self._project_flags_cached_at = now
         return flags
 
+    def _request_weights_roots(self) -> "tuple[str, ...]":
+        """The roots a request may name a weights file under: the state dir
+        and THIS server's global slot (``_global_weights_dir``, the dir
+        :meth:`_is_global_weights_path` compares with), resolved."""
+        return weights_roots(self._global_weights_dir)
+
+    def _is_global_weights_path(self, path: "Path | str | None") -> bool:
+        """Whether ``path`` is a checkpoint in this server's global slot —
+        under ``self._global_weights_dir`` (``RL_GLOBAL_WEIGHTS_DIR``, the
+        one place the global-model directory is defined), compared after
+        resolving ``..`` and symlinks. Round-4 review R4-L5: a hard-coded
+        ``/data/global/`` prefix made every ``/cache_nodes`` of an
+        ``rl_use_global`` project reload the checkpoint when the directory
+        was configured elsewhere, restarting its gate on every request."""
+        if not path:
+            return False
+        try:
+            return Path(path).resolve().is_relative_to(self._global_weights_dir.resolve())
+        except (OSError, RuntimeError, ValueError):
+            return False
+
     async def _ensure_global_model_loaded(self) -> None:
-        """Swap the in-memory RLModel to the latest global checkpoint
-        for this source, if not already loaded.
+        """Swap the in-memory RLModel to the global model for this source,
+        if not already loaded: this user's own global checkpoint (the latest
+        under ``RL_GLOBAL_WEIGHTS_DIR``, trained by ``/global/retrain``), else
+        the one VCO ships for the profile (the bundled checkpoint) — "keep
+        the distributed global model as it is", the first of the owner's
+        three choices (2026-12-13). Before that ruling a project with no
+        user-trained global stayed on its local model silently.
 
         Called from /cache_nodes when the project has rl_use_global=true.
         Soft-fails: on any error the existing model stays in place and
@@ -2001,23 +2132,37 @@ class RLServer:
         a cheap path-compare with no I/O.
         """
         # Already pointing at a global slot? No work.
-        if str(self._state_path).startswith("/data/global/"):
+        if self._is_global_weights_path(self._state_path):
             return
 
         candidates = _glob_weights_files(self._global_weights_dir, self._rl_model_tag)
-        if not candidates:
+        if candidates:
+            target = candidates[-1]
+        elif self._bundled_weights is not None:
+            # seed the global slot with the shipped checkpoint (a copy: the
+            # image's file is never the one a later save writes)
+            target = self._global_weights_dir / _build_weights_filename(
+                self._rl_model_tag, self._bundled_weights.version)
+            try:
+                self._global_weights_dir.mkdir(parents=True, exist_ok=True)
+                atomic_copy_file(self._bundled_weights.path, target)
+            except OSError as exc:
+                logger.warning("_ensure_global_model_loaded: seeding the global slot from %s "
+                               "failed: %s (staying on local model)",
+                               self._bundled_weights.path, exc)
+                return
+        else:
             logger.debug(
-                "_ensure_global_model_loaded: no global checkpoint for source=%r in %s",
-                self._rl_model_tag, self._global_weights_dir,
+                "_ensure_global_model_loaded: no global checkpoint for source=%r in %s and "
+                "none ships", self._rl_model_tag, self._global_weights_dir,
             )
             return
-        target = candidates[-1]
 
         try:
             new_model = RLModel.load_or_create(
                 state_path=target,
                 emb_dim=self._rl_emb_dim,
-                arch_version=self._rl_arch_version,
+                arch_version=checkpoint_arch(target, self._rl_arch_version),
                 device=self._rl_device_spec,
                 embedding_source=self._active_emb_source,
             )
@@ -2423,8 +2568,10 @@ class RLServer:
             "projects_loaded": len(learners),
             "projects_serving_model": sum(1 for lr in learners if lr.serving),
             "bar": {"min_ndcg_gain": self._online_cfg.min_ndcg_gain,
-                    "cited_mrr_not_below_cosine": True,
-                    "judged_on": "cumulative prequential record, anytime-valid lower bounds",
+                    "cited_mrr_noninferiority_margin": self._online_cfg.mrr_margin,
+                    "judged_on": "cumulative prequential record, anytime-valid e-processes; "
+                                 "queries the model served are exposure-weighted "
+                                 "(inverse propensity)",
                     "error_budget": self._online_cfg.error_budget,
                     "min_queries": self._online_cfg.min_queries,
                     "min_cited_queries": self._online_cfg.min_cited_queries},
@@ -2531,7 +2678,7 @@ class RLServer:
 
         Body JSON:
           weights_path: str  — absolute container-side path under /data/state/
-                                or /data/global/, ending in .pt
+                                or RL_GLOBAL_WEIGHTS_DIR, ending in .pt
 
         Returns:
           200 {"ok": True, "loaded": "<path>", "emb_dim": <int>}
@@ -2564,18 +2711,19 @@ class RLServer:
             )
 
         raw_path = body.get("weights_path", "")
-        safe = _safe_weights_path(raw_path)
+        roots = self._request_weights_roots()
+        safe = _safe_weights_path(raw_path, roots)
         if safe is None:
             return web.json_response(
                 {"ok": False, "error": (
-                    "weights_path must be an absolute path under /data/state/ "
-                    "or /data/global/"
+                    "weights_path must be an absolute path under "
+                    + " or ".join(roots)
                 )},
                 status=400,
             )
         # The checkpoint is read only through the path rebuilt from the
         # roots' directory listing: no request byte reaches torch.load.
-        weights = _existing_weights_file(safe)
+        weights = _existing_weights_file(safe, roots)
         if weights is None:
             return web.json_response(
                 {"ok": False, "error": f"weights file not found: {safe}"},
@@ -2593,7 +2741,7 @@ class RLServer:
             new_model = RLModel.load_or_create(
                 state_path=weights,
                 emb_dim=self._rl_emb_dim,
-                arch_version=self._rl_arch_version,
+                arch_version=checkpoint_arch(weights, self._rl_arch_version),
                 device=self._rl_device_spec,
                 embedding_source=self._active_emb_source,  # R4 cross-source guard
             )
@@ -2619,10 +2767,10 @@ class RLServer:
             )
             # v0.2.6 — refresh hub state cache + bump last_rotated_at.
             # v0.2.8 — also bump rl_global_weights_state when rotating to
-            # a global slot (any .pt under /data/global/).
+            # a global slot (any .pt under RL_GLOBAL_WEIGHTS_DIR).
             await self._push_rl_state()
             await self._push_rl_weights_state(last_rotated=True)
-            if str(weights).startswith("/data/global/"):
+            if self._is_global_weights_path(weights):
                 await self._push_rl_global_weights_state(last_rotated=True)
             self._capture_head_state(head)
         return web.json_response(
@@ -2701,6 +2849,10 @@ class RLServer:
             global_candidates = _glob_weights_files(
                 self._global_weights_dir, self._rl_model_tag
             )
+            if not global_candidates and self._bundled_weights is not None:
+                # no global model of this user's own: "the global model" is
+                # the one VCO ships (owner ruling 2026-12-13)
+                global_candidates = [self._bundled_weights.path]
         if not global_candidates:
             return web.json_response(
                 {
@@ -2744,7 +2896,7 @@ class RLServer:
             new_model = RLModel.load_or_create(
                 state_path=project_path,
                 emb_dim=self._rl_emb_dim,
-                arch_version=self._rl_arch_version,
+                arch_version=checkpoint_arch(project_path, self._rl_arch_version),
                 device=self._rl_device_spec,
                 embedding_source=self._active_emb_source,  # R4 cross-source guard
             )
@@ -2830,7 +2982,7 @@ class RLServer:
         ``base_weights_path`` + ``days`` are honoured.
 
         Body JSON:
-          base_weights_path: str — absolute path under /data/state/ or /data/global/
+          base_weights_path: str — absolute path under /data/state/ or RL_GLOBAL_WEIGHTS_DIR
           days:              int — lookback in days (default 30)
           events_path:       str — IGNORED (DB-only; retired in v0.2.11)
 
@@ -2845,7 +2997,8 @@ class RLServer:
             )
 
         base_raw = body.get("base_weights_path", "")
-        base_path = _safe_weights_path(base_raw)
+        roots = self._request_weights_roots()
+        base_path = _safe_weights_path(base_raw, roots)
 
         if base_path is None:
             return web.json_response(
@@ -2853,14 +3006,14 @@ class RLServer:
                     "ok": False,
                     "error": (
                         "base_weights_path must be absolute and under "
-                        "/data/state/ or /data/global/"
+                        + " or ".join(roots)
                     ),
                 },
                 status=400,
             )
         # The job copies and deserializes it: only through the path rebuilt
         # from the roots' directory listing (no request byte reaches it).
-        base_file = _existing_weights_file(base_path)
+        base_file = _existing_weights_file(base_path, roots)
         if base_file is None:
             return web.json_response(
                 {"ok": False, "error": f"base_weights_path not found: {base_path}"},
@@ -2963,14 +3116,48 @@ class RLServer:
             payload["result_weights_path"] = job.result_weights_path
         return web.json_response(payload)
 
+    def _base_is_untrained(self) -> bool:
+        """Whether the base model carries nothing learned: no bundled weights
+        for this profile, and the base checkpoint neither starts from a
+        release nor was trained on this machine (a random initialisation)."""
+        if self._bundled_weights is not None:
+            return False
+        base = getattr(self._rl, "_rl_model", None)
+        if base is None:
+            return True
+        return (not _model_base_version(base)
+                and int(getattr(base, "local_train_steps", 0) or 0) == 0)
+
     async def _global_retrain(self, request: web.Request) -> web.Response:
-        """Train the global RLModel from multiple projects' event logs.
+        """Train THIS USER'S global model from several of their projects.
+
+        The three choices a user has (owner ruling 2026-12-13: "VCO
+        distributes ONE global model; each user may keep it as is, enable
+        global training from all their own projects, or tune per project"):
+        keep the shipped model (``/reset`` ``strategy=bundled`` with online
+        training off), train the machine's global model from their own
+        projects (THIS route: it writes the global slot under
+        ``RL_GLOBAL_WEIGHTS_DIR``, which projects with ``rl_use_global`` use),
+        or tune per project (online learning, ``/finetune``). What this route
+        trains never leaves the machine and is never served unchecked: a
+        project that switches to it starts a new prequential record and
+        reranks only once its own gate passes. The multi-user rule
+        (``ranking_metrics.global_weights_refusal``: 3 users and a
+        leave-one-user-out pass) governs the global weights VCO SHIPS
+        (``training/shard_trainer.py ship``), not this one; before the
+        2026-12-13 ruling this route refused with 409 on that rule.
 
         Body JSON (v0.2.11 — DB-only):
           mode:         "online" | "offline"
           project_ids:  list[str]  — REQUIRED; the projects whose launcher.db
                                      events are aggregated for the global model
           days:         int        — lookback (default 30)
+          base:         "current" (default) | "bundled" — "bundled" first
+                                     replaces the global model with the
+                                     checkpoint the image ships for this
+                                     profile (404 "not trained", BEFORE any
+                                     change, when none ships), then trains
+                                     on top of it
           events_paths: list[str]  — IGNORED (DB-only; retired in v0.2.11)
 
         online:  replay each project's events through current global weights
@@ -3057,6 +3244,20 @@ class RLServer:
                     {"ok": False, "error": "days must be an integer"}, status=400
                 )
 
+        base = body.get("base") or "current"
+        if base not in ("current", "bundled"):
+            return web.json_response(
+                {"ok": False, "error": "base must be 'current' or 'bundled'"}, status=400)
+        if base == "bundled" and self._bundled_weights is None:
+            # refused before anything changes (round-3 review B4-M3: the
+            # former chained button reset the model, then failed)
+            return web.json_response(
+                {"ok": False,
+                 "error": (f"not trained: no bundled weights ship for profile "
+                           f"{self._rl_model_tag!r}")},
+                status=404,
+            )
+
         # Global weights path is per-source. /global/retrain reads from
         # and writes to the SAME file; concurrent retrain runs would
         # clobber each other but the launcher serializes them and we
@@ -3113,6 +3314,7 @@ class RLServer:
                     days=days,
                     project_ids=project_ids,
                     seed_project_id=request_project_id,
+                    base=base,
                 )
             )
             logger.info(
@@ -3290,11 +3492,15 @@ class RLServer:
         days: int,
         project_ids: list[str],
         seed_project_id: str = "",
+        base: str = "current",
     ) -> None:
-        """Background global-retrain job (v0.2.11 — DB-only).
+        """Background global-retrain job (v0.2.11 — DB-only): this user's
+        global model from their own projects (see :meth:`_global_retrain`).
 
         ``seed_project_id``: the requesting project; its newest checkpoint
         seeds a first-ever global model (``_global_retrain_seed``).
+        ``base == "bundled"``: the global model starts from the shipped
+        checkpoint instead (copied over the global slot first).
 
         Trains ONE global model on the union of several projects' events,
         read from launcher.db via the hub (keyed by project_id). No JSONL.
@@ -3313,10 +3519,10 @@ class RLServer:
         used before is gone).
         """
         try:
-            from .offline_trainer import (
-                pair_events as _pair_events,
-                queries_from_pairs as _queries_from_pairs,
-                load_training_events as _load_training_events,
+            from .hub_event_loader import (
+                fair_share_limit as _fair_share_limit,
+                resolve_memory_budget_bytes as _resolve_memory_budget,
+                stream_training_queries as _stream_queries,
             )
             from .online_learning import VectorStore as _VectorStore, fit as _fit
 
@@ -3328,7 +3534,14 @@ class RLServer:
 
             global_path.parent.mkdir(parents=True, exist_ok=True)
 
-            if not global_path.exists():
+            if base == "bundled":
+                if self._bundled_weights is None:
+                    raise RuntimeError(
+                        f"not trained: no bundled weights ship for profile {self._rl_model_tag!r}")
+                atomic_copy_file(self._bundled_weights.path, global_path)
+                logger.info("global/retrain: global model reset to the shipped %s",
+                            self._bundled_weights.path)
+            elif not global_path.exists():
                 # First-ever global retrain: seed from the requesting
                 # project's weights (else the base model's) so the model
                 # resumes from a good checkpoint rather than random init.
@@ -3350,22 +3563,39 @@ class RLServer:
                 message=f"Reading {len(project_ids)} project(s) from DB…",
             )
 
-            def _fetch_pairs(pid: str) -> "list[tuple[dict, dict]]":
-                """Fetch one project's events from the hub → paired."""
-                evs = _load_training_events(
-                    self._hub_client,
-                    pid,
-                    filter_embedding_source=self._active_emb_source,
-                    since_ms=since_ms,
+            store = _VectorStore(self._rl_emb_dim)
+            budget = _resolve_memory_budget()
+            empty: "list[str]" = []
+
+            def _fetch_queries(pid: str, loads_left: int,
+                               held: "list[Any] | None" = None) -> "list[Any]":
+                """One project's training queries, streamed from the hub into
+                the shared ``store`` (``hub_event_loader.stream_training_queries``:
+                the training window, memory-bounded). The run has ONE
+                retained-memory budget; this project may fill an equal share
+                of what is left of it among the ``loads_left`` projects still
+                to read (``fair_share_limit``, round-4 review R4-L3: before,
+                the first-listed projects could fill it and the later ones
+                got nothing). ``held``: queries of this run already in memory
+                (the offline union), counted with the shared store."""
+                held_bytes = sum(q.approx_bytes() for q in (held or ()))
+                limit = _fair_share_limit(budget, held_bytes + store.approx_bytes(), loads_left)
+                queries, stats = _stream_queries(
+                    self._hub_client, pid, store=store, profile=self._rl_model_tag,
+                    filter_embedding_source=self._active_emb_source, since_ms=since_ms,
+                    memory_budget_bytes=limit, retained_before=held_bytes,
                 )
-                return _pair_events(evs)
+                if not queries:
+                    empty.append(f"{pid} (memory budget)" if stats.get("memory_budget_reached")
+                                 else str(pid))
+                return queries
 
             # Load the global model once (both modes resume-from / write-to it).
             await self._update_job(job_id, percent=15, message="Loading global model…")
             gm = RLModel.load_or_create(
                 state_path=global_path,
                 emb_dim=self._rl_emb_dim,
-                arch_version=self._rl_arch_version,
+                arch_version=checkpoint_arch(global_path, self._rl_arch_version),
                 device=self._rl_device_spec,
                 embedding_source=self._active_emb_source,  # R4 cross-source guard
             )
@@ -3373,31 +3603,30 @@ class RLServer:
             total_pairs = 0
             cfg = self._online_cfg
 
-            def _train(pairs: "list[tuple[dict, dict]]", *, epochs: int, shuffle: bool) -> int:
-                store = _VectorStore(self._rl_emb_dim)
-                queries = _queries_from_pairs(pairs, store, profile=self._rl_model_tag)
+            def _train(queries: "list[Any]", *, epochs: int, shuffle: bool) -> int:
                 return _fit(gm, queries, store, profile=self._rl_model_tag, epochs=epochs,
                             batch_queries=cfg.batch_queries, lr=cfg.lr, seed=cfg.seed,
                             shuffle=shuffle, loss=cfg.loss)
 
             if mode == "offline":
-                # Aggregate every project's pairs, then run a few epochs over
+                # Aggregate every project's queries, then run a few epochs over
                 # the union, same target math as the per-project path.
-                all_pairs: "list[tuple[dict, dict]]" = []
+                all_q: "list[Any]" = []
                 for idx, pid in enumerate(project_ids):
                     await self._update_job(
                         job_id,
                         percent=20 + int(20 * idx / max(1, len(project_ids))),
                         message=f"Reading project {idx+1}/{len(project_ids)}…",
                     )
-                    all_pairs.extend(await asyncio.to_thread(_fetch_pairs, pid))
-                total_pairs = len(all_pairs)
+                    all_q.extend(await asyncio.to_thread(
+                        _fetch_queries, pid, len(project_ids) - idx, all_q))
+                total_pairs = len(all_q)
                 await self._update_job(
                     job_id, percent=40,
                     message=f"Training on {total_pairs} pairs ({len(project_ids)} projects)…",
                 )
                 # 3 epochs over the aggregated corpus.
-                await asyncio.to_thread(lambda: _train(all_pairs, epochs=3, shuffle=True))
+                await asyncio.to_thread(lambda: _train(all_q, epochs=3, shuffle=True))
             else:  # mode == "online"
                 for idx, pid in enumerate(project_ids):
                     await self._update_job(
@@ -3405,11 +3634,11 @@ class RLServer:
                         percent=20 + int(70 * idx / max(1, len(project_ids))),
                         message=f"Replaying project {idx+1}/{len(project_ids)}…",
                     )
-                    pairs = await asyncio.to_thread(_fetch_pairs, pid)
-                    total_pairs += len(pairs)
-                    pairs.sort(key=lambda pr: int(pr[0].get("ts_ms") or 0))
+                    qs = await asyncio.to_thread(  # oldest first
+                        _fetch_queries, pid, len(project_ids) - idx)
+                    total_pairs += len(qs)
                     await asyncio.to_thread(
-                        lambda p=pairs: _train(p, epochs=1, shuffle=False))
+                        lambda q=qs: _train(q, epochs=1, shuffle=False))
 
             await asyncio.to_thread(gm.save)
             logger.info(
@@ -3421,7 +3650,9 @@ class RLServer:
                 job_id,
                 state="done",
                 percent=100,
-                message=f"Global {mode} retrain complete ({len(project_ids)} projects, {total_pairs} pairs)",
+                message=(f"Global {mode} retrain complete ({len(project_ids)} projects, "
+                         f"{total_pairs} pairs)"
+                         + (f"; no training queries from: {', '.join(empty)}" if empty else "")),
                 result_weights_path=str(global_path),
             )
             logger.info(

@@ -332,6 +332,20 @@ _ARCH_CONFIG: dict[str, dict] = {
         "act_cos3": "silu",
         "act_shared": "silu",
     },
+    # 2026-12-11 method fix (owner-approved): "v2" plus a cosine residual —
+    # output = cos(query, node) + head_5(h), head_5 zero-initialised, so a
+    # fresh network ranks exactly like plain cosine ("exact-cosine start",
+    # owner ruling 2026-11-12). The default for every new network the trainer
+    # or the server creates; a checkpoint keeps the arch it was saved with.
+    "v2r": {
+        "use_cos3heads": True,
+        "act_a": "silu",
+        "act_b": "silu",
+        "act_c": "silu",
+        "act_cos3": "silu",
+        "act_shared": "silu",
+        "cosine_residual": True,
+    },
     # Bake-off ablation variants — kept for forensic reproducibility, NOT
     # ship targets. Trained checkpoints under weights/<arch>/ for re-eval.
     "v2_no_tx_24ep": {
@@ -470,6 +484,7 @@ class _RLNet(_NetBase):  # type: ignore[misc,valid-type]
         act_c: str = "silu",
         act_cos3: str = "silu",
         act_shared: str = "silu",
+        cosine_residual: bool = False,
     ) -> None:
         super().__init__()
         if emb_dim < 2:
@@ -477,6 +492,12 @@ class _RLNet(_NetBase):  # type: ignore[misc,valid-type]
         self.emb_dim = emb_dim
         self._enc1_dim = emb_dim // 2
         self._use_cos3heads = bool(use_cos3heads)
+        # Cosine residual (arch "v2r", 2026-12-11 method fix): the output is
+        # cos(query, node) + head_5(h) with head_5 zero-initialised
+        # (zero_residual_head), so a fresh network ranks EXACTLY like plain
+        # cosine and training moves away from cosine only where the data
+        # supports it. The output is a score, not a probability (no sigmoid).
+        self.cosine_residual = bool(cosine_residual)
 
         # Activation modules — stored as submodules so save/load works and
         # per-track activation choices are introspectable from the state_dict.
@@ -566,6 +587,15 @@ class _RLNet(_NetBase):  # type: ignore[misc,valid-type]
         self.head_3 = nn.Linear(HEAD_H2, HEAD_H3)
         self.head_4 = nn.Linear(HEAD_H3, HEAD_H4)
         self.head_5 = nn.Linear(HEAD_H4, 1)
+        if self.cosine_residual:
+            self.zero_residual_head()
+
+    def zero_residual_head(self) -> None:
+        """Zero the last layer: a cosine-residual network then scores every
+        node exactly ``cos(query, node)``."""
+        # ``.data``: an in-place write outside autograd, no grad context needed
+        self.head_5.weight.data.zero_()
+        self.head_5.bias.data.zero_()
 
     def _shared_encoder(self, raws: "torch.Tensor") -> "torch.Tensor":
         B, N, D = raws.shape
@@ -683,6 +713,8 @@ class _RLNet(_NetBase):  # type: ignore[misc,valid-type]
         h = self.head_dropout_2(h)
         h = self.act_shared(self.head_3(h))
         h = self.act_shared(self.head_4(h))
+        if self.cosine_residual:
+            return cos_qn + self.head_5(h)
         out = torch.sigmoid(self.head_5(h))
         return out
 
@@ -729,6 +761,25 @@ def read_checkpoint_meta(path: Path) -> "dict | None":
     }
 
 
+#: Every architecture RLModel can build (``_ARCH_CONFIG`` plus the v1 snapshot).
+VALID_ARCHS: tuple[str, ...] = ("v1", *_ARCH_CONFIG)
+#: The architecture every NEW network is created with (trainer and server):
+#: the cosine residual, which starts as exact cosine (owner ruling
+#: 2026-11-12; method fix 2026-12-11). Existing checkpoints keep their own.
+DEFAULT_NEW_ARCH = "v2r"
+
+
+def checkpoint_arch(path: Path, default: str) -> str:
+    """The architecture to build for ``path``: the checkpoint's own when it
+    exists and names a known one, else ``default`` (a new network). Loading
+    a checkpoint into a different architecture discards it, so every load
+    of an existing file goes through here."""
+    p = Path(path).with_suffix(".pt")  # the file RLModel loads for this state path
+    meta = read_checkpoint_meta(p) if p.is_file() else None
+    arch = (meta or {}).get("arch_version") or ""
+    return arch if arch in VALID_ARCHS else default
+
+
 class RLModel:
     """v0.2.0 reranker with v1-compatible public API + arch_version selection.
 
@@ -740,9 +791,12 @@ class RLModel:
         emb_dim:      Input embedding dimension (e.g. 1024 for arctic/qwen3,
                       1536 for openai-3-small).
         state_path:   Where to load/save weights (.pt file).
-        arch_version: "v2" (default) or "v1". Selects which inner network is
-                      instantiated. Checkpoint files are arch-tagged; loading
-                      a v1 checkpoint into a v2 RLModel is refused.
+        arch_version: "v2" (default), "v2r" (v2 + cosine residual: starts as
+                      exact cosine; what the trainer and the server create,
+                      :data:`DEFAULT_NEW_ARCH`) or "v1" (see
+                      :data:`VALID_ARCHS`). Checkpoint files are arch-tagged;
+                      loading one into another arch is refused
+                      (:func:`checkpoint_arch` picks the file's own).
 
     Slot layout (unchanged from v0.1.x):
         [query, target_node, link0..link4]
@@ -789,17 +843,10 @@ class RLModel:
         #   train time (suffix is informational; the inner _RLNet is identical).
         # v2_cos3heads_* = v2 + 3 (q_head, n_head) projection-pair MLPs +
         #   Track C, with per-track activation choices encoded in the name.
-        _VALID_ARCHS = (
-            "v1",
-            "v2",
-            "v2_no_tx_24ep",
-            "v2_cos3heads_all_gelu",
-            "v2_cos3heads_all_silu",
-            "v2_cos3heads_mixed",
-        )
-        if arch_version not in _VALID_ARCHS:
+        # v2r = v2 + the cosine residual (exact-cosine start).
+        if arch_version not in VALID_ARCHS:
             raise ValueError(
-                f"arch_version must be one of {_VALID_ARCHS!r}, got {arch_version!r}"
+                f"arch_version must be one of {VALID_ARCHS!r}, got {arch_version!r}"
             )
 
         # Device resolution. "auto" picks CUDA if available else CPU. Explicit
@@ -843,6 +890,7 @@ class RLModel:
                 act_c=cfg["act_c"],
                 act_cos3=cfg["act_cos3"],
                 act_shared=cfg["act_shared"],
+                cosine_residual=bool(cfg.get("cosine_residual", False)),
             )
 
         # Move net to chosen device BEFORE building the optimizer; AdamW
@@ -952,7 +1000,8 @@ class RLModel:
         n_type_idx: int,
         linked_type_idxs: "list[int] | None" = None,
     ) -> float:
-        """Compute relevance score in [0, 1]. No gradient."""
+        """Compute the relevance score (in [0, 1]; a cosine-residual network
+        scores ``cos(q, n) + residual``). No gradient."""
         entities_t, type_idxs_t, slot_scalars_t = self._build_inputs(
             q_raw, n_raw, linked_raws, n_type_idx,
             linked_type_idxs=linked_type_idxs,
@@ -1758,6 +1807,9 @@ class RLModel:
                 nn.init.ones_(m.weight)
                 nn.init.zeros_(m.bias)
         nn.init.normal_(self._net.type_embs.weight, 0.0, 0.1)
+        if getattr(self._net, "cosine_residual", False):
+            # the kaiming pass above re-randomised the residual head
+            self._net.zero_residual_head()
         n_params = sum(p.numel() for p in self._net.parameters())
         logger.debug(
             "RLModel: fresh %s weights (emb_dim=%d params=%dk)",

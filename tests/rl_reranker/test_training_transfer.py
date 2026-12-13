@@ -57,9 +57,25 @@ def test_extra_holdouts_join_the_project_holdout_and_never_train(data):
         st.make_splits(data, "pa", extra_holdouts=("pd",), dev_project="pd")
 
 
+def test_the_default_split_purges_a_day_before_each_later_split(data):
+    """Item 3 (review 2026-12-11 finding 6): the offline splits leave a gap
+    of DEFAULT_PURGE_HOURS (24 h) before the validation and the time hold-out
+    by default — before, the default was no gap, so a hold-out started with
+    near-copies of the task trained on just before it."""
+    assert st.DEFAULT_PURGE_HOURS == 24.0
+    s = st.make_splits(data, "pa")
+    assert len(s["purged"]) > 0
+    ts = data.q_ts
+    assert ts[s["time_holdout"]].min() - ts[s["train"]].max() >= 24 * 3_600_000
+    if len(s["val"]):
+        assert ts[s["time_holdout"]].min() - ts[s["val"]].max() >= 24 * 3_600_000
+    a = tr.build_parser().parse_args(["lopo", "--data", "x", "--profile", "qwen3", "--out", "o"])
+    assert a.purge_hours == 24.0
+
+
 def test_purge_leaves_a_gap_before_each_later_split(data):
-    plain = st.make_splits(data, "pa")
-    assert "purged" not in plain  # default: no purge, layout unchanged
+    plain = st.make_splits(data, "pa", purge_hours=0)
+    assert "purged" not in plain  # no purge: layout unchanged
     s = st.make_splits(data, "pa", purge_hours=5)
     ts = data.q_ts
     hour = 3_600_000
@@ -86,16 +102,36 @@ def _per_query_spearman(data, scores, qids):
 
 
 def test_cosine_neutral_state_ranks_like_cosine(data):
+    """For the plain v2 network, ``--init cosine`` distils a cosine-like start."""
     q = np.arange(len(data.q_first))
     state = st.cosine_neutral_state(data, q, steps=600, batch_size=128, lr=2e-3, seed=3,
-                                    log=lambda m: None)
-    net = st.new_net(DIM, data.device, 0)
+                                    arch="v2", log=lambda m: None)
+    net = st.new_net(DIM, data.device, 0, "v2")
     net.load_state_dict(state)
     sidx, _, _ = st._split_arrays(data, q)
     rho = _per_query_spearman(data, st.score_samples(data, net, sidx), q)
-    fresh = st.new_net(DIM, data.device, 0)
+    fresh = st.new_net(DIM, data.device, 0, "v2")
     rho_fresh = _per_query_spearman(data, st.score_samples(data, fresh, sidx), q)
-    assert rho > 0.9 > rho_fresh  # distilled: ordered like cosine; a fresh net is not
+    assert rho > 0.9 > rho_fresh  # distilled: ordered like cosine; a fresh v2 net is not
+
+
+def test_a_fresh_default_network_scores_exactly_cosine(data):
+    """Item 3: the default architecture (v2r, cosine residual) starts as
+    EXACT cosine — the owner's "exact-cosine start" — with no distillation;
+    training moves it only where the data supports it."""
+    assert st.DEFAULT_NEW_ARCH == "v2r" and st.TRAIN_ARCHS[0] == "v2r"
+    q = np.arange(len(data.q_first))
+    sidx, _, _ = st._split_arrays(data, q)
+    for seed in (0, 7):
+        fresh = st.new_net(DIM, data.device, seed)
+        assert fresh.cosine_residual is True
+        np.testing.assert_allclose(st.score_samples(data, fresh, sidx),
+                                   st.cosine_scores(data, sidx), atol=1e-6)
+    # the pointwise BCE needs a probability output: refused for v2r, loudly
+    s = st.make_splits(data, "pa", purge_hours=0)
+    with pytest.raises(ValueError, match="pointwise"):
+        st.train_one(data, s, lr=1e-3, epochs=1, loss=st.LossConfig(pointwise=1.0),
+                     log=lambda m: None)
 
 
 def test_load_init_state_round_trips_and_refuses_a_mismatch(data, tmp_path):
@@ -123,7 +159,7 @@ def test_load_init_state_round_trips_and_refuses_a_mismatch(data, tmp_path):
 
 
 def test_warm_start_starts_from_the_given_state(data):
-    s = st.make_splits(data, "pa")
+    s = st.make_splits(data, "pa", purge_hours=0)
     init = st.new_net(DIM, data.device, 99).state_dict()
     run = st.train_one(data, s, lr=1e-12, epochs=1, batch_size=64, init_state=init,
                        log=lambda m: None)
@@ -144,7 +180,7 @@ def test_drop_entities_zeroes_whole_samples_only():
 
 
 def test_l2sp_holds_the_network_at_its_start(data):
-    s = st.make_splits(data, "pa")
+    s = st.make_splits(data, "pa", purge_hours=0)
     init = st.new_net(DIM, data.device, 4).state_dict()
 
     def dist(sd):
@@ -161,10 +197,10 @@ def test_l2sp_holds_the_network_at_its_start(data):
 
 
 def test_select_on_dev_needs_a_dev_split(data):
-    s = st.make_splits(data, "pa")
+    s = st.make_splits(data, "pa", purge_hours=0)
     with pytest.raises(ValueError, match="select_on"):
         st.train_one(data, s, lr=1e-3, epochs=1, select_on="dev", log=lambda m: None)
-    s = st.make_splits(data, "pa", dev_project="pb")
+    s = st.make_splits(data, "pa", dev_project="pb", purge_hours=0)
     run = st.train_one(data, s, lr=1e-3, epochs=2, batch_size=64, select_on="dev",
                        log=lambda m: None)
     best = max(run.history, key=lambda r: r["dev_ndcg10"])
@@ -249,15 +285,17 @@ def test_project_stream_is_time_ordered_and_disjoint(data):
 
 def test_adapt_online_records_each_point_and_starts_at_the_start_state(data):
     stream, test = tr.project_stream(data, "pc", 0.3)
-    start = st.new_net(DIM, data.device, 2).state_dict()
+    # a random v2 start (the v2r default would start at cosine, which a short
+    # synthetic pass need not beat; the replay test covers that start)
+    start = st.new_net(DIM, data.device, 2, "v2").state_dict()
     rows = tr.adapt_online(data, start, stream, test, points=[0.0, 0.5, 1.0], lr=3e-3,
-                           online_batch=4, loss=st.LossConfig())
+                           online_batch=4, loss=st.LossConfig(), arch="v2")
     assert [r["queries_seen"] for r in rows] == [0, round(0.5 * len(stream)), len(stream)]
     assert [r["point"] for r in rows] == [0.0, 0.5, 1.0]  # the report's columns, exact
     # a second project whose stream length does not divide evenly: its 0.5 point is
     # reached after a share that is not 0.5, and must still land in the 50% column
     odd = tr.adapt_online(data, start, stream[:19], test, points=[0.0, 0.5, 1.0], lr=3e-3,
-                          online_batch=4, loss=st.LossConfig())
+                          online_batch=4, loss=st.LossConfig(), arch="v2")
     assert odd[1]["share"] != 0.5
     md = tr.render_adapt_markdown({"profile": "qwen3", "test_share": 0.3, "online_batch": 4,
                                    "results": [{"project": "pc", "base": "b", "lr": 3e-3,
@@ -266,7 +304,7 @@ def test_adapt_online_records_each_point_and_starts_at_the_start_state(data):
                                                 "curve": odd}]})
     assert "| project | base | lr | 0% | 50% | 100% |" in md
     assert all(line.count("|") == 7 for line in md.splitlines() if line.startswith("| p"))
-    net = st.new_net(DIM, data.device, 0)
+    net = st.new_net(DIM, data.device, 0, "v2")
     net.load_state_dict(start)
     m = st.split_metrics(data, net, test)
     assert rows[0]["ndcg"] == pytest.approx(m["ndcg"])
@@ -283,7 +321,7 @@ def test_replay_drives_the_servers_own_learner(tmp_path, monkeypatch):
     from rl_reranker import online_learning as ol
     from rl_reranker.training.export import load_profile_shard
 
-    root = make_synthetic_export(tmp_path / "e", projects=("pa", "pb"), n_q=600)
+    root = make_synthetic_export(tmp_path / "e", projects=("pa", "pb"), n_q=1200)  # enough for the anytime-valid evidence
     shard = load_profile_shard(root, "qwen3")
     calls = {"ingest": 0, "round": 0}
     real_ingest, real_round = ol.ProjectLearner.ingest, ol.ProjectLearner.run_round_now
@@ -302,8 +340,8 @@ def test_replay_drives_the_servers_own_learner(tmp_path, monkeypatch):
                           round_every=8, batch_queries=4, max_steps_per_round=8, lr=3e-3)
     rep = tr.replay_project(shard, "pa", cfg=cfg, device="cpu", log=None)
     # a round every 8 events, then one that scores the tail (none left here)
-    assert calls["ingest"] == 600 and calls["round"] == 600 // 8 + 1
-    assert rep["events_kept"] == 600
+    assert calls["ingest"] == 1200 and calls["round"] == 1200 // 8 + 1
+    assert rep["events_kept"] == 1200
     # the synthetic export stores the target itself as "cos_citation", so its
     # targets are not expected to match here (on a real export: 1.2e-7); what
     # must hold is that the event built from the export goes through the
@@ -317,13 +355,13 @@ def test_replay_drives_the_servers_own_learner(tmp_path, monkeypatch):
     assert np.allclose(q.target, [expected[t] for t in task["cosine_sims"]], atol=1e-6)
     assert rep["queries_to_qualify"] is not None and rep["served_queries"] > 0, (
         rep["final"]["reason"], rep["prequential"], rep["transitions"])
-    assert rep["final"]["counters"]["rounds"] == 600 // 8
+    assert rep["final"]["counters"]["rounds"] == 1200 // 8
     # every kept event is in the learner's record, scored before training
-    assert rep["prequential"]["queries"] == 600 and rep["checks"] >= 1
+    assert rep["prequential"]["queries"] == 1200 and rep["checks"] >= 1
     assert rep["served_cited_queries"] <= rep["served_queries"]
     assert rep["acceptance"] in (True, False)
     md = tr.render_replay_markdown({"profile": "qwen3", "config": cfg.as_dict(), "results": [rep]})
-    assert "| pa (600) |" in md
+    assert "| pa (1200) |" in md
 
 
 def test_replay_cli_overrides_only_the_given_knobs(tmp_path):

@@ -13,8 +13,9 @@ Both step on :func:`batch_loss` over a SAMPLE TABLE — any object with the
 attributes ``profile`` / ``device`` / ``vectors`` (``(V, D)`` float16 tensor)
 and, per sample, ``q_vec`` / ``node_vec`` / ``linked_vec`` (``(N, MAX_LINKED)``,
 ``-1`` = empty) / ``linked_type`` / ``node_type`` (export type codes) /
-``target`` / ``weight`` / ``sample_query`` (long / float tensors on
-``device``). ``shard_trainer.TrainData`` is one; ``online_learning`` builds a
+``target`` (the answer-cosine target) / ``weight`` / ``sample_query`` /
+``literal`` (bool: the node was literally cited) / ``shown`` (bool: the node
+was shown to the agent) (tensors on ``device``). ``shard_trainer.TrainData`` is one; ``online_learning`` builds a
 small one per round from a project's own citation events.
 
 Model inputs are built exactly like ``RLModel._build_inputs`` builds them at
@@ -27,10 +28,36 @@ serving model gives a type it registers on the fly: the mean of the builtin
 rows (:data:`OTHER_TYPE_ROW`, :func:`sync_other_type_row`,
 :func:`sync_dynamic_type_rows`).
 
-The loss (per mini-batch): MSE + 0.5·BCE to the target, plus λ· the pairwise
-target-difference loss over pairs of the SAME query (never across queries: a
-cross-query pair teaches a per-node prior, not a ranking), optionally a
-listwise (ListNet) term.
+The loss (per mini-batch, :class:`LossConfig`), every term WITHIN a query
+(never across queries: a cross-query pair teaches a per-node prior, not a
+ranking). The default since the 2026-12-11 method fix (owner-approved,
+review RL-TRAINING-METHOD-REVIEW-KIMI-2026-12-11 findings 4 and 6):
+
+* **label "usage"** — two label kinds, kept apart:
+
+  - *shown* nodes (``shown``: what the agent was actually given): a literal
+    citation is a positive (label 1), no citation a negative (label 0) —
+    the position-aware part;
+  - *unshown* candidates (retrieved, just below the shown cut): a literal
+    citation is a weaker positive of its own kind (label
+    :attr:`LossConfig.unshown_cited`, 0.5 by default; 0 = shown nodes only).
+    An unshown candidate that was NOT cited gets no label at all — it was
+    never observable, so its missing citation is no evidence against it.
+
+  The samples are the shown nodes plus the cited unshown candidates, of the
+  queries where at least one of them was cited; the target is that label
+  ``+ aux * answer_target`` — the citation decides, the answer-cosine target
+  (``vco_lib.rl_training_targets``) only breaks ties (``aux`` < the smallest
+  positive label). The answer-cosine target alone rewards query-blind
+  centrality (``knowledge/concepts/rl-reranker-target-rewards-centrality-2026-11-12``).
+  Why the unshown kind exists (data 2026-12-11, 510 cited qwen3 retrievals):
+  477 showed only a top-3 hook injection, and only 149 cited a shown node —
+  most citations name a retrieved candidate below the shown cut;
+* **listwise** (ListNet KL over each query's nodes) as the one ranking term.
+
+``label="answer"`` restores the previous training (every candidate, the
+answer-cosine target) for comparison runs; the pointwise MSE + 0.5·BCE and
+the pairwise target-difference terms remain available.
 
 PyTorch is a hard requirement (the serving image and the training venv both
 carry it): a missing torch fails here, at import, with the ImportError that
@@ -173,23 +200,75 @@ def within_query_listwise_loss(pred: Any, target: Any, weight: Any, qid: Any,
     return ((per_q - ent) * qw).sum() / qw.sum().clamp_min(1e-8)
 
 
+#: Training labels: ``usage`` (the default: shown nodes, literal citations
+#: decide, the answer-cosine target breaks ties) and ``answer`` (every
+#: candidate, the answer-cosine target — the pre-2026-12-11 training).
+LABELS: tuple[str, ...] = ("usage", "answer")
+#: Weight of the answer-cosine target inside the usage label: a tie signal
+#: only — below every positive label, so a cited node always outranks an
+#: uncited one.
+DEFAULT_AUX_WEIGHT = 0.1
+#: Label of a literal citation of a retrieved candidate the agent was NOT
+#: shown (a separate, weaker kind than a cited shown node, label 1): it was
+#: retrieved just below the shown cut and named anyway. 0 trains on shown
+#: nodes only.
+DEFAULT_UNSHOWN_CITED_LABEL = 0.5
+
+
 @dataclass(frozen=True)
 class LossConfig:
-    """Weights of the loss terms (all within the same mini-batch).
+    """Weights of the loss terms (all within the same mini-batch) and the label.
 
-    ``pointwise``: MSE + 0.5·BCE to the target (offline_trainer's terms);
+    ``pointwise``: MSE + 0.5·BCE to the target (needs a network whose output
+    is in [0, 1] — not the cosine-residual one);
     ``pair``: the pairwise target-difference loss over pairs of one query;
-    ``listwise``: ListNet KL over each query's nodes at ``list_temp``.
+    ``listwise``: ListNet KL over each query's nodes at ``list_temp``;
+    ``label``: ``usage`` or ``answer`` (:data:`LABELS`); ``aux``: the
+    answer-cosine weight inside the usage label (:data:`DEFAULT_AUX_WEIGHT`);
+    ``unshown_cited``: the label of a cited candidate that was not shown
+    (:data:`DEFAULT_UNSHOWN_CITED_LABEL`; 0 = shown nodes only).
     """
 
-    pointwise: float = 1.0
-    pair: float = 0.5
-    listwise: float = 0.0
+    pointwise: float = 0.0
+    pair: float = 0.0
+    listwise: float = 1.0
     list_temp: float = 0.1
+    label: str = "usage"
+    aux: float = DEFAULT_AUX_WEIGHT
+    unshown_cited: float = DEFAULT_UNSHOWN_CITED_LABEL
 
-    def as_dict(self) -> dict[str, float]:
+    def __post_init__(self) -> None:
+        if self.label not in LABELS:
+            raise ValueError(f"label must be one of {LABELS}, got {self.label!r}")
+        if not 0.0 <= self.unshown_cited <= 1.0:
+            raise ValueError(f"unshown_cited must be in [0, 1], got {self.unshown_cited}")
+        smallest = min([1.0] + ([self.unshown_cited] if self.unshown_cited > 0 else []))
+        if self.label == "usage" and not 0.0 <= self.aux < smallest:
+            raise ValueError(f"aux must be in [0, {smallest}) (a tie signal below every "
+                             f"positive label), got {self.aux}")
+
+    def as_dict(self) -> dict[str, Any]:
         return {"pointwise": self.pointwise, "pair": self.pair,
-                "listwise": self.listwise, "list_temp": self.list_temp}
+                "listwise": self.listwise, "list_temp": self.list_temp,
+                "label": self.label, "aux": self.aux, "unshown_cited": self.unshown_cited}
+
+
+def usage_sample_mask(literal: Any, shown: Any, qid: Any, *,
+                      unshown_cited: bool = True) -> Any:
+    """Samples the usage label trains on (torch bool, per sample): the SHOWN
+    nodes plus — when ``unshown_cited`` — the literally cited candidates
+    that were not shown, of the queries where at least one of those is
+    cited. An unshown candidate that was not cited is never a sample."""
+    labelled = shown | (literal & ~shown) if unshown_cited else shown
+    pos_q = torch.unique(qid[literal & labelled])
+    return labelled & torch.isin(qid, pos_q)
+
+
+def usage_labels(literal: Any, shown: Any, *, unshown_cited: float) -> Any:
+    """The usage label per sample (float): 1 for a cited shown node,
+    ``unshown_cited`` for a cited candidate that was not shown, 0 otherwise."""
+    lit = literal.float()
+    return lit * shown.float() + unshown_cited * lit * (~shown).float()
 
 
 def drop_entities(entities: Any, p: float, *, generator: Any) -> Any:
@@ -222,12 +301,28 @@ def batch_loss(
     adaptation simulation (``transfer``) and the server's per-project online
     learning (``online_learning``) all step on it.
     """
+    if loss.pointwise and getattr(net, "cosine_residual", False):
+        raise ValueError("the pointwise MSE + BCE terms need an output in [0, 1]; the "
+                         "cosine-residual network's output is cos(q, n) + a residual")
     sync_other_type_row(net)
+    if loss.label == "usage":
+        idx = idx[usage_sample_mask(data.literal[idx], data.shown[idx],
+                                    data.sample_query[idx],
+                                    unshown_cited=loss.unshown_cited > 0)]
+        if idx.numel() == 0:
+            # nothing in this batch carries usage evidence: a zero loss that
+            # still has a graph (the caller steps unconditionally)
+            return sum(p.sum() * 0.0 for p in net.parameters())
     e, t, s = build_inputs(data, idx, generator=generator)
     if augment_rotation:
         e = e @ random_rotation(e.shape[-1], device=e.device, generator=generator)
     e = drop_entities(e, entity_dropout, generator=generator)
-    tgt = data.target[idx].unsqueeze(-1)
+    if loss.label == "usage":
+        tgt = (usage_labels(data.literal[idx], data.shown[idx],
+                            unshown_cited=loss.unshown_cited)
+               + loss.aux * data.target[idx]).unsqueeze(-1)
+    else:
+        tgt = data.target[idx].unsqueeze(-1)
     w = data.weight[idx].unsqueeze(-1)
     pred = net(e, t, s)
     qid = data.sample_query[idx]

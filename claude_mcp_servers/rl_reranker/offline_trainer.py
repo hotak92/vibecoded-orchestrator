@@ -69,7 +69,6 @@ import math
 import os
 import random
 import sys
-from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -167,48 +166,12 @@ SOFT_MIN_WINDOW_TOKENS = _resolve_soft_min_window_tokens()
 # (single-writer principle) and never reads a JSONL file. Old JSONL corpora
 # stay on disk for archival; if ever needed they are PORTED to the DB
 # (scripts/migrate_rl_jsonl_to_db.py), not read by training code.
-
-def load_training_events(
-    hub_client: "Any",
-    project_id: str,
-    *,
-    filter_embedding_source: str = "",
-    since_ms: "int | None" = None,
-    until_ms: "int | None" = None,
-) -> list[dict[str, Any]]:
-    """Load trainable RL events for one project from launcher.db via the hub.
-
-    Thin wrapper over :func:`hub_event_loader.load_events_from_hub` — the
-    trainer's single loading entrypoint, so callers don't import the hub module
-    directly. Returns event dicts in the shape ``pair_events`` /
-    ``extract_samples`` consume (the hub's ``payload_json`` is the verbatim v3
-    event). Per-source filter applies to retrieval events only; citations pass
-    through to join by task_id. schema_version<2 events are refused (v3 is the
-    DB-era norm; a v1 event means an unmigrated corpus leaked in).
-
-    Raises ValueError if ``hub_client`` is None or ``project_id`` is empty —
-    both mandatory (the route is per-project and module-token-scoped).
-    """
-    if hub_client is None:
-        raise ValueError(
-            "load_training_events: hub_client is required (the container's "
-            "_HubClient instance). JSONL training was retired in v0.2.11."
-        )
-    if not project_id:
-        raise ValueError(
-            "load_training_events: project_id is required (the hub events "
-            "route is per-project and module-token-scoped). A '_base'/no-header "
-            "request has no project to train; reject upstream."
-        )
-    from .hub_event_loader import load_events_from_hub
-    return load_events_from_hub(
-        hub_client,
-        project_id,
-        filter_embedding_source=filter_embedding_source,
-        since_ms=since_ms,
-        until_ms=until_ms,
-    )
-
+#
+# 2026-12-11 method fix: training reads through
+# ``hub_event_loader.stream_training_queries`` (streamed, memory-bounded, the
+# documented training window), called by :func:`train`. The former wrapper
+# ``load_training_events`` (every parsed row in memory, the newest 10,000 rows
+# of all event types) is superseded by it and gone.
 
 def pair_events(
     events: list[dict[str, Any]],
@@ -218,6 +181,8 @@ def pair_events(
 
     Returns list of ``(retrieval_event, citation_event)`` tuples.
     """
+    from vco_lib.rl_event_types import CITATION, RETRIEVAL
+
     retrievals: dict[str, dict[str, Any]] = {}
     citations: dict[str, dict[str, Any]] = {}
 
@@ -225,9 +190,9 @@ def pair_events(
         tid = ev.get("task_id", "")
         if not tid:
             continue
-        if ev.get("event") == "retrieval":
+        if ev.get("event") == RETRIEVAL:
             retrievals[tid] = ev
-        elif ev.get("event") == "citation":
+        elif ev.get("event") == CITATION:
             citations[tid] = ev
 
     return [
@@ -722,56 +687,6 @@ def _epoch(
 
 
 # ---------------------------------------------------------------------------
-# Statistics helpers (preserved from original)
-# ---------------------------------------------------------------------------
-
-def log_stats(pairs: "list[tuple[dict, dict]]") -> None:
-    """Print dataset statistics before training."""
-    n_pairs = len(pairs)
-    cited_counts: list[int] = []
-    not_cited_counts: list[int] = []
-    has_emb_pairs = 0
-    has_cosine_sims = 0
-    has_stored_cos_features = 0
-
-    for ret_ev, cit_ev in pairs:
-        if ret_ev.get("query_emb"):
-            has_emb_pairs += 1
-        if cit_ev.get("cosine_sims"):
-            has_cosine_sims += 1
-        if any(
-            "cos_qn" in n
-            for n in ret_ev.get("nodes", [])
-        ):
-            has_stored_cos_features += 1
-        cits = cit_ev.get("citations", {})
-        cited_counts.append(sum(1 for v in cits.values() if v is True))
-        not_cited_counts.append(sum(1 for v in cits.values() if v is False))
-
-    total_cited = sum(cited_counts)
-    total_not_cited = sum(not_cited_counts)
-    total = total_cited + total_not_cited
-
-    print(f"Dataset: {n_pairs} matched pairs")
-    print(f"  Pairs with query_emb:        {has_emb_pairs} / {n_pairs}")
-    print(f"  Pairs with cosine_sims:      {has_cosine_sims} / {n_pairs}")
-    print(f"  Pairs with stored cos feats: {has_stored_cos_features} / {n_pairs}")
-    if total:
-        print(
-            f"  Citations: {total_cited} cited, {total_not_cited} not-cited "
-            f"({100*total_cited/total:.1f}% positive)"
-        )
-    else:
-        print("  Citations: none")
-
-    by_type: dict[str, int] = defaultdict(int)
-    for ret_ev, _ in pairs:
-        by_type[ret_ev.get("task_type", "unknown")] += 1
-    if len(by_type) > 1:
-        print("  By task_type:", ", ".join(f"{k}={v}" for k, v in sorted(by_type.items())))
-
-
-# ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
 
@@ -794,25 +709,33 @@ def train(
     until_ms: "int | None" = None,
     seed: "int | None" = None,
     val_share: float = 0.1,
+    max_events: Any = None,
+    min_queries: int = 1,
 ) -> "dict[str, Any]":
     """Train one project's RLModel from its launcher.db events (DB-only),
     with the ONE training objective.
 
-    v0.2.106: the samples are per-query (:func:`queries_from_pairs`, the
-    per-citation policy of :func:`citation_targets`), and every step is
-    ``objective.batch_loss`` over query-grouped mini-batches
-    (``online_learning.fit`` — pairs only WITHIN a query), the loss the
-    server's online rounds and the offline shard trainer use. The pre-v0.2.106
-    path (``_epoch``: pointwise + a pairwise term over every pair of a
-    sample-shuffled batch, i.e. across different queries) no longer trains
-    any served model.
+    v0.2.106: the samples are per-query (the per-citation policy of
+    :func:`citation_targets`), and every step is ``objective.batch_loss``
+    over query-grouped mini-batches (``online_learning.fit`` — pairs only
+    WITHIN a query), the loss the server's online rounds and the offline
+    shard trainer use.
+
+    Events: ``hub_event_loader.stream_training_queries`` — streamed page by
+    page, newest first, within the training window ``max_events`` per event
+    type (``None`` here = the resolved default,
+    ``hub_event_loader.resolve_max_training_events``; before the 2026-12-11
+    method fix this path kept only the newest 10,000 rows of all event
+    types). ``model_state_path`` is loaded with ITS OWN architecture
+    (``rl_model.checkpoint_arch``; a missing file gets ``arch_version``).
 
     Time-ordered split: the newest ``val_share`` of the queries is held out;
-    after each epoch the model's NDCG@10 there is measured
-    (``online_learning.evaluate``) and the best epoch's weights are kept
-    (early stop after ``patience`` epochs without improvement). Knobs default
-    to the online learner's (``online_learning.DEFAULT_CONFIG``: batch of
-    queries, learning rate, seed, loss).
+    after each epoch the model is measured there and the best epoch is kept
+    by the two-legged bar first, NDCG second (``ranking_metrics.selection_key``:
+    an epoch that loses the cited node never beats one that keeps it); early
+    stop after ``patience`` epochs without improvement. Knobs default to the
+    online learner's (``online_learning.DEFAULT_CONFIG``: batch of queries,
+    learning rate, seed, loss — the usage label).
 
     Returns ``{trained: bool, reason, n_events, n_pairs, n_samples, ...}`` —
     ``trained=False`` for no data, so the job never reports a false success.
@@ -824,6 +747,7 @@ def train(
 
     import copy
 
+    from .hub_event_loader import resolve_max_training_events, stream_training_queries
     from .online_learning import (
         DEFAULT_CONFIG,
         VectorStore,
@@ -831,39 +755,42 @@ def train(
         fit,
         score_queries,
     )
-    from .ranking_metrics import nan_mean
+    from .ranking_metrics import nan_mean, selection_key
+    from .rl_model import checkpoint_arch
 
     cfg = DEFAULT_CONFIG
     batch_queries = int(batch_queries or cfg.batch_queries)
     lr = float(lr if lr is not None else cfg.lr)
     seed = int(seed if seed is not None else cfg.seed)
     prof = profile or filter_embedding_source or "qwen3"
+    if hub_client is None:
+        raise ValueError("train: hub_client is required (launcher.db is read through the hub)")
+    if not project_id:
+        raise ValueError("train: project_id is required (the hub events route is per-project)")
+    window = resolve_max_training_events(max_events)
 
     logger.info(
-        "offline_trainer: loading events from hub (project_id=%s, emb_source=%s)",
-        project_id, filter_embedding_source or "<all>",
+        "offline_trainer: streaming events from hub (project_id=%s, emb_source=%s, "
+        "window=%s per event type)",
+        project_id, filter_embedding_source or "<all>", window or "all",
     )
-    events = load_training_events(
-        hub_client,
-        project_id,
-        filter_embedding_source=filter_embedding_source,
-        since_ms=since_ms,
-        until_ms=until_ms,
-    )
-    pairs = pair_events(events)
-    logger.info("offline_trainer: %d events → %d matched pairs", len(events), len(pairs))
-    if not pairs:
-        logger.warning("offline_trainer: no paired samples, nothing to train")
-        return {"trained": False, "reason": "no_pairs",
-                "n_events": len(events), "n_pairs": 0, "n_samples": 0}
-
     store = VectorStore(emb_dim)
-    queries = queries_from_pairs(pairs, store, profile=prof)
-    queries.sort(key=lambda q: q.ts_ms)  # stable: equal stamps keep pair order
+    queries, stats = stream_training_queries(
+        hub_client, project_id, store=store, profile=prof,
+        filter_embedding_source=filter_embedding_source,
+        since_ms=since_ms, until_ms=until_ms, max_events=window,
+    )
+    n_events = int(stats.get("citation_rows", 0)) + int(stats.get("retrieval_rows", 0))
+    logger.info("offline_trainer: %d events → %d queries (%s)", n_events, len(queries), stats)
     if not queries:
-        logger.warning("offline_trainer: no pairs with a usable query + node vectors")
-        return {"trained": False, "reason": "no_samples",
-                "n_events": len(events), "n_pairs": len(pairs), "n_samples": 0}
+        logger.warning("offline_trainer: no paired query with usable vectors, nothing to train")
+        return {"trained": False, "reason": "no_pairs", "n_events": n_events,
+                "n_pairs": 0, "n_samples": 0, "load": stats}
+    if len(queries) < int(min_queries):
+        logger.warning("offline_trainer: %d queries < the minimum %d, nothing trained",
+                       len(queries), min_queries)
+        return {"trained": False, "reason": "too_few_queries", "n_events": n_events,
+                "n_pairs": len(queries), "n_samples": len(queries), "load": stats}
 
     n_val = int(len(queries) * val_share) if len(queries) >= 10 else 0
     train_q = queries[: len(queries) - n_val]
@@ -872,16 +799,21 @@ def train(
                 len(queries), len(train_q), len(val_q))
 
     rl_model = RLModel.load_or_create(
-        model_state_path, emb_dim=emb_dim, arch_version=arch_version, device=device,
+        model_state_path, emb_dim=emb_dim,
+        arch_version=checkpoint_arch(Path(model_state_path).with_suffix(".pt"), arch_version),
+        device=device,
     )
     logger.info("offline_trainer: training on device=%s", rl_model.device)
     val_tbl = (build_table(val_q, store, profile=prof, device=torch.device(rl_model.device))
                if val_q else None)
 
-    def val_ndcg() -> float:
+    def val_ndcg() -> "tuple[float, tuple[int, int, float]]":
+        """(NDCG@10, the selection key) of the model on the validation split."""
         if val_tbl is None:
-            return float("nan")
-        return nan_mean(score_queries(rl_model._net, val_tbl, cfg.k)[0].ndcg)
+            return float("nan"), (0, 0, float("-inf"))
+        m, c, _s = score_queries(rl_model._net, val_tbl, cfg.k)
+        nd = nan_mean(m.ndcg)
+        return nd, selection_key(nd, nan_mean(c.ndcg), nan_mean(m.mrr), nan_mean(c.mrr))
 
     pt_path = model_state_path.with_suffix(".pt")
     run_log_path = pt_path.with_name(pt_path.stem + "_train_log.json")
@@ -893,8 +825,8 @@ def train(
             pass
 
     run_start = datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
-    start_ndcg = val_ndcg()
-    best_ndcg = start_ndcg
+    start_ndcg, start_key = val_ndcg()
+    best_ndcg, best_key = start_ndcg, start_key
     best_state = None
     since_best = 0
     epochs_done = 0
@@ -905,13 +837,15 @@ def train(
                      batch_queries=batch_queries, lr=lr, seed=seed + epoch,
                      shuffle=shuffle, loss=cfg.loss)
         epochs_done += 1
-        cur = val_ndcg()
-        logger.info("offline_trainer: epoch %d/%d  val NDCG@10=%.4f (start %.4f)",
-                    epoch + 1, epochs, cur, start_ndcg)
+        cur, cur_key = val_ndcg()
+        logger.info("offline_trainer: epoch %d/%d  val NDCG@10=%.4f (start %.4f), bar "
+                    "met=%d, cited MRR kept=%d", epoch + 1, epochs, cur, start_ndcg,
+                    cur_key[0], cur_key[1])
         if val_tbl is None:
             continue
-        if math.isnan(best_ndcg) or cur > best_ndcg + 1e-6:
-            best_ndcg = cur
+        if cur_key[:2] > best_key[:2] or (cur_key[:2] == best_key[:2]
+                                          and cur_key[2] > best_key[2] + 1e-6):
+            best_ndcg, best_key = cur, cur_key
             best_state = copy.deepcopy(rl_model._net.state_dict())
             since_best = 0
         else:
@@ -933,10 +867,13 @@ def train(
         "steps": steps,
         "val_ndcg_start": None if math.isnan(start_ndcg) else round(start_ndcg, 5),
         "val_ndcg_best": None if math.isnan(best_ndcg) else round(best_ndcg, 5),
+        "val_bar_met": bool(best_key[0]),
+        "val_cited_mrr_kept": bool(best_key[1]),
         "early_stopped": early_stopped,
         "n_queries": len(queries),
         "n_train": len(train_q),
         "n_val": len(val_q),
+        "window_per_event_type": window,
     })
     try:
         run_log_path.write_text(json.dumps(training_history, indent=2), encoding="utf-8")
@@ -944,9 +881,9 @@ def train(
         logger.warning("offline_trainer: training log write failed: %s", exc)
 
     return {"trained": steps > 0, "reason": "ok" if steps > 0 else "no_steps",
-            "n_events": len(events), "n_pairs": len(pairs), "n_samples": len(queries),
+            "n_events": n_events, "n_pairs": len(queries), "n_samples": len(queries),
             "n_queries": len(queries), "epochs": epochs_done, "steps": steps,
-            "val_ndcg": None if math.isnan(best_ndcg) else best_ndcg}
+            "val_ndcg": None if math.isnan(best_ndcg) else best_ndcg, "load": stats}
 
 
 # ---------------------------------------------------------------------------
@@ -1010,6 +947,86 @@ def compute_rewards(
 # objective over :func:`queries_from_pairs` (``online_learning.fit``).
 
 
+class CompactCitation(tuple):
+    """What training keeps of one citation event: the per-citation policy's
+    decision (:func:`citation_targets`) and the literally cited titles —
+    nothing else. ``(titles, targets, weight, literal)``: ``titles`` a tuple
+    of interned title strings, ``targets`` their float32 targets in the same
+    order, ``weight`` the sample weight, ``literal`` the interned titles the
+    answer names.
+
+    A citation event as logged also carries the answer's chunk embeddings
+    (``answer_chunk_embs``: several full-width vectors, decoded to Python
+    float lists, about 32 KB per 1024-dim chunk) and the answer text; none
+    of it is read past :func:`citation_targets`, and keeping the whole event
+    per task made the streamed training window cost gigabytes (round-3
+    review B4-H1). This holds about 1 KB for a 30-candidate citation.
+    """
+
+    __slots__ = ()
+
+    def __new__(cls, titles: "tuple[str, ...]", targets: "np.ndarray", weight: float,
+                literal: "frozenset[str]") -> "CompactCitation":
+        return tuple.__new__(cls, (titles, targets, float(weight), literal))
+
+    @property
+    def titles(self) -> "tuple[str, ...]":
+        return self[0]
+
+    @property
+    def targets(self) -> "np.ndarray":
+        return self[1]
+
+    @property
+    def weight(self) -> float:
+        return self[2]
+
+    @property
+    def literal(self) -> "frozenset[str]":
+        return self[3]
+
+    def target_map(self) -> "dict[str, float]":
+        return dict(zip(self.titles, (float(v) for v in self.targets)))
+
+    def approx_bytes(self) -> int:
+        """Retained size (the tuple, its arrays and containers; the interned
+        title strings are shared across citations and not counted)."""
+        return (sys.getsizeof(self) + sys.getsizeof(self.titles) + self.targets.nbytes + 112
+                + sys.getsizeof(self.literal))
+
+
+def compact_citation(cit_ev: "dict[str, Any]") -> "CompactCitation | None":
+    """The training view of one citation event (:class:`CompactCitation`),
+    or ``None`` when the per-citation policy discards it
+    (:func:`citation_targets`). The one reduction both training readers use
+    (:func:`queries_from_pairs`, ``hub_event_loader.stream_training_queries``)."""
+    decided = citation_targets(cit_ev)
+    if decided is None:
+        return None
+    targets, weight = decided
+    titles = tuple(sys.intern(str(t)) for t in targets)
+    literal = frozenset(sys.intern(str(t)) for t, v in (cit_ev.get("literal_cited") or {}).items()
+                        if v)
+    return CompactCitation(titles, np.asarray([targets[t] for t in targets], dtype=np.float32),
+                           weight, literal)
+
+
+def query_from_citation(ret_ev: "dict[str, Any]", cit: CompactCitation, store: Any, *,
+                        profile: str) -> Any:
+    """One logged retrieval with its compact citation -> the trainer's
+    per-query sample (``online_learning.LabelledQuery``, vectors in
+    ``store``), or ``None`` without a usable query or node. The sample layout
+    is the online path's own (``online_learning.labelled_query``: last node
+    per title, linked slots packed, type codes, the profile's linked-slot
+    mask)."""
+    from .online_learning import labelled_query
+
+    q, _why = labelled_query(retrieval_task(ret_ev, {t: True for t in cit.literal}),
+                             store, profile=profile, ts_ms=int(ret_ev.get("ts_ms") or 0),
+                             targets=cit.target_map(), weight=cit.weight)
+    return q
+
+
 def queries_from_pairs(
     pairs: "list[tuple[dict, dict]]",
     store: Any,
@@ -1020,35 +1037,41 @@ def queries_from_pairs(
     (``online_learning.LabelledQuery``, vectors in ``store``).
 
     The per-citation policy is :func:`citation_targets` (targets, soft-label
-    discard / weight, the binary-citation fallback); the sample layout is the
-    online path's own (``online_learning.labelled_query``: last node per
-    title, linked slots packed, type codes, the profile's linked-slot mask).
+    discard / weight, the binary-citation fallback) through
+    :func:`compact_citation`; the sample is :func:`query_from_citation`.
     Pairs without a usable query or node are skipped.
     """
-    from .online_learning import labelled_query
-
     out: list[Any] = []
     for ret_ev, cit_ev in pairs:
-        decided = citation_targets(cit_ev)
-        if decided is None:
+        cit = compact_citation(cit_ev)
+        if cit is None:
             continue
-        targets, weight = decided
-        task = {
-            "nodes_packed": [
-                {"title": n.get("title", ""), "node_type": n.get("node_type"),
-                 "n_emb": n.get("emb"), "linked_embs": n.get("linked_embs") or [],
-                 "linked_type_names": n.get("linked_type_names") or n.get("link_types") or []}
-                for n in (ret_ev.get("nodes") or []) if isinstance(n, dict) and n.get("emb")
-            ],
-            "query_emb": ret_ev.get("query_emb"),
-            "literal_cited": cit_ev.get("literal_cited") or {},
-        }
-        q, _why = labelled_query(task, store, profile=profile,
-                                 ts_ms=int(ret_ev.get("ts_ms") or 0),
-                                 targets=targets, weight=weight)
+        q = query_from_citation(ret_ev, cit, store, profile=profile)
         if q is not None:
             out.append(q)
     return out
+
+
+def retrieval_task(ret_ev: "dict[str, Any]", literal_cited: "dict[str, Any]") -> "dict[str, Any]":
+    """A logged retrieval event as the ``/rl_update`` task block
+    ``online_learning.labelled_query`` reads: the nodes with a vector, in
+    search order, with what tells which were SHOWN (``shown_rank``, else the
+    ``tier`` index gate — ``online_learning.shown_flags``), the query vector
+    and the literal citations. The one home of this mapping
+    (:func:`queries_from_pairs` and ``hub_event_loader.stream_training_queries``)."""
+    nodes = []
+    for n in ret_ev.get("nodes") or []:
+        if not (isinstance(n, dict) and n.get("emb")):
+            continue
+        rec = {"title": n.get("title", ""), "node_type": n.get("node_type"),
+               "n_emb": n.get("emb"), "linked_embs": n.get("linked_embs") or [],
+               "linked_type_names": n.get("linked_type_names") or n.get("link_types") or []}
+        for key in ("shown_rank", "tier"):
+            if key in n:
+                rec[key] = n[key]
+        nodes.append(rec)
+    return {"nodes_packed": nodes, "query_emb": ret_ev.get("query_emb"),
+            "literal_cited": literal_cited}
 
 
 # ---------------------------------------------------------------------------
@@ -1096,11 +1119,17 @@ def build_parser() -> argparse.ArgumentParser:
                         "embedding_source=qwen3 events). Empty = legacy "
                         "single-network mode.")
     p.add_argument("--min-pairs", type=int, default=1,
-                   help="Abort if fewer than N matched pairs found")
+                   help="Abort (train nothing) if fewer than N queries pair up")
+    p.add_argument("--max-events", type=str, default=None,
+                   help="Training window: the newest N events of each type (retrieval, "
+                        "citation) per project, or 'all'. Default: $RL_TRAINING_MAX_EVENTS, "
+                        "else hub_event_loader.DEFAULT_MAX_TRAINING_EVENTS. Streamed, so "
+                        "memory stays bounded.")
     p.add_argument("--emb-dim", type=int, default=1024)
-    p.add_argument("--arch-version", type=str, default="v2", choices=["v1", "v2"],
-                   help="RLModel architecture version. v2 (default) = transformer "
-                        "tail; v1 = legacy MLP snapshot in rl_model_v1.py")
+    p.add_argument("--arch-version", type=str, default="v2r", choices=["v1", "v2", "v2r"],
+                   help="Architecture of a NEW model (an existing --model-state keeps its "
+                        "own): v2r (default) = transformer tail + cosine residual, starts "
+                        "as exact cosine; v2 = transformer tail; v1 = legacy MLP snapshot")
     p.add_argument("--device", type=str, default="auto",
                    help="Device for training: 'auto' (CUDA if available, else CPU), "
                         "'cuda', 'cuda:N', 'cpu'. Invalid values fall back to CPU.")
@@ -1149,26 +1178,12 @@ def main(argv: "list[str] | None" = None) -> int:
         print(f"  filter: embedding_source={args.filter_embedding_source}")
 
     try:
-        # Quick stats before training (same source as the train() call below).
-        events = load_training_events(
-            hub_client,
-            args.project_id,
-            filter_embedding_source=args.filter_embedding_source,
-            since_ms=args.since_ms,
-            until_ms=args.until_ms,
-        )
-        pairs = pair_events(events)
-        print(f"Found {len(events)} events → {len(pairs)} matched pairs.")
+        from .hub_event_loader import resolve_max_training_events
 
-        if len(pairs) < args.min_pairs:
-            print(f"Too few pairs: {len(pairs)} < --min-pairs {args.min_pairs}. Aborting.")
-            return 1
-
-        log_stats(pairs)
-
-        print(f"\nTraining for up to {args.epochs} epoch(s) "
-              f"(patience={args.patience}, objective.batch_loss)...")
-        train(
+        window = resolve_max_training_events(args.max_events)
+        print(f"Training for up to {args.epochs} epoch(s) (patience={args.patience}, "
+              f"objective.batch_loss, window {window or 'all'} events per type)...")
+        result = train(
             model_state_path=args.model_state,
             hub_client=hub_client,
             project_id=args.project_id,
@@ -1183,7 +1198,16 @@ def main(argv: "list[str] | None" = None) -> int:
             device=args.device,
             since_ms=args.since_ms,
             until_ms=args.until_ms,
+            max_events=window if window is not None else 0,
+            min_queries=args.min_pairs,
         )
+        print(f"Read {result.get('n_events', 0)} events → {result.get('n_queries', 0)} "
+              f"queries; {result.get('reason')}.")
+        if not result.get("trained"):
+            return 1
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 1
     finally:
         # Close the hub client's aiohttp session.
         try:
