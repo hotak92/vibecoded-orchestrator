@@ -1442,34 +1442,49 @@ def check_command(cmd: str, _depth: int = 0, shell: str = "bash") -> tuple[bool,
     return False, _with_delete_handoff(cmd, shell, reason)
 
 
-#: The refusals of a DELETE that end with the hand-off to the user (owner
-#: ruling 2026-12-13), by the tag the reason starts with: ``False`` = refused
-#: outright, ``True`` = the confirm-once refusal (hand-off after a refused
-#: retry). The text lives in ONE home, ``vco_lib.rm_guard.user_handoff``.
-_DELETE_HANDOFF_TAGS: dict[str, bool] = {
-    "[rm_root]": False,
-    "[ps_remove_root]": False,
-    "[rm_confirm]": True,
+#: How a refused DELETE ends, by the tag its reason starts with (owner
+#: ruling 2026-12-13, narrowed by review R4-H1). The texts live in ONE
+#: home, ``vco_lib.rm_guard``:
+#:
+#: * ``"never"`` -- the target is never deleted by an agent: the structural
+#:   HARD tier and the flat text backstop (``[rm_root]``) and the PowerShell
+#:   drive / Windows / Users / profile roots (``[ps_remove_root]``). The
+#:   message ends with ``never_delete_note()`` and carries NO command: a
+#:   printed command is shipped code, and these are never handed on.
+#: * ``"after_retry"`` -- the confirm-once refusal of a deeper path
+#:   (``[rm_confirm]``): the identical retry first, then, if that retry is
+#:   refused too, ``user_handoff()`` with the exact command for the user.
+_DELETE_ENDINGS: dict[str, str] = {
+    "[rm_root]": "never",
+    "[ps_remove_root]": "never",
+    "[rm_confirm]": "after_retry",
 }
 
 
 def _with_delete_handoff(cmd: str, shell: str, reason: str) -> str:
-    """``reason`` plus the hand-off line when it refuses a delete. Applied
-    once, at the top level, so the line quotes the command the agent ran
-    (never an inner ``bash -c`` payload)."""
-    after_retry = next((v for tag, v in _DELETE_HANDOFF_TAGS.items()
-                        if reason.startswith(tag)), None)
-    if after_retry is None:
+    """``reason`` plus the closing line of a refused delete (see
+    :data:`_DELETE_ENDINGS`). Applied once, at the top level, so a hand-off
+    quotes the command the agent ran (never an inner ``bash -c`` payload),
+    and an inner never-delete target (``bash -c 'rm -rf ~'``) gets no
+    command at all."""
+    ending = next((v for tag, v in _DELETE_ENDINGS.items()
+                   if reason.startswith(tag)), None)
+    if ending is None:
         return reason
     try:
-        from vco_lib.rm_guard import user_handoff
+        from vco_lib.rm_guard import never_delete_note, user_handoff
     except ImportError as exc:
-        return (f"{reason}\n[rm_guard] The hand-off text could not load "
-                f"(import vco_lib.rm_guard failed: {exc}). This is a broken VCO "
-                "install: re-run the orchestrator's install / update. Do not "
-                "work around this refusal; if the deletion is really needed, "
-                "ask the user to run the exact command in their own terminal.")
-    return f"{reason}\n{user_handoff(cmd, shell, after_retry=after_retry)}"
+        # Only the never-delete tags reach here (``[rm_confirm]`` needs
+        # vco_lib to be produced at all), so the fallback hands nothing on.
+        return (f"{reason}\n[rm_guard] The rest of this message could not "
+                f"load (import vco_lib.rm_guard failed: {exc}). This is a "
+                "broken VCO install: re-run the orchestrator's install / "
+                "update. Do not work around this refusal, and do not write a "
+                "delete command for the user: tell them in words what you "
+                "wanted to remove and why.")
+    if ending == "never":
+        return f"{reason}\n{never_delete_note()}"
+    return f"{reason}\n{user_handoff(cmd, shell, after_retry=True)}"
 
 
 def _check_command(cmd: str, _depth: int, shell: str,

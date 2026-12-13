@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **A delete the agent is not allowed to run is now handed to you, not dropped.** When VCO's security check refuses a delete (the home folder, `/`, a system folder, or a Windows drive root or home folder through PowerShell), its message now ends by telling the agent not to work around it, and — if the delete is really needed — to give you the exact command to run in your own terminal, with one line on what it deletes and why that is safe. A recursive delete inside your home folder still asks the agent to retry the same command once to confirm; if that retry is refused too, by VCO or by Claude Code's own permission prompt, the same hand-off applies. Before, an agent could leave the delete silently undone or try it again in other forms. The shipped `CLAUDE.md` says the same for coordinators: when a lane cannot delete something and the coordinator's own attempt is refused as well, the coordinator asks you to run the command.
+- **A refused delete is no longer silently dropped or retried in another form.** When VCO's security check refuses a delete, its message now ends by telling the agent not to work around it (no other tool, agent or session, no rewritten or renamed command). A recursive delete inside your home folder still asks the agent to retry the same command once to confirm; if that retry is refused too, by VCO or by Claude Code's own permission prompt, the agent gives you the exact command to run in your own terminal, with one line on what it deletes and why that is safe. The home folder itself, `/`, a system folder, or a Windows drive root or home folder are never deleted by an agent, and the agent does not hand you a command for them either: it names the deeper path it meant, or tells you in words what it wanted removed and why. The shipped `CLAUDE.md` says the same for coordinators: when a lane cannot delete something and the coordinator's own attempt is refused as well, the coordinator asks you to run the command.
 
 - **Every project's `CLAUDE.md` now explains how to use VCO secrets.** Agents are told that a key added in the launcher lives in the keychain and is resolved through `vct_secrets_resolve.sh` or `vco_lib.agent_secrets`, while `vct` reads only the file store — so `vct list` not showing a launcher-added key is expected — and what the resolver's exit codes 3, 6 and 7 mean. The section is written once and shared with the orchestrator root's own `CLAUDE.md`; it reaches existing projects on the next bundle update.
 
@@ -48,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removes the entries and Enable re-indexes them.
 
 ### Fixed
+
+- **Every row of `.claude/logs/security_events.jsonl` is valid JSON.** The pre-tool-use hook wrote the refusal message and the command preview into that log unescaped (Bash) or with only `\` and `"` escaped (PowerShell), so a message with a newline, a tab or another control character — every refused delete has one — split the row. Both hooks now build each row through one helper (`_lib/json-escape.sh`, `_lib/json-escape.ps1`).
 
 - **Ollama health now means “can embed”, not merely “is running”.** A bounded real embedding probe
   detects a crashed or wedged model runner, a missing or busy model, and an NVIDIA driver/library

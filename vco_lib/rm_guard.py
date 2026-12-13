@@ -415,13 +415,25 @@ def confirm_message(targets: List[str], note: str = "") -> str:
 #: referred to as "the command you just ran" (the agent still has it).
 HANDOFF_MAX_CHARS = 2000
 
+#: The shared "no workaround" clause of both lines below.
+_NO_WORKAROUND = ("no other tool, agent or session, no rewritten, split or "
+                  "renamed command")
+
 
 def user_handoff(cmd: str, shell: str = "bash", after_retry: bool = False) -> str:
-    """The hand-off line appended to every refused delete (owner ruling
-    2026-12-13): a refused delete is never retried in another form, through
-    another tool, agent or session, or by renaming; when it is really
-    needed, the USER runs it. The agent gives the user the exact command,
-    literally, plus one line on what it deletes and why that is safe.
+    """The hand-off line of a refused delete whose target an agent MAY
+    delete (owner ruling 2026-12-13): the confirm-once refusal of a deeper
+    path. Such a delete is never retried in another form, through another
+    tool, agent or session, or by renaming; when it is really needed and
+    the sanctioned retry is refused too, the USER runs it. The agent gives
+    the user the exact command, literally, plus one line on what it deletes
+    and why that is safe.
+
+    Never used for a never-delete target (the home directory itself,
+    ``/home``, ``/``, a system directory, a drive root or profile root):
+    those get :func:`never_delete_note`, which prints NO command — a printed
+    command is shipped code, and the guard's own position is that an agent
+    never deletes those (review R4-H1).
 
     ``after_retry`` is the confirm-once variant: the identical retry is the
     sanctioned path, and the hand-off applies when that retry is refused
@@ -438,11 +450,30 @@ def user_handoff(cmd: str, shell: str = "bash", after_retry: bool = False) -> st
     lead = ("If that retry is refused as well (by this check or by Claude "
             "Code's permission system), do not work around it"
             if after_retry else "Do not work around this refusal")
-    return ("%s: no other tool, agent or session, no rewritten, split or "
-            "renamed command. If the deletion is really needed, stop and hand "
+    return ("%s: %s. If the deletion is really needed, stop and hand "
             "it to the user: ask them to run, in %s, %sand tell them in one "
             "line what it deletes and why that is safe."
-            % (lead, terminal, command))
+            % (lead, _NO_WORKAROUND, terminal, command))
+
+
+def never_delete_note() -> str:
+    """The closing line of a refusal whose target is NEVER deleted by an
+    agent — the HARD tier of :func:`classify_target` (via
+    :func:`hard_message`), the scanner's flat ``rm_root`` text backstop and
+    the PowerShell ``ps_remove_root`` rule (a drive root, the Windows or
+    Users folder, the profile root). It carries NO command: an agent does
+    not delete these targets, and it does not hand their deletion to the
+    user either (review R4-H1). It asks for the deeper path the agent
+    meant, or for the intent in words, so the user decides."""
+    return ("This target is never deleted by an agent, and its deletion is "
+            "not handed to the user as a command either. Do not work around "
+            "this refusal (%s) and do not write a delete command for the "
+            "user. If you meant a deeper path, name that path and delete it "
+            "instead. If you really meant this target, stop and tell the user "
+            "in words what you wanted to remove and why; the decision is "
+            "theirs. If the command only mentions such a delete as text (a "
+            "commit message, a note), put that text in a file instead."
+            % _NO_WORKAROUND)
 
 
 # ═══════════════════════════════════════════════════════════════════════

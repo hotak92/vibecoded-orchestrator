@@ -77,6 +77,11 @@ function Get-PtuBudgetS {
 # full payload for the security + Build-Anchor branches.
 
 . "$PSScriptRoot/_lib/stderr-cap.ps1"
+# Every security_events.jsonl row is built by ConvertTo-VcoJsonLine (review
+# R4-L6: a newline or control character in a refusal or a command preview
+# broke the row). MUST MATCH pre-tool-use.sh, which escapes every value
+# through _lib/json-escape.sh.
+. "$PSScriptRoot/_lib/json-escape.ps1"
 # Source emit-context.ps1 ONLY if the file exists. If the helper is
 # missing (partial install or just-after-clone before _lib/ is fully
 # populated), the hook still runs its other branches (logging,
@@ -212,8 +217,12 @@ New-Item -ItemType Directory -Force -Path $BackupDir -ErrorAction SilentlyContin
 # writes. MUST MATCH pre-tool-use.sh's `date -u +%Y-%m-%dT%H:%M:%SZ`.
 $ts = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", [Globalization.CultureInfo]::InvariantCulture)
 
-function Write-SecurityLine([string]$json) {
-    try { Add-Content -Path $SecurityLog -Value $json -ErrorAction Stop } catch { }
+# One row of security_events.jsonl from an [ordered] set of fields (the
+# timestamp is added first). The ONE writer of that file in this hook.
+function Write-SecurityEvent([System.Collections.IDictionary]$fields) {
+    $row = [ordered]@{ timestamp = $ts }
+    foreach ($k in $fields.Keys) { $row[$k] = $fields[$k] }
+    try { Add-Content -Path $SecurityLog -Value (ConvertTo-VcoJsonLine $row) -ErrorAction Stop } catch { }
 }
 
 # === 0. INCOMPLETE-RUN WARNING (v0.2.104) ===================================
@@ -333,7 +342,7 @@ if ($script:PtuMarker) {
             $priorTools.Add($t)
             try { [IO.File]::AppendAllText($script:PtuMarker, "$t`n") } catch { }
         }
-        Write-SecurityLine ("{{""timestamp"":""{0}"",""event"":""pre_tool_use_incomplete"",""tools"":""{1}"",""session_key"":""{2}"",""age_ms"":{3},""reason"":""{4}""}}" -f $ts, ($tools -join ' '), $ptuKey, $ageMs, $why)
+        Write-SecurityEvent ([ordered]@{ event = "pre_tool_use_incomplete"; tools = ($tools -join ' '); session_key = $ptuKey; age_ms = [long]$ageMs; reason = $why })
     }
     if ($priorTools.Count -gt 0) {
         $script:PtuPriorMsg = "[VCO safety check incomplete] VCO's pre-tool-use safety check did not finish for $($priorTools.Count) earlier tool call(s) in this session ($($priorTools -join ', ')): it timed out or crashed, so its checks (Build Anchor, SSRF guard, shell-injection scan) did not apply to those calls. If one of them wrote or ran something risky, review it."
@@ -423,7 +432,7 @@ try {
         } catch { }
         try { Remove-Item -LiteralPath $g -Force -ErrorAction Stop } catch { continue }   # the delete is the claim
         $gToolText = if ($gTools.Count -gt 0) { $gTools -join ' ' } else { 'unknown' }
-        Write-SecurityLine ("{{""timestamp"":""{0}"",""event"":""pre_tool_use_incomplete"",""tools"":""{1}"",""session_key"":""{2}"",""age_ms"":{3},""reason"":""session_ended""}}" -f $ts, $gToolText, $gKey, $gAge)
+        Write-SecurityEvent ([ordered]@{ event = "pre_tool_use_incomplete"; tools = $gToolText; session_key = $gKey; age_ms = [long]$gAge; reason = "session_ended" })
     }
     # Backstop (MUST MATCH the .sh find): a ptu_inflight_* file untouched
     # for two days that the loop could not parse is removed silently.
@@ -489,7 +498,7 @@ if ($ToolName -eq "WebFetch") {
         # Non-WebFetch tools are unaffected (this branch is WebFetch-only).
         [Console]::Error.WriteLine("SSRF guard: the WebFetch payload's 'url' field could not be extracted (malformed payload or a parser error), so the call cannot be checked and is blocked.")
         [Console]::Error.WriteLine("   Retry; if it persists this is a broken VCO install - re-run the orchestrator's update (``python install.py --update`` in the orchestrator root, or the launcher's Update).")
-        Write-SecurityLine "{""timestamp"":""$ts"",""event"":""ssrf_blocked"",""url"":"""",""reason"":""url_extraction_failed""}"
+        Write-SecurityEvent ([ordered]@{ event = "ssrf_blocked"; url = ""; reason = "url_extraction_failed" })
         Exit-PtuHook 2
     }
     if ($url) {
@@ -533,8 +542,7 @@ if ($ToolName -eq "WebFetch") {
             } else {
                 [Console]::Error.WriteLine("SSRF guard: '$url' was blocked because $ssrfWhy.")
             }
-            $urlEsc = $url -replace '\\', '\\\\' -replace '"', '\"'
-            Write-SecurityLine "{""timestamp"":""$ts"",""event"":""ssrf_blocked"",""url"":""$urlEsc""}"
+            Write-SecurityEvent ([ordered]@{ event = "ssrf_blocked"; url = "$url" })
             Exit-PtuHook 2
         }
     }
@@ -639,8 +647,8 @@ if ($ToolName -eq "Bash" -or $ToolName -eq "PowerShell") {
         [Console]::Error.WriteLine("   Blocked command preview: $preview")
         [Console]::Error.WriteLine("   This check reads the whole command text. Only a plain heredoc file write (cat > file <<'EOF', tee file <<'EOF') or a plain python edit script (python3 - <<'EOF'), with a quoted delimiter and nothing else in the command, has its body exempted.")
         [Console]::Error.WriteLine("   To write a file whose content mentions this text, use the Write tool or such a heredoc. If the command is intentional, run it manually in a terminal.")
-        $previewEsc = ($preview -replace '\\', '\\\\' -replace '"', '\"')
-        Write-SecurityLine "{""timestamp"":""$ts"",""event"":""shell_injection_blocked"",""pattern"":""$injection"",""cmd_preview"":""$previewEsc""}"
+        $logPreview = if ($cmd.Length -gt 80) { $cmd.Substring(0, 80) } else { $cmd }   # MUST MATCH the .sh ${CMD:0:80}
+        Write-SecurityEvent ([ordered]@{ event = "shell_injection_blocked"; pattern = "$injection"; cmd_preview = "$logPreview" })
         Exit-PtuHook 2
     }
 
@@ -669,7 +677,7 @@ if ($ToolName -eq "Bash" -or $ToolName -eq "PowerShell") {
                 # MUST MATCH pre-tool-use.sh's message.
                 [Console]::Error.WriteLine("$ToolName security check: this command is $cmdBytes bytes, over the 1 MiB limit, and was too large to check in time.")
                 [Console]::Error.WriteLine("   Write large content with the Write tool, or split the command into smaller ones.")
-                Write-SecurityLine "{""timestamp"":""$ts"",""event"":""bash_security_too_large_unchecked"",""bytes"":$cmdBytes}"
+                Write-SecurityEvent ([ordered]@{ event = "bash_security_too_large_unchecked"; bytes = [long]$cmdBytes })
                 Exit-PtuHook 2
             }
         }
@@ -681,10 +689,8 @@ if ($ToolName -eq "Bash" -or $ToolName -eq "PowerShell") {
             [Console]::Error.WriteLine("$ToolName security scanner blocked this command:")
             [Console]::Error.WriteLine("   $secOut")
             $detail = if ("$secOut".Length -gt 200) { "$secOut".Substring(0,200) } else { "$secOut" }
-            $detailEsc = $detail -replace '\\', '\\\\' -replace '"', '\"'
             $cmdPreview = if ($cmd.Length -gt 80) { $cmd.Substring(0,80) } else { $cmd }
-            $cmdPreviewEsc = $cmdPreview -replace '\\', '\\\\' -replace '"', '\"'
-            Write-SecurityLine "{""timestamp"":""$ts"",""event"":""bash_security_blocked"",""detail"":""$detailEsc"",""cmd_preview"":""$cmdPreviewEsc""}"
+            Write-SecurityEvent ([ordered]@{ event = "bash_security_blocked"; detail = "$detail"; cmd_preview = "$cmdPreview" })
             Exit-PtuHook 2
         }
     }
@@ -830,8 +836,7 @@ if ($ToolName -eq "Write" -or $ToolName -eq "Edit") {
                     # "hook error: No stderr output".
                     [Console]::Error.WriteLine("Build Anchor Protocol: '$bn' has not been Read this session.")
                     [Console]::Error.WriteLine("    Use the Read tool on this file before overwriting it with Write.")
-                    $fpEsc = $filePath -replace '\\', '\\\\' -replace '"', '\"'
-                    Write-SecurityLine "{""timestamp"":""$ts"",""event"":""anchor_blocked"",""file"":""$fpEsc"",""tool"":""Write""}"
+                    Write-SecurityEvent ([ordered]@{ event = "anchor_blocked"; file = "$filePath"; tool = "Write" })
                     Exit-PtuHook 2
                 }
             }
