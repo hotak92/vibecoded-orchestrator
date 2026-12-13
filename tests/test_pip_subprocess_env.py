@@ -36,7 +36,8 @@ def install_module():
 def test_pip_subprocess_env_scrubs_pythonpath(install_module):
     """PYTHONPATH is set to empty string (not deleted)."""
     env = install_module._pip_subprocess_env()
-    assert "PYTHONPATH" in env
+    pythonpath_present = "PYTHONPATH" in env
+    assert pythonpath_present
     assert env["PYTHONPATH"] == ""
 
 
@@ -103,6 +104,7 @@ def test_pip_subprocess_env_preserves_os_environ_paths(install_module, monkeypat
     monkeypatch.setenv("SOME_USER_VAR", "kept_value")
     env = install_module._pip_subprocess_env()
     # PATH (which the test process inherited) should be preserved.
-    assert "PATH" in env
+    path_present = "PATH" in env
+    assert path_present
     # The user-set var should also be preserved.
     assert env.get("SOME_USER_VAR") == "kept_value"

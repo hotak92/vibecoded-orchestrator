@@ -360,8 +360,10 @@ class TestComposeServiceModel:
 
         assert compose_substitution_env({"code_backend": "gpu", "code_model": "codesage-large-v2"})[
             "CODE_EMBED_MODEL"] == "codesage/codesage-large-v2"
-        assert "CODE_EMBED_MODEL" not in compose_substitution_env(
+        openai_env = compose_substitution_env(
             {"code_backend": "openai", "code_model": "text-embedding-3-small"})
+        model_key_present = "CODE_EMBED_MODEL" in openai_env
+        assert not model_key_present
         cpu = compose_substitution_env({"code_backend": "ollama", "code_model": _JINA})
         assert cpu["CODE_EMBED_MODEL"] == _JINA
 

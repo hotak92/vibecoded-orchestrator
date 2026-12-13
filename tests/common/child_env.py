@@ -90,6 +90,37 @@ Tests that deliberately exercise the UNPINNED case (e.g. "does the shim find
 the venv on its own?") must say so at the call site with a comment; the
 §3.16 straggler grep lists every ``sys.executable`` spawn that bypasses this
 helper, and each one needs that justification.
+
+**Inherited credentials are dropped** (v0.2.111). A failing test that spawned
+the ``vct`` secrets CLI printed its child's environment in a pytest traceback,
+and the developer's real ``ANTHROPIC_AUTH_TOKEN`` value reached an agent
+transcript. When ``base`` is omitted — the case that hands the child THIS
+process's environment — every credential-shaped variable name is removed
+before the child sees it, so no failure output can print a real credential.
+The name decision comes from the ONE env-key-name predicate,
+:func:`vco_lib.secrets_audit.is_secret_shaped_env_key` (needle data:
+``vco_lib/mcp_scan_rules.toml`` ``[env].secret_shaped_needles`` plus the
+trailing-``_KEY`` rule) — never a second pattern list here. A test that needs
+a credential in the child passes an obviously FAKE one explicitly:
+``overrides`` are applied last, and an explicit ``base`` is the caller's own
+mapping, so both stay the caller's choice.
+
+The ONE home of the scrub is the session-start pass in ``tests/conftest.py``,
+which deletes every credential-shaped name from the test process's OWN
+``os.environ`` before any test module is imported — so every child, however
+spawned (``dict(os.environ)``, ``os.environ.copy()``, ``env=None``), and every
+in-process assertion already inherits a clean environment. This helper's
+scrub of the inherited case stays as defence in depth (and covers a child
+built from an ambient mapping this process did not scrub).
+
+Known edges of the shared predicate (parity-locked to the rule table; noted
+here, not re-decided here): it DROPS ``SSH_AUTH_SOCK`` (the ``AUTH`` part), so
+a child that uses git over ssh loses the agent socket; it also drops ``PWD``
+(the ``MYSQL_PWD`` needle) and credential-FILE paths such as
+``GOOGLE_APPLICATION_CREDENTIALS``. It KEEPS ``DATABASE_URL`` (``URL`` is not
+a needle: it would flag every service URL), so a credential exported under
+that name is scrubbed by neither leg. A caller that must not hand such a name
+to its child builds its own ``base``.
 """
 from __future__ import annotations
 
@@ -97,6 +128,8 @@ import os
 import tempfile
 from pathlib import Path
 from typing import Mapping, Optional
+
+from vco_lib.secrets_audit import is_secret_shaped_env_key
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -118,8 +151,15 @@ def child_env(
     base: Optional[Mapping[str, str]] = None, /, **overrides: str,
 ) -> dict[str, str]:
     """``base`` (default ``os.environ``) with the checkout's import roots FIRST
-    on ``PYTHONPATH``, then ``overrides``. Returns a fresh dict every call."""
+    on ``PYTHONPATH``, then ``overrides``. Returns a fresh dict every call.
+
+    When ``base`` is omitted, credential-shaped names inherited from
+    ``os.environ`` are DROPPED (see the module docstring): a test child never
+    receives the developer's real credentials. ``overrides`` and an explicit
+    ``base`` are the caller's choice and are never scrubbed."""
     env = dict(os.environ if base is None else base)
+    if base is None:
+        env = {k: v for k, v in env.items() if not is_secret_shaped_env_key(k)}
     prior = env.get("PYTHONPATH", "")
     root = str(REPO_ROOT)
     # v0.2.94 W-SHADOW: `claude_mcp_servers` is the SECOND import root and it

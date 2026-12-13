@@ -40,6 +40,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from tests.common.child_env import child_env
 from tests.common.pwsh import PWSH_BASE_FLAGS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -112,7 +113,9 @@ def _run_sh(cmd: str, *, cargo_bin: Path | None, strip_path: bool,
     """Run the .sh hook. When cargo_bin is set, a fake lean-ctx is placed
     at $fake_home/.cargo/bin (NOT on PATH when strip_path=True), so only the
     D-11 candidate probe (keyed on $HOME) can find it."""
-    env = dict(os.environ)
+    # child_env: the credential-guard hook child never inherits the
+    # developer's real credentials (v0.2.111).
+    env = child_env()
     env.pop("VCT_DISABLE_HOOKS", None)
     # tests/conftest.py pins CLAUDE_PROJECT_DIR to a suite-wide scratch
     # project; these tests stage their own project cwd.
@@ -342,7 +345,7 @@ class TestPs1Parity:
     def _run_ps1(self, cmd: str, tmp_path: Path, *, on_path: bool):
         bin_dir = tmp_path / "fakebin"
         _make_fake_lean_ctx_ps(bin_dir)
-        env = dict(os.environ)
+        env = child_env()
         env.pop("VCT_DISABLE_HOOKS", None)
         env.pop("CLAUDE_PROJECT_DIR", None)
         if on_path:

@@ -206,7 +206,8 @@ def test_the_writer_refuses_a_vendor_default_at_both_write_paths(tmp_path):
         assert result["ok"], result
         assert result["refusal_reason"], "a refusal the user is never told about is the bug"
     block = json.loads(path.read_text(encoding="utf-8"))[vs.ENV_BLOCK_KEY]
-    assert vs.MODEL_KEY not in block
+    model_key_leaked = vs.MODEL_KEY in block
+    assert not model_key_leaked
 
 
 def test_the_health_service_name_is_the_same_word_in_all_three_languages():

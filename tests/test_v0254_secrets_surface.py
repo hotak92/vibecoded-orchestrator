@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.child_env import child_env
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = REPO_ROOT / "templates" / "ORCHESTRATOR-CLAUDE.md.template"
 VCT = REPO_ROOT / "tools" / "vct-secrets" / "vct"
@@ -63,9 +65,9 @@ def test_template_retired_chmod600_pattern_gone():
 
 @pytest.fixture()
 def vct_env(tmp_path):
-    env = dict(os.environ)
-    env["VCT_SECRETS_DIR"] = str(tmp_path / "store")
-    return env
+    # child_env: the vct child never inherits the developer's credentials
+    # (v0.2.111 scrub); the store pin is an explicit override.
+    return child_env(VCT_SECRETS_DIR=str(tmp_path / "store"))
 
 
 def _vct(env, *args, stdin: str | None = None):
@@ -385,8 +387,7 @@ def test_shared_readme_template_ships():
 
 
 def _build_envelope(extra_env: dict | None = None) -> dict:
-    env = dict(os.environ)
-    env["VCT_BOOTSTRAP_TEST_MODE"] = "1"
+    env = child_env(VCT_BOOTSTRAP_TEST_MODE="1")
     if extra_env:
         env.update(extra_env)
     cp = subprocess.run(
@@ -439,10 +440,11 @@ def test_query_logger_writes_outside_package_dir(tmp_path):
         "print(LOG_DIR)\n"
         "assert QUERY_LOG.is_file(), 'log file not written'\n"
     )
-    env = dict(os.environ)
-    env["VCT_QUERY_LOG_DIR"] = str(tmp_path / "qlogs")
+    env = child_env(VCT_QUERY_LOG_DIR=str(tmp_path / "qlogs"))
     pkg_dir = REPO_ROOT / "claude_mcp_servers" / "weaviate_mcp"
-    env["PYTHONPATH"] = str(pkg_dir)
+    # query_logger lives in the MCP package dir; keep child_env's checkout
+    # pins AFTER it so the child still imports this tree's vco_lib.
+    env["PYTHONPATH"] = str(pkg_dir) + os.pathsep + env["PYTHONPATH"]
     cp = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True, text=True, env=env, timeout=60,

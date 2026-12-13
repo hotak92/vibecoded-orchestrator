@@ -198,7 +198,8 @@ class ComposeSubstitutionEnvTests(unittest.TestCase):
         env = install._compose_substitution_env(
             {"code_backend": "gpu", "gpu_vendor": "nvidia"}
         )
-        self.assertNotIn("CODE_EMBED_MAX_CONCURRENT", env)
+        concurrent_present = "CODE_EMBED_MAX_CONCURRENT" in env
+        self.assertFalse(concurrent_present)
 
     def test_max_concurrent_respects_explicit_user_env(self):
         # Honour-explicit-config: a user-exported env is not overridden.

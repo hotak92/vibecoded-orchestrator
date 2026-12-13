@@ -171,7 +171,8 @@ class TestChildEnvAndArgv:
         assert env["CLAUDE_CODE_OAUTH_TOKEN"] is None
         assert os.environ["CLAUDE_CODE_OAUTH_TOKEN"]
         # The parent environment is untouched.
-        assert "ANTHROPIC_API_KEY" not in os.environ
+        api_key_leaked = "ANTHROPIC_API_KEY" in os.environ
+        assert not api_key_leaked
         assert os.environ["CLAUDE_CODE_ENTRYPOINT"] == "claude-vscode"
         assert os.environ["ANTHROPIC_BASE_URL"] == GATEWAY_URL
 

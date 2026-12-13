@@ -875,8 +875,8 @@ class NoCrossModelFallbackTests(unittest.TestCase):
             with _EnvIsolation():
                 svc, ollama_m = self._service(code_ready=False, env=env)
                 try:
-                    self.assertEqual(svc.code_model_id, "codesage-large-v2", env)
-                    self.assertEqual(svc.code_vector_slot, "codesage_embed", env)
+                    self.assertEqual(svc.code_model_id, "codesage-large-v2")
+                    self.assertEqual(svc.code_vector_slot, "codesage_embed")
                     self.assertFalse(svc.code_backend_ready())
                     with self.assertRaises(NoEmbeddingBackendError) as ctx:
                         svc.embed_code("def f(): pass")
@@ -2480,7 +2480,8 @@ class SubprocessEnvThreadsRequestTimeoutTests(unittest.TestCase):
             with patch.dict(os.environ, {"ACTIVE_EMBEDDING": "qwen3"}):
                 env = install_mod._subprocess_env_with_embedding()
         # install.py must not synthesise a value — absence → subprocess default.
-        self.assertNotIn(EMBED_REQUEST_TIMEOUT_ENV, env)
+        timeout_present = EMBED_REQUEST_TIMEOUT_ENV in env
+        self.assertFalse(timeout_present)
 
 
 class DualWriteAllSlotsToggleTests(unittest.TestCase):

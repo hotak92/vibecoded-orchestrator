@@ -433,7 +433,8 @@ def test_a_swallowed_read_also_reds_the_test():
 def test_aaa_a_teardown_may_pop_the_claude_vars():
     os.environ.pop("VCT_CLAUDE_DIR", None)
     os.environ.pop("VCT_USER_HOME_OVERRIDE", None)
-    assert "VCT_CLAUDE_DIR" not in os.environ
+    claude_dir_leaked = "VCT_CLAUDE_DIR" in os.environ
+    assert not claude_dir_leaked
 
 
 def test_aab_the_next_test_still_has_the_redirect():

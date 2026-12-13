@@ -67,7 +67,7 @@ from vco_lib.deferral_report import DeferralEntry, DeferralReport
 #
 # Security boundary: `~/.claude.json` is readable by every process running
 # as the user. Therefore secret-shaped env keys (TOKEN, SECRET, PAT,
-# PASSWORD, AUTH, *_KEY) are silently dropped from any written entry, AND
+# PASSWORD, AUTH, *_KEY, … — mcp_scan_rules.toml) are silently dropped from any written entry, AND
 # per-project keys (KG_COLLECTION, PROJECT_NAME, etc.) are NEVER written —
 # those live in each project's .claude/settings.json env (launcher-managed)
 # instead. Empirical verification 2026-05-16: a long-lived project's MCP

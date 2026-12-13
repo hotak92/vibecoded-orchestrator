@@ -81,12 +81,15 @@ def test_compose_substitution_env_carries_the_limit(monkeypatch):
 
 def test_compose_substitution_env_leaves_the_key_alone_without_ram(monkeypatch):
     monkeypatch.delenv(weaviate_memory.ENV_KEY, raising=False)
-    assert weaviate_memory.ENV_KEY not in compose_env.compose_substitution_env({})
+    memory_key_present = weaviate_memory.ENV_KEY in compose_env.compose_substitution_env({})
+    assert not memory_key_present
 
 
 def test_compose_substitution_env_leaves_an_exported_value_alone(monkeypatch):
     monkeypatch.setenv(weaviate_memory.ENV_KEY, "4096m")
-    assert weaviate_memory.ENV_KEY not in compose_env.compose_substitution_env({"host_ram_gb": 32.0})
+    memory_key_present = weaviate_memory.ENV_KEY in compose_env.compose_substitution_env(
+        {"host_ram_gb": 32.0})
+    assert not memory_key_present
 
 
 def test_install_stamps_the_probed_ram_and_the_writer_persists_it(tmp_path, monkeypatch):

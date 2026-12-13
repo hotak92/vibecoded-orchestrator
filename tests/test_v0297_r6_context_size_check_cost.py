@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import http.server
 import json
-import os
 import shutil
 import socket
 import subprocess
@@ -32,6 +31,7 @@ from typing import Iterator
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from tests.common.child_env import child_env
 from tests.common.pwsh import PWSH_BASE_FLAGS
 
 REPO = Path(__file__).resolve().parents[1]
@@ -120,7 +120,10 @@ def slow_hub(values: dict[str, str], delay_s: float) -> Iterator[int]:
 
 
 def _resolver_env(tmp_path: Path, port: int, **extra: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items()
+    # child_env() scrubs inherited credential-shaped names (v0.2.111) before
+    # this test's own VCT_*-free contract is applied; the canary token below
+    # is an explicit update and survives.
+    env = {k: v for k, v in child_env().items()
            if not k.startswith("VCT_") and k not in KEYS}
     (tmp_path / "home").mkdir(exist_ok=True)
     env.update({

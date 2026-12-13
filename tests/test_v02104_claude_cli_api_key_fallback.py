@@ -202,8 +202,10 @@ class TestHelper:
         # The gateway routing must go: with it, the retry would send the key
         # to the local gateway (which authenticates upstream itself) and
         # repeat the quota refusal it was meant to escape.
-        assert "ANTHROPIC_BASE_URL" not in child
-        assert "ANTHROPIC_AUTH_TOKEN" not in child
+        base_url_leaked = "ANTHROPIC_BASE_URL" in child
+        assert not base_url_leaked
+        auth_token_leaked = "ANTHROPIC_AUTH_TOKEN" in child
+        assert not auth_token_leaked
         assert child["PATH"] == "/usr/bin"
         # The input mapping is never mutated.
         assert base["ANTHROPIC_API_KEY"] == ""
@@ -447,12 +449,16 @@ class TestKgReviewerFallback:
         assert run_result.record[2] == 0
         _assert_env_only(run.calls, retried=True)
         retry_env = run.calls[1]["kwargs"]["env"]
-        assert "ANTHROPIC_BASE_URL" not in retry_env
-        assert "ANTHROPIC_AUTH_TOKEN" not in retry_env
+        base_url_leaked = "ANTHROPIC_BASE_URL" in retry_env
+        assert not base_url_leaked
+        auth_token_leaked = "ANTHROPIC_AUTH_TOKEN" in retry_env
+        assert not auth_token_leaked
         # The caller's env mapping is untouched by the retry.
-        assert env == {"PATH": "/usr/bin",
-                       "ANTHROPIC_BASE_URL": "http://127.0.0.1:11460",
-                       "ANTHROPIC_AUTH_TOKEN": "gateway-token"}
+        expected_caller_env = {"PATH": "/usr/bin",
+                               "ANTHROPIC_BASE_URL": "http://127.0.0.1:11460",
+                               "ANTHROPIC_AUTH_TOKEN": "gateway-token"}
+        caller_env_untouched = env == expected_caller_env
+        assert caller_env_untouched, "the caller's env mapping must be untouched by the retry"
         _assert_logs_clean(lines)
 
     def test_a_gateway_rung_is_not_retried(self, reviewer, monkeypatch):
@@ -825,8 +831,10 @@ class TestRetryBlocker:
                "ANTHROPIC_AUTH_TOKEN": "gateway-token"}
         assert cak.retry_blocker(env) is None
         child = cak.child_env_with_key(env, FAKE_KEY)
-        assert "ANTHROPIC_BASE_URL" not in child
-        assert "ANTHROPIC_AUTH_TOKEN" not in child
+        base_url_leaked = "ANTHROPIC_BASE_URL" in child
+        assert not base_url_leaked
+        auth_token_leaked = "ANTHROPIC_AUTH_TOKEN" in child
+        assert not auth_token_leaked
 
     def test_a_foreign_base_url_is_never_stripped(self, monkeypatch):
         monkeypatch.setenv("VCT_MODEL_GATEWAY_PORT", "11460")
@@ -994,7 +1002,8 @@ class TestEntrypointDropped:
     def test_the_helper_drops_it_and_leaves_the_input_alone(self):
         base = {"PATH": "/usr/bin", "CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}
         child = cak.child_env_with_key(base, FAKE_KEY)
-        assert "CLAUDE_CODE_ENTRYPOINT" not in child
+        entrypoint_leaked = "CLAUDE_CODE_ENTRYPOINT" in child
+        assert not entrypoint_leaked
         assert child["ANTHROPIC_API_KEY"] == FAKE_KEY
         assert base["CLAUDE_CODE_ENTRYPOINT"] == "claude-vscode"
 
@@ -1005,7 +1014,8 @@ class TestEntrypointDropped:
         assert sb.call_cli("node body") == SUCCESS.stdout
         assert run.calls[0]["kwargs"]["env"].get(
             "CLAUDE_CODE_ENTRYPOINT") == "claude-vscode"
-        assert "CLAUDE_CODE_ENTRYPOINT" not in run.calls[1]["kwargs"]["env"]
+        entrypoint_leaked = "CLAUDE_CODE_ENTRYPOINT" in run.calls[1]["kwargs"]["env"]
+        assert not entrypoint_leaked
         assert os.environ["CLAUDE_CODE_ENTRYPOINT"] == "claude-vscode"
 
     def test_the_summary_key_first_env_lacks_it(self, sb, monkeypatch):
@@ -1016,7 +1026,8 @@ class TestEntrypointDropped:
         sb.call_cli("node two")  # key-first: straight to the key
         assert len(run.calls) == 3
         assert run.calls[2]["kwargs"]["env"].get("ANTHROPIC_API_KEY") == FAKE_KEY
-        assert "CLAUDE_CODE_ENTRYPOINT" not in run.calls[2]["kwargs"]["env"]
+        entrypoint_leaked = "CLAUDE_CODE_ENTRYPOINT" in run.calls[2]["kwargs"]["env"]
+        assert not entrypoint_leaked
 
     def test_the_reviewer_retry_env_lacks_it(self, reviewer, monkeypatch):
         _arm_fallback(monkeypatch, enabled=True, key=FAKE_KEY)
@@ -1030,7 +1041,8 @@ class TestEntrypointDropped:
             direct_rung=True, log=[].append)
         assert run.calls[0]["kwargs"]["env"]["CLAUDE_CODE_ENTRYPOINT"] == (
             "claude-vscode")
-        assert "CLAUDE_CODE_ENTRYPOINT" not in run.calls[1]["kwargs"]["env"]
+        entrypoint_leaked = "CLAUDE_CODE_ENTRYPOINT" in run.calls[1]["kwargs"]["env"]
+        assert not entrypoint_leaked
         assert env["CLAUDE_CODE_ENTRYPOINT"] == "claude-vscode"
 
 
@@ -1048,7 +1060,8 @@ class TestOauthTokenDropped:
     def test_the_helper_drops_it_and_leaves_the_input_alone(self):
         base = {"PATH": "/usr/bin", "CLAUDE_CODE_OAUTH_TOKEN": "sub-token"}
         child = cak.child_env_with_key(base, FAKE_KEY)
-        assert "CLAUDE_CODE_OAUTH_TOKEN" not in child
+        oauth_token_leaked = "CLAUDE_CODE_OAUTH_TOKEN" in child
+        assert not oauth_token_leaked
         assert child["ANTHROPIC_API_KEY"] == FAKE_KEY
         assert base["CLAUDE_CODE_OAUTH_TOKEN"] == "sub-token"
 
@@ -1059,7 +1072,8 @@ class TestOauthTokenDropped:
         assert sb.call_cli("node body") == SUCCESS.stdout
         assert run.calls[0]["kwargs"]["env"].get(
             "CLAUDE_CODE_OAUTH_TOKEN") == "sub-token"
-        assert "CLAUDE_CODE_OAUTH_TOKEN" not in run.calls[1]["kwargs"]["env"]
+        oauth_token_leaked = "CLAUDE_CODE_OAUTH_TOKEN" in run.calls[1]["kwargs"]["env"]
+        assert not oauth_token_leaked
 
     def test_the_reviewer_retry_env_lacks_it(self, reviewer, monkeypatch):
         _arm_fallback(monkeypatch, enabled=True, key=FAKE_KEY)
@@ -1071,7 +1085,8 @@ class TestOauthTokenDropped:
         reviewer.run_with_quota_fallback(
             ["/fake/claude", "-p"], "p", env, Path("/tmp"), 60,
             direct_rung=True, log=[].append)
-        assert "CLAUDE_CODE_OAUTH_TOKEN" not in run.calls[1]["kwargs"]["env"]
+        oauth_token_leaked = "CLAUDE_CODE_OAUTH_TOKEN" in run.calls[1]["kwargs"]["env"]
+        assert not oauth_token_leaked
 
 
 def _break_import(monkeypatch: pytest.MonkeyPatch, module: str) -> None:

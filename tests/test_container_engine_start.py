@@ -265,7 +265,8 @@ class TryStartDockerDaemonTests(unittest.TestCase):
             self.assertEqual(kw.get("stdout"), ces.subprocess.DEVNULL)
             self.assertEqual(kw.get("stderr"), ces.subprocess.DEVNULL)
             for key in record:
-                self.assertNotIn(key, kw.get("env", {}))
+                record_key_leaked = key in kw.get("env", {})
+                self.assertFalse(record_key_leaked)
 
     def test_windows_cmd_child_gets_create_no_window(self):
         """R19 F3 / R21 L2: on Windows the ``cmd`` console child is spawned

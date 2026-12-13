@@ -123,8 +123,8 @@ class TestInstallBundleStandaloneWriteEnv(unittest.TestCase):
         pointing at --orchestrator-root."""
         self._run()
         env = _read_env_file(self.project)
-        self.assertIn("VCT_ORCHESTRATOR_ROOT", env,
-                      ".claude/env missing VCT_ORCHESTRATOR_ROOT")
+        root_present = "VCT_ORCHESTRATOR_ROOT" in env
+        self.assertTrue(root_present, ".claude/env missing VCT_ORCHESTRATOR_ROOT")
         self.assertEqual(
             Path(env["VCT_ORCHESTRATOR_ROOT"]).resolve(),
             self.orch.resolve(),
@@ -139,7 +139,8 @@ class TestInstallBundleStandaloneWriteEnv(unittest.TestCase):
         """KG_COLLECTION must equal sanitize(folder.name) + '_KnowledgeGraph'."""
         self._run()
         env = _read_env_file(self.project)
-        self.assertIn("KG_COLLECTION", env, ".claude/env missing KG_COLLECTION")
+        kg_present = "KG_COLLECTION" in env
+        self.assertTrue(kg_present, ".claude/env missing KG_COLLECTION")
 
         sanitized = sanitize_for_weaviate_class("TestProj")
         expected = f"{sanitized}_KnowledgeGraph"
@@ -159,7 +160,8 @@ class TestInstallBundleStandaloneWriteEnv(unittest.TestCase):
         env = _read_env_file(self.project)
         sanitized = sanitize_for_weaviate_class("MyCustomProject")
         expected = f"{sanitized}_KnowledgeGraph"
-        self.assertIn("KG_COLLECTION", env)
+        kg_present = "KG_COLLECTION" in env
+        self.assertTrue(kg_present)
         self.assertEqual(env["KG_COLLECTION"], expected)
 
     # ------------------------------------------------------------------
@@ -172,7 +174,8 @@ class TestInstallBundleStandaloneWriteEnv(unittest.TestCase):
         ${VCT_INSTALL_ROOT}/.venv."""
         self._run()
         env = _read_env_file(self.project)
-        self.assertIn("VCT_INSTALL_ROOT", env, ".claude/env missing VCT_INSTALL_ROOT")
+        install_root_present = "VCT_INSTALL_ROOT" in env
+        self.assertTrue(install_root_present, ".claude/env missing VCT_INSTALL_ROOT")
         self.assertEqual(
             Path(env["VCT_INSTALL_ROOT"]).resolve(),
             self.orch.resolve(),
@@ -193,12 +196,14 @@ class TestInstallBundleStandaloneWriteEnv(unittest.TestCase):
         settings_env = _read_settings_env(self.project)
         local_path = self.project / ".claude" / "settings.local.json"
         local_env = dict(json.loads(local_path.read_text(encoding="utf-8")).get("env", {}))
-        self.assertIn("VCT_ORCHESTRATOR_ROOT", local_env,
-                      "settings.local.json env missing VCT_ORCHESTRATOR_ROOT")
-        self.assertNotIn("VCT_ORCHESTRATOR_ROOT", settings_env,
+        root_in_local = "VCT_ORCHESTRATOR_ROOT" in local_env
+        self.assertTrue(root_in_local,
+                        "settings.local.json env missing VCT_ORCHESTRATOR_ROOT")
+        root_in_settings = "VCT_ORCHESTRATOR_ROOT" in settings_env
+        self.assertFalse(root_in_settings,
                          "a machine path leaked into the committable settings.json")
-        self.assertIn("KG_COLLECTION", settings_env,
-                      "settings.json env missing KG_COLLECTION")
+        kg_in_settings = "KG_COLLECTION" in settings_env
+        self.assertTrue(kg_in_settings, "settings.json env missing KG_COLLECTION")
 
     # ------------------------------------------------------------------
     # Test 5: standalone result exposed in top-level result dict
@@ -237,8 +242,8 @@ class TestInstallBundleStandaloneWriteEnv(unittest.TestCase):
             # DB path succeeded (launcher.db present on this machine) —
             # skip this assertion rather than fail on a developer's machine.
             self.skipTest("launcher.db present; cannot distinguish paths")
-        self.assertNotIn("KG_COLLECTION", env,
-                         "KG_COLLECTION written without --write-env")
+        kg_present = "KG_COLLECTION" in env
+        self.assertFalse(kg_present, "KG_COLLECTION written without --write-env")
 
     # ------------------------------------------------------------------
     # Test 7: CODE_GRAPH_PROJECT set and matches sanitized name
@@ -256,7 +261,8 @@ class TestInstallBundleStandaloneWriteEnv(unittest.TestCase):
 
         self._run()
         env = _read_env_file(self.project)
-        self.assertIn("CODE_GRAPH_PROJECT", env)
+        code_graph_present = "CODE_GRAPH_PROJECT" in env
+        self.assertTrue(code_graph_present)
         expected = canonical_class_prefix("TestProj")
         self.assertEqual(env["CODE_GRAPH_PROJECT"], expected)
 
@@ -274,7 +280,8 @@ class TestInstallBundleStandaloneWriteEnv(unittest.TestCase):
             write_env=True,
         )
         env = _read_env_file(proj)
-        self.assertIn("CODE_GRAPH_PROJECT", env)
+        code_graph_present = "CODE_GRAPH_PROJECT" in env
+        self.assertTrue(code_graph_present)
         # Canonical PRESERVES underscores: "My_Cool_Project".
         self.assertEqual(env["CODE_GRAPH_PROJECT"], canonical_class_prefix("My_Cool_Project"))
         self.assertEqual(env["CODE_GRAPH_PROJECT"], "My_Cool_Project")
@@ -298,7 +305,8 @@ class TestInstallBundleStandaloneWriteEnv(unittest.TestCase):
             write_env=True,
         )
         env = _read_env_file(proj)
-        self.assertIn("KG_COLLECTION", env)
+        kg_present = "KG_COLLECTION" in env
+        self.assertTrue(kg_present)
         sanitized = sanitize_for_weaviate_class("my-cool project")
         self.assertEqual(env["KG_COLLECTION"], f"{sanitized}_KnowledgeGraph")
         # Ensure the sanitized name starts with an uppercase letter
@@ -364,7 +372,8 @@ class TestInstallBundleStandaloneCLI(unittest.TestCase):
         exit_code = _cmd_install_bundle(ns)
         self.assertEqual(exit_code, 0, f"_cmd_install_bundle returned {exit_code}")
         env = _read_env_file(self.project)
-        self.assertIn("VCT_ORCHESTRATOR_ROOT", env)
+        root_present = "VCT_ORCHESTRATOR_ROOT" in env
+        self.assertTrue(root_present)
 
     def test_cli_project_name_override(self) -> None:
         """--project-name overrides folder basename via CLI path."""

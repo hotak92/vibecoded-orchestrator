@@ -175,7 +175,8 @@ def test_owners_ollama_on_a_bind_is_preserved_and_projected_never_the_default_vo
     assert se.load_rows(db)["ollama"].data_mount == _bind(models)
     env = box.env_file()
     assert env["VCT_OLLAMA_DATA_SOURCE"] == str(models)
-    assert "VCT_OLLAMA_VOLUME_NAME" not in env
+    volume_name_leaked = "VCT_OLLAMA_VOLUME_NAME" in env
+    assert not volume_name_leaked
     # the compose render was read AFTER the knob landed, and said "bind"
     assert g.effective is not None and g.effective.mount == _bind(models)
     assert box.calls("up") == [] and box.calls("rm") == []
@@ -199,7 +200,8 @@ def test_an_adopted_ollama_rows_bind_is_projected_too(world):
     assert env["VCT_OLLAMA_DATA_SOURCE"] == str(models), (
         "an adopted container's bind must reach infrastructure/.env"
     )
-    assert "VCT_OLLAMA_VOLUME_NAME" not in env
+    volume_name_leaked = "VCT_OLLAMA_VOLUME_NAME" in env
+    assert not volume_name_leaked
     # and the render the printed recipe would run mounts the real bind
     assert g.effective is not None and g.effective.mount == _bind(models)
 

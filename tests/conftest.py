@@ -135,6 +135,49 @@ def _evict_modules_imported_outside(package: str, root: Path, modules=None) -> l
 _evict_modules_imported_outside("weaviate_mcp", _REPO_ROOT)
 
 
+# ─── W-CREDS (v0.2.111): the suite's OWN environment carries no credentials ──
+#
+# Incident: a failing test that spawned the `vct` secrets CLI printed its
+# child's environment in a pytest traceback, and the developer's real
+# ANTHROPIC_AUTH_TOKEN value reached an agent transcript. Scrubbing only the
+# children built through `tests/common/child_env.py` covered ONE call shape:
+# every other spawn (`dict(os.environ)`, `os.environ.copy()`, `{**os.environ}`,
+# `env=None`) still handed the child the real values, and every in-process
+# `assert ... in os.environ` failure repr still printed them.
+#
+# One home, at the source: conftest.py is imported before any test module, so
+# deleting every credential-shaped NAME from THIS process's `os.environ` here
+# covers every child — however spawned — and every assertion at once. The name
+# decision comes from the ONE env-key-name predicate,
+# `vco_lib.secrets_audit.is_secret_shaped_env_key` (needle data:
+# `vco_lib/mcp_scan_rules.toml` `[env].secret_shaped_needles` plus the
+# trailing-`_KEY` rule) — never a second pattern list here.
+#
+# The removed VALUES are saved NOWHERE: not in a module global, not in a
+# fixture, not in a variable a failure message could print — they are deleted,
+# full stop. `tests/common/child_env.py` keeps its own scrub of the
+# inherited-environment case as defence in depth.
+#
+# Opt-in for a deliberate live run against real credentials:
+# `VCO_TEST_KEEP_CREDENTIALS=1` (same shape as `VCO_TEST_ALLOW_REAL_STATE`
+# below). Never set in CI or in a normal local run. It keeps the values in
+# THIS process's environment only; `child_env()` still scrubs the inherited
+# case, so a live child receives a credential only through an explicit
+# override or a caller-built `base`.
+from vco_lib.secrets_audit import (  # noqa: E402
+    is_secret_shaped_env_key as _is_secret_shaped_env_key,
+)
+
+_KEEP_CREDENTIALS = os.environ.get("VCO_TEST_KEEP_CREDENTIALS", "") not in (
+    "", "0", "false",
+)
+
+if not _KEEP_CREDENTIALS:
+    for _name in list(os.environ):
+        if _is_secret_shaped_env_key(_name):
+            del os.environ[_name]
+
+
 # ─── P5 (v0.2.91): keep the suite out of the PRODUCTION telemetry streams ────
 #
 # The 2026-08-27 perf audit found two live leaks from this test suite into the

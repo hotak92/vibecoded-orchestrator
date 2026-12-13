@@ -26,12 +26,13 @@ exit, surfacing the suite's own PASS/FAIL lines on failure.
 """
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests.common.child_env import child_env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _SUITE = REPO_ROOT / "tools" / "vct-secrets" / "tests" / "test_vct.sh"
@@ -45,7 +46,9 @@ pytestmark = pytest.mark.skipif(
 
 def test_vct_cli_bash_suite_passes(tmp_path):
     assert _SUITE.is_file(), f"missing bash suite: {_SUITE}"
-    env = dict(os.environ)
+    # child_env scrubs every inherited credential-shaped name (v0.2.111),
+    # so the suite's children never see the developer's real tokens.
+    env = child_env()
     empty_state = tmp_path / "empty-state"
     empty_state.mkdir()
     env["VCT_STATE_DIR"] = str(empty_state)

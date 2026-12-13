@@ -65,6 +65,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   comes from the same model ladder as the knowledge-graph summaries. When no model answers, no node is
   written, never a placeholder. A locked node is never refreshed, and no backlink is added to a locked,
   `scope: shared` or VCO-shipped node.
+- **More credential names are recognised as secrets.** Besides names containing `TOKEN`, `SECRET`,
+  `PASSWORD`, `AUTH`, … or ending in `_KEY`, VCO now also treats `PGPASSWORD`, `MYSQL_PWD`, and
+  names with a `DSN`, `WEBHOOK`, `CREDENTIAL(S)`, `PASSPHRASE` or `APIKEY` part (`SENTRY_DSN`,
+  `SLACK_WEBHOOK_URL`, `GIT_CREDENTIALS`, `OPENAI_APIKEY`, …) as credentials: they are never written
+  into `~/.claude.json`, the `.env` secrets check offers to move them to the keychain, and the
+  launcher's checks flag them. The list lives in one table (`vco_lib/mcp_scan_rules.toml`) that the
+  Python and Rust sides both read. `DATABASE_URL` is still not flagged (a `URL` part cannot be told
+  from an ordinary service address).
 
 - **Every project's `CLAUDE.md` now explains how to use VCO secrets.** Agents are told that a key added in the launcher lives in the keychain and is resolved through `vct_secrets_resolve.sh` or `vco_lib.agent_secrets`, while `vct` reads only the file store — so `vct list` not showing a launcher-added key is expected — and what the resolver's exit codes 3, 6 and 7 mean. The section is written once and shared with the orchestrator root's own `CLAUDE.md`; it reaches existing projects on the next bundle update.
 
@@ -163,6 +171,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   70,000-object folder is purged without the "query maximum results exceeded" error. The completion
   stamp written by older versions (one of which recorded a purge that read nothing as complete) no
   longer suppresses the cleanup: installs still holding a removed folder's entries are swept once more.
+
+### Internal
+
+- **The test suite no longer carries the developer's credentials.** At session start the suite
+  deletes every credential-shaped variable from its own environment (one predicate,
+  `vco_lib.secrets_audit.is_secret_shaped_env_key`), so test children — however spawned — inherit
+  no developer credentials, and the suite's environment-mapping assertions report key names only,
+  never values. `tests/common/child_env.py` keeps its own scrub of inherited child environments as
+  a second line. `VCO_TEST_KEEP_CREDENTIALS=1` opts a deliberate live run back in.
 
 ## [0.2.110] - 2026-12-07
 

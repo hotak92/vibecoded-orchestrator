@@ -31,8 +31,8 @@ Public API
 ~~~~~~~~~~
 
 * :func:`is_secret_shaped_env_key` — same predicate as
-  ``install.py::_is_secret_shaped_env_key`` (matches ``TOKEN``, ``SECRET``,
-  ``PAT``, ``PASSWORD``, ``PASS``, ``AUTH``, and trailing ``_KEY``).
+  ``install.py::_is_secret_shaped_env_key`` (matches the needle segments —
+  ``TOKEN``, ``SECRET``, ``PASSWORD``, ``DSN``, ``WEBHOOK``, … — and trailing ``_KEY``).
 * :func:`audit_env_secrets` — parse a ``.env`` file, return list of
   ``(key, value)`` pairs that look like credentials and carry real values.
 * :func:`rewrite_env_with_sentinels` — replace migrated values with the
@@ -78,6 +78,8 @@ from typing import List, Sequence, Tuple
 # matching ``PAT`` or ``COMPASS`` matching ``PASS``.
 _SECRET_SHAPED_SUBSTRINGS: Tuple[str, ...] = (
     "TOKEN", "SECRET", "PAT", "PASSWORD", "PASS", "AUTH",
+    "PGPASSWORD", "PWD", "DSN", "WEBHOOK", "CREDENTIALS", "CREDENTIAL",
+    "PASSPHRASE", "APIKEY",
 )
 
 #: Sentinel value written to ``.env`` after a key migrates to the

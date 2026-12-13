@@ -73,7 +73,8 @@ def test_code_embed_injects_ollama_url_at_in_network_dns():
     assert isinstance(env, dict), (
         f"code_embed environment must be a mapping (dict form): {env!r}"
     )
-    assert "OLLAMA_URL" in env, (
+    ollama_url_present = "OLLAMA_URL" in env
+    assert ollama_url_present, (
         "code_embed must inject OLLAMA_URL so the ollama backend reaches "
         f"Ollama via in-network DNS; env keys={sorted(env)}"
     )

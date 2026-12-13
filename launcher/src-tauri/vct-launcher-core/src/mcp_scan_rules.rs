@@ -291,7 +291,10 @@ mod tests {
         );
         assert_eq!(
             r.secret_shaped_needles,
-            vec!["TOKEN", "SECRET", "PAT", "PASSWORD", "PASS", "AUTH"],
+            vec![
+                "TOKEN", "SECRET", "PAT", "PASSWORD", "PASS", "AUTH", "PGPASSWORD", "PWD", "DSN",
+                "WEBHOOK", "CREDENTIALS", "CREDENTIAL", "PASSPHRASE", "APIKEY",
+            ],
         );
         assert_eq!(
             r.default_mcp_entry_names,
