@@ -131,8 +131,13 @@ allowed_global_keys = [
 # (SENTRY_DSN), WEBHOOK (SLACK_WEBHOOK_URL), CREDENTIAL(S) (GIT_CREDENTIALS,
 # also credential-FILE paths such as GOOGLE_APPLICATION_CREDENTIALS), PASSPHRASE
 # and APIKEY (`*_APIKEY` has no `_` before KEY). The shell's own `PWD` is
-# flagged too: every consumer only drops, redacts or offers to migrate a
-# flagged key, and no VCO-written env carries it. URL is NOT a needle
+# flagged too: no VCO-written env carries it. A flagged KEY alone only drops
+# or redacts it (`~/.claude.json`, the test scrub); the keychain-migration
+# offer and the in-tree-value findings also need a secret-shaped VALUE —
+# see non_secret_value_patterns below, which keeps a credential-file PATH
+# (GOOGLE_APPLICATION_CREDENTIALS=/abs/sa.json) or a number / flag
+# (WEBHOOK_MAX_AGE_HOURS=24) from being replaced by the keychain sentinel.
+# URL is NOT a needle
 # (DATABASE_URL stays unflagged): it would flag every service URL, the
 # allowlisted WEAVIATE_URL included.
 secret_shaped_needles = [
@@ -150,6 +155,36 @@ secret_shaped_needles = [
     "CREDENTIAL",
     "PASSPHRASE",
     "APIKEY",
+]
+
+# Values that are NOT a secret even under a secret-shaped key (v0.2.111
+# round 4). Each entry is a regex that must match the WHOLE value (Python
+# `re.fullmatch`; Rust anchors it as `^(?:…)$`), so keep to the syntax both
+# engines share — no look-around, no backreferences. Single-quoted TOML
+# literal strings: a backslash reaches the regex as written. Read by the ONE Python
+# predicate `vco_lib.secrets_audit.is_non_secret_value` and by
+# `vct_launcher_core::mcp_scan_rules::is_non_secret_value` (the launcher's
+# "Migrate from .env" audit); the shared `tests/fixtures/env_secrets_parity.json`
+# runs both. Consumers: the `.env` keychain-migration offer (install V47-C and
+# the launcher) and the settings-env `never_stored` finding. NOT the
+# `~/.claude.json` drop rule — dropping a path there is harmless.
+# A path pattern excludes `+` and `=`: those are base64 characters a path
+# almost never carries, so a base64 secret that happens to start with `/`
+# (`AWS_SECRET_ACCESS_KEY=/abc+…`) is still offered.
+non_secret_value_patterns = [
+    # absolute POSIX path
+    '/[^+=]*',
+    # home-relative path (`~`, `~/…`, Windows `~\…`)
+    '~(?:[/\\][^+=]*)?',
+    # Windows drive path (`C:\…`, `C:/…`) and UNC path (`\\server\share`)
+    '[A-Za-z]:[/\\][^+=]*',
+    '\\\\[^+=]*',
+    # a short plain number (`24`, `-1`, `0.5`, a `0`/`1` flag): at most 4
+    # integer digits, so an all-digit password (`PGPASSWORD=12345678`) is
+    # still offered for the keychain
+    '[+-]?[0-9]{1,4}(?:\.[0-9]+)?',
+    # a boolean flag
+    '(?i:true|false|yes|no|on|off)',
 ]
 
 # ── Builder-composed default MCP entries ───────────────────────────────────

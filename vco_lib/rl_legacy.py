@@ -71,17 +71,36 @@ _RL_SERVER_CMD = re.compile(
     r"|(?:(?:^|[\s/\\\"'])rl_server\.py(?=$|[\s\"']))"
 )
 
-#: The module paths VCO's own pre-container RL servers ran as on the host
-#: (``rl-server-<project>`` units: ``-m rl_server.rl_server``; the earlier
-#: orchestrator-era ``-m orchestrator.context.rl_server``; the in-repo module
-#: run outside its container). A unit running one of these is POSITIVELY a
-#: legacy VCO RL server; a unit merely running "something called rl_server"
-#: (any reinforcement-learning project may) is not, and is never handed a
-#: stop/disable command (v0.2.111 B5-M2). VCO's current reranker is the
-#: ``vct-rl-reranker`` container, which no login-time unit runs.
+#: The NAMESPACED module paths VCO's own pre-container RL servers ran as on
+#: the host (the orchestrator-era ``-m orchestrator.context.rl_server``; the
+#: in-repo module run outside its container). A unit running one of these is
+#: POSITIVELY a legacy VCO RL server; a unit merely running "something called
+#: rl_server" (any reinforcement-learning project may) is not, and is never
+#: handed a stop/disable command (v0.2.111 B5-M2). VCO's current reranker is
+#: the ``vct-rl-reranker`` container, which no login-time unit runs.
 _VCO_LEGACY_RL_MODULE = re.compile(
-    r"-m\s+(?:rl_server\.rl_server|orchestrator\.context\.rl_server"
+    r"-m\s+(?:orchestrator\.context\.rl_server"
     r"|claude_mcp_servers\.rl_reranker\.rl_server)(?=$|\s)"
+)
+
+#: ``-m rl_server.rl_server`` — what the ``rl-server-<project>`` units ran,
+#: but NOT namespaced: any project with its own ``rl_server/rl_server.py``
+#: runs the same command. On its own it proves nothing (v0.2.111 R4-L2); it
+#: counts as VCO's only with a VCO marker (:func:`_has_vco_rl_marker`).
+_GENERIC_RL_MODULE = re.compile(r"-m\s+rl_server\.rl_server(?=$|\s)")
+
+#: The unit / task / agent name older VCO gave a per-project RL server:
+#: ``rl-server-<project slug>`` (``.service`` stripped first).
+_VCO_RL_UNIT_NAME = re.compile(r"(?:^|[\\/.])rl-server-[A-Za-z0-9][\w.-]*$", re.IGNORECASE)
+
+#: The host ports VCO's pre-container RL servers listened on, as a whole
+#: port token in the command or the unit's environment: 11438 (a bare
+#: ``rl_server`` run until v0.2.110), 11439 (the legacy ``RL_SERVER_URL``
+#: default), 11442 (``ORCHESTRATOR_ROOT_RL_PORT``), 11443 (the RL module's
+#: earlier listen port) and the per-project window 11500-11900
+#: (``RL_PORT_RANGE_LO``/``_HI`` in ``module_service.rs``).
+_VCO_RL_PORT = re.compile(
+    r"(?:^|[\s:=\"'])(?:1143[89]|1144[23]|11[5-8][0-9]{2}|11900)(?![0-9])"
 )
 
 #: MCP names VCO ships (the launcher's ``BUNDLED_MCP_NAMES`` family): a row
@@ -308,12 +327,20 @@ class RLUnit:
     path: str = ""
     #: The command references this VCO install (an older VCO wrote it).
     vco_root: bool = False
+    #: The unit's environment as text (systemd ``Environment=`` values,
+    #: launchd ``EnvironmentVariables`` as ``K=V``); empty when it has none.
+    env: str = ""
 
     @property
     def vco_legacy(self) -> bool:
-        """Positively a legacy VCO RL server: it references this install or
-        runs one of VCO's own pre-container RL server modules."""
-        return self.vco_root or is_vco_legacy_rl_command(self.command)
+        """Positively a legacy VCO RL server: it references this install, runs
+        one of VCO's namespaced RL server modules, or runs the generic
+        ``-m rl_server.rl_server`` WITH a VCO marker (its name or a VCO RL
+        port — :func:`_has_vco_rl_marker`)."""
+        if self.vco_root or is_vco_legacy_rl_command(self.command):
+            return True
+        return bool(_GENERIC_RL_MODULE.search(self.command or "")) and _has_vco_rl_marker(
+            self.name, self.command, self.env)
 
     def stop_commands(self) -> list[str]:
         """The stop/disable commands — only for a unit positively identified
@@ -339,6 +366,22 @@ def is_vco_legacy_rl_command(command: str) -> bool:
     return bool(_VCO_LEGACY_RL_MODULE.search(command or ""))
 
 
+def _has_vco_rl_marker(name: str, command: str, env: str) -> bool:
+    """A VCO marker beside a generic ``-m rl_server.rl_server``: the unit is
+    named ``rl-server-<slug>``, or a VCO RL port appears in its command or
+    environment. (The third marker, this install's path, is
+    :attr:`RLUnit.vco_root`.)"""
+    stem = re.sub(r"\.service$", "", (name or "").strip(), flags=re.IGNORECASE)
+    if _VCO_RL_UNIT_NAME.search(stem):
+        return True
+    return bool(_VCO_RL_PORT.search(f"{command or ''}\n{env or ''}"))
+
+
+def _systemd_env_text(text: str) -> str:
+    """Every ``Environment=`` value of a unit file, one per line."""
+    return "\n".join(m.group(1) for m in re.finditer(r"^\s*Environment=(.*)$", text, re.MULTILINE))
+
+
 def _systemd_units(home: Path, install_root: Path) -> list[RLUnit]:
     from vco_lib.unit_reconcile import _execstart_references_root, _parse_execstart  # noqa: PLC0415
 
@@ -356,7 +399,8 @@ def _systemd_units(home: Path, install_root: Path) -> list[RLUnit]:
         cmd = _parse_execstart(text)
         if cmd and runs_rl_server(cmd):
             out.append(RLUnit("systemd", path.name, cmd, str(path),
-                              _execstart_references_root(cmd, install_root)))
+                              _execstart_references_root(cmd, install_root),
+                              _systemd_env_text(text)))
     return out
 
 
@@ -377,8 +421,11 @@ def _launchd_units(home: Path, install_root: Path) -> list[RLUnit]:
         args = data.get("ProgramArguments") or ([data["Program"]] if data.get("Program") else [])
         cmd = " ".join(str(a) for a in args)
         if runs_rl_server(cmd):
+            env = data.get("EnvironmentVariables")
+            env_text = ("\n".join(f"{k}={v}" for k, v in env.items())
+                        if isinstance(env, dict) else "")
             out.append(RLUnit("launchd", str(data.get("Label") or path.stem), cmd, str(path),
-                              str(install_root) in cmd))
+                              str(install_root) in cmd, env_text))
     return out
 
 

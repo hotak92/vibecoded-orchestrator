@@ -3076,10 +3076,12 @@ def classify_json_env_secrets(
     launcher-known user secret / ``GITHUB_TOKEN`` (verdict by value evidence,
     :func:`_stored_secret_value`, compared with :func:`hmac.compare_digest`) or
     merely secret-SHAPED (:func:`vco_lib.secrets_audit.is_secret_shaped_env_key`
-    — ``never_stored``). VCO's other canonical keys are never candidates.
+    — ``never_stored``) with a value that is not a path, number or flag
+    (:func:`vco_lib.secrets_audit.is_non_secret_value`: a credential-FILE path
+    is not a secret in the tree). VCO's other canonical keys are never candidates.
     Values are compared and dropped; only verdicts leave this function.
     """
-    from vco_lib.secrets_audit import is_secret_shaped_env_key
+    from vco_lib.secrets_audit import is_non_secret_value, is_secret_shaped_env_key
 
     folder = Path(folder)
     vco_names = _vco_secret_names(folder, known_keys)
@@ -3092,7 +3094,7 @@ def classify_json_env_secrets(
                 continue
             if name in vco_names:
                 verdict = _value_verdict(name, value, folder, lookups)
-            elif is_secret_shaped_env_key(name):
+            elif is_secret_shaped_env_key(name) and not is_non_secret_value(value):
                 verdict = EVIDENCE_NEVER_STORED
             else:
                 continue

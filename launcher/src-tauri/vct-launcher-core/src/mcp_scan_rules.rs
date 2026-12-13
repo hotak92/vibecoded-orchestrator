@@ -98,6 +98,9 @@ pub struct McpScanRules {
     pub allowed_global_env_keys: Vec<String>,
     /// [env].secret_shaped_needles.
     pub secret_shaped_needles: Vec<String>,
+    /// [env].non_secret_value_patterns — whole-value regexes for values that
+    /// are not a secret under a secret-shaped key (paths, numbers, flags).
+    pub non_secret_value_patterns: Vec<String>,
     /// [entries].default_names — order-significant (builder emit order).
     pub default_mcp_entry_names: Vec<String>,
     /// [bundled].all_names — every orchestrator-shipped MCP name (superset of
@@ -169,6 +172,11 @@ struct RawTable {
 struct RawEnv {
     allowed_global_keys: Vec<String>,
     secret_shaped_needles: Vec<String>,
+    // Optional at the wire level so the loader's minimal round-trip fixtures
+    // still parse; the real table carries it, pinned by
+    // `embedded_rules_load_expected_values`.
+    #[serde(default)]
+    non_secret_value_patterns: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -201,6 +209,7 @@ pub fn parse_str(toml_text: &str) -> Result<McpScanRules, McpScanRulesError> {
     Ok(McpScanRules {
         allowed_global_env_keys: raw.env.allowed_global_keys,
         secret_shaped_needles: raw.env.secret_shaped_needles,
+        non_secret_value_patterns: raw.env.non_secret_value_patterns,
         default_mcp_entry_names: raw.entries.default_names,
         bundled_mcp_names: raw.bundled.all_names,
         bundled_mcp_default_disabled: raw.bundled.default_disabled,
@@ -236,6 +245,38 @@ pub fn allowed_global_env_keys() -> &'static [String] {
 /// suffix logic itself stays in each language).
 pub fn secret_shaped_needles() -> &'static [String] {
     &RULES.secret_shaped_needles
+}
+
+/// Whole-value regexes for values that are NOT a secret even under a
+/// secret-shaped key (`[env].non_secret_value_patterns`).
+pub fn non_secret_value_patterns() -> &'static [String] {
+    &RULES.non_secret_value_patterns
+}
+
+/// The compiled [`non_secret_value_patterns`], each anchored `^(?:…)$` so it
+/// must match the whole value (Python's `re.fullmatch`). Panics on first use
+/// if a table pattern does not compile — a build-time defect caught by
+/// `cargo test` (`non_secret_value_patterns_compile_and_classify`).
+static NON_SECRET_VALUE_RES: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {
+    non_secret_value_patterns()
+        .iter()
+        .map(|p| {
+            regex::Regex::new(&format!("^(?:{p})$")).unwrap_or_else(|e| {
+                panic!("mcp_scan_rules.toml non_secret_value_patterns entry {p:?}: {e}")
+            })
+        })
+        .collect()
+});
+
+/// True iff `value` is not a secret VALUE even under a secret-shaped key: a
+/// path, a plain number or a boolean flag. Same table entry and semantics as
+/// the ONE Python predicate `vco_lib.secrets_audit.is_non_secret_value`
+/// (surrounding whitespace trimmed, whole-value match); the shared
+/// `tests/fixtures/env_secrets_parity.json` runs both. Callers pass a parsed,
+/// unquoted value.
+pub fn is_non_secret_value(value: &str) -> bool {
+    let val = value.trim();
+    NON_SECRET_VALUE_RES.iter().any(|rx| rx.is_match(val))
 }
 
 /// The MCP ids whose `~/.claude.json` entries are composed by the entry
@@ -300,6 +341,40 @@ mod tests {
             r.default_mcp_entry_names,
             vec!["weaviate-kg", "playwright"],
         );
+        assert!(!r.non_secret_value_patterns.is_empty());
+    }
+
+    /// v0.2.111 round 4: the value table compiles under the Rust engine and
+    /// classifies paths / numbers / flags as non-secret, real secrets not.
+    #[test]
+    fn non_secret_value_patterns_compile_and_classify() {
+        for v in [
+            "/abs/sa.json",
+            "~/x.json",
+            "~",
+            "C:\\Users\\u\\sa.json",
+            "D:/creds.json",
+            "\\\\server\\share\\c.json",
+            "24",
+            "-1",
+            "0.5",
+            "true",
+            "OFF",
+            " 1 ",
+        ] {
+            assert!(is_non_secret_value(v), "{v:?} should be non-secret");
+        }
+        for v in [
+            "https://u:t@host",
+            "https://k@o.ingest/1",
+            "ghp_realvalue",
+            "/abc+def/ghi=",
+            "24h",
+            "trueish",
+            "",
+        ] {
+            assert!(!is_non_secret_value(v), "{v:?} should stay secret-shaped");
+        }
     }
 
     /// WP-B5: the [bundled] section drives project_mcp_servers'
