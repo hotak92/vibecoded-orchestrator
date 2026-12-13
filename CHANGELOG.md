@@ -19,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **More credential names are recognised as secrets.** Besides names containing `TOKEN`, `SECRET`,
+  `PASSWORD`, `AUTH`, … or ending in `_KEY`, VCO now also treats `PGPASSWORD`, `MYSQL_PWD`, and
+  names with a `DSN`, `WEBHOOK`, `CREDENTIAL(S)`, `PASSPHRASE` or `APIKEY` part (`SENTRY_DSN`,
+  `SLACK_WEBHOOK_URL`, `GIT_CREDENTIALS`, `OPENAI_APIKEY`, …) as credentials: they are never written
+  into `~/.claude.json`, the `.env` secrets check offers to move them to the keychain, and the
+  launcher's checks flag them. The list lives in one table (`vco_lib/mcp_scan_rules.toml`) that the
+  Python and Rust sides both read. `DATABASE_URL` is still not flagged (a `URL` part cannot be told
+  from an ordinary service address).
+
 - **Every project's `CLAUDE.md` now explains how to use VCO secrets.** Agents are told that a key added in the launcher lives in the keychain and is resolved through `vct_secrets_resolve.sh` or `vco_lib.agent_secrets`, while `vct` reads only the file store — so `vct list` not showing a launcher-added key is expected — and what the resolver's exit codes 3, 6 and 7 mean. The section is written once and shared with the orchestrator root's own `CLAUDE.md`; it reaches existing projects on the next bundle update.
 
 - **Deleted, moved and renamed code leaves the graph.** One path-set reconciliation covers the project

@@ -127,6 +127,14 @@ allowed_global_keys = [
 # PAT, COMPASS does NOT match PASS). The predicate ALSO flags exact `KEY` and
 # `*_KEY` — that suffix rule is control-flow, NOT data, so it stays in each
 # language's is_secret_shaped_env_key (locked by the needles parity test).
+# v0.2.111 round 3: PGPASSWORD (one segment), PWD (MYSQL_PWD), DSN
+# (SENTRY_DSN), WEBHOOK (SLACK_WEBHOOK_URL), CREDENTIAL(S) (GIT_CREDENTIALS,
+# also credential-FILE paths such as GOOGLE_APPLICATION_CREDENTIALS), PASSPHRASE
+# and APIKEY (`*_APIKEY` has no `_` before KEY). The shell's own `PWD` is
+# flagged too: every consumer only drops, redacts or offers to migrate a
+# flagged key, and no VCO-written env carries it. URL is NOT a needle
+# (DATABASE_URL stays unflagged): it would flag every service URL, the
+# allowlisted WEAVIATE_URL included.
 secret_shaped_needles = [
     "TOKEN",
     "SECRET",
@@ -134,6 +142,14 @@ secret_shaped_needles = [
     "PASSWORD",
     "PASS",
     "AUTH",
+    "PGPASSWORD",
+    "PWD",
+    "DSN",
+    "WEBHOOK",
+    "CREDENTIALS",
+    "CREDENTIAL",
+    "PASSPHRASE",
+    "APIKEY",
 ]
 
 # ── Builder-composed default MCP entries ───────────────────────────────────

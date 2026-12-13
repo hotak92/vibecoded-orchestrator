@@ -115,11 +115,12 @@ built from an ambient mapping this process did not scrub).
 
 Known edges of the shared predicate (parity-locked to the rule table; noted
 here, not re-decided here): it DROPS ``SSH_AUTH_SOCK`` (the ``AUTH`` part), so
-a child that uses git over ssh loses the agent socket; and it KEEPS names the
-needle set does not cover — ``*_APIKEY`` (no underscore before ``KEY``),
-``*_CREDENTIALS`` and ``DATABASE_URL`` — so a credential exported under one
-of those names is scrubbed by neither leg. A caller that must not hand such a
-name to its child builds its own ``base``.
+a child that uses git over ssh loses the agent socket; it also drops ``PWD``
+(the ``MYSQL_PWD`` needle) and credential-FILE paths such as
+``GOOGLE_APPLICATION_CREDENTIALS``. It KEEPS ``DATABASE_URL`` (``URL`` is not
+a needle: it would flag every service URL), so a credential exported under
+that name is scrubbed by neither leg. A caller that must not hand such a name
+to its child builds its own ``base``.
 """
 from __future__ import annotations
 

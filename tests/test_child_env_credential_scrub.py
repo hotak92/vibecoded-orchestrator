@@ -45,9 +45,19 @@ CREDENTIAL_NAMES = (
     "CLIENT_SECRET",
     "VCT_HUB_TOKEN",
     "SOME_PRIVATE_KEY",
+    # v0.2.111 round 3 (A3-L1): names the needle set used to miss.
+    "PGPASSWORD",
+    "MYSQL_PWD",
+    "SENTRY_DSN",
+    "SLACK_WEBHOOK_URL",
+    "GIT_CREDENTIALS",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GPG_PASSPHRASE",
+    "OPENAI_APIKEY",
 )
 
-ORDINARY_NAMES = ("PATH", "HOME", "LANG", "WEAVIATE_URL", "VCT_SECRETS_DIR")
+ORDINARY_NAMES = ("PATH", "HOME", "LANG", "WEAVIATE_URL", "VCT_SECRETS_DIR",
+                  "OLDPWD", "OLLAMA_URL", "DSNAME", "CODE_EMBED_SERVICE_URL")
 
 
 @pytest.mark.parametrize("name", CREDENTIAL_NAMES)

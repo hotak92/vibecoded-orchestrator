@@ -87,6 +87,15 @@ class SecretShapedKeysTests(unittest.TestCase):
             "KEY",
             "STRIPE_KEY",
             "my_key",
+            # v0.2.111 round 3 (A3-L1): the wider needle set.
+            "PGPASSWORD",
+            "MYSQL_PWD",
+            "SENTRY_DSN",
+            "SLACK_WEBHOOK_URL",
+            "GIT_CREDENTIALS",
+            "AWS_CREDENTIAL",
+            "GPG_PASSPHRASE",
+            "OPENAI_APIKEY",
         ]:
             self.assertTrue(
                 install._is_secret_shaped_env_key(key),
@@ -106,6 +115,9 @@ class SecretShapedKeysTests(unittest.TestCase):
             "CODE_EMBED_SERVICE_URL",
             "RL_SERVER_URL",
             "GRPC_PORT",
+            "OLDPWD",
+            "DSNAME",
+            "WEBHOOKS_DIR_PATHNAME",
         ]:
             self.assertFalse(
                 install._is_secret_shaped_env_key(key),

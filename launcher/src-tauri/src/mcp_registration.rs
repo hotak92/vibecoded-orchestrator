@@ -462,7 +462,7 @@ pub fn resolve_venv_python(install_root: &Path) -> Option<PathBuf> {
 
 /// True when `key` is a secret-shaped name we MUST NOT write into
 /// ~/.claude.json. Case-insensitive. Matches the secret needles
-/// (TOKEN, SECRET, PAT, PASSWORD, PASS, AUTH) as SEGMENTS between
+/// (TOKEN, SECRET, PAT, PASSWORD, DSN, WEBHOOK, …: the table) as SEGMENTS between
 /// `_` / `-` separators, not as raw substrings, to avoid false
 /// positives like `PYTHONPATH` matching `PAT` or `COMPASS` matching
 /// `PASS`. Additionally flags exact `KEY` and `*_KEY` (catches
