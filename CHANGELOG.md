@@ -174,7 +174,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   model table: embedding models get their full window in one batch, and chat models have thinking
   turned off. The embedding models are read straight
   from the existing Ollama model store, mounted read-only: the same files, so nothing is downloaded
-  and nothing is re-embedded. Readiness, the model check, the service watchdog, the launcher's service
+  and nothing is re-embedded. The summary models are downloaded from Hugging Face as GGUF files
+  pinned by checksum: Google's own quantised Gemma, and Q4_K_M conversions of the Qwen models.
+  Readiness, the model check, the service watchdog, the launcher's service
   status and service detection read the server's model list; another llama.cpp server on the machine
   is not mistaken for VCO's. The health check judges the server's own answers and unloads models
   through the server before any restart. A model the server cannot load (a missing file, or one this

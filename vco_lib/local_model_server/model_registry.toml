@@ -160,15 +160,17 @@ sampling = { temperature = 1.0, top_k = 20, top_p = 0.95, presence_penalty = 1.5
 id = "gemma4:e4b"
 role = "chat"
 served_as = "gemma4-e4b"
-file = "gemma-4-E4B-it-Q4_K_M.gguf"
-sha256 = "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87"
-size_bytes = 4977171584
-source = "hf:unsloth/gemma-4-E4B-it-GGUF/gemma-4-E4B-it-Q4_K_M.gguf"
+# Google's own QAT q4_0 file (first-party, ungated), chosen over the Q4_K_M
+# conversion the P0 spike had resolved. Loaded and answered on llama.cpp
+# b13119, CUDA and CPU images (P3, 2026-12-14).
+file = "gemma-4-E4B_q4_0-it.gguf"
+sha256 = "676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee"
+size_bytes = 5154941280
+source = "hf:google/gemma-4-E4B-it-qat-q4_0-gguf/gemma-4-E4B_q4_0-it.gguf"
 context = 8192
 tier = "summary-cpu"
 reasoning = "off"
 sampling = { temperature = 1.0, top_k = 64, top_p = 0.95 }
-finalise = "P3: resolved but not downloaded or loaded in the P0 spike; choose between this file and the official QAT q4_0 one, then validate"
 
 [[model]]
 id = "qwen3.5:0.8b"
@@ -182,4 +184,3 @@ context = 8192
 tier = "summary-floor"
 reasoning = "off"
 sampling = { temperature = 1.0, top_k = 20, top_p = 0.95, presence_penalty = 1.5 }
-finalise = "P3: resolved but not downloaded or loaded in the P0 spike; validate before the floor tier ships"
