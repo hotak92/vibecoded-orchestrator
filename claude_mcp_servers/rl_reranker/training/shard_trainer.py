@@ -74,7 +74,12 @@ import numpy as np
 from . import eval_harness
 from .export import load_profile_shard
 from ..exposure import ExposureTable, exposure_strata, plain_table, sample_weights
-from ..ranking_metrics import K as RANK_K, selection_key, top_n_mask
+from ..ranking_metrics import (
+    K as RANK_K,
+    exposure_matched_relevance,
+    selection_key,
+    top_n_mask,
+)
 from ..rl_model import (
     DEFAULT_NEW_ARCH,
     LINKED_SLOTS_MASKED_PROFILES,
@@ -515,7 +520,8 @@ def split_metrics(data: TrainData, net: Any, qids: np.ndarray,
     sidx, first, count = _split_arrays(data, qids)
     sc = score_samples(data, net, sidx)
     cs = cosine_scores(data, sidx)
-    gains, rel = data.np_target[sidx], data.np_literal[sidx] > 0
+    gains = data.np_target[sidx]
+    rel = exposure_matched_relevance(data.np_literal[sidx], cs, first, count)
     m = eval_harness.per_query_metrics(sc, gains, rel, first, count, k)
     c = eval_harness.per_query_metrics(cs, gains, rel, first, count, k)
 
@@ -741,7 +747,8 @@ def _evaluate_qids(data: TrainData, net: Any, qids: np.ndarray,
     }
     return eval_harness.evaluate_split(
         model_scores=model_sc, cosine_scores=cos_sc,
-        gains=data.np_target[sidx], relevant=data.np_literal[sidx] > 0,
+        gains=data.np_target[sidx],
+        relevant=exposure_matched_relevance(data.np_literal[sidx], cos_sc, first, count),
         first=first, count=count,
         project=data.q_project[qids], task_type=data.q_task_type[qids],
         project_names=data.project_names, task_type_names=data.task_type_names,

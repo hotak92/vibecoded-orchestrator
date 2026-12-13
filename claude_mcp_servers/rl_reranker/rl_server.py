@@ -814,13 +814,51 @@ class _HubClient:
 # Job tracking (v0.1.1)
 # ---------------------------------------------------------------------------
 
+#: The global-model directory when ``RL_GLOBAL_WEIGHTS_DIR`` is unset (the
+#: image's bind mount).
+DEFAULT_GLOBAL_WEIGHTS_DIR = "/data/global"
+
+
+def configured_global_weights_dir() -> Path:
+    """The global-model directory: ``RL_GLOBAL_WEIGHTS_DIR`` (unset or empty =
+    :data:`DEFAULT_GLOBAL_WEIGHTS_DIR`). The ONE reader of that variable:
+    ``RLServer._global_weights_dir`` (the slot ``_is_global_weights_path``
+    compares with) and the request-path allowlists (:func:`weights_roots`,
+    :func:`safe_path_roots`) all come from it."""
+    return Path(os.environ.get("RL_GLOBAL_WEIGHTS_DIR") or DEFAULT_GLOBAL_WEIGHTS_DIR)
+
+
+def _global_root(global_dir: "Path | str | None") -> "tuple[str, ...]":
+    """The configured global dir as an allowlist root, resolved for ``..``
+    and symlinks (``vco_lib.safe_paths`` compares resolved paths), or no
+    root at all when it resolves to the filesystem root — a misconfigured
+    ``RL_GLOBAL_WEIGHTS_DIR=/`` must not open every file to a request."""
+    d = configured_global_weights_dir() if global_dir is None else Path(global_dir)
+    try:
+        real = os.path.realpath(os.fspath(d))
+    except (TypeError, ValueError, OSError):
+        return ()
+    if not os.path.isabs(real) or real == os.path.dirname(real):
+        return ()
+    return (real + os.sep,)
+
+
 # Roots permitted as path prefixes when validating request-supplied paths.
 # Both /rotate_weights and /finetune accept paths only INSIDE these roots
 # so a hostile request can't make the container open arbitrary files
 # (e.g. /etc/passwd). The list is intentionally narrow — anything the
 # legitimate caller (the host launcher) writes lives under /data/state,
-# /data/logs, or /data/global inside the container bind mount.
-_SAFE_PATH_ROOTS: tuple[str, ...] = ("/data/state/", "/data/logs/", "/data/global/")
+# /data/logs, or the configured global dir (``RL_GLOBAL_WEIGHTS_DIR``,
+# default /data/global) inside the container bind mount. The fixed roots;
+# :func:`safe_path_roots` adds the configured global dir.
+_SAFE_PATH_ROOTS: tuple[str, ...] = ("/data/state/", "/data/logs/")
+
+
+def safe_path_roots(global_dir: "Path | str | None" = None) -> "tuple[str, ...]":
+    """Every root the server reads or writes under: :data:`_SAFE_PATH_ROOTS`
+    plus the configured global dir (``global_dir``, default
+    :func:`configured_global_weights_dir`)."""
+    return (*_SAFE_PATH_ROOTS, *_global_root(global_dir))
 
 
 @dataclass
@@ -979,16 +1017,28 @@ class JobState:
     error: "str | None" = None
 
 
-#: Where a request may name a weights file: /rotate_weights and /finetune
-#: legitimately reference checkpoints in the state and global dirs. A module
-#: attribute so the test suite can point it at a tmp ``/data`` tree.
-_WEIGHTS_ROOTS: tuple[str, ...] = ("/data/state/", "/data/global/")
+#: Where a request may name a weights file, besides the configured global
+#: dir: /rotate_weights and /finetune legitimately reference checkpoints in
+#: the state dir and the global dir. A module attribute so the test suite can
+#: point it at a tmp ``/data`` tree. The global dir is NOT listed here: it is
+#: ``RL_GLOBAL_WEIGHTS_DIR`` (:func:`weights_roots`), so a configured global
+#: dir elsewhere is nameable and ``/data/global`` is then refused unless it
+#: is a configured root too.
+_WEIGHTS_ROOTS: tuple[str, ...] = ("/data/state/",)
 
 
-def _safe_weights_path(p: str) -> "Path | None":
+def weights_roots(global_dir: "Path | str | None" = None) -> "tuple[str, ...]":
+    """The roots a request may name a weights file under:
+    :data:`_WEIGHTS_ROOTS` plus the configured global dir (``global_dir``,
+    default :func:`configured_global_weights_dir`; the server passes its own
+    ``_global_weights_dir``, read from the same variable)."""
+    return (*_WEIGHTS_ROOTS, *_global_root(global_dir))
+
+
+def _safe_weights_path(p: str, roots: "tuple[str, ...] | None" = None) -> "Path | None":
     """Validate a request-supplied weights path. Returns the RESOLVED path
-    (``..`` and symlinks gone) when it lies under one of
-    :data:`_WEIGHTS_ROOTS`, ``None`` when the path is empty, relative or
+    (``..`` and symlinks gone) when it lies under one of ``roots`` (default
+    :func:`weights_roots`), ``None`` when the path is empty, relative or
     anywhere else. ``/data/state-x`` is not ``/data/state``.
     """
     if not p or not isinstance(p, str):
@@ -998,17 +1048,19 @@ def _safe_weights_path(p: str) -> "Path | None":
     # container_weights_path() in rl_service.rs).
     if not os.path.isabs(p):
         return None
-    contained = contained_path(p, _WEIGHTS_ROOTS)
+    contained = contained_path(p, weights_roots() if roots is None else roots)
     return Path(contained) if contained is not None else None
 
 
-def _existing_weights_file(path: Path) -> "Path | None":
-    """The existing regular file ``path`` names under :data:`_WEIGHTS_ROOTS`,
+def _existing_weights_file(path: Path, roots: "tuple[str, ...] | None" = None,
+                           ) -> "Path | None":
+    """The existing regular file ``path`` names under ``roots`` (default
+    :func:`weights_roots`),
     rebuilt from the roots' directory listings
     (``vco_lib.safe_paths.locate_existing``) — the path a request-named
     checkpoint is deserialized from. ``None`` when it does not exist, is not
     a file, or lies outside the roots."""
-    found = locate_existing(path, _WEIGHTS_ROOTS)
+    found = locate_existing(path, weights_roots() if roots is None else roots)
     if found is None or not os.path.isfile(found):
         return None
     return Path(found)
@@ -1226,9 +1278,7 @@ class RLServer:
         self._jobs_lock = asyncio.Lock()
 
         # Global weights directory (used by /reset + /global/retrain).
-        self._global_weights_dir = Path(
-            os.environ.get("RL_GLOBAL_WEIGHTS_DIR", "/data/global")
-        )
+        self._global_weights_dir = configured_global_weights_dir()
 
         # v0.2.6 — vct-hub client for module-DB writes (rl_state + rl_weights_state).
         # v0.2.11 — the client is now built UNCONDITIONALLY. A GLOBAL-scope container
@@ -2037,6 +2087,12 @@ class RLServer:
         self._project_flags_cached_at = now
         return flags
 
+    def _request_weights_roots(self) -> "tuple[str, ...]":
+        """The roots a request may name a weights file under: the state dir
+        and THIS server's global slot (``_global_weights_dir``, the dir
+        :meth:`_is_global_weights_path` compares with), resolved."""
+        return weights_roots(self._global_weights_dir)
+
     def _is_global_weights_path(self, path: "Path | str | None") -> bool:
         """Whether ``path`` is a checkpoint in this server's global slot —
         under ``self._global_weights_dir`` (``RL_GLOBAL_WEIGHTS_DIR``, the
@@ -2617,7 +2673,7 @@ class RLServer:
 
         Body JSON:
           weights_path: str  — absolute container-side path under /data/state/
-                                or /data/global/, ending in .pt
+                                or RL_GLOBAL_WEIGHTS_DIR, ending in .pt
 
         Returns:
           200 {"ok": True, "loaded": "<path>", "emb_dim": <int>}
@@ -2650,18 +2706,19 @@ class RLServer:
             )
 
         raw_path = body.get("weights_path", "")
-        safe = _safe_weights_path(raw_path)
+        roots = self._request_weights_roots()
+        safe = _safe_weights_path(raw_path, roots)
         if safe is None:
             return web.json_response(
                 {"ok": False, "error": (
-                    "weights_path must be an absolute path under /data/state/ "
-                    "or /data/global/"
+                    "weights_path must be an absolute path under "
+                    + " or ".join(roots)
                 )},
                 status=400,
             )
         # The checkpoint is read only through the path rebuilt from the
         # roots' directory listing: no request byte reaches torch.load.
-        weights = _existing_weights_file(safe)
+        weights = _existing_weights_file(safe, roots)
         if weights is None:
             return web.json_response(
                 {"ok": False, "error": f"weights file not found: {safe}"},
@@ -2920,7 +2977,7 @@ class RLServer:
         ``base_weights_path`` + ``days`` are honoured.
 
         Body JSON:
-          base_weights_path: str — absolute path under /data/state/ or /data/global/
+          base_weights_path: str — absolute path under /data/state/ or RL_GLOBAL_WEIGHTS_DIR
           days:              int — lookback in days (default 30)
           events_path:       str — IGNORED (DB-only; retired in v0.2.11)
 
@@ -2935,7 +2992,8 @@ class RLServer:
             )
 
         base_raw = body.get("base_weights_path", "")
-        base_path = _safe_weights_path(base_raw)
+        roots = self._request_weights_roots()
+        base_path = _safe_weights_path(base_raw, roots)
 
         if base_path is None:
             return web.json_response(
@@ -2943,14 +3001,14 @@ class RLServer:
                     "ok": False,
                     "error": (
                         "base_weights_path must be absolute and under "
-                        "/data/state/ or /data/global/"
+                        + " or ".join(roots)
                     ),
                 },
                 status=400,
             )
         # The job copies and deserializes it: only through the path rebuilt
         # from the roots' directory listing (no request byte reaches it).
-        base_file = _existing_weights_file(base_path)
+        base_file = _existing_weights_file(base_path, roots)
         if base_file is None:
             return web.json_response(
                 {"ok": False, "error": f"base_weights_path not found: {base_path}"},

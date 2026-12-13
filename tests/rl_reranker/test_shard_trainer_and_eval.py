@@ -740,3 +740,52 @@ def test_an_export_without_rl_used_is_all_plain(shard):
     w, served = st.exposure_weights(data, qids, sidx, first, count,
                                     st.cosine_scores(data, sidx))
     assert w is None and not served.any()
+
+
+def test_offline_mrr_counts_only_citations_in_plain_cosine_top_k(tmp_path):
+    """Offline and live apply ONE MRR rule (owner: "keep cosine top-10"): a
+    literal citation counts only when plain cosine ranks the node in its top
+    ``GATE_EXPOSURE_TOP_K``. A split with queries whose only cited node sits
+    below cosine's top 10 must give the same cited-node MRR statistics
+    offline (``split_metrics`` / ``_evaluate_qids``) as the live gate's
+    relevance (``online_learning.exposure_matched_citations``)."""
+    from types import SimpleNamespace
+
+    from rl_reranker import online_learning as ol
+    from rl_reranker.ranking_metrics import GATE_EXPOSURE_TOP_K, nan_mean
+
+    data = st.load_training_data(
+        [make_synthetic_export(tmp_path / "export", n_nodes=14, profiles=("qwen3",))],
+        "qwen3", device="cpu")
+    qids = np.arange(len(data.q_first))
+    sidx, first, count = st._split_arrays(data, qids)
+    cos = st.cosine_scores(data, sidx)
+    rank = np.zeros(len(sidx), dtype=np.int64)
+    for f, c in zip(first, count):
+        rank[f + np.argsort(-cos[f:f + c], kind="stable")] = np.arange(c)
+    # every third query: the answer names only cosine's LAST candidate (rank 13)
+    for i in range(0, len(qids), 3):
+        f, c = int(first[i]), int(count[i])
+        data.np_literal[sidx[f:f + c]] = (rank[f:f + c] == c - 1).astype(data.np_literal.dtype)
+    literal = data.np_literal[sidx] > 0
+    outside_only = [i for i, (f, c) in enumerate(zip(first, count))
+                    if literal[f:f + c].any()
+                    and not (literal[f:f + c] & (rank[f:f + c] < GATE_EXPOSURE_TOP_K)).any()]
+    assert outside_only, "the split needs a query whose only citation is below cosine's top 10"
+
+    net = st.new_net(DIM, data.device, 0)
+    model = st.score_samples(data, net, sidx)
+    live_rel = ol.exposure_matched_citations(
+        SimpleNamespace(np_literal=literal, first=first, count=count), cos)
+    gains = data.np_target[sidx]
+    live_m = ev.per_query_metrics(model, gains, live_rel, first, count)
+    live_c = ev.per_query_metrics(cos, gains, live_rel, first, count)
+    assert np.all(np.isnan(live_c.mrr[outside_only]))  # live: not a citing query
+
+    off = st.split_metrics(data, net, qids)
+    assert off["mrr"] == pytest.approx(nan_mean(live_m.mrr))
+    assert off["cos_mrr"] == pytest.approx(nan_mean(live_c.mrr))
+    rep = st._evaluate_qids(data, net, qids, n_boot=20)["overall"]["mrr"]
+    assert rep["n_queries"] == int((~np.isnan(live_c.mrr)).sum())
+    assert rep["cosine"] == pytest.approx(round(nan_mean(live_c.mrr), 5))
+    assert rep["model"] == pytest.approx(round(nan_mean(live_m.mrr), 5))

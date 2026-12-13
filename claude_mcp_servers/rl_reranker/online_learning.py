@@ -139,11 +139,11 @@ from .ranking_metrics import (
     MRR_NONINFERIORITY_MARGIN,
     UNLOCK_MIN_REL_GAIN,
     QueryMetrics,
+    exposure_matched_relevance,
     gate_evidence,
     nan_mean,
     per_query_metrics,
     relative_gain,
-    top_n_mask,
 )
 from .rl_model import (
     MAX_LINKED,
@@ -859,8 +859,7 @@ def exposure_matched_citations(tbl: SampleTable, cos: np.ndarray,
     but would rarely have SHOWN is still mostly the served model's exposure.
     No randomised interleaving.
     """
-    n_top = np.full(len(tbl.first), int(top_k), dtype=np.int64)
-    return tbl.np_literal & top_n_mask(cos, tbl.first, tbl.count, n_top)
+    return exposure_matched_relevance(tbl.np_literal, cos, tbl.first, tbl.count, top_k)
 
 
 def _score_table(net: Any, tbl: SampleTable, k: int, exposure_top_k: int,

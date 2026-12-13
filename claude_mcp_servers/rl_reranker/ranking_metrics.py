@@ -13,8 +13,10 @@ Definitions (per query = one retrieval with its citation):
   ``1 / log2(rank + 1)``; ideal = the same gains sorted descending. A query
   whose ideal DCG is 0 carries no ranking information and is skipped;
 * **MRR@k / Recall@k**: relevant = the node's title appears literally in the
-  answer (``literal_cited``). A query with no relevant node is skipped for
-  these two;
+  answer (``literal_cited``) AND plain cosine ranks it in its top
+  :data:`GATE_EXPOSURE_TOP_K` (:func:`exposure_matched_relevance`, the one
+  rule of the live gate and the offline evaluation). A query with no
+  relevant node is skipped for these two;
 * ties keep the logged order (stable sort), for every ranker alike.
 
 The bar (owner rulings 2026-11-11 / 2026-11-12 / 2026-12-13): a model is
@@ -260,6 +262,21 @@ def top_n_mask(scores: np.ndarray, first: np.ndarray, count: np.ndarray,
         top = _order(scores[lo:hi])[: max(0, int(n_top[i]))]
         out[lo + top] = True
     return out
+
+
+def exposure_matched_relevance(literal: np.ndarray, cos: np.ndarray, first: np.ndarray,
+                               count: np.ndarray, top_k: int = GATE_EXPOSURE_TOP_K,
+                               ) -> np.ndarray:
+    """The MRR half's relevance, per sample: literally cited AND among plain
+    cosine's top ``top_k`` candidates of its query (``cos`` = the plain
+    cosine scores; :data:`GATE_EXPOSURE_TOP_K`, owner default 2026-12-11:
+    "keep cosine top-10"). ONE rule for both paths: the live gate
+    (``online_learning.exposure_matched_citations``) and the offline
+    evaluation (``training/shard_trainer``) call this, so a citation of a
+    node plain cosine ranks below its top ``top_k`` counts in neither
+    (round-4 follow-up: offline counted every cited node before)."""
+    n_top = np.full(len(first), int(top_k), dtype=np.int64)
+    return (np.asarray(literal) > 0) & top_n_mask(cos, first, count, n_top)
 
 
 def relative_gain(model: float, baseline: float) -> float:

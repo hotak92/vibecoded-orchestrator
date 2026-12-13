@@ -16,8 +16,10 @@ Definitions (per query = one retrieval with its citation):
   whose ideal DCG is 0 carry no ranking information and are skipped;
 * **MRR@k / Recall@k**: relevant = the node's title appears literally in the
   answer (``literal_cited``) — sharper than the binary ``cited`` flag, which
-  is positive for ~69% of judgments. Queries with no relevant node are
-  skipped for these two;
+  is positive for ~69% of judgments — and plain cosine ranks it in its top
+  ``GATE_EXPOSURE_TOP_K`` (10): the caller passes
+  ``ranking_metrics.exposure_matched_relevance``, the live gate's rule.
+  Queries with no relevant node are skipped for these two;
 * **cosine baseline**: nodes ordered by the cosine between the query vector
   and the node vector (computed from the exported vectors, so it is the same
   cosine the model sees as an input);
