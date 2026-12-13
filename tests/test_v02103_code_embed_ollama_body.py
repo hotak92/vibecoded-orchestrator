@@ -32,7 +32,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[1]
@@ -128,11 +127,6 @@ def _table_models() -> list[str]:
     return sorted(MODEL_TOKEN_LIMITS)
 
 
-@pytest.fixture(autouse=True)
-def _default_keep_alive(monkeypatch):
-    monkeypatch.delenv("VCO_OLLAMA_KEEP_ALIVE", raising=False)
-
-
 def test_container_body_equals_the_builder_for_every_table_model(tmp_path):
     """The container's body, built with vco_lib unimportable from the
     template install writes, is EXACTLY ``embed_request_body`` — for every
@@ -149,22 +143,20 @@ def test_container_body_equals_the_builder_for_every_table_model(tmp_path):
         assert out["bodies"][m] == embed_request_body(m, input="def f(x): return x"), m
 
 
-def test_container_body_carries_no_keep_alive_whatever_the_override(tmp_path, monkeypatch):
+def test_container_body_carries_no_keep_alive(tmp_path):
     """v0.2.111 (llama.cpp P1): the container's body is the local model
-    server's ``/v1/embeddings`` body, which has no keep_alive (the server's
-    idle policy replaces it — P5). An override changes nothing in it, and the
-    body still equals the builder's; ``vco_model`` never goes on the wire."""
+    server's ``/v1/embeddings`` body, which has no keep_alive (unloading is
+    the hub's). The body equals the builder's; ``vco_model`` never goes on the
+    wire."""
     from vco_lib.ollama_embed_body import container_body_template, embed_request_body
 
     m = "unclemusclez/jina-embeddings-v2-base-code:latest"
-    for value in ("2h", ""):
-        monkeypatch.setenv("VCO_OLLAMA_KEEP_ALIVE", value)
-        sub = tmp_path / f"ka-{value or 'empty'}"
-        sub.mkdir()
-        out = _run_child(sub, {"text": "t", "templates": {m: container_body_template(m)}})
-        assert out["bodies"][m] == embed_request_body(m, input="t")
-        assert "keep_alive" not in out["bodies"][m]
-        assert "vco_model" not in out["bodies"][m]
+    sub = tmp_path / "body"
+    sub.mkdir()
+    out = _run_child(sub, {"text": "t", "templates": {m: container_body_template(m)}})
+    assert out["bodies"][m] == embed_request_body(m, input="t")
+    assert "keep_alive" not in out["bodies"][m]
+    assert "vco_model" not in out["bodies"][m]
 
 
 def test_missing_or_other_model_template_is_refused_not_guessed(tmp_path):

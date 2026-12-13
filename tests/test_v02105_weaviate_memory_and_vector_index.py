@@ -92,7 +92,6 @@ def test_compose_substitution_env_leaves_an_exported_value_alone(monkeypatch):
 def test_install_stamps_the_probed_ram_and_the_writer_persists_it(tmp_path, monkeypatch):
     """The real chain: install's host stamp -> the infrastructure/.env writer."""
     monkeypatch.delenv(weaviate_memory.ENV_KEY, raising=False)
-    monkeypatch.delenv("VCO_OLLAMA_KEEP_ALIVE", raising=False)
     cfg: dict = {}
     sysinfo = SimpleNamespace(ram_gb=16.0, vram_gb=0.0, has_gpu=False, gpu_vendor="")
     finalize_embed_config_for_host(cfg, sysinfo)

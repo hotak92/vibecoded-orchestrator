@@ -1,24 +1,33 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
   // v0.2.106 (owner ruling 2026-11-11) — Preferences → Ollama model
-  // unloading. ONE machine-wide idle time; the hub reads it and unloads the
-  // model. Every decision lives in `$lib/api/ollama_lifetime` (vitest-pinned);
-  // validation is the Rust parser the hub resolves with.
+  // unloading. ONE machine-wide idle time (or Never); the hub reads it and
+  // unloads the model. v0.2.111 (owner 2026-12-11: "it is the keep-alive"):
+  // Keep loaded — the models the hub never unloads for being idle and loads
+  // once the server is up. Every decision lives in
+  // `$lib/api/ollama_lifetime` (vitest-pinned); validation is the Rust parser
+  // and model table the hub resolves with.
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
   import Dropdown from '$lib/components/Dropdown.svelte';
   import {
     CUSTOM_PRESET,
     IDLE_PRESETS,
-    envOverrideNote,
     idleSummary,
+    keepLoadedSummary,
+    keepOptionLabel,
+    loadKeepLoaded,
     loadOllamaIdle,
     presetFor,
+    saveKeepLoaded,
     saveOllamaIdle,
+    toggleKeepLoaded,
+    type KeepLoadedState,
     type OllamaIdleState,
   } from '$lib/api/ollama_lifetime';
 
   let idle = $state<OllamaIdleState | null>(null);
+  let keep = $state<KeepLoadedState | null>(null);
   let preset = $state<string>('10m');
   let custom = $state('');
   let loading = $state(true);
@@ -51,9 +60,27 @@
     if (v !== CUSTOM_PRESET) void save(v);
   }
 
+  // Keep loaded: ticking a model adds it to the list or removes it, and the
+  // backend stores the whole list (it refuses a model it cannot honour).
+  async function tick(id: string) {
+    if (!keep) return;
+    saving = true;
+    saved = false;
+    error = null;
+    try {
+      keep = await saveKeepLoaded({ invoke }, toggleKeepLoaded(keep, id));
+      saved = true;
+    } catch (e) {
+      error = String(e);
+    } finally {
+      saving = false;
+    }
+  }
+
   onMount(async () => {
     try {
       apply(await loadOllamaIdle({ invoke }));
+      keep = await loadKeepLoaded({ invoke });
     } catch (e) {
       error = String(e);
     } finally {
@@ -67,17 +94,17 @@
     <div class="oiu-text">
       <strong>Unload an idle model after</strong>
       <span class="oiu-hint">
-        How long Ollama keeps an embedding or summary model in memory after the last VCO request
-        that used it. Shorter frees RAM / VRAM sooner (a model can take 1–3 GB); the next lookup
-        then waits about 2 seconds while the model loads again. While you work, the knowledge-graph
-        lookups made on every tool call keep using the model, so it stays loaded unless the gap
-        between them is longer than this.
+        How long the local model server keeps an embedding or summary model in memory after the
+        last VCO request that used it. Shorter frees RAM / VRAM sooner (a model can take 1–3 GB);
+        the next lookup then waits about 2 seconds while the model loads again. While you work, the
+        knowledge-graph lookups made on every tool call keep using the model, so it stays loaded
+        unless the gap between them is longer than this.
         <br /><br />
         The background hub applies it to every project: it checks the loaded models every few
-        seconds and picks up a change on its next check, with nothing to restart. If the hub is not
-        running, a model still unloads on its own after {idle?.caller_keep_alive ?? '45m'}.
-        To keep a model loaded for good, set <code>VCO_OLLAMA_KEEP_ALIVE</code> (for example
-        <code>-1</code>) — it wins over this setting, and the hub leaves those models alone.
+        seconds and picks up a change on its next check, with nothing to restart. The server's own
+        idle timer is off, so this setting is what happens — Never included. While the hub is not
+        running, nothing is unloaded. To keep a model loaded for good, tick it in
+        <strong>Keep loaded</strong> below: the hub never unloads a ticked model for being idle.
       </span>
     </div>
     <div class="oiu-dd">
@@ -90,6 +117,34 @@
       />
     </div>
   </div>
+  {#if keep}
+    <div class="oiu-row oiu-keep" data-testid="local-models-keep-loaded">
+      <div class="oiu-text">
+        <strong>Keep loaded</strong>
+        <span class="oiu-hint">
+          Models the hub never unloads for being idle, whatever the idle time above says. It also asks
+          the server to load each one when the server starts, so it is in memory before the first
+          request needs it. Each one holds its RAM / VRAM the whole time. One limit: the server itself
+          drops its least recently used model when a new one needs the room, and a ticked model can be
+          the one dropped — it then loads again on its next request.
+        </span>
+      </div>
+      <div class="oiu-checks">
+        {#each keep.registry as m (m.id)}
+          <label class="oiu-check">
+            <input
+              type="checkbox"
+              checked={keep.models.includes(m.id)}
+              disabled={saving || !m.loads_on_pinned_build}
+              onchange={() => void tick(m.id)}
+            />
+            <span>{keepOptionLabel(m)}</span>
+          </label>
+        {/each}
+      </div>
+    </div>
+    <p class="oiu-hint oiu-summary">{keepLoadedSummary(keep)}</p>
+  {/if}
   {#if preset === CUSTOM_PRESET}
     <div class="oiu-custom">
       <input
@@ -116,9 +171,6 @@
         <button class="oiu-link" disabled={saving} onclick={() => void save(null)}>Use the default</button>
       {/if}
     </p>
-    {#if envOverrideNote(idle)}
-      <p class="oiu-warn">{envOverrideNote(idle)}</p>
-    {/if}
   {/if}
   {#if saving}
     <p class="oiu-hint">Saving…</p>
@@ -141,8 +193,11 @@
   .oiu-text { display: flex; flex-direction: column; gap: 3px; }
   .oiu-text strong { font-size: 12px; color: #ccc; font-weight: 500; }
   .oiu-hint { font-size: 11px; color: #888; max-width: 480px; line-height: 1.5; }
-  .oiu-hint code { background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 3px; }
   .oiu-dd { width: 260px; }
+  .oiu-keep { align-items: flex-start; }
+  .oiu-checks { display: flex; flex-direction: column; gap: 4px; width: 340px; max-height: 150px; overflow-y: auto; }
+  .oiu-check { display: flex; align-items: center; gap: 8px; font-size: 11px; color: #bbb; cursor: pointer; }
+  .oiu-check input { flex: none; }
   .oiu-custom { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
   .oiu-input {
     background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1);
@@ -159,7 +214,6 @@
     background: none; border: none; color: rgb(0,191,166); cursor: pointer;
     font-size: 11px; padding: 0 0 0 6px; text-decoration: underline;
   }
-  .oiu-warn { font-size: 11px; color: rgb(255,184,74); margin: 6px 0 0; line-height: 1.5; }
   .oiu-saved { color: rgb(0,191,166); font-weight: 500; }
   .oiu-error {
     margin-top: 8px; padding: 8px 12px;

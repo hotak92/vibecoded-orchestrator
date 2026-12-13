@@ -217,6 +217,40 @@ def test_a_timeout_while_ollama_finishes_other_work_is_busy_not_stalled():
     assert "serving a queue" in why
 
 
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        # The hub unloaded the idle model; the probe's own request starts the
+        # router's autoload and the load is still running when it times out.
+        ("unloaded", "loading"),
+        # The hub's Keep loaded request started the load; it finished while
+        # the probe waited.
+        ("loading", "loaded"),
+    ],
+)
+def test_a_timeout_during_a_normal_model_load_is_busy_never_a_strike(before, after):
+    """v0.2.111 (the hub owns loading and unloading): on llama-server a request
+    for a model that is not loaded WAITS for the load (measured on the pinned
+    build). A probe that times out while the model goes from unloaded to
+    loading, or from loading to loaded, saw the server make progress — BUSY,
+    never a STALLED strike, so a normal load can never lead to a restart, even
+    on an old container."""
+    readings = iter([
+        {"qwen3-embedding-0.6b": (before, None)},
+        {"qwen3-embedding-0.6b": (after, ((0, -1, False),) if after == "loaded" else None)},
+    ])
+    state, _why = op.ollama_embed_verdict(
+        BASE,
+        QWEN,
+        http=FakeEmbedHttp(exc=TimeoutError("cold load")),
+        container=lambda: op.ContainerRun(exists=True, running=True, started_at=0.0),
+        now=lambda: 100_000.0,
+        driver_probe=lambda: False,
+        activity=lambda: next(readings),
+    )
+    assert state == op.OLLAMA_BUSY
+
+
 def test_host_driver_mismatch_is_detected_without_a_container_restart_hint():
     http = FakeEmbedHttp(exc=urllib.error.URLError("driver call failed"))
     state, why = op.ollama_embed_verdict(BASE, QWEN, http=http, driver_probe=lambda: True)

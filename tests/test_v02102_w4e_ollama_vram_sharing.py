@@ -6,7 +6,9 @@ Owner ruling (2026-10-08, after the live measurement: one KG search pinned
 qwen3-embedding 2.4 GB + arctic 1.15 GB in VRAM for 24 h each):
 
 * the default ``keep_alive`` VCO sends on every Ollama request drops from
-  ``24h`` to ``10m`` (``VCO_OLLAMA_KEEP_ALIVE`` keeps its override semantics);
+  ``24h`` to ``10m`` (since v0.2.106 ``45m`` for the legacy Ollama-API generate
+  body only; ``VCO_OLLAMA_KEEP_ALIVE``, its former override, is retired —
+  v0.2.111);
 * every VCO caller must request a model with IDENTICAL load options
   (``num_ctx`` from the ONE table ``chunking.MODEL_TOKEN_LIMITS``) so Ollama
   never loads a second runner of the same model;
@@ -54,16 +56,10 @@ _MODELS = (
 
 
 @pytest.fixture(autouse=True)
-def _clean_keep_alive_env():
-    saved = os.environ.get("VCO_OLLAMA_KEEP_ALIVE")
-    os.environ.pop("VCO_OLLAMA_KEEP_ALIVE", None)
+def _fast_503_retry():
     saved503 = os.environ.get("VCO_EMBED_503_RETRY_DELAY")
     os.environ["VCO_EMBED_503_RETRY_DELAY"] = "0"  # zero-delay: fast, finite
     yield
-    if saved is None:
-        os.environ.pop("VCO_OLLAMA_KEEP_ALIVE", None)
-    else:
-        os.environ["VCO_OLLAMA_KEEP_ALIVE"] = saved
     if saved503 is None:
         os.environ.pop("VCO_EMBED_503_RETRY_DELAY", None)
     else:
@@ -74,21 +70,24 @@ def _clean_keep_alive_env():
 
 
 def test_keep_alive_default_is_the_shared_caller_value():
-    assert ollama_mod._keep_alive() == "45m"  # v0.2.106: 10m until the hub took over unloading
+    # v0.2.106: 10m until the hub took over unloading; since v0.2.111 the
+    # value of the legacy Ollama-API generate body only (llama.cpp reads none).
+    assert ollama_mod._keep_alive() == "45m"
 
 
-def test_the_server_side_idle_release_and_one_copy_per_model():
+def test_no_server_side_idle_release_and_one_copy_per_model():
     """v0.2.111: the local model server is llama-server. The Ollama-era
     server env (``OLLAMA_KEEP_ALIVE`` 10m backstop, ``OLLAMA_MAX_QUEUE``
-    1000) is superseded by the router preset: every model releases its memory
-    after the callers' fail-safe idle time (``sleep-idle-seconds``, never a
-    24h pin), runs ONE slot (one copy, one FIFO queue — llama-server queues
+    1000) is superseded by the router preset: the server's OWN idle timer is
+    off (``sleep-idle-seconds = -1`` — the background hub is the one owner of
+    unloading: the Preferences idle time and the Keep loaded list), and every
+    model runs ONE slot (one copy, one FIFO queue — llama-server queues
     excess requests instead of answering 503 at a cap)."""
     from vco_lib.local_model_server import preset
 
     text = preset.PRESET_FILE.read_text("utf-8")
-    assert f"sleep-idle-seconds = {preset.sleep_idle_seconds()}" in text
-    assert preset.sleep_idle_seconds() < 24 * 3600
+    assert f"sleep-idle-seconds = {preset.SLEEP_IDLE_DISABLED}" in text
+    assert preset.SLEEP_IDLE_DISABLED == -1
     for name in ("infrastructure/docker-compose.yml", "claude_mcp_servers/compose.yaml"):
         compose = (_REPO_ROOT / name).read_text("utf-8")
         assert "OLLAMA_KEEP_ALIVE" not in compose and "OLLAMA_MAX_QUEUE" not in compose, name

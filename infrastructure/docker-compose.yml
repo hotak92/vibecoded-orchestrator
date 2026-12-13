@@ -293,9 +293,10 @@ services:
       # The router preset, generated from the model table (see above).
       - ./local-models.ini:/etc/vco/local-models.ini:ro
     # No OLLAMA_* server env any more: the window, the KV cache (q8_0), flash
-    # attention, one slot per model and the idle release
-    # (`sleep-idle-seconds`, the caller-side fail-safe of
-    # vco_lib/ollama_model_lifetime.toml) are per-model preset entries.
+    # attention and one slot per model are per-model preset entries. The idle
+    # release is NOT the server's: the preset turns its own timer off
+    # (`sleep-idle-seconds = -1`) and the background hub alone unloads (the
+    # Preferences idle time and the Keep loaded list).
     restart: unless-stopped
 
   # Code embedding service (GPU — only started with --gpu flag or GPU compose overlay)

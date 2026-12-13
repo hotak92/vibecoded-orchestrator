@@ -4,8 +4,9 @@
 body template this checkout resolves, even when install has nothing else to
 start or recreate.
 
-``CODE_EMBED_OLLAMA_BODY`` is built from HOST code (``MODEL_TOKEN_LIMITS``,
-the keep_alive default) that is not in the code_embed image. ``infrastructure/
+``CODE_EMBED_OLLAMA_BODY`` is built from HOST code (the model table's served
+name; before v0.2.111 ``MODEL_TOKEN_LIMITS`` and the keep_alive default) that
+is not in the code_embed image. ``infrastructure/
 .env`` used to be rewritten only inside the compose tail, which install skips
 ("All required services already running"), so a release editing the table for
 an existing model left the running container on the old num_ctx while host
@@ -95,68 +96,31 @@ def test_the_same_template_is_not_drift(tmp_path):
     assert not compose_env.code_embed_body_template_drifted(tmp_path, OLLAMA_CFG)
 
 
-def _shell(monkeypatch, value):
-    if value is None:
-        monkeypatch.delenv("VCO_OLLAMA_KEEP_ALIVE", raising=False)
-    else:
-        monkeypatch.setenv("VCO_OLLAMA_KEEP_ALIVE", value)
+def test_no_keep_alive_knob_is_written_and_the_retired_variable_is_not_read(tmp_path, monkeypatch):
+    """v0.2.111: ``VCO_OLLAMA_KEEP_ALIVE`` is retired (the Preferences "Keep
+    loaded" list replaced it) and install no longer persists a keep-alive knob
+    to ``infrastructure/.env``: nothing reads it, the container's
+    ``/v1/embeddings`` body has none, and a line an earlier release wrote
+    there is just a user line — kept verbatim, never drift, never a recreate.
 
-
-def _keep_alive_in(infra):
+    RED-PROOF: on the pre-change tree a run with the variable set wrote
+    ``CODE_EMBED_OLLAMA_KEEP_ALIVE`` to the file."""
     import json
 
-    raw = _env_value(infra, CONTAINER_BODY_ENV_KEY)
-    assert raw is not None
-    return json.loads(raw).get("keep_alive")
-
-
-@pytest.mark.parametrize("value", ["2h", ""])
-def test_keep_alive_set_once_then_unset_is_kept_and_never_drifts(tmp_path, monkeypatch, value):
-    """Review V02103-FINAL4 L3 (coordinator ruling 2026-10-16): a run with
-    ``VCO_OLLAMA_KEEP_ALIVE`` persists it (``CODE_EMBED_OLLAMA_KEEP_ALIVE``);
-    the next run WITHOUT it reuses that value — no drift, no recreate.
-    v0.2.111: the container's ``/v1/embeddings`` body carries no keep_alive
-    (the server's idle policy, P5, replaces it), so the template has none."""
-    from vco_lib.ollama_embed_body import CONTAINER_KEEP_ALIVE_ENV_KEY
-
-    _shell(monkeypatch, value)
+    monkeypatch.setenv("VCO_OLLAMA_KEEP_ALIVE", "2h")
     compose_env.write_infrastructure_env(tmp_path, OLLAMA_CFG)
-    assert _env_value(tmp_path, CONTAINER_KEEP_ALIVE_ENV_KEY) == value
-    _shell(monkeypatch, None)
-    assert not compose_env.code_embed_body_template_drifted(tmp_path, OLLAMA_CFG)
-    assert _plan(tmp_path, OLLAMA_CFG) == ((), [])
-    compose_env.write_infrastructure_env(tmp_path, OLLAMA_CFG)  # an unset run rewrites nothing of it
-    assert _env_value(tmp_path, CONTAINER_KEEP_ALIVE_ENV_KEY) == value
-    assert _keep_alive_in(tmp_path) is None
+    keys = compose_env._read_env_keys(tmp_path)
+    assert not [key for key in keys if "KEEP_ALIVE" in key], sorted(keys)
+    assert "keep_alive" not in json.loads(keys[CONTAINER_BODY_ENV_KEY])
 
-
-def test_keep_alive_never_set_is_the_shipped_default(tmp_path, monkeypatch):
-    from vco_lib.ollama_embed_body import CONTAINER_KEEP_ALIVE_ENV_KEY
-
-    _shell(monkeypatch, None)
-    compose_env.write_infrastructure_env(tmp_path, OLLAMA_CFG)
-    assert _env_value(tmp_path, CONTAINER_KEEP_ALIVE_ENV_KEY) is None
-    assert _keep_alive_in(tmp_path) is None
-    assert not compose_env.code_embed_body_template_drifted(tmp_path, OLLAMA_CFG)
-
-
-@pytest.mark.parametrize("first,second", [(None, "2h"), ("2h", "30m")])
-def test_setting_keep_alive_again_is_persisted_but_never_a_body_drift(
-    tmp_path, monkeypatch, first, second,
-):
-    """v0.2.111: a new ``VCO_OLLAMA_KEEP_ALIVE`` is still persisted (the
-    value P5 ports to the server's idle policy), but the container's
-    ``/v1/embeddings`` body does not carry it — so it is not body drift and
-    plans no recreate of the code_embed container."""
-    from vco_lib.ollama_embed_body import CONTAINER_KEEP_ALIVE_ENV_KEY
-
-    _shell(monkeypatch, first)
-    compose_env.write_infrastructure_env(tmp_path, OLLAMA_CFG)
-    _shell(monkeypatch, second)
-    assert not compose_env.code_embed_body_template_drifted(tmp_path, OLLAMA_CFG)
-    compose_env.write_infrastructure_env(tmp_path, OLLAMA_CFG)
-    assert _env_value(tmp_path, CONTAINER_KEEP_ALIVE_ENV_KEY) == second
-    assert _keep_alive_in(tmp_path) is None
+    # A line the previous release left behind is inert: no drift, no recreate.
+    stale = tmp_path / "earlier-release"
+    stale.mkdir()
+    (stale / ".env").write_text("CODE_EMBED_OLLAMA_KEEP_ALIVE=2h\n", encoding="utf-8")
+    compose_env.write_infrastructure_env(stale, OLLAMA_CFG)
+    assert _env_value(stale, "CODE_EMBED_OLLAMA_KEEP_ALIVE") == "2h"
+    assert not compose_env.code_embed_body_template_drifted(stale, OLLAMA_CFG)
+    assert _plan(stale, OLLAMA_CFG) == ((), [])
 
 
 def test_a_gpu_backend_is_never_drifted(stale_infra):

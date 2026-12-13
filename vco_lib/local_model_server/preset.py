@@ -32,11 +32,17 @@ What each section carries (every flag verified on build b13119, P0 spike):
   the Ollama-era KV cache (``q8_0``, flash attention on — what
   ``OLLAMA_KV_CACHE_TYPE`` / ``OLLAMA_FLASH_ATTENTION`` set before), and
   ``fit = off`` so the window never floats with free memory.
-* ``[*]`` — ``sleep-idle-seconds``: the caller-side fail-safe from
-  ``vco_lib/ollama_model_lifetime.toml`` (``caller_keep_alive``), the same
-  value Ollama got on every request, so a model still releases its memory
-  when the hub is down; the hub's own idle unload (``POST /models/unload``)
-  is the idle-unload port's (P5).
+* ``[*]`` — ``sleep-idle-seconds = -1``: the server's OWN idle timer is
+  OFF. The background hub (``launcher/src-tauri/vct-hub/src/ollama_lifetime.rs``)
+  is the one owner of unloading: it unloads a model after the idle time the
+  user picks in Preferences, never unloads one on the "Keep loaded" list, and
+  loads a listed model once the server is up. Measured on build b13119
+  (2026-12-13): the server's timer runs in each model's child whatever the
+  hub does, and when it fires the child releases its weights — so with any
+  value it would unload a model the user said to keep, and a timer above the
+  hub's maximum would still fire for "never". ``-1`` is llama-server's own
+  "disabled" (its default); ``POST /models/unload`` and ``POST /models/load``
+  are unaffected by it.
 
 Where each model's FILE is, inside the container (:func:`container_model_path`):
 
@@ -57,9 +63,7 @@ Stdlib only (install's bootstrap path may render it before the venv exists).
 from __future__ import annotations
 
 import argparse
-import re
 import sys
-import tomllib
 from pathlib import Path
 from typing import Iterable, Optional, Sequence
 
@@ -71,11 +75,16 @@ __all__ = [
     "OLLAMA_STORE_MOUNT",
     "PRESET_CONTAINER_PATH",
     "PRESET_FILE",
+    "SLEEP_IDLE_DISABLED",
     "container_model_path",
-    "duration_seconds",
     "render_preset",
-    "sleep_idle_seconds",
 ]
+
+#: The router preset's ``sleep-idle-seconds``: llama-server's own "disabled".
+#: The hub owns unloading (see the module docstring) — this value MUST stay
+#: ``-1``; ``tests/test_v02111_local_models_runtime.py`` pins the renderer
+#: and the committed file.
+SLEEP_IDLE_DISABLED = -1
 
 #: Where the compose file mounts the Ollama data source (read-only). MUST MATCH
 #: the ``ollama`` service's volume target in ``infrastructure/docker-compose.yml``
@@ -95,8 +104,6 @@ CONTAINER_PORT = 11434
 #: The committed rendering (bind-mounted by the compose file).
 PRESET_FILE = Path(__file__).resolve().parents[2] / "infrastructure" / "local-models.ini"
 
-_LIFETIME_TABLE = Path(__file__).resolve().parents[1] / "ollama_model_lifetime.toml"
-
 #: Registry ``sampling`` keys → llama-server preset keys (``arg.cpp`` names).
 _SAMPLING_KEYS = {
     "temperature": "temp",
@@ -113,37 +120,6 @@ _COMMON = (
     ("cache-type-v", "q8_0"),
     ("flash-attn", "on"),
 )
-
-_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(h|m|s)")
-_UNIT_SECONDS = {"h": 3600.0, "m": 60.0, "s": 1.0}
-
-
-def duration_seconds(value: str) -> int:
-    """Seconds in a Go-style duration (``"45m"``, ``"1h30m"``, ``"90s"``).
-
-    Raises ``ValueError`` for anything else — the lifetime table ships with
-    VCO, so an unreadable value is a broken install, never a guessed number."""
-    text = (value or "").strip()
-    pos = 0
-    total = 0.0
-    for match in _DURATION_PART.finditer(text):
-        if match.start() != pos:
-            break
-        total += float(match.group(1)) * _UNIT_SECONDS[match.group(2)]
-        pos = match.end()
-    if not text or pos != len(text) or total <= 0:
-        raise ValueError(f"not a positive duration: {value!r}")
-    return int(round(total))
-
-
-def sleep_idle_seconds(table: Path = _LIFETIME_TABLE) -> int:
-    """``caller_keep_alive`` from the shared lifetime table, in seconds."""
-    with table.open("rb") as fh:
-        raw = tomllib.load(fh)["caller_keep_alive"]
-    if not isinstance(raw, str):
-        raise RuntimeError(f"{table}: caller_keep_alive must be a duration string")
-    return duration_seconds(raw)
-
 
 def container_model_path(spec: ModelSpec) -> str:
     """Where the router reads ``spec``'s GGUF inside the container."""
@@ -191,13 +167,12 @@ _HEADER = (
 )
 
 
-def render_preset(specs: Optional[Iterable[ModelSpec]] = None, *,
-                  sleep_idle: Optional[int] = None) -> str:
+def render_preset(specs: Optional[Iterable[ModelSpec]] = None) -> str:
     """The preset text for ``specs`` (the shipped registry by default)."""
     rows = tuple(load_registry() if specs is None else specs)
-    idle = sleep_idle_seconds() if sleep_idle is None else sleep_idle
     out = [_HEADER, "version = 1", "", "[*]",
-           f"sleep-idle-seconds = {idle}", "fit = off", "webui = 0", "log-colors = off", ""]
+           f"sleep-idle-seconds = {SLEEP_IDLE_DISABLED}", "fit = off", "webui = 0",
+           "log-colors = off", ""]
     for spec in rows:
         out += _section(spec)
         out.append("")

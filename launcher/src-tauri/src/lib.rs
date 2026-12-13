@@ -3218,6 +3218,10 @@ pub fn run() {
             commands::ollama_lifetime_prefs::set_ollama_idle_unload,
             commands::ollama_lifetime_prefs::ollama_models_status,
             commands::ollama_lifetime_prefs::ollama_unload_model,
+            // v0.2.111: the Keep loaded list (Preferences → Ollama model
+            // unloading) — the models the hub never unloads for being idle.
+            commands::ollama_lifetime_prefs::get_local_models_keep_loaded,
+            commands::ollama_lifetime_prefs::set_local_models_keep_loaded,
             // v0.2.71: GUI-only per-project worktree-repo mode (T-WT) — the
             // subagent-git modal's create-local/adopt/opt-out choice.
             commands::worktree_repo_mode::set_worktree_repo_mode,

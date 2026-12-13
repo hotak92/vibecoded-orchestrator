@@ -1,22 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 VibeCoded Tools
-//! How long Ollama keeps a model loaded after VCO last used it (v0.2.106,
-//! owner ruling 2026-11-11: "the hub manages unloading").
+//! How long the local model server keeps a model loaded after VCO last used
+//! it (v0.2.106, owner ruling 2026-11-11: "the hub manages unloading"; on
+//! llama.cpp's router since v0.2.111).
 //!
-//! The ONE owner of a model's lifetime is `vct-hub` (`vct_hub::ollama_lifetime`):
-//! it watches the local model server (llama.cpp's router since v0.2.111:
-//! `GET /models` status and each loaded model's `/slots`) and unloads a model
-//! (`POST /models/unload`) once no request has used it for the idle time the
-//! user picked in Preferences. This module is what the hub and the launcher
-//! share:
+//! The ONE owner of a model's idle time is `vct-hub` (`vct_hub::ollama_lifetime`):
+//! it watches the local model server (`GET /models` status and each loaded
+//! model's `/slots`) and unloads a model (`POST /models/unload`) once no
+//! request has used it for the idle time the user picked in Preferences. The
+//! server's own timer is OFF (the router preset's `sleep-idle-seconds` is
+//! `-1`, v0.2.111): measured on build b13119, it fires in each model's child
+//! whatever the hub does and releases the weights, so it would unload a model
+//! the user said to keep. This module is what the hub and the launcher share:
 //!
-//! * the numbers in `vco_lib/ollama_model_lifetime.toml` — `caller_keep_alive`
-//!   (the fail-safe: the server preset's `sleep-idle-seconds`, which releases
-//!   a model on its own when the hub is down), the default idle time and the
-//!   largest one the hub accepts;
-//! * the `app_state` key the preference lives in;
+//! * the numbers in `vco_lib/ollama_model_lifetime.toml` — the default idle
+//!   time and the largest one the hub accepts;
+//! * the `app_state` key the preference lives in, and its "never" value;
 //! * the ONE duration parser (Preferences validates with it, the hub resolves
 //!   with it), so a value the GUI accepts is a value the hub honours.
+//!
+//! Which models are never unloaded for being idle is the Keep loaded list
+//! (`local_models_keep_loaded`, beside this module).
 
 use std::sync::OnceLock;
 
@@ -26,10 +30,8 @@ use crate::db::Db;
 /// Absent = [`LifetimeTable::default_idle_secs`].
 pub const IDLE_APP_STATE_KEY: &str = "ollama.idle_unload";
 
-/// The env var a user sets to choose the keep_alive VCO's callers send
-/// themselves (`vco_lib.ollama_embed_body._keep_alive`). Models a caller
-/// pinned that way are left alone by the hub.
-pub const CALLER_OVERRIDE_ENV: &str = "VCO_OLLAMA_KEEP_ALIVE";
+/// The stored idle time that means the hub never unloads a model for being idle.
+pub const NEVER: &str = "never";
 
 /// The shared table, compiled in. MUST be the file
 /// `vco_lib/ollama_embed_body.py` reads (`_LIFETIME_TABLE`).
@@ -38,13 +40,9 @@ const LIFETIME_TOML: &str = include_str!("../../../../../vco_lib/ollama_model_li
 /// The parsed numbers of `vco_lib/ollama_model_lifetime.toml`, in seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LifetimeTable {
-    /// What every VCO caller sends as `keep_alive` when the user has not set
-    /// [`CALLER_OVERRIDE_ENV`].
-    pub caller_keep_alive_secs: u64,
     /// The hub's idle time when Preferences holds no value.
     pub default_idle_secs: u64,
-    /// The largest idle time the hub accepts (below the callers' keep_alive,
-    /// so Ollama never unloads first while the hub runs).
+    /// The largest idle time the hub accepts as a duration.
     pub max_idle_secs: u64,
 }
 
@@ -58,19 +56,11 @@ fn parse_table(text: &str) -> Result<LifetimeTable, String> {
         parse_duration_secs(raw).map_err(|e| format!("ollama_model_lifetime.toml: `{key}`: {e}"))
     };
     let table = LifetimeTable {
-        caller_keep_alive_secs: get("caller_keep_alive")?,
         default_idle_secs: get("default_idle")?,
         max_idle_secs: get("max_idle")?,
     };
     if table.default_idle_secs > table.max_idle_secs {
         return Err("ollama_model_lifetime.toml: default_idle exceeds max_idle".into());
-    }
-    if table.max_idle_secs >= table.caller_keep_alive_secs {
-        return Err(
-            "ollama_model_lifetime.toml: max_idle must be below caller_keep_alive, or Ollama \
-             unloads before the hub does"
-                .into(),
-        );
     }
     Ok(table)
 }
@@ -82,11 +72,10 @@ pub fn table() -> LifetimeTable {
     *TABLE.get_or_init(|| parse_table(LIFETIME_TOML).expect("vco_lib/ollama_model_lifetime.toml"))
 }
 
-/// Parse an idle/keep-alive duration: `"0"`, a whole number of seconds
-/// (`"90"`), or whole `h`/`m`/`s` units in Ollama's notation (`"10m"`,
-/// `"1h"`, `"1m30s"`). Negative values, fractions and other units are
-/// refused — the hub has no "never" (a model must always unload eventually;
-/// keeping one loaded for good is what `VCO_OLLAMA_KEEP_ALIVE=-1` is for).
+/// Parse a duration: `"0"`, a whole number of seconds (`"90"`), or whole
+/// `h`/`m`/`s` units (`"10m"`, `"1h"`, `"1m30s"`). Negative values, fractions
+/// and other units are refused. [`NEVER`] is not a duration and is refused
+/// here: it is the idle setting's own value, read by [`parse_idle_secs`].
 pub fn parse_duration_secs(raw: &str) -> Result<u64, String> {
     let s = raw.trim();
     if s.is_empty() {
@@ -129,7 +118,16 @@ pub fn parse_duration_secs(raw: &str) -> Result<u64, String> {
     Ok(total)
 }
 
-/// `secs` in the shortest Ollama-style form: `0`, `45s`, `10m`, `1m30s`, `1h`.
+/// The idle time a stored value means: `Ok(None)` for [`NEVER`] (the hub
+/// unloads nothing for being idle), `Ok(Some(secs))` for a duration.
+pub fn parse_idle_secs(raw: &str) -> Result<Option<u64>, String> {
+    if raw.trim() == NEVER {
+        return Ok(None);
+    }
+    parse_duration_secs(raw).map(Some)
+}
+
+/// `secs` in the shortest form: `0`, `45s`, `10m`, `1m30s`, `1h`.
 pub fn format_secs(secs: u64) -> String {
     if secs == 0 {
         return "0".into();
@@ -148,27 +146,35 @@ pub fn format_secs(secs: u64) -> String {
     out
 }
 
-/// Validate a Preferences value: parseable and within `0..=max_idle`.
-/// Returns the normalised string to store and its seconds.
-pub fn validate_idle(raw: &str) -> Result<(String, u64), String> {
-    let secs = parse_duration_secs(raw)?;
+/// An idle time as stored and shown: [`NEVER`], or [`format_secs`].
+pub fn format_idle(secs: Option<u64>) -> String {
+    match secs {
+        None => NEVER.to_string(),
+        Some(s) => format_secs(s),
+    }
+}
+
+/// Validate a Preferences value: [`NEVER`], or a duration within `0..=max_idle`.
+/// Returns the normalised string to store and what it means.
+pub fn validate_idle(raw: &str) -> Result<(String, Option<u64>), String> {
+    let secs = parse_idle_secs(raw)?;
     let max = table().max_idle_secs;
-    if secs > max {
+    if secs.is_some_and(|s| s > max) {
         return Err(format!(
-            "'{}' is longer than the {} the hub accepts. To keep a model loaded longer, set \
-             {CALLER_OVERRIDE_ENV} (e.g. -1 to never unload) — the hub leaves models pinned \
-             that way alone.",
+            "'{}' is longer than the {} the hub accepts. Pick Never to unload nothing, or add \
+             the model to the Keep loaded list to keep that one loaded.",
             raw.trim(),
             format_secs(max)
         ));
     }
-    Ok((format_secs(secs), secs))
+    Ok((format_idle(secs), secs))
 }
 
 /// The idle time in force, and where it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdleSetting {
-    pub secs: u64,
+    /// `None` = [`NEVER`]: the hub unloads nothing for being idle.
+    pub secs: Option<u64>,
     /// The stored Preferences value, verbatim (`None` = no row).
     pub stored: Option<String>,
     /// `true` when a stored value could not be honoured (unparseable or out
@@ -180,10 +186,10 @@ pub struct IdleSetting {
 pub fn resolve_idle(stored: Option<String>) -> IdleSetting {
     let default = table().default_idle_secs;
     match stored.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        None => IdleSetting { secs: default, stored, stored_invalid: false },
+        None => IdleSetting { secs: Some(default), stored, stored_invalid: false },
         Some(v) => match validate_idle(v) {
             Ok((_, secs)) => IdleSetting { secs, stored, stored_invalid: false },
-            Err(_) => IdleSetting { secs: default, stored, stored_invalid: true },
+            Err(_) => IdleSetting { secs: Some(default), stored, stored_invalid: true },
         },
     }
 }
@@ -201,15 +207,22 @@ mod tests {
     #[test]
     fn the_shipped_table_parses_and_is_consistent() {
         let t = table();
-        assert_eq!(t.caller_keep_alive_secs, 45 * 60);
         assert_eq!(t.default_idle_secs, 10 * 60, "unset must equal the pre-v0.2.106 10m");
         assert_eq!(t.max_idle_secs, 30 * 60);
-        assert!(t.max_idle_secs < t.caller_keep_alive_secs);
+    }
+
+    /// v0.2.111: the server's own timer is off, so a duration longer than
+    /// every idle time has nothing to guard against any more — the table
+    /// parses, and nothing in Rust reads the key.
+    #[test]
+    fn the_table_no_longer_needs_a_caller_keep_alive_above_max_idle() {
+        let same = "caller_keep_alive = \"30m\"\ndefault_idle = \"10m\"\nmax_idle = \"30m\"\n";
+        assert!(parse_table(same).is_ok(), "{same}");
     }
 
     #[test]
-    fn a_table_whose_max_reaches_the_caller_keep_alive_is_refused() {
-        let bad = "caller_keep_alive = \"30m\"\ndefault_idle = \"10m\"\nmax_idle = \"30m\"\n";
+    fn a_table_whose_default_exceeds_its_max_is_refused() {
+        let bad = "default_idle = \"45m\"\nmax_idle = \"30m\"\n";
         assert!(parse_table(bad).is_err());
     }
 
@@ -220,9 +233,19 @@ mod tests {
         assert_eq!(parse_duration_secs("10m").unwrap(), 600);
         assert_eq!(parse_duration_secs(" 1m30s ").unwrap(), 90);
         assert_eq!(parse_duration_secs("1h").unwrap(), 3600);
-        for bad in ["", "-1", "1.5m", "10x", "m", "10m5", "5ms", "abc"] {
+        for bad in ["", "-1", "never", "1.5m", "10x", "m", "10m5", "5ms", "abc"] {
             assert!(parse_duration_secs(bad).is_err(), "{bad:?} must be refused");
         }
+    }
+
+    /// "never" is the idle setting's own value, not a duration.
+    #[test]
+    fn never_is_an_idle_time_and_no_duration() {
+        assert_eq!(parse_idle_secs(" never ").unwrap(), None);
+        assert_eq!(parse_idle_secs("2m").unwrap(), Some(120));
+        assert!(parse_idle_secs("forever").is_err());
+        assert_eq!(format_idle(None), NEVER);
+        assert_eq!(format_idle(Some(600)), "10m");
     }
 
     #[test]
@@ -234,33 +257,62 @@ mod tests {
         assert_eq!(format_secs(90), "1m30s");
     }
 
+    /// The field may offer "never": the hub accepts it as an idle time, and
+    /// a duration above the maximum names the two ways to keep a model loaded.
     #[test]
-    fn validate_caps_at_max_idle_and_normalises() {
-        assert_eq!(validate_idle("600").unwrap(), ("10m".to_string(), 600));
-        assert_eq!(validate_idle("30m").unwrap().1, 1800);
+    fn validate_accepts_never_and_caps_a_duration_at_max_idle() {
+        assert!(validate_idle("600").unwrap().0 == "10m");
+        assert!(validate_idle("30m").is_ok());
+        assert!(validate_idle(" never ").is_ok(), "never is a valid idle time");
+        assert!(validate_idle("31m").is_err());
         let err = validate_idle("31m").unwrap_err();
-        assert!(err.contains(CALLER_OVERRIDE_ENV), "{err}");
+        assert!(err.contains("Never") && err.contains("Keep loaded"), "{err}");
         assert!(validate_idle("-1").is_err());
     }
 
     #[test]
+    fn validate_normalises_and_stores_never_as_never() {
+        assert_eq!(validate_idle(" never ").unwrap(), (NEVER.to_string(), None), "stored as never");
+        assert_eq!(validate_idle("30m").unwrap().1, Some(1800));
+    }
+
+    #[test]
     fn resolve_idle_defaults_and_flags_invalid_rows() {
-        assert_eq!(resolve_idle(None).secs, 600);
+        assert_eq!(resolve_idle(None).secs, Some(600));
         assert!(!resolve_idle(None).stored_invalid);
-        assert_eq!(resolve_idle(Some("2m".into())).secs, 120);
+        assert_eq!(resolve_idle(Some("2m".into())).secs, Some(120));
         let bad = resolve_idle(Some("forever".into()));
-        assert_eq!(bad.secs, 600);
+        assert_eq!(bad.secs, Some(600));
         assert!(bad.stored_invalid);
-        assert_eq!(resolve_idle(Some("0".into())).secs, 0);
+        assert_eq!(resolve_idle(Some("0".into())).secs, Some(0));
+    }
+
+    /// The user can say "never" and the hub honours it: nothing is invalid,
+    /// and the idle time is "no idle time".
+    #[test]
+    fn never_is_a_valid_stored_idle_time() {
+        let st = resolve_idle(Some(NEVER.into()));
+        assert!(!st.stored_invalid, "never must not fall back to the default");
+        assert!(st.secs.is_none());
+        assert_eq!(format_idle(st.secs), NEVER);
     }
 
     #[test]
     fn idle_from_db_round_trip() {
         let db = Db::open_in_memory().expect("db");
-        assert_eq!(idle_from_db(&db).secs, 600);
+        assert_eq!(idle_from_db(&db).secs, Some(600));
         db.app_state_set(IDLE_APP_STATE_KEY, "5m").unwrap();
-        assert_eq!(idle_from_db(&db).secs, 300);
+        assert_eq!(idle_from_db(&db).secs, Some(300));
         assert!(db.app_state_delete(IDLE_APP_STATE_KEY).unwrap());
-        assert_eq!(idle_from_db(&db).secs, 600);
+        assert_eq!(idle_from_db(&db).secs, Some(600));
+    }
+
+    /// What the command stores for "never" is what the hub resolves.
+    #[test]
+    fn idle_from_db_reads_never() {
+        let db = Db::open_in_memory().expect("db");
+        db.app_state_set(IDLE_APP_STATE_KEY, NEVER).unwrap();
+        let st = idle_from_db(&db);
+        assert!(!st.stored_invalid && st.secs.is_none());
     }
 }

@@ -123,16 +123,24 @@ def test_an_unknown_source_or_sampling_key_is_a_broken_install():
         ps._section(dataclasses.replace(spec, sampling={"min_p": 0.1}))
 
 
-def test_sleep_idle_is_the_callers_fail_safe_from_the_lifetime_table(tmp_path):
-    table = tmp_path / "t.toml"
-    table.write_text('caller_keep_alive = "1h30m"\n')
-    assert ps.sleep_idle_seconds(table) == 5400
-    assert _sections(ps.render_preset())["*"]["sleep-idle-seconds"] == str(ps.sleep_idle_seconds())
-    for good, secs in (("45m", 2700), ("90s", 90), ("2h", 7200)):
-        assert ps.duration_seconds(good) == secs
-    for bad in ("", "45", "-5m", "m", "5x", "0s"):
-        with pytest.raises(ValueError):
-            ps.duration_seconds(bad)
+def test_the_servers_own_idle_timer_is_off_and_the_hub_is_the_one_owner():
+    """v0.2.111 (owner 2026-12-11: "it is the keep-alive"): ONE owner of idle
+    unloading — the background hub, which alone knows the Preferences idle
+    time (``never`` included) and the Keep loaded list. The router preset
+    turns llama-server's own ``sleep-idle-seconds`` off (``-1``, the server's
+    "disabled"): measured on build b13119, that timer ran in each model's
+    child whatever the hub did and released the weights when it fired, so any
+    value would unload a model the user said to keep. Pinned in the renderer
+    AND the committed file every container bind-mounts; and nothing derives
+    the preset from the lifetime table any more.
+
+    RED-PROOF: on the pre-change tree both read ``2700``."""
+    assert ps.SLEEP_IDLE_DISABLED == -1
+    assert _sections(ps.render_preset())["*"]["sleep-idle-seconds"] == "-1"
+    assert _sections(ps.PRESET_FILE.read_text(encoding="utf-8"))["*"]["sleep-idle-seconds"] == "-1"
+    assert "sleep_idle_seconds" not in vars(ps) and "duration_seconds" not in vars(ps)
+    # The compose service still mounts that file: the value above is what runs.
+    assert "./local-models.ini:/etc/vco/local-models.ini:ro" in _service("docker-compose.yml")["volumes"]
 
 
 # ── compose: the service, every overlay, and the constants they share ───────
@@ -467,6 +475,49 @@ def test_the_unload_asks_the_router_to_unload_loaded_and_loading_models_only():
         assert fake.bodies("/models/unload") == [{"model": "jina-embeddings-v2-base-code"},
                                                  {"model": "qwen3-embedding-0.6b"}]
     assert op.unload_server_models("http://127.0.0.1:9") == []
+
+
+# ── v0.2.111 (the keep-loaded lane): loading on demand, tolerated end to end ──
+#
+# Measured live on the pinned build (b13119, CUDA image, 2026-12-13): a request
+# for an UNLOADED model loads it on demand (0.6-1.1 s for the KG embedder on the
+# dev machine) and answers 200; the router answers /health 200 while a child
+# loads, and a second request for the loading model WAITS and answers 200 (no
+# 503). The hub's own half is pinned in Rust (a `loading` model is busy and is
+# never unloaded nor woken). These two are verification pins of behaviour no
+# code of the lane changed: green before and after.
+
+
+def test_an_old_containers_first_request_pays_the_load_and_is_ready(tmp_path):
+    """A cold model is not a strike. The probe's own request loads the model,
+    the answer is a real embedding, the reading shows it loaded, and the heal
+    decision reaches no container verb."""
+    models = (FakeModel("qwen3-embedding-0.6b", 1024, 10240, status="unloaded"),)
+    with fake_llama_server(models) as fake:
+        assert op.server_activity(fake.url) == {"qwen3-embedding-0.6b": ("unloaded", None)}
+        assert not [p for p in fake.paths("GET") if p.startswith("/slots")], \
+            "an unloaded model is never asked for its slots (that would load it)"
+        state, why = op.ollama_embed_verdict(
+            fake.url, QWEN, timeout_s=30, container=_old, now=lambda: 100_000.0,
+            driver_probe=lambda: False)
+        assert state == health.READY, why
+        assert op.server_activity(fake.url) == {"qwen3-embedding-0.6b": ("loaded", ((0, 1, False),))}
+        # The request itself loaded it: no load route, no unload, no Ollama wire.
+        assert fake.paths("POST") == ["/v1/embeddings"]
+        assert fake.ollama_wire_calls() == []
+    assert _heal(state, why, tmp_path)[0] == health.READY
+
+
+def test_a_load_the_probe_started_is_progress_never_a_strike():
+    """An old container, a probe that outlasts its timeout because the model is
+    still loading, and the reading showing the model went from `unloaded` to
+    `loading` meanwhile: that is progress — BUSY, not a STALLED strike."""
+    readings = iter([{"qwen3-embedding-0.6b": ("unloaded", None)},
+                     {"qwen3-embedding-0.6b": ("loading", None)}])
+    state, why = op.ollama_embed_verdict(
+        "http://x", QWEN, http=_Http([TimeoutError("cold load")]), driver_probe=lambda: False,
+        container=_old, now=lambda: 100_000.0, activity=lambda: next(readings))
+    assert state == health.BUSY, why
 
 
 def test_the_misconfigured_remedy_names_the_preset_not_a_pull():

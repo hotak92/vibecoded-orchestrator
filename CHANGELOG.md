@@ -62,8 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on AMD with ROCm, and a new Vulkan build for AMD graphics cards without ROCm (the AMD builds are not
   yet tested on AMD hardware; an AMD machine with no usable GPU device runs the CPU build). Every
   model's settings come from one generated file, `infrastructure/local-models.ini`, built from VCO's
-  model table: embedding models get their full window in one batch, chat models have thinking turned
-  off, and an idle model releases its memory after 45 minutes. The embedding models are read straight
+  model table: embedding models get their full window in one batch, and chat models have thinking
+  turned off. The embedding models are read straight
   from the existing Ollama model store, mounted read-only: the same files, so nothing is downloaded
   and nothing is re-embedded. Readiness, the model check, the service watchdog, the launcher's service
   status and service detection read the server's model list; another llama.cpp server on the machine
@@ -79,6 +79,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Ollama API in this build: its tier, the Preferences model list and the remove button say so
   instead of failing silently. Still to land before this release ships: providing the chat model
   files and switching an existing install over.
+- **Model unloading has one owner, and you can keep chosen models loaded.** The background hub alone
+  decides when a local model leaves memory: the server's own idle timer is now off (left on, it
+  released a model's memory whatever the hub or your setting said). Preferences → Ollama model
+  unloading gains **Never**, which unloads nothing for being idle, and a **Keep loaded** list where
+  you tick the models to keep in memory: the hub never unloads a ticked model for being idle and asks
+  the server to load it once each time the server starts, so it is ready before the first lookup. A
+  ticked model the server cannot load is reported once (in the hub log and on Services → Ollama
+  models), not retried in a loop; models the server cannot load at all cannot be ticked. A model that
+  is not loaded is still loaded by its first request, as before. While the hub is not running nothing
+  is unloaded. `VCO_OLLAMA_KEEP_ALIVE` is retired and no longer read: use the Keep loaded list instead.
 
 ### Fixed
 

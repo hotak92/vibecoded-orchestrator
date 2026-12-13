@@ -9,9 +9,10 @@ home, :func:`vco_lib.local_model_server.llamacpp.embeddings_request_body`
 request option — it is the server preset's ``c`` (registry ``context``) — and
 an over-long input is refused by the server, as ``truncate: false`` made
 Ollama do. The module keeps its name and public functions because many
-importers use them; the keep_alive helpers below are the CHAT body's
-(``vco_lib.ollama_generate``, P4) and the idle-unload policy's (P5). The
-functional health probe sends the embed path's own body too
+importers use them; the keep_alive helper below is the legacy Ollama-API CHAT
+body's (``vco_lib.ollama_generate``, until P4 moves the chat client to
+llama.cpp) — no llama-server route reads a keep-alive, and the idle policy is
+the hub's. The functional health probe sends the embed path's own body too
 (``vco_lib.local_model_server.health.probe_request``, P2): no Ollama-shaped
 embed body remains.
 
@@ -35,8 +36,6 @@ module (which imports ``requests``) re-exports everything below.
 from __future__ import annotations
 
 import json
-import os
-import re
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -84,27 +83,19 @@ def _num_ctx_for_model(model: str) -> int:
     return int(val) if val is not None else _NUM_CTX_FALLBACK
 
 
-# v0.2.77 Part 9 task 6: every embed request carries a keep_alive so the
-# model stays resident between calls (Ollama's own default is ~5 min, and a
-# reload costs ~1.9 s). v0.2.102 W4-E dropped the value from 24h to 10m
-# (owner ruling 2026-10-08: one KG search had pinned 8.3 GB of VRAM for a day).
-#
-# v0.2.106 (owner ruling 2026-11-11, "the hub manages unloading"): the
-# callers no longer own the timer. vct-hub unloads a model once no VCO request
-# has used it for the idle time set in Preferences (10 min when unset — the
-# pre-v0.2.106 behaviour). What the callers send is the FAIL-SAFE: one
-# bounded value, longer than any idle time the hub accepts, so Ollama never
-# unloads first while the hub runs and a model still unloads on its own when
-# the hub is down. The numbers live in ``ollama_model_lifetime.toml`` beside
-# this module, which the hub embeds too (A>B>C option B), so the hub can tell
-# a VCO-loaded model (unloaded by the hub) from one somebody pinned
-# differently (left to Ollama's own timer).
-#
-# ``VCO_OLLAMA_KEEP_ALIVE`` stays the explicit override and wins over the hub:
-# any value Ollama accepts ("30m", "2h", "-1" = never evict, "0" = unload
-# after each request); a model whose expiry does not match the shared value is
-# left alone by the hub. An EMPTY value sends no keep_alive at all (Ollama's
-# server-side OLLAMA_KEEP_ALIVE applies — 10m in the shipped compose files).
+# v0.2.77: every embed request carried a keep_alive so the model stayed
+# resident between calls; v0.2.102 W4-E dropped it from 24h to 10m (one KG
+# search had pinned 8.3 GB of VRAM for a day); v0.2.106 moved unloading to
+# the hub. Since v0.2.111 (llama.cpp) no llama-server route reads a
+# keep-alive: the embed body and the code-embed container's body carry none,
+# and the one owner of unloading is vct-hub (the idle time from Preferences,
+# the "Keep loaded" list, and the server's own timer off). What is left here
+# is the value the legacy Ollama-API GENERATE body still sends
+# (``vco_lib.ollama_generate``, until the chat client moves to llama.cpp):
+# ``caller_keep_alive`` from ``ollama_model_lifetime.toml`` beside this
+# module, bounded — the pre-v0.2.106 fail-safe. The env override that used to
+# change it (``VCO_OLLAMA_KEEP_ALIVE``) is RETIRED, with no alias: to keep a
+# model loaded for good, the Preferences "Keep loaded" list replaced it.
 _LIFETIME_TABLE = Path(__file__).with_name("ollama_model_lifetime.toml")
 
 
@@ -121,45 +112,21 @@ def _caller_keep_alive_default() -> str:
 
 _KEEP_ALIVE_DEFAULT = _caller_keep_alive_default()
 
-_BARE_NUMBER = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)$")
 
-
-def _keep_alive(environ: "Any" = None) -> "str | int | float | None":
-    """Resolve the keep_alive value to attach to Ollama requests.
-
-    Returns the value to send, or ``None`` to send no keep_alive field
-    (explicit opt-out via an empty ``VCO_OLLAMA_KEEP_ALIVE``). ``environ``
-    defaults to this process's environment.
-
-    A bare number (``"-1"``, ``"0"``, ``"3600"``) is sent as a JSON NUMBER:
-    Ollama reads a number as seconds (negative = never evict) but parses a
-    STRING as a Go duration, which needs a unit — so the documented
-    ``VCO_OLLAMA_KEEP_ALIVE=-1`` must not go out as the string ``"-1"``.
-    """
-    val = (os.environ if environ is None else environ).get("VCO_OLLAMA_KEEP_ALIVE")
-    if val is None:
-        return _KEEP_ALIVE_DEFAULT
-    val = val.strip()
-    if val == "":
-        # Explicit opt-out: caller wants Ollama's own default behaviour.
-        return None
-    if _BARE_NUMBER.match(val):
-        number = float(val)
-        return int(number) if number.is_integer() else number
-    return val
+def _keep_alive() -> str:
+    """The ``keep_alive`` the legacy Ollama-API GENERATE body carries:
+    ``caller_keep_alive`` from the shared table. Nothing overrides it — the
+    former ``VCO_OLLAMA_KEEP_ALIVE`` is retired (see the note above)."""
+    return _KEEP_ALIVE_DEFAULT
 
 
 def _with_keep_alive(body: dict[str, Any]) -> dict[str, Any]:
-    """Return ``body`` with ``keep_alive`` added when one is configured.
+    """Return ``body`` with the shared ``keep_alive`` added.
 
-    Mutates a copy, never the caller's dict. Adding the key is a no-op when
-    the user opted out (``_keep_alive()`` returns ``None``).
+    Mutates a copy, never the caller's dict.
     """
-    ka = _keep_alive()
-    if ka is None:
-        return body
     out = dict(body)
-    out["keep_alive"] = ka
+    out["keep_alive"] = _keep_alive()
     return out
 
 
@@ -183,8 +150,8 @@ def embed_request_body(
     the window (``options.num_ctx`` → the preset's ``c``, registry
     ``context``), the refusal (``truncate: false`` → llama-server never
     truncates) and one copy per model (identical load options → one preset
-    section per model). ``keep_alive`` is the idle-unload policy's (P5:
-    the server's ``sleep-idle-seconds`` + the hub's explicit unload).
+    section per model). ``keep_alive``: none — the idle policy is the hub's
+    (its explicit unload; the server's own timer is off).
 
     Exactly one of ``prompt`` (a single text — the pre-v0.2.111 legacy-endpoint
     keyword, still accepted) or ``input`` (str or batch) must be given.
@@ -200,19 +167,7 @@ def embed_request_body(
     return embeddings_request_body(model, input)
 
 
-#: The ``infrastructure/.env`` key that PERSISTS the container's keep_alive
-#: knob (review V02103-FINAL4 L3, coordinator ruling 2026-10-16): install
-#: writes the resolved ``VCO_OLLAMA_KEEP_ALIVE`` here when its environment sets
-#: it, and a later install whose environment does not set it reuses this value
-#: (:func:`vco_lib.compose_env.container_keep_alive_environ`).
-#: v0.2.111: the ``/v1/embeddings`` body carries no keep_alive (the server's
-#: idle policy replaces it), so this value no longer reaches the container's
-#: body; P5 of the llama.cpp migration (idle unload) ports the knob to the
-#: server's ``sleep-idle-seconds`` and decides this key's future.
-CONTAINER_KEEP_ALIVE_ENV_KEY = "CODE_EMBED_OLLAMA_KEEP_ALIVE"
-
-
-def container_body_template(model: str, *, environ: "Any" = None) -> str:
+def container_body_template(model: str) -> str:
     """The embed body for ``model`` WITHOUT its input, as compact JSON — the
     value of :data:`CONTAINER_BODY_ENV_KEY`.
 
@@ -226,10 +181,8 @@ def container_body_template(model: str, *, environ: "Any" = None) -> str:
     ``.env`` reader on the path (compose-go, python-dotenv,
     ``vco_lib.envfile``).
 
-    ``environ`` is accepted for compose_env's call shape; it fed the Ollama
-    body's keep_alive, which the ``/v1/embeddings`` body no longer has (see
-    :data:`CONTAINER_KEEP_ALIVE_ENV_KEY` — P5 owns the idle policy)."""
-    del environ
+    The body carries no keep-alive, so nothing from the environment feeds
+    the template."""
     # Strict: the served name comes from the registry that ships in this
     # checkout; an unreadable registry is a broken install — loud
     # (``load_registry`` raises), never a template with a guessed name.

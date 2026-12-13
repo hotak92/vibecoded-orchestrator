@@ -1,77 +1,44 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""v0.2.77 Part 9 task 6 — Ollama keep_alive on embed requests.
+"""v0.2.77 Part 9 task 6 — the Ollama keep_alive; what is left of it on llama.cpp.
 
-Ollama's default keep_alive is ~5 min; after any idle gap the next embed pays
-a ~1.9 s model reload (hook-latency audit 2026-07-11). Sending keep_alive on
-every embed request pins the model resident. These tests pin:
+History: every embed request carried a keep_alive so Ollama kept the model
+resident (24h, then 10m); v0.2.106 moved unloading to the hub; v0.2.111 moved
+the server to llama.cpp, where no route reads a keep-alive. These tests pin:
 
-  - _keep_alive() default is the shared caller value "45m" (24h until
-    v0.2.102 W4-E, 10m until v0.2.106 moved unloading to the hub)
-  - VCO_OLLAMA_KEEP_ALIVE overrides the value
-  - an EMPTY VCO_OLLAMA_KEEP_ALIVE is an explicit opt-out (no field sent)
-  - _with_keep_alive adds the field (default) and is a no-op on opt-out
-  - the actual embed request body carries keep_alive (integration via a mock
-    session), and honors the opt-out
-  - the shipped compose.yaml default is no longer the eviction-prone 30s
+  - an EMBED request carries no keep_alive (``/v1/embeddings`` body);
+  - the legacy Ollama-API GENERATE body still carries the shared table value
+    (``45m``) through ``_with_keep_alive`` — until the chat client moves;
+  - ``VCO_OLLAMA_KEEP_ALIVE`` is RETIRED: it changes nothing, has no alias,
+    and the Preferences "Keep loaded" list replaced it (owner 2026-12-11:
+    "it is the keep-alive"; no compatibility machinery);
+  - the server's own idle timer is OFF in the shipped router preset: the hub
+    is the one owner of unloading.
 """
 from __future__ import annotations
 
-import os
+import json
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
+from vco_lib import ollama_embed_body as body_mod
 from vco_lib.embedding_providers import ollama as ollama_mod
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-
-@pytest.fixture(autouse=True)
-def _clean_env():
-    saved = os.environ.get("VCO_OLLAMA_KEEP_ALIVE")
-    if "VCO_OLLAMA_KEEP_ALIVE" in os.environ:
-        del os.environ["VCO_OLLAMA_KEEP_ALIVE"]
-    yield
-    if saved is None:
-        os.environ.pop("VCO_OLLAMA_KEEP_ALIVE", None)
-    else:
-        os.environ["VCO_OLLAMA_KEEP_ALIVE"] = saved
 
 
 def test_keep_alive_default_is_the_shared_caller_value():
     assert ollama_mod._keep_alive() == "45m"
 
 
-def test_keep_alive_env_override():
-    os.environ["VCO_OLLAMA_KEEP_ALIVE"] = "2h"
-    assert ollama_mod._keep_alive() == "2h"
-
-
-def test_keep_alive_env_never_evict():
-    # v0.2.106: a bare number goes out as a JSON NUMBER (Ollama reads a
-    # string as a Go duration, which needs a unit; -1 = never evict).
-    os.environ["VCO_OLLAMA_KEEP_ALIVE"] = "-1"
-    assert ollama_mod._keep_alive() == -1
-
-
-def test_empty_env_is_opt_out():
-    os.environ["VCO_OLLAMA_KEEP_ALIVE"] = ""
-    assert ollama_mod._keep_alive() is None
-
-
-def test_with_keep_alive_adds_field_by_default():
-    body = ollama_mod._with_keep_alive({"model": "m", "input": "x"})
+def test_with_keep_alive_adds_the_shared_field():
+    body = ollama_mod._with_keep_alive({"model": "m", "prompt": "x"})
     assert body["keep_alive"] == "45m"
     # original-shape keys preserved
-    assert body["model"] == "m" and body["input"] == "x"
-
-
-def test_with_keep_alive_noop_on_opt_out():
-    os.environ["VCO_OLLAMA_KEEP_ALIVE"] = ""
-    body = ollama_mod._with_keep_alive({"model": "m"})
-    assert "keep_alive" not in body
+    assert body["model"] == "m" and body["prompt"] == "x"
 
 
 def test_with_keep_alive_does_not_mutate_caller_dict():
@@ -91,16 +58,12 @@ class _FakeResp:
         return ""
 
 
-@pytest.mark.parametrize("override", [None, "", "2h"])
-def test_embed_requests_carry_no_keep_alive_since_llamacpp(override):
+def test_embed_requests_carry_no_keep_alive_since_llamacpp():
     """v0.2.111 (llama.cpp P1): an EMBED request is a ``/v1/embeddings`` body
-    (model + input). The model's residency is the local model server's idle
-    policy (preset ``sleep-idle-seconds`` + the hub's explicit unload — P5 of
-    the migration ports ``VCO_OLLAMA_KEEP_ALIVE`` there), so no keep_alive is
-    sent whatever the override says. The keep_alive helpers above stay: the
-    CHAT body (``vco_lib.ollama_generate``) still uses them until P4."""
-    if override is not None:
-        os.environ["VCO_OLLAMA_KEEP_ALIVE"] = override
+    (model + input). The model's residency is the hub's (its idle unload, the
+    Keep loaded list; the server's own timer is off), so no keep_alive is
+    sent. The keep_alive helpers stay for the CHAT body
+    (``vco_lib.ollama_generate``) until P4 moves it to llama.cpp."""
     captured = {}
 
     def _fake_bounded_post(session, url, json=None, timeout=None):  # noqa: A002
@@ -116,17 +79,73 @@ def test_embed_requests_carry_no_keep_alive_since_llamacpp(override):
     assert "keep_alive" not in captured["json"], captured["json"]
 
 
-def test_compose_default_not_eviction_prone():
-    """The shipped server-side idle release must not be one that evicts the
-    embedding model between injections. v0.2.111: the local model server is
-    llama-server, whose idle release is the router preset's
-    ``sleep-idle-seconds`` (the callers' fail-safe), read by BOTH compose
-    files — the Ollama-era ``OLLAMA_KEEP_ALIVE`` env is gone."""
+@pytest.mark.parametrize("value", ["2h", "-1", "0", ""])
+def test_the_retired_override_variable_changes_nothing(monkeypatch, value):
+    """v0.2.111: ``VCO_OLLAMA_KEEP_ALIVE`` used to override the keep_alive VCO's
+    callers sent (``-1`` = keep a model loaded for good). It is retired with
+    no alias: whatever it holds, every body is the shipped one and install
+    writes no keep-alive knob. To keep a model loaded for good: Preferences →
+    Ollama model unloading → Keep loaded.
+
+    RED-PROOF: on the pre-change tree the generate body carried ``value`` (as
+    a number for ``-1`` / ``0``), and install persisted it to
+    ``infrastructure/.env``."""
+    from vco_lib import compose_env
+    from vco_lib.ollama_generate import generate_request_body
+
+    monkeypatch.setenv("VCO_OLLAMA_KEEP_ALIVE", value)
+    assert ollama_mod._keep_alive() == "45m"
+    assert generate_request_body("qwen3.5:9b", prompt="hi")["keep_alive"] == "45m"
+    assert "keep_alive" not in body_mod.embed_request_body("qwen3-embedding:0.6b", input="x")
+    template = json.loads(body_mod.container_body_template("qwen3-embedding:0.6b"))
+    assert "keep_alive" not in template
+    assert not hasattr(body_mod, "CONTAINER_KEEP_ALIVE_ENV_KEY")
+    assert not hasattr(compose_env, "container_keep_alive_environ")
+    env = compose_env.compose_substitution_env(
+        {"code_backend": "ollama", "code_model": "unclemusclez/jina-embeddings-v2-base-code:latest"},
+        infra_dir=None)
+    assert not [key for key in env if "KEEP_ALIVE" in key], sorted(env)
+    assert "keep_alive" not in json.loads(env[body_mod.CONTAINER_BODY_ENV_KEY])
+
+
+def test_no_vco_source_reads_the_retired_variable():
+    """The retirement is whole: no shipped source names it (CHANGELOG keeps
+    the history). RED-PROOF: on the pre-change tree the Rust core, the
+    Preferences field, the embed body builder and compose_env did."""
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parent.parent
+    offenders = []
+    for base in ("vco_lib", "templates", "infrastructure", "docs",
+                 "launcher/src", "launcher/src-tauri/src", "launcher/src-tauri/vct-hub/src",
+                 "launcher/src-tauri/vct-launcher-core/src", "claude_mcp_servers"):
+        for path in (repo / base).rglob("*"):
+            if not path.is_file() or path.suffix not in {
+                ".py", ".rs", ".ts", ".svelte", ".md", ".toml", ".yml", ".yaml", ".ini",
+                ".sh", ".ps1", ".template"} or "node_modules" in path.parts:
+                continue
+            if ".test." in path.name:
+                continue  # the vitest pin of this very retirement names the variable
+            for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                # A note that says the variable is retired is the retirement's
+                # own record; anything else still names it as a live knob.
+                if "VCO_OLLAMA_KEEP_ALIVE" in line and "retired" not in line.lower():
+                    offenders.append(f"{path.relative_to(repo)}:{number}")
+    assert offenders == [], f"the retired variable is still named as live: {offenders}"
+
+
+def test_the_servers_own_idle_timer_is_off():
+    """No shipped server-side idle release evicts a model on its own: the hub
+    is the one owner of unloading. v0.2.111: the router preset's
+    ``sleep-idle-seconds`` is ``-1`` (the server's "disabled") in the committed
+    file both compose files mount; the Ollama-era ``OLLAMA_KEEP_ALIVE`` env is
+    gone. RED-PROOF: on the pre-change tree the preset read ``2700``."""
     from vco_lib.local_model_server import preset
 
     for name in ("claude_mcp_servers/compose.yaml", "infrastructure/docker-compose.yml"):
         compose = (REPO_ROOT / name).read_text("utf-8")
         assert "OLLAMA_KEEP_ALIVE" not in compose, f"{name}: an Ollama-era server env survived"
         assert "local-models.ini:/etc/vco/local-models.ini:ro" in compose, name
-    assert preset.sleep_idle_seconds() >= 600, "an idle release under 10 min evicts between injections"
-    assert f"sleep-idle-seconds = {preset.sleep_idle_seconds()}" in preset.PRESET_FILE.read_text("utf-8")
+    text = preset.PRESET_FILE.read_text("utf-8")
+    assert preset.SLEEP_IDLE_DISABLED == -1
+    assert "[*]\nsleep-idle-seconds = -1\n" in text, text.splitlines()[:12]
