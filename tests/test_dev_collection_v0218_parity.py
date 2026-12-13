@@ -413,8 +413,14 @@ class SyncDocEmbedSkipTests(unittest.TestCase):
         return wrapper, coll
 
     def _write_doc(self, tmpdir: Path, content: str) -> Path:
-        """Write a docs/ file inside `tmpdir` and return its path."""
-        doc = tmpdir / "test_doc.md"
+        """Write a docs/ file inside `tmpdir` and return its path.
+
+        v0.2.111: sync_doc indexes only the folders `vco_lib.dev_doc_index`
+        names, so the doc lives under `<tmpdir>/docs/` and `tmpdir` is the
+        module's project root for the call."""
+        self._mod.PROJECT_ROOT = tmpdir
+        doc = tmpdir / "docs" / "test_doc.md"
+        doc.parent.mkdir(parents=True, exist_ok=True)
         doc.write_text(content, encoding="utf-8")
         self._doc_fp = self._mod._relative_file_path(doc)
         return doc

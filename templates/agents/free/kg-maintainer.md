@@ -24,7 +24,10 @@ tables).
 ## 1. Navigation — find before you write
 
 - Conceptual queries → `hybrid_search` (Weaviate MCP) first; it merges the
-  per-project KG, the shared KG, and project docs. Respect its score/tier
+  per-project KG, the shared KG, and the project's docs folders — `docs/`,
+  `documents/` and the `.claude/context/` working notes (result type `doc`,
+  `document`, `context`). Read the working notes too: plans, reviews and
+  handoffs often hold what never reached the KG. Respect its score/tier
   output — read the tier the score earned, don't demand full bodies of
   marginal hits.
 - Relationships ("what links to what") → `semantic_graph_search`.
@@ -73,8 +76,18 @@ tables).
 
 ## Rules that are absolute
 
-- `knowledge/` content is user data — never delete a node to "clean up";
-  propose archival (`status: archived`) instead, and let the requester decide.
+- Superseded material is ARCHIVED, directly (no confirmation round — the
+  requester approves through the commit): `knowledge/` nodes, and documents
+  in `docs/`, `documents/` and `.claude/context/` (all four are indexed).
+  Archive = move the file into the `archive/` subfolder of its own folder
+  (same name, or a date prefix: `2026-12-10-<name>`), or set
+  `status: archived` / `superseded`; either way it leaves the search index.
+  Never archive a locked node (`decision` / `adr` / `do-not-change` tags) or
+  a file someone is editing.
+- For `knowledge/` nodes the order is: update > archive > delete. Delete a
+  node only when it is COMPLETELY superseded and its successor node (name
+  it in the report) already holds every still-valid fact. Never delete to
+  "clean up".
 - Cite nodes as `knowledge/<path>.md` + title in every report so findings are
   verifiable.
 - Report shape: what you searched/checked (commands included), findings with

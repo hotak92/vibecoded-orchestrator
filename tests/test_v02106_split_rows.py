@@ -20,7 +20,7 @@ of pieces any more. This file pins:
   heal stamps rows that provably fit and re-embeds the others;
 * retrieval: one result per entity naming the matched row, neighbours glued
   back exactly, the KG window centred on the true neighbours;
-* the other row writers (``process_documents``, the RL citation answer
+* the other row writers (the RL citation answer
   vectors).
 """
 from __future__ import annotations
@@ -621,53 +621,7 @@ def test_citation_answer_chunk_refused_yields_one_vector_per_piece():
     assert _embed_answer_pieces("short", embed, "m") == [("short", _vec("short"))]
 
 
-def test_process_documents_stores_a_refused_chunk_as_renumbered_rows(monkeypatch):
-    spec = importlib.util.spec_from_file_location(
-        "_v02106_process_documents", str(REPO_ROOT / "templates" / "scripts" / "process_documents.py"))
-    assert spec is not None and spec.loader is not None
-    pd = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, str(REPO_ROOT / "templates" / "scripts"))
-    try:
-        spec.loader.exec_module(pd)  # type: ignore[union-attr]
-    finally:
-        sys.path.remove(str(REPO_ROOT / "templates" / "scripts"))
-
-    events: List[str] = []
-    stored: List[Tuple[dict, list]] = []
-
-    class _Data:
-        def insert(self, properties=None, vector=None):
-            events.append("insert")
-            stored.append((properties, vector))
-
-        def delete_by_id(self, uuid):
-            events.append("delete")
-
-    class _Q:
-        def fetch_objects(self, filters=None, limit=None, after=None):
-            return types.SimpleNamespace(objects=[types.SimpleNamespace(uuid="old")] if "delete" not in events else [])
-
-    class _C:
-        data = _Data()
-        query = _Q()
-
-    class _Srv:
-        client = types.SimpleNamespace(collections=types.SimpleNamespace(get=lambda name: _C()))
-
-        def _get_embedding(self, text):
-            events.append("embed")
-            if len(text) > 500:
-                raise ES.ChunkOverflowError("m", len(text), "exceeds the context length")
-            return _vec(text)
-
-    chunks = [
-        {"content": "first chunk", "chunk_number": 1, "total_chunks": 2, "token_count": 3, "source_id": "s"},
-        {"content": "lorem ipsum " * 100, "chunk_number": 2, "total_chunks": 2, "token_count": 300, "source_id": "s"},
-    ]
-    assert pd.store_document_chunks(_Srv(), chunks, "s") is True
-    assert events.index("delete") > max(i for i, e in enumerate(events) if e == "embed"), (
-        "every row is embedded BEFORE the old rows are deleted")
-    assert [p["chunk_number"] for p, _v in stored] == list(range(1, len(stored) + 1))
-    assert {p["total_chunks"] for p, _v in stored} == {len(stored)} and len(stored) > 2
-    assert "".join(p["content"] for p, _v in stored[1:]) == chunks[1]["content"]
-    assert all(v == _vec(p["content"]) for p, v in stored)
+# v0.2.111: `process_documents.store_document_chunks` is RETIRED with the
+# DocumentChunks class it wrote; documents/ go through sync_doc, whose
+# split-on-refusal rows go through the shared row driver `embed_rows`
+# (tests/test_v02106_split_on_refusal.py).

@@ -339,63 +339,12 @@ class DetectDuplicatesTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# Site 6: process_documents.store_document_chunks — drains ALL old chunks
+# Site 6 (process_documents.store_document_chunks) — RETIRED v0.2.111 with
+# the DocumentChunks class it wrote (superseded by the Development
+# collection). documents/ rows are now replaced by sync_doc's exact-path
+# delete-after-embed, covered by tests/test_dev_collection_v0218_parity.py
+# and tests/test_v02111_context_index.py.
 # ---------------------------------------------------------------------------
-
-
-class StoreDocumentChunksDeleteTests(unittest.TestCase):
-    """Site 6: Pattern A — delete-then-replace must delete ALL old chunks."""
-
-    def test_deletes_more_than_1000_old_chunks(self):
-        """Pre-V46-D a doc with > 1000 chunks left chunks 1001+ stale.
-        Post-fix the cursor-paginated drain removes all of them."""
-        # Construct 1200 fake chunk objects all with source_id="abc"
-        chunks_in_db = []
-        for i in range(1200):
-            obj = _FakeObj(f"chunk{i:04d}", uuid=f"chunk-uuid-{i}")
-            obj.properties = {"source_id": "abc", "chunk_number": i}
-            chunks_in_db.append(obj)
-
-        # The store function deletes via collection.data.delete_by_id and
-        # then iterates again — to simulate the deletion correctly we
-        # use a stateful collection mock.
-        class _DrainCollection:
-            def __init__(self, initial: list[_FakeObj]):
-                self._remaining: list[_FakeObj] = list(initial)
-                self.query = self
-                self.data = self
-                self.delete_calls: list[str] = []
-
-            def fetch_objects(self, **kwargs):
-                limit = kwargs.get("limit", len(self._remaining))
-                # No `after` cursor honored here — the fix uses cursor=None
-                # after each delete-page (deleted rows naturally disappear
-                # from the next fetch). Return up to `limit` from the head.
-                page = self._remaining[:limit]
-                return mock.Mock(objects=page)
-
-            def delete_by_id(self, uuid: str):
-                self.delete_calls.append(uuid)
-                self._remaining = [o for o in self._remaining if o.uuid != uuid]
-
-        drain_coll = _DrainCollection(chunks_in_db)
-
-        fake_server = mock.Mock()
-        fake_server.client.collections.get = mock.Mock(return_value=drain_coll)
-        fake_server._get_embedding = mock.Mock(return_value=[0.0] * 1024)
-
-        import process_documents as pd
-
-        # Pass empty new chunks list — we only care about the deletion path
-        result = pd.store_document_chunks(fake_server, [], source_id="abc")
-        self.assertTrue(result, "store_document_chunks should return True on success")
-        # All 1200 must have been deleted
-        self.assertEqual(
-            len(drain_coll.delete_calls),
-            1200,
-            "All 1200 old chunks must be deleted (pre-V46-D only 1000 "
-            "were deleted, leaving 200 stale chunks).",
-        )
 
 
 # ---------------------------------------------------------------------------

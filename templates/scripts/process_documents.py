@@ -2,18 +2,35 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
 """
-Document Processing Script for Claude Orchestrator
+Document summary nodes for Claude Orchestrator (``documents/``).
 
-Processes documents (markdown, PDF, etc.) from documents/ directory:
-1. Chunks document content (800-2000 tokens)
-2. Stores chunks in Weaviate DocumentChunks collection
-3. Creates/updates knowledge graph node with document summary
-4. Links document node to relevant existing nodes
-5. Maintains bidirectional links
+v0.2.111 (context-index lane): ``documents/`` is indexed by the ONE
+Development-collection path (``sync_knowledge_graph.py`` +
+``vco_lib.dev_doc_index``) — on edit, from the CLI write path, and in every
+``kg-sync --all`` — Markdown and PDF alike, each row tagged
+``doc_kind = "document"``. The separate ``DocumentChunks`` class this script
+used to write is RETIRED: no search ever read it (superseded by the
+Development collection, which ``hybrid_search`` does read).
 
-Usage:
+What this module still owns, now fed by that sync: the per-document KG
+SUMMARY NODE for a long document (one that does not fit in one chunk) —
+
+1. a 2-3 sentence summary from the shared summary ladder
+   (``summary_backends.call_llm``; no summary -> no node written),
+2. a node under ``knowledge/{research,concepts,tools}/`` (by the document's
+   first ``documents/<type>/`` folder: ``paper``, ``reference``, else a
+   guide), linked to the most related existing nodes,
+3. a backlink in each of those nodes — never in a locked, ``scope:
+   shared`` or curated (shipped) node; a locked summary node is not
+   refreshed either.
+
+The node's generated part sits between ``<!-- vco-document-summary -->``
+markers and is the only part a later refresh rewrites; a file at that path
+WITHOUT the markers is someone's own node and is never overwritten.
+
+Usage (kept; both now run the unified sync):
     python .claude/scripts/process_documents.py <file_path>
-    python .claude/scripts/process_documents.py --all  # Process all documents
+    python .claude/scripts/process_documents.py --all  # every indexed folder
 """
 
 import sys
@@ -21,7 +38,7 @@ import os
 import re
 from pathlib import Path
 from datetime import datetime
-from typing import Dict, List, Tuple
+from typing import List, Optional
 
 # VCO-SHARED-BEGIN: _resolve_orchestrator_root (verbatim across templates/scripts/*.py)
 def _resolve_orchestrator_root() -> "Path | None":
@@ -108,8 +125,9 @@ if (Path(_VCO_BAKED_ORCHESTRATOR_ROOT) / "vco_lib").is_dir() and not any(
 # Rungs 1-3 are `_resolve_orchestrator_root()` above — the ONE shape across
 # templates/scripts/*.py; each is VALIDATED (must contain claude_mcp_servers/)
 # so a stale env value is skipped rather than returned.
-# The MCP module is imported as a pure utility (chunking + collection
-# bootstrap) — no service runtime needed. See PR-2 for the design notes.
+# v0.2.111: nothing is imported from it any more (the chunking and the
+# DocumentChunks bootstrap moved to the unified sync), but the resolution
+# still runs so a broken install fails here, loudly, as before.
 #
 # PROJECT_ROOT answers a DIFFERENT question — it is the USER PROJECT root and
 # is what DOCUMENTS_ROOT / KNOWLEDGE_ROOT / `resolve(...)` /
@@ -158,325 +176,55 @@ if str(_MCP_DIR) not in sys.path:
 _VCO_LIB_PARENT = _MCP_DIR.parent
 if str(_VCO_LIB_PARENT) not in sys.path:
     sys.path.insert(0, str(_VCO_LIB_PARENT))
-# Expose templates/scripts/ so the local sync_knowledge_graph wrapper is
-# importable (same as maintain_knowledge_graph.py).
+# Expose templates/scripts/ so `summary_backends` (the KG-summary ladder
+# beside this script) is importable.
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 # VCO-REWIRE-END: orchestrator-root-resolution
 
-# v0.2.18: pre-v0.2.18 imported `WeaviateMCPServer` from
-# `claude_mcp_servers/weaviate_mcp/server.py` — that symbol never existed,
-# so this script was broken at import-time. Switch to the WeaviateWrapper
-# defined in `sync_knowledge_graph` + the central EmbeddingService that
-# owns embed/slot decisions.
-from sync_knowledge_graph import WeaviateWrapper as WeaviateMCPServer  # noqa: E402 - must follow the sys.path bootstrap above that makes this module importable
-from vco_lib.embedding_service import (  # noqa: E402 - must follow the sys.path bootstrap above that makes this module importable
-    EmbeddingService,
-    NoEmbeddingBackendError,
-)
-# v0.2.96: the Weaviate base-URL precedence (WEAVIATE_URL > WEAVIATE_PORT >
-# the canonical port) has ONE home. This is a CALL, not a mirror: the
-# `vco_lib.embedding_service` import directly above is unguarded and runs
-# first, so vco_lib is importable wherever this script runs at all.
+# v0.2.96: the Weaviate base-URL precedence has ONE home (a CALL, not a
+# mirror; vco_lib is importable once the bootstrap above ran).
 from vco_lib.weaviate_helpers import weaviate_url_default  # noqa: E402 - must follow the sys.path bootstrap above that makes this module importable
-from weaviate_mcp.chunking import chunk_text  # noqa: E402 - must follow the sys.path bootstrap above that makes this module importable
-from weaviate_mcp.chunking import TokenCounter  # noqa: E402 - v0.2.106 split rows: a piece's token_count; same bootstrap constraint
-from weaviate.classes.query import Filter  # noqa: E402 - must follow the sys.path bootstrap above that makes this module importable
-from weaviate.classes.config import Configure, Property, DataType  # noqa: E402 - must follow the sys.path bootstrap above that makes this module importable
 
-# Configuration
-# v0.2.18: EMBEDDING_MODEL no longer read directly here. The
-# EmbeddingService resolves both the active text model and its slot
-# from env. Documents go to the DocumentChunks collection (flat single
-# vector, no named-vector slots), so this script always writes a flat
-# vector regardless of DUAL_EMBEDDING_ENABLED — the DocumentChunks
-# schema uses `Configure.Vectorizer.none()` (see
-# `ensure_document_chunks_collection`).
 WEAVIATE_URL = weaviate_url_default()
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11435")
-GRPC_PORT = int(os.getenv("GRPC_PORT", "50052"))
-
 
 DOCUMENTS_ROOT = PROJECT_ROOT / "documents"
 KNOWLEDGE_ROOT = PROJECT_ROOT / "knowledge"
 
-# Collections
-DOCUMENT_CHUNKS_COLLECTION = "DocumentChunks"
+#: The markers around the generated part of a summary node.
+SUMMARY_BEGIN = "<!-- vco-document-summary:begin -->"
+SUMMARY_END = "<!-- vco-document-summary:end -->"
+
+#: ``documents/<type>/`` folder -> (knowledge/ folder, node type).
+_TYPE_FOLDERS = {
+    "paper": ("research", "research"),
+    "reference": ("concepts", "concept"),
+}
+_DEFAULT_TYPE_FOLDER = ("tools", "tool")
 
 
-# v0.2.21 Step 18 (caller migration): resolve KG collection via the
-# launcher's vct-hub. Falls back to env (PR-7 / v0.2.11 behaviour) when
-# the hub is unreachable. Pre-v0.2.11 this was hardcoded
-# "ClaudeKnowledgeGraph", which routed writes from every install into
-# the legacy collection regardless of the active project.
-def _resolve_kg_collection() -> str:
-    try:
-        from vco_lib.project_config import resolve  # type: ignore[import-not-found]
-        cfg = resolve(PROJECT_ROOT)
-        return cfg.kg_collection or os.getenv("KG_COLLECTION", "KnowledgeGraph")
-    except Exception:
-        return os.getenv("KG_COLLECTION", "KnowledgeGraph")
+def generate_document_summary(server, title: str, content: str) -> Optional[str]:
+    """A 2-3 sentence summary of the document, or ``None`` when no tier of
+    the shared summary ladder answered.
 
+    v0.2.111 (round-2 L2-M4): the summary goes through the ONE summary home,
+    ``summary_backends.call_llm`` — the same ladder ``generate-kg-summary.py``
+    uses (claude CLI, cloud vendor tiers, the local runtime with its VRAM /
+    code-graph-walk guard and the user's "local summary model off" switch,
+    then the opt-in API tiers). The direct ``/api/generate`` post this used
+    before bypassed the ladder and fell back to a placeholder sentence on any
+    failure; now a failure is ``None`` and the caller writes no node, so a
+    summary node never carries a placeholder. ``server`` is unused (kept for
+    the caller's signature).
 
-KNOWLEDGE_GRAPH_COLLECTION = _resolve_kg_collection()
-
-
-def ensure_document_chunks_collection(server: WeaviateMCPServer) -> bool:
-    """Ensure DocumentChunks collection exists"""
-    try:
-        if server.client.collections.exists(DOCUMENT_CHUNKS_COLLECTION):
-            print(f"✓ Collection '{DOCUMENT_CHUNKS_COLLECTION}' exists")
-            return True
-
-        print(f"Creating collection '{DOCUMENT_CHUNKS_COLLECTION}'...")
-
-        server.client.collections.create(
-            name=DOCUMENT_CHUNKS_COLLECTION,
-            description="Document chunks for semantic search",
-            properties=[
-                Property(name="content", data_type=DataType.TEXT),
-                Property(name="chunk_number", data_type=DataType.INT),
-                Property(name="total_chunks", data_type=DataType.INT),
-                Property(name="token_count", data_type=DataType.INT),
-                Property(name="source_id", data_type=DataType.TEXT),
-                Property(name="source_title", data_type=DataType.TEXT),
-                Property(name="source_path", data_type=DataType.TEXT),
-                Property(name="document_type", data_type=DataType.TEXT),  # paper/reference/guide
-                Property(name="created_at", data_type=DataType.DATE),
-            ],
-            vectorizer_config=Configure.Vectorizer.none()
-        )
-
-        print(f"✓ Created collection '{DOCUMENT_CHUNKS_COLLECTION}'")
-        return True
-
-    except Exception as e:
-        print(f"❌ Error ensuring collection: {e}")
-        return False
-
-
-def process_markdown(file_path: Path) -> Tuple[str, str]:
-    """
-    Process markdown file
-
-    Returns:
-        (title, content)
-    """
-    content = file_path.read_text(encoding='utf-8')
-
-    # Extract title from first # heading
-    title = file_path.stem
-    for line in content.split('\n'):
-        if line.startswith('# '):
-            title = line[2:].strip()
-            break
-
-    return title, content
-
-
-def process_pdf(file_path: Path) -> Tuple[str, str]:
-    """
-    Process PDF file using docling
-
-    Returns:
-        (title, content as markdown)
-    """
-    try:
-        from docling.document_converter import DocumentConverter
-
-        print("  Parsing PDF with docling...")
-        converter = DocumentConverter()
-        result = converter.convert(str(file_path))
-        content = result.document.export_to_markdown()
-
-        # Use filename as title
-        title = file_path.stem.replace('_', ' ').replace('-', ' ')
-
-        return title, content
-
-    except ImportError:
-        print("  ⚠️  docling not installed, cannot process PDF")
-        return None, None
-    except Exception as e:
-        print(f"  ❌ Error processing PDF: {e}")
-        return None, None
-
-
-def chunk_document(
-    content: str,
-    source_id: str,
-    source_title: str,
-    source_path: str,
-    document_type: str
-) -> List[Dict]:
-    """Chunk document and prepare for Weaviate storage"""
-
-    # Use MCP chunking utility
-    chunks = chunk_text(
-        text=content,
-        source_id=source_id,
-        metadata={
-            "source_title": source_title,
-            "source_path": source_path,
-            "document_type": document_type
-        },
-        min_tokens=800,
-        max_tokens=2000
-    )
-
-    # Convert to Weaviate format
-    weaviate_chunks = []
-    for chunk in chunks:
-        weaviate_chunks.append({
-            "content": chunk.content,
-            "chunk_number": chunk.chunk_number,
-            "total_chunks": chunk.total_chunks,
-            "token_count": chunk.token_count,
-            "source_id": source_id,
-            "source_title": source_title,
-            "source_path": source_path,
-            "document_type": document_type,
-            "created_at": chunk.created_at
-        })
-
-    return weaviate_chunks
-
-
-def store_document_chunks(
-    server: WeaviateMCPServer,
-    chunks: List[Dict],
-    source_id: str
-) -> bool:
-    """Store document chunks in Weaviate, replacing old versions.
-
-    v0.2.46 V46-D: cursor-paginates the delete-then-replace scan so
-    large multi-chunk documents (> 1000 chunks) no longer leave stale
-    chunks behind after re-ingest.
-
-    v0.2.106 (owner rulings 2026-11-11, "split on refusal" / "extra rows in
-    both places"): the rows are embedded FIRST, through the ONE row driver
-    (``vco_lib.embed_split.embed_rows``) — a chunk the model refuses whole is
-    stored as several consecutive rows, each embedded whole (never a cut or
-    averaged vector), renumbered in text order. Only once every vector
-    exists are the old rows deleted, so a failed embed leaves the document's
-    previous rows in place.
-    """
-    try:
-        collection = server.client.collections.get(DOCUMENT_CHUNKS_COLLECTION)
-
-        # Embed every row before touching the stored ones.
-        from vco_lib.embed_split import embed_rows
-
-        rows = embed_rows([c["content"] for c in chunks], server._get_embedding)
-        first_number = chunks[0].get("chunk_number", 0) if chunks else 0
-        if not isinstance(first_number, int):
-            first_number = 0
-        prepared: List[Tuple[Dict, List[float]]] = []
-        for index, row in enumerate(rows):
-            row_data = dict(chunks[row.source_index])
-            if row.piece_count > 1:
-                row_data["content"] = row.text
-                row_data["token_count"] = TokenCounter.count_tokens(row.text)
-            row_data["chunk_number"] = first_number + index
-            row_data["total_chunks"] = len(rows)
-            prepared.append((row_data, row.payload))
-        if len(rows) > len(chunks):
-            print(
-                f"  ✂️  The embedding model refused "
-                f"{len({r.source_index for r in rows if r.piece_count > 1})} chunk(s) "
-                f"whole; storing {len(rows)} rows instead of {len(chunks)} "
-                "(nothing cut off)"
-            )
-
-        # Delete old chunks for this document — enumerate ALL of them.
-        source_filter = Filter.by_property("source_id").equal(source_id)
-        deleted_count = 0
-        PAGE_SIZE = 1000
-        cursor = None
-        while True:
-            if cursor is not None:
-                page = collection.query.fetch_objects(
-                    filters=source_filter, limit=PAGE_SIZE, after=cursor
-                )
-            else:
-                page = collection.query.fetch_objects(
-                    filters=source_filter, limit=PAGE_SIZE
-                )
-            if not page.objects:
-                break
-            for obj in page.objects:
-                collection.data.delete_by_id(obj.uuid)
-                deleted_count += 1
-            # If we got a partial page, no more results.
-            if len(page.objects) < PAGE_SIZE:
-                break
-            # We just deleted the previous page from the same collection,
-            # so subsequent fetches naturally re-page from the top —
-            # using cursor=None keeps things correct because deleted rows
-            # disappear from the result set entirely.
-            cursor = None
-
-        if deleted_count > 0:
-            print(f"  🗑️  Deleted {deleted_count} old chunks")
-
-        # Store the new rows (embedded above).
-        for row_data, embedding in prepared:
-            collection.data.insert(
-                properties=row_data,
-                vector=embedding
-            )
-
-        print(f"  ✓ Stored {len(prepared)} new chunks")
-        return True
-
-    except Exception as e:
-        print(f"  ❌ Error storing chunks: {e}")
-        return False
-
-
-def generate_document_summary(server: WeaviateMCPServer, title: str, content: str) -> str:
-    """
-    Generate a concise summary using Ollama
-
-    Returns summary (2-3 sentences)
-    """
-    # v0.2.102 W4-G: the ONE generate-body builder owns the load-time
-    # options (shared num_ctx → one resident copy of the model across
-    # every VCO caller) and the shared keep_alive policy. The MODEL is the
-    # machine's generation model as the KG-summary ladder resolves it
-    # (`summary_backends.OLLAMA_DEFAULT_MODEL`, `KG_SUMMARY_OLLAMA_MODEL`
-    # overrides) — never a second, hard-coded model resident beside it.
-    # Imported OUTSIDE the best-effort try below: a missing vco_lib or
-    # ladder is a broken install and must fail loudly, not degrade to the
-    # default summary. The ladder ships beside this script in every bundle.
+    ``summary_backends`` is imported OUTSIDE the soft-fail below: it ships
+    beside this script in every bundle, so a failed import is a broken
+    install and must fail loudly."""
     import summary_backends as _sb  # pyright: ignore[reportMissingImports]
-    from vco_lib.ollama_generate import generate_request_body
 
-    # v0.2.103 R2 (L-5): this direct Ollama post used to bypass the local
-    # tier's VRAM / code-graph-walk guard entirely — the same OOM path the
-    # guard exists to close. Deferred (walk active, model not resident and
-    # free VRAM below the model-derived floor) → the generic fallback
-    # summary, same as any other generation failure here.
-    # v0.2.106: the user turned the local summary model off — it was never
-    # pulled, so do not ask Ollama for it.
-    if _sb.local_summary_model_off():
-        return f"Document about {title}"
-    try:
-        if _sb._ollama_local_deferred() is not None:
-            print("  ⚠️  Local model deferred (VRAM / code-graph walk) — "
-                  "using the default summary")
-            return f"Document about {title}"
-    except Exception:
-        pass  # a failed guard probe must not break document processing
-
-    try:
-        import requests
-
-        # Use first 3000 characters for summary
-        sample = content[:3000]
-
-        prompt = f"""Summarize this document in 2-3 clear sentences. Focus on the main topic and key insights.
+    sample = content[:3000]
+    prompt = f"""Summarize this document in 2-3 clear sentences. Focus on the main topic and key insights.
 
 Document Title: {title}
 
@@ -484,65 +232,84 @@ Content:
 {sample}
 
 Summary:"""
-
-        response = requests.post(
-            f"{OLLAMA_URL}/api/generate",
-            json=generate_request_body(
-                _sb.OLLAMA_DEFAULT_MODEL,
-                prompt=prompt,
-                options={"temperature": 0.3, "num_predict": 150},
-            ),
-            timeout=30
-        )
-
-        if response.status_code == 200:
-            summary = response.json()["response"].strip()
-            return summary
-        if response.status_code == 404:
-            # v0.2.111 review round 2 (L1-M1): say WHY, never a bare failure.
-            print(f"  ⚠️  {_sb.local_client_unsupported(OLLAMA_URL, 404)} — using the default summary")
-            return f"Document about {title}"
-        print(f"  ⚠️  Failed to generate summary (HTTP {response.status_code}), using default")
-        return f"Document about {title}"
-
-    except Exception as e:
-        print(f"  ⚠️  Summary generation failed: {e}")
-        return f"Document about {title}"
+    try:
+        text = _sb.call_llm(prompt, label="document-summary")
+    except Exception as e:  # noqa: BLE001 - no tier answered: no summary node
+        print(f"  ⚠️  Document summary not generated ({e}) - no summary node "
+              f"written or refreshed for '{title}'")
+        return None
+    text = (text or "").strip()
+    return text or None
 
 
 def find_relevant_nodes(
-    server: WeaviateMCPServer,
+    server,
+    kg_collection: str,
     title: str,
     content: str,
     limit: int = 5
 ) -> List[str]:
-    """
-    Find relevant knowledge nodes using semantic search
+    """Titles of the KG nodes nearest to the document.
 
-    Returns list of node titles
-    """
+    v0.2.111: the query is EMBEDDED through the sync's own wrapper and asked
+    with ``near_vector`` against the active named-vector slot — the KG
+    classes are created with no vectorizer module, so the ``near_text`` this
+    used before could not answer (every call fell into the except arm, and
+    no document was ever linked)."""
     try:
-        collection = server.client.collections.get(KNOWLEDGE_GRAPH_COLLECTION)
-
-        # Search using document summary
-        search_text = f"{title}\n\n{content[:1000]}"
-
-        results = collection.query.near_text(
-            query=search_text,
-            limit=limit
-        )
-
-        relevant_titles = []
+        collection = server.client.collections.get(kg_collection)
+        vector = server._get_embedding(f"{title}\n\n{content[:1000]}")
+        kwargs = {}
+        slot = getattr(server, "text_vector_slot", "")
+        if slot:
+            kwargs["target_vector"] = slot
+        results = collection.query.near_vector(
+            near_vector=vector, limit=limit * 3, **kwargs)
+        relevant_titles: List[str] = []
         for obj in results.objects:
             node_title = obj.properties.get("title")
-            if node_title and node_title != title:
+            if node_title and node_title != title and node_title not in relevant_titles:
                 relevant_titles.append(node_title)
-
+            if len(relevant_titles) >= limit:
+                break
         return relevant_titles
-
     except Exception as e:
         print(f"  ⚠️  Error finding relevant nodes: {e}")
         return []
+
+
+def summary_node_path(title: str, document_type: str,
+                      knowledge_root: Path = KNOWLEDGE_ROOT) -> Path:
+    """Where the summary node of a document lives."""
+    folder, _type = _TYPE_FOLDERS.get(document_type, _DEFAULT_TYPE_FOLDER)
+    filename = re.sub(r'[^\w\s-]', '', title.lower())
+    filename = re.sub(r'[-\s]+', '-', filename).strip("-") or "document"
+    return knowledge_root / folder / f"{filename}.md"
+
+
+def document_type_for(rel_path: str) -> str:
+    """The ``documents/<type>/`` folder of a document (``guide`` at the top)."""
+    parts = rel_path.replace("\\", "/").split("/")
+    return parts[1] if len(parts) > 2 else "guide"
+
+
+def _generated_block(summary: str, document_path: str, document_type: str,
+                     relevant_nodes: List[str], chunk_count: int) -> str:
+    links = ""
+    if relevant_nodes:
+        links = "\n## Related Knowledge\n" + "\n".join(
+            f"- [[relatedTo::{node}]]" for node in relevant_nodes) + "\n"
+    return f"""{SUMMARY_BEGIN}
+{summary}
+
+## Source Document
+- **Path**: `{document_path}`
+- **Rows**: {chunk_count} in the project's Development collection (`doc_kind: document`)
+- **Type**: {document_type.title()}
+
+`hybrid_search` searches the Development collection with every query; the
+full text is the file above.
+{links}{SUMMARY_END}"""
 
 
 def create_knowledge_node(
@@ -551,283 +318,206 @@ def create_knowledge_node(
     document_path: str,
     document_type: str,
     relevant_nodes: List[str],
-    chunk_count: int
-) -> Path:
-    """
-    Create or update knowledge node for document
+    chunk_count: int,
+    knowledge_root: Path = KNOWLEDGE_ROOT,
+    today: Optional[str] = None,
+) -> Optional[Path]:
+    """Create or refresh the summary node of a document; ``None`` when the
+    path holds a node this module did not write (it is left untouched)."""
+    node_path = summary_node_path(title, document_type, knowledge_root)
+    block = _generated_block(summary, document_path, document_type,
+                             relevant_nodes, chunk_count)
+    today = today or datetime.now().strftime('%Y-%m-%d')
+    if node_path.exists():
+        current = node_path.read_text(encoding='utf-8')
+        if SUMMARY_BEGIN not in current or SUMMARY_END not in current:
+            print(f"  ⊘ {node_path.name}: an existing node without the summary "
+                  "markers — not overwritten")
+            return None
+        locked = _lock_reason(current)
+        if locked:
+            print(f"  ⊘ {node_path.name}: locked node ({locked}) — not refreshed")
+            return None
+        head, rest = current.split(SUMMARY_BEGIN, 1)
+        _old, tail = rest.split(SUMMARY_END, 1)
+        updated = head + block + tail
+        if updated != current:
+            updated = re.sub(r"(?m)^updated: .*$", f"updated: {today}",
+                             updated, count=1)
+            node_path.write_text(updated, encoding='utf-8')
+            print(f"  ✓ Refreshed summary node: {node_path.name}")
+        return node_path
+    _folder, node_type = _TYPE_FOLDERS.get(document_type, _DEFAULT_TYPE_FOLDER)
+    safe_title = title.replace('"', "'")
+    node_content = f"""---
+title: "{safe_title}"
+type: {node_type}
+tags: [document, {document_type}, imported]
+created: {today}
+updated: {today}
+status: active
+---
+# {title}
 
-    Returns path to created node
-    """
-    # Determine target directory
-    if document_type == "paper":
-        node_dir = KNOWLEDGE_ROOT / "research"
-    elif document_type == "reference":
-        node_dir = KNOWLEDGE_ROOT / "concepts"  # References usually are concept docs
-    else:  # guide
-        node_dir = KNOWLEDGE_ROOT / "tools"
-
-    # Create filename from title
-    filename = re.sub(r'[^\w\s-]', '', title.lower())
-    filename = re.sub(r'[-\s]+', '-', filename)
-    node_path = node_dir / f"{filename}.md"
-
-    # Generate node content
-    links_section = ""
-    if relevant_nodes:
-        links_section = "\n## Related Knowledge\n" + "\n".join([f"- [[{node}]]" for node in relevant_nodes])
-
-    node_content = f"""# {title}
-
-#document #{document_type} #research #imported
-
-{summary}
-
-## Source Document
-- **Path**: `{document_path}`
-- **Chunks**: {chunk_count} stored in Weaviate
-- **Collection**: `DocumentChunks`
-- **Type**: {document_type.title()}
-
-## Access
-Search Weaviate `DocumentChunks` collection with:
-- `source_title` = "{title}"
-- `document_type` = "{document_type}"
-{links_section}
+{block}
 
 ## Notes
-[Add your notes and insights here]
-
-Last updated: {datetime.now().strftime('%Y-%m-%d')}
 """
-
-    # Write node
+    node_path.parent.mkdir(parents=True, exist_ok=True)
     node_path.write_text(node_content, encoding='utf-8')
-    print(f"  ✓ Created knowledge node: {node_path.relative_to(PROJECT_ROOT)}")
-
+    print(f"  ✓ Created summary node: {node_path.name}")
     return node_path
 
 
-def update_linked_nodes(relevant_titles: List[str], new_node_title: str):
-    """
-    Add backlink to relevant nodes
-
-    Updates existing nodes to link back to the new document node
-    """
-    for title in relevant_titles:
-        # Find node file
-        for node_file in KNOWLEDGE_ROOT.rglob("*.md"):
-            content = node_file.read_text(encoding='utf-8')
-
-            # Check if this is the target node
-            first_heading = None
-            for line in content.split('\n'):
-                if line.startswith('# '):
-                    first_heading = line[2:].strip()
-                    break
-
-            if first_heading == title:
-                # Check if link already exists
-                link_text = f"[[{new_node_title}]]"
-                if link_text not in content:
-                    # Add link in Links or Related section
-                    if "## Links" in content:
-                        content = content.replace(
-                            "## Links",
-                            f"## Links\n- [[{new_node_title}]] - Related document"
-                        )
-                    elif "## Related" in content:
-                        content = content.replace(
-                            "## Related",
-                            f"## Related\n- [[{new_node_title}]] - Related document"
-                        )
-                    else:
-                        # Add new section before last line
-                        lines = content.split('\n')
-                        last_updated_idx = -1
-                        for i, line in enumerate(lines):
-                            if line.startswith("Last updated:"):
-                                last_updated_idx = i
-                                break
-
-                        if last_updated_idx > 0:
-                            lines.insert(last_updated_idx, f"\n## Related Documents\n- [[{new_node_title}]]\n")
-                            content = '\n'.join(lines)
-
-                    node_file.write_text(content, encoding='utf-8')
-                    print(f"  ✓ Added backlink to {title}")
-                break
+def _node_title(content: str) -> Optional[str]:
+    """A node's title: frontmatter ``title:``, else its first H1."""
+    if content.startswith("---"):
+        front = content.split("\n---", 1)[0]
+        m = re.search(r'(?m)^title:\s*["\']?(.*?)["\']?\s*$', front)
+        if m:
+            return m.group(1).strip()
+    for line in content.split('\n'):
+        if line.startswith('# '):
+            return line[2:].strip()
+    return None
 
 
-def process_document(server: WeaviateMCPServer, file_path: Path) -> bool:
-    """Process a single document file"""
-    try:
-        print(f"\n{'='*60}")
-        print(f"Processing: {file_path.name}")
-        print(f"{'='*60}")
+def _lock_reason(text: str) -> Optional[str]:
+    """Why a node is LOCKED (``None`` = not), by the KG reviewer's one lock
+    rule (``vco_lib.kg_reviewer_guard.text_lock_reason``: locked tags, types,
+    statuses and body markers, ``vco_lib/kg_reviewer_config.toml``)."""
+    from vco_lib.kg_reviewer_guard import text_lock_reason
 
-        # Determine document type from directory
-        rel_path = file_path.relative_to(DOCUMENTS_ROOT)
-        document_type = str(rel_path.parts[0]) if len(rel_path.parts) > 1 else "guide"
+    return text_lock_reason(text)
 
-        # Process based on file type
-        if file_path.suffix == ".md":
-            title, content = process_markdown(file_path)
-        elif file_path.suffix == ".pdf":
-            title, content = process_pdf(file_path)
-            if title is None:
-                return False
-        else:
-            print(f"  ⚠️  Unsupported file type: {file_path.suffix}")
-            return False
 
-        print(f"  Title: {title}")
-        print(f"  Type: {document_type}")
-        print(f"  Size: {len(content)} characters")
-
-        # Generate source ID
-        source_id = f"{document_type}_{file_path.stem}"
-        source_path = str(file_path.relative_to(PROJECT_ROOT))
-
-        # Chunk document
-        print("  Chunking document...")
-        chunks = chunk_document(content, source_id, title, source_path, document_type)
-        print(f"  ✓ Created {len(chunks)} chunks")
-
-        # Store chunks in Weaviate
-        if not store_document_chunks(server, chunks, source_id):
-            return False
-
-        # Generate summary
-        print("  Generating summary...")
-        summary = generate_document_summary(server, title, content)
-        print(f"  ✓ Summary: {summary[:80]}...")
-
-        # Find relevant nodes
-        print("  Finding relevant knowledge nodes...")
-        relevant_nodes = find_relevant_nodes(server, title, content)
-        if relevant_nodes:
-            print(f"  ✓ Found {len(relevant_nodes)} relevant nodes: {', '.join(relevant_nodes[:3])}")
-        else:
-            print("  ℹ️  No relevant nodes found")
-
-        # Create knowledge node
-        print("  Creating knowledge node...")
-        create_knowledge_node(
-            title, summary, source_path, document_type, relevant_nodes, len(chunks)
-        )
-
-        # Update linked nodes with backlinks
-        if relevant_nodes:
-            print("  Updating linked nodes with backlinks...")
-            update_linked_nodes(relevant_nodes, title)
-
-        print(f"\n✅ Successfully processed {title}")
-        return True
-
-    except Exception as e:
-        print(f"\n❌ Error processing document: {e}")
-        import traceback
-        traceback.print_exc()
+def _is_shared_scope(text: str) -> bool:
+    """True when the node declares ``scope: shared`` (its rows live in the
+    cross-project shared collection — not this sync's to edit)."""
+    if not text.startswith("---"):
         return False
+    front = text.split("\n---", 1)[0]
+    return re.search(r"(?mi)^scope:\s*['\"]?shared['\"]?\s*$", front) is not None
 
 
-def process_all_documents(server: WeaviateMCPServer) -> Tuple[int, int]:
-    """Process all documents in documents/ directory"""
-    success_count = 0
-    fail_count = 0
+def _curated_rels(knowledge_root: Path) -> "Optional[set]":
+    """The knowledge-relative paths of VCO's curated (shipped) nodes, from
+    the shipped provenance registry ``templates/knowledge/.curated_hashes.json``
+    (``vco_lib.knowledge_residue.load_curated_registry``); ``None`` when it
+    cannot be read. ``knowledge_root`` is unused (kept for symmetry)."""
+    from vco_lib import knowledge_residue as _kr
 
-    # Find all documents
-    doc_files = list(DOCUMENTS_ROOT.rglob("*.md")) + list(DOCUMENTS_ROOT.rglob("*.pdf"))
+    root = _resolve_orchestrator_root()
+    if root is None:
+        return None
+    registry = _kr.load_curated_registry(
+        root / "templates" / "knowledge" / _kr.REGISTRY_BASENAME)
+    return set(registry) if registry is not None else None
 
-    print(f"\n{'='*60}")
-    print(f"Found {len(doc_files)} documents to process")
-    print(f"{'='*60}")
 
-    for doc_file in sorted(doc_files):
-        if process_document(server, doc_file):
-            success_count += 1
+def backlink_refusal(node_file: Path, content: str, knowledge_root: Path,
+                     curated: "Optional[set]") -> Optional[str]:
+    """Why ``node_file`` must not get a backlink (``None`` = it may):
+    a LOCKED node, a ``scope: shared`` node, or a curated node VCO ships
+    (on the orchestrator root a backlink would make it "modified"). With
+    the curated registry unreadable (``curated is None``) no node is
+    provably not curated, so every node is refused."""
+    locked = _lock_reason(content)
+    if locked:
+        return f"locked ({locked})"
+    if _is_shared_scope(content):
+        return "scope: shared"
+    if curated is None:
+        return "the curated-node registry cannot be read"
+    try:
+        rel = node_file.relative_to(knowledge_root).as_posix()
+    except ValueError:
+        return "outside knowledge/"
+    if rel in curated:
+        return "a curated node VCO ships"
+    return None
+
+
+def update_linked_nodes(relevant_titles: List[str], new_node_title: str,
+                        knowledge_root: Path = KNOWLEDGE_ROOT,
+                        curated: "Optional[set] | bool" = True) -> List[Path]:
+    """Add a backlink to the new summary node in each related node; returns
+    the nodes changed (the caller re-syncs them). A node
+    :func:`backlink_refusal` refuses is left untouched. ``curated`` is a
+    test seam (``True`` = read the shipped registry)."""
+    if curated is True:
+        curated = _curated_rels(knowledge_root)
+    curated_set = curated if isinstance(curated, set) else None
+    changed: List[Path] = []
+    wanted = set(relevant_titles)
+    for node_file in sorted(knowledge_root.rglob("*.md")):
+        if not wanted:
+            break
+        try:
+            content = node_file.read_text(encoding='utf-8')
+        except (OSError, UnicodeDecodeError):
+            continue
+        title = _node_title(content)
+        if title not in wanted:
+            continue
+        wanted.discard(title)
+        if f"[[{new_node_title}]]" in content or f"::{new_node_title}]]" in content:
+            continue
+        refused = backlink_refusal(node_file, content, knowledge_root, curated_set)
+        if refused:
+            print(f"  ⊘ No backlink in {title}: {refused}")
+            continue
+        line = f"- [[{new_node_title}]] - Related document"
+        if "## Related Documents" in content:
+            content = content.replace("## Related Documents",
+                                      f"## Related Documents\n{line}", 1)
         else:
-            fail_count += 1
+            content = content.rstrip("\n") + f"\n\n## Related Documents\n{line}\n"
+        node_file.write_text(content, encoding='utf-8')
+        changed.append(node_file)
+        print(f"  ✓ Added backlink to {title}")
+    return changed
 
-    return success_count, fail_count
+
+def refresh_summary_node(server, *, kg_collection: str, title: str,
+                         content: str, rel_path: str, chunk_count: int,
+                         knowledge_root: Path = KNOWLEDGE_ROOT) -> List[Path]:
+    """The unified sync's hook for a long ``documents/`` file whose rows
+    were just written: summary, node, backlinks. Returns every node written
+    (the caller syncs them into the KG). Nothing is written when the
+    summary ladder gave no summary, the node is locked, or (per backlink)
+    the related node is locked, shared or curated."""
+    document_type = document_type_for(rel_path)
+    summary = generate_document_summary(server, title, content)
+    if summary is None:
+        return []  # no tier answered: no node is created or refreshed
+    relevant = find_relevant_nodes(server, kg_collection, title, content)
+    node = create_knowledge_node(title, summary, rel_path, document_type,
+                                 relevant, chunk_count, knowledge_root)
+    if node is None:
+        return []
+    written = [node]
+    if relevant:
+        written += update_linked_nodes(relevant, title, knowledge_root)
+    return written
 
 
-def main():
-    """Main entry point"""
-    if len(sys.argv) < 2:
+def main(argv: Optional[List[str]] = None) -> int:
+    """The historical CLI, now a thin front of the unified sync: one file →
+    ``sync_knowledge_graph.py <file>``; ``--all`` → ``--all-docs`` (every
+    indexed folder: ``docs/``, ``documents/``, ``.claude/context/``)."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args:
         print("Usage: process_documents.py <file_path>")
         print("       process_documents.py --all")
-        sys.exit(1)
+        return 1
+    script = Path(__file__).resolve().parent / "sync_knowledge_graph.py"
+    target = ["--all-docs"] if args[0] == "--all" else args
+    import subprocess
 
-    embedding_service = None
-    server = None
-    try:
-        # v0.2.18: construct EmbeddingService at script entry. Soft-fail
-        # on no-backend (write deferral + exit 0) mirrors the
-        # sync_knowledge_graph.py seed path.
-        try:
-            embedding_service = EmbeddingService.for_project(PROJECT_ROOT)
-        except NoEmbeddingBackendError as e:
-            print(f"⚠️  Document processing skipped: {e}", file=sys.stderr)
-            # The path is RESOLVED (v0.2.92): the literal that used to be here
-            # named ~/.claude/metrics, which W7 turned into a read-only archive.
-            from vco_lib.embedding_fidelity import failures_jsonl_display_path
-            print("   See .claude/context/EMBEDDING_FAILURES.md + "
-                  + failures_jsonl_display_path(), file=sys.stderr)
-            sys.exit(0)
-
-        # Initialize Weaviate client + bind to the embedding service
-        server = WeaviateMCPServer(
-            weaviate_url=WEAVIATE_URL,
-            embedding_service=embedding_service,
-            grpc_port=GRPC_PORT
-        )
-
-        # Ensure collections exist
-        if not ensure_document_chunks_collection(server):
-            print("❌ Cannot proceed without DocumentChunks collection")
-            sys.exit(1)
-
-        print()
-
-        # Process documents
-        if sys.argv[1] == "--all":
-            success, fail = process_all_documents(server)
-            print(f"\n{'='*60}")
-            print(f"📊 Results: {success} succeeded, {fail} failed")
-            print(f"{'='*60}")
-            sys.exit(0 if fail == 0 else 1)
-        else:
-            file_path = Path(sys.argv[1])
-
-            # Check if file is in documents/ directory
-            try:
-                file_path.relative_to(DOCUMENTS_ROOT)
-            except ValueError:
-                print("ℹ️  File not in documents/ directory, skipping")
-                sys.exit(0)
-
-            # Process single file
-            success = process_document(server, file_path)
-            sys.exit(0 if success else 1)
-
-    except Exception as e:
-        print(f"❌ Fatal error: {e}")
-        import traceback
-        traceback.print_exc()
-        sys.exit(1)
-    finally:
-        if server is not None:
-            try:
-                server.close()
-            except Exception:
-                pass
-        if embedding_service is not None:
-            try:
-                embedding_service.close()
-            except Exception:
-                pass
+    return subprocess.call(
+        [sys.executable, str(script), "--project-root", str(PROJECT_ROOT), *target])
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

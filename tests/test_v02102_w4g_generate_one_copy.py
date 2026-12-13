@@ -104,21 +104,41 @@ def _summary_backends_body(monkeypatch):
 
 
 def _process_documents_body(monkeypatch, model=MODEL):
+    """v0.2.111 round 2: process_documents no longer posts to Ollama itself —
+    it asks the summary ladder (``summary_backends.call_llm``). With the
+    ladder's choice pinned to its local tier, the body that reaches Ollama
+    is ``call_ollama``'s: the one load identity, the machine's model."""
     pd = importlib.import_module("process_documents")
     sb = importlib.import_module("summary_backends")
-    import requests
 
     monkeypatch.setattr(sb, "OLLAMA_DEFAULT_MODEL", model)
-    # v0.2.103 R2 (L-5): generate_document_summary now consults the local
-    # tier's VRAM/walk guard before posting; this test is about the request
-    # BODY's load identity, so pin the guard to "not deferred" — its
-    # behaviour is covered in test_v02103_summary_ladder_cloud_and_vram.py.
-    monkeypatch.setattr(sb, "_ollama_local_deferred", lambda *a, **k: None)
+    asked: list = []
 
+    def _ladder_pinned_to_ollama(prompt, **kw):
+        asked.append(kw)
+        return sb.call_ollama(prompt)
+
+    monkeypatch.setattr(sb, "call_llm", _ladder_pinned_to_ollama)
     seen: list = []
-    monkeypatch.setattr(requests, "post", _capture_requests_post(seen))
-    pd.generate_document_summary(None, "Title", "content")
-    return seen[0]["json"]
+
+    class _Resp:
+        def read(self):
+            return b'{"response": "ok"}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def _urlopen(req, timeout=None):
+        seen.append(json.loads(req.data.decode("utf-8")))
+        return _Resp()
+
+    monkeypatch.setattr(sb.urllib.request, "urlopen", _urlopen)
+    assert pd.generate_document_summary(None, "Title", "content") == "ok"
+    assert asked, "the summary went through the ladder"
+    return seen[0]
 
 
 CALLERS = {
@@ -252,9 +272,12 @@ def test_haiku_api_call_sends_no_temperature(monkeypatch):
 
 
 def test_process_documents_broken_install_fails_loudly(monkeypatch):
-    """W4-G review F2: an unimportable builder is a broken install — it must
-    raise, not degrade to the "Document about <title>" default summary."""
+    """W4-G review F2: an unimportable dependency is a broken install — it
+    must raise, not degrade to no summary. Since v0.2.111 round 2 the
+    document summary goes through the summary ladder (which owns the
+    generate-body builder and its own broken-install handling per tier), so
+    the dependency process_documents itself needs is the ladder module."""
     pd = importlib.import_module("process_documents")
-    monkeypatch.setitem(sys.modules, "vco_lib.ollama_generate", None)
+    monkeypatch.setitem(sys.modules, "summary_backends", None)
     with pytest.raises(ImportError):
         pd.generate_document_summary(None, "Title", "content")

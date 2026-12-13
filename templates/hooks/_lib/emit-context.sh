@@ -210,9 +210,12 @@ vco_hook_lib_role() {
     local base="${1##*/}"
     base="${base%.sh}"
     base="${base%.ps1}"
+    base="${base%.txt}"
     case "$base" in
         route-touched-path)
-            printf '%s' "routing a touched path to kg-sync (knowledge/), the development collection (docs/) and the code-graph queue, so every Edit, Write and CLI write is being parsed and then dropped" ;;
+            printf '%s' "routing a touched path to kg-sync (knowledge/), the development collection (docs/, documents/, .claude/context/) and the code-graph queue, so every Edit, Write and CLI write is being parsed and then dropped" ;;
+        dev-doc-roots)
+            printf '%s' "deciding which files under docs/, documents/ and .claude/context/ sync into the development collection, so no edit there reaches Weaviate" ;;
         bash-write-targets)
             printf '%s' "recovering the paths a shell command wrote, so no CLI write is even looked at — a redirect, a heredoc, sed -i or patch into knowledge/ or docs/ now reaches Weaviate never" ;;
         code-extensions)

@@ -51,13 +51,15 @@ would be strictly worse than knowing: an invented path routes the WRONG
 file into the KG.
 
 So those are handled by an explicit, bounded, *watermarked* fallback:
-``scan_recent_writes`` walks ONLY ``knowledge/`` and ``docs/`` and returns
+``scan_recent_writes`` walks ONLY ``knowledge/`` and the folders the
+Development collection indexes (``docs/``, ``documents/``,
+``.claude/context/`` — v0.2.111) and returns
 files whose mtime is newer than the last scan (capped at a 300 s lookback,
 at most 32 results). ``should_fallback_scan`` gates it on THREE conditions,
 all required: the parser found nothing, the command text shows a write at
 all (``command_has_write_shape`` — a redirect, a heredoc, a write verb, an
 interpreter, or one of the opaque writers named above), and that write
-could plausibly have landed in the two scanned directories. The middle
+could plausibly have landed in the scanned directories. The middle
 condition is what keeps a read-only ``cat docs/x.md`` or
 ``grep -rn foo knowledge/`` from paying for a scan — and, before v0.2.95,
 from re-routing files another tool had just written and synced.
@@ -92,6 +94,7 @@ import time
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from vco_lib.bash_command_walk import tokenize, walk_command
+from vco_lib.dev_doc_index import ROOTS as _DOC_ROOTS
 from vco_lib.powershell_command import (
     BASH_TOOL,
     POWERSHELL_TOOL,
@@ -163,7 +166,14 @@ _NON_FILE_PREFIXES: Tuple[str, ...] = ("/dev/", "/proc/", "/sys/")
 DEFAULT_LIMIT: int = 32
 
 # Fallback-scan bounds.
-_SCAN_SUBDIRS: Tuple[str, ...] = ("knowledge", "docs")
+#: ``knowledge/`` plus every folder the Development collection indexes
+#: (v0.2.111: ``docs/``, ``documents/``, ``.claude/context/`` — read from the
+#: one home, :data:`vco_lib.dev_doc_index.ROOTS`).
+_SCAN_SUBDIRS: Tuple[str, ...] = ("knowledge",) + tuple(r.rel for r in _DOC_ROOTS)
+#: The mentions that make an opaque write worth a scan. MUST MATCH the
+#: ``*knowledge/*|*docs/*|…`` case in ``_lib/bash-write-targets.sh`` and the
+#: list in ``.ps1`` (``tests/test_v02111_context_index.py`` pins all three).
+SCAN_MENTIONS: Tuple[str, ...] = tuple(f"{d}/" for d in _SCAN_SUBDIRS)
 _SCAN_MAX_LOOKBACK_S: float = 300.0
 _SCAN_FIRST_RUN_LOOKBACK_S: float = 60.0
 _SCAN_MAX_FILES: int = 20000
@@ -653,7 +663,7 @@ def _is_within(path: str, root: str) -> bool:
 
 
 def should_fallback_scan(command: str, targets: Sequence[str]) -> bool:
-    """Should we pay for an mtime scan of ``knowledge/`` + ``docs/``?
+    """Should we pay for an mtime scan of ``knowledge/`` + the docs folders?
 
     Three conditions, ALL required:
 
@@ -661,7 +671,7 @@ def should_fallback_scan(command: str, targets: Sequence[str]) -> bool:
        scan — it names the file instead of guessing from mtimes);
     2. the command text shows a write at all
        (:func:`command_has_write_shape`);
-    3. and that write could have landed in the two directories we scan —
+    3. and that write could have landed in the directories we scan —
        either because the command NAMES one of them, or because it has a
        heredoc / interpreter shape whose target is unknowable.
 
@@ -681,7 +691,7 @@ def should_fallback_scan(command: str, targets: Sequence[str]) -> bool:
         return False
     if not command_has_write_shape(command):
         return False
-    if "knowledge/" in command or "docs/" in command:
+    if any(mention in command for mention in SCAN_MENTIONS):
         return True
     if "<<" in command:
         return True
@@ -699,7 +709,7 @@ def scan_recent_writes(
 ) -> List[str]:
     """Files under *subdirs* of *project_root* modified after *since_ts*.
 
-    Bounded three ways: only two directories, at most ``_SCAN_MAX_FILES``
+    Bounded three ways: only the scanned directories, at most ``_SCAN_MAX_FILES``
     stat calls, at most *limit* results. Hidden directories and the usual
     build/vendor trees are skipped. ~3 ms for a 1 134-file tree.
     """

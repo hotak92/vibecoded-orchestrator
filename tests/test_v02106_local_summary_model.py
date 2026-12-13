@@ -255,11 +255,23 @@ def test_a_pinned_ollama_backend_skips_when_the_switch_is_off(monkeypatch):
 
 
 def test_document_summary_does_not_call_ollama_when_off(monkeypatch):
-    """process_documents' direct local summary honours the same switch."""
+    """process_documents' document summary honours the same switch: since
+    v0.2.111 round 2 it has no Ollama call of its own and asks the summary
+    ladder, whose local tier is skipped while the switch is off."""
+    import sys
+
+    scripts = str(REPO_ROOT / "templates" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import process_documents as pd
+    import summary_backends as sb
+
+    asked: list = []
+    monkeypatch.setattr(sb, "call_llm", lambda prompt, **kw: asked.append(prompt) or "s")
+    assert pd.generate_document_summary(None, "T", "c") == "s" and asked
     src = (REPO_ROOT / "templates" / "scripts" / "process_documents.py").read_text()
-    body = src[src.index("def generate_document_summary"):]
-    gate = body.index("_sb.local_summary_model_off()")
-    assert gate < body.index("requests.post(")
+    body = src[src.index("def generate_document_summary"):src.index("def find_relevant_nodes")]
+    assert "requests" not in body and "call_ollama" not in body
 
 
 # ── remove ─────────────────────────────────────────────────────────────────

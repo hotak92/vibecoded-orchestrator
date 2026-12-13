@@ -116,7 +116,14 @@ function Test-VcoWriteSuspicious {
     }
     # No write of its own: worth parsing only if it NAMES a scanned directory
     # AND could have written into it opaquely.
-    if (-not ($Command.Contains("knowledge/") -or $Command.Contains("docs/"))) {
+    # v0.2.111: the scanned directories are knowledge/ plus the folders the
+    # Development collection indexes. MUST MATCH
+    # vco_lib.bash_write_targets.SCAN_MENTIONS and the .sh case.
+    $named = $false
+    foreach ($dir in @('knowledge/', 'docs/', 'documents/', '.claude/context/')) {
+        if ($Command.Contains($dir)) { $named = $true; break }
+    }
+    if (-not $named) {
         return $false
     }
     foreach ($writer in @(' python ', ' python3 ', ' perl ', ' ruby ',

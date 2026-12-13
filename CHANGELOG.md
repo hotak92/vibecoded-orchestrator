@@ -9,6 +9,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Working notes and documents are searchable.** Besides `docs/`, the knowledge search now also
+  covers `documents/` (Markdown and PDF) and the `.claude/context/` folder where agents keep plans,
+  reviews and handoffs. All three go into the project's Development collection through one indexing
+  path — on every edit, on writes made from the command line, and in every full sync — and each
+  result says where it came from (`doc`, `document` or `context`). Files VCO itself writes in
+  `.claude/context/` (the update ledger, per-session state, the compaction snapshot, embedding
+  diagnostics, template reference copies) stay out. PDF text is read with `pypdf`, a new dependency
+  installed by the next update.
+- **Removed, moved and archived documents leave the search index.** Every docs sync ends with a sweep
+  that removes the entries of files that were deleted, moved out of the indexed folders or archived
+  (an `archive/` folder, or `status: archived` / `deprecated` / `superseded`). A knowledge node or
+  document moved into an `archive/` folder also loses the entries stored under its old path at once,
+  instead of waiting for the confirmation-gated maintenance sweep (only when it was moved into the
+  `archive/` folder of its own folder). An archived knowledge node marked `scope: shared` also leaves
+  the shared knowledge graph; only entries whose content matches the node are removed, so another
+  project's node at the same path stays. The match also covers a node archived from any status
+  (`idea`, `draft`, …, not only `active`) and one edited in the same change, through the version
+  last committed at its path (or the path it was moved from); a node edited after its last commit
+  and then archived with more edits keeps its shared entries, and the sync names them. A docs folder renamed with `DEV_DOCS_ROOT` is read from the
+  project's `.claude/settings.json` `env`, so updates, installs and terminal syncs use the same folder
+  as a Claude Code session. When the folder a run uses differs from that saved value, or the settings
+  cannot be read, the sweep deletes nothing and logs why.
+- **The post-commit KG reviewer reads the working notes and archives superseded documents.** It is
+  given the `.claude/context/` files that go with the commit as input, and it may ask for a superseded
+  document in `docs/`, `documents/`, `.claude/context/` or `knowledge/` to be archived (or, for a
+  knowledge node completely replaced by a named successor, deleted). The request is carried out
+  directly, moved into the folder's `archive/` subfolder, unless the file is locked, being edited or
+  not in a monitored folder. A file git tracks is moved in a reviewer commit. If that commit cannot be
+  made, nothing tracked is moved, and a commit that fails is undone, so nothing is left staged in your
+  index. A file git does not track is moved without a commit. Only a tracked node can be deleted, and
+  it is backed up first. Every request and its outcome (done, moved without a commit, refused with the
+  reason, undone) is reported once in your session, and named at session start until then. The
+  `kg-maintainer` and `doc-maintainer` agents follow the same policy (update, then archive, then
+  delete).
+- **`vco doctor` names a leftover `DocumentChunks` class** (where `process_documents.py` used to put
+  `documents/`) with the exact command that deletes it, only when the class has the shape VCO's old
+  script created. A `DocumentChunks` class that belongs to another application is left out. On Windows
+  the command uses `curl.exe`. VCO never deletes the class by itself.
+
 - **`vco doctor` finds leftover code-graph roots.** A read-only, cursor-paged census reports objects
   whose exact `project_source` is neither the project folder nor an enabled code folder, and prints a
   ready-to-run cleanup command for each one (`… -m vco_lib.codegraph_source_purge --project-root …
@@ -18,6 +57,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an enabled folder, which it does just before it switches the folder off.
 
 ### Changed
+
+- **`process_documents.py` no longer writes its own `DocumentChunks` class**, which no search ever
+  read. Its command line runs the ordinary sync instead, and the summary node it created is kept for
+  long documents: a summary, links to the most related nodes (which now actually works) and
+  backlinks, rewritten only between its markers so your own notes in the node survive. The summary
+  comes from the same model ladder as the knowledge-graph summaries. When no model answers, no node is
+  written, never a placeholder. A locked node is never refreshed, and no backlink is added to a locked,
+  `scope: shared` or VCO-shipped node.
 
 - **Every project's `CLAUDE.md` now explains how to use VCO secrets.** Agents are told that a key added in the launcher lives in the keychain and is resolved through `vct_secrets_resolve.sh` or `vco_lib.agent_secrets`, while `vct` reads only the file store — so `vct list` not showing a launcher-added key is expected — and what the resolver's exit codes 3, 6 and 7 mean. The section is written once and shared with the orchestrator root's own `CLAUDE.md`; it reaches existing projects on the next bundle update.
 

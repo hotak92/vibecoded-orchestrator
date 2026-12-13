@@ -14,7 +14,9 @@
 #
 # WHAT "ROUTING" MEANS HERE, exactly:
 #   knowledge/**             -> .claude/scripts/kg-sync           (KG_COLLECTION)
-#   docs/**.md               -> .claude/scripts/kg-sync           (DEVELOPMENT_COLLECTION)
+#   docs/**.md, documents/**.{md,pdf}, .claude/context/**.md (minus VCO's
+#   own files; the table _lib/dev-doc-roots.txt decides, v0.2.111)
+#                            -> .claude/scripts/kg-sync           (DEVELOPMENT_COLLECTION)
 #   <code extension>         -> the end-of-turn "[Code edit reminder]" only;
 #                               the code graph follows COMMITS, not edits
 #                               (v0.2.107 CG-3: nothing is queued for it)
@@ -480,6 +482,70 @@ _vco_route_reminder_wanted() {
 }
 
 # ===========================================================================
+# _vco_route_doc_kind <absolute_path>   (v0.2.111, context-index lane)
+# ===========================================================================
+# Prints the doc_kind (doc / document / context) of a file the Development
+# collection indexes and returns 0; returns 1 for any other path, 2 when the
+# table is missing. The rule is the committed table _lib/dev-doc-roots.txt,
+# rendered from vco_lib.dev_doc_index (rule B: the sync's own Python decides
+# the same thing). MUST MATCH vco_lib.dev_doc_index.classify_rel and
+# Get-VcoRouteDocKind in route-touched-path.ps1
+# (tests/test_v02111_context_index.py runs all three on one corpus):
+#   - project-relative POSIX path, `<folder>/` prefix (an override env var
+#     named in the table renames the folder; an absolute value is matched
+#     against the absolute path);
+#   - the extension, case-insensitive, must be listed for that folder;
+#   - an exclude glob (`*` crosses `/`, case counts) wins.
+_vco_route_doc_kind() {
+    local touched="${1:-}" table="$_VCO_ROUTE_HOOKS_DIR/_lib/dev-doc-roots.txt"
+    [ -f "$table" ] || return 2
+    local root="$_VCO_ROUTE_PROJECT_ROOT"
+    local rel="${touched#"$root"/}"
+    [ "$rel" != "$touched" ] || rel=""
+    local ext="${touched##*/}"
+    case "$ext" in
+        *.*) ext=".${ext##*.}" ;;
+        *) return 1 ;;
+    esac
+    ext="$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]')"
+    local tag a b c d folder subject kind="" pattern
+    local -a excludes=()
+    while IFS=$'\t' read -r tag a b c d || [ -n "$tag" ]; do
+        tag="${tag%$'\r'}"; a="${a%$'\r'}"; b="${b%$'\r'}"
+        c="${c%$'\r'}"; d="${d%$'\r'}"
+        case "$tag" in
+            exclude) excludes+=("$a") ;;
+            root)
+                [ -z "$kind" ] || continue
+                folder="$a"
+                if [ -n "$d" ] && [ "$d" != "-" ] && [ -n "${!d:-}" ]; then
+                    folder="${!d}"
+                    folder="${folder//\\//}"
+                    folder="${folder%/}"
+                fi
+                case "$folder" in
+                    /*) subject="$touched" ;;
+                    *) subject="$rel" ;;
+                esac
+                [ -n "$subject" ] || continue
+                [[ "$subject" == "$folder"/* ]] || continue
+                case ",$c," in
+                    *",$ext,"*) kind="$b" ;;
+                    *) return 1 ;;
+                esac
+                ;;
+        esac
+    done < "$table"
+    [ -n "$kind" ] || return 1
+    for pattern in "${excludes[@]}"; do
+        # shellcheck disable=SC2053  # the glob is the point
+        [[ "$rel" == $pattern ]] && return 1
+    done
+    printf '%s' "$kind"
+    return 0
+}
+
+# ===========================================================================
 # vco_route_touched_path <absolute_path> [session_id] [agent_id]
 # ===========================================================================
 # The whole routing decision for ONE file. Idempotent per file per debounce
@@ -514,19 +580,37 @@ vco_route_touched_path() {
         _vco_route_knowledge_dup_scan
     fi
 
-    # 2. Auto-sync development documentation files (background side-effect).
-    # D-9 (v0.2.73): trailing slash — don't match docs-archive/, docsite/, etc.
-    local DOCS_DIR="$PROJECT_ROOT/docs"
-    if [[ "$touched" == "$DOCS_DIR"/* ]] && [[ "$touched" == *.md ]]; then
-        local REL_PATH="${touched#$PROJECT_ROOT/}"
-        cd "$PROJECT_ROOT" || return 0
-        # v0.2.49 Phase 8: gate docs sync on access-matrix write permission
-        # against DEVELOPMENT_COLLECTION (the docs/ target). Same
-        # coalesce-rapid-repeats semantics as the knowledge/ branch above.
-        local _DOCS_SYNC_CMD
-        _DOCS_SYNC_CMD="$(_kg_build_gated_sync_cmd "$VCT_PROJECT_ID" "${DEVELOPMENT_COLLECTION:-}" ".claude/scripts/kg-sync $(_kg_debounce_shquote "$REL_PATH")")"
-        _kg_debounce_schedule "$PROJECT_ROOT" "$touched" "$PY" "$PROJECT_ROOT" "$_DOCS_SYNC_CMD" "docs"
-    fi
+    # 2. Auto-sync the files the Development collection indexes (background
+    # side-effect). v0.2.111: docs/ (.md), documents/ (.md + .pdf) and
+    # .claude/context/ (.md, minus VCO's own files) — decided by the table
+    # _lib/dev-doc-roots.txt, rendered from vco_lib.dev_doc_index (the sync's
+    # own rule; D-9's trailing-slash rule is the table's `<folder>/` prefix).
+    # `&& … || …` keeps a "not indexed" answer (rc 1) from tripping the
+    # calling hook's `set -e`.
+    local _DOC_RC
+    _vco_route_doc_kind "$touched" >/dev/null && _DOC_RC=0 || _DOC_RC=$?
+    case $_DOC_RC in
+        0)
+            local REL_PATH="${touched#"$PROJECT_ROOT"/}"
+            cd "$PROJECT_ROOT" || return 0
+            # v0.2.49 Phase 8: gate docs sync on access-matrix write permission
+            # against DEVELOPMENT_COLLECTION (the docs target). Same
+            # coalesce-rapid-repeats semantics as the knowledge/ branch above.
+            local _DOCS_SYNC_CMD
+            _DOCS_SYNC_CMD="$(_kg_build_gated_sync_cmd "$VCT_PROJECT_ID" "${DEVELOPMENT_COLLECTION:-}" ".claude/scripts/kg-sync $(_kg_debounce_shquote "$REL_PATH")")"
+            _kg_debounce_schedule "$PROJECT_ROOT" "$touched" "$PY" "$PROJECT_ROOT" "$_DOCS_SYNC_CMD" "docs"
+            ;;
+        2)
+            # A partial install without the table: say so (one envelope),
+            # never guess which folders are indexed.
+            if command -v vco_report_missing_hook_lib >/dev/null 2>&1; then
+                vco_report_missing_hook_lib "$_VCO_ROUTE_HOOKS_DIR" "$PROJECT_ROOT" \
+                    "$session_id" "dev-doc-roots.txt"
+                [ -n "${VCO_MISSING_LIB_NOTICE:-}" ] \
+                    && _vco_route_add_nudge "$VCO_MISSING_LIB_NOTICE"
+            fi
+            ;;
+    esac
 
     # 3. Code file changes: the end-of-turn "[Code edit reminder]" only.
     # v0.2.107 (CG-3, owner rulings 2026-11-17 / 2026-11-19): the code graph

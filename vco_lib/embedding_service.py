@@ -1714,7 +1714,7 @@ def _embed_whole_on_overflow(
     """The document embed of ONE text with every character embedded.
 
     INSIDE a row writer (``vco_lib.embed_split.row_split_scope`` — kg-sync,
-    the MCP store, the sidecar builder, ``process_documents``, the code-graph
+    the MCP store, the sidecar builder, the code-graph
     analyzer, the enrichment batch's per-item retry) this is
     :func:`_embed_whole_or_refuse`: a refusal raises ``ChunkOverflowError``
     and the writer stores the chunk as more rows, so no stored row's vector
