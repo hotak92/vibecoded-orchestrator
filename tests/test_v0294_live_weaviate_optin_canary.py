@@ -51,7 +51,8 @@ def test_the_pin_stood_aside_and_the_ambient_value_survived():
     assert Path(__file__).name in _conftest._LIVE_WEAVIATE_READONLY_FILES
     ambient = _conftest._AMBIENT_WEAVIATE_URL
     if ambient is None:
-        assert "WEAVIATE_URL" not in os.environ, (
+        url_leaked = "WEAVIATE_URL" in os.environ
+        assert not url_leaked, (
             "the stand-aside must REMOVE the key when the ambient env had "
             "none, not leave an empty string behind"
         )

@@ -157,7 +157,8 @@ def test_parity_claude_settings_env_block_has_canonical_values(
     # Uppercase D for Development (case-sensitive Weaviate class).
     assert env["DEVELOPMENT_COLLECTION"] == "MyTest_Development"
     # B5 cleanup.
-    assert "CONVERSATION_COLLECTION" not in env
+    conversation_leaked = "CONVERSATION_COLLECTION" in env
+    assert not conversation_leaked
     # Shared-KG fields.
     assert env["SHARED_KG_COLLECTION"] == "VibeCodedOrchestrator_KnowledgeGraph"
     assert env["SHARED_KG_WRITE_DISABLED"] == "false"
@@ -356,7 +357,8 @@ def test_parity_realistic_settings_round_trip(tmp_path: Path) -> None:
     # A-8: KG_BASE_DIR is managed — overwritten with the bundle value; v0.2.104
     # L5: as a machine-absolute path it now lives in settings.local.json and
     # the stale copy left the committable settings.json.
-    assert "KG_BASE_DIR" not in parsed["env"]
+    kg_base_leaked = "KG_BASE_DIR" in parsed["env"]
+    assert not kg_base_leaked
     assert local["env"]["KG_BASE_DIR"] == "/home/user/code/project-a"
     # Sibling top-level blocks survived.
     assert "hooks" in parsed
@@ -366,7 +368,8 @@ def test_parity_realistic_settings_round_trip(tmp_path: Path) -> None:
     # New canonical keys from the bundle were added — each to its own file.
     assert parsed["env"]["ACTIVE_EMBEDDING"] == "qwen3"
     assert local["env"]["WEAVIATE_URL"] == "http://localhost:8081"
-    assert "WEAVIATE_URL" not in parsed["env"]
+    weaviate_url_leaked = "WEAVIATE_URL" in parsed["env"]
+    assert not weaviate_url_leaked
 
 
 # ─── v0.2.73 WRITE INVARIANT parity (Rust ↔ Python agree on strip) ──────
@@ -408,12 +411,14 @@ def test_parity_github_token_scrubbed_from_settings_json(tmp_path: Path, monkeyp
     )
 
     bundle = _my_test_bundle(tmp_path)
-    assert "GITHUB_TOKEN" not in bundle["canonical_env"]
+    github_token_in_bundle = "GITHUB_TOKEN" in bundle["canonical_env"]
+    assert not github_token_in_bundle
     apply_project_env(bundle, surfaces=["claude_settings_json"])
 
     text = (claude_dir / "settings.json").read_text()
     parsed = json.loads(text)
-    assert "GITHUB_TOKEN" not in parsed["env"], (
+    github_token_leaked = "GITHUB_TOKEN" in parsed["env"]
+    assert not github_token_leaked, (
         "stale GITHUB_TOKEN must be scrubbed (write invariant parity "
         "with the Rust writer)"
     )

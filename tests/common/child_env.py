@@ -104,6 +104,22 @@ trailing-``_KEY`` rule) — never a second pattern list here. A test that needs
 a credential in the child passes an obviously FAKE one explicitly:
 ``overrides`` are applied last, and an explicit ``base`` is the caller's own
 mapping, so both stay the caller's choice.
+
+The ONE home of the scrub is the session-start pass in ``tests/conftest.py``,
+which deletes every credential-shaped name from the test process's OWN
+``os.environ`` before any test module is imported — so every child, however
+spawned (``dict(os.environ)``, ``os.environ.copy()``, ``env=None``), and every
+in-process assertion already inherits a clean environment. This helper's
+scrub of the inherited case stays as defence in depth (and covers a child
+built from an ambient mapping this process did not scrub).
+
+Known edges of the shared predicate (parity-locked to the rule table; noted
+here, not re-decided here): it DROPS ``SSH_AUTH_SOCK`` (the ``AUTH`` part), so
+a child that uses git over ssh loses the agent socket; and it KEEPS names the
+needle set does not cover — ``*_APIKEY`` (no underscore before ``KEY``),
+``*_CREDENTIALS`` and ``DATABASE_URL`` — so a credential exported under one
+of those names is scrubbed by neither leg. A caller that must not hand such a
+name to its child builds its own ``base``.
 """
 from __future__ import annotations
 

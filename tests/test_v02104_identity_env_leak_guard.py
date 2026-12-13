@@ -65,7 +65,8 @@ def test_restore_puts_back_set_and_absent_keys(monkeypatch):
     os.environ["CODE_GRAPH_PROJECT"] = "Fake"
     _conftest._restore_identity_env(before)
     assert os.environ["KG_COLLECTION"] == "Orig"
-    assert "CODE_GRAPH_PROJECT" not in os.environ
+    code_graph_leaked = "CODE_GRAPH_PROJECT" in os.environ
+    assert not code_graph_leaked
 
 
 # ── guard: wiring through a real child pytest ────────────────────────────────
@@ -90,7 +91,7 @@ def test_the_guard_fails_a_test_that_leaks_identity(tmp_path):
     out = _run_child(tmp_path, "test_identity_probe.py", (
         "import os\n"
         "def test_a_leaks():\n    os.environ['KG_COLLECTION'] = 'Alpha_KnowledgeGraph'\n"
-        "def test_b_sees_clean_env():\n    assert 'KG_COLLECTION' not in os.environ\n"
+        "def test_b_sees_clean_env():\n    leaked = 'KG_COLLECTION' in os.environ\n    assert not leaked\n"
         "def test_c_monkeypatch_is_fine(monkeypatch):\n"
         "    monkeypatch.setenv('PROJECT_NAME', 'X')\n"
     ))
@@ -168,7 +169,8 @@ def test_isolated_process_state_restores_env_modules_path_and_cwd(tmp_path, monk
         sys.path.insert(0, "/nonexistent-r3iso")
         os.chdir(tmp_path)
     assert os.environ["PROJECT_NAME"] == "Orig"
-    assert "KG_COLLECTION" not in os.environ
+    kg_collection_leaked = "KG_COLLECTION" in os.environ
+    assert not kg_collection_leaked
     assert sys.modules["_r3iso_probe_mod"] is orig_mod
     assert "_r3iso_probe_mod.sub" not in sys.modules
     assert sys.path == path_before
@@ -225,7 +227,8 @@ def test_isolate_process_state_restores_on_the_registered_cleanup(monkeypatch):
     os.environ["CODE_GRAPH_PROJECT"] = "Fake"
     assert len(cleanups) == 1
     cleanups[0]()
-    assert "CODE_GRAPH_PROJECT" not in os.environ
+    code_graph_leaked = "CODE_GRAPH_PROJECT" in os.environ
+    assert not code_graph_leaked
 
 
 # ── the migrated files no longer leak (red on the pre-v0.2.104 versions) ─────

@@ -1,13 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""``child_env()`` must never hand a test child the developer's credentials.
+"""The test suite must never carry the developer's credentials.
 
 Incident (v0.2.111): a failing test that spawned the ``vct`` secrets CLI
 printed its child's environment in a pytest traceback, and the developer's
-real ``ANTHROPIC_AUTH_TOKEN`` value reached an agent transcript. The fix is
-in ``tests/common/child_env.py``: when the env is inherited (``base`` omitted),
-every credential-shaped NAME is dropped, decided by the ONE env-key-name
-predicate ``vco_lib.secrets_audit.is_secret_shaped_env_key``.
+real ``ANTHROPIC_AUTH_TOKEN`` value reached an agent transcript. Two legs:
+
+* the ONE home — ``tests/conftest.py`` deletes every credential-shaped NAME
+  from the test process's OWN ``os.environ`` at session start, so every child
+  (however spawned) and every in-process assertion inherits a clean env;
+* defence in depth — ``tests/common/child_env.py`` scrubs the inherited case
+  (``base`` omitted) again.
+
+Both decide names through the ONE env-key-name predicate
+``vco_lib.secrets_audit.is_secret_shaped_env_key``.
 
 Every credential value planted here is an obviously fake canary
 (``fake-not-a-secret``): these tests must themselves never carry a real
@@ -126,3 +132,83 @@ def test_failing_child_cannot_see_the_planted_credential(monkeypatch):
     )
     # The dump really happened: an ordinary var is visible in it.
     assert "PATH" in keys_line
+
+
+# ─── the ONE home: the session-start scrub in tests/conftest.py ─────────────
+
+
+def test_session_environ_carries_no_credential_shaped_name():
+    """The conftest scrub ran at session start: THIS process's own environment
+    carries no credential-shaped name. The failure message names KEYS only —
+    never values, never the mapping."""
+    leaked = sorted(k for k in os.environ if is_secret_shaped_env_key(k))
+    assert not leaked, f"credential-shaped names in the session env: {leaked}"
+
+
+#: Inner probe source. Boolean intermediates everywhere: a red inner run must
+#: print names only, never an environment mapping (the incident's leak shape).
+#: FAKE_SVC_TOKEN is credential-shaped per the SSOT predicate (TOKEN part);
+#: VCO_SCRUB_PROBE_CONTROL is not, and proves the env plumbing itself works.
+_INNER_SCRUB_PROBE = (
+    "import os\n"
+    "def test_credential_planted_at_session_start_is_absent():\n"
+    "    leaked = 'FAKE_SVC_TOKEN' in os.environ\n"
+    "    assert not leaked, 'FAKE_SVC_TOKEN survived the session-start scrub'\n"
+    "def test_ordinary_planted_var_is_inherited():\n"
+    "    present = 'VCO_SCRUB_PROBE_CONTROL' in os.environ\n"
+    "    assert present, 'the control var must be inherited (env plumbing works)'\n"
+)
+
+_INNER_OPT_IN_PROBE = (
+    "import os\n"
+    "def test_opt_in_keeps_the_planted_credential():\n"
+    "    present = 'FAKE_SVC_TOKEN' in os.environ\n"
+    "    assert present, 'VCO_TEST_KEEP_CREDENTIALS=1 must keep the planted var'\n"
+)
+
+
+def _run_inner_pytest(tmp_path, name, source, **plants):
+    """A real child pytest session whose parent env carries the planted vars.
+
+    ``-p tests.conftest`` loads the suite's conftest (and its import-time
+    scrub) exactly as a normal session does — the same construction
+    ``tests/test_v02104_identity_env_leak_guard.py`` uses. ``child_env``
+    scrubs any REAL ambient credential first; the plants are explicit
+    overrides, so only the fake canaries ride along.
+    """
+    (tmp_path / name).write_text(source, encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         "--tb=line", "-p", "tests.conftest", str(tmp_path / name)],
+        cwd=str(tmp_path), env=child_env(**plants),
+        capture_output=True, text=True, timeout=300,
+    )
+
+
+def test_session_start_scrub_removes_a_credential_planted_in_the_parent_env(tmp_path):
+    """Red before the conftest scrub: the planted credential reached the inner
+    session's own os.environ. Green after: conftest deletes it at import, so
+    the inner test never sees it — while the ordinary control var proves the
+    env plumbing itself works."""
+    proc = _run_inner_pytest(
+        tmp_path, "test_scrub_probe.py", _INNER_SCRUB_PROBE,
+        FAKE_SVC_TOKEN=FAKE, VCO_SCRUB_PROBE_CONTROL="ordinary-value",
+    )
+    assert proc.returncode == 0, (
+        "a credential-shaped var planted in the parent env survived the "
+        f"session-start scrub (inner rc={proc.returncode}):\n"
+        f"{proc.stdout}{proc.stderr}"
+    )
+
+
+def test_opt_in_keeps_credentials_for_a_deliberate_live_run(tmp_path):
+    """LEAVE-ALONE: VCO_TEST_KEEP_CREDENTIALS=1 skips the session-start scrub
+    (the hatch for a deliberate live run); the planted fake stays visible."""
+    proc = _run_inner_pytest(
+        tmp_path, "test_opt_in_probe.py", _INNER_OPT_IN_PROBE,
+        FAKE_SVC_TOKEN=FAKE, VCO_TEST_KEEP_CREDENTIALS="1",
+    )
+    assert proc.returncode == 0, (
+        "VCO_TEST_KEEP_CREDENTIALS=1 did not keep the planted var "
+        f"(inner rc={proc.returncode}):\n{proc.stdout}{proc.stderr}"
+    )

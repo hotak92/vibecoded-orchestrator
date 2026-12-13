@@ -179,8 +179,10 @@ class BundleBackfillTests(unittest.TestCase):
         )
         env, local_env = settings.get("env", {}), local.get("env", {})
         for key in ROOT_KEYS:
-            self.assertNotIn(key, env, settings)
-            self.assertIn(key, local_env, local)
+            in_portable = key in env
+            self.assertFalse(in_portable, f"{key} leaked into the committable settings.json env")
+            in_local = key in local_env
+            self.assertTrue(in_local, f"{key} missing from settings.local.json env")
         self.assertEqual(local_env["VCT_ORCHESTRATOR_ROOT"], str(self.orch))
 
 

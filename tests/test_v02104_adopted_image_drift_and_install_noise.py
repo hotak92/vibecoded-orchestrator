@@ -255,7 +255,8 @@ def test_no_row_warning_is_silent_while_this_install_still_writes_the_rows(tmp_p
     assert _no_row_warnings(caplog) == []
     with mock.patch.dict(os.environ):  # the transport pin is restored after
         se.pin_process_env({})  # step [5b] decided the rows: the grace ends
-        assert se.ROWS_PENDING_ENV not in os.environ
+        rows_pending_leaked = se.ROWS_PENDING_ENV in os.environ
+        assert not rows_pending_leaked
         with caplog.at_level(logging.WARNING, logger=se.__name__):
             se.machine_service_urls(absent)
     assert _no_row_warnings(caplog), "an absent row after [5b] is reported again"
@@ -268,7 +269,8 @@ def test_a_machine_with_rows_gets_no_grace(tmp_path, monkeypatch):
     se.write_rows([se.EndpointRow("ollama", "vco_managed", 11435, "install_probe",
                                   container_name="vco_ollama")], db_path=db)
     assert se.mark_rows_pending(db) is False
-    assert se.ROWS_PENDING_ENV not in os.environ
+    rows_pending_leaked = se.ROWS_PENDING_ENV in os.environ
+    assert not rows_pending_leaked
 
 
 def test_install_sets_the_grace_before_the_venv_hop_and_ends_it_at_5b(tmp_path, monkeypatch):
@@ -296,7 +298,8 @@ def test_install_sets_the_grace_before_the_venv_hop_and_ends_it_at_5b(tmp_path, 
     args = argparse.Namespace(update=False, yes=True, quiet=True, on_conflict=None, service=[])
     assert install._reconcile_service_endpoints(
         args, mock.Mock(container_cmd="podman", has_gpu=False), mock.Mock()) is not None
-    assert se.ROWS_PENDING_ENV not in os.environ
+    rows_pending_leaked = se.ROWS_PENDING_ENV in os.environ
+    assert not rows_pending_leaked
 
 
 # ─── §B (2): a never-configured gateway prints no per-vendor warning ─────

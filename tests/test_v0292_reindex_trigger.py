@@ -117,14 +117,16 @@ def test_the_trigger_never_mutates_the_environment(tmp_path: Path, monkeypatch):
 
     monkeypatch.delenv(ceg.FORCE_REWALK_ENV, raising=False)
     _ensure(tmp_path, spawn=RecordingSpawn())
-    assert ceg.FORCE_REWALK_ENV not in os.environ
+    force_rewalk_leaked = ceg.FORCE_REWALK_ENV in os.environ
+    assert not force_rewalk_leaked
 
     def _boom(*_a, **_kw):
         raise RuntimeError("Popen exploded")
 
     out = _ensure(tmp_path, spawn=_boom)
     assert out.status == "failed"
-    assert ceg.FORCE_REWALK_ENV not in os.environ
+    force_rewalk_leaked = ceg.FORCE_REWALK_ENV in os.environ
+    assert not force_rewalk_leaked
 
 
 def test_the_env_var_remains_supported_for_manual_invocation(tmp_path: Path):
@@ -134,7 +136,8 @@ def test_the_env_var_remains_supported_for_manual_invocation(tmp_path: Path):
     assert ceg.resolve_force_rewalk(False, {ceg.FORCE_REWALK_ENV: "1"}) is True
     assert ceg.resolve_force_rewalk(False, {}) is False
     assert ceg.resolve_force_rewalk(True, {}) is True
-    assert ceg.FORCE_REWALK_ENV not in os.environ
+    force_rewalk_leaked = ceg.FORCE_REWALK_ENV in os.environ
+    assert not force_rewalk_leaked
 
 
 def test_index_dot_claude_is_forwarded(tmp_path: Path):

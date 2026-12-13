@@ -169,7 +169,8 @@ def test_from_db_minimal_project(tmp_path: Path) -> None:
     # v0.2.102 — DIAGRAMS_COLLECTION is no longer projected (the diagrams
     # integrations were removed); the key left the canonical set, so an
     # apply drops a stale value a pre-v0.2.102 writer left behind.
-    assert "DIAGRAMS_COLLECTION" not in env
+    diagrams_leaked = "DIAGRAMS_COLLECTION" in env
+    assert not diagrams_leaked
     assert env["SHARED_KG_COLLECTION"] == "VibeCodedOrchestrator_KnowledgeGraph"
     assert env["SHARED_KG_WRITE_DISABLED"] == "false"
     assert env["SHARED_KG_OPT_OUT"] == "false"
@@ -181,11 +182,14 @@ def test_from_db_minimal_project(tmp_path: Path) -> None:
     assert env["CODE_EMBED_URL"] == "http://localhost:11440"
     assert env["CODE_EMBED_PORT"] == "11440"
     # Conditional keys are absent (no peers granted).
-    assert "VCT_KG_ACCESS_LIST" not in env
-    assert "VCT_CODE_GRAPH_ACCESS_LIST" not in env
+    kg_access_leaked = "VCT_KG_ACCESS_LIST" in env
+    assert not kg_access_leaked
+    code_graph_access_leaked = "VCT_CODE_GRAPH_ACCESS_LIST" in env
+    assert not code_graph_access_leaked
     # v0.2.34 A7 → v0.2.102: the diagrams access key is retired with the
     # diagrams integrations; it is never emitted.
-    assert "VCT_DIAGRAMS_ACCESS_LIST" not in env
+    diagrams_access_leaked = "VCT_DIAGRAMS_ACCESS_LIST" in env
+    assert not diagrams_access_leaked
     # v0.2.95: the three portability keys are NO LONGER conditional on the
     # caller. When no root is passed the projection resolves the clone from
     # its own module location, because omitting them does not merely skip
@@ -203,7 +207,8 @@ def test_from_db_minimal_project(tmp_path: Path) -> None:
     assert env["VCT_INFRASTRUCTURE_DIR"] == str(Path(str(resolved_root)) / "infrastructure")
     assert env["VCT_INSTALL_ROOT"] == str(resolved_root)
     # GITHUB_TOKEN never resolved by this contract.
-    assert "GITHUB_TOKEN" not in env
+    github_token_leaked = "GITHUB_TOKEN" in env
+    assert not github_token_leaked
 
 
 def test_from_db_with_kg_bindings(tmp_path: Path) -> None:
@@ -242,7 +247,8 @@ def test_from_db_with_kg_bindings(tmp_path: Path) -> None:
     assert env["DEVELOPMENT_COLLECTION"] == "Demo_project_Development"
     # v0.2.102: the diagrams half of the D1 derivation still runs (one
     # rule, one home) but is no longer PROJECTED.
-    assert "DIAGRAMS_COLLECTION" not in env
+    diagrams_leaked = "DIAGRAMS_COLLECTION" in env
+    assert not diagrams_leaked
 
 
 # ─── v0.2.72 R1 (F5 residual) — shared-KG app_state override ─────────────
@@ -317,8 +323,10 @@ def test_rl_global_opt_outs_omitted_when_absent(tmp_path: Path) -> None:
         db, project_id="x", project_name="X", project_folder=str(proj),
     )
     env = project_env_from_db("x", db_path=db)["canonical_env"]
-    assert "RL_LOCAL_LOGGING_DISABLED_GLOBAL" not in env
-    assert "RL_ONLINE_TRAINING_DISABLED_GLOBAL" not in env
+    rl_local_leaked = "RL_LOCAL_LOGGING_DISABLED_GLOBAL" in env
+    assert not rl_local_leaked
+    rl_online_leaked = "RL_ONLINE_TRAINING_DISABLED_GLOBAL" in env
+    assert not rl_online_leaked
 
 
 def test_rl_global_opt_outs_in_canonical_keys() -> None:
@@ -702,7 +710,8 @@ def test_from_db_diagrams_suffix_swap_from_canonical_kg(tmp_path: Path) -> None:
     # `_Diagrams` user collections must stay recognisable to the
     # migrate/rename paths) — pinned through resolve_collection_names,
     # the recognition surface; the env projection no longer emits it.
-    assert "DIAGRAMS_COLLECTION" not in env
+    diagrams_leaked = "DIAGRAMS_COLLECTION" in env
+    assert not diagrams_leaked
     from vco_lib.config_projection import resolve_project_collection_names
     names = resolve_project_collection_names("x", db_path=db)
     assert names["kg_collection"] == "Renamed_KnowledgeGraph"
@@ -852,7 +861,8 @@ def test_reproject_all_migrates_stale_slug_access_list_to_names(
     # Migrated from stale slug-form → name-form. Slug is GONE — and (v0.2.104
     # L5) the list names this machine's other projects, so it moved out of
     # the committable settings.json into settings.local.json.
-    assert "VCT_CODE_GRAPH_ACCESS_LIST" not in data["env"]
+    code_graph_access_leaked = "VCT_CODE_GRAPH_ACCESS_LIST" in data["env"]
+    assert not code_graph_access_leaked
     assert local["env"]["VCT_CODE_GRAPH_ACCESS_LIST"] == "Beta,Proj A Alpha"
     assert "proj-a-alpha" not in local["env"]["VCT_CODE_GRAPH_ACCESS_LIST"]
 
@@ -936,8 +946,10 @@ def test_from_db_diagram_access_key_is_retired(tmp_path: Path) -> None:
     )
     env = project_env_from_db("x", db_path=db)["canonical_env"]
     assert env["VCT_KG_ACCESS_LIST"] == "Peer"
-    assert "VCT_DIAGRAMS_ACCESS_LIST" not in env
-    assert "DIAGRAMS_COLLECTION" not in env
+    diagrams_access_leaked = "VCT_DIAGRAMS_ACCESS_LIST" in env
+    assert not diagrams_access_leaked
+    diagrams_leaked = "DIAGRAMS_COLLECTION" in env
+    assert not diagrams_leaked
 
 
 
@@ -1055,7 +1067,8 @@ def test_apply_creates_claude_settings_json_fresh(tmp_path: Path) -> None:
     assert "env" in data
     assert data["env"]["KG_COLLECTION"] == "TestKG"
     # v0.2.104 L5: a machine service port goes to the per-machine file.
-    assert "WEAVIATE_PORT" not in data["env"]
+    weaviate_port_leaked = "WEAVIATE_PORT" in data["env"]
+    assert not weaviate_port_leaked
     local = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
     assert local["env"]["WEAVIATE_PORT"] == "8081"
     assert "KG_COLLECTION" in report["claude_settings_json"]
@@ -1107,7 +1120,8 @@ def test_apply_removes_omitted_canonical_keys(tmp_path: Path) -> None:
     apply_project_env(bundle, surfaces=["claude_settings_json"])
 
     data = json.loads(settings_path.read_text())
-    assert "VCT_KG_ACCESS_LIST" not in data["env"]
+    kg_access_leaked = "VCT_KG_ACCESS_LIST" in data["env"]
+    assert not kg_access_leaked
     assert data["env"]["OPENAI_API_BASE"] == "preserved"
 
 

@@ -224,9 +224,12 @@ def test_remote_control_keeps_claude_slots_and_stashes_gateway_ones(
     assert vs.LOGIN_PROMPT_KEY not in doc
     block = doc[vs.ENV_BLOCK_KEY]
     for key in vs.ROUTING_KEYS:
-        assert key not in block
-    assert vs.MODEL_KEY not in block, "a claude-gw/ default cannot resolve natively"
-    assert "ANTHROPIC_DEFAULT_HAIKU_MODEL" not in block
+        routing_key_leaked = key in block
+        assert not routing_key_leaked
+    model_key_leaked = vs.MODEL_KEY in block
+    assert not model_key_leaked, "a claude-gw/ default cannot resolve natively"
+    haiku_slot_leaked = "ANTHROPIC_DEFAULT_HAIKU_MODEL" in block
+    assert not haiku_slot_leaked
     assert block["CLAUDE_CODE_SUBAGENT_MODEL"] == CLAUDE_45, "the user's Claude slot survives"
     assert block["MY_OWN_KEY"] == "kept"
     assert doc["editor.fontSize"] == 13
@@ -457,7 +460,8 @@ def test_multimodel_refuses_to_restore_a_vendor_default(tmp_path: Path, stash: P
     )
     assert out["ok"] and out["status"] == "written"
     block = _block(path)
-    assert vs.MODEL_KEY not in block, "the vendor Default does not come back"
+    model_key_leaked = vs.MODEL_KEY in block
+    assert not model_key_leaked, "the vendor Default does not come back"
     assert block["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == FLASH_1M, (
         "a per-tier slot is the user's explicit choice and is restored"
     )
@@ -480,7 +484,8 @@ def test_restored_plain_values_are_decorated(tmp_path: Path, stash: Path):
     out = vs.set_mode(path, vs.MODE_MULTIMODEL, base_url=BASE_URL, token=TOKEN, stash=stash)
     assert out["status"] == "written"
     block = _block(path)
-    assert vs.MODEL_KEY not in block
+    model_key_leaked = vs.MODEL_KEY in block
+    assert not model_key_leaked
     assert out["refusal_reason"] and GLM in out["refusal_reason"]
     assert block["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == FLASH_1M
     assert out["values_healed"] == ["ANTHROPIC_DEFAULT_HAIKU_MODEL"]
@@ -495,8 +500,10 @@ def test_multimodel_without_a_stash_is_a_plain_point(tmp_path: Path, stash: Path
     block = _block(path)
     assert set(vs.ROUTING_KEYS) <= set(block)
     assert block["ANTHROPIC_AUTH_TOKEN"] == TOKEN
-    assert vs.MODEL_KEY not in block, "no stash, no model: the user picks in /model"
-    assert not any(k in block for k in vs.SLOT_OVERRIDE_KEYS)
+    model_key_leaked = vs.MODEL_KEY in block
+    assert not model_key_leaked, "no stash, no model: the user picks in /model"
+    slot_key_leaked = any(k in block for k in vs.SLOT_OVERRIDE_KEYS)
+    assert not slot_key_leaked
 
 
 def test_multimodel_is_idempotent(tmp_path: Path, stash: Path):
@@ -534,7 +541,8 @@ def test_a_vendor_default_is_dropped_by_the_first_round_trip_and_stays_dropped(
         vs.set_mode(path, vs.MODE_REMOTE_CONTROL, stash=stash)
         vs.set_mode(path, vs.MODE_MULTIMODEL, base_url=BASE_URL, token=TOKEN, stash=stash)
     block = _block(path)
-    assert vs.MODEL_KEY not in block
+    model_key_leaked = vs.MODEL_KEY in block
+    assert not model_key_leaked
     assert block["CLAUDE_CODE_SUBAGENT_MODEL"] == CLAUDE_45
     assert set(vs.ROUTING_KEYS) <= set(block)
 
@@ -581,8 +589,10 @@ def test_a_tampered_stash_cannot_inject_routing_or_unknown_keys(
     block = _block(path)
     assert block["ANTHROPIC_AUTH_TOKEN"] == TOKEN
     assert block["ANTHROPIC_BASE_URL"] == BASE_URL
-    assert "SOME_OTHER_KEY" not in block
-    assert "ANTHROPIC_SMALL_FAST_MODEL" not in block, "an empty value is not restored"
+    other_key_leaked = "SOME_OTHER_KEY" in block
+    assert not other_key_leaked
+    small_fast_leaked = "ANTHROPIC_SMALL_FAST_MODEL" in block
+    assert not small_fast_leaked, "an empty value is not restored"
     assert block["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == FLASH_1M
     assert out["keys_restored"] == ["ANTHROPIC_DEFAULT_HAIKU_MODEL"]
 

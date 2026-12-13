@@ -575,8 +575,10 @@ def test_vco_log_level_omitted_when_no_app_state_row(tmp_path: Path) -> None:
     _make_launcher_db(db, project_id="l1", project_folder=str(folder))
 
     bundle = project_env_from_db("l1", db_path=db)
-    assert "VCO_LOG_LEVEL" not in bundle["canonical_env"]
-    assert bundle.get("shell_defaulted_env") == {}
+    log_level_in_canonical = "VCO_LOG_LEVEL" in bundle["canonical_env"]
+    assert not log_level_in_canonical
+    shell_defaulted_empty = bundle.get("shell_defaulted_env") == {}
+    assert shell_defaulted_empty
 
 
 def test_vco_log_level_rides_the_shell_defaulted_channel(tmp_path: Path) -> None:
@@ -591,8 +593,10 @@ def test_vco_log_level_rides_the_shell_defaulted_channel(tmp_path: Path) -> None
     )
 
     bundle = project_env_from_db("l2", db_path=db)
-    assert bundle["shell_defaulted_env"] == {"VCO_LOG_LEVEL": "debug"}
-    assert "VCO_LOG_LEVEL" not in bundle["canonical_env"]
+    shell_defaulted_matches = bundle["shell_defaulted_env"] == {"VCO_LOG_LEVEL": "debug"}
+    assert shell_defaulted_matches
+    log_level_in_canonical = "VCO_LOG_LEVEL" in bundle["canonical_env"]
+    assert not log_level_in_canonical
 
 
 def test_vco_log_level_is_written_in_the_defaulted_shell_form(
@@ -652,7 +656,8 @@ def test_vco_log_level_never_reaches_claude_settings_json(tmp_path: Path) -> Non
     settings = json.loads(
         (folder / ".claude" / "settings.json").read_text(encoding="utf-8")
     )
-    assert "VCO_LOG_LEVEL" not in settings.get("env", {}), (
+    log_level_in_settings = "VCO_LOG_LEVEL" in settings.get("env", {})
+    assert not log_level_in_settings, (
         "projecting the level into settings.json env would clobber an "
         "operator's export for MCP subprocesses (see decision #21)"
     )

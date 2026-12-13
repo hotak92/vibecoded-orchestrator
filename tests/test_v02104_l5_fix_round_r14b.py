@@ -96,7 +96,8 @@ def test_tracked_local_file_gets_no_machine_value(repo: Path):
     assert sle.tracked_still(repo) is False
     cp.apply_project_env(_bundle(repo))
     assert _env(repo / LOCAL)["VCT_PROJECT_ID"] == "r14b-uuid"
-    assert "VCT_PROJECT_ID" not in _env(repo / SETTINGS)
+    project_id_in_settings = "VCT_PROJECT_ID" in _env(repo / SETTINGS)
+    assert not project_id_in_settings
     assert not _has(repo, sle.CID_TRACKED)
 
 
@@ -238,7 +239,8 @@ def test_unregister_clears_every_machine_key_from_the_local_file(tmp_path):
     }])
     bundle = cp.project_env_from_db("unreg-uuid", db_path=db)
     cp.apply_project_env(bundle)
-    assert "VCT_PROJECT_ID" in _env(project / LOCAL)
+    project_id_in_local = "VCT_PROJECT_ID" in _env(project / LOCAL)
+    assert project_id_in_local
     assert "VCT_PROJECT_ID" not in _rust_keys(), "the case this test exists for"
 
     unregister_env.strip_routing_keys(project, _rust_keys(), project_id="unreg-uuid", db_path=db)
@@ -318,7 +320,8 @@ def test_launcher_less_install_writes_kg_base_dir(tmp_path):
     result = _apply_standalone_env(folder, orchestrator_root=None, project_name="Fake")
     assert result["action"] == "applied", result
     assert _env(folder / LOCAL)["KG_BASE_DIR"] == str(folder.resolve())
-    assert "KG_BASE_DIR" not in _env(folder / SETTINGS)
+    kg_base_in_settings = "KG_BASE_DIR" in _env(folder / SETTINGS)
+    assert not kg_base_in_settings
 
 
 def test_continuity_names_the_file_the_value_came_from(tmp_path):

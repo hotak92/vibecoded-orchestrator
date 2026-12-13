@@ -141,7 +141,8 @@ def test_exec_injects_env_not_argv(offline_hub, file_store):
     assert cp.returncode == 0
     assert cp.stdout.strip() == "shared-token-value"
     # Parent env untouched.
-    assert "GH_TOKEN" not in os.environ
+    gh_token_leaked = "GH_TOKEN" in os.environ
+    assert not gh_token_leaked
 
 
 def test_exec_fails_fast_before_running_child(offline_hub, file_store, tmp_path):

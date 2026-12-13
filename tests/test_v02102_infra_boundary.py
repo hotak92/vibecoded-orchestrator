@@ -130,13 +130,15 @@ def test_projection_emits_each_declared_kind_and_omits_empty_ones(tmp_path):
     env = project_env_from_db("p-peer", db_path=db)["canonical_env"]
     for key in infra.KIND_ENV.values():
         assert key in list_canonical_keys()
-        assert key not in env, f"{key} emitted with nothing declared"
+        declared_key_leaked = key in env
+        assert not declared_key_leaked, f"{key} emitted with nothing declared"
     _declare(db, "p-peer", infra.KIND_LOCAL_PORT, "11436", "8082")
     _declare(db, "p-peer", infra.KIND_EXTERNAL_COLLECTION, "PeerRuntime_Memory")
     env = project_env_from_db("p-peer", db_path=db)["canonical_env"]
     assert env["VCT_SSRF_EXTRA_LOCAL_PORTS"] == "8082,11436"
     assert env["VCT_EXTERNAL_COLLECTIONS"] == "PeerRuntime_Memory"
-    assert "VCT_UNMANAGED_CONTAINERS" not in env
+    unmanaged_leaked = "VCT_UNMANAGED_CONTAINERS" in env
+    assert not unmanaged_leaked
 
 
 # ---------------------------------------------------------------------------

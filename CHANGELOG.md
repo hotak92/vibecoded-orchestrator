@@ -47,8 +47,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Test child processes no longer inherit the developer's credential-shaped environment variables.
-
 - **Ollama health now means “can embed”, not merely “is running”.** A bounded real embedding probe
   detects a crashed or wedged model runner, a missing or busy model, and an NVIDIA driver/library
   mismatch. When a query fails, VCO records a heal request for the hub; the hub and a detached
@@ -68,6 +66,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   70,000-object folder is purged without the "query maximum results exceeded" error. The completion
   stamp written by older versions (one of which recorded a purge that read nothing as complete) no
   longer suppresses the cleanup: installs still holding a removed folder's entries are swept once more.
+
+### Internal
+
+- **The test suite no longer carries the developer's credentials.** At session start the suite
+  deletes every credential-shaped variable from its own environment (one predicate,
+  `vco_lib.secrets_audit.is_secret_shaped_env_key`), so test children — however spawned — inherit
+  no developer credentials, and the suite's environment-mapping assertions report key names only,
+  never values. `tests/common/child_env.py` keeps its own scrub of inherited child environments as
+  a second line. `VCO_TEST_KEEP_CREDENTIALS=1` opts a deliberate live run back in.
 
 ## [0.2.110] - 2026-12-07
 
