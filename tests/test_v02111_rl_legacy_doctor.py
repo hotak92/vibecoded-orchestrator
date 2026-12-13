@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sqlite3
 import sys
 from pathlib import Path
 
@@ -27,6 +26,7 @@ for _p in (str(REPO), str(REPO / "claude_mcp_servers")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from tests.common.launcher_db_fixture import insert_rows, make_launcher_db  # noqa: E402
 from vco_lib import doctor, rl_legacy  # noqa: E402
 from vco_lib.deferral_probes import PROBES as CLEAR_PROBES, ProbeContext  # noqa: E402
 
@@ -297,17 +297,19 @@ def test_no_corpus_no_finding(tmp_path):
 
 
 def _db(path: Path, rows: list[tuple]) -> Path:
-    conn = sqlite3.connect(path)
-    conn.execute("CREATE TABLE projects (id TEXT, name TEXT, folder_path TEXT)")
-    conn.execute("CREATE TABLE project_mcp_servers (project_id TEXT, mcp_name TEXT, "
-                 "source TEXT, command TEXT, source_file TEXT)")
-    for pid, name, folder, mcp, source, cmd, sf in rows:
-        conn.execute("INSERT INTO projects VALUES (?,?,?)", (pid, name, folder))
-        conn.execute("INSERT INTO project_mcp_servers VALUES (?,?,?,?,?)",
-                     (pid, mcp, source, cmd, sf))
-    conn.commit()
-    conn.close()
-    return path
+    """A real-schema launcher.db (the shared fixture) with one project and one
+    MCP row per tuple."""
+    db = make_launcher_db(path, projects=[
+        {"project_id": pid, "name": name, "folder_path": folder}
+        for pid, name, folder, *_ in rows
+    ])
+    insert_rows(db, "project_mcp_servers", [
+        {"project_id": pid, "mcp_name": mcp, "is_user_added": int(source == "user"),
+         "source": source, "source_file": sf, "enabled": 1, "command": cmd,
+         "config_json": "{}", "installed_at": 0, "updated_at": 0}
+        for pid, _name, _folder, mcp, source, cmd, sf in rows
+    ])
+    return db
 
 
 def test_foreign_interpreter_rows_are_named_and_own_rows_left_alone(tmp_path):

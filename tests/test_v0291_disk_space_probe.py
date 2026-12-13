@@ -93,6 +93,12 @@ def _hermetic_resolvers() -> doctor.DoctorResolvers:
         # local model server (and reports a foreign one as a problem) — never
         # the real one from a hermetic test.
         local_summary_status=lambda: None,
+        # v0.2.111 RL leftovers: the registered projects, systemd/launchd
+        # units, the legacy corpus and launcher.db MCP rows are the machine's.
+        rl_stale_pins=lambda _folder: [],
+        rl_units=list,
+        rl_legacy_corpus=list,
+        foreign_mcp_rows=list,
     )
 
 
@@ -331,7 +337,9 @@ def test_a_healthy_doctor_pass_resolves_the_entry_itself(install, monkeypatch):
 
     _stub_disk(monkeypatch, 50 * _GIB)
     healthy = _report(install)
-    assert doctor.healthy_condition_ids(healthy) == [doctor.CID_DISK_SPACE_LOW]
+    # Other self-resolving probes may report OK in the same pass (and clear
+    # their own entries); this test is about the disk one.
+    assert doctor.CID_DISK_SPACE_LOW in doctor.healthy_condition_ids(healthy)
     doctor.emit_findings(install, healthy)
     assert [e.condition_id for e in DeferralReport.read(install).entries] == []
 

@@ -23,6 +23,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.common.pwsh import PWSH_BASE_FLAGS
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -238,7 +240,7 @@ def test_powershell_reader_matches_the_python_rule(tmp_path):
         lines.append(f'$k = Get-VcoRouteDocKind -Path "{tmp_path / rel}"; '
                      f'Write-Output ("[" + $k + "]")')
     env = {k: v for k, v in os.environ.items() if k != "DEV_DOCS_ROOT"}
-    out = subprocess.run([_PWSH, "-NoProfile", "-Command", "\n".join(lines)],
+    out = subprocess.run([_PWSH, *PWSH_BASE_FLAGS, "-Command", "\n".join(lines)],
                          capture_output=True, text=True, timeout=120, env=env)
     got = [ln.strip()[1:-1] or None for ln in out.stdout.splitlines()
            if ln.strip().startswith("[")]
@@ -262,7 +264,7 @@ def test_shell_prefilters_name_every_indexed_folder(cmd, want):
     assert (out == "Y") == want
     if _PWSH:
         ps = subprocess.run(
-            [_PWSH, "-NoProfile", "-Command",
+            [_PWSH, *PWSH_BASE_FLAGS, "-Command",
              f'. "{BWT_PS1}"; if (Test-VcoWriteSuspicious -Command $env:VCO_T_CMD) '
              f'{{ "Y" }} else {{ "N" }}'],
             capture_output=True, text=True, timeout=120,
@@ -726,14 +728,14 @@ def test_m3_powershell_root_prefix_is_case_insensitive_on_windows(tmp_path):
                      f'Write-Output ("[" + $k + "]")')
     env = {k: v for k, v in os.environ.items() if k != "DEV_DOCS_ROOT"}
     env["OS"] = "Windows_NT"   # the helper's Windows test (as project-root.ps1)
-    out = subprocess.run([_PWSH, "-NoProfile", "-Command", "\n".join(lines)],
+    out = subprocess.run([_PWSH, *PWSH_BASE_FLAGS, "-Command", "\n".join(lines)],
                          capture_output=True, text=True, timeout=120, env=env)
     got = [ln.strip()[1:-1] or None for ln in out.stdout.splitlines()
            if ln.strip().startswith("[")]
     assert dict(zip(rels, got)) == CORPUS, out.stderr
     # ...and on a case-sensitive OS a differently-cased root is another folder.
     env.pop("OS")
-    out = subprocess.run([_PWSH, "-NoProfile", "-Command", "\n".join(lines)],
+    out = subprocess.run([_PWSH, *PWSH_BASE_FLAGS, "-Command", "\n".join(lines)],
                          capture_output=True, text=True, timeout=120, env=env)
     got = [ln.strip()[1:-1] or None for ln in out.stdout.splitlines()
            if ln.strip().startswith("[")]
