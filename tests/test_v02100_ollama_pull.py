@@ -104,7 +104,7 @@ def test_a_missing_model_with_no_provisioning_step_names_where_the_server_looks(
     fake = FakeOllama(present={QWEN})
     res = op.ensure(BASE, [QWEN, GEMMA], load_bearing=[QWEN], http=fake, out=lambda _s: None)
     assert res.present == [QWEN] and fake.pulled == []
-    assert "/models/gemma-4-E4B-it-Q4_K_M.gguf" in res.failed[GEMMA]
+    assert "/models/gemma-4-E4B_q4_0-it.gguf" in res.failed[GEMMA]
 
 
 def test_a_failed_provisioning_is_a_failure():

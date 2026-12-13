@@ -532,6 +532,9 @@ def test_the_misconfigured_remedy_names_the_preset_not_a_pull():
 # ── review round 2 (L1-H1): a model the server cannot load is never a restart ─
 
 ARCTIC = "snowflake-arctic-embed2:latest"
+# No shipped row is unloadable any more (arctic's replacement file loads), so
+# the "the table marks it unloadable" behaviour is exercised on a SYNTHETIC row.
+UNLOADABLE = "test/unloadable-embed:latest"
 LOAD_FAILED = {"error": {"code": 500, "message": "model name=qwen3-embedding-0.6b failed to load",
                          "type": "server_error"}}
 
@@ -575,18 +578,30 @@ def test_a_load_failure_for_a_missing_file_is_model_missing_naming_the_path(tmp_
     assert _heal(state, why, tmp_path)[0] == "not_restartable"
 
 
-def test_a_model_the_table_marks_unloadable_is_decided_without_a_probe(tmp_path):
-    spec = registry.lookup(ARCTIC)
+@pytest.fixture
+def unloadable_row(monkeypatch):
+    """Add ONE synthetic unloadable row to the table for the test's duration."""
+    real = registry.load_registry
+    base = next(spec for spec in real() if spec.id == ARCTIC)
+    row = dataclasses.replace(base, id=UNLOADABLE, aliases=(), served_as="test-unloadable-embed",
+                              file="test-unloadable-embed.gguf", sha256="f" * 64,
+                              loads_on_pinned_build=False)
+    monkeypatch.setattr(registry, "load_registry", lambda: (*real(), row))
+    return row
+
+
+def test_a_model_the_table_marks_unloadable_is_decided_without_a_probe(tmp_path, unloadable_row):
+    spec = registry.lookup(UNLOADABLE)
     assert spec is not None and spec.loads_on_pinned_build is False
     with fake_llama_server() as fake:
-        state, why = op.ollama_embed_verdict(fake.url, ARCTIC, timeout_s=30,
+        state, why = op.ollama_embed_verdict(fake.url, UNLOADABLE, timeout_s=30,
                                              driver_probe=lambda: False)
         assert fake.paths("POST") == [], "no child is started for a known-unloadable model"
         # Listed with a readable header, still never present.
-        assert ARCTIC not in op.list_present(fake.url)
-        res = op.ensure(fake.url, [ARCTIC], out=lambda _l: None)
+        assert UNLOADABLE not in op.list_present(fake.url)
+        res = op.ensure(fake.url, [UNLOADABLE], out=lambda _l: None)
     assert state == health.MODEL_UNLOADABLE and "records it as not loading" in why
-    assert "records it as not loading" in res.failed[ARCTIC]
+    assert "records it as not loading" in res.failed[UNLOADABLE]
     assert _heal(state, why, tmp_path)[0] == "not_restartable"
 
 
@@ -599,21 +614,22 @@ def test_a_query_path_load_failure_requests_no_heal(tmp_path):
     assert not op.ollama_heal_marker_path(tmp_path).exists()
 
 
-def test_the_unloadable_remedy_offers_no_restart_for_a_model_the_table_marks():
+def test_the_unloadable_remedy_offers_no_restart_for_a_model_the_table_marks(unloadable_row):
     from vco_lib import embed_outage as eo
 
-    text = eo.ollama_remedy(ARCTIC, state=health.MODEL_UNLOADABLE)
+    text = eo.ollama_remedy(UNLOADABLE, state=health.MODEL_UNLOADABLE)
     assert "restart cannot fix it" in text and "restart vco_ollama" not in text
     assert "choose another embedding model" in text.lower()
     assert "GPU memory" not in text
-    why = health.unloadable_text(ARCTIC)
+    why = health.unloadable_text(UNLOADABLE)
     assert "restart cannot fix it" in why and "GPU memory" not in why
 
 
 # ── review round 3 (A1-L1): a load failure the table does not explain ─────
 
 
-def test_an_unexplained_load_failure_names_both_causes_and_one_manual_restart(tmp_path):
+def test_an_unexplained_load_failure_names_both_causes_and_one_manual_restart(
+        tmp_path, unloadable_row):
     """The router's 500 "failed to load" does not say why the child died:
     usually the file (a restart re-reads it unchanged), but a child that ran
     out of GPU memory fails the same way and one restart can clear that. The
@@ -634,7 +650,8 @@ def test_an_unexplained_load_failure_names_both_causes_and_one_manual_restart(tm
     # The verdict is unchanged: never an automatic restart.
     assert _heal(state, why, tmp_path)[0] == "not_restartable"
     assert not health.table_marks_unloadable(QWEN)
-    assert health.table_marks_unloadable(ARCTIC)
+    assert not health.table_marks_unloadable(ARCTIC)
+    assert health.table_marks_unloadable(UNLOADABLE)
 
 
 
