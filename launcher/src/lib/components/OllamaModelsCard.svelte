@@ -12,6 +12,7 @@
   import { pollWhileActive } from '$lib/window-activity';
   import {
     holderLine,
+    hubDownLine,
     humanDuration,
     loadOllamaModels,
     memoryLine,
@@ -93,7 +94,7 @@
     </ul>
   {/if}
   {#if error}
-    <p class="om-warn">The hub is not answering, so the list is unavailable: {error}</p>
+    <p class="om-warn">{hubDownLine(error)}</p>
   {:else if status && !status.reachable}
     <p class="om-warn">Ollama is not reachable: {status.error ?? 'no answer'}</p>
   {:else if status && status.models.length === 0}

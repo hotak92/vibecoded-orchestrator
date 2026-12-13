@@ -27,6 +27,7 @@ import {
   IDLE_PRESETS,
   NEVER_PRESET,
   holderLine,
+  hubDownLine,
   humanDuration,
   idleSummary,
   keepLoadedSummary,
@@ -253,6 +254,17 @@ describe('Services card: helpers and sentences', () => {
     expect(keptLine).not.toContain('unloads it at');
   });
 
+  it('a hub that does not answer says idle unloading is paused (round 3 B1-L2)', () => {
+    const line = hubDownLine('connection refused');
+    expect(line).toContain('Idle unloading is paused');
+    expect(line).toContain('no model is unloaded');
+    expect(line).toContain('connection refused');
+    // A hub that answered with an error is running (and unloading): only the list failed.
+    const answered = hubDownLine('hub returned 500');
+    expect(answered).not.toContain('paused');
+    expect(answered).toContain('hub returned 500');
+  });
+
   it('the list and the listed models that are not in memory', () => {
     const status: Pick<OllamaModelsStatus, 'keep_loaded' | 'models'> = {
       keep_loaded: ['qwen3-embedding-0.6b', 'qwen3.5-9b', 'jina-embeddings-v2-base-code'],
@@ -332,6 +344,8 @@ describe('component + page wiring (AST)', () => {
     expect(calls(ast.fragment, 'unload').length).toBe(1);
     expect(calls(ast.fragment, 'holderLine').length).toBe(1);
     expect(calls(ast.fragment, 'memoryLine').length).toBe(1);
+    // A hub that does not answer: the card says unloading is paused.
+    expect(calls(ast.fragment, 'hubDownLine').length).toBe(1);
     // The Keep loaded list, the listed models that are not in memory, and
     // the ones the server could not load.
     expect(calls(ast.fragment, 'notResidentKept').length).toBeGreaterThanOrEqual(1);

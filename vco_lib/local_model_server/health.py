@@ -35,8 +35,12 @@ answer                                     verdict
 200 + not the wire shape                   UNKNOWN
 503 (busy / loading)                       BUSY — the caller bounds it by age
 500 ``model name=… failed to load``        MODEL_UNLOADABLE — the child could
-                                           not start: a missing, unreadable or
-                                           unsupported file (never restarted)
+                                           not start: usually a missing,
+                                           unreadable or unsupported file,
+                                           sometimes GPU memory briefly
+                                           exhausted (never restarted by VCO;
+                                           the remedy says when one manual
+                                           restart is worth trying)
 500 with a crash marker                    LOAD_CRASHED
 400 ``model '…' not found``                MODEL_MISSING (not in the preset)
 400 ``exceed_context_size_error``          MISCONFIGURED — a one-word probe
@@ -45,9 +49,11 @@ NVML driver/library mismatch text          DRIVER_MISMATCH (reboot)
 anything else                              UNKNOWN
 ========================================  ===================================
 
-A model the router cannot load is the MODEL's problem, never the server's:
-the router keeps serving every other model, and a restart re-reads the same
-file. :func:`refine_with_listing` reads ``GET /v1/models`` once to say which
+A model the router cannot load is, as a rule, the MODEL's problem, not the
+server's: the router keeps serving every other model, and a restart re-reads
+the same file. VCO never restarts over it (a GPU that was briefly out of
+memory fails the same way; the remedy tells the user when one manual restart
+is worth trying). :func:`refine_with_listing` reads ``GET /v1/models`` once to say which
 problem it is — no readable file (``context_length`` absent: MODEL_MISSING)
 or a file the build refuses (MODEL_UNLOADABLE) — and a row VCO's table marks
 ``loads_on_pinned_build = false`` is answered without asking the server at
@@ -115,6 +121,7 @@ __all__ = [
     "probe_request",
     "readable_models",
     "refine_with_listing",
+    "table_marks_unloadable",
     "unloadable_text",
 ]
 
@@ -402,31 +409,49 @@ def missing_file_text(model: str) -> str:
 
 
 def unloadable_text(model: str, *, detail: str = "") -> str:
-    """Why the server cannot LOAD ``model`` — a model problem: the server
-    keeps serving every other model and a restart re-reads the same file."""
+    """Why the server cannot LOAD ``model``. Two cases, told apart by the
+    evidence VCO has:
+
+    * VCO's model table marks the model as not loading on the pinned build
+      (:func:`table_marks_unloadable`): a file problem for certain, which a
+      restart cannot fix;
+    * any other ``failed to load``: the router's answer does not say why the
+      child died. Usually it is the file (unreadable, incomplete, not
+      supported), which a restart re-reads unchanged; but a child that ran
+      out of GPU memory while another model held it fails the same way, and
+      one restart can clear that. VCO itself never restarts over it (no
+      restart loop); the text says when a manual restart is worth trying."""
     spec = _spec_for(model)
-    if spec is not None and not spec.loads_on_pinned_build:
-        cause = ("the llama.cpp build VCO runs cannot load this model's file (VCO's model "
-                 "table records it as not loading on that build)")
-    else:
-        cause = ("its file is unreadable, incomplete or not supported by the server's "
-                 "llama.cpp build")
     where = ""
     if spec is not None:
         from vco_lib.local_model_server.preset import container_model_path
 
         where = f"; the server reads it at {container_model_path(spec)} inside the container"
     tail = f" ({detail})" if detail else ""
-    return (f"the local model server cannot load {model or 'the model'}: {cause}{where}. "
-            f"Other models keep serving and a restart cannot fix it{tail}")
+    if table_marks_unloadable(model):
+        return (f"the local model server cannot load {model or 'the model'}: the llama.cpp build "
+                "VCO runs cannot load this model's file (VCO's model table records it as not "
+                f"loading on that build){where}. Other models keep serving and a restart cannot "
+                f"fix it{tail}")
+    return (f"the local model server cannot load {model or 'the model'}: usually its file is "
+            "unreadable, incomplete or not supported by the server's llama.cpp build, which a "
+            "restart cannot fix; but a load also fails this way when GPU memory was briefly "
+            f"exhausted, so if this model loaded before, one restart of the server can clear "
+            f"it{where}. Other models keep serving{tail}")
+
+
+def table_marks_unloadable(model: str) -> bool:
+    """True when VCO's model table records ``model`` as not loading on the
+    pinned llama.cpp build — the one case known to be the file's for sure."""
+    spec = _spec_for(model)
+    return spec is not None and not spec.loads_on_pinned_build
 
 
 def pinned_build_refusal(model: str) -> Optional[tuple[str, str]]:
     """``(MODEL_UNLOADABLE, why)`` for a model VCO's table marks as not
     loading on the pinned build — decided without asking the server, so the
     probe never starts a child that is known to fail; ``None`` otherwise."""
-    spec = _spec_for(model)
-    if spec is not None and not spec.loads_on_pinned_build:
+    if table_marks_unloadable(model):
         return MODEL_UNLOADABLE, unloadable_text(model)
     return None
 

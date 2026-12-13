@@ -440,7 +440,8 @@ def test_running_ollama_http_500_gets_restart_not_start_only_remedy(monkeypatch)
         ("model_missing", "embedding_pull_plan ensure", "podman start"),
         ("busy", "retry shortly", "podman restart"),
         ("unavailable", "podman start vco_ollama", "podman restart"),
-        ("model_unloadable", "restart cannot fix it", "podman restart"),
+        ("model_unloadable", "if this model loaded before, restart the server once",
+         "podman start"),
         ("foreign_server", "use-vco-copy --service ollama", "podman restart"),
     ],
 )

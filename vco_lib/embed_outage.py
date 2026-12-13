@@ -94,7 +94,7 @@ def ollama_remedy(model: str, *, state: Optional[str] = None,
     from vco_lib import ollama_pull as op
     from vco_lib.local_model_server import health as _health
 
-    logs =_hint('logs --tail 50 ' + OLLAMA_CONTAINER)
+    logs = _hint('logs --tail 50 ' + OLLAMA_CONTAINER)
     if state == op.OLLAMA_DRIVER_MISMATCH:
         return ("Remedy: reboot the machine — the NVIDIA driver was updated without a "
                 "reboot and its kernel module no longer matches the userspace library; "
@@ -104,13 +104,19 @@ def ollama_remedy(model: str, *, state: Optional[str] = None,
                 "`python -m vco_lib.embedding_pull_plan ensure` names every missing model "
                 "and where the server looks for its file.")
     if state == _health.MODEL_UNLOADABLE:
-        return (f"Remedy: the local model server cannot load {model} — a model problem, not a "
-                "server one: every other model keeps serving and a restart cannot fix it "
-                "(VCO never restarts the server over it). "
+        if _health.table_marks_unloadable(model):
+            return (f"Remedy: the local model server cannot load {model} — VCO's model table "
+                    "records it as not loading on the server's llama.cpp build, a file problem: "
+                    "every other model keeps serving and a restart cannot fix it (VCO never "
+                    "restarts the server over it). Choose another embedding model in launcher "
+                    f"Preferences (logs: `{logs}`).")
+        return (f"Remedy: the local model server cannot load {model}. Usually that is its file "
+                "(unreadable, incomplete or not supported), which a restart cannot fix: "
                 "`python -m vco_lib.embedding_pull_plan ensure` names where the server reads "
-                "each model's file; if VCO's model table marks the model as not loading on "
-                "the server's build, choose another embedding model in launcher Preferences "
-                f"(logs: `{logs}`).")
+                "each model's file. A load also fails this way when GPU memory was briefly "
+                "exhausted: if this model loaded before, restart the server once with "
+                f"`{_hint('restart ' + OLLAMA_CONTAINER)}`. Every other model keeps serving, "
+                f"and VCO never restarts the server over it itself (logs: `{logs}`).")
     if state == _health.FOREIGN_SERVER:
         return ("Remedy: the local model server VCO is pointed at is not VCO's own (an adopted "
                 "server such as an Ollama) and does not serve the model names VCO sends; VCO "

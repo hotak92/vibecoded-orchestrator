@@ -268,3 +268,20 @@ export function notResidentKept(status: Pick<OllamaModelsStatus, 'keep_loaded' |
   const resident = new Set(status.models.map((m) => m.name));
   return status.keep_loaded.filter((name) => !resident.has(name));
 }
+
+/** What the card says when the hub's list cannot be read. The hub is the
+ *  only one that unloads models for being idle (the server's own timer is
+ *  off), so a hub that is not answering means nothing is unloaded — said
+ *  where the user looks for unloading, not only in the docs (review round 3,
+ *  B1-L2). A hub that answered with an error (`hub returned <status>`, the
+ *  launcher's `hub_get`) is running and still unloads: only the list failed. */
+export function hubDownLine(error: string): string {
+  if (error.startsWith('hub returned')) {
+    return `The hub answered with an error, so the list is unavailable: ${error}`;
+  }
+  return (
+    'Idle unloading is paused: the background hub is not answering, and while it is down no model ' +
+    'is unloaded for being idle (the server keeps every model it loads). It comes back with the next ' +
+    `Claude Code session or prompt, or when the launcher starts it. (${error})`
+  );
+}

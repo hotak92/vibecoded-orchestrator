@@ -48,6 +48,13 @@
 //!   handed to the Python health CLI on every tick, whatever the model reading
 //!   says — an unreachable or unreadable server is exactly when it matters.
 //!
+//! * **A restart needs positive evidence.** The hub takes the server as
+//!   restarted — every model unloaded, each listed model asked to load once
+//!   more — only after a reading found nothing listening (the connection
+//!   refused, reset or closed before any answer). A reading that timed out
+//!   (a busy server) or answered an error is not a restart: the models the
+//!   user unloaded by hand, or the router evicted, stay as they are.
+//!
 //! What it cannot see: a single request that runs longer than the idle time
 //! with no other slot activity is seen as busy (`is_processing`), never idle;
 //! and a server restart shorter than one poll interval (5–30 s) — the listed
@@ -361,10 +368,14 @@ struct KeepStep {
     /// The list the previous reading saw (`None` before the first one): an
     /// entry added since is a new one.
     listed: Option<Vec<String>>,
-    /// Whether the previous reading reached the server (`None`: no reading
-    /// yet). A server that was down and answers again starts with every
-    /// model unloaded.
-    server_up: Option<bool>,
+    /// A reading since the last good one proved the server gone (a refused
+    /// or reset connection: [`ReadError::server_gone`]). The next good
+    /// reading is then a restarted server, which starts with every model
+    /// unloaded. A reading that only timed out or answered an error leaves
+    /// this false: a busy server did not restart, and taking it for one would
+    /// load back the models the user unloaded by hand or the router evicted
+    /// (review round 3, B1-L1).
+    seen_gone: bool,
 }
 
 #[derive(Debug, Default)]
@@ -431,16 +442,47 @@ impl OllamaLifetimeApi {
     }
 }
 
-async fn get_json(base: &str, path: &str) -> Result<serde_json::Value, String> {
+/// A reading that failed, and whether the failure is positive evidence that
+/// no server is listening any more.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadError {
+    pub message: String,
+    /// True only when the request never reached a server: the connection was
+    /// refused, reset or closed before any answer (nothing listens on the
+    /// port — the server is stopped or restarting). A reading that timed out
+    /// (a busy server), answered an HTTP error or an unreadable body (a
+    /// server that is there) is NOT that evidence. See [`server_gone`].
+    pub server_gone: bool,
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Whether a failed send proves the server is gone (see [`ReadError`]): a
+/// transport failure that is not a timeout. Pure over the two facts reqwest
+/// reports, so both arms are unit-tested.
+pub fn server_gone(is_timeout: bool, is_transport: bool) -> bool {
+    is_transport && !is_timeout
+}
+
+async fn get_json(base: &str, path: &str) -> Result<serde_json::Value, ReadError> {
     let url = format!("{base}{path}");
-    let client = vct_launcher_core::services::loopback_http::client_for(&url, LIST_TIMEOUT)?;
-    let resp = client.get(&url).send().await.map_err(|e| format!("GET {url}: {e}"))?;
+    let answered = |message: String| ReadError { message, server_gone: false };
+    let client =
+        vct_launcher_core::services::loopback_http::client_for(&url, LIST_TIMEOUT).map_err(answered)?;
+    let resp = client.get(&url).send().await.map_err(|e| ReadError {
+        message: format!("GET {url}: {e}"),
+        server_gone: server_gone(e.is_timeout(), e.is_connect() || e.is_request()),
+    })?;
     if !resp.status().is_success() {
-        return Err(format!("GET {url}: HTTP {}", resp.status().as_u16()));
+        return Err(answered(format!("GET {url}: HTTP {}", resp.status().as_u16())));
     }
     resp.json::<serde_json::Value>()
         .await
-        .map_err(|e| format!("GET {url}: unreadable reply: {e}"))
+        .map_err(|e| answered(format!("GET {url}: unreadable reply: {e}")))
 }
 
 /// Percent-encode a model name for a query value (RFC 3986 unreserved kept).
@@ -458,10 +500,12 @@ fn urlencoding_component(raw: &str) -> String {
 /// a model that is not loaded (the router would load it to answer — measured:
 /// it wakes a sleeping one too); an unreadable slot view is `None` — no
 /// evidence, never "idle".
-pub async fn fetch_listing(base: &str) -> Result<Listing, String> {
+pub async fn fetch_listing(base: &str) -> Result<Listing, ReadError> {
     let body = get_json(base, MODELS_PATH).await?;
-    let listed = parse_models(&body)
-        .ok_or_else(|| format!("GET {base}{MODELS_PATH}: not a model listing"))?;
+    let listed = parse_models(&body).ok_or_else(|| ReadError {
+        message: format!("GET {base}{MODELS_PATH}: not a model listing"),
+        server_gone: false,
+    })?;
     let mut models = Vec::with_capacity(listed.len());
     for (name, status) in listed {
         let slots = if status == STATUS_LOADED {
@@ -496,7 +540,7 @@ pub fn parse_failed_models(body: &serde_json::Value) -> Option<Vec<String>> {
 
 /// The router's models, each LOADED one with its slots (see [`fetch_listing`]).
 pub async fn fetch_models(base: &str) -> Result<Vec<RouterModel>, String> {
-    fetch_listing(base).await.map(|l| l.models)
+    fetch_listing(base).await.map(|l| l.models).map_err(|e| e.message)
 }
 
 /// Ask the router to load `model` (`POST /models/load`). The load itself is
@@ -667,9 +711,11 @@ async fn reconcile(api: &OllamaLifetimeApi, now: i64) -> u64 {
                 tracing::debug!("[vct-hub] local model lifetime: the local model server is not readable ({e}); retrying");
             }
             st.reachable = Some(false);
-            st.last_error = Some(e);
             st.last_poll_ms = Some(now);
-            st.keep_step.server_up = Some(false);
+            if e.server_gone {
+                st.keep_step.seen_gone = true;
+            }
+            st.last_error = Some(e.message);
             return poll;
         }
     };
@@ -678,12 +724,13 @@ async fn reconcile(api: &OllamaLifetimeApi, now: i64) -> u64 {
         st.reachable = Some(true);
         st.last_error = None;
         st.last_poll_ms = Some(now);
-        if st.keep_step.server_up == Some(false) {
-            // The server was down and answers again: every model starts unloaded.
+        if st.keep_step.seen_gone {
+            // The server was gone (nothing listened) and answers again: a
+            // restarted server, every model starts unloaded.
             st.keep_step.requested.clear();
             st.keep_step.failed.clear();
+            st.keep_step.seen_gone = false;
         }
-        st.keep_step.server_up = Some(true);
         for name in &keep_names {
             if st.keep_step.listed.as_ref().is_some_and(|l| !l.contains(name)) {
                 // Added to the list since the last reading: a new entry.
@@ -1141,6 +1188,9 @@ mod tests {
         /// Models whose start fails (the router lists them `unloaded` with
         /// `status.failed`, as build b13119 does).
         fail_load_for: Arc<Mutex<Vec<String>>>,
+        /// When set, `GET /models` answers this HTTP status instead of the
+        /// listing (a server that is there but failing).
+        models_error: Arc<Mutex<Option<u16>>>,
     }
 
     impl FakeRouter {
@@ -1162,6 +1212,9 @@ mod tests {
                 aget(move || {
                     let f = f1.clone();
                     async move {
+                        if let Some(code) = *f.models_error.lock().unwrap() {
+                            return (StatusCode::from_u16(code).unwrap(), "busy").into_response();
+                        }
                         let data: Vec<serde_json::Value> = f
                             .models
                             .lock()
@@ -1176,7 +1229,7 @@ mod tests {
                                 }
                             }))
                             .collect();
-                        Json(serde_json::json!({ "object": "list", "data": data }))
+                        Json(serde_json::json!({ "object": "list", "data": data })).into_response()
                     }
                 }),
             )
@@ -1587,6 +1640,72 @@ mod tests {
         assert_eq!(loads(&fake).len(), 2, "asked again once the server is back");
         tick(&api, t0 + 3 * MIN).await;
         assert_eq!(loads(&fake).len(), 2);
+    }
+
+    /// A listener that accepts every connection and never answers: a server
+    /// so busy that the reading times out.
+    async fn spawn_silent_server() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = listener.accept().await {
+                held.push(sock);
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn pointed_at(api: &OllamaLifetimeApi, base: &str) -> OllamaLifetimeApi {
+        OllamaLifetimeApi { db: api.db.clone(), life: api.life.clone(), ollama_url: Some(base.into()) }
+    }
+
+    /// Review round 3 (B1-L1): one failed reading that is not evidence of a
+    /// restart — a timeout on a busy server, or an HTTP error from a server
+    /// that is there — must not undo the user's "Unload now" (nor a router
+    /// eviction): the next good reading loads nothing back.
+    #[tokio::test]
+    async fn a_timed_out_or_failing_reading_is_not_a_restart() {
+        let fake = FakeRouter::default();
+        let base = spawn_router(fake.clone()).await;
+        let api = api_for(&base);
+        keep(&api, &[QWEN_ID, JINA_ID]);
+        let t0 = now_ms();
+        fake.set(&[(QWEN, "unloaded", 0, false), (JINA, "unloaded", 0, false)]);
+        tick(&api, t0).await;
+        assert_eq!(loads(&fake).len(), 2);
+        fake.set(&[(QWEN, "loaded", 1, false), (JINA, "loaded", 1, false)]);
+        tick(&api, t0 + MIN).await;
+        // The user unloads one by hand; the router evicts the other.
+        unload_now(&api, QWEN).await;
+        fake.set(&[(QWEN, "unloaded", 0, false), (JINA, "unloaded", 0, false)]);
+        // A reading that times out (a busy server) ...
+        let silent = spawn_silent_server().await;
+        tick(&pointed_at(&api, &silent), t0 + 2 * MIN).await;
+        assert_eq!(api.life.lock().reachable, Some(false));
+        tick(&api, t0 + 3 * MIN).await;
+        assert_eq!(loads(&fake).len(), 2, "a timeout is not a restart: {:?}", loads(&fake));
+        // ... and a reading the server answers with an error.
+        *fake.models_error.lock().unwrap() = Some(503);
+        tick(&api, t0 + 4 * MIN).await;
+        assert_eq!(api.life.lock().reachable, Some(false));
+        *fake.models_error.lock().unwrap() = None;
+        tick(&api, t0 + 5 * MIN).await;
+        assert_eq!(loads(&fake).len(), 2, "an HTTP error is not a restart: {:?}", loads(&fake));
+        // A refused connection is: then each listed model is asked once more.
+        tick(&pointed_at(&api, "http://127.0.0.1:9"), t0 + 6 * MIN).await;
+        tick(&api, t0 + 7 * MIN).await;
+        assert_eq!(loads(&fake).len(), 4, "{:?}", loads(&fake));
+    }
+
+    /// Which failed send counts as "nothing listens": a transport failure
+    /// that is not a timeout.
+    #[test]
+    fn only_a_transport_failure_that_is_not_a_timeout_proves_the_server_gone() {
+        assert!(server_gone(false, true));
+        assert!(!server_gone(true, true), "a timeout is a busy server");
+        assert!(!server_gone(false, false));
+        assert!(!server_gone(true, false));
     }
 
     /// A model added to the list is asked to load; the others are not asked again.

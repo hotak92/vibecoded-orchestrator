@@ -554,7 +554,10 @@ def test_an_unloadable_model_is_its_own_verdict_and_never_restarts(tmp_path):
         state, why = op.ollama_embed_verdict(fake.url, QWEN, timeout_s=30,
                                              driver_probe=lambda: False)
         assert state == health.MODEL_UNLOADABLE, why
-        assert "restart cannot fix it" in why and "exit code 1" in why
+        # The router does not say why the child died: the text names both
+        # causes (round 3 A1-L1) and the router's own failed-start record.
+        assert "usually its file" in why and "GPU memory was briefly exhausted" in why, why
+        assert "exit code 1" in why
         # Other models keep serving.
         assert op.ollama_embed_verdict(fake.url, JINA, timeout_s=30,
                                        driver_probe=lambda: False)[0] == health.READY
@@ -596,12 +599,43 @@ def test_a_query_path_load_failure_requests_no_heal(tmp_path):
     assert not op.ollama_heal_marker_path(tmp_path).exists()
 
 
-def test_the_unloadable_remedy_offers_no_restart():
+def test_the_unloadable_remedy_offers_no_restart_for_a_model_the_table_marks():
     from vco_lib import embed_outage as eo
 
     text = eo.ollama_remedy(ARCTIC, state=health.MODEL_UNLOADABLE)
     assert "restart cannot fix it" in text and "restart vco_ollama" not in text
+    assert "choose another embedding model" in text.lower()
+    assert "GPU memory" not in text
+    why = health.unloadable_text(ARCTIC)
+    assert "restart cannot fix it" in why and "GPU memory" not in why
+
+
+# ── review round 3 (A1-L1): a load failure the table does not explain ─────
+
+
+def test_an_unexplained_load_failure_names_both_causes_and_one_manual_restart(tmp_path):
+    """The router's 500 "failed to load" does not say why the child died:
+    usually the file (a restart re-reads it unchanged), but a child that ran
+    out of GPU memory fails the same way and one restart can clear that. The
+    words say so; VCO itself still never restarts over it."""
+    from vco_lib import embed_outage as eo
+
+    state, why = health.classify_embed_answer(500, json.dumps(LOAD_FAILED), model=QWEN)
+    assert state == health.MODEL_UNLOADABLE
+    assert "restart cannot fix it" not in why
+    assert "usually its file" in why and "GPU memory was briefly exhausted" in why
+    assert "one restart of the server can clear it" in why
+
+    text = eo.ollama_remedy(QWEN, state=health.MODEL_UNLOADABLE)
+    assert text.count("restart vco_ollama") == 1, text
+    assert "if this model loaded before" in text
     assert "embedding_pull_plan ensure" in text
+    assert "never restarts the server over it itself" in text
+    # The verdict is unchanged: never an automatic restart.
+    assert _heal(state, why, tmp_path)[0] == "not_restartable"
+    assert not health.table_marks_unloadable(QWEN)
+    assert health.table_marks_unloadable(ARCTIC)
+
 
 
 def test_the_registry_column_must_be_a_boolean():

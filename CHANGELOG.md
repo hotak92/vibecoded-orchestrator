@@ -70,7 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is not mistaken for VCO's. The health check judges the server's own answers and unloads models
   through the server before any restart. A model the server cannot load (a missing file, or one this
   llama.cpp build cannot read, such as the current snowflake-arctic-embed2 file) is reported as a model
-  problem with its own remedy and never restarts the container; every other model keeps serving. A
+  problem with its own remedy and never restarts the container; every other model keeps serving.
+  Because the server does not say why a load failed, and a load that ran out of GPU memory fails the
+  same way, the remedy for a model VCO does not already know to be unloadable says when one manual
+  restart is worth trying (the model loaded before). A
   local model server that is an adopted Ollama is reported as such by the model check, the health
   check and `vco doctor` instead of looking ready while every embed fails. The background hub's
   idle unloading (Preferences: the model unloading time) works on the new server, and a heal request
@@ -87,8 +90,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the server to load it once each time the server starts, so it is ready before the first lookup. A
   ticked model the server cannot load is reported once (in the hub log and on Services → Ollama
   models), not retried in a loop; models the server cannot load at all cannot be ticked. A model that
-  is not loaded is still loaded by its first request, as before. While the hub is not running nothing
-  is unloaded. `VCO_OLLAMA_KEEP_ALIVE` is retired and no longer read: use the Keep loaded list instead.
+  is not loaded is still loaded by its first request, as before. The hub loads the ticked models
+  again only after a real server restart (a reading that found nothing listening), never after a
+  reading that merely timed out on a busy server, so a model you unloaded by hand stays unloaded.
+  While the hub is not running nothing is unloaded, and Services → Ollama models says so. `VCO_OLLAMA_KEEP_ALIVE` is retired and no longer read: use the Keep loaded list instead.
 
 ### Fixed
 
