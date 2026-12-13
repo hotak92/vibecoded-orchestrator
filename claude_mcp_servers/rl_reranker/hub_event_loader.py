@@ -54,8 +54,15 @@ from vco_lib.rl_vector_codec import decode_event_vectors
 
 logger = logging.getLogger(__name__)
 
+#: The two event types training reads, named ONCE on the training side
+#: (this module, ``offline_trainer.pair_events`` and ``training/export.py``
+#: import them). The reachability lane makes ``vco_lib/rl_event_types.py``
+#: the repo-wide home of every RL event name; when both lanes are merged,
+#: these two names re-point there (round-3 review B4-L1 / Part C).
+RETRIEVAL_EVENT = "retrieval"
+CITATION_EVENT = "citation"
 # Event types the trainer consumes. PERMANENT — see module docstring.
-_TRAINABLE_EVENT_TYPES = ("retrieval", "citation")
+_TRAINABLE_EVENT_TYPES = (RETRIEVAL_EVENT, CITATION_EVENT)
 
 #: The training window: how many of a project's NEWEST events of each trainable
 #: type (retrieval, citation) a training load reads — the one limit both
@@ -65,12 +72,17 @@ _TRAINABLE_EVENT_TYPES = ("retrieval", "citation")
 #: full history on the maintainer's machine (the largest held ~171,000
 #: retrievals on 2026-12-11); before the 2026-12-11 method fix the container
 #: path kept only the newest 10,000 rows of ALL event types (outcome events
-#: included), i.e. a few hundred training queries. Memory stays bounded
-#: because the reader streams: pages are parsed and dropped one by one,
-#: citations are kept as compact target maps, and vectors land
-#: de-duplicated as float16 in one store (a few hundred MB for this default
-#: on a 1024-dim profile — inside the 8 GB cap the maintainer's training
-#: runs under). Override per process with :data:`MAX_EVENTS_ENV`.
+#: included), i.e. a few hundred training queries. Override per process with
+#: :data:`MAX_EVENTS_ENV`.
+#:
+#: Memory: the reader streams (pages are parsed and dropped one by one; a
+#: retrieval without a citation is dropped at once), each citation is kept
+#: as a :class:`~.offline_trainer.CompactCitation` (its targets and cited
+#: titles, about 1 KB for 30 candidates — never the answer's chunk
+#: embeddings or text), and vectors land de-duplicated as float16 in one
+#: store. What is retained is also capped by :data:`DEFAULT_MEMORY_BUDGET_MB`
+#: whatever the window, so the load is memory-safe under the 8 GB cap the
+#: container runs with; see that constant for the numbers.
 DEFAULT_MAX_TRAINING_EVENTS = 250_000
 #: Environment override of the training window: a positive integer, or ``all``
 #: (or ``0``) for no limit.
@@ -78,6 +90,50 @@ MAX_EVENTS_ENV = "RL_TRAINING_MAX_EVENTS"
 #: The page size the streaming reader asks the hub for (the hub also ends a
 #: page at 32 MiB of payload).
 STREAM_PAGE_ROWS = 500
+#: The most a training load RETAINS (MiB): the compact citations, the
+#: training queries and the vector store, measured as they grow
+#: (``CompactCitation.approx_bytes``, ``LabelledQuery.approx_bytes``,
+#: ``VectorStore.approx_bytes``). On reaching it the reader stops paging and
+#: keeps what it has (the NEWEST events: pages arrive newest first), and the
+#: stats say so (``memory_budget_reached``). Override with
+#: :data:`MEMORY_BUDGET_ENV`.
+#:
+#: The numbers (1024-dim profile, 30 candidates a retrieval, MAX_LINKED 5):
+#: a stored vector ~2.3 KB (2 KB float16 + array and index overhead; the
+#: index key is a 16-byte digest), a training query ~4.5 KB of index arrays
+#: plus its own query vector, a compact citation ~1 KB. The whole default
+#: window (250,000 citations, every one paired) would retain
+#: 250k x (1 + 4.5 + 2.3) KB ~ 1.9 GB, so 2 GiB covers it. On top of what
+#: is retained: one page being decoded (the hub caps a page at 32 MiB of
+#: payload; half-float base64 vectors decoded to Python float lists grow
+#: ~12x: ~0.4 GB at most, freed page by page) and the training table
+#: ``online_learning.build_table`` builds from the queries (the used vectors
+#: once more, ~0.6 GB, plus per-sample index tensors, ~0.8 GB for 7.5M
+#: samples). Peak ~2 + 0.4 + 1.4 ~ 3.8 GB, under the 8 GB cap.
+#: Before the round-3 fix (review B4-H1) every citation was kept whole: its
+#: answer chunk embeddings as Python float lists, ~32 KB per 1024-dim chunk
+#: (4 chunks: ~130 KB a citation, ~32 GB for 250,000).
+DEFAULT_MEMORY_BUDGET_MB = 2048
+#: Environment override of :data:`DEFAULT_MEMORY_BUDGET_MB` (a positive
+#: integer of MiB).
+MEMORY_BUDGET_ENV = "RL_TRAINING_MEMORY_BUDGET_MB"
+
+
+def resolve_memory_budget_bytes(value: "int | str | None" = None) -> int:
+    """The retained-memory budget of a training load, in bytes: ``value``
+    (MiB) when given, else ``$RL_TRAINING_MEMORY_BUDGET_MB``, else
+    :data:`DEFAULT_MEMORY_BUDGET_MB`. A malformed or non-positive value is an
+    error (a load must not silently run without its bound)."""
+    raw = value if value is not None else os.environ.get(MEMORY_BUDGET_ENV, "")
+    if isinstance(raw, str) and raw.strip() == "":
+        return DEFAULT_MEMORY_BUDGET_MB * 1024 * 1024
+    try:
+        mb = int(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{MEMORY_BUDGET_ENV}={raw!r}: a positive integer of MiB") from None
+    if mb <= 0:
+        raise ValueError(f"{MEMORY_BUDGET_ENV}={raw!r}: a positive integer of MiB")
+    return mb * 1024 * 1024
 
 
 def resolve_max_training_events(value: "int | str | None" = None) -> "int | None":
@@ -212,7 +268,7 @@ def load_events_from_hub(
             continue
 
         # Per-source filter applies to retrieval events only.
-        if filter_embedding_source and etype == "retrieval":
+        if filter_embedding_source and etype == RETRIEVAL_EVENT:
             if ev.get("embedding_source") != filter_embedding_source:
                 continue
 
@@ -243,6 +299,8 @@ def stream_training_queries(
     until_ms: "int | None" = None,
     max_events: Any = _DEFAULT_WINDOW,
     log: "Callable[[str], None] | None" = None,
+    memory_budget_bytes: "int | None" = None,
+    retained_before: int = 0,
 ) -> "tuple[list[Any], dict[str, int]]":
     """One project's training queries from the hub, streamed and memory-bounded.
 
@@ -251,43 +309,73 @@ def stream_training_queries(
     hub's module-scoped events route, NEWEST first, one page at a time
     (``_HubClient.iter_rl_event_pages``):
 
-    1. citations (``event_type=citation``): kept per task (they carry no
-       vectors: a title map or two); the newest citation of a task wins (as
-       ``offline_trainer.pair_events``);
+    1. citations (``event_type=citation``): kept per task as
+       ``offline_trainer.CompactCitation`` (the per-citation policy's targets
+       and weight plus the cited titles; the event's answer chunk embeddings
+       and text are dropped with the page); the newest citation of a task
+       wins (as ``offline_trainer.pair_events``);
     2. retrievals (``event_type=retrieval``, of ``filter_embedding_source``
        when given): a retrieval with a citation becomes an
        ``online_learning.LabelledQuery`` at once through
-       ``offline_trainer.queries_from_pairs`` (the one pair → query home: the
-       per-citation policy, the shown flags) — its vectors go de-duplicated,
+       ``offline_trainer.query_from_citation`` (the one pair → query home,
+       also behind ``queries_from_pairs``) — its vectors go de-duplicated,
        float16, into ``store`` — and the raw row is dropped; the newest
        retrieval of a task wins.
 
     ``max_events``: the training window per event type
     (:func:`resolve_max_training_events`; default
     :data:`DEFAULT_MAX_TRAINING_EVENTS`, ``$RL_TRAINING_MAX_EVENTS``
-    overrides, ``None`` = all). Outcome events are never read. Returns the
+    overrides, ``None`` = all). Outcome events are never read.
+    ``memory_budget_bytes``: the most the load retains
+    (:func:`resolve_memory_budget_bytes`, default
+    :data:`DEFAULT_MEMORY_BUDGET_MB`); ``retained_before``: bytes the caller
+    already holds for the same training run (``/global/retrain`` reads
+    several projects into one store) — counted against it. On reaching the
+    budget the reader stops paging, keeps the newest events it read, and
+    sets ``memory_budget_reached`` in the stats. Returns the
     queries (oldest first) and counts of what was kept and dropped. Raises
     ValueError on a schema_version < 2 event (the same refusal as
     :func:`load_events_from_hub`).
     """
-    from .offline_trainer import citation_targets, queries_from_pairs
+    from .offline_trainer import compact_citation, query_from_citation
 
     cap = resolve_max_training_events() if max_events is _DEFAULT_WINDOW else max_events
-    stats: dict[str, int] = {"citation_rows": 0, "retrieval_rows": 0, "queries": 0}
-    citations: dict[str, "dict | None"] = {}
+    budget = (resolve_memory_budget_bytes() if memory_budget_bytes is None
+              else int(memory_budget_bytes))
+    stats: dict[str, int] = {"citation_rows": 0, "retrieval_rows": 0, "queries": 0,
+                             "memory_budget_reached": 0}
+    citations: dict[str, Any] = {}
     queries: list[Any] = []
     used: set[str] = set()
     legacy = 0
+    held = {"citations": 0, "queries": 0}
 
     def bump(key: str) -> None:
         stats[key] = stats.get(key, 0) + 1
 
+    def retained() -> int:
+        return int(retained_before) + held["citations"] + held["queries"] + store.approx_bytes()
+
+    def over_budget(phase: str) -> bool:
+        if retained() < budget:
+            return False
+        stats["memory_budget_reached"] = 1
+        if log is not None:
+            log(f"stream_training_queries: retained-memory budget of {budget // (1024 * 1024)} "
+                f"MiB reached while reading {phase}s; keeping the newest events read so far")
+        logger.warning("stream_training_queries(%s): memory budget %d MiB reached in the %s "
+                       "pass; the oldest events of the window are not read",
+                       project_id, budget // (1024 * 1024), phase)
+        return True
+
     async def run() -> None:
         nonlocal legacy
         pages = hub_client.iter_rl_event_pages(
-            project_id, event_type="citation", since_ms=since_ms, until_ms=until_ms,
+            project_id, event_type=CITATION_EVENT, since_ms=since_ms, until_ms=until_ms,
             page_limit=STREAM_PAGE_ROWS, max_events=cap)
         async for page in pages:
+            if over_budget(CITATION_EVENT):
+                break
             for row in page:
                 stats["citation_rows"] += 1
                 ev = _reshape_hub_row(row)
@@ -302,15 +390,22 @@ def stream_training_queries(
                     continue  # newest first: the first one seen is the newest
                 # a citation the training policy discards (short soft window)
                 # is remembered as None: its retrieval is dropped, not paired
-                # with an older citation
-                citations[tid] = ev if citation_targets(ev) is not None else None
+                # with an older citation. Only the compact form is kept: the
+                # decoded event (answer chunk embeddings, text) dies with
+                # this loop iteration (review B4-H1).
+                cit = compact_citation(ev)
+                citations[tid] = cit
+                held["citations"] += 100 + (cit.approx_bytes() if cit is not None else 0)
+                del ev
         if log is not None:
             log(f"stream_training_queries: {stats['citation_rows']} citation rows, "
                 f"{len(citations)} tasks")
         pages = hub_client.iter_rl_event_pages(
-            project_id, event_type="retrieval", since_ms=since_ms, until_ms=until_ms,
+            project_id, event_type=RETRIEVAL_EVENT, since_ms=since_ms, until_ms=until_ms,
             page_limit=STREAM_PAGE_ROWS, max_events=cap)
         async for page in pages:
+            if over_budget(RETRIEVAL_EVENT):
+                break
             for row in page:
                 stats["retrieval_rows"] += 1
                 ev = _reshape_hub_row(row)
@@ -334,11 +429,12 @@ def stream_training_queries(
                 if cit is None:
                     bump("retrieval_soft_label_discarded")
                     continue
-                got = queries_from_pairs([(ev, cit)], store, profile=profile)
-                if not got:
+                got = query_from_citation(ev, cit, store, profile=profile)
+                if got is None:
                     bump("retrieval_without_usable_vectors")
                     continue
-                queries.append(got[0])
+                queries.append(got)
+                held["queries"] += got.approx_bytes()
 
     _run_coro(run())
     if legacy:
@@ -350,6 +446,7 @@ def stream_training_queries(
     queries.sort(key=lambda q: q.ts_ms)  # stable: equal stamps keep arrival order
     stats["queries"] = len(queries)
     stats["window_per_event_type"] = -1 if cap is None else int(cap)
+    stats["retained_bytes"] = retained()
     return queries, stats
 
 
@@ -392,4 +489,6 @@ def _run_coro(coro: Any) -> Any:
     )
 
 
-__all__ = ["load_events_from_hub"]
+__all__ = ["CITATION_EVENT", "RETRIEVAL_EVENT", "load_events_from_hub",
+           "resolve_max_training_events", "resolve_memory_budget_bytes",
+           "stream_training_queries"]

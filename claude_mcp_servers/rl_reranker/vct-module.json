@@ -3,7 +3,7 @@
     "id": "vct-rl-reranker",
     "name": "RL Reranker",
     "version": "0.3.2",
-    "description": "Reinforcement-learning reranker for Knowledge Graph retrieval, part of the orchestrator (AGPL-3.0, no licence needed). Per-text-embedding-source neural networks (qwen3 / arctic / openai) personalize on your local citation patterns. The container image is built locally from claude_mcp_servers/rl_reranker and carries the trained weights bundled in the repository (none shipped yet for a profile = the model reports 'not trained'). Supports hot-swap, reset, finetune, and global-retrain endpoints so the launcher can drive model lifecycle without restarting the container. Installed once per machine (install.scope=global) and routes requests to per-project model heads via the X-VCT-Project-ID header. RL scoring is opt-in per project (off by default): once turned on, a project's model learns online from that project's own citations and reranks its searches only while it beats plain cosine ordering on the project's own record of queries scored before training (NDCG@10 at least +2% and the cited node's MRR@10 not below cosine's, judged on anytime-valid evidence with a 10% total error budget however many checks, counting only citations of nodes plain cosine ranks in its top 10, from 300 queries and 50 citing ones on); a new project's model starts as exact cosine and learns from the literal citations of the nodes it showed; otherwise searches keep their own order. Global weights are not trained from one machine's data (owner rule: several users and a leave-one-user-out evaluation first), so the global retrain buttons are refused with the reason.",
+    "description": "Reinforcement-learning reranker for Knowledge Graph retrieval, part of the orchestrator (AGPL-3.0, no licence needed). Per-text-embedding-source neural networks (qwen3 / arctic / openai) personalize on your local citation patterns. The container image is built locally from claude_mcp_servers/rl_reranker and carries the trained weights bundled in the repository (none shipped yet for a profile = the model reports 'not trained'). Supports hot-swap, reset, finetune, and global-retrain endpoints so the launcher can drive model lifecycle without restarting the container. Installed once per machine (install.scope=global) and routes requests to per-project model heads via the X-VCT-Project-ID header. RL scoring is opt-in per project (off by default): once turned on, a project's model learns online from that project's own citations and reranks its searches only while it beats plain cosine ordering on the project's own record of queries scored before training (NDCG@10 at least +2% and the cited node's MRR@10 not below cosine's by more than 0.01, judged on anytime-valid evidence with a 10% total error budget however many checks, counting only citations of nodes plain cosine ranks in its top 10 and weighting the searches the model served by an inverse-propensity correction, from 300 queries and 50 citing ones on); a new project's model starts as exact cosine and learns from the literal citations of the nodes it showed; otherwise searches keep their own order. Three choices per user (owner ruling 2026-12-13): keep the global model VCO distributes as it is, train this machine's global model from your own projects (the Global Model section), or tune per project (online learning, the default). A global model trained here never leaves the machine and reranks a project only after that project's own check passes; the global weights VCO ships need data from at least 3 users and a leave-one-user-out evaluation.",
     "publisher": "VibeCoded Tools",
     "repository": "https://github.com/hotak92/vibecoded-orchestrator",
     "category": "core",
@@ -160,7 +160,7 @@
                             "kind": "checkbox",
                             "id": "rl_use_global",
                             "label": "Use global model (read-only)",
-                            "tooltip": "When checked, this project uses the shared global model without diverging. Online training events from this project are NOT applied locally. Uncheck to let this project re-specialize via online learning.",
+                            "tooltip": "When checked, this project uses the global model without diverging: this machine's own global model once you have trained one (Global Model section), else the one VCO ships for the embedding model. Online training events from this project are NOT applied locally. It reranks only after this project's own check passes on it. Uncheck to let this project re-specialize via online learning.",
                             "default": false,
                             "on_change": "set_rl_use_global"
                         },
@@ -168,7 +168,7 @@
                             "kind": "button",
                             "id": "rl_reset_to_global",
                             "label": "Reset to global model",
-                            "tooltip": "Discard this project's local model and re-fork from the current global checkpoint. Subsequent online training events will then re-diverge the local model from global.",
+                            "tooltip": "Discard this project's local model and re-fork from the global model (this machine's own, else the one VCO ships; refused with the reason when neither exists). Subsequent online training events will then re-diverge the local model from global.",
                             "action": {
                                 "kind": "http",
                                 "method": "POST",
@@ -234,7 +234,7 @@
                 },
                 {
                     "title": "Global Model",
-                    "description": "Cross-project training of the shared global checkpoint. Only projects on the SAME embedding model as this project can mix; cross-source projects are auto-filtered to prevent silent garbage-output bugs. Global retraining is refused on one machine: global weights need data from at least 3 users and a passing leave-one-user-out evaluation (owner rule), built offline from several users' exports.",
+                    "description": "This machine's global model: one network per embedding model, trained from the projects you pick below (only projects on the SAME embedding model as this one can mix; others are filtered out). It is your own (it never leaves this machine) and a project uses it only with 'Use global model' on, and reranks with it only after that project's own check passes. Until you train one, 'the global model' is the one VCO ships for the embedding model (none ships yet: then the buttons say 'not trained'). The global weights VCO itself ships are built offline and need data from at least 3 users and a leave-one-user-out evaluation.",
                     "collapsible": true,
                     "initially_collapsed": true,
                     "controls": [
@@ -278,56 +278,43 @@
                             "kind": "button",
                             "id": "download_default_and_specialize",
                             "label": "Shipped weights + offline pass on top",
-                            "tooltip": "First reset to the trained checkpoint bundled with the orchestrator, then run an offline training pass using selected projects' events (from the chosen earliest date) on top of it. The training pass is a global retrain: refused until data from at least 3 users and a leave-one-user-out evaluation exist (one machine is one user).",
+                            "tooltip": "Replace this machine's global model with the checkpoint VCO ships for the embedding model, then run an offline training pass on top of it with the selected projects' events (from the chosen earliest date). One request: when no trained checkpoint ships it is refused ('not trained') before anything changes. Projects using the global model re-check it before it reranks for them.",
                             "action": {
-                                "kind": "chained_action",
-                                "stop_on_failure": true,
-                                "steps": [
-                                    {
-                                        "kind": "http",
-                                        "method": "POST",
-                                        "path": "/reset",
-                                        "body": {
-                                            "strategy": "bundled"
-                                        }
-                                    },
-                                    {
-                                        "kind": "http",
-                                        "method": "POST",
-                                        "path": "/global/retrain",
-                                        "body": {
-                                            "mode": "offline",
-                                            "project_ids": "{{control:rl_global_training_source_projects}}",
-                                            "earliest_date": "{{control:rl_training_earliest_date}}"
-                                        },
-                                        "polling": {
-                                            "endpoint": "/finetune_status",
-                                            "job_id_path": "$.job_id",
-                                            "job_id_query_param": "job_id",
-                                            "interval_seconds": 10,
-                                            "max_attempts": 360,
-                                            "terminal_state_field": "$.state",
-                                            "terminal_success_values": [
-                                                "done"
-                                            ],
-                                            "terminal_failure_values": [
-                                                "failed",
-                                                "error"
-                                            ],
-                                            "progress_event": "rl-reranker://download-and-specialize-progress",
-                                            "failed_event": "rl-reranker://download-and-specialize-failed"
-                                        }
-                                    }
-                                ]
+                                "kind": "http",
+                                "method": "POST",
+                                "path": "/global/retrain",
+                                "body": {
+                                    "mode": "offline",
+                                    "base": "bundled",
+                                    "project_ids": "{{control:rl_global_training_source_projects}}",
+                                    "earliest_date": "{{control:rl_training_earliest_date}}"
+                                },
+                                "polling": {
+                                    "endpoint": "/finetune_status",
+                                    "job_id_path": "$.job_id",
+                                    "job_id_query_param": "job_id",
+                                    "interval_seconds": 10,
+                                    "max_attempts": 360,
+                                    "terminal_state_field": "$.state",
+                                    "terminal_success_values": [
+                                        "done"
+                                    ],
+                                    "terminal_failure_values": [
+                                        "failed",
+                                        "error"
+                                    ],
+                                    "progress_event": "rl-reranker://download-and-specialize-progress",
+                                    "failed_event": "rl-reranker://download-and-specialize-failed"
+                                }
                             },
                             "variant": "primary",
-                            "confirm": "Resets to the shipped weights, then runs an offline training pass on top using selected projects' events from the chosen earliest date. ~30s + ~10s per 1k events. Continue?"
+                            "confirm": "Replaces this machine's global model with the shipped weights, then trains it on the selected projects' events from the chosen earliest date. ~30s + ~10s per 1k events. Continue?"
                         },
                         {
                             "kind": "button",
                             "id": "offline_pass_on_current",
                             "label": "Offline training pass on current model",
-                            "tooltip": "Run an offline training pass against the CURRENTLY-loaded global model (no download). Uses selected projects' events from the chosen earliest date. Trust current weights but specialize further. Refused until data from at least 3 users and a leave-one-user-out evaluation exist (one machine is one user).",
+                            "tooltip": "Run an offline training pass on this machine's CURRENT global model (no reset) with the selected projects' events from the chosen earliest date: global training from your own projects. The first pass starts from the requesting project's newest model. Projects using the global model re-check it before it reranks for them.",
                             "action": {
                                 "kind": "http",
                                 "method": "POST",
@@ -356,7 +343,7 @@
                                 }
                             },
                             "variant": "secondary",
-                            "confirm": "Runs an offline training pass on the current global model using selected projects' events from the chosen earliest date. ~5min per 10k events. Continue?"
+                            "confirm": "Runs an offline training pass on this machine's global model using the selected projects' events from the chosen earliest date. ~5min per 10k events. Continue?"
                         }
                     ]
                 }

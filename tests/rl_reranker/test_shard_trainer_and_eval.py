@@ -538,6 +538,73 @@ def test_a_split_below_the_gate_minimums_fails_instead_of_passing_on_noise():
     assert (ev.MIN_SPLIT_QUERIES, ev.MIN_SPLIT_CITED_QUERIES) == (300, 50)
 
 
+def _tie_report(*, mrr_shift: float = 0.0, n: int = 600):
+    """A model that clearly gains NDCG but ranks the cited node exactly where
+    cosine does (each citing query: the cited node first for both rankers),
+    optionally ``mrr_shift`` lower on every citing query."""
+    rng = np.random.default_rng(3)
+    first = np.arange(n) * 4
+    count = np.full(n, 4)
+    gains = rng.random(n * 4)
+    relevant = np.zeros(n * 4, bool)
+    relevant[first] = True                       # sample 0 of each query is cited
+    cos = rng.random(n * 4)
+    cos[first] = 10.0                            # cosine ranks the cited node 1st
+    model = gains + rng.normal(0, 0.05, n * 4)   # a better NDCG ranking
+    model[first] = 10.0                          # ... that keeps the cited node 1st
+    if mrr_shift:
+        # put another node above the cited one on a share of the queries
+        # (MRR 1 -> 0.5): the mean drops by about ``mrr_shift``
+        drop = rng.random(n) < 2 * mrr_shift
+        model[first[drop] + 1] = 20.0
+    return ev.evaluate_split(
+        model_scores=model, cosine_scores=cos, gains=gains, relevant=relevant,
+        first=first, count=count, project=np.arange(n) % 2, task_type=np.zeros(n, int),
+        project_names=["p0", "p1"], task_type_names=["t"], n_boot=100,
+    )
+
+
+def test_a_tie_on_the_cited_mrr_with_an_ndcg_gain_ships():
+    """Owner ruling 2026-12-13 (review B4-M2): the MRR leg is non-inferiority,
+    the same rule offline as live. A model whose cited-node MRR equals
+    cosine's and whose NDCG clears the bar passes (it did only by the point
+    rule ``model >= cosine`` before; now by confident non-inferiority)."""
+    tie = _tie_report()
+    assert tie["overall"]["mrr"]["model"] == tie["overall"]["mrr"]["cosine"] == 1.0
+    assert tie["overall"]["ndcg"]["rel_gain"] > 0.02
+    assert tie["overall"]["mrr"]["noninferiority_e"] >= 10.0
+    assert tie["overall"]["mrr"]["margin"] == ev.MRR_NONINFERIORITY_MARGIN == 0.01
+    d = ev.ship_decision(tie, tie)
+    assert d["passes"] is True, d["reasons"]
+    assert d["legs"] == ["ndcg_rel_gain", "cited_mrr_noninferior"]
+
+
+def test_a_cited_mrr_drop_beyond_the_margin_does_not_ship():
+    drop = _tie_report(mrr_shift=0.05)  # ~10% of citing queries lose 0.5: about -0.05
+    m = drop["overall"]["mrr"]
+    assert m["model"] < m["cosine"] - ev.MRR_NONINFERIORITY_MARGIN
+    d = ev.ship_decision(drop, _tie_report())
+    assert d["passes"] is False
+    assert any("by more than the margin 0.01" in r for r in d["reasons"]), d["reasons"]
+    # a point estimate inside the margin but without the evidence fails too
+    weak = json.loads(json.dumps(_tie_report()))
+    weak["overall"]["mrr"]["noninferiority_e"] = 3.0
+    d = ev.ship_decision(weak, _tie_report())
+    assert d["passes"] is False and any("evidence that the cited-node MRR" in r
+                                        for r in d["reasons"]), d["reasons"]
+    # a report made before the rule (no evidence recorded) is not trusted
+    old = json.loads(json.dumps(_tie_report()))
+    del old["overall"]["mrr"]["noninferiority_e"]
+    assert ev.ship_decision(old, _tie_report())["passes"] is False
+
+
+def test_checkpoint_selection_keeps_a_cited_mrr_within_the_margin():
+    import rl_reranker.ranking_metrics as rm
+
+    assert rm.selection_key(0.85, 0.80, 0.495, 0.50)[:2] == (1, 1)   # within 0.01
+    assert rm.selection_key(0.85, 0.80, 0.48, 0.50)[:2] == (0, 0)    # beyond it
+
+
 def test_ship_decision_refuses_a_judged_project_that_loses_the_cited_node():
     good = _split_report(True)
     rows = good["per_project_mrr"]

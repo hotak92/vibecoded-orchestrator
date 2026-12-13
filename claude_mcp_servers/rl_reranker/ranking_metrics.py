@@ -17,12 +17,17 @@ Definitions (per query = one retrieval with its citation):
   these two;
 * ties keep the logged order (stable sort), for every ranker alike.
 
-The bar (owner rulings 2026-11-11 / 2026-11-12): a model is better than plain
-cosine ordering when its NDCG@10 is at least :data:`UNLOCK_MIN_REL_GAIN`
-(+2%, relative) above cosine's AND the MRR@10 of the literally cited node is
-not below cosine's (the second half guards against the answer-cosine target's
-centrality component: ranking generic nodes first raises NDCG and lowers the
-named node).
+The bar (owner rulings 2026-11-11 / 2026-11-12 / 2026-12-13): a model is
+better than plain cosine ordering when its NDCG@10 is at least
+:data:`UNLOCK_MIN_REL_GAIN` (+2%, relative) above cosine's AND the MRR@10 of
+the literally cited node is NOT INFERIOR to cosine's: not below it by more
+than :data:`MRR_NONINFERIORITY_MARGIN` (0.01), with confidence. The second
+half guards against the answer-cosine target's centrality component (ranking
+generic nodes first raises NDCG and lowers the named node); it is a
+non-inferiority test, not "provably above", so a model that keeps the cited
+node where cosine puts it (the cosine-residual network near its start) can
+be served on its NDCG gain (owner ruling 2026-12-13, round-3 review B4-M2).
+The same rule runs offline (``training/eval_harness``) and live (the gate).
 
 The serving gate applies the bar to the project's CUMULATIVE PREQUENTIAL
 record (owner ruling 2026-11-12, after the rlgate2 study showed a held-out
@@ -41,18 +46,62 @@ record cite a node and :data:`GATE_MIN_QUERIES` queries are scored.
 
 What the guarantee covers, stated exactly: with ``x_i`` the per-query
 statistic of a half (``ndcg_model - (1 + gain) * ndcg_cosine`` for the NDCG
-half, ``mrr_model - mrr_cosine`` on the citing queries for the MRR half), if
-at EVERY query ``E[x_i | everything before it] <= 0`` — the model never meets
-that half of the bar, however the model, the project and the queries change
-over time — the probability that the gate EVER serves is at most 0.10. It is
+half, ``w_i * (mrr_model - mrr_cosine) + margin`` on the citing queries for
+the MRR half, ``w_i`` the exposure weight below), if at EVERY query
+``E[x_i | everything before it] <= 0`` — the model never meets that half of
+the bar, however the model, the project and the queries change over time —
+the probability that the gate EVER serves is at most 0.10. It is
 non-asymptotic (no normal approximation) and holds for adaptively trained
 models because each query is scored by a model fixed before the query
 arrived. It does not cover a model that meets the bar on some stretches and
 misses it on others: the gate then serves while the evidence accumulated over
 the whole record clears both halves.
 
-Offline (``training/eval_harness.ship_decision``) the same bar is applied to
-point estimates on every required split, and :func:`global_weights_refusal`
+Exposure correction while serving (owner ruling 2026-12-13, round-3 review
+B4-M1). Citations happen to nodes the agent was SHOWN; once the model serves,
+the agent sees the model's order, so a citation of a node the model promoted
+is partly the model's own exposure. Two measures keep the record about
+ranking quality rather than exposure: the cosine top-``GATE_EXPOSURE_TOP_K``
+cut (a citation counts only when plain cosine also ranks the node in its top
+10), and an inverse-propensity weight on every query scored while serving
+(``online_learning.ExposureTable``): a candidate at cosine rank ``r`` gets
+
+    w(r) = min(IPW_MAX_WEIGHT, p_plain(r) / p_served(r))
+
+where ``p_plain(r)`` is the share of candidates at cosine rank ``r`` that were
+SHOWN on queries answered with the plain order, and ``p_served(r)`` the same
+share on queries answered by the served model (each floored at
+``online_learning.PROPENSITY_FLOOR`` = 0.05; weight 1 while either policy has
+no data at ``r``; ranks beyond the cut share one stratum). This is
+the Horvitz-Thompson importance weight of a position-based exposure model:
+the logging policy's chance to show the node goes in the denominator and the
+plain order's chance in the numerator, so a citation the served model's own
+exposure produced (high ``p_served``, low ``p_plain``) weighs little, and the
+weighted record estimates what the queries would show under plain cosine's
+exposure (for the citations; on the NDCG half's answer-cosine gains the same
+weights are a heuristic extension — an answer draws on what it was shown —
+stated, not proven). Queries answered with the plain order weigh exactly 1 (logging and
+reference policy coincide). The weight is PREDICTABLE: a round's queries are
+weighted with the table as it stood before that round (their own shown flags
+enter it afterwards). Clipping at :data:`IPW_MAX_WEIGHT` bounds the variance
+(clipped IPS, Bottou et al. 2013) at the price of a bias toward plain cosine
+on served queries — the conservative side. The NDCG half uses the weights on
+its gains (per candidate; NDCG stays in [0, 1], so its bound is unchanged);
+the MRR half multiplies the query's difference by the mean weight of its
+counted cited nodes, so a served query's statistic lies in
+``[-IPW_MAX_WEIGHT, IPW_MAX_WEIGHT]`` and the e-process bets at most
+``BET_TRUNCATION / (IPW_MAX_WEIGHT - margin)`` on it (the per-observation
+bound of :func:`betting_log_e_process`), keeping ``1 + lambda * x >= 1/2``.
+With the bet predictable and every factor positive, ``K`` is still a
+nonnegative supermartingale under the weighted null and Ville's inequality
+still gives the 0.10 bound; how well the weighted null matches "no better
+under cosine's exposure" rests on the position-based model and the
+estimated propensities (stated, not proven).
+
+Offline (``training/eval_harness.ship_decision``) the same bar is applied on
+every required split: the NDCG half to the point estimate, the MRR half by
+the same non-inferiority e-value (:func:`mrr_noninferiority_e`, a hold-out is
+plain-order data, so unweighted), and :func:`global_weights_refusal`
 holds back GLOBAL weights (one model for every user) until the data spans at
 least :data:`MIN_GLOBAL_USERS` users and a leave-one-USER-out evaluation
 passes (owner ruling 2026-11-12: "no global weights until data from many
@@ -94,6 +143,16 @@ GATE_MIN_CITED_QUERIES = 50
 #: 2026-12-11: 361 of 510 cited qwen3 retrievals), all of which plain cosine
 #: retrieved and ranked.
 GATE_EXPOSURE_TOP_K = K
+#: The MRR half is a NON-INFERIORITY test (owner ruling 2026-12-13): the
+#: cited node's MRR@10 may be below cosine's by at most this much, shown
+#: with confidence (live: the e-process; offline: the same e-value over a
+#: hold-out). Chosen a priori.
+MRR_NONINFERIORITY_MARGIN = 0.01
+#: Largest inverse-propensity weight of a served query (clipped IPS; see the
+#: module docstring). 5 = the plain order shows a candidate up to five times
+#: as often as the served model did; the e-process's bet on a served query
+#: shrinks by the same factor.
+IPW_MAX_WEIGHT = 5.0
 #: Global weights (ONE model shipped for every user) are refused unless the
 #: training data spans at least this many distinct users. The owner ruled
 #: "no global weights until data from many users exists" (2026-11-12) without
@@ -210,7 +269,7 @@ def nan_mean(x: np.ndarray) -> float:
 # Anytime-valid evidence (the serving gate)
 # ---------------------------------------------------------------------------
 
-def betting_log_e_process(x: np.ndarray, *, lowest: float) -> np.ndarray:
+def betting_log_e_process(x: np.ndarray, *, lowest: "float | np.ndarray") -> np.ndarray:
     """``log K_t`` after each defined value of ``x`` (arrival order) for the
     null "``E[x_t | x_1..x_{t-1}] <= 0`` at every ``t``".
 
@@ -218,24 +277,33 @@ def betting_log_e_process(x: np.ndarray, *, lowest: float) -> np.ndarray:
     ``lambda_i`` — a function of ``x_1..x_{i-1}`` only: the plug-in
     ``mean / second moment`` of the earlier values (aGRAPA; a prior of one
     value 0 with second moment 1/4 tempers the first bets), clipped into
-    ``[0, BET_TRUNCATION / |lowest|]`` so ``1 + lambda_i x_i > 0`` for every
-    possible ``x_i >= lowest``. Under the null ``K`` is a nonnegative
-    supermartingale starting at 1, so ``P(sup_t K_t >= 1/alpha) <= alpha``
-    (Ville's inequality): valid at every ``t`` at once, for any rule of when
-    to look, without a normal approximation. NaN values are skipped (the
-    query does not define the statistic). Deterministic, vectorised.
+    ``[0, BET_TRUNCATION / |lowest_i|]`` so ``1 + lambda_i x_i >= 1 -
+    BET_TRUNCATION > 0`` for every possible ``x_i >= lowest_i``. ``lowest``
+    is one bound for every value, or one per value (same length as ``x``):
+    a per-value bound must be known BEFORE the value arrives (the
+    exposure-weighted MRR statistic is bounded by 1 on a plain-order query
+    and by ``IPW_MAX_WEIGHT`` on a served one — known when the query
+    arrives), so the bet stays predictable. Under the null ``K`` is a
+    nonnegative supermartingale starting at 1, so ``P(sup_t K_t >= 1/alpha)
+    <= alpha`` (Ville's inequality): valid at every ``t`` at once, for any
+    rule of when to look, without a normal approximation. NaN values are
+    skipped (the query does not define the statistic). Deterministic,
+    vectorised.
     """
     v = np.asarray(x, dtype=np.float64)
-    v = v[~np.isnan(v)]
-    if not lowest < 0:
-        raise ValueError(f"lowest must be negative, got {lowest}")
+    low = np.broadcast_to(np.asarray(lowest, dtype=np.float64), v.shape)
+    ok = ~np.isnan(v)
+    v, low = v[ok], low[ok]
+    if not np.all(low < 0):
+        raise ValueError(f"lowest must be negative, got {float(np.max(low)) if low.size else lowest}")
     if v.size == 0:
         return np.zeros(0, dtype=np.float64)
-    if float(v.min()) < lowest - 1e-9:
-        raise ValueError(f"a value {float(v.min())} is below the stated lowest {lowest}")
+    if np.any(v < low - 1e-9):
+        i = int(np.argmax(v < low - 1e-9))
+        raise ValueError(f"a value {float(v[i])} is below the stated lowest {float(low[i])}")
     s1 = np.concatenate(([0.0], np.cumsum(v)[:-1]))
     s2 = np.concatenate(([0.0], np.cumsum(v * v)[:-1]))
-    lam = np.clip(s1 / (0.25 + s2), 0.0, BET_TRUNCATION / abs(lowest))
+    lam = np.clip(s1 / (0.25 + s2), 0.0, BET_TRUNCATION / np.abs(low))
     return np.cumsum(np.log1p(lam * v))
 
 
@@ -253,12 +321,16 @@ class GateEvidence:
     """The anytime-valid evidence on the two halves of the bar.
 
     ``ndcg_e`` / ``mrr_e``: the current value of each half's e-process
-    (``K_t``); a half is shown once its value is ``>= 1 / alpha``.
-    ``ndcg_gain_lb``: the largest relative NDCG gain whose null the current
-    evidence rejects — an anytime-valid lower bound of the gain (``-inf``
-    when even a gain of -100% is not rejected). ``mrr_diff_lb``: the same for
-    the cited-node MRR difference. ``n_ndcg`` / ``n_cited``: the queries each
-    half used. ``alpha``: the error budget.
+    (``K_t``); a half is shown once its value is ``>= 1 / alpha``
+    (``mrr_e``: evidence that the cited node's MRR is not below cosine's by
+    more than ``margin``). ``ndcg_gain_lb``: a lower bound of the relative
+    NDCG gain — the largest value on a grid of step
+    :data:`LOWER_BOUND_GRID_STEP` such that the evidence rejects every grid
+    value up to it (``-inf`` when even the lowest is not rejected); it is
+    for people, approximate to the grid step, and the decision never reads
+    it. ``mrr_diff_lb``: the same for the (exposure-weighted) cited-node
+    MRR difference. ``n_ndcg`` / ``n_cited``: the queries each half used.
+    ``alpha``: the error budget.
     """
 
     ndcg_e: float
@@ -268,6 +340,7 @@ class GateEvidence:
     alpha: float
     n_ndcg: int
     n_cited: int
+    margin: float = MRR_NONINFERIORITY_MARGIN
 
     @property
     def threshold(self) -> float:
@@ -282,38 +355,94 @@ class GateEvidence:
         return self.mrr_e >= self.threshold
 
 
+#: The resolution of the displayed lower bounds (:class:`GateEvidence`).
+LOWER_BOUND_GRID_STEP = 0.01
+
+
 def _sup_rejected(log_e_at: Callable[[float], float], lo: float, hi: float,
-                  alpha: float, iters: int = 30) -> float:
-    """Largest ``t`` in ``[lo, hi]`` whose null the evidence rejects at
-    ``alpha`` (bisection; the tested statistic falls as ``t`` rises), ``-inf``
-    when ``lo`` is not rejected."""
+                  alpha: float, step: float = LOWER_BOUND_GRID_STEP) -> float:
+    """A lower bound from the e-processes: scan the grid ``lo, lo + step, ...,
+    hi`` upward and return the last value before the first one whose null
+    the evidence does NOT reject (``-inf`` when ``lo`` is not rejected,
+    ``hi`` when none fails). Every grid value up to the returned one is
+    rejected, whatever the shape of ``t -> log_e_at(t)``: with plug-in bets
+    that depend on ``t`` the e-process need not fall monotonically as ``t``
+    rises, so a bisection could report a value above a non-rejected one
+    (round-3 review B4-L2). Approximate to ``step``; for display only."""
     thr = math.log(1.0 / alpha)
-    if not log_e_at(lo) >= thr:
-        return float("-inf")
-    if log_e_at(hi) >= thr:
-        return hi
-    for _ in range(iters):
-        mid = 0.5 * (lo + hi)
-        if log_e_at(mid) >= thr:
-            lo = mid
-        else:
-            hi = mid
-    return lo
+    n = int(math.floor((hi - lo) / step + 1e-9)) + 1
+    last = float("-inf")
+    for i in range(n):
+        t = round(lo + i * step, 9)  # exact grid values (no -0.010000000000000009)
+        if not log_e_at(t) >= thr:
+            return last
+        last = t
+    return last
+
+
+def weighted_mrr_statistic(model_mrr: np.ndarray, base_mrr: np.ndarray,
+                           weight: "np.ndarray | None" = None,
+                           weight_max: "np.ndarray | float | None" = None,
+                           ) -> "tuple[np.ndarray, np.ndarray]":
+    """The MRR half's per-query difference ``w * (mrr_model - mrr_base)`` on
+    the queries both define, and each one's a-priori bound ``W`` (the
+    statistic lies in ``[-W, W]``). Without weights ``w = W = 1``. The one
+    home of this statistic (the live gate and the offline split)."""
+    m = np.asarray(model_mrr, dtype=np.float64)
+    b = np.asarray(base_mrr, dtype=np.float64)
+    ok = ~np.isnan(m) & ~np.isnan(b)
+    d = m[ok] - b[ok]
+    if weight is None:
+        return d, np.ones_like(d)
+    w = np.asarray(weight, dtype=np.float64)[ok]
+    wmax = np.broadcast_to(np.asarray(1.0 if weight_max is None else weight_max,
+                                      dtype=np.float64), m.shape)[ok]
+    if np.any(~np.isfinite(w)) or np.any(w < 0) or np.any(w > wmax + 1e-9):
+        raise ValueError("an MRR weight is negative, undefined or above its stated bound")
+    return w * d, np.maximum(wmax, 1e-12)
+
+
+def mrr_noninferiority_log_e(d: np.ndarray, bound: np.ndarray, *,
+                             margin: float = MRR_NONINFERIORITY_MARGIN,
+                             shift: float = 0.0) -> float:
+    """``log`` of the MRR half's e-process over the statistic ``d`` (from
+    :func:`weighted_mrr_statistic`, bounds ``bound``): the null is
+    ``E[d] <= shift - margin``; ``shift = 0`` is the decision (non-inferior
+    within ``margin``), other shifts invert it into a lower bound."""
+    mu0 = float(shift) - float(margin)
+    lk = betting_log_e_process(d - mu0, lowest=-np.asarray(bound, dtype=np.float64) - mu0)
+    return float(lk[-1]) if lk.size else 0.0
+
+
+def mrr_noninferiority_e(model_mrr: np.ndarray, base_mrr: np.ndarray, *,
+                         margin: float = MRR_NONINFERIORITY_MARGIN,
+                         weight: "np.ndarray | None" = None,
+                         weight_max: "np.ndarray | float | None" = None) -> float:
+    """The e-value that the cited node's MRR is not below the baseline's by
+    more than ``margin`` (``>= 1 / alpha`` = shown at error ``alpha``). The
+    ONE rule of the MRR half: the live gate (:func:`gate_evidence`) and the
+    offline ship decision (``training/eval_harness``) both call it."""
+    d, bound = weighted_mrr_statistic(model_mrr, base_mrr, weight, weight_max)
+    return math.exp(min(mrr_noninferiority_log_e(d, bound, margin=margin), 700.0))
 
 
 def gate_evidence(model: QueryMetrics, base: QueryMetrics, *, min_ndcg_gain: float,
-                  alpha: float = GATE_ERROR_BUDGET) -> GateEvidence:
+                  alpha: float = GATE_ERROR_BUDGET,
+                  mrr_margin: float = MRR_NONINFERIORITY_MARGIN,
+                  mrr_weight: "np.ndarray | None" = None,
+                  mrr_weight_max: "np.ndarray | float | None" = None) -> GateEvidence:
     """The bar's two halves as anytime-valid evidence over a record's
     per-query metrics (both rankers on the SAME queries, in arrival order).
 
     NDCG half: the e-process of :func:`ndcg_gain_statistic` at
     ``min_ndcg_gain`` (null: the gain is below the bar). MRR half: the
-    e-process of ``mrr_model - mrr_base`` on the queries both define (the
-    citing ones; values in [-1, 1]; null: the cited node's MRR is not above
-    cosine's — "not below cosine" is shown by evidence that it is at least
-    as high, exactly what the previous ">= 0 lower bound" rule asked). The
-    lower bounds invert the same e-processes over the tested value and are
-    for people; the decision reads the e-values at the bar.
+    non-inferiority e-process of :func:`mrr_noninferiority_log_e` over
+    ``w * (mrr_model - mrr_base)`` on the queries both define (the citing
+    ones; null: the cited node's MRR is below the baseline's by more than
+    ``mrr_margin``). ``mrr_weight`` / ``mrr_weight_max``: per query, the
+    exposure weight and its a-priori bound (``None`` = 1; the module
+    docstring). The lower bounds scan the same e-processes over the tested
+    value and are for people; the decision reads the e-values at the bar.
     """
     m_nd = np.asarray(model.ndcg, dtype=np.float64)
     b_nd = np.asarray(base.ndcg, dtype=np.float64)
@@ -321,28 +450,37 @@ def gate_evidence(model: QueryMetrics, base: QueryMetrics, *, min_ndcg_gain: flo
     b_mr = np.asarray(base.mrr, dtype=np.float64)
     if not (len(m_nd) == len(b_nd) == len(m_mr) == len(b_mr)):
         raise ValueError("the evidence needs both rankers' metrics on the same queries")
+    if mrr_weight is not None and len(np.asarray(mrr_weight)) != len(m_mr):
+        raise ValueError("one MRR weight per query")
     if not 0.0 < alpha < 1.0:
         raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+    if not 0.0 <= mrr_margin < 1.0:
+        raise ValueError(f"the MRR margin must be in [0, 1), got {mrr_margin}")
     ok = ~np.isnan(m_nd) & ~np.isnan(b_nd)
     m_nd, b_nd = m_nd[ok], b_nd[ok]
-    okm = ~np.isnan(m_mr) & ~np.isnan(b_mr)
-    d = m_mr[okm] - b_mr[okm]
+    d, bound = weighted_mrr_statistic(m_mr, b_mr, mrr_weight, mrr_weight_max)
 
     def nd_log_e(g: float) -> float:
         lk = betting_log_e_process(ndcg_gain_statistic(m_nd, b_nd, g),
                                    lowest=-(1.0 + max(g, 0.0)))
         return float(lk[-1]) if lk.size else 0.0
 
-    def mr_log_e(mu0: float) -> float:
-        lk = betting_log_e_process(d - mu0, lowest=-1.0 - mu0)
-        return float(lk[-1]) if lk.size else 0.0
+    def mr_log_e(t: float) -> float:
+        # null: E[d] <= t (the margin is folded in by the caller's t)
+        return mrr_noninferiority_log_e(d, bound, margin=0.0, shift=t)
 
+    # the displayed MRR bound is scanned over [-1, 1] (the scale of an MRR
+    # difference; the scan stops at the first non-rejected value, so it
+    # costs ~(bound + 1) / step e-process evaluations)
     return GateEvidence(
         ndcg_e=math.exp(min(nd_log_e(min_ndcg_gain), 700.0)),
-        mrr_e=math.exp(min(mr_log_e(0.0), 700.0)),
+        mrr_e=math.exp(min(mr_log_e(-mrr_margin), 700.0)),
         ndcg_gain_lb=_sup_rejected(nd_log_e, -1.0, 1.0, alpha) if m_nd.size else float("-inf"),
-        mrr_diff_lb=_sup_rejected(mr_log_e, -0.999, 0.999, alpha) if d.size else float("-inf"),
+        mrr_diff_lb=(_sup_rejected(mr_log_e, -1.0 + LOWER_BOUND_GRID_STEP,
+                                   1.0 - LOWER_BOUND_GRID_STEP, alpha)
+                     if d.size else float("-inf")),
         alpha=float(alpha), n_ndcg=int(m_nd.size), n_cited=int(d.size),
+        margin=float(mrr_margin),
     )
 
 
@@ -356,12 +494,14 @@ def selection_key(ndcg: float, cos_ndcg: float, mrr: float, cos_mrr: float, *,
     by the two-legged bar first, NDCG second (review 2026-12-11 finding 6:
     selecting on NDCG alone picks exactly the centrality-friendly winners the
     cited-MRR half rejects). ``(clears both halves, keeps the cited node's
-    MRR, NDCG)`` — the larger tuple wins. A split with no citing query cannot
+    MRR within :data:`MRR_NONINFERIORITY_MARGIN` of cosine's, NDCG)`` — the
+    larger tuple wins (a point comparison: a checkpoint is SELECTED here, the
+    confident test is the ship decision's). A split with no citing query cannot
     show the MRR half (0)."""
     def fin(v: Optional[float]) -> bool:
         return v is not None and math.isfinite(v)
 
-    mrr_ok = fin(mrr) and fin(cos_mrr) and mrr >= cos_mrr
+    mrr_ok = fin(mrr) and fin(cos_mrr) and mrr >= cos_mrr - MRR_NONINFERIORITY_MARGIN
     gain = relative_gain(ndcg, cos_ndcg) if fin(ndcg) and fin(cos_ndcg) else float("nan")
     both = mrr_ok and fin(gain) and gain >= min_rel_gain
     return int(both), int(mrr_ok), float(ndcg) if fin(ndcg) else float("-inf")

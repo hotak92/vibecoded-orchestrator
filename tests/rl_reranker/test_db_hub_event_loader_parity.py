@@ -436,8 +436,119 @@ def test_training_reads_beyond_the_old_ten_thousand_row_cap(tmp_path) -> None:
     assert hub.listed == 0
 
 
+def _heavy_citation(task_id: str, *, dim: int = 256, chunks: int = 3) -> dict[str, Any]:
+    """A citation as the writer logs it: the answer's chunk embeddings and
+    text ride along (``telemetry_writer``), none of which training reads."""
+    ev = _citation(task_id)
+    ev["answer_chunk_embs"] = [[0.001 * (i + j) for j in range(dim)] for i in range(chunks)]
+    ev["answer_chunk_hashes"] = [f"h{i}" for i in range(chunks)]
+    ev["answer_text"] = "an answer naming NodeA " * 100
+    return ev
+
+
+class CompactCitations:
+    """Round-3 review B4-H1: the streamed window kept every citation WHOLE
+    (answer chunk embeddings decoded to Python float lists, ~32 KB per
+    1024-dim chunk, plus the answer text) while the module promised compact
+    target maps."""
+
+    def test_the_retained_citation_carries_no_vector_and_no_text(self) -> None:
+        cit = offline_trainer.compact_citation(_heavy_citation("t1"))
+        assert isinstance(cit, offline_trainer.CompactCitation)
+        assert cit.titles == ("NodeA", "NodeB") and cit.literal == frozenset({"NodeA"})
+        assert cit.weight == 1.0 and cit.targets.dtype.name == "float32"
+        # nothing else: no field can hold a vector or the answer
+        assert len(cit) == 4 and not any(isinstance(v, (list, dict, str)) for v in cit)
+        assert cit.approx_bytes() < 2048
+        # the same policy decides: a short soft window is still discarded
+        soft = dict(_heavy_citation("t2"), soft_label=True, window_tokens=10)
+        assert offline_trainer.compact_citation(soft) is None
+
+    def test_the_citation_pass_retains_a_bounded_size_per_citation(self) -> None:
+        """1,000 citations with 3 x 256-dim answer chunks each: the old reader
+        held their decoded float lists (~25 KB each, ~25 MB); the compact
+        form holds under 2 KB each. Measured between the two passes (the
+        reader's log line), retained Python allocations only."""
+        import gc
+        import tracemalloc
+
+        from rl_reranker.online_learning import VectorStore
+
+        n = 1000
+        hub = _PagedStub([_heavy_citation(f"t{i}") for i in range(n)])
+        held: dict[str, int] = {}
+
+        def log(msg: str) -> None:
+            if "citation rows" in msg and "after" not in held:
+                gc.collect()
+                held["after"] = tracemalloc.get_traced_memory()[0]
+
+        gc.collect()
+        tracemalloc.start()
+        try:
+            base = tracemalloc.get_traced_memory()[0]
+            _q, stats = hel.stream_training_queries(
+                hub, "orchestrator-root", store=VectorStore(4), profile="qwen3", log=log)
+        finally:
+            tracemalloc.stop()
+        assert stats["citation_rows"] == n
+        per_citation = (held["after"] - base) / n
+        assert per_citation < 2048, f"{per_citation:.0f} bytes retained per citation"
+
+    def test_the_streamed_queries_still_equal_the_list_pipeline(self) -> None:
+        from rl_reranker.online_learning import VectorStore
+
+        events = [e for i in range(5) for e in (_retrieval(f"t{i}"), _heavy_citation(f"t{i}"))]
+        listed = offline_trainer.queries_from_pairs(pair_events(events), VectorStore(4),
+                                                    profile="qwen3")
+        streamed, _stats = hel.stream_training_queries(
+            _PagedStub(events), "orchestrator-root", store=VectorStore(4), profile="qwen3")
+        # (the hub row's time stamps the streamed queries; the raw events have none)
+        assert ([sig[1:] for sig in _signature(streamed)]
+                == [sig[1:] for sig in _signature(listed)]) and len(streamed) == 5
+
+    def test_a_load_stops_at_its_memory_budget_keeping_the_newest_events(self) -> None:
+        from rl_reranker.online_learning import VectorStore
+
+        events = [e for i in range(1200) for e in (_retrieval(f"t{i}"), _citation(f"t{i}"))]
+        full, s_full = hel.stream_training_queries(
+            _PagedStub(events), "orchestrator-root", store=VectorStore(4), profile="qwen3")
+        assert len(full) == 1200 and s_full["memory_budget_reached"] == 0
+        # a budget a little over one page of citations: the citation pass
+        # stops after a page, the retrieval pass reads none
+        lines: list[str] = []
+        capped, s_cap = hel.stream_training_queries(
+            _PagedStub(events), "orchestrator-root", store=VectorStore(4), profile="qwen3",
+            memory_budget_bytes=200_000, log=lines.append)
+        assert s_cap["memory_budget_reached"] == 1
+        # pages arrive newest first: the first page (the newest 500
+        # citations) was read, then the reader stopped; overshoot is one page
+        assert s_cap["citation_rows"] == hel.STREAM_PAGE_ROWS
+        assert s_cap["retrieval_rows"] == 0 and capped == []
+        assert any("budget" in ln for ln in lines)
+        assert s_cap["retained_bytes"] < 200_000 + hel.STREAM_PAGE_ROWS * 2048
+
+    def test_the_budget_resolves_from_the_environment(self, monkeypatch) -> None:
+        monkeypatch.delenv(hel.MEMORY_BUDGET_ENV, raising=False)
+        assert hel.resolve_memory_budget_bytes() == hel.DEFAULT_MEMORY_BUDGET_MB * 1024 * 1024
+        monkeypatch.setenv(hel.MEMORY_BUDGET_ENV, "512")
+        assert hel.resolve_memory_budget_bytes() == 512 * 1024 * 1024
+        for bad in ("0", "-3", "lots"):
+            monkeypatch.setenv(hel.MEMORY_BUDGET_ENV, bad)
+            with pytest.raises(ValueError, match="MiB"):
+                hel.resolve_memory_budget_bytes()
+
+    def test_the_event_names_have_one_home_on_the_training_side(self) -> None:
+        from rl_reranker.training import export
+
+        assert (hel.RETRIEVAL_EVENT, hel.CITATION_EVENT) == ("retrieval", "citation")
+        assert hel._TRAINABLE_EVENT_TYPES == (hel.RETRIEVAL_EVENT, hel.CITATION_EVENT)
+        assert export._PAIR_EVENT_TYPES == hel._TRAINABLE_EVENT_TYPES
+
+
 # Allow running under both pytest classes and bare `python -m pytest`.
 TestHubLoaderCorrectness = HubLoaderCorrectness
 TestDesignInvariants = DesignInvariants
 TestLoaderContract = LoaderContract
 TestStreamingReader = StreamingReader
+TestCompactCitations = CompactCitations

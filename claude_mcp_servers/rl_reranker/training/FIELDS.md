@@ -46,7 +46,7 @@ export, so nobody can turn a hashed id back into a project. The same salt
 gives the export a user pseudonym (`index.json` `user`): two exports from one
 machine carry the same value and exports from two machines different ones;
 nothing about the person is in it. The trainer uses it only to count distinct
-users (global weights need data from at least 3).
+users (the global weights VCO ships need data from at least 3).
 
 Each project contributes at most its newest `--max-events` retrievals and
 citations (default 250 000 each, the same window the server's offline trainer

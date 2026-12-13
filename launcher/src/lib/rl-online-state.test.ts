@@ -85,7 +85,7 @@ describe('summarizeOnlineState', () => {
     expect(s.headline).toContain('at confidence 90.0%');
     expect(d).not.toMatch(/confidence \d|confidence 1 ?- ?\d/);
     expect(d).toMatch(
-      /lower bound of the NDCG@10 gain -1\.20% \(needs \+2\.00%\), of the cited-node MRR@10 difference -0\.080/,
+      /approximate lower bound of the NDCG@10 gain -1\.20% \(needs \+2\.00%\), of the exposure-weighted cited-node MRR@10 difference -0\.080/,
     );
     expect(d).not.toMatch(/Searches the model served/);
   });
@@ -127,7 +127,9 @@ describe('summarizeOnlineState', () => {
       reason: "check 7: NDCG@10 +3.00% (bound +2.10%) but the cited node's MRR@10 ...: below 0",
     });
     expect(s.key).toBe('not_serving');
-    expect(s.details.join('\n')).toMatch(/cited-node MRR@10 difference -0\.040 \(must not be below 0\)/);
+    expect(s.details.join('\n')).toMatch(
+      /cited-node MRR@10 difference -0\.040 \(may be below 0 by at most the margin the reranking line names\)/,
+    );
   });
 
   it('an undefined bound reads n/a, never a number', () => {

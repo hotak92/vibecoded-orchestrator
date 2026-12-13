@@ -8,10 +8,13 @@
 // round, before that model trained on it. Since the 2026-12-11 method fix the
 // evidence is anytime-valid (one betting e-process per half of the bar, both
 // at >= 1 / 0.10: a 10% total error budget however many checks are made), and
-// only citations of nodes plain cosine ranks in its top 10 count (the model
-// cannot confirm its own order). The model reranks only while the evidence
-// shows NDCG@10 >= +2% over plain cosine AND the cited node's MRR@10 not below
-// cosine's; no verdict before the record holds `min_queries` queries and
+// only citations of nodes plain cosine ranks in its top 10 count, and queries
+// the model served are weighted by an inverse-propensity correction (owner
+// ruling 2026-12-13), so the model cannot confirm its own order. The model
+// reranks only while the evidence shows NDCG@10 >= +2% over plain cosine AND
+// the cited node's MRR@10 NOT INFERIOR to cosine's (below it by at most a
+// small margin, named in the container's reason — owner ruling 2026-12-13);
+// no verdict before the record holds `min_queries` queries and
 // `min_cited_queries` citing ones.
 //
 // Inputs (both read-only):
@@ -180,9 +183,10 @@ export function summarizeOnlineState(
     // mirror of that text).
     details.push(
       `Check ${checks} (anytime-valid evidence decides, at the confidence the reranking ` +
-        `line names; ${budget} total error budget however many checks): lower bound of the ` +
-        `NDCG@10 gain ${pct(row.ndcg_gain_lb)} (needs +2.00%), of the cited-node MRR@10 ` +
-        `difference ${signed(row.mrr_diff_lb)} (must not be below 0)`,
+        `line names; ${budget} total error budget however many checks): approximate lower ` +
+        `bound of the NDCG@10 gain ${pct(row.ndcg_gain_lb)} (needs +2.00%), of the ` +
+        `exposure-weighted cited-node MRR@10 difference ${signed(row.mrr_diff_lb)} (may be ` +
+        `below 0 by at most the margin the reranking line names)`,
     );
   }
   if (n(row.served_queries) > 0) {

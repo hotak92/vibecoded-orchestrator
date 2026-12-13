@@ -27,9 +27,15 @@ Unlock bar (owner rulings 2026-11-11 / 2026-11-12), BOTH legs on EVERY
 required split — the time hold-out (a later window, after a purge gap), the
 project hold-out (projects never trained on) and every judged project row of
 each: relative NDCG@10 gain over cosine of at least +2% AND the MRR@10 of the
-literally cited node not below cosine's (the second leg is what stops a
+literally cited node NOT INFERIOR to cosine's (the second leg is what stops a
 model that ranks generic, "central" nodes first: that raises the
-answer-cosine NDCG and buries the node the answer named). A project with
+answer-cosine NDCG and buries the node the answer named). Non-inferiority
+(owner ruling 2026-12-13, the same rule as the live gate): a split's MRR leg
+passes when the e-value that the cited node's MRR is not below cosine's by
+more than ``MRR_NONINFERIORITY_MARGIN`` (0.01) reaches ``1 /
+GATE_ERROR_BUDGET`` (``ranking_metrics.mrr_noninferiority_e``) and the point
+estimate is within the margin; a judged project row fails when its point
+estimate is below cosine's by more than the margin. A project with
 fewer than ``min_project_queries`` evaluated queries (``MIN_PROJECT_CITED_QUERIES``
 citing ones for the MRR leg) is reported but not judged (too few queries to
 tell a regression from noise). A whole split is judged only from the serving
@@ -49,8 +55,11 @@ import numpy as np
 # per-project serving gate (``online_learning``); re-exported here so every
 # report keeps reading them from this module.
 from ..ranking_metrics import (  # noqa: F401 — re-exported API
+    GATE_ERROR_BUDGET,
     GATE_MIN_CITED_QUERIES,
     GATE_MIN_QUERIES,
+    MRR_NONINFERIORITY_MARGIN as MRR_NONINFERIORITY_MARGIN,
+    mrr_noninferiority_e,
     K as K,
     MIN_GLOBAL_USERS as MIN_GLOBAL_USERS,
     UNLOCK_MIN_REL_GAIN as UNLOCK_MIN_REL_GAIN,
@@ -147,6 +156,11 @@ def evaluate_split(
     }
     lo, hi = bootstrap_rel_gain_ci(m.ndcg, b.ndcg, n_boot=n_boot)
     report["overall"]["ndcg"]["rel_gain_ci95"] = [round(lo, 5), round(hi, 5)]
+    # the MRR leg's non-inferiority evidence, queries in split order (the
+    # live gate's rule: ranking_metrics.mrr_noninferiority_e)
+    report["overall"]["mrr"]["margin"] = MRR_NONINFERIORITY_MARGIN
+    report["overall"]["mrr"]["noninferiority_e"] = float(
+        min(mrr_noninferiority_e(m.mrr, b.mrr, margin=MRR_NONINFERIORITY_MARGIN), 1e300))
     if extra_baselines:
         report["other_baselines_ndcg"] = {}
         for name, sc in extra_baselines.items():
@@ -164,7 +178,8 @@ def evaluate_split(
         per_project[project_names[int(p)]] = row
         mrow = summ["mrr"]
         mrow["judged"] = mrow["n_queries"] >= MIN_PROJECT_CITED_QUERIES
-        mrow["worse_than_cosine"] = bool(mrow["judged"] and mrow["model"] < mrow["cosine"])
+        mrow["worse_than_cosine"] = bool(
+            mrow["judged"] and mrow["model"] < mrow["cosine"] - MRR_NONINFERIORITY_MARGIN)
         per_project_mrr[project_names[int(p)]] = mrow
     report["per_project_ndcg"] = per_project
     report["per_project_mrr"] = per_project_mrr
@@ -197,9 +212,18 @@ def split_bar_reasons(name: str, rep: dict[str, Any], *,
     if (mrr["n_queries"] or 0) < MIN_SPLIT_CITED_QUERIES:
         reasons.append(f"{name}: only {mrr['n_queries'] or 0} queries cite a node; the "
                        f"cited-node MRR@{k} leg is judged from {MIN_SPLIT_CITED_QUERIES} on")
-    elif mrr["model"] < mrr["cosine"]:
+    elif mrr["model"] < mrr["cosine"] - MRR_NONINFERIORITY_MARGIN:
         reasons.append(f"{name}: cited-node MRR@{k} {mrr['model']:.4f} below cosine's "
-                       f"{mrr['cosine']:.4f} ({mrr['n_queries']} citing queries)")
+                       f"{mrr['cosine']:.4f} by more than the margin "
+                       f"{MRR_NONINFERIORITY_MARGIN:g} ({mrr['n_queries']} citing queries)")
+    elif "noninferiority_e" not in mrr:
+        reasons.append(f"{name}: the report has no cited-node MRR non-inferiority evidence "
+                       "(made before the 2026-12-13 rule); evaluate again")
+    elif not mrr["noninferiority_e"] >= 1.0 / GATE_ERROR_BUDGET:
+        reasons.append(f"{name}: the evidence that the cited-node MRR@{k} is not below "
+                       f"cosine's by more than {MRR_NONINFERIORITY_MARGIN:g} is "
+                       f"{mrr['noninferiority_e']:.3g} of the {1.0 / GATE_ERROR_BUDGET:g} "
+                       f"needed ({mrr['n_queries']} citing queries)")
     for proj, row in rep["per_project_ndcg"].items():
         if row["worse_than_cosine"]:
             reasons.append(
@@ -225,8 +249,9 @@ def ship_decision(
     min_rel_gain: float = UNLOCK_MIN_REL_GAIN,
 ) -> dict[str, Any]:
     """Apply the unlock bar — BOTH legs (NDCG@10 gain >= ``min_rel_gain`` AND
-    cited-node MRR@10 not below cosine's) on every required split and every
-    judged project row — to one profile's hold-out reports.
+    cited-node MRR@10 not inferior to cosine's: within
+    ``MRR_NONINFERIORITY_MARGIN``, with confidence) on every required split
+    and every judged project row — to one profile's hold-out reports.
 
     ``project_report`` is ``None`` for a single-project model (it has no
     unseen project to be judged on; its time hold-out is all there is)."""
@@ -236,7 +261,8 @@ def ship_decision(
         reasons += split_bar_reasons("project hold-out", project_report,
                                      min_rel_gain=min_rel_gain)
     return {"passes": not reasons, "reasons": reasons, "min_rel_gain": min_rel_gain,
-            "legs": ["ndcg_rel_gain", "cited_mrr_not_below_cosine"]}
+            "legs": ["ndcg_rel_gain", "cited_mrr_noninferior"],
+            "mrr_margin": MRR_NONINFERIORITY_MARGIN}
 
 
 def _fmt_pct(x: Optional[float]) -> str:

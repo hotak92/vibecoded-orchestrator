@@ -16,14 +16,22 @@ project's model reranks its searches only while it beats plain cosine
 ordering on the project's own cumulative PREQUENTIAL record — every query
 scored, at the first round after it arrived, by the model in place at that
 round, before that model trained on it. The bar has two halves: the NDCG@10 gain
-over cosine at least +2% AND the cited node's MRR@10 not below cosine's. Each
+over cosine at least +2% AND the cited node's MRR@10 not inferior to cosine's
+(below it by at most `ranking_metrics.MRR_NONINFERIORITY_MARGIN` = 0.01, shown
+with confidence — owner ruling 2026-12-13; the same rule offline). Each
 half is judged by an anytime-valid betting e-process over the whole record
 (`ranking_metrics.gate_evidence`); the model is served while BOTH reach
 1 / 0.10, so the chance of ever serving a model that never meets a half is at
 most 10% however many checks are made (Ville's inequality). The MRR half
 counts only citations of nodes plain cosine ranks in its own top 10 of the
 candidates (`ranking_metrics.GATE_EXPOSURE_TOP_K`, an explicit cut — not the
-3-item hook injection), so a served model cannot confirm its own order. A new
+3-item hook injection), and every query scored while the model was served is
+weighted by an inverse-propensity correction (`online_learning.ExposureTable`:
+per candidate at plain cosine rank r, `min(5, p_plain(r) / p_served(r))`, the
+shown rates under the plain order and under the served model, each floored at
+0.05; plain-order queries weigh 1; the estimator and why the e-process stays
+valid with weighted observations are in the `ranking_metrics` docstring), so a
+served model cannot confirm its own order. A new
 project's model starts as exact cosine (the `v2r` network: cosine plus a
 learned residual whose last layer starts at zero). No verdict before the
 record holds 300 queries and 50 that cite such a node. Until it passes, and from
@@ -60,7 +68,7 @@ launcher-driven model-lifecycle management.
 | POST   | `/reset`            | Fork (or fork + offline-specialize) this project's local model from the global checkpoint, or (`"strategy": "bundled"`) re-seed it from the shipped checkpoint — 404 "not trained" when none ships. |
 | POST   | `/finetune`         | Spawn an async offline-training pass on the project's events log. Returns `job_id`. |
 | GET    | `/finetune_status`  | Poll the state of a `job_id` returned by `/finetune` or `/reset` or `/global/retrain`. |
-| POST   | `/global/retrain`   | Refused (409 `global_weights_refused`): global weights need data from at least 3 distinct users and a leave-one-user-out evaluation, which one machine's events cannot give (owner rule 2026-12-11). |
+| POST   | `/global/retrain`   | Train this machine's global model from the user's own projects (`base: "bundled"` starts it from the shipped checkpoint; 404 "not trained" before any change when none ships). The training read is streamed within `RL_TRAINING_MAX_EVENTS` (250 000 per event type) and a retained-memory budget `RL_TRAINING_MEMORY_BUDGET_MB` (2048; citations are kept as compact target maps, never their answer embeddings — `hub_event_loader.DEFAULT_MEMORY_BUDGET_MB` has the numbers). |
 
 #### Wire shapes (v0.1.1)
 
@@ -138,19 +146,47 @@ launcher-driven model-lifecycle management.
 { "error": "unknown job_id" }
 ```
 
-`POST /global/retrain`
+`POST /global/retrain` — trains THIS machine's global model from the user's
+own projects (see "Global model: the three choices" below).
 
 ```jsonc
-// Request (DB-only). The body is still validated (400 on a bad shape) ...
-{ "mode": "online", "project_ids": ["proj-a", "proj-b"], "days": 30 }
+// Request (DB-only). base: "current" (default) trains the global model in
+// place; "bundled" first replaces it with the checkpoint the image ships.
+{ "mode": "offline", "project_ids": ["proj-a", "proj-b"], "days": 30, "base": "bundled" }
 
-// ... but the retrain itself is refused: one machine is one user, and global
-// weights need ranking_metrics.MIN_GLOBAL_USERS (3) distinct users plus a
-// passing leave-one-user-out run (training/transfer.py louo) — see
-// "Training the shipped weights".
-// 409 Conflict
-{ "error": "global_weights_refused", "detail": "<the reason>" }
+// 202 Accepted — poll /finetune_status
+{ "job_id": "..." }
+
+// 404 — base "bundled" with no trained checkpoint shipped: refused BEFORE
+// anything changes
+{ "ok": false, "error": "not trained: no bundled weights ship for profile 'qwen3'" }
 ```
+
+### Global model: the three choices
+
+Owner ruling 2026-12-13: VCO distributes ONE global model per embedding
+profile (the bundled checkpoint); each user may
+
+1. **keep it as it is** — "Use the shipped weights" (`/reset`
+   `strategy=bundled`) with "Disable online training for this project", or
+   "Use global model (read-only)" (`rl_use_global`) while no global model of
+   their own exists: the server then seeds the global slot from the shipped
+   checkpoint (`_ensure_global_model_loaded`), and `/reset strategy=fork`
+   forks from it too;
+2. **train it from all their own projects** — mark projects as global
+   training sources and run "Offline training pass on current model" or
+   "Shipped weights + offline pass on top" (`/global/retrain`); projects use
+   it with `rl_use_global`;
+3. **tune per project** — the default: per-project online learning, plus
+   `/finetune` and "Reset + offline-specialize".
+
+Whatever a project uses, it reranks only while that project's own gate
+passes on it (a model swap starts a new record). A global model trained on a
+machine never leaves it. The global weights VCO ships are a different thing:
+they need data from at least 3 users and a leave-one-user-out pass ("Training
+the shipped weights"). Before the 2026-12-13 ruling `/global/retrain` was
+refused with 409 on that rule, and the GUI chain "Shipped weights + offline
+pass on top" reset the project's model before failing (round-3 review B4-M3).
 
 #### Security notes
 
@@ -342,7 +378,11 @@ purge gap (`--purge-hours`, default 24, `shard_trainer.DEFAULT_PURGE_HOURS`)
 so one working session cannot sit on both sides. The epoch (and learning
 rate) kept is the one that meets the two-legged bar on validation —
 NDCG@10 at least 2% above cosine AND the cited node's MRR@10 not below
-cosine's — and only then the best NDCG (`ranking_metrics.selection_key`).
+cosine's by more than 0.01 — and only then the best NDCG (`ranking_metrics.selection_key`).
+On the hold-outs the MRR leg is the live gate's rule: the non-inferiority
+e-value (`ranking_metrics.mrr_noninferiority_e`) must reach 10, and a judged
+project row fails when its point estimate is below cosine's by more than the
+margin.
 The unlock bar (`training/eval_harness.py`) applies both legs to every
 required split: the time hold-out, the held-out project (global runs), and
 every judged project's own row. A split is judged only from the serving
@@ -354,7 +394,7 @@ those whose was (`seen_cited_nodes`), and queries from sessions never seen
 in training (`new_sessions`). A gain that lives only on seen nodes is
 memorisation, not ranking.
 
-Global weights are refused unless the training data spans at least
+Shipped global weights are refused unless the training data spans at least
 `ranking_metrics.MIN_GLOBAL_USERS` (3) distinct users AND every
 leave-one-user-out fold passes the bar; per-project models are not affected
 by that rule (and `ship` installs only global runs — a per-project run's

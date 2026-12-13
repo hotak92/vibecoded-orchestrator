@@ -9,7 +9,8 @@ it — shows, with anytime-valid evidence (one betting e-process per half of
 the bar, both at >= 1 / 0.10; method fix 2026-12-11 replaced an
 alpha-spending normal approximation whose stated budget heavy-tailed losses
 broke), that (a) the NDCG@10 gain over plain cosine is >= +2% AND (b) the
-cited node's MRR@10 is not below cosine's. The held-out window it replaces,
+cited node's MRR@10 is not below cosine's by more than 0.01 (non-inferiority,
+owner ruling 2026-12-13). The held-out window it replaces,
 re-tested every round, passed on lucky windows whose gain the following
 queries did not show.
 
@@ -243,11 +244,12 @@ def test_the_evidence_grows_for_a_model_that_meets_the_bar():
     assert ev.ndcg_shown and ev.mrr_shown and ev.threshold == pytest.approx(10.0)
     assert 0.02 < ev.ndcg_gain_lb < 0.05 and 0.0 < ev.mrr_diff_lb < 0.2
     assert (ev.n_ndcg, ev.n_cited) == (n, n // 4)
-    # equal to cosine: no evidence either way (e stays 1 or below), and the
-    # bounds do not clear the bar
+    # equal to cosine: no NDCG evidence (e stays 1 or below); the cited
+    # node's MRR is NOT INFERIOR (a tie is within the 0.01 margin — owner
+    # ruling 2026-12-13), and the bounds say so
     same = rm.gate_evidence(cos, cos, min_ndcg_gain=0.02)
-    assert not same.ndcg_shown and not same.mrr_shown
-    assert same.ndcg_gain_lb < 0.02 and same.mrr_diff_lb < 0.0
+    assert not same.ndcg_shown and same.mrr_shown
+    assert same.ndcg_gain_lb < 0.02 and -rm.MRR_NONINFERIORITY_MARGIN <= same.mrr_diff_lb < 0.0
 
 
 def test_undefined_evidence_fails():
@@ -275,14 +277,14 @@ def test_each_round_that_adds_to_a_ready_record_is_the_next_check(tmp_path, monk
 
 
 def test_repeated_checks_keep_the_false_pass_rate_within_the_budget():
-    """A model a hair WORSE than the bar on the cited node (-0.002), checked
-    every 32 queries over 3,000: the share of streams that EVER pass stays
-    within the 10% budget."""
+    """A model a hair WORSE than the bar on the cited node (-0.012: beyond the
+    0.01 non-inferiority margin), checked every 32 queries over 3,000: the
+    share of streams that EVER pass stays within the 10% budget."""
     cfg = ol.OnlineConfig()
     passed = 0
     trials = 60
     for t in range(trials):
-        s = _stream(3000, gain=0.06, diff=-0.002, seed=100 + t, noise=0.15)
+        s = _stream(3000, gain=0.06, diff=-0.012, seed=100 + t, noise=0.15)
         rec = ol.PrequentialRecord()
         k = 0
         ever = False
@@ -302,11 +304,12 @@ def test_repeated_checks_keep_the_false_pass_rate_within_the_budget():
     assert passed / trials <= 0.10, passed
 
 
-def _rare_loss_stream(n: int, seed: int, *, p_loss: float = 0.02) -> Stream:
+def _rare_loss_stream(n: int, seed: int, *, p_loss: float = 0.03) -> Stream:
     """A model that clearly gains NDCG (+6%) but whose cited-node MRR
     difference is +0.02 on most citing queries and -1.0 (the cited node lost
-    from the top 10) on a rare ``p_loss`` share: mean ``0.98 * 0.02 - 0.02 * 1``
-    = -0.0004, i.e. BELOW cosine. Every fourth query cites."""
+    from the top 10) on a rare ``p_loss`` share: mean ``0.97 * 0.02 - 0.03 * 1``
+    = -0.0106, i.e. below cosine by more than the 0.01 non-inferiority
+    margin. Every fourth query cites."""
     rng = np.random.default_rng(seed)
     c_ndcg = np.full(n, 0.6)
     m_ndcg = c_ndcg * (1.06 + 0.05 * rng.normal(size=n))
@@ -398,7 +401,7 @@ def test_the_learner_spends_no_check_while_collecting(tmp_path, monkeypatch):
 @pytest.mark.parametrize("gain, diff, serve, needle", [
     (0.05, 0.10, True, "over plain cosine"),
     (0.005, 0.10, False, "the gain is at least +2.00% is"),
-    (0.05, -0.10, False, "not below cosine's is"),
+    (0.05, -0.10, False, "not below cosine's by more than 0.01 is"),
 ])
 def test_gate_decision_is_the_owner_bar(gain, diff, serve, needle):
     rec = _record(_stream(2000, gain=gain, diff=diff, seed=9))
@@ -406,6 +409,104 @@ def test_gate_decision_is_the_owner_bar(gain, diff, serve, needle):
     assert chk.serve is serve and needle in chk.reason, chk.reason
     assert chk.reason.startswith("check 3:") and chk.k == 3 and chk.at_ms == 5
     assert chk.n_queries == 2000 and chk.n_cited == 500
+
+
+# ─── the MRR half is non-inferiority (owner ruling 2026-12-13, review B4-M2) ───
+
+
+def test_a_tie_on_the_cited_mrr_with_an_ndcg_gain_is_served():
+    """The cosine-residual network near its start keeps the cited node where
+    cosine puts it (difference exactly 0). Before the ruling the MRR half
+    asked for evidence that it is ABOVE cosine and such a model was never
+    served, whatever its NDCG gain; it is served now."""
+    rec = _record(_stream(2000, gain=0.05, diff=0.0, noise=0.0, seed=30))
+    chk = ol.gate_decision(rec, 1, ol.OnlineConfig(), at_ms=0)
+    assert chk.serve is True, chk.reason
+    assert "not below cosine's by more than 0.01" in chk.reason
+
+
+def test_a_cited_mrr_drop_beyond_the_margin_is_not_served():
+    rec = _record(_stream(4000, gain=0.05, diff=-0.03, noise=0.02, seed=31))
+    chk = ol.gate_decision(rec, 1, ol.OnlineConfig(), at_ms=0)
+    assert chk.serve is False and "not below cosine's by more than 0.01 is" in chk.reason
+    # and inside the margin it passes on the same NDCG gain
+    ok = _record(_stream(4000, gain=0.05, diff=-0.004, noise=0.02, seed=31))
+    assert ol.gate_decision(ok, 1, ol.OnlineConfig(), at_ms=0).serve is True
+
+
+def test_the_margin_is_one_named_constant():
+    assert rm.MRR_NONINFERIORITY_MARGIN == 0.01
+    assert ol.OnlineConfig().mrr_margin == rm.MRR_NONINFERIORITY_MARGIN
+
+
+# ─── weighted observations (owner ruling 2026-12-13, review B4-M1) ────
+
+
+def test_a_per_value_bound_keeps_every_factor_positive_and_the_bet_predictable():
+    """Served queries' weighted MRR statistic lies in [-5, 5], plain ones in
+    [-1, 1]: the bet on each is capped by its own a-priori bound, so
+    ``1 + lambda x >= 1 - BET_TRUNCATION`` for every value, and a value below
+    its stated bound is refused."""
+    rng = np.random.default_rng(40)
+    bound = np.where(np.arange(400) % 2 == 0, 1.0, rm.IPW_MAX_WEIGHT)
+    x = rng.uniform(-1, 1, 400) * bound
+    lk = rm.betting_log_e_process(x, lowest=-bound)
+    inc = np.diff(np.concatenate(([0.0], lk)))
+    assert np.all(np.expm1(inc) >= -rm.BET_TRUNCATION - 1e-12)
+    with pytest.raises(ValueError):
+        rm.betting_log_e_process(np.array([0.0, -2.0]), lowest=np.array([-5.0, -1.0]))
+
+
+def test_weighted_evidence_keeps_the_error_budget_under_the_null():
+    """Ville's inequality with weights: per query a weight in [0, 5] (half the
+    queries 'served'), a weighted MRR difference whose mean is exactly the
+    null boundary (-margin); the share of streams whose e EVER reaches 10
+    stays within 10%."""
+    rng = np.random.default_rng(41)
+    ever = 0
+    trials = 200
+    n = 1500
+    for _ in range(trials):
+        served = rng.random(n) < 0.5
+        w = np.where(served, rng.uniform(0.0, rm.IPW_MAX_WEIGHT, n), 1.0)
+        # weighted difference w*d with E[w d] = -margin: d = -margin / E[w] + noise
+        d = np.clip(-rm.MRR_NONINFERIORITY_MARGIN / w.clip(1e-3) + rng.choice([-0.4, 0.4], n),
+                    -1.0, 1.0)
+        d -= (np.mean(w * d) + rm.MRR_NONINFERIORITY_MARGIN) / np.mean(w)  # boundary exactly
+        d = np.clip(d, -1.0, 1.0)
+        stat, bound = rm.weighted_mrr_statistic(d, np.zeros(n), w,
+                                                np.where(served, rm.IPW_MAX_WEIGHT, 1.0))
+        lk = rm.betting_log_e_process(stat + rm.MRR_NONINFERIORITY_MARGIN,
+                                      lowest=-bound + rm.MRR_NONINFERIORITY_MARGIN)
+        ever += bool(lk.size and np.max(lk) >= np.log(10))
+    assert ever / trials <= 0.10, ever
+
+
+def test_a_weight_above_its_bound_is_refused():
+    m = rm.QueryMetrics(ndcg=np.full(3, 0.5), mrr=np.array([1.0, 0.5, np.nan]),
+                        recall=np.zeros(3))
+    with pytest.raises(ValueError, match="above its stated bound"):
+        rm.gate_evidence(m, m, min_ndcg_gain=0.02, mrr_weight=np.array([2.0, 1.0, 1.0]),
+                         mrr_weight_max=1.0)
+
+
+# ─── the displayed lower bound (review B4-L2) ─────────────────────────
+
+
+def test_the_displayed_lower_bound_is_a_grid_value_every_value_below_is_rejected():
+    """With plug-in bets the e-process need not fall monotonically in the
+    tested value, so a bisection can land above a value it does not reject.
+    The grid scan returns the last value before the first non-rejected one."""
+    thr = np.log(10)
+    # a non-monotone e-process: rejected below 0.30, NOT at 0.10, again at 0.20
+    def log_e(t: float) -> float:
+        return thr + 1 if (t < 0.095 or 0.15 < t < 0.30) else thr - 1
+    lb = rm._sup_rejected(log_e, -1.0, 1.0, 0.1)
+    assert lb == pytest.approx(0.09)
+    assert all(log_e(-1.0 + i * rm.LOWER_BOUND_GRID_STEP) >= thr
+               for i in range(int(round((lb + 1.0) / rm.LOWER_BOUND_GRID_STEP)) + 1))
+    assert rm._sup_rejected(lambda t: thr - 1, -1.0, 1.0, 0.1) == float("-inf")
+    assert rm._sup_rejected(lambda t: thr + 1, -1.0, 1.0, 0.1) == pytest.approx(1.0)
 
 
 # ─── persistence ──────────────────────────────────────────────────────
@@ -427,7 +528,7 @@ def test_the_record_and_the_check_count_survive_a_restart(tmp_path, monkeypatch)
     np.testing.assert_array_equal(back.record.served, lr.record.served)
     assert [q.ts_ms for q in back._fresh] == [q.ts_ms for q in lr._fresh]
     assert [q.ts_ms for q in back._pending] == [q.ts_ms for q in lr._pending]
-    # the record holds metrics, not vectors: 6 float32 + 1 flag per query
+    # the record holds metrics, not vectors: 7 float32 + 1 flag per query
     with np.load(d / "online_qwen3.npz") as z:
         assert z["rec_model_ndcg"].dtype == np.float32 and len(z["rec_served"]) == 800
     # a stricter bar applies at once on load, at the same check number

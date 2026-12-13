@@ -51,7 +51,7 @@ import numpy as np
 
 from vco_lib.rl_vector_codec import decode_event_vectors
 
-from ..hub_event_loader import resolve_max_training_events
+from ..hub_event_loader import CITATION_EVENT, RETRIEVAL_EVENT, resolve_max_training_events
 from ..offline_trainer import citation_targets
 from ..rl_model import (  # noqa: F401 — TYPE_CODE_OTHER / type_code re-exported
     MAX_LINKED,
@@ -81,7 +81,7 @@ EXPORT_PROFILES: tuple[str, ...] = ("qwen3", "arctic")
 
 #: Event types the trainer pairs. Outcome events (pre_bash / bash_outcome /
 #: edit_outcome) are not training input (``hub_event_loader``).
-_PAIR_EVENT_TYPES = ("retrieval", "citation")
+_PAIR_EVENT_TYPES = (RETRIEVAL_EVENT, CITATION_EVENT)
 
 #: Arctic twins are only trusted from the moment a project ran v0.2.101 (the
 #: query-prefix fix for the twin's query vector, rl_enrichment "caller audit
@@ -224,7 +224,7 @@ def build_inventory(conn: sqlite3.Connection, salt: bytes) -> Inventory:
             if info.first_v0_2_101_ts is None or min_ts < info.first_v0_2_101_ts:
                 info.first_v0_2_101_ts = int(min_ts)
     projects = sorted(by_id.values(), key=lambda p: (-sum(
-        c["retrieval"] for c in p.rows.values()), p.name.casefold()))
+        c[RETRIEVAL_EVENT] for c in p.rows.values()), p.name.casefold()))
     return Inventory(projects=projects, unattributed_rows=unattributed)
 
 
@@ -524,7 +524,7 @@ def export_project(
     citations: dict[str, Optional[_CitationRecord]] = {}
     seen_cit: Counter = Counter()
     for _id, _ts, tid, _tt, _src, payload_json in _iter_payloads(
-            conn, project.project_id, "citation", sources):
+            conn, project.project_id, CITATION_EVENT, sources):
         if tid not in wanted:
             src = _src if _src in writers else None
             if src is not None:
@@ -544,7 +544,7 @@ def export_project(
 
     # Phase B: retrievals (only the latest row per task_id).
     for row_id, ts, tid, task_type, source, payload_json in _iter_payloads(
-            conn, project.project_id, "retrieval", sources):
+            conn, project.project_id, RETRIEVAL_EVENT, sources):
         if source not in writers:
             continue
         w = writers[source]

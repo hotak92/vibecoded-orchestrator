@@ -181,6 +181,8 @@ def pair_events(
 
     Returns list of ``(retrieval_event, citation_event)`` tuples.
     """
+    from .hub_event_loader import CITATION_EVENT, RETRIEVAL_EVENT
+
     retrievals: dict[str, dict[str, Any]] = {}
     citations: dict[str, dict[str, Any]] = {}
 
@@ -188,9 +190,9 @@ def pair_events(
         tid = ev.get("task_id", "")
         if not tid:
             continue
-        if ev.get("event") == "retrieval":
+        if ev.get("event") == RETRIEVAL_EVENT:
             retrievals[tid] = ev
-        elif ev.get("event") == "citation":
+        elif ev.get("event") == CITATION_EVENT:
             citations[tid] = ev
 
     return [
@@ -945,6 +947,86 @@ def compute_rewards(
 # objective over :func:`queries_from_pairs` (``online_learning.fit``).
 
 
+class CompactCitation(tuple):
+    """What training keeps of one citation event: the per-citation policy's
+    decision (:func:`citation_targets`) and the literally cited titles —
+    nothing else. ``(titles, targets, weight, literal)``: ``titles`` a tuple
+    of interned title strings, ``targets`` their float32 targets in the same
+    order, ``weight`` the sample weight, ``literal`` the interned titles the
+    answer names.
+
+    A citation event as logged also carries the answer's chunk embeddings
+    (``answer_chunk_embs``: several full-width vectors, decoded to Python
+    float lists, about 32 KB per 1024-dim chunk) and the answer text; none
+    of it is read past :func:`citation_targets`, and keeping the whole event
+    per task made the streamed training window cost gigabytes (round-3
+    review B4-H1). This holds about 1 KB for a 30-candidate citation.
+    """
+
+    __slots__ = ()
+
+    def __new__(cls, titles: "tuple[str, ...]", targets: "np.ndarray", weight: float,
+                literal: "frozenset[str]") -> "CompactCitation":
+        return tuple.__new__(cls, (titles, targets, float(weight), literal))
+
+    @property
+    def titles(self) -> "tuple[str, ...]":
+        return self[0]
+
+    @property
+    def targets(self) -> "np.ndarray":
+        return self[1]
+
+    @property
+    def weight(self) -> float:
+        return self[2]
+
+    @property
+    def literal(self) -> "frozenset[str]":
+        return self[3]
+
+    def target_map(self) -> "dict[str, float]":
+        return dict(zip(self.titles, (float(v) for v in self.targets)))
+
+    def approx_bytes(self) -> int:
+        """Retained size (the tuple, its arrays and containers; the interned
+        title strings are shared across citations and not counted)."""
+        return (sys.getsizeof(self) + sys.getsizeof(self.titles) + self.targets.nbytes + 112
+                + sys.getsizeof(self.literal))
+
+
+def compact_citation(cit_ev: "dict[str, Any]") -> "CompactCitation | None":
+    """The training view of one citation event (:class:`CompactCitation`),
+    or ``None`` when the per-citation policy discards it
+    (:func:`citation_targets`). The one reduction both training readers use
+    (:func:`queries_from_pairs`, ``hub_event_loader.stream_training_queries``)."""
+    decided = citation_targets(cit_ev)
+    if decided is None:
+        return None
+    targets, weight = decided
+    titles = tuple(sys.intern(str(t)) for t in targets)
+    literal = frozenset(sys.intern(str(t)) for t, v in (cit_ev.get("literal_cited") or {}).items()
+                        if v)
+    return CompactCitation(titles, np.asarray([targets[t] for t in targets], dtype=np.float32),
+                           weight, literal)
+
+
+def query_from_citation(ret_ev: "dict[str, Any]", cit: CompactCitation, store: Any, *,
+                        profile: str) -> Any:
+    """One logged retrieval with its compact citation -> the trainer's
+    per-query sample (``online_learning.LabelledQuery``, vectors in
+    ``store``), or ``None`` without a usable query or node. The sample layout
+    is the online path's own (``online_learning.labelled_query``: last node
+    per title, linked slots packed, type codes, the profile's linked-slot
+    mask)."""
+    from .online_learning import labelled_query
+
+    q, _why = labelled_query(retrieval_task(ret_ev, {t: True for t in cit.literal}),
+                             store, profile=profile, ts_ms=int(ret_ev.get("ts_ms") or 0),
+                             targets=cit.target_map(), weight=cit.weight)
+    return q
+
+
 def queries_from_pairs(
     pairs: "list[tuple[dict, dict]]",
     store: Any,
@@ -955,23 +1037,16 @@ def queries_from_pairs(
     (``online_learning.LabelledQuery``, vectors in ``store``).
 
     The per-citation policy is :func:`citation_targets` (targets, soft-label
-    discard / weight, the binary-citation fallback); the sample layout is the
-    online path's own (``online_learning.labelled_query``: last node per
-    title, linked slots packed, type codes, the profile's linked-slot mask).
+    discard / weight, the binary-citation fallback) through
+    :func:`compact_citation`; the sample is :func:`query_from_citation`.
     Pairs without a usable query or node are skipped.
     """
-    from .online_learning import labelled_query
-
     out: list[Any] = []
     for ret_ev, cit_ev in pairs:
-        decided = citation_targets(cit_ev)
-        if decided is None:
+        cit = compact_citation(cit_ev)
+        if cit is None:
             continue
-        targets, weight = decided
-        q, _why = labelled_query(retrieval_task(ret_ev, cit_ev.get("literal_cited") or {}),
-                                 store, profile=profile,
-                                 ts_ms=int(ret_ev.get("ts_ms") or 0),
-                                 targets=targets, weight=weight)
+        q = query_from_citation(ret_ev, cit, store, profile=profile)
         if q is not None:
             out.append(q)
     return out

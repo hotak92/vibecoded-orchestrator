@@ -16,8 +16,9 @@ client side): ``online_learning.ProjectLearner`` — the offline objective in
 bounded rounds, every arriving query scored by the model in place before it
 trains on it (the project's cumulative prequential record), and a gate that
 serves the model only while that record shows it beats plain cosine
-(NDCG@10 >= +2% AND cited-node MRR@10 not below cosine's) at an
-anytime-valid confidence (the k-th check at 1 - 0.10/(k(k+1))).
+(NDCG@10 >= +2% AND cited-node MRR@10 not below cosine's by more than 0.01) at an
+anytime-valid confidence (betting e-processes, a total error budget of 0.10 over every
+check; queries the model served are exposure-weighted, ``ranking_metrics``).
 
 Endpoints:
   POST /cache_nodes      — candidates + serve-time features → the project's reranked order
@@ -96,7 +97,6 @@ from vco_lib.rl_weights_ownership import classify as classify_weights_owner
 
 from .bundled_weights import BundledWeights, resolve_bundled_weights
 from .online_learning import DEFAULT_CONFIG, OnlineConfig, ProjectLearner, compute_round
-from .ranking_metrics import global_weights_refusal
 from .retrieval_rl import RetrievalRL
 from rl_client.rl_logger import RLDataLogger, default_rl_log_path
 from .rl_model import (
@@ -2038,8 +2038,13 @@ class RLServer:
         return flags
 
     async def _ensure_global_model_loaded(self) -> None:
-        """Swap the in-memory RLModel to the latest global checkpoint
-        for this source, if not already loaded.
+        """Swap the in-memory RLModel to the global model for this source,
+        if not already loaded: this user's own global checkpoint (the latest
+        under ``RL_GLOBAL_WEIGHTS_DIR``, trained by ``/global/retrain``), else
+        the one VCO ships for the profile (the bundled checkpoint) — "keep
+        the distributed global model as it is", the first of the owner's
+        three choices (2026-12-13). Before that ruling a project with no
+        user-trained global stayed on its local model silently.
 
         Called from /cache_nodes when the project has rl_use_global=true.
         Soft-fails: on any error the existing model stays in place and
@@ -2055,13 +2060,27 @@ class RLServer:
             return
 
         candidates = _glob_weights_files(self._global_weights_dir, self._rl_model_tag)
-        if not candidates:
+        if candidates:
+            target = candidates[-1]
+        elif self._bundled_weights is not None:
+            # seed the global slot with the shipped checkpoint (a copy: the
+            # image's file is never the one a later save writes)
+            target = self._global_weights_dir / _build_weights_filename(
+                self._rl_model_tag, self._bundled_weights.version)
+            try:
+                self._global_weights_dir.mkdir(parents=True, exist_ok=True)
+                atomic_copy_file(self._bundled_weights.path, target)
+            except OSError as exc:
+                logger.warning("_ensure_global_model_loaded: seeding the global slot from %s "
+                               "failed: %s (staying on local model)",
+                               self._bundled_weights.path, exc)
+                return
+        else:
             logger.debug(
-                "_ensure_global_model_loaded: no global checkpoint for source=%r in %s",
-                self._rl_model_tag, self._global_weights_dir,
+                "_ensure_global_model_loaded: no global checkpoint for source=%r in %s and "
+                "none ships", self._rl_model_tag, self._global_weights_dir,
             )
             return
-        target = candidates[-1]
 
         try:
             new_model = RLModel.load_or_create(
@@ -2473,8 +2492,10 @@ class RLServer:
             "projects_loaded": len(learners),
             "projects_serving_model": sum(1 for lr in learners if lr.serving),
             "bar": {"min_ndcg_gain": self._online_cfg.min_ndcg_gain,
-                    "cited_mrr_not_below_cosine": True,
-                    "judged_on": "cumulative prequential record, anytime-valid lower bounds",
+                    "cited_mrr_noninferiority_margin": self._online_cfg.mrr_margin,
+                    "judged_on": "cumulative prequential record, anytime-valid e-processes; "
+                                 "queries the model served are exposure-weighted "
+                                 "(inverse propensity)",
                     "error_budget": self._online_cfg.error_budget,
                     "min_queries": self._online_cfg.min_queries,
                     "min_cited_queries": self._online_cfg.min_cited_queries},
@@ -2751,6 +2772,10 @@ class RLServer:
             global_candidates = _glob_weights_files(
                 self._global_weights_dir, self._rl_model_tag
             )
+            if not global_candidates and self._bundled_weights is not None:
+                # no global model of this user's own: "the global model" is
+                # the one VCO ships (owner ruling 2026-12-13)
+                global_candidates = [self._bundled_weights.path]
         if not global_candidates:
             return web.json_response(
                 {
@@ -3025,39 +3050,36 @@ class RLServer:
         return (not _model_base_version(base)
                 and int(getattr(base, "local_train_steps", 0) or 0) == 0)
 
-    def _global_retrain_refusal(self) -> "str | None":
-        """Why this server must not train GLOBAL weights, or ``None``.
-
-        Owner ruling 2026-11-12 (``ranking_metrics.global_weights_refusal``):
-        global weights need training data from at least
-        ``ranking_metrics.MIN_GLOBAL_USERS`` distinct users AND a passing
-        leave-one-USER-out evaluation. This server reads ONE launcher
-        database through ONE hub — every project in it is the same user's —
-        and runs no such evaluation, so it always refuses: global weights
-        are built offline from volunteer exports
-        (``training/transfer.py louo`` + ``training/shard_trainer.py ship``).
-        Per-project training (``/finetune``, online learning) is unaffected.
-        """
-        why = global_weights_refusal(["this machine"], None)
-        if why is None:  # pragma: no cover — one user can never pass
-            return None
-        return (f"{why} (this server reads one machine's launcher database, i.e. one user's "
-                "data, and runs no leave-one-user-out evaluation; global weights are built "
-                "offline from several users' exports: training/transfer.py louo, then "
-                "training/shard_trainer.py ship)")
-
     async def _global_retrain(self, request: web.Request) -> web.Response:
-        """Train the global RLModel from multiple projects' event logs.
+        """Train THIS USER'S global model from several of their projects.
 
-        Refused with 409 (``_global_retrain_refusal``) after the body is
-        validated: the owner's multi-user / leave-one-user-out precondition
-        for global weights cannot be met by one machine's data.
+        The three choices a user has (owner ruling 2026-12-13: "VCO
+        distributes ONE global model; each user may keep it as is, enable
+        global training from all their own projects, or tune per project"):
+        keep the shipped model (``/reset`` ``strategy=bundled`` with online
+        training off), train the machine's global model from their own
+        projects (THIS route: it writes the global slot under
+        ``RL_GLOBAL_WEIGHTS_DIR``, which projects with ``rl_use_global`` use),
+        or tune per project (online learning, ``/finetune``). What this route
+        trains never leaves the machine and is never served unchecked: a
+        project that switches to it starts a new prequential record and
+        reranks only once its own gate passes. The multi-user rule
+        (``ranking_metrics.global_weights_refusal``: 3 users and a
+        leave-one-user-out pass) governs the global weights VCO SHIPS
+        (``training/shard_trainer.py ship``), not this one; before the
+        2026-12-13 ruling this route refused with 409 on that rule.
 
         Body JSON (v0.2.11 — DB-only):
           mode:         "online" | "offline"
           project_ids:  list[str]  — REQUIRED; the projects whose launcher.db
                                      events are aggregated for the global model
           days:         int        — lookback (default 30)
+          base:         "current" (default) | "bundled" — "bundled" first
+                                     replaces the global model with the
+                                     checkpoint the image ships for this
+                                     profile (404 "not trained", BEFORE any
+                                     change, when none ships), then trains
+                                     on top of it
           events_paths: list[str]  — IGNORED (DB-only; retired in v0.2.11)
 
         online:  replay each project's events through current global weights
@@ -3144,14 +3166,18 @@ class RLServer:
                     {"ok": False, "error": "days must be an integer"}, status=400
                 )
 
-        # Owner ruling 2026-11-12: no global weights until data from many
-        # users exists, evaluated leave-one-USER-out. A well-formed request
-        # that this server cannot honour gets 409 with the reason.
-        refusal = self._global_retrain_refusal()
-        if refusal is not None:
+        base = body.get("base") or "current"
+        if base not in ("current", "bundled"):
             return web.json_response(
-                {"ok": False, "error": "global_weights_refused", "detail": refusal},
-                status=409,
+                {"ok": False, "error": "base must be 'current' or 'bundled'"}, status=400)
+        if base == "bundled" and self._bundled_weights is None:
+            # refused before anything changes (round-3 review B4-M3: the
+            # former chained button reset the model, then failed)
+            return web.json_response(
+                {"ok": False,
+                 "error": (f"not trained: no bundled weights ship for profile "
+                           f"{self._rl_model_tag!r}")},
+                status=404,
             )
 
         # Global weights path is per-source. /global/retrain reads from
@@ -3210,6 +3236,7 @@ class RLServer:
                     days=days,
                     project_ids=project_ids,
                     seed_project_id=request_project_id,
+                    base=base,
                 )
             )
             logger.info(
@@ -3387,11 +3414,15 @@ class RLServer:
         days: int,
         project_ids: list[str],
         seed_project_id: str = "",
+        base: str = "current",
     ) -> None:
-        """Background global-retrain job (v0.2.11 — DB-only).
+        """Background global-retrain job (v0.2.11 — DB-only): this user's
+        global model from their own projects (see :meth:`_global_retrain`).
 
         ``seed_project_id``: the requesting project; its newest checkpoint
         seeds a first-ever global model (``_global_retrain_seed``).
+        ``base == "bundled"``: the global model starts from the shipped
+        checkpoint instead (copied over the global slot first).
 
         Trains ONE global model on the union of several projects' events,
         read from launcher.db via the hub (keyed by project_id). No JSONL.
@@ -3413,12 +3444,6 @@ class RLServer:
             from .hub_event_loader import stream_training_queries as _stream_queries
             from .online_learning import VectorStore as _VectorStore, fit as _fit
 
-            # The owner's precondition for global weights, at every entry
-            # point (the HTTP handler refuses earlier with 409).
-            refusal = self._global_retrain_refusal()
-            if refusal is not None:
-                raise RuntimeError(refusal)
-
             if self._hub_client is None:
                 raise RuntimeError(
                     "global/retrain requires the hub (launcher.db is the "
@@ -3427,7 +3452,14 @@ class RLServer:
 
             global_path.parent.mkdir(parents=True, exist_ok=True)
 
-            if not global_path.exists():
+            if base == "bundled":
+                if self._bundled_weights is None:
+                    raise RuntimeError(
+                        f"not trained: no bundled weights ship for profile {self._rl_model_tag!r}")
+                atomic_copy_file(self._bundled_weights.path, global_path)
+                logger.info("global/retrain: global model reset to the shipped %s",
+                            self._bundled_weights.path)
+            elif not global_path.exists():
                 # First-ever global retrain: seed from the requesting
                 # project's weights (else the base model's) so the model
                 # resumes from a good checkpoint rather than random init.
@@ -3451,13 +3483,16 @@ class RLServer:
 
             store = _VectorStore(self._rl_emb_dim)
 
-            def _fetch_queries(pid: str) -> "list[Any]":
+            def _fetch_queries(pid: str, held: "list[Any] | None" = None) -> "list[Any]":
                 """One project's training queries, streamed from the hub into
                 the shared ``store`` (``hub_event_loader.stream_training_queries``:
-                the training window, memory-bounded)."""
+                the training window, memory-bounded). ``held``: queries of
+                this run already in memory (the offline union) — counted
+                against the one retained-memory budget of the run."""
                 queries, _stats = _stream_queries(
                     self._hub_client, pid, store=store, profile=self._rl_model_tag,
                     filter_embedding_source=self._active_emb_source, since_ms=since_ms,
+                    retained_before=sum(q.approx_bytes() for q in (held or ())),
                 )
                 return queries
 
@@ -3489,7 +3524,7 @@ class RLServer:
                         percent=20 + int(20 * idx / max(1, len(project_ids))),
                         message=f"Reading project {idx+1}/{len(project_ids)}…",
                     )
-                    all_q.extend(await asyncio.to_thread(_fetch_queries, pid))
+                    all_q.extend(await asyncio.to_thread(_fetch_queries, pid, all_q))
                 total_pairs = len(all_q)
                 await self._update_job(
                     job_id, percent=40,

@@ -35,6 +35,7 @@ from aiohttp.test_utils import TestServer  # noqa: E402
 
 from rl_client import rerank_wire as wire  # noqa: E402
 from rl_reranker import objective, online_learning as ol, offline_trainer  # noqa: E402
+from rl_reranker import ranking_metrics as rm  # noqa: E402
 from rl_reranker.rl_model import (  # noqa: E402
     N_ENTITY_TYPES, NODE_TYPES, WEIGHT_DECAY, RLModel, checkpoint_arch,
 )
@@ -734,32 +735,69 @@ def _jsonable(events: list[dict]) -> list[dict]:
             for e in events]
 
 
-def test_global_retrain_job_refuses_one_users_data(tmp_path, monkeypatch):
-    """Item 2: the job itself (every entry point, not only the HTTP route)
-    refuses to train global weights from one machine's data."""
+def test_global_retrain_trains_this_users_global_model_on_the_shipped_base(tmp_path, monkeypatch):
+    """Owner ruling 2026-12-13 (one global model VCO distributes; each user
+    may keep it, train it from all their own projects, or tune per project):
+    ``base="bundled"`` starts this machine's global model from the shipped
+    checkpoint, then trains it on the user's projects. Before the fix the
+    route refused (409) on the multi-user rule for SHIPPED weights, and the
+    GUI's chained button had already reset the project's model."""
+    from rl_reranker.bundled_weights import BundledWeights
     from rl_reranker.rl_server import JobState
 
     srv = _server(tmp_path, monkeypatch)
     rng = np.random.default_rng(15)
     srv._hub_client = _StubPagedHub(_jsonable([e for pr in _db_pairs(rng, 8) for e in pr]))
-    gpath = tmp_path / "global" / "rl_model_qwen3_0.0.1.pt"
+    shipped = tmp_path / "shipped" / "rl_model_qwen3_0.9.0.pt"
+    shipped.parent.mkdir()
+    with _seeded_init(5, enabled=True):
+        sm = RLModel(emb_dim=D, state_path=shipped, device="cpu", embedding_source="qwen3")
+    sm.record_local_train_steps(100)
+    sm.save()
+    srv._bundled_weights = BundledWeights(profile="qwen3", version="0.9.0", path=shipped,
+                                          sha256="0" * 64)
+    gpath = tmp_path / "global" / "rl_model_qwen3_local.pt"
 
     async def run():
         srv._jobs["j0"] = JobState(job_id="j0", kind="global_offline", state="running")
-        await srv._run_global_retrain_job("j0", "offline", gpath, 30, ["pa"])
+        await srv._run_global_retrain_job("j0", "offline", gpath, 30, ["pa"], base="bundled")
         return srv._jobs["j0"]
 
     job = asyncio.run(run())
-    assert job.state == "failed" and "at least 3 distinct users" in job.message
-    assert not gpath.exists()
+    assert job.state == "done", job.message
+    trained = RLModel(emb_dim=D, state_path=gpath, device="cpu", embedding_source="qwen3",
+                      arch_version=checkpoint_arch(gpath, "v2"))
+    # the shipped model's 100 steps, then the offline pass on top
+    assert trained.local_train_steps > 100
+    assert shipped.is_file()  # the shipped file itself is never written
+
+
+def test_global_retrain_on_the_shipped_base_with_nothing_shipped_changes_nothing(
+        tmp_path, monkeypatch):
+    from rl_reranker.rl_server import JobState
+
+    srv = _server(tmp_path, monkeypatch)
+    srv._bundled_weights = None
+    srv._hub_client = _StubPagedHub([])
+    gpath = tmp_path / "global" / "rl_model_qwen3_local.pt"
+    gpath.parent.mkdir(parents=True)
+    gpath.write_bytes(b"the user's own global model")
+
+    async def run():
+        srv._jobs["j"] = JobState(job_id="j", kind="global_offline", state="running")
+        await srv._run_global_retrain_job("j", "offline", gpath, 30, ["pa"], base="bundled")
+        return srv._jobs["j"]
+
+    job = asyncio.run(run())
+    assert job.state == "failed" and "not trained" in job.message
+    assert gpath.read_bytes() == b"the user's own global model"
 
 
 @pytest.mark.parametrize("mode", ["offline", "online"])
 def test_global_retrain_job_trains_with_the_one_objective(tmp_path, monkeypatch, mode):
-    """The training path behind the gate (the precondition is forced here:
-    one machine can never meet it)."""
+    """Global training from the user's own projects (owner ruling
+    2026-12-13): the one objective over the union of their queries."""
     srv = _server(tmp_path, monkeypatch)
-    monkeypatch.setattr(srv, "_global_retrain_refusal", lambda: None)
     rng = np.random.default_rng(15)
     pairs = _db_pairs(rng, 16)
     events = [e for pr in pairs for e in pr]
@@ -795,7 +833,6 @@ def test_first_global_retrain_seeds_from_the_requesting_projects_newest_checkpoi
     from rl_reranker.rl_server import JobState, _global_retrain_seed
 
     srv = _server(tmp_path, monkeypatch)
-    monkeypatch.setattr(srv, "_global_retrain_refusal", lambda: None)
     rng = np.random.default_rng(16)
     events = [e for pr in _db_pairs(rng, 16) for e in pr]
     srv._hub_client = _StubPagedHub(_jsonable(events))
@@ -831,3 +868,130 @@ def test_first_global_retrain_seeds_from_the_requesting_projects_newest_checkpoi
                       arch_version=checkpoint_arch(gpath, "v2"))
     # resumed from the seed's 7 steps, plus one online pass of 16 queries / 4
     assert trained.local_train_steps == 7 + 4
+
+
+# ─── round-3 review B4-M1: the inverse-propensity correction (owner 2026-12-13) ───
+
+def _ipw_task(shown: "list[str]", cited: str) -> dict:
+    """Twelve candidates n0..n11; plain cosine ranks them in index order
+    (query e0, node i at angle 0.25 i). ``shown``: what the agent was shown,
+    in order (``shown_rank``); ``cited``: the node the answer names."""
+    e = np.eye(D, dtype=np.float32)
+    nodes = []
+    for i in range(12):
+        t = f"n{i}"
+        nd = {"title": t, "node_type": "concept",
+              "n_emb": (np.cos(0.25 * i) * e[0] + np.sin(0.25 * i) * e[1]).tolist(),
+              "linked_embs": [], "linked_type_names": []}
+        if t in shown:
+            nd["shown_rank"] = shown.index(t)
+        nodes.append(nd)
+    return {"nodes_packed": nodes, "query_emb": e[0].tolist(), "literal_cited": {cited: True}}
+
+
+_TITLES12 = [f"n{i}" for i in range(12)]
+
+
+def _ipw_round(store, monkeypatch, *, n: int, shown: "list[str]", cited: str,
+               model_order: "list[str]", served: bool, exposure: "ol.ExposureTable",
+               weights: "np.ndarray | None" = None) -> "ol.QueryScores":
+    """One round of ``n`` identical queries scored by ``score_round``: the
+    answer drew on the cited node (target 0.9, the rest 0.3), the model ranks
+    by ``model_order``."""
+    targets = {t: (0.9 if t == cited else 0.3) for t in _TITLES12}
+    qs = [ol.labelled_query(_ipw_task(shown, cited), store, profile="qwen3", ts_ms=i,
+                            targets=targets)[0] for i in range(n)]
+    tbl = ol.build_table(qs, store, profile="qwen3", device=torch.device("cpu"))
+    rank = {t: float(len(model_order) - j) for j, t in enumerate(model_order)}
+    monkeypatch.setattr(ol, "score_samples", lambda _t, _net, sidx, **_kw: np.array(
+        [rank.get(_TITLES12[int(i) % 12], -1.0 - int(i) % 12) for i in sidx]))
+    w = exposure.weights() if weights is None else weights
+    return ol.score_round(None, tbl, np.full(n, served), w, exposure=exposure)
+
+
+def _ipw_record(monkeypatch, served_model_order: "list[str]", served_shown: "list[str]",
+                served_cited: str, *, weighted: bool) -> "ol.PrequentialRecord":
+    """400 plain-order queries (the plain order shows cosine's top 3 and the
+    agent names n1), then 1,600 the model served."""
+    store = ol.VectorStore(D)
+    table = ol.ExposureTable()
+    rec = ol.PrequentialRecord()
+    plain = [f"n{i}" for i in range(12)]
+    for r in range(50):
+        srv = r >= 12  # 12 rounds x 32 = 384 plain queries, then served
+        sc = _ipw_round(store, monkeypatch, n=32,
+                        shown=served_shown if srv else ["n0", "n1", "n2"],
+                        cited=served_cited if srv else "n1",
+                        model_order=served_model_order if srv else plain,
+                        served=srv, exposure=table,
+                        weights=None if weighted else np.ones(table.top_k + 1))
+        rec.append(sc)
+        table.add(sc.exposure_counts)
+    return rec
+
+
+def test_the_exposure_table_estimates_shown_rates_per_cosine_rank():
+    t = ol.ExposureTable()
+    assert t.top_k == ol.GATE_EXPOSURE_TOP_K == 10
+    np.testing.assert_array_equal(t.weights(), np.ones(11))  # no data: weight 1
+    strata = np.tile(np.arange(11), 100)
+    # the plain order shows cosine ranks 0-2; the served model shows 0, 1 and 6
+    t.add(t.counts_of(strata, np.isin(strata, [0, 1, 2]), np.zeros(len(strata), bool)))
+    np.testing.assert_array_equal(t.weights(), np.ones(11))  # served half unseen
+    t.add(t.counts_of(strata, np.isin(strata, [0, 1, 6]), np.ones(len(strata), bool)))
+    w = t.weights()
+    assert w[0] == w[1] == pytest.approx(1.0)
+    # the model's own exposure: plain shows rank 6 never (floor 0.05), served always
+    assert w[6] == pytest.approx(ol.PROPENSITY_FLOOR / 1.0)
+    # plain shows rank 2 always, the model never: 1 / 0.05 = 20, clipped
+    assert w[2] == pytest.approx(rm.IPW_MAX_WEIGHT)
+    # neither shows rank 8: floor / floor = 1, not a ratio of two noisy zeros
+    assert w[8] == pytest.approx(1.0)
+    t.reset_served()
+    np.testing.assert_array_equal(t.weights(), np.ones(11))
+
+
+def test_score_round_weights_only_the_queries_the_model_served(monkeypatch):
+    table = ol.ExposureTable()
+    strata = np.tile(np.arange(11), 100)
+    table.add(table.counts_of(strata, np.isin(strata, [0, 1, 2]), np.zeros(len(strata), bool)))
+    table.add(table.counts_of(strata, np.isin(strata, [0, 1, 6]), np.ones(len(strata), bool)))
+    store = ol.VectorStore(D)
+    order = ["n6", "n0", "n1"] + [f"n{i}" for i in (2, 3, 4, 5, 7, 8, 9, 10, 11)]
+    served = _ipw_round(store, monkeypatch, n=2, shown=["n6", "n0", "n1"], cited="n6",
+                        model_order=order, served=True, exposure=table)
+    plain = _ipw_round(store, monkeypatch, n=2, shown=["n6", "n0", "n1"], cited="n6",
+                       model_order=order, served=False, exposure=table)
+    # n6 is cosine rank 7 (stratum 6), inside the top-10 cut: counted, weighted 0.05
+    np.testing.assert_allclose(served.mrr_weight, ol.PROPENSITY_FLOOR, rtol=1e-6)
+    np.testing.assert_array_equal(plain.mrr_weight, [1.0, 1.0])
+    assert served.model.mrr[0] == pytest.approx(1.0) and served.cosine.mrr[0] == pytest.approx(1 / 7)
+    # what the round adds to the table: 2 queries x 12 candidates, served policy
+    assert served.exposure_counts[0, 1].sum() == 24 and served.exposure_counts[0, 0].sum() == 0
+    assert served.exposure_counts[1, 1, 6] == 2  # n6 shown at stratum 6, twice
+
+
+def test_a_model_confirming_its_own_exposure_is_not_served(monkeypatch):
+    """Owner ruling 2026-12-13 red-proof: once served, the model shows n6
+    (cosine rank 7, which the plain order never shows) and the agent names
+    what it was shown. Unweighted, the record credits the model on both
+    halves and it stays served; with the inverse-propensity weights the
+    model's own exposure counts for little and it is not."""
+    order = ["n6", "n0", "n1"] + [f"n{i}" for i in (2, 3, 4, 5, 7, 8, 9, 10, 11)]
+    cfg = ol.OnlineConfig()
+    raw = _ipw_record(monkeypatch, order, ["n6", "n0", "n1"], "n6", weighted=False)
+    assert ol.gate_decision(raw, 1, cfg, at_ms=0).serve is True  # self-confirmation
+    rec = _ipw_record(monkeypatch, order, ["n6", "n0", "n1"], "n6", weighted=True)
+    chk = ol.gate_decision(rec, 1, cfg, at_ms=0)
+    assert chk.serve is False, chk.reason
+
+
+def test_a_genuinely_better_model_is_still_served_with_the_weights(monkeypatch):
+    """The served model shows the same three nodes the plain order shows,
+    but puts the one the agent needs (n1) first: no exposure difference,
+    weights 1, the gain is real and the model is served."""
+    order = ["n1", "n0"] + [f"n{i}" for i in range(2, 12)]
+    rec = _ipw_record(monkeypatch, order, ["n1", "n0", "n2"], "n1", weighted=True)
+    assert np.all(rec.column("mrr_w") == pytest.approx(1.0))
+    chk = ol.gate_decision(rec, 1, ol.OnlineConfig(), at_ms=0)
+    assert chk.serve is True, chk.reason

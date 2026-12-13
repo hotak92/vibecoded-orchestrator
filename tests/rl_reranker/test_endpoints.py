@@ -545,20 +545,19 @@ class TestFinetune:
 #
 # v0.2.11 — DB-only. events_paths in the body is IGNORED. project_ids drives
 # which DB rows are read from launcher.db via the hub. No live hub in tests
-# → background jobs soft-fail. A valid request is refused with 409 (global
-# weights need several users; one machine is one user).
+# → background jobs soft-fail. A valid request starts a job (202): it trains
+# THIS user's global model from their own projects (owner ruling 2026-12-13;
+# the multi-user rule governs the global weights VCO ships, not this one).
 # ---------------------------------------------------------------------------
 
 class TestGlobalRetrain:
-    def test_a_valid_request_is_refused_one_machine_is_one_user(
+    def test_a_valid_request_trains_this_users_global_model(
         self, tmp_path, layout_paths, monkeypatch
     ):
-        """Item 2 (owner ruling 2026-11-12: no global weights until data from
-        many users, evaluated leave-one-USER-out). A well-formed request is
-        refused with 409 and the reason, and no job starts: the server reads
-        ONE machine's launcher.db — one user's data — however many projects.
-        Before the 2026-12-11 method fix it answered 202 and trained global
-        weights from one user's projects."""
+        """Owner ruling 2026-12-13: VCO distributes one global model and each
+        user may train it from all their own projects. A well-formed request
+        starts the job (202). Before the round-3 fix it was refused with 409
+        on the multi-user rule, which governs SHIPPED global weights."""
         srv = _make_server(tmp_path, layout_paths, monkeypatch)
 
         async def _body(client):
@@ -570,11 +569,33 @@ class TestGlobalRetrain:
                     "days": 30,
                 },
             )
-            assert resp.status == 409, await resp.text()
-            body = await resp.json()
-            assert body["ok"] is False and body["error"] == "global_weights_refused"
-            assert "at least 3 distinct users" in body["detail"]
-            assert "leave-one-user-out" in body["detail"]
+            assert resp.status == 202, await resp.text()
+            assert (await resp.json())["job_id"]
+
+        _run_async(_with_client(srv, _body))
+        assert len(srv._jobs) == 1
+
+    def test_the_shipped_base_is_refused_before_any_change_when_nothing_ships(
+        self, tmp_path, layout_paths, monkeypatch
+    ):
+        """Round-3 review B4-M3: "Shipped weights + offline pass on top" is one
+        request; with no trained checkpoint shipped it answers 404 "not
+        trained" and starts nothing (the former chain reset the model first)."""
+        srv = _make_server(tmp_path, layout_paths, monkeypatch)
+        srv._bundled_weights = None
+
+        async def _body(client):
+            resp = await client.post(
+                "/global/retrain",
+                json={"mode": "offline", "base": "bundled", "project_ids": ["proj-a"]},
+            )
+            assert resp.status == 404, await resp.text()
+            assert "not trained" in (await resp.json())["error"]
+            bad = await client.post(
+                "/global/retrain",
+                json={"mode": "offline", "base": "elsewhere", "project_ids": ["proj-a"]},
+            )
+            assert bad.status == 400
 
         _run_async(_with_client(srv, _body))
         assert not srv._jobs
@@ -768,8 +789,8 @@ class TestCacheNodesSessionId:
 # are present.
 #
 # v0.2.11: events_paths is ignored. project_ids drives DB reads. Tests only
-# assert the endpoint contract (400 = unparsable; 409 = parsed, then refused by
-# the global-weights gate: one machine is one user), not job completion.
+# assert the endpoint contract (400 = unparsable; 202 = parsed, job started),
+# not job completion.
 # ---------------------------------------------------------------------------
 
 
@@ -789,7 +810,7 @@ class TestGlobalRetrainEarliestDate:
                     "earliest_date": "2026-01-01",
                 },
             )
-            assert resp.status == 409, await resp.text()  # parsed; refused at the global-weights gate
+            assert resp.status == 202, await resp.text()  # parsed; job started
 
         _run_async(_with_client(srv, _body))
 
@@ -809,8 +830,8 @@ class TestGlobalRetrainEarliestDate:
                     "earliest_date": "2026-01-01",  # wins
                 },
             )
-            # past the parser (no 400): the request reached the global-weights gate
-            assert resp.status == 409, await resp.text()  # parsed; refused at the global-weights gate
+            # past the parser (no 400): the job started
+            assert resp.status == 202, await resp.text()  # parsed; job started
 
         _run_async(_with_client(srv, _body))
 
@@ -852,7 +873,7 @@ class TestGlobalRetrainEarliestDate:
                     "days": 30,                 # used
                 },
             )
-            assert resp.status == 409  # parsed; refused at the global-weights gate
+            assert resp.status == 202  # parsed; job started
 
         _run_async(_with_client(srv, _body))
 
