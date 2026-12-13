@@ -57,8 +57,11 @@ real ``systemctl`` / ``$HOME`` / interpreter is touched under test):
       the ``disable --now`` mutation; the default shells out to real
       ``systemctl``. ``systemctl_available`` gates whether any mutation runs.
     - ``resolve_module`` — invoked as
-      ``(python, module, pythonpath) -> Optional[bool]`` to answer "is this
-      module importable by that interpreter under that PYTHONPATH". TRI-STATE:
+      ``(python, module, pythonpath, cwd) -> Optional[bool]`` to answer "is
+      this module importable by that interpreter under that PYTHONPATH, run
+      from the unit's working directory" (``cwd``: the unit's
+      ``WorkingDirectory=``, or the home directory systemd uses for a user
+      unit without one — ``-m`` puts it first on ``sys.path``). TRI-STATE:
       ``True`` importable, ``False`` provably missing (a CLEAN interpreter run
       that positively reports module-not-found — the ONLY retire trigger),
       ``None`` the probe could not run reliably (interpreter unrunnable, timeout,
@@ -234,9 +237,10 @@ def _run_systemctl_default(argv: Sequence[str]) -> tuple[int, str, str]:
 
 
 def _resolve_module_default(
-    python: str, module: str, pythonpath: str
+    python: str, module: str, pythonpath: str, cwd: Optional[str] = None
 ) -> Optional[bool]:
-    """Answer "is ``module`` importable by ``python`` under ``pythonpath``".
+    """Answer "is ``module`` importable by ``python`` under ``pythonpath``,
+    run from ``cwd``".
 
     TRI-STATE contract (L-2 — a probe that COULD NOT RUN must never be read as
     proof the module is gone):
@@ -259,6 +263,13 @@ def _resolve_module_default(
     interpreter with the unit's PYTHONPATH — the only faithful check, since
     this process's ``sys.path`` says nothing about what the unit's interpreter
     can import.
+
+    v0.2.111 (B5-L1): the child runs in ``cwd``, the unit's working directory.
+    ``python -m pkg.mod`` puts its cwd first on ``sys.path`` and a ``-c`` probe
+    does the same, so a package importable only from the unit's
+    ``WorkingDirectory=`` reads as importable — never as MISSING (which would
+    retire a working unit). ``None`` = this process's cwd (direct callers). A
+    ``cwd`` that does not exist cannot be entered → ``None`` (probe failed).
     """
     # Sentinels are emitted on rc==0. A find_spec that RAISES prints ERROR
     # (probe could not answer → None); only a clean spec-is-None prints MISSING.
@@ -296,6 +307,7 @@ def _resolve_module_default(
             text=True,
             timeout=30,
             env=env,
+            cwd=cwd or None,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -364,6 +376,32 @@ def _parse_pythonpath(text: str) -> str:
             if token.startswith("PYTHONPATH="):
                 result = token[len("PYTHONPATH="):]
     return result
+
+
+_WORKING_DIRECTORY_RE = re.compile(r"^WorkingDirectory=(?P<val>.*)$", re.MULTILINE)
+
+
+def _parse_working_directory(text: str, home: Path) -> Optional[str]:
+    """The directory systemd starts the unit's process in, or ``None`` when
+    it cannot be determined here (the caller then cannot trust a module probe).
+
+    The last ``WorkingDirectory=`` wins; an empty value or no line means the
+    default, which for a user unit is the user's home directory. A leading
+    ``-`` (ignore-if-missing) is dropped; ``~`` and the ``%h`` specifier are
+    the home directory. Any other specifier or a relative path → ``None``.
+    """
+    matches = _WORKING_DIRECTORY_RE.findall(text)
+    value = matches[-1].strip() if matches else ""
+    if value.startswith("-"):
+        value = value[1:].strip()
+    if not value:
+        return str(home)
+    if value == "~":
+        return str(home)
+    value = value.replace("%h", str(home))
+    if "%" in value or not os.path.isabs(value):
+        return None
+    return value
 
 
 def _split_environment_tokens(line: str) -> List[str]:
@@ -645,8 +683,9 @@ def _classify_entrypoint(argv: List[str]) -> Optional[_EntryPoint]:
 def _probe_module(
     ep: _EntryPoint,
     pythonpath: str,
-    resolve_module: Callable[[str, str, str], Optional[bool]],
+    resolve_module: Callable[[str, str, str, Optional[str]], Optional[bool]],
     log: Any,
+    cwd: Optional[str] = None,
 ) -> Optional[bool]:
     """Return True (resolves), False (provably broken), or None (probe failed).
 
@@ -668,7 +707,7 @@ def _probe_module(
         )
         return None
     try:
-        verdict = resolve_module(ep.python, ep.module, pythonpath)
+        verdict = resolve_module(ep.python, ep.module, pythonpath, cwd)
     except Exception as exc:  # noqa: BLE001 — probe error → leave alone
         _log(
             log, "warning",
@@ -973,7 +1012,7 @@ def reconcile_stale_units(
     home: Optional[Path] = None,
     systemctl_available: Optional[Callable[[], bool]] = None,
     systemctl_runner: Optional[Callable[[Sequence[str]], tuple[int, str, str]]] = None,
-    resolve_module: Optional[Callable[[str, str, str], Optional[bool]]] = None,
+    resolve_module: Optional[Callable[[str, str, str, Optional[str]], Optional[bool]]] = None,
     log: Any = None,
 ) -> ReconcileResult:
     """Reconcile stale systemd user units referencing ``install_root``.
@@ -1044,6 +1083,7 @@ def reconcile_stale_units(
                 resolver=resolver,
                 deferral_report=deferral_report,
                 log=log,
+                home=home_dir,
             )
         except Exception as exc:  # noqa: BLE001 — one unit must never break the pass
             _log(
@@ -1065,9 +1105,10 @@ def _reconcile_one(
     install_root: Path,
     backup_dir: Path,
     runner: Callable[[Sequence[str]], tuple[int, str, str]],
-    resolver: Callable[[str, str, str], Optional[bool]],
+    resolver: Callable[[str, str, str, Optional[str]], Optional[bool]],
     deferral_report: Any,
     log: Any,
+    home: Optional[Path] = None,
 ) -> UnitAction:
     """Reconcile a single unit file. Returns the decision taken.
 
@@ -1106,7 +1147,15 @@ def _reconcile_one(
 
     # Resolve the entrypoint.
     if ep.kind == "module":
-        verdict = _probe_module(ep, pythonpath, resolver, log)
+        # B5-L1: probe from the unit's own working directory (the place its
+        # ``-m`` import starts from); one we cannot determine → leave alone.
+        cwd = _parse_working_directory(text, home if home is not None else _resolve_home(None))
+        if cwd is None:
+            _log(log, "info",
+                 f"[vct] unit reconcile: {name} WorkingDirectory cannot be resolved "
+                 f"— leaving unit alone (cannot verify module {ep.module!r})")
+            return UnitAction(unit_name=name, acted=False, reason="probe_failed")
+        verdict = _probe_module(ep, pythonpath, resolver, log, cwd)
         if verdict is None:
             return UnitAction(unit_name=name, acted=False, reason="probe_failed")
         if verdict:

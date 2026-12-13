@@ -564,7 +564,7 @@ _USER_SECRET_PROJECT_ID_SHARED = "_user_shared_"
 _USER_SECRET_PROJECT_ID_GLOBAL = "_global_"
 _USER_SECRET_MODULE_ID = "user"
 
-# WP-Q item 3 (G6): the RL reranker paid-module id, keyed in ``module_ports``
+# WP-Q item 3 (G6): the RL reranker module id, keyed in ``module_ports``
 # for the per-project RL serving port projection (RL_SERVER_PORT / RL_SERVER_URL).
 _RL_RERANKER_MODULE_ID = "vct-rl-reranker"
 
@@ -1122,7 +1122,7 @@ def _resolve_dual_flags_cascade(
 
     Plan §F #25: NOTHING here consults ``module_installs`` or any
     module-enabled flag. ``dual_rl_log_enabled`` is addressed under module_id
-    ``vct-rl-reranker``, but the paid module gates RERANKING, never
+    ``vct-rl-reranker``, but the module gates RERANKING, never
     COLLECTION — a project without the module resolves identically.
     """
 

@@ -1362,7 +1362,7 @@ pub(crate) fn build_per_pull_authfile(
 }
 
 /// v0.2.46 V46-E (C1 follow-up): known GPU-variant suffixes used by the
-/// RL Reranker image (and every future paid module that ships a per-GPU
+/// RL Reranker image (and every other module that ships a per-GPU
 /// variant matrix). Order matters for suffix matching — longest match
 /// first wins, so `-cuda` is checked before any hypothetical `-cu`
 /// (none exists today; defensive in case a future module ships one).

@@ -124,7 +124,8 @@ the key.
 
 ## Per-paid-module keys
 
-Each paid module (RL Reranker, MAO, future agent packs) has its own
+Each paid module (MAO, future agent packs; the RL reranker is free and
+bundled since v0.2.106) has its own
 license key keyed by manifest `module_id`. Examples:
 
 | Module                 | module_id          | keychain username           |

@@ -285,7 +285,7 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 54,
-        description: "clear the per-project RL reranker port rows a global RL install left behind, once (v0.2.111). Until v0.2.48 each project ran its own RL container on a launcher-allocated module_ports row (module_id 'vct-rl-reranker'); v0.2.49's boot migration to ONE global container deleted the per-project install rows but not their ports, and nothing reads those for a global install (hub /config, finetune and dashboard all answer GLOBAL_RL_PORT). Deletes the vct-rl-reranker module_ports rows only when the GLOBAL vct-rl-reranker install row exists; a machine still on per-project installs keeps them, and every other module's ports, every install row, RL event and setting are untouched. The boot migration now deletes them as it migrates (module_service.rs). Plain DELETE — not self-transactional. LAUNCHER_DB_TABLE_SET_VERSION bumps 53->54 atomically with this migration.",
+        description: "clear the per-project RL reranker port rows a global RL install left behind, once (v0.2.111). Until v0.2.48 each project ran its own RL container on a launcher-allocated module_ports row (module_id 'vct-rl-reranker'); v0.2.49's boot migration to ONE global container deleted the per-project install rows but not their ports, and nothing reads those for a global install (hub /config, finetune and dashboard all answer GLOBAL_RL_PORT). Deletes the vct-rl-reranker module_ports rows only when the GLOBAL vct-rl-reranker install row exists and no per-project vct-rl-reranker install row is left; a machine with any per-project install row (alone or beside a global one) keeps them, and every other module's ports, every install row, RL event and setting are untouched. The boot migration now deletes them as it migrates (module_service.rs). Plain DELETE — not self-transactional. LAUNCHER_DB_TABLE_SET_VERSION bumps 53->54 atomically with this migration.",
         sql: include_str!("migrations/054_rl_per_project_ports_clear_once.sql"),
     },
 ];
@@ -3961,5 +3961,29 @@ mod tests {
         put_port(&conn, "p1", "vct-rl-reranker", 11738);
         apply(&conn).expect("apply v54");
         assert_eq!(ports(&conn), vec![("p1".into(), "vct-rl-reranker".into(), 11738)]);
+    }
+
+    /// Leave-alone (v0.2.111 B5-L2): a global install row BESIDE a
+    /// per-project one — the per-project container may still listen on its
+    /// port, so every RL port row stays, as the migration's comment says.
+    #[test]
+    fn migration_054_keeps_rl_ports_while_a_per_project_install_coexists() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_up_to(&conn, 53).expect("apply through v53");
+        for pid in ["p1", "p2"] {
+            seed_project_row_for_mig(&conn, pid);
+        }
+        put_install(&conn, "g", None, "vct-rl-reranker");
+        put_install(&conn, "i1", Some("p1"), "vct-rl-reranker");
+        put_port(&conn, "p1", "vct-rl-reranker", 11738);
+        put_port(&conn, "p2", "vct-rl-reranker", 11810);
+        apply(&conn).expect("apply v54");
+        assert_eq!(
+            ports(&conn),
+            vec![
+                ("p1".into(), "vct-rl-reranker".into(), 11738),
+                ("p2".into(), "vct-rl-reranker".into(), 11810),
+            ]
+        );
     }
 }

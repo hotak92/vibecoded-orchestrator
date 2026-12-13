@@ -100,9 +100,12 @@ def env(tmp_path):
 
 def _write_unit(unit_dir: Path, name: str, execstart: str,
                 environment: str | None = None,
-                std_append: str | None = None) -> Path:
+                std_append: str | None = None,
+                working_directory: str | None = None) -> Path:
     """Materialise a fake systemd unit file."""
     env_line = f"Environment={environment}\n" if environment else ""
+    if working_directory is not None:
+        env_line += f"WorkingDirectory={working_directory}\n"
     std_lines = ""
     if std_append is not None:
         std_lines = (
@@ -147,7 +150,7 @@ def _resolver(mapping):
     Unknown modules default to False (not importable) — the caller lists the
     modules it wants to resolve TRUE.
     """
-    def resolve(python, module, pythonpath):
+    def resolve(python, module, pythonpath, cwd=None):
         return bool(mapping.get(module, False))
     return resolve
 
@@ -1026,7 +1029,7 @@ def test_l2_injected_resolver_none_is_probe_failed_not_retire(force_linux, env):
     )
     systemctl = FakeSystemctl()
 
-    def resolver_returns_none(python, module, pythonpath):
+    def resolver_returns_none(python, module, pythonpath, cwd=None):
         return None  # probe could not run reliably
 
     result = reconcile_stale_units(
@@ -1062,7 +1065,7 @@ def test_l2_clean_missing_module_still_retired(force_linux, env):
         home=home,
         systemctl_available=lambda: True,
         systemctl_runner=systemctl,
-        resolve_module=lambda p, m, pp: False,  # clean provably-missing
+        resolve_module=lambda p, m, pp, cwd=None: False,  # clean provably-missing
         deferral_report=deferral,
         log=None,
     )
@@ -1630,3 +1633,106 @@ def test_v02111_legacy_rl_unit_retires_through_the_real_resolver(force_linux, en
     assert not unit.exists()
     [backup] = (install_root / RETIRED_UNITS_REL).glob("rl-server-vcodev.service.*.bak")
     assert backup.read_text(encoding="utf-8") == original
+
+
+# ---------------------------------------------------------------------------
+# v0.2.111 B5-L1: the module probe runs from the unit's WorkingDirectory.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("line,expected", [
+    (None, "HOME"),
+    ("", "HOME"),
+    ("~", "HOME"),
+    ("-/srv/app", "/srv/app"),
+    ("/srv/app", "/srv/app"),
+    ("%h/app", "HOME/app"),
+    ("relative/dir", None),
+    ("%t/app", None),
+])
+def test_v02111_working_directory_is_read_as_systemd_would(tmp_path, line, expected):
+    from vco_lib.unit_reconcile import _parse_working_directory
+
+    home = tmp_path / "home"
+    text = "[Service]\nExecStart=/x -m a\n" + (
+        f"WorkingDirectory={line}\n" if line is not None else "")
+    want = None if expected is None else expected.replace("HOME", str(home))
+    assert _parse_working_directory(text, home) == want
+
+
+def test_v02111_module_importable_only_from_working_directory_is_left_alone(
+        force_linux, env, tmp_path):
+    """Leave-alone, through the DEFAULT resolver: a dotted ``-m`` unit whose
+    package lives only in its ``WorkingDirectory=`` is importable for systemd
+    (``-m`` puts the cwd first on ``sys.path``). Before v0.2.111 the probe ran
+    from THIS process's cwd, read MISSING and retired a working unit."""
+    home, install_root, unit_dir = env
+    venv_bin = install_root / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    py = venv_bin / "python"
+    py.symlink_to(sys.executable)
+    workdir = tmp_path / "appdir"
+    pkg = workdir / "wdpkg_zzq"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "server.py").write_text("", encoding="utf-8")
+    unit = _write_unit(unit_dir, "wd.service", execstart=f"{py} -m wdpkg_zzq.server",
+                       working_directory=str(workdir))
+    original = unit.read_text(encoding="utf-8")
+    systemctl = FakeSystemctl(rc=0)
+    result = reconcile_stale_units(
+        install_root, home=home, systemctl_available=lambda: True,
+        systemctl_runner=systemctl,
+    )
+    [action] = result.actions
+    assert action.acted is False and action.reason == "module_resolves", action
+    assert systemctl.calls == []
+    assert unit.read_text(encoding="utf-8") == original
+
+
+def test_v02111_module_missing_from_working_directory_still_retires(
+        force_linux, env, tmp_path):
+    """Act, same shape: the WorkingDirectory exists but holds no such package
+    → a clean MISSING → retired (disabled + backed up)."""
+    home, install_root, unit_dir = env
+    venv_bin = install_root / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    py = venv_bin / "python"
+    py.symlink_to(sys.executable)
+    workdir = tmp_path / "appdir"
+    workdir.mkdir()
+    unit = _write_unit(unit_dir, "wd.service", execstart=f"{py} -m wdpkg_gone_zzq.server",
+                       working_directory=str(workdir))
+    systemctl = FakeSystemctl(rc=0)
+    result = reconcile_stale_units(
+        install_root, home=home, systemctl_available=lambda: True,
+        systemctl_runner=systemctl,
+    )
+    [action] = result.actions
+    assert action.acted is True, action
+    assert not unit.exists()
+
+
+def test_v02111_resolver_gets_the_unit_cwd_and_unresolvable_dir_leaves_alone(
+        force_linux, env):
+    """The injected resolver receives the unit's directory (home when unset);
+    a WorkingDirectory this code cannot resolve is a probe failure (leave
+    alone), never a retirement."""
+    home, install_root, unit_dir = env
+    py = _make_python(install_root)
+    seen = []
+
+    def resolver(python, module, pythonpath, cwd=None):
+        seen.append(cwd)
+        return False
+
+    _write_unit(unit_dir, "a.service", execstart=f"{py} -m gone_a")
+    _write_unit(unit_dir, "b.service", execstart=f"{py} -m gone_b",
+                working_directory="%t/run")
+    systemctl = FakeSystemctl(rc=0)
+    result = _reconcile(install_root, home, systemctl=systemctl, resolver=resolver)
+    by_name = {a.unit_name: a for a in result.actions}
+    assert seen == [str(home)]
+    assert by_name["a.service"].acted is True
+    assert by_name["b.service"].acted is False
+    assert by_name["b.service"].reason == "probe_failed"

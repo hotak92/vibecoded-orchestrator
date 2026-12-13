@@ -1530,8 +1530,8 @@ pub enum InstallMethod {
     /// Use an existing directory at `install_dir` (e.g. user-built locally).
     Local,
     /// Pull a container image from a private registry via a short-lived
-    /// signed pull-token. Introduced for paid Pro-tier modules (e.g.
-    /// vct-rl-reranker) where source-level distribution would expose the
+    /// signed pull-token. Introduced for paid modules (vct-rl-reranker used
+    /// it until v0.2.106) where source-level distribution would expose the
     /// model + code to anyone with the repo URL. Requires the manifest's
     /// `install.container` block (`image`, `tag_from_version`, `registry`,
     /// `pull_token_endpoint`).

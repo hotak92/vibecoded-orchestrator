@@ -11,7 +11,7 @@ that gate offline training of the RL retrieval reranker:
   2. n_emb_presence      — per-node entries with non-empty n_emb
   3. query_emb_presence  — retrieval events with non-empty query_emb
   4. cohort_uniformity   — dominance of the single largest cohort
-                            (project + embedding_model + embed_dim)
+                            (project + embedding_model + embedding_dim)
 
 Each metric is compared against the threshold in
 ``vco_lib.rl_trainability_thresholds``. Emits a PASS/FAIL verdict per
@@ -187,13 +187,20 @@ def _compute_metrics(conn: sqlite3.Connection) -> dict[str, float]:
         pass
 
     # 4. cohort_uniformity: dominance of the largest cohort.
+    # The cohort is read from the columns the hub fills from the writer's
+    # envelope (``Db::insert_rl_event`` in rl_events.rs, schema in migration
+    # 025): ``project_id`` (``project_name`` for a free-tier row the launcher
+    # never registered), ``embedding_model`` and ``embedding_dim`` (the length
+    # of the stored query vector). Until v0.2.111 this read ``$.project_name``
+    # and ``$.embed_dim`` out of payload_json — keys no writer emits — so the
+    # metric silently collapsed to "share of the largest embedding model".
     try:
         rows = conn.execute(
             """
             SELECT
-              json_extract(payload_json, '$.project_name')        AS project,
-              json_extract(payload_json, '$.embedding_model')     AS model,
-              json_extract(payload_json, '$.embed_dim')           AS dim,
+              COALESCE(project_id, project_name) AS project,
+              embedding_model                    AS model,
+              embedding_dim                      AS dim,
               COUNT(*) AS n
             FROM rl_events
             WHERE event_type=?

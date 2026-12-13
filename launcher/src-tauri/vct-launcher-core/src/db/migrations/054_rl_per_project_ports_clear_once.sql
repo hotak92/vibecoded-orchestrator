@@ -23,8 +23,11 @@
 -- ---------------
 -- Exactly the `module_ports` rows of `vct-rl-reranker` — written only by the
 -- launcher's own RL port allocation (module_ports is a launcher-written
--- table) — and only when the GLOBAL install row of `vct-rl-reranker` exists.
--- A machine that still runs per-project RL installs keeps every row.
+-- table) — and only when the GLOBAL install row of `vct-rl-reranker` exists
+-- AND no per-project install row of it is left. A machine that still has
+-- any per-project RL install row (on its own, or beside a global one the boot
+-- migration has not finished folding in) keeps every row: those ports may be
+-- the ones its containers listen on.
 --
 -- NOT TOUCHED: every other module's ports, every install row, every RL
 -- event, model and setting.
@@ -39,4 +42,8 @@ WHERE module_id = 'vct-rl-reranker'
   AND EXISTS (
       SELECT 1 FROM module_installs
       WHERE module_id = 'vct-rl-reranker' AND project_id IS NULL
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM module_installs
+      WHERE module_id = 'vct-rl-reranker' AND project_id IS NOT NULL
   );

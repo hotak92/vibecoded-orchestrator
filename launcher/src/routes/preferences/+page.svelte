@@ -3629,11 +3629,11 @@
           <h2 class="pr-section-title" id="pr-rl-data-title">Local data collection</h2>
           <p class="pr-plain">What VCO records on this computer about searches, to rank results better.</p>
           <p class="pr-onboarding-hint">
-            The orchestrator collects retrieval-time embedding data for the optional
-            RL reranker (a paid module that learns to surface the nodes you actually
-            cite). On the free tier this data is collected <strong>locally only</strong>,
-            so if you later upgrade to Pro the model can be trained on your history.
-            Nothing leaves your machine unless you also opt in to uploads (separate toggle).
+            The orchestrator collects retrieval-time embedding data for the RL
+            reranker (bundled with VCO and free; it learns to surface the nodes you
+            actually cite). The data is collected <strong>locally only</strong>, so the
+            reranker can be trained on your own history. Nothing leaves your machine
+            unless you also opt in to uploads (separate toggle).
           </p>
           <p class="pr-onboarding-hint">
             <strong>What is collected</strong>: KG search queries, the embeddings used

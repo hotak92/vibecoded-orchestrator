@@ -111,7 +111,11 @@ def test_fresh_project_gets_scaffold_and_block(tmp_path: Path) -> None:
     text = (folder / ".env").read_text(encoding="utf-8")
     assert text.startswith("# vibecoded-orchestrator per-project .env\n")
     assert "# OPENAI_API_KEY=\n" in text and "# GITHUB_TOKEN=\n" in text
-    assert f"# RL_PROJECT_ROOT={folder}\n" in text
+    # v0.2.111 (B5-M1): no retired per-project RL server pin is suggested —
+    # uncommenting one produced exactly the stale pin the doctor reports.
+    for retired in ("RL_SERVER_URL", "RL_SERVER_PORT", "RL_PROJECT_ROOT", "Pro tier", ":8090"):
+        assert retired not in text, retired
+    assert "vct-rl-reranker" in text
     assert "VIBECODED_TELEMETRY" not in text and "# VCT_TELEMETRY=off\n" in text
     block = text[text.index(ENV_TEMPLATE_BEGIN):]
     assert block.rstrip().endswith(ENV_TEMPLATE_END)

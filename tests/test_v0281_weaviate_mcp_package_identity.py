@@ -245,7 +245,7 @@ def test_package_import_path_is_unaffected_and_bootstrap_is_noop():
 
 
 def test_bare_script_reconciles_repo_root_package_key_to_main():
-    """FN-4: the paid-tier rl_client imports the server via its REPO-ROOT
+    """FN-4: the rl_client imports the server via its REPO-ROOT
     package path (``from claude_mcp_servers.weaviate_mcp.server import …``,
     ``from claude_mcp_servers.weaviate_mcp import server``). After a
     bare-script load, ``sys.modules['claude_mcp_servers.weaviate_mcp.server']``

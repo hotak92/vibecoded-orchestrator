@@ -53,10 +53,71 @@ def test_constants_present_and_sane():
     }
 
 
-# ─── Synthetic launcher.db ─────────────────────────────────────────────
+# ─── Synthetic launcher.db, written the way the hub writes it ─────────
+#
+# v0.2.111 (B3-M1): every event below is produced by the REAL telemetry writer
+# (``RLTelemetryWriter``, hub POST stubbed) and stored the way the hub stores
+# it — the ``rl_events`` schema of migration 025 and the column mapping of
+# ``Db::insert_rl_event`` (rl_events.rs). The old fixture hand-wrote payloads
+# with ``project_name`` / ``embed_dim`` keys no writer emits, so the checker's
+# cohort query read those wrong keys and the test could not notice.
+
+MIGRATION_025 = (
+    REPO_ROOT / "launcher" / "src-tauri" / "vct-launcher-core" / "src" / "db"
+    / "migrations" / "025_rl_events.sql"
+)
+
+
+def _create_rl_events(conn: sqlite3.Connection) -> None:
+    """The real ``rl_events`` table (migration 025; later migrations only add
+    columns the checker does not read)."""
+    conn.executescript(MIGRATION_025.read_text(encoding="utf-8"))
+
+
+def _store_like_the_hub(conn: sqlite3.Connection, envelopes: list[dict]) -> None:
+    """Insert writer envelopes with the column mapping of ``insert_rl_event``."""
+    conn.executemany(
+        "INSERT INTO rl_events (event_type, schema_version, ts, project_id, project_name, "
+        "task_id, task_type, embedding_source, embedding_dim, embedding_model, payload_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                e["event_type"], e["schema_version"], e["ts_ms"], e["project_id"],
+                e["project_name"], e["task_id"], e["task_type"], e["embedding_source"],
+                e["embedding_dim"], e["embedding_model"], e["payload_json"],
+            )
+            for e in envelopes
+        ],
+    )
+
+
+def _real_writer(monkeypatch, posted: list[dict], *, project: str, dim: int,
+                 model: str = "qwen3-embedding:0.6b", project_id: str | None = None):
+    """A real ``RLTelemetryWriter`` whose hub POST appends to ``posted``."""
+    from claude_mcp_servers.rl_client import telemetry_writer as tw
+
+    monkeypatch.delenv(tw._LOCAL_OPT_OUT_ENV, raising=False)
+    monkeypatch.delenv(tw._LOCAL_OPT_OUT_ENV_GLOBAL, raising=False)
+
+    def _post(envelope, timeout: float = 2.0) -> bool:
+        posted.append(envelope)
+        return True
+
+    writer = tw.RLTelemetryWriter(
+        project=project,
+        project_id=project_id,
+        embedding_source="qwen3",
+        embedding_dim=dim,
+        embedding_model=model,
+        hub_post_fn=_post,
+    )
+    # Retention housekeeping talks to the hub; not what these tests are about.
+    monkeypatch.setattr(writer, "_maybe_prune_rl_events", lambda: None)
+    return writer
 
 
 def _make_synthetic_db(
+    monkeypatch,
     path: Path,
     retrievals: int,
     paired: int,
@@ -67,74 +128,49 @@ def _make_synthetic_db(
 ) -> None:
     """Materialize a launcher.db with the requested metric values.
 
-    Keeps the schema minimal — just enough rl_events to make the
-    script's four queries return the requested ratios.
+    ``paired`` retrievals get the writer's ``citation`` event for the same
+    task; each retrieval shows ``n_emb_total / retrievals`` nodes, the first
+    ``n_emb_present`` of which carry a node vector; the first
+    ``query_emb_present`` retrievals carry a query vector. A
+    ``cohort_uniformity`` share of the retrievals comes from the dominant
+    cohort, the rest from a second project (same model and dim) — a cohort
+    that differs only in the project, which is what the checker must see.
     """
-    conn = sqlite3.connect(path)
-    conn.execute(
-        """
-        CREATE TABLE rl_events (
-          id INTEGER PRIMARY KEY,
-          event_type TEXT NOT NULL,
-          task_id TEXT NOT NULL,
-          payload_json TEXT NOT NULL,
-          created_at INTEGER NOT NULL
-        )
-        """
-    )
-
-    # Build retrievals + matching citations in a coordinated way: `paired` of
-    # the retrievals get a citation event with the same task_id — the event
-    # the telemetry writer emits (v0.2.111; the checker used to look for an
-    # `answer` event no writer emits, and read 0% on every real corpus).
-    # Each retrieval carries `nodes_per_retrieval = n_emb_total / retrievals`
-    # nodes; we distribute `n_emb_present` of them with `n_emb`.
+    posted: list[dict] = []
+    dominant = _real_writer(monkeypatch, posted, project="proj-a", dim=3)
+    other = _real_writer(monkeypatch, posted, project="proj-b", dim=3)
     nodes_per_retrieval = max(1, n_emb_total // max(1, retrievals))
-
-    # Cohort distribution: `cohort_uniformity` fraction in the dominant
-    # cohort, rest split across one other cohort. Pick whole counts.
-    dominant_count = int(retrievals * cohort_uniformity)
+    dominant_count = int(round(retrievals * cohort_uniformity))
 
     nodes_placed = 0
     embs_placed = 0
-    rows: list[tuple[str, str, str, int]] = []
     for i in range(retrievals):
+        writer = dominant if i < dominant_count else other
         task_id = f"task_{i}"
-        cohort_dim = 1024 if i < dominant_count else 2048
-        cohort_model = "qwen3" if i < dominant_count else "codesage"
-        cohort_project = "vco_dev"  # constant project for simplicity
-
-        # Per-node array: place n_emb on the first nodes only until exhausted.
         nodes = []
         for _ in range(nodes_per_retrieval):
-            node: dict[str, object] = {"title": f"n_{nodes_placed}"}
+            node: dict[str, object] = {"title": f"n_{nodes_placed}", "score": 0.5}
             if embs_placed < n_emb_present and nodes_placed < n_emb_total:
-                node["n_emb"] = [0.1, 0.2, 0.3]  # non-empty
+                node["emb"] = [0.1, 0.2, 0.3]
                 embs_placed += 1
             nodes.append(node)
             nodes_placed += 1
-
-        payload: dict[str, object] = {
-            "task_id": task_id,
-            "project_name": cohort_project,
-            "embedding_model": cohort_model,
-            "embed_dim": cohort_dim,
-            "nodes": nodes,
-        }
-        if i < query_emb_present:
-            payload["query_emb"] = [0.5, 0.5, 0.5]
-
-        rows.append(("retrieval", task_id, json.dumps(payload), i * 1000))
-
+        writer.log_retrieval(
+            task_id=task_id,
+            task_type="kg_search",
+            query=f"query {i}",
+            query_emb=[0.5, 0.5, 0.5] if i < query_emb_present else None,
+            nodes=nodes,
+        )
         if i < paired:
-            cit_payload = {"task_id": task_id, "citations": {"n_0": True}}
-            rows.append(("citation", task_id, json.dumps(cit_payload), i * 1000 + 500))
+            writer.log_citations(
+                task_id=task_id, task_type="kg_search",
+                citations={nodes[0]["title"]: True},
+            )
 
-    conn.executemany(
-        "INSERT INTO rl_events (event_type, task_id, payload_json, created_at) "
-        "VALUES (?, ?, ?, ?)",
-        rows,
-    )
+    conn = sqlite3.connect(path)
+    _create_rl_events(conn)
+    _store_like_the_hub(conn, posted)
     conn.commit()
     conn.close()
 
@@ -158,10 +194,11 @@ def _run_script(db_path: Path) -> tuple[int, dict]:
     return result.returncode, parsed
 
 
-def test_script_verdict_passing_corpus(tmp_path):
+def test_script_verdict_passing_corpus(tmp_path, monkeypatch):
     """A clean corpus (all metrics above threshold) → exit 0 + TRAINABLE."""
     db = tmp_path / "launcher.db"
     _make_synthetic_db(
+        monkeypatch,
         db,
         retrievals=100,
         paired=50,            # 50% pairing → above 30% threshold
@@ -175,12 +212,15 @@ def test_script_verdict_passing_corpus(tmp_path):
     assert code == 0, f"expected exit 0, got {code}: {verdict}"
     assert verdict["verdict"] == "TRAINABLE"
     assert all(m["passed"] for m in verdict["metrics"].values())
+    # The 3% from the second project are a second cohort (B3-M1).
+    assert verdict["metrics"]["cohort_uniformity"]["observed"] == pytest.approx(0.97)
 
 
-def test_script_verdict_failing_corpus(tmp_path):
+def test_script_verdict_failing_corpus(tmp_path, monkeypatch):
     """A v0.2.51-shaped corpus (low pair rate + low n_emb) → exit 1."""
     db = tmp_path / "launcher.db"
     _make_synthetic_db(
+        monkeypatch,
         db,
         retrievals=100,
         paired=1,             # 1% — far below 30%
@@ -200,40 +240,34 @@ def test_script_verdict_failing_corpus(tmp_path):
     assert verdict["metrics"]["cohort_uniformity"]["passed"] is True
 
 
-def test_nemb_presence_counts_the_emb_field_post_dedup(tmp_path):
+def test_nemb_presence_counts_the_emb_field_post_dedup(tmp_path, monkeypatch):
     """v0.2.73 n_emb payload-dedup: the written node vector moved from a
     duplicate `emb`+`n_emb` pair to a single canonical `emb` (the field the
-    offline trainer reads). The `n_emb_presence` metric must count `emb` (with
-    `n_emb` as a legacy fallback) — else a fully-trainable post-dedup corpus
-    would falsely read 0% and block training."""
+    offline trainer reads). The `n_emb_presence` metric must count `emb` —
+    else a fully-trainable post-dedup corpus would falsely read 0% and block
+    training. The events come from the real writer, which writes `emb` only."""
+    posted: list[dict] = []
+    writer = _real_writer(monkeypatch, posted, project="demo_project", dim=3)
+    for i in range(10):
+        writer.log_retrieval(
+            task_id=f"t{i}", task_type="kg_search", query="q",
+            query_emb=[0.5, 0.5, 0.5],
+            nodes=[{"title": f"n{i}", "score": 0.5, "emb": [0.1, 0.2, 0.3]}],
+        )
+        writer.log_citations(task_id=f"t{i}", task_type="kg_search", citations={f"n{i}": True})
+    retrieval_payloads = [json.loads(e["payload_json"]) for e in posted
+                          if e["event_type"] == "retrieval"]
+    assert all("n_emb" not in n and "emb" in n
+               for p in retrieval_payloads for n in p["nodes"]), retrieval_payloads
+
     db = tmp_path / "launcher.db"
     conn = sqlite3.connect(db)
-    conn.execute(
-        "CREATE TABLE rl_events (id INTEGER PRIMARY KEY, event_type TEXT, "
-        "task_id TEXT, payload_json TEXT, created_at INTEGER)"
-    )
-    rows = []
-    for i in range(10):
-        # New post-dedup shape: vector under `emb` only, NO `n_emb`.
-        payload = {
-            "task_id": f"t{i}",
-            "project_name": "demo_project",
-            "embedding_model": "qwen3",
-            "embed_dim": 1024,
-            "query_emb": [0.5, 0.5, 0.5],
-            "nodes": [{"title": f"n{i}", "emb": [0.1, 0.2, 0.3]}],
-        }
-        rows.append(("retrieval", f"t{i}", json.dumps(payload), i * 1000))
-        rows.append(("citation", f"t{i}", json.dumps({"task_id": f"t{i}"}), i * 1000 + 500))
-    conn.executemany(
-        "INSERT INTO rl_events (event_type, task_id, payload_json, created_at) "
-        "VALUES (?, ?, ?, ?)",
-        rows,
-    )
+    _create_rl_events(conn)
+    _store_like_the_hub(conn, posted)
     conn.commit()
     conn.close()
 
-    code, verdict = _run_script(db)
+    _code, verdict = _run_script(db)
     # 100% of nodes carry the vector under `emb` → presence must be 1.0.
     assert verdict["metrics"]["n_emb_presence"]["observed"] == pytest.approx(1.0)
     assert verdict["metrics"]["n_emb_presence"]["passed"] is True
@@ -243,30 +277,11 @@ def test_pairs_what_the_telemetry_writer_actually_writes(tmp_path, monkeypatch):
     """v0.2.111: the checker pairs on the envelopes the REAL writer posts.
 
     The writer's retrieval and citation envelopes for one task are stored the
-    way the hub stores them (``event_type`` + ``task_id`` columns + the
-    verbatim ``payload_json``); the checker must see that task as paired.
-    Before the fix it looked for an ``answer`` event and read 0%.
+    way the hub stores them; the checker must see that task as paired. Before
+    the fix it looked for an ``answer`` event and read 0%.
     """
-    from claude_mcp_servers.rl_client import telemetry_writer as tw
-    from claude_mcp_servers.rl_client.telemetry_writer import RLTelemetryWriter
-
-    monkeypatch.delenv(tw._LOCAL_OPT_OUT_ENV, raising=False)
-    monkeypatch.delenv(tw._LOCAL_OPT_OUT_ENV_GLOBAL, raising=False)
     posted: list[dict] = []
-
-    def _post(envelope, timeout: float = 2.0) -> bool:
-        posted.append(envelope)
-        return True
-
-    writer = RLTelemetryWriter(
-        project="sample-project",
-        embedding_source="qwen3",
-        embedding_dim=3,
-        embedding_model="qwen3-embedding:0.6b",
-        hub_post_fn=_post,
-    )
-    # Retention housekeeping talks to the hub; not what this test is about.
-    monkeypatch.setattr(writer, "_maybe_prune_rl_events", lambda: None)
+    writer = _real_writer(monkeypatch, posted, project="sample-project", dim=3)
     writer.log_retrieval(
         task_id="t-real",
         task_type="kg_search",
@@ -279,19 +294,46 @@ def test_pairs_what_the_telemetry_writer_actually_writes(tmp_path, monkeypatch):
 
     db = tmp_path / "launcher.db"
     conn = sqlite3.connect(db)
-    conn.execute(
-        "CREATE TABLE rl_events (id INTEGER PRIMARY KEY, event_type TEXT NOT NULL, "
-        "task_id TEXT NOT NULL, payload_json TEXT NOT NULL)"
-    )
-    conn.executemany(
-        "INSERT INTO rl_events (event_type, task_id, payload_json) VALUES (?, ?, ?)",
-        [(e["event_type"], e["task_id"], e["payload_json"]) for e in posted],
-    )
+    _create_rl_events(conn)
+    _store_like_the_hub(conn, posted)
     conn.commit()
     conn.close()
 
     _code, verdict = _run_script(db)
     assert verdict["metrics"]["citation_pair_rate"]["observed"] == pytest.approx(1.0), verdict
+
+
+def test_cohort_is_project_model_and_dim_as_the_writer_records_them(tmp_path, monkeypatch):
+    """v0.2.111 B3-M1: a cohort is (project, embedding model, embedding dim),
+    read where the hub stores the writer's values. Ten real retrievals: six in
+    proj-a at dim 3, two in proj-b at dim 3 (differs only in the project) and
+    two in proj-a at dim 4 (differs only in the dim) → the largest cohort holds
+    60%. Before the fix the checker grouped on ``$.project_name`` /
+    ``$.embed_dim`` (keys no writer emits), saw one cohort and reported 100%.
+    """
+    posted: list[dict] = []
+    a3 = _real_writer(monkeypatch, posted, project="proj-a", project_id="pid-a", dim=3)
+    b3 = _real_writer(monkeypatch, posted, project="proj-b", project_id="pid-b", dim=3)
+    a4 = _real_writer(monkeypatch, posted, project="proj-a", project_id="pid-a", dim=4)
+    plan = [(a3, 3)] * 6 + [(b3, 3)] * 2 + [(a4, 4)] * 2
+    for i, (writer, dim) in enumerate(plan):
+        writer.log_retrieval(
+            task_id=f"t{i}", task_type="kg_search", query="q",
+            query_emb=[0.5] * dim,
+            nodes=[{"title": f"n{i}", "score": 0.5, "emb": [0.1] * dim}],
+        )
+
+    db = tmp_path / "launcher.db"
+    conn = sqlite3.connect(db)
+    _create_rl_events(conn)
+    _store_like_the_hub(conn, posted)
+    conn.commit()
+    conn.close()
+
+    _code, verdict = _run_script(db)
+    cohort = verdict["metrics"]["cohort_uniformity"]
+    assert cohort["observed"] == pytest.approx(0.6), verdict
+    assert cohort["passed"] is False
 
 
 def test_script_handles_missing_db(tmp_path):
@@ -304,10 +346,11 @@ def test_script_handles_missing_db(tmp_path):
         assert "not found" in verdict["error"].lower() or "open" in verdict["error"].lower()
 
 
-def test_script_handles_empty_corpus(tmp_path):
+def test_script_handles_empty_corpus(tmp_path, monkeypatch):
     """Empty rl_events table → all metrics 0.0 → FAIL across the board."""
     db = tmp_path / "launcher.db"
     _make_synthetic_db(
+        monkeypatch,
         db,
         retrievals=0,
         paired=0,

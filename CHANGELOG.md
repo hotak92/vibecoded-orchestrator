@@ -73,9 +73,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Old RL services are retired or named.** The update's stale-unit cleanup now recognises a unit that
   runs a dotted Python module whose package is gone (the old `-m rl_server.rl_server` RL units
   read as "could not check" and were never retired); such a unit is disabled and its file backed up,
-  never deleted. `vco doctor` lists every login-time service that runs an RL server (systemd user
-  units, LaunchAgents, Scheduled Tasks) with the commands to stop and disable it; it stops nothing
-  itself.
+  never deleted; the check imports the module from the unit's own `WorkingDirectory` (or the home
+  folder systemd uses without one), so a package that lives only there is not mistaken for missing.
+  `vco doctor` lists every login-time service (systemd user units, LaunchAgents, Scheduled Tasks)
+  that runs one of VCO's own pre-container RL servers, with the commands to stop and disable it; a
+  service that merely runs something else named `rl_server` is described with no command, since VCO
+  did not create it. The doctor stops nothing itself.
 - **RL training data from before the bundled container is kept.** The Preferences action "Clear local
   cache" deleted the `rl_events*.jsonl` files of the older corpus in your user Claude folder, the only
   copy of those events; it now clears VCO's own local folder (`~/.vct/retrieval_rl_data`) and never
@@ -83,20 +86,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   into the launcher database (not run automatically: it needs the hub running and can take hours).
 - **Leftover RL ports are removed from the launcher database.** Machines that moved from per-project
   RL containers to the global one kept a port row per project that named no container; a one-time
-  database migration removes them (only when the global RL install exists), and the move itself now
+  database migration removes them (only when the global RL install exists and no per-project RL
+  install is left), and the move itself now
   removes them too. `vco doctor` also names launcher MCP rows whose bundled server runs an
   interpreter outside this install.
 - **A bare `python -m rl_reranker.rl_server` listens on 11450**, the RL port everything else uses
   (it defaulted to 11438, the old per-project server's port). Stale "paid" / "Pro tier" wording about
-  the RL reranker is gone from the code, the Preferences page and the shipped knowledge, and the
-  unused `RL_SERVER_URL` constant (default `11439`) is removed from the MCP server.
+  the RL reranker is gone from the code, the docs, the Preferences page (its retrieval-data hint
+  still offered an upgrade to Pro), the licence manager and the shipped knowledge, and the unused
+  `RL_SERVER_URL` constant (default `11439`) is removed from the MCP server. A new project's `.env`
+  no longer carries the commented "RL retrieval module (Pro tier)" lines (`RL_SERVER_URL` on port
+  8090, `RL_PROJECT_ROOT`): uncommenting them created exactly the stale setting `vco doctor` reports.
 - **A failed module install is written to the log.** A failed image build or container start used to
   show only a toast; the launcher log now records the module, the failing step and the error (for a
   build, the engine's exit code and the end of its error output).
 - **The RL corpus check reads the events that are actually written.** `scripts/trainability_check.py`
   looked for an `answer` event no writer emits and so reported 0% paired queries on every real corpus;
-  it now pairs each retrieval with its `citation` event. The event names have one home
-  (`vco_lib/rl_event_types.py`) shared by the writer, the trainers and the checker.
+  it now pairs each retrieval with its `citation` event. Its cohort check grouped on `project_name` /
+  `embed_dim` fields no event carries, so it measured only the share of the largest embedding model;
+  it now groups on the project, embedding model and embedding dimension the launcher database stores
+  for each event. The event names have one home (`vco_lib/rl_event_types.py`) shared by the writer,
+  the trainers and the checker, and the checker's tests feed it events produced by the real writer.
 - **`rl_doctor` says why reranking is off.** It now tells apart a port nothing answers on (naming the
   URL and the setting that chose it), a container in another embedding space (a `legacy` one was
   started without a profile) and a container that answers correctly but has no trained model yet.

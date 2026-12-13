@@ -25,9 +25,10 @@ delete or rewrite on its own:
 * **service units** that run an RL server (systemd user units on Linux,
   LaunchAgents on macOS, Scheduled Tasks on Windows). A unit an older VCO
   created whose entrypoint is gone is retired by the update's
-  ``vco_lib.unit_reconcile`` (backup-move, never delete). Every RL-server
-  unit still present is NAMED here with the stop/disable commands; nothing is
-  stopped.
+  ``vco_lib.unit_reconcile`` (backup-move, never delete). A unit positively
+  identified as a legacy VCO RL server is NAMED here with the stop/disable
+  commands; any other unit that runs something called ``rl_server`` is only
+  described. Nothing is stopped.
 * **the legacy corpus** under ``vco_lib.paths.legacy_claude_rl_data_dir`` —
   RL events (JSONL) and model checkpoints (``.pt``) from that era. It is
   kept byte-identical; the update does not import it (see
@@ -68,6 +69,19 @@ HEALTH_TIMEOUT_S = 1.5
 _RL_SERVER_CMD = re.compile(
     r"(?:-m\s+(?:\S+\.)?rl_server(?:\.\w+)*(?=$|\s))"
     r"|(?:(?:^|[\s/\\\"'])rl_server\.py(?=$|[\s\"']))"
+)
+
+#: The module paths VCO's own pre-container RL servers ran as on the host
+#: (``rl-server-<project>`` units: ``-m rl_server.rl_server``; the earlier
+#: orchestrator-era ``-m orchestrator.context.rl_server``; the in-repo module
+#: run outside its container). A unit running one of these is POSITIVELY a
+#: legacy VCO RL server; a unit merely running "something called rl_server"
+#: (any reinforcement-learning project may) is not, and is never handed a
+#: stop/disable command (v0.2.111 B5-M2). VCO's current reranker is the
+#: ``vct-rl-reranker`` container, which no login-time unit runs.
+_VCO_LEGACY_RL_MODULE = re.compile(
+    r"-m\s+(?:rl_server\.rl_server|orchestrator\.context\.rl_server"
+    r"|claude_mcp_servers\.rl_reranker\.rl_server)(?=$|\s)"
 )
 
 #: MCP names VCO ships (the launcher's ``BUNDLED_MCP_NAMES`` family): a row
@@ -295,7 +309,17 @@ class RLUnit:
     #: The command references this VCO install (an older VCO wrote it).
     vco_root: bool = False
 
+    @property
+    def vco_legacy(self) -> bool:
+        """Positively a legacy VCO RL server: it references this install or
+        runs one of VCO's own pre-container RL server modules."""
+        return self.vco_root or is_vco_legacy_rl_command(self.command)
+
     def stop_commands(self) -> list[str]:
+        """The stop/disable commands — only for a unit positively identified
+        as a legacy VCO RL server (:attr:`vco_legacy`); none otherwise."""
+        if not self.vco_legacy:
+            return []
         if self.kind == "systemd":
             return [f"systemctl --user cat {self.name}",
                     f"systemctl --user disable --now {self.name}"]
@@ -307,6 +331,12 @@ class RLUnit:
 def runs_rl_server(command: str) -> bool:
     """Does a service command start an RL server process?"""
     return bool(_RL_SERVER_CMD.search(command or ""))
+
+
+def is_vco_legacy_rl_command(command: str) -> bool:
+    """Does a service command run one of VCO's own pre-container RL server
+    modules (:data:`_VCO_LEGACY_RL_MODULE`)?"""
+    return bool(_VCO_LEGACY_RL_MODULE.search(command or ""))
 
 
 def _systemd_units(home: Path, install_root: Path) -> list[RLUnit]:
@@ -395,29 +425,52 @@ def find_rl_units(*, home: Optional[Path] = None, install_root: Optional[Path] =
 
 
 def probe_units(folder: Path, res: Any, ctx: dict) -> list:
-    """Doctor probe ``rl_server_units``: names each RL-server service with its
-    stop/disable commands. Never acts. Nothing found → no finding."""
+    """Doctor probe ``rl_server_units``. Never acts. Nothing found → no finding.
+
+    A unit positively identified as a legacy VCO RL server
+    (:attr:`RLUnit.vco_legacy`) is a problem, named with its stop/disable
+    commands. A unit that only runs something NAMED ``rl_server`` is described
+    (status ok, no command): VCO did not create it and cannot confirm it is a
+    leftover, so it prints nothing that would stop it (v0.2.111 B5-M2)."""
     from vco_lib import doctor as d  # noqa: PLC0415
 
     units = res.resolve_rl_units()
     if not units:
         return []
-    lines: list[str] = []
-    for u in units:
-        origin = ("an older VCO's per-project RL server; the update retires it "
-                  "(disabled, unit file backed up) once its entrypoint is gone"
-                  if u.vco_root else "not created by VCO")
-        lines.append(f"# {u.name} ({origin}): {u.command}")
-        lines.extend(u.stop_commands())
-    return [d.Finding(
-        probe="rl_server_units", status=d.STATUS_PROBLEM,
-        summary=(f"{len(units)} login-time service(s) run an RL server outside the VCO RL "
-                 "container (VCO's reranker is the vct-rl-reranker container; nothing "
-                 "uses these): " + ", ".join(u.name for u in units)),
-        fix=d.FIX_DEFER, command="\n".join(lines),
-        detail={"units": [{"kind": u.kind, "name": u.name, "command": u.command,
-                           "path": u.path, "vco_root": u.vco_root} for u in units]},
-    )]
+
+    def _detail(us: list) -> dict:
+        return {"units": [{"kind": u.kind, "name": u.name, "command": u.command,
+                           "path": u.path, "vco_root": u.vco_root,
+                           "vco_legacy": u.vco_legacy} for u in us]}
+
+    ours = [u for u in units if u.vco_legacy]
+    others = [u for u in units if not u.vco_legacy]
+    out: list = []
+    if ours:
+        lines: list[str] = []
+        for u in ours:
+            origin = ("an older VCO's per-project RL server; the update retires it "
+                      "(disabled, unit file backed up) once its entrypoint is gone"
+                      if u.vco_root else
+                      "a pre-container VCO RL server module, from another checkout")
+            lines.append(f"# {u.name} ({origin}): {u.command}")
+            lines.extend(u.stop_commands())
+        out.append(d.Finding(
+            probe="rl_server_units", status=d.STATUS_PROBLEM,
+            summary=(f"{len(ours)} login-time service(s) run a pre-container VCO RL "
+                     "server (VCO's reranker is the vct-rl-reranker container; nothing "
+                     "uses these): " + ", ".join(u.name for u in ours)),
+            fix=d.FIX_DEFER, command="\n".join(lines), detail=_detail(ours),
+        ))
+    if others:
+        out.append(d.Finding(
+            probe="rl_server_units", status=d.STATUS_OK,
+            summary=(f"{len(others)} login-time service(s) run a program named rl_server "
+                     "that VCO did not create and does not use (left alone): "
+                     + "; ".join(f"{u.name}: {u.command}" for u in others)),
+            detail=_detail(others),
+        ))
+    return out
 
 
 # ---------------------------------------------------------------------------

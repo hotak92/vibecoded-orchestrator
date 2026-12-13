@@ -165,8 +165,52 @@ def test_rl_server_units_are_named_with_their_commands_and_left_alone(tmp_path):
     [finding] = _run(res, tmp_path, "rl_server_units")
     assert finding.is_problem and finding.condition_id == ""
     assert "systemctl --user disable --now rl-server-claude.service" in finding.command
-    assert "not created by VCO" in finding.command
+    assert "systemctl --user disable --now rl-server-vcodev.service" in finding.command
+    assert "pre-container VCO RL server module" in finding.command
     assert all(p.read_bytes() == b for p, b in before.items())
+
+
+@pytest.mark.parametrize("execstart", [
+    "/opt/lab/.venv/bin/python -m mylab.rl_server --port 9000",
+    "/usr/bin/python3 /opt/lab/rl_server.py",
+    "/usr/bin/python3 -m rl_server",
+])
+def test_unit_not_identified_as_vco_is_described_without_a_stop_command(tmp_path, execstart):
+    """v0.2.111 B5-M2 leave-alone: ``rl_server`` is a generic name. A unit VCO
+    cannot positively identify as one of its own legacy RL servers (not under
+    this install, not one of VCO's RL server modules) is described only — no
+    systemctl / launchctl / schtasks command is printed for it."""
+    home = tmp_path / "home"
+    root = tmp_path / "vco"
+    path = _unit(home, "lab-rl.service", execstart)
+    before = path.read_bytes()
+    units = rl_legacy.find_rl_units(home=home, install_root=root, platform="linux")
+    assert [(u.name, u.vco_legacy) for u in units] == [("lab-rl.service", False)]
+    assert units[0].stop_commands() == []
+    [finding] = _run(doctor.DoctorResolvers(rl_units=lambda: units), tmp_path, "rl_server_units")
+    assert not finding.is_problem
+    assert finding.command == ""
+    assert "systemctl" not in finding.summary and "disable" not in finding.summary
+    assert "lab-rl.service" in finding.summary and "left alone" in finding.summary
+    assert path.read_bytes() == before
+
+
+def test_mixed_units_only_the_vco_one_gets_commands(tmp_path):
+    """Act + leave-alone in one run: the legacy VCO unit is a problem with
+    its commands; the foreign one is a separate, command-free note."""
+    home = tmp_path / "home"
+    root = tmp_path / "vco"
+    _unit(home, "rl-server-vcodev.service",
+          f"{root}/.venv/bin/python -m rl_server.rl_server --port 11442")
+    _unit(home, "lab-rl.service", "/opt/lab/.venv/bin/python -m mylab.rl_server")
+    units = rl_legacy.find_rl_units(home=home, install_root=root, platform="linux")
+    findings = _run(doctor.DoctorResolvers(rl_units=lambda: units), tmp_path, "rl_server_units")
+    problem = [f for f in findings if f.is_problem]
+    note = [f for f in findings if not f.is_problem]
+    assert len(problem) == 1 and len(note) == 1
+    assert "disable --now rl-server-vcodev.service" in problem[0].command
+    assert "lab-rl.service" not in problem[0].command
+    assert note[0].command == "" and "lab-rl.service" in note[0].summary
 
 
 def test_no_rl_unit_no_finding(tmp_path):

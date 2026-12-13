@@ -854,7 +854,7 @@ impl Db {
         // NOTE (plan §F #25 — telemetry collection is module-independent):
         // `DualFlag::RlLog` addresses a `module_settings` row under module_id
         // `vct-rl-reranker`, but NOTHING here consults `module_installs` or
-        // any enabled-flag. The paid module gates RERANKING, never
+        // any enabled-flag. The module gates RERANKING, never
         // COLLECTION — a project with the module absent resolves the log
         // flag exactly the same way. Do not add a module-presence check.
         let read = |flag: DualFlag| -> (Option<bool>, bool, bool) {
@@ -2284,7 +2284,7 @@ mod dual_flag_cascade_tests {
     // ── Plan §F #25: telemetry collection is MODULE-INDEPENDENT ─────────
     //
     // `dual_rl_log_enabled` is addressed under module_id "vct-rl-reranker",
-    // but the paid module gates RERANKING, never COLLECTION. Resolution must
+    // but the module gates RERANKING, never COLLECTION. Resolution must
     // be byte-identical whether or not the module is installed/enabled — the
     // act/leave-alone pair for a check that must NOT exist.
     #[test]

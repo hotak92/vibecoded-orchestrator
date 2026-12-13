@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// v0.2.42 W6 (UX-1): paid-modules-agnostic UX gating helper.
+// v0.2.42 W6 (UX-1): modules-agnostic UX gating helper.
 //
-// The launcher is intentionally "agnostic" about paid module configs:
+// The launcher is intentionally "agnostic" about module configs:
 // Store and Modules tabs remain fully browsable regardless of install state.
 // However, module-specific controls (RL checkboxes, Reset weights button, etc.)
 // should only appear when the module is both:
@@ -14,7 +14,7 @@
 //
 // This module provides `moduleIsActive(moduleId, installed)` as the
 // single, consistent gate used by every Svelte component that renders
-// paid-module-specific UI. Use the derived `rlRerankerActive` store for
+// module-specific UI. Use the derived `rlRerankerActive` store for
 // the RL Reranker specifically (avoids repeating the module ID string).
 //
 // Design notes:
@@ -76,5 +76,5 @@ export function moduleIsInstalled(
   );
 }
 
-/** The stable module ID for the RL Reranker paid module. */
+/** The stable module ID for the bundled RL Reranker module. */
 export const RL_RERANKER_MODULE_ID = 'vct-rl-reranker';

@@ -3747,7 +3747,7 @@ mod tests {
     // ordering"). The post-fix rank maps admin to 4 (above enterprise=3).
     //
     // These tests pin BOTH halves of the contract:
-    //   1. admin tier unlocks the RL Reranker (a real Pro-tier module).
+    //   1. admin tier unlocks a pro-min module (the fake manifest below).
     //   2. admin tier unlocks any hypothetical future enterprise-min module.
     //   3. free tier still rejects pro-tier modules (no regression).
     //   4. unknown-tier strings continue to fall through to rank=0 (no

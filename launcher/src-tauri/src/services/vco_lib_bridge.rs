@@ -1683,7 +1683,10 @@ mod env_template_tests {
         assert!(assignments(&text, "OPENAI_API_KEY").is_empty());
         // B7: the telemetry placeholder is the canonical key, never the alias.
         assert!(text.contains("# VCT_TELEMETRY=") && !text.contains("VIBECODED_TELEMETRY"));
-        assert!(text.contains(&format!("# RL_PROJECT_ROOT={}", folder.display())));
+        // v0.2.111 B5-M1: the retired per-project RL server pin is not suggested.
+        for retired in ["RL_SERVER_URL", "RL_SERVER_PORT", "RL_PROJECT_ROOT", "Pro tier"] {
+            assert!(!text.contains(retired), "{retired}");
+        }
     }
 
     #[test]
