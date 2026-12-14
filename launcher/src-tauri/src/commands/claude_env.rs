@@ -99,8 +99,8 @@ fn write_key(path: &Path, key: &str, value: Option<&str>) -> Result<(), String> 
     // rename atomic on the same filesystem.
     let tmp = tmp_sibling(path);
     {
-        let mut f = fs::File::create(&tmp)
-            .map_err(|e| format!("create {}: {}", tmp.display(), e))?;
+        let mut f =
+            fs::File::create(&tmp).map_err(|e| format!("create {}: {}", tmp.display(), e))?;
         f.write_all(new_content.as_bytes())
             .map_err(|e| format!("write {}: {}", tmp.display(), e))?;
         f.sync_all()
@@ -241,10 +241,7 @@ mod tests {
     #[test]
     fn read_key_present_with_key_returns_value() {
         let tmp = TempDir::new().unwrap();
-        let path = seed_env_file(
-            tmp.path(),
-            "FOO=bar\nVCO_LEAN_CTX_DEFAULT=off\nBAZ=qux\n",
-        );
+        let path = seed_env_file(tmp.path(), "FOO=bar\nVCO_LEAN_CTX_DEFAULT=off\nBAZ=qux\n");
         let v = read_key(&path, "VCO_LEAN_CTX_DEFAULT").unwrap();
         assert_eq!(v.as_deref(), Some("off"));
     }
@@ -366,10 +363,7 @@ mod tests {
     #[test]
     fn write_key_remove_then_read_returns_none() {
         let tmp = TempDir::new().unwrap();
-        let path = seed_env_file(
-            tmp.path(),
-            "FOO=bar\nVCO_LEAN_CTX_DEFAULT=off\nBAZ=qux\n",
-        );
+        let path = seed_env_file(tmp.path(), "FOO=bar\nVCO_LEAN_CTX_DEFAULT=off\nBAZ=qux\n");
         write_key(&path, "VCO_LEAN_CTX_DEFAULT", None).unwrap();
         let v = read_key(&path, "VCO_LEAN_CTX_DEFAULT").unwrap();
         assert_eq!(v, None);
@@ -412,8 +406,7 @@ mod tests {
     #[test]
     fn resolve_env_file_returns_error_for_missing_project() {
         let db = Db::open_in_memory().unwrap();
-        let err =
-            resolve_env_file(&db, "00000000-0000-0000-0000-000000000abc").unwrap_err();
+        let err = resolve_env_file(&db, "00000000-0000-0000-0000-000000000abc").unwrap_err();
         assert!(
             err.contains("project not found"),
             "expected 'project not found' in error, got: {}",

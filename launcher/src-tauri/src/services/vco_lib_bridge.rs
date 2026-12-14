@@ -133,7 +133,12 @@ pub fn reinject_minimal_env(cmd: &mut Command) {
     vct_launcher_core::services::child_env::reinject_std(cmd);
 
     // This sandbox's per-caller extras: the vco_lib resolver hints.
-    for key in ["VCT_STATE_DIR", "VCT_HUB_PORT", "VCT_HUB_TOKEN", "VCT_INSTALL_ROOT"] {
+    for key in [
+        "VCT_STATE_DIR",
+        "VCT_HUB_PORT",
+        "VCT_HUB_TOKEN",
+        "VCT_INSTALL_ROOT",
+    ] {
         if let Ok(v) = std::env::var(key) {
             cmd.env(key, v);
         }
@@ -393,7 +398,15 @@ pub fn create_verified_bundle(
         // read as an option.
         cmd.arg(format!("--ref={r}"));
     }
-    let reply = run_vco_lib_json_with_timeout(cmd, &python, Some(repo), repo, "", BUNDLE_BACKUP_TIMEOUT, parse_ok_reply)?;
+    let reply = run_vco_lib_json_with_timeout(
+        cmd,
+        &python,
+        Some(repo),
+        repo,
+        "",
+        BUNDLE_BACKUP_TIMEOUT,
+        parse_ok_reply,
+    )?;
     reply
         .get("path")
         .and_then(serde_json::Value::as_str)
@@ -420,7 +433,9 @@ pub fn read_settings_env_blocks(
         .ok_or_else(|| "read_settings_env_blocks: no folder given".to_string())?;
     let python = vco_lib_python()?;
     let mut cmd = Command::new(&python).silent();
-    cmd.arg("-m").arg("vco_lib.env_projection_check").arg("read-env");
+    cmd.arg("-m")
+        .arg("vco_lib.env_projection_check")
+        .arg("read-env");
     for folder in project_folders {
         cmd.arg("--project-folder").arg(folder);
     }
@@ -442,10 +457,19 @@ pub fn env_block_of(
     let row = blocks
         .get(&folder.display().to_string())
         .and_then(|f| f.get(surface))
-        .ok_or_else(|| format!("read-env returned nothing for {} {}", folder.display(), surface))?;
+        .ok_or_else(|| {
+            format!(
+                "read-env returned nothing for {} {}",
+                folder.display(),
+                surface
+            )
+        })?;
     match row.get("status").and_then(serde_json::Value::as_str) {
         Some("ok") => Ok(Some(
-            row.get("env").and_then(serde_json::Value::as_object).cloned().unwrap_or_default(),
+            row.get("env")
+                .and_then(serde_json::Value::as_object)
+                .cloned()
+                .unwrap_or_default(),
         )),
         Some("missing") => Ok(None),
         _ => Err(row
@@ -849,8 +873,14 @@ pub fn read_project_env_assignment(
         .arg("--key")
         .arg(key);
     let reply = run_vco_lib_json(cmd, &python, root, project_folder, "", parse_ok_reply)?;
-    let value = reply.get("value").and_then(serde_json::Value::as_str).map(str::to_string);
-    let in_block = reply.get("in_block").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    let value = reply
+        .get("value")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    let in_block = reply
+        .get("in_block")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
     Ok((value, in_block))
 }
 
@@ -874,7 +904,10 @@ pub fn sentinel_project_env_keys(
         .arg(project_folder);
     let body = build_strip_env_keys_request(keys);
     let reply = run_vco_lib_json(cmd, &python, root, project_folder, &body, parse_ok_reply)?;
-    Ok(reply.get("replaced").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize)
+    Ok(reply
+        .get("replaced")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as usize)
 }
 
 /// v0.2.97: the B12 stale-`KG_COLLECTION` repair through the ONE `.env`
@@ -900,7 +933,11 @@ pub fn repair_project_env_kg(
         cmd.arg("--stale").arg(value);
     }
     let reply = run_vco_lib_json(cmd, &python, root, project_folder, "", parse_ok_reply)?;
-    Ok(reply.get("action").and_then(serde_json::Value::as_str).unwrap_or("unchanged").to_string())
+    Ok(reply
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unchanged")
+        .to_string())
 }
 
 /// What the unregister's `.env` strip did — key NAMES only.
@@ -964,7 +1001,11 @@ pub fn set_infrastructure_env_key(
         .arg("--value")
         .arg(value);
     let reply = run_vco_lib_json(cmd, &python, root, infra_dir, "", parse_ok_reply)?;
-    Ok(reply.get("action").and_then(serde_json::Value::as_str).unwrap_or("set").to_string())
+    Ok(reply
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("set")
+        .to_string())
 }
 
 /// The telemetry master switch `VCT_TELEMETRY` (v0.2.111), as
@@ -1006,14 +1047,23 @@ pub fn telemetry_master(root: Option<&Path>, set: Option<bool>) -> Result<Teleme
     // each one with the module's real parser.
     match set {
         None => cmd.arg("-m").arg("vco_lib.telemetry_switch").arg("status"),
-        Some(true) => cmd.arg("-m").arg("vco_lib.telemetry_switch").arg("set").arg("--on"),
-        Some(false) => cmd.arg("-m").arg("vco_lib.telemetry_switch").arg("set").arg("--off"),
+        Some(true) => cmd
+            .arg("-m")
+            .arg("vco_lib.telemetry_switch")
+            .arg("set")
+            .arg("--on"),
+        Some(false) => cmd
+            .arg("-m")
+            .arg("vco_lib.telemetry_switch")
+            .arg("set")
+            .arg("--off"),
     };
     cmd.arg("--root").arg(root);
     let reply = run_vco_lib_json(cmd, &python, Some(root), root, "", |out, err| {
         parse_ok_reply_named("the telemetry switch", out, err)
     })?;
-    serde_json::from_value(reply).map_err(|e| format!("the telemetry switch answered an unexpected reply: {}", e))
+    serde_json::from_value(reply)
+        .map_err(|e| format!("the telemetry switch answered an unexpected reply: {}", e))
 }
 
 /// The reply of `python -m VCThelpers.telemetry consent set` (v0.2.111).
@@ -1029,8 +1079,10 @@ pub struct TelemetryConsentReply {
 /// The argv of the consent verb for `(category, on)` pairs:
 /// `-m VCThelpers.telemetry consent set --rl-data on --hardware off …`.
 pub fn telemetry_consent_args(categories: &[(&str, bool)]) -> Vec<String> {
-    let mut args: Vec<String> =
-        ["-m", "VCThelpers.telemetry", "consent", "set"].iter().map(|s| s.to_string()).collect();
+    let mut args: Vec<String> = ["-m", "VCThelpers.telemetry", "consent", "set"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     for (category, on) in categories {
         args.push(format!("--{}", category.replace('_', "-")));
         args.push(if *on { "on" } else { "off" }.to_string());
@@ -1044,7 +1096,10 @@ pub fn telemetry_consent_args(categories: &[(&str, bool)]) -> Vec<String> {
 /// uploader never sends an event queued before it); a withdrawal discards that
 /// category's queued events at once, before this returns. Every other key of
 /// `~/.vibecoded/config.json` is kept.
-pub fn telemetry_consent(root: Option<&Path>, categories: &[(&str, bool)]) -> Result<TelemetryConsentReply, String> {
+pub fn telemetry_consent(
+    root: Option<&Path>,
+    categories: &[(&str, bool)],
+) -> Result<TelemetryConsentReply, String> {
     let root = root.ok_or_else(|| {
         "the orchestrator clone could not be located, so the telemetry consent \
          (written by its VCThelpers.telemetry) cannot be changed — check the install"
@@ -1056,7 +1111,8 @@ pub fn telemetry_consent(root: Option<&Path>, categories: &[(&str, bool)]) -> Re
     let reply = run_vco_lib_json(cmd, &python, Some(root), root, "", |out, err| {
         parse_ok_reply_named("the telemetry consent", out, err)
     })?;
-    serde_json::from_value(reply).map_err(|e| format!("the telemetry consent answered an unexpected reply: {}", e))
+    serde_json::from_value(reply)
+        .map_err(|e| format!("the telemetry consent answered an unexpected reply: {}", e))
 }
 
 /// Wall-clock cap for a `vco_lib.service_endpoints` verb. A detection pass
@@ -1074,7 +1130,10 @@ const SERVICE_ENDPOINTS_TIMEOUT: Duration = Duration::from_secs(900);
 /// `ownership`, `origins`, `container`). Passed to the frontend unchanged; a
 /// non-zero exit or an unparseable reply is an error naming the child's own
 /// output.
-pub fn service_endpoint_candidates(root: Option<&Path>, service: Option<&str>) -> Result<serde_json::Value, String> {
+pub fn service_endpoint_candidates(
+    root: Option<&Path>,
+    service: Option<&str>,
+) -> Result<serde_json::Value, String> {
     let root = require_root(root)?;
     let mut argv: Vec<String> = vec!["candidates".into(), "--json".into()];
     if let Some(s) = service {
@@ -1085,10 +1144,18 @@ pub fn service_endpoint_candidates(root: Option<&Path>, service: Option<&str>) -
         return Err(child_failure("candidate detection", &done));
     }
     let text = String::from_utf8_lossy(&done.stdout);
-    let value: serde_json::Value = serde_json::from_str(text.trim())
-        .map_err(|e| format!("candidate detection produced unreadable output ({}): {}", e, text.trim()))?;
+    let value: serde_json::Value = serde_json::from_str(text.trim()).map_err(|e| {
+        format!(
+            "candidate detection produced unreadable output ({}): {}",
+            e,
+            text.trim()
+        )
+    })?;
     if value.get("candidates").map_or(true, |c| !c.is_object()) {
-        return Err(format!("candidate detection replied without a `candidates` map: {}", text.trim()));
+        return Err(format!(
+            "candidate detection replied without a `candidates` map: {}",
+            text.trim()
+        ));
     }
     Ok(value)
 }
@@ -1100,14 +1167,22 @@ pub fn service_endpoint_candidates(root: Option<&Path>, service: Option<&str>) -
 /// with those lines (a refusal such as "re-run with --accept-empty-kg" is the
 /// child's own words). `argv` is built and validated by the caller
 /// (`commands::lifecycle::endpoint_action_argv`).
-pub fn service_endpoint_verb(root: Option<&Path>, argv: &[String]) -> Result<serde_json::Value, String> {
+pub fn service_endpoint_verb(
+    root: Option<&Path>,
+    argv: &[String],
+) -> Result<serde_json::Value, String> {
     let root = require_root(root)?;
     let mut full: Vec<String> = argv.to_vec();
     full.push("--root".into());
     full.push(root.display().to_string());
     let done = run_service_endpoints(root, &full)?;
     if !done.success {
-        return Err(child_failure(argv.first().map(String::as_str).unwrap_or("service endpoint verb"), &done));
+        return Err(child_failure(
+            argv.first()
+                .map(String::as_str)
+                .unwrap_or("service endpoint verb"),
+            &done,
+        ));
     }
     Ok(serde_json::json!({
         "ok": true,
@@ -1130,7 +1205,14 @@ fn run_service_endpoints(root: &Path, argv: &[String]) -> Result<VcoLibRun, Stri
     for a in argv {
         cmd.arg(a);
     }
-    run_vco_lib_collect(cmd, &python, Some(root), root, "", SERVICE_ENDPOINTS_TIMEOUT)
+    run_vco_lib_collect(
+        cmd,
+        &python,
+        Some(root),
+        root,
+        "",
+        SERVICE_ENDPOINTS_TIMEOUT,
+    )
 }
 
 /// The error for a failed service-endpoint child: its own last lines.
@@ -1141,7 +1223,11 @@ fn child_failure(what: &str, done: &VcoLibRun) -> String {
         let lines: Vec<&str> = s.trim().lines().collect();
         lines[lines.len().saturating_sub(12)..].join("\n")
     };
-    let detail = [tail(&out), tail(&err)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+    let detail = [tail(&out), tail(&err)]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
     if detail.is_empty() {
         format!("{} failed with no output", what)
     } else {
@@ -1173,7 +1259,9 @@ fn vco_lib_python() -> Result<std::path::PathBuf, String> {
             return Ok(PYTHON.get_or_init(|| resolved).clone());
         }
         // The launcher's one PATH lookup (v0.2.97 review R6).
-        let on_path = resolved.to_str().and_then(vct_launcher_core::paths::which_on_path);
+        let on_path = resolved
+            .to_str()
+            .and_then(vct_launcher_core::paths::which_on_path);
         Ok(match on_path {
             Some(absolute) => PYTHON.get_or_init(|| absolute).clone(),
             None => resolved,
@@ -1203,7 +1291,8 @@ pub(crate) fn vco_lib_cwd(root: Option<&Path>, project_folder: &Path) -> std::pa
     }
     #[cfg(not(test))]
     {
-        root.map(Path::to_path_buf).unwrap_or_else(|| project_folder.to_path_buf())
+        root.map(Path::to_path_buf)
+            .unwrap_or_else(|| project_folder.to_path_buf())
     }
 }
 
@@ -1369,10 +1458,18 @@ fn run_vco_lib_collect(
     cmd.current_dir(vco_lib_cwd(root, project_folder));
     // The ONE bounded runner (v0.2.100 F-W4-05): stdin written then closed,
     // both pipes drained while the child runs, killed at the deadline.
-    let done = match vct_launcher_core::process::output_bounded(&mut cmd, Some(body.as_bytes()), timeout) {
+    let done = match vct_launcher_core::process::output_bounded(
+        &mut cmd,
+        Some(body.as_bytes()),
+        timeout,
+    ) {
         Ok(done) => done,
         Err(vct_launcher_core::process::BoundedError::Spawn(e)) => {
-            return Err(format!("settings editor: spawn failed (python={}): {}", python.display(), e))
+            return Err(format!(
+                "settings editor: spawn failed (python={}): {}",
+                python.display(),
+                e
+            ))
         }
         Err(vct_launcher_core::process::BoundedError::TimedOut { after, stderr, .. }) => {
             return Err(format!(
@@ -1385,9 +1482,18 @@ fn run_vco_lib_collect(
             return Err(format!("settings editor: wait failed: {}", e))
         }
     };
-    let (success, stdout, stderr, stdin_error) =
-        (done.status.success(), done.stdout, done.stderr, done.stdin_error);
-    Ok(VcoLibRun { success, stdout, stderr, stdin_error })
+    let (success, stdout, stderr, stdin_error) = (
+        done.status.success(),
+        done.stdout,
+        done.stderr,
+        done.stdin_error,
+    );
+    Ok(VcoLibRun {
+        success,
+        stdout,
+        stderr,
+        stdin_error,
+    })
 }
 
 /// The env-block verbs print exactly one JSON object on stdout on every path.
@@ -1408,7 +1514,11 @@ fn list_at(reply: &serde_json::Value, field: &str) -> Vec<String> {
     reply
         .get(field)
         .and_then(serde_json::Value::as_array)
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -1421,7 +1531,11 @@ fn list_at(reply: &serde_json::Value, field: &str) -> Vec<String> {
 /// so a packs-status failure does not read as a settings-editor failure in
 /// the user-facing toast. `parse_ok_reply` keeps the historical
 /// "settings editor" wording for every pre-existing caller.
-pub fn parse_ok_reply_named(what: &str, stdout: &[u8], stderr: &[u8]) -> Result<serde_json::Value, String> {
+pub fn parse_ok_reply_named(
+    what: &str,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<serde_json::Value, String> {
     let out = String::from_utf8_lossy(stdout);
     let err = String::from_utf8_lossy(stderr);
     let parsed: serde_json::Value = serde_json::from_str(out.trim()).map_err(|e| {
@@ -1436,7 +1550,10 @@ pub fn parse_ok_reply_named(what: &str, stdout: &[u8], stderr: &[u8]) -> Result<
     if parsed.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
         return Ok(parsed);
     }
-    let code = parsed.get("error").and_then(serde_json::Value::as_str).unwrap_or("unknown");
+    let code = parsed
+        .get("error")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown");
     let message = parsed
         .get("message")
         .and_then(serde_json::Value::as_str)
@@ -1540,17 +1657,41 @@ mod tests {
     /// omitting revert cannot hide behind "the key was absent anyway".
     #[test]
     fn sandbox_env_is_exactly_the_child_env_table_plus_the_vct_extras() {
-        let table_keys = ["PATH", "TEMP", "TMP", "TMPDIR", "USER", "LANG", "LC_ALL", "XDG_RUNTIME_DIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "COMSPEC"];
+        let table_keys = [
+            "PATH",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "USER",
+            "LANG",
+            "LC_ALL",
+            "XDG_RUNTIME_DIR",
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "SYSTEMROOT",
+            "COMSPEC",
+        ];
         let mut vars: Vec<(String, Option<String>)> = table_keys
             .iter()
             .map(|k| (k.to_string(), Some(format!("sentinel-{k}"))))
             .collect();
-        for key in ["VCT_STATE_DIR", "VCT_HUB_PORT", "VCT_HUB_TOKEN", "VCT_INSTALL_ROOT"] {
+        for key in [
+            "VCT_STATE_DIR",
+            "VCT_HUB_PORT",
+            "VCT_HUB_TOKEN",
+            "VCT_INSTALL_ROOT",
+        ] {
             vars.push((key.to_string(), Some(format!("sentinel-{key}"))));
         }
         vars.push(("KG_COLLECTION".into(), Some("leaky-decoy".into())));
-        let vars: Vec<(&str, Option<&str>)> =
-            vars.iter().map(|(k, v)| (k.as_str(), v.as_deref())).collect();
+        let vars: Vec<(&str, Option<&str>)> = vars
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_deref()))
+            .collect();
 
         vct_launcher_core::test_env::with_env_vars(&vars, || {
             let mut cmd = Command::new("python3"); // never spawned
@@ -1561,7 +1702,12 @@ mod tests {
                     .into_iter()
                     .map(|(k, v)| (k.to_string(), v))
                     .collect();
-            for key in ["VCT_STATE_DIR", "VCT_HUB_PORT", "VCT_HUB_TOKEN", "VCT_INSTALL_ROOT"] {
+            for key in [
+                "VCT_STATE_DIR",
+                "VCT_HUB_PORT",
+                "VCT_HUB_TOKEN",
+                "VCT_INSTALL_ROOT",
+            ] {
                 expected.insert(key.to_string(), format!("sentinel-{key}"));
             }
 
@@ -1637,14 +1783,21 @@ mod tests {
             &["VCT_RL_MODULE_DEPRECATED", "VCT_RL_MODULE_DEPRECATION_URL"],
         );
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["set"], serde_json::json!({"VCT_RL_MODULE_DEPRECATED": "1"}));
+        assert_eq!(
+            v["set"],
+            serde_json::json!({"VCT_RL_MODULE_DEPRECATED": "1"})
+        );
         assert_eq!(
             v["owned_keys"],
             serde_json::json!(["VCT_RL_MODULE_DEPRECATED", "VCT_RL_MODULE_DEPRECATION_URL"])
         );
         let empty: serde_json::Value =
             serde_json::from_str(&build_write_env_block_request(&[], &["K"])).unwrap();
-        assert_eq!(empty["set"], serde_json::json!({}), "strip-all is an empty set");
+        assert_eq!(
+            empty["set"],
+            serde_json::json!({}),
+            "strip-all is an empty set"
+        );
     }
 
     /// Review R3 note: a test child never reads the developer's real state
@@ -1683,7 +1836,10 @@ mod tests {
         let started = std::time::Instant::now();
         let out = run_env_block_command(cmd, &python, None, &std::env::temp_dir(), "{}", "written");
         assert_eq!(out, Ok(vec!["A".to_string()]));
-        assert!(started.elapsed() < Duration::from_secs(20), "must not ride the deadline");
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "must not ride the deadline"
+        );
     }
 
     /// A child that exits before reading its (large) request — the stdin
@@ -1692,10 +1848,12 @@ mod tests {
     fn a_child_exiting_before_reading_stdin_keeps_its_stderr() {
         let python = vco_lib_python().unwrap();
         let mut cmd = Command::new(&python);
-        cmd.arg("-c").arg("import sys; sys.stderr.write('loud-failure-reason'); sys.exit(3)");
+        cmd.arg("-c")
+            .arg("import sys; sys.stderr.write('loud-failure-reason'); sys.exit(3)");
         let body = "x".repeat(1 << 20);
-        let err = run_env_block_command(cmd, &python, None, &std::env::temp_dir(), &body, "written")
-            .unwrap_err();
+        let err =
+            run_env_block_command(cmd, &python, None, &std::env::temp_dir(), &body, "written")
+                .unwrap_err();
         assert!(err.contains("loud-failure-reason"), "{}", err);
     }
 
@@ -1728,7 +1886,11 @@ mod env_template_tests {
     use vct_launcher_core::db::models::ProjectHost;
     use vct_launcher_core::test_env::{state_dir_guard, StateDirGuard};
 
-    const PORTS: EnvTemplatePorts = EnvTemplatePorts { weaviate: 8081, ollama: 11435, code_embed: 11440 };
+    const PORTS: EnvTemplatePorts = EnvTemplatePorts {
+        weaviate: 8081,
+        ollama: 11435,
+        code_embed: 11440,
+    };
 
     /// A scratch state dir whose `launcher.db` holds project `name` at a
     /// fresh folder inside it. Keep the guard alive for the whole test.
@@ -1739,8 +1901,14 @@ mod env_template_tests {
         let db = Db::open().unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let slug = db.generate_unique_slug(name).unwrap();
-        db.insert_project(&id, name, &folder.display().to_string(), ProjectHost::Base, &slug)
-            .unwrap();
+        db.insert_project(
+            &id,
+            name,
+            &folder.display().to_string(),
+            ProjectHost::Base,
+            &slug,
+        )
+        .unwrap();
         drop(db);
         (guard, id, folder)
     }
@@ -1755,19 +1923,36 @@ mod env_template_tests {
 
     #[test]
     fn env_template_flags_carry_the_root_only_when_known() {
-        let ports = EnvTemplatePorts { weaviate: 18081, ollama: 11435, code_embed: 11440 };
+        let ports = EnvTemplatePorts {
+            weaviate: 18081,
+            ollama: 11435,
+            code_embed: 11440,
+        };
         assert_eq!(
             env_template_flags(Some(Path::new("/orch")), ports),
-            ["--orchestrator-root", "/orch", "--weaviate-port", "18081", "--ollama-port",
-             "11435", "--code-embed-port", "11440"]
+            [
+                "--orchestrator-root",
+                "/orch",
+                "--weaviate-port",
+                "18081",
+                "--ollama-port",
+                "11435",
+                "--code-embed-port",
+                "11440"
+            ]
         );
-        assert!(!env_template_flags(None, ports).iter().any(|f| f == "--orchestrator-root"));
+        assert!(!env_template_flags(None, ports)
+            .iter()
+            .any(|f| f == "--orchestrator-root"));
     }
 
     #[test]
     fn apply_creates_the_env_with_scaffold_and_block_at_the_launcher_ports() {
         let (_guard, id, folder) = fixture("Acme");
-        let ports = EnvTemplatePorts { weaviate: 18081, ..PORTS };
+        let ports = EnvTemplatePorts {
+            weaviate: 18081,
+            ..PORTS
+        };
         let reply = apply_project_env_template(None, &folder, &id, ports).unwrap();
         assert_eq!(reply["report"]["action"], serde_json::json!(["created"]));
 
@@ -1775,14 +1960,22 @@ mod env_template_tests {
         assert_eq!(assignments(&text, "KG_COLLECTION"), ["Acme_KnowledgeGraph"]);
         assert_eq!(assignments(&text, "PROJECT_NAME"), ["Acme"]);
         // PR-3: a launcher-resolved non-default port reaches the file.
-        assert_eq!(assignments(&text, "WEAVIATE_URL"), ["http://localhost:18081"]);
+        assert_eq!(
+            assignments(&text, "WEAVIATE_URL"),
+            ["http://localhost:18081"]
+        );
         // Bug 33 scaffold: optional keys are commented placeholders only.
         assert!(text.contains("# OPENAI_API_KEY=\n") && text.contains("# GITHUB_TOKEN=\n"));
         assert!(assignments(&text, "OPENAI_API_KEY").is_empty());
         // B7: the telemetry placeholder is the canonical key, never the alias.
         assert!(text.contains("# VCT_TELEMETRY=") && !text.contains("VIBECODED_TELEMETRY"));
         // v0.2.111 B5-M1: the retired per-project RL server pin is not suggested.
-        for retired in ["RL_SERVER_URL", "RL_SERVER_PORT", "RL_PROJECT_ROOT", "Pro tier"] {
+        for retired in [
+            "RL_SERVER_URL",
+            "RL_SERVER_PORT",
+            "RL_PROJECT_ROOT",
+            "Pro tier",
+        ] {
             assert!(!text.contains(retired), "{retired}");
         }
     }
@@ -1806,9 +1999,15 @@ mod env_template_tests {
         assert_eq!(assignments(&first, "KG_COLLECTION"), ["MyCustom_KG"]);
         assert_eq!(assignments(&first, "PROJECT_NAME"), ["Acme"]);
         assert_eq!(assignments(&first, "OPENAI_API_KEY"), ["sk-user"]);
-        assert_eq!(assignments(&first, "CODE_EMBED_URL"), ["http://localhost:11440"]);
+        assert_eq!(
+            assignments(&first, "CODE_EMBED_URL"),
+            ["http://localhost:11440"]
+        );
         assert!(first.contains("# GITHUB_TOKEN=\n") && !first.contains("<project>\n"));
-        assert_eq!(reply["report"]["user_set"], serde_json::json!(["KG_COLLECTION"]));
+        assert_eq!(
+            reply["report"]["user_set"],
+            serde_json::json!(["KG_COLLECTION"])
+        );
 
         let again = apply_project_env_template(None, &folder, &id, PORTS).unwrap();
         assert_eq!(std::fs::read_to_string(folder.join(".env")).unwrap(), first);
@@ -1825,7 +2024,10 @@ mod env_template_tests {
 
         assert_eq!(std::fs::read_to_string(folder.join(".env")).unwrap(), live);
         let sidecar = std::fs::read_to_string(folder.join(".env.vco.reference")).unwrap();
-        assert_eq!(assignments(&sidecar, "KG_COLLECTION"), ["Acme_KnowledgeGraph"]);
+        assert_eq!(
+            assignments(&sidecar, "KG_COLLECTION"),
+            ["Acme_KnowledgeGraph"]
+        );
         assert_eq!(assignments(&sidecar, "PROJECT_NAME"), ["Acme"]);
         assert!(sidecar.contains("safe_add_skipped_env_merge"));
     }
@@ -1839,10 +2041,17 @@ mod env_template_tests {
         let (_guard, id, folder) = fixture("Acme");
         std::fs::write(folder.join(".env"), "USER_KEY=keep\nPROJECT_NAME=Mine\n").unwrap();
         apply_project_env_template(None, &folder, &id, PORTS).unwrap();
-        let outcome = strip_project_env_keys(None, &folder, &["KG_COLLECTION", "PROJECT_NAME"]).unwrap();
-        assert!(outcome.removed.iter().any(|k| k == "KG_COLLECTION"), "{outcome:?}");
+        let outcome =
+            strip_project_env_keys(None, &folder, &["KG_COLLECTION", "PROJECT_NAME"]).unwrap();
+        assert!(
+            outcome.removed.iter().any(|k| k == "KG_COLLECTION"),
+            "{outcome:?}"
+        );
         assert_eq!(outcome.left, vec!["PROJECT_NAME".to_string()]);
-        assert!(!outcome.removed.iter().any(|k| k == "PROJECT_NAME"), "{outcome:?}");
+        assert!(
+            !outcome.removed.iter().any(|k| k == "PROJECT_NAME"),
+            "{outcome:?}"
+        );
         assert_eq!(
             std::fs::read_to_string(folder.join(".env")).unwrap(),
             "USER_KEY=keep\nPROJECT_NAME=Mine\n"
@@ -1873,7 +2082,10 @@ mod env_template_tests {
         let (_guard, id, folder) = fixture("X");
         write_project_env_reference(None, &folder, &id, PORTS).unwrap();
         assert!(folder.join(".env.vco.reference").exists());
-        assert!(!folder.join(".env").exists(), "safe-add must not create a live .env");
+        assert!(
+            !folder.join(".env").exists(),
+            "safe-add must not create a live .env"
+        );
     }
 
     #[test]
@@ -1897,10 +2109,17 @@ mod telemetry_master_tests {
     fn reads_then_turns_on_the_env_line_keeping_every_other_byte() {
         let dir = tempfile::tempdir().unwrap();
         let env = dir.path().join(".env");
-        std::fs::write(&env, "OPENAI_API_KEY=sk-canary-not-real\r\nVCT_TELEMETRY=false\r\n").unwrap();
+        std::fs::write(
+            &env,
+            "OPENAI_API_KEY=sk-canary-not-real\r\nVCT_TELEMETRY=false\r\n",
+        )
+        .unwrap();
 
         let state = telemetry_master(Some(dir.path()), None).unwrap();
-        assert_eq!((state.on, state.source.as_str(), state.action.as_deref()), (false, "env_file", None));
+        assert_eq!(
+            (state.on, state.source.as_str(), state.action.as_deref()),
+            (false, "env_file", None)
+        );
 
         let state = telemetry_master(Some(dir.path()), Some(true)).unwrap();
         assert_eq!((state.on, state.action.as_deref()), (true, Some("set")));
@@ -1916,7 +2135,10 @@ mod telemetry_master_tests {
         let env = dir.path().join(".env");
         std::fs::write(&env, "VCT_TELEMETRY=\"TRUE\"\n").unwrap();
         let state = telemetry_master(Some(dir.path()), Some(true)).unwrap();
-        assert_eq!((state.on, state.action.as_deref()), (true, Some("unchanged")));
+        assert_eq!(
+            (state.on, state.action.as_deref()),
+            (true, Some("unchanged"))
+        );
         assert_eq!(std::fs::read(&env).unwrap(), b"VCT_TELEMETRY=\"TRUE\"\n");
 
         let state = telemetry_master(Some(dir.path()), Some(false)).unwrap();
@@ -1932,7 +2154,16 @@ mod telemetry_master_tests {
         let args = telemetry_consent_args(&[("rl_data", false), ("hardware", true)]);
         assert_eq!(
             args,
-            ["-m", "VCThelpers.telemetry", "consent", "set", "--rl-data", "off", "--hardware", "on"]
+            [
+                "-m",
+                "VCThelpers.telemetry",
+                "consent",
+                "set",
+                "--rl-data",
+                "off",
+                "--hardware",
+                "on"
+            ]
         );
         let reply: TelemetryConsentReply = serde_json::from_value(serde_json::json!({
             "ok": true, "consent": {"rl_data": false}, "discarded": {"rl_data": 3}
@@ -1947,7 +2178,10 @@ mod telemetry_master_tests {
     fn a_missing_env_or_root_is_an_error_and_nothing_is_created() {
         let dir = tempfile::tempdir().unwrap();
         let err = telemetry_master(Some(dir.path()), Some(true)).unwrap_err();
-        assert!(err.contains("installer") && err.contains("set_failed"), "{err}");
+        assert!(
+            err.contains("installer") && err.contains("set_failed"),
+            "{err}"
+        );
         assert!(!dir.path().join(".env").exists());
         let err = telemetry_master(None, None).unwrap_err();
         assert!(err.contains("orchestrator clone"), "{err}");

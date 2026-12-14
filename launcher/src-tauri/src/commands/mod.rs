@@ -19,10 +19,10 @@ pub mod bundle_staleness;
 pub mod bundled_modules;
 pub mod changes_cmd;
 pub mod claude_env;
-pub mod kg_reviewer_model;
+pub mod codegraph;
 pub mod gpu;
 pub mod gpu_policy;
-pub mod codegraph;
+pub mod kg_reviewer_model;
 // v0.2.18 (Plan C): Re-analyze runner. Forked the Tauri-streaming pattern
 // from the (v0.2.102-retired) `embedding_enrichment` command against `analyze_code_graph.py
 // --json-progress`. Re-analyze always passes `--prune-stale` (it's the
@@ -95,22 +95,22 @@ pub mod installer;
 // otherwise produce deep inside `run_install`.
 pub mod install_preflight;
 pub mod kg;
-pub mod kg_sync;
 pub mod kg_summary;
+pub mod kg_sync;
 pub mod lifecycle;
 // v0.2.106: Preferences, KG Summaries, "Local summary model" (opt-out).
 pub mod local_summary_model;
 // v0.2.107 (A-003): Preferences, Services, the owed-work queue line.
-pub mod owed_work;
 pub mod licensing;
+pub mod owed_work;
 // v0.2.91 WP-L (decision #21): the machine-global diagnostic log level
 // preference. Writes app_state `logging.level` — the key
 // `vct_launcher_core::logging` resolves and `crate::logging` applies.
 pub mod logging_prefs;
 // v0.2.106: Preferences idle-unload time + Services Ollama model list (hub-owned).
-pub mod ollama_lifetime_prefs;
 pub mod maintenance;
 pub mod manifest;
+pub mod ollama_lifetime_prefs;
 // v0.2.92 WP-12: the model gateway's GUI surface — lifecycle (start / stop /
 // boot autostart), a `/health` status probe whose "cannot determine" is its
 // own state, and the two VS Code panel actions ("point at gateway" and the
@@ -174,8 +174,8 @@ pub mod module_dispatch;
 // per-project. See `module_enabled.rs` for the full design notes.
 pub mod module_enabled;
 // v0.2.97 (lane V): the GUI read of the hub's module health poller.
-pub mod module_health;
 pub mod module_gui;
+pub mod module_health;
 // v0.2.33 Agent C (L0b): post-install manifest extraction +
 // startup reconciler. `module_manifest_extract` runs after
 // `installer_engine::container_pull` to copy /app/vct-module.json
@@ -225,8 +225,8 @@ pub mod project_identity;
 // field `code_graph_extra_paths` on `/api/v1/projects/{id}/config`.
 // Plan: .claude/context/plans/v0.2.47-project-extra-codegraph-paths-2026-06-05.md.
 pub mod project_codegraph_extras;
-pub mod projects_v2;
 pub mod project_env_settings;
+pub mod projects_v2;
 // Defect B (v0.2.68): detached async project-setup task. Owns the
 // `tokio::spawn` + `project_setups` row lifecycle + `project://setup-progress`
 // events for the heavy phase `create_project_v2` no longer awaits inline.
@@ -268,15 +268,15 @@ pub mod script_invocation;
 // `vct-updater.exe` DETACHED, which performs the swap after the
 // launcher exits. POSIX no-op (the rename pattern in installer.rs
 // already handles binary swap there).
-pub mod update_handoff;
+pub mod keychain_unlock;
 pub mod retrieval_tuning;
 pub mod rl_settings;
 pub mod runtime_install;
-pub mod keychain_unlock;
 pub mod secret_value_shape;
 pub mod secrets_cmd;
 pub mod secrets_import;
 pub mod self_update;
+pub mod update_handoff;
 pub mod upstream_fetch;
 // v0.2.95 (ruling R2): the Preferences → Startup switch for the session-start
 // tray-only launch. A one-key preference this process WRITES and never reads —

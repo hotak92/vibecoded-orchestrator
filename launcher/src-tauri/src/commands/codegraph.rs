@@ -86,7 +86,9 @@ pub async fn codegraph_grant_access(
         .ok_or_else(|| format!("grantee project {} not found", req.grantee_project_id))?;
 
     if req.grantor_project_id == req.grantee_project_id {
-        return Err("a project always has read access to its own codegraph — grant is a no-op".into());
+        return Err(
+            "a project always has read access to its own codegraph — grant is a no-op".into(),
+        );
     }
 
     db.codegraph_grant(
@@ -288,7 +290,8 @@ pub async fn rebuild_code_graph(
             tracing::warn!(
                 "[vct] warning: could not read the stored pass shape for {}: {}; \
                  re-analysing without --force-rewalk",
-                project.id, e
+                project.id,
+                e
             );
             None
         }
@@ -332,7 +335,8 @@ pub async fn rebuild_code_graph(
              after rebuild_code_graph for {}: {}. Wizard re-detection on the \
              next launcher boot may be suppressed until the user clicks \
              'Re-check for legacy collections' in Preferences.",
-            project.id, e
+            project.id,
+            e
         );
     }
 
@@ -374,8 +378,11 @@ pub(crate) fn spawn_resumed_build(
     tauri::async_runtime::spawn(async move {
         let git = match &stored {
             Some(BuildMode::Incremental { since_commit }) => {
-                probe_git_facts(std::path::Path::new(&folder_path), Some(since_commit.as_str()))
-                    .await
+                probe_git_facts(
+                    std::path::Path::new(&folder_path),
+                    Some(since_commit.as_str()),
+                )
+                .await
             }
             _ => GitFacts::default(),
         };
@@ -537,7 +544,8 @@ pub fn resume_pending_builds(
             Err(e) => {
                 tracing::warn!(
                     "[vct] warning: lookup for pending code-graph build {}: {}; skipping",
-                    pid, e
+                    pid,
+                    e
                 );
                 continue;
             }
@@ -577,7 +585,8 @@ pub fn resume_pending_builds(
                  rebuilt by the install.py resync (single-writer identity); \
                  respawning here would mint duplicate rows under the display-name \
                  identity.",
-                project.id, project.folder_path
+                project.id,
+                project.folder_path
             );
             if let Err(e) = db.upsert_code_graph_build(
                 &project.id,
@@ -595,7 +604,8 @@ pub fn resume_pending_builds(
                     "[vct] warning: could not clear root PENDING code-graph build for {}: {}. \
                      It may re-appear as pending on the next boot (harmless — it will be \
                      skipped again).",
-                    project.id, e
+                    project.id,
+                    e
                 );
             }
             continue;
@@ -617,7 +627,8 @@ pub fn resume_pending_builds(
                     tracing::warn!(
                         "[vct] warning: unreadable stored pass shape for {} ({:?}); \
                          resuming as a plain full pass",
-                        project.id, raw
+                        project.id,
+                        raw
                     );
                 }
                 decoded
@@ -626,7 +637,8 @@ pub fn resume_pending_builds(
                 tracing::warn!(
                     "[vct] warning: could not read the stored pass shape for {}: {}; \
                      resuming as a plain full pass",
-                    project.id, e
+                    project.id,
+                    e
                 );
                 None
             }
@@ -715,7 +727,14 @@ async fn run_build_task(
         None,
         None,
     );
-    emit_build(&app, &project_id, build_status::RUNNING, 0, Some("scan"), None);
+    emit_build(
+        &app,
+        &project_id,
+        build_status::RUNNING,
+        0,
+        Some("scan"),
+        None,
+    );
 
     // BUG 2 (v0.2.89): heartbeat ticker — sibling of the one in
     // `kg_sync::run_sync_task`. Bound for the whole task scope so it
@@ -907,10 +926,9 @@ async fn run_build_task(
     // helper every launcher spawn uses; on a DB error NO flag is passed (the
     // analyzer autodetects, and its walk-end orphan reconcile then keeps
     // `.claude` rows — an explicit `--no-…` guess would delete them).
-    if let Some(flag) = crate::commands::codegraph_settings::index_dot_claude_arg(
-        &app.state::<Db>(),
-        &project_id,
-    ) {
+    if let Some(flag) =
+        crate::commands::codegraph_settings::index_dot_claude_arg(&app.state::<Db>(), &project_id)
+    {
         args.push(flag.to_string());
     }
 
@@ -937,9 +955,9 @@ async fn run_build_task(
     //      VCT_INSTALL_ROOT=/some-project/Code (no venv) and the wrapper
     //      fell through to system python with no weaviate-client.
     let from_script = script
-        .parent()                  // .claude/scripts/
-        .and_then(|p| p.parent())  // .claude/
-        .and_then(|p| p.parent())  // <install_root>/
+        .parent() // .claude/scripts/
+        .and_then(|p| p.parent()) // .claude/
+        .and_then(|p| p.parent()) // <install_root>/
         .map(|p| p.to_path_buf());
 
     fn looks_like_install_root(p: &std::path::Path) -> bool {
@@ -1000,7 +1018,10 @@ async fn run_build_task(
                         for _ in 0..hops {
                             match cur.parent() {
                                 Some(p) => cur = p.to_path_buf(),
-                                None => { ok = false; break; }
+                                None => {
+                                    ok = false;
+                                    break;
+                                }
                             }
                         }
                         if ok && looks_like_install_root(&cur) {
@@ -1030,7 +1051,14 @@ async fn run_build_task(
     // the existing status rows — no new state). This gate covers the
     // boot-resume path too (`resume_pending_builds` → `spawn_resumed_build` →
     // here), which can also fire N tasks at launcher boot.
-    emit_build(&app, &project_id, build_status::RUNNING, 0, Some("queued"), None);
+    emit_build(
+        &app,
+        &project_id,
+        build_status::RUNNING,
+        0,
+        Some("queued"),
+        None,
+    );
     let _admission = {
         let db = app.state::<Db>();
         crate::commands::embed_admission::acquire_update_all_admission(&db).await
@@ -1045,8 +1073,7 @@ async fn run_build_task(
     // `-NoProfile -ExecutionPolicy Bypass -File <script>` prefix; on POSIX
     // it yields the script itself with no prefix. Everything else in this
     // spawn block (admission permit above, env, cwd, stdin-null) stays.
-    let (program, prefix_args) =
-        crate::commands::script_invocation::invocation_for(&script);
+    let (program, prefix_args) = crate::commands::script_invocation::invocation_for(&script);
     let mut cmd = tokio::process::Command::new(&program).silent();
     cmd.args(&prefix_args)
         .args(&args)
@@ -1228,7 +1255,12 @@ async fn run_build_task(
             .get_project(&project_id)
             .ok()
             .flatten()
-            .map(|p| !matches!(p.host, vct_launcher_core::db::models::ProjectHost::OrchestratorRoot))
+            .map(|p| {
+                !matches!(
+                    p.host,
+                    vct_launcher_core::db::models::ProjectHost::OrchestratorRoot
+                )
+            })
             .unwrap_or(true);
         if is_non_root {
             spawn_metadata_backfill(&db, canonical_identity.clone());
@@ -1269,7 +1301,8 @@ fn upsert_quiet(
     ) {
         tracing::warn!(
             "[vct] warning: code_graph_builds upsert failed for {}: {}",
-            project_id, e
+            project_id,
+            e
         );
     }
 }
@@ -1296,14 +1329,7 @@ fn finalize_failed(
         Some(&error),
         log_tail.as_deref(),
     );
-    emit_build(
-        app,
-        project_id,
-        build_status::FAILED,
-        0,
-        None,
-        Some(&error),
-    );
+    emit_build(app, project_id, build_status::FAILED, 0, None, Some(&error));
 }
 
 fn emit_build(
@@ -1343,17 +1369,11 @@ fn emit_build(
 fn supported_extensions() -> &'static [&'static str] {
     &[
         // Python
-        "py",
-        // TypeScript / JavaScript (+ Svelte single-file components)
-        "ts", "tsx", "js", "jsx", "mjs", "svelte",
-        // Compiled
-        "go", "rs", "java", "cs",
-        // Native / scripting
-        "cpp", "cc", "cxx", "c", "h", "hpp",
-        "lua", "rb", "sh", "bash",
-        // PowerShell
-        "ps1", "psm1",
-        // RPC / schemas
+        "py", // TypeScript / JavaScript (+ Svelte single-file components)
+        "ts", "tsx", "js", "jsx", "mjs", "svelte", // Compiled
+        "go", "rs", "java", "cs", // Native / scripting
+        "cpp", "cc", "cxx", "c", "h", "hpp", "lua", "rb", "sh", "bash", // PowerShell
+        "ps1", "psm1", // RPC / schemas
         "proto",
     ]
 }
@@ -1362,12 +1382,29 @@ fn supported_extensions() -> &'static [&'static str] {
 /// own ignore lists (vendor / build / venv / vcs).
 fn ignored_dirs() -> &'static [&'static str] {
     &[
-        ".git", ".svn", ".hg",
-        "node_modules", "__pycache__", ".pytest_cache",
-        ".venv", "venv", "env", ".tox", "site-packages", "virtualenv",
-        "build", "dist", "target", "out", ".next", ".nuxt",
-        "coverage", ".gradle", ".idea", ".vscode",
-        ".claude",  // launcher-managed config, not user code
+        ".git",
+        ".svn",
+        ".hg",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".venv",
+        "venv",
+        "env",
+        ".tox",
+        "site-packages",
+        "virtualenv",
+        "build",
+        "dist",
+        "target",
+        "out",
+        ".next",
+        ".nuxt",
+        "coverage",
+        ".gradle",
+        ".idea",
+        ".vscode",
+        ".claude", // launcher-managed config, not user code
     ]
 }
 
@@ -1582,8 +1619,7 @@ pub(crate) fn pick_codegraph_identity(
             return (trimmed.to_string(), IdentitySource::BindingPrefix);
         }
     }
-    let sanitized =
-        crate::commands::projects_v2::sanitize_kg_collection(display_name);
+    let sanitized = crate::commands::projects_v2::sanitize_kg_collection(display_name);
     // The sanitizer fell back to its "vct" sentinel. Distinguish "the name had
     // usable alnum but started with a digit" (keep the sentinel — it's a real,
     // Weaviate-legal class) from "the name had NO usable alnum at all" (raw
@@ -1601,8 +1637,10 @@ pub(crate) fn pick_codegraph_identity(
 /// [`pick_codegraph_identity`], and emits a WARN on the raw-name last resort.
 pub(crate) fn resolve_codegraph_identity(db: &Db, project_id: &str, display_name: &str) -> String {
     let binding = db.get_project_codegraph_binding(project_id).ok().flatten();
-    let (identity, source) =
-        pick_codegraph_identity(binding.as_ref().map(|b| b.collection_prefix.as_str()), display_name);
+    let (identity, source) = pick_codegraph_identity(
+        binding.as_ref().map(|b| b.collection_prefix.as_str()),
+        display_name,
+    );
     if source == IdentitySource::RawNameFallback {
         tracing::warn!(
             "[vct] warning: code-graph identity for project {} could not be \
@@ -1610,7 +1648,8 @@ pub(crate) fn resolve_codegraph_identity(db: &Db, project_id: &str, display_name
              ('{}'); falling back to the raw display name. Rows may not match \
              the HEAD catch-up's identity — set a code-graph collection prefix \
              in the launcher's Identity tab.",
-            project_id, display_name
+            project_id,
+            display_name
         );
     }
     identity
@@ -1669,7 +1708,11 @@ pub(crate) fn parse_codegraph_provenance(stdout: &str) -> Option<CodegraphProven
                 "dim" => dim = v.parse::<i64>().ok(),
                 "embed_revision" => rev = v.parse::<i64>().ok(),
                 "analyzed_commit" => {
-                    commit = Some(if v == "none" { None } else { Some(v.to_string()) })
+                    commit = Some(if v == "none" {
+                        None
+                    } else {
+                        Some(v.to_string())
+                    })
                 }
                 "filling" => filling = v == "1",
                 _ => {}
@@ -1714,7 +1757,9 @@ pub(crate) fn parse_identity_migration_summary(stdout: &str) -> Option<IdentityM
         };
         let (mut moved, mut deduped, mut left, mut failures) = (None, None, None, None);
         for tok in rest.split_whitespace() {
-            let Some((k, v)) = tok.split_once('=') else { continue };
+            let Some((k, v)) = tok.split_once('=') else {
+                continue;
+            };
             match k {
                 "moved" => moved = v.parse::<u64>().ok(),
                 "deduped" => deduped = v.parse::<u64>().ok(),
@@ -1726,7 +1771,12 @@ pub(crate) fn parse_identity_migration_summary(stdout: &str) -> Option<IdentityM
         if let (Some(moved), Some(deduped), Some(left), Some(failures)) =
             (moved, deduped, left, failures)
         {
-            return Some(IdentityMigrationSummary { moved, deduped, left, failures });
+            return Some(IdentityMigrationSummary {
+                moved,
+                deduped,
+                left,
+                failures,
+            });
         }
     }
     None
@@ -1747,8 +1797,8 @@ pub(crate) fn parse_identity_migration_summary(stdout: &str) -> Option<IdentityM
 /// fail-opens with a log and skips the spawn — never guesses a path, never
 /// panics.
 fn configure_vco_lib_command(db: &Db, module: &str) -> Result<tokio::process::Command, String> {
-    let python = vct_launcher_core::python_resolve::resolve_python_for_vco_lib()
-        .ok_or_else(|| {
+    let python =
+        vct_launcher_core::python_resolve::resolve_python_for_vco_lib().ok_or_else(|| {
             "no vco_lib-capable python interpreter resolved (VCT_VENV / \
              <root>/.venv / <root>/claude_mcp_servers/.venv / system python3)"
                 .to_string()
@@ -1845,8 +1895,9 @@ async fn run_wp2_identity_migration(
             head.chars().take(200).collect::<String>()
         ));
     }
-    parse_identity_migration_summary(&stdout)
-        .ok_or_else(|| "codegraph_vector_copy produced no parseable IDENTITY_MIGRATION line".to_string())
+    parse_identity_migration_summary(&stdout).ok_or_else(|| {
+        "codegraph_vector_copy produced no parseable IDENTITY_MIGRATION line".to_string()
+    })
 }
 
 /// v0.2.84 (D4/P1): pre-build stale-identity SWEEP — extracted (behaviour-
@@ -1914,7 +1965,8 @@ async fn migrate_stale_identities_for_build(
                          — proceeding with the build under the canonical identity \
                          (old-identity rows, if any, will be pruned when their files \
                          next change, not silently duplicated).",
-                        canonical_identity, e
+                        canonical_identity,
+                        e
                     );
                 }
             }
@@ -1926,7 +1978,8 @@ async fn migrate_stale_identities_for_build(
             tracing::warn!(
                 "[vct] warning: code-graph identity sweep probe for '{}' \
                  failed: {} — proceeding with the build under the canonical identity.",
-                canonical_identity, e
+                canonical_identity,
+                e
             );
         }
     }
@@ -1947,12 +2000,15 @@ fn spawn_metadata_backfill(db: &Db, canonical_identity: String) {
             tracing::warn!(
                 "[vct] warning: metadata backfill for '{}' skipped — {}. \
                  is_test/doc flags will be topped up on the next backfill run.",
-                canonical_identity, e
+                canonical_identity,
+                e
             );
             return;
         }
     };
-    cmd.arg("--backfill-metadata").arg("--project").arg(&canonical_identity);
+    cmd.arg("--backfill-metadata")
+        .arg("--project")
+        .arg(&canonical_identity);
     // async_runtime::spawn, not tokio::spawn — sync fn; keeps the no-bare-
     // tokio::spawn-in-sync-fns invariant (safe from any calling context).
     tauri::async_runtime::spawn(async move {
@@ -1963,13 +2019,18 @@ fn spawn_metadata_backfill(db: &Db, canonical_identity: String) {
                 tracing::warn!(
                     "[vct] warning: metadata backfill for '{}' failed: {}",
                     canonical_identity,
-                    vct_launcher_core::process::failure_evidence(&out.status, &String::from_utf8_lossy(&out.stderr), vct_launcher_core::process::StderrKeep::FirstLine)
+                    vct_launcher_core::process::failure_evidence(
+                        &out.status,
+                        &String::from_utf8_lossy(&out.stderr),
+                        vct_launcher_core::process::StderrKeep::FirstLine
+                    )
                 );
             }
             Err(e) => {
                 tracing::warn!(
                     "[vct] warning: metadata backfill for '{}' failed to spawn: {}",
-                    canonical_identity, e
+                    canonical_identity,
+                    e
                 );
             }
         }
@@ -2012,7 +2073,10 @@ pub(crate) enum BuildMode {
     /// (guarded by the analyzer's discovered-vs-walked preserve set);
     /// `force_rewalk` bypasses the per-file gate and lets the run write the
     /// extractor-generation stamp (`stamp_after_walk`).
-    Full { prune_stale: bool, force_rewalk: bool },
+    Full {
+        prune_stale: bool,
+        force_rewalk: bool,
+    },
     /// `--incremental --since-commit <since>`: re-walks the files changed in
     /// `<since>..HEAD` (plus the analyzer's stale-row union) and removes the
     /// rows of files deleted/renamed in that range. NEVER `--prune-stale`: an
@@ -2024,7 +2088,10 @@ pub(crate) enum BuildMode {
 /// Analyzer argv fragment for `mode` (appended after `<folder> --project <id>`).
 pub(crate) fn build_mode_args(mode: &BuildMode) -> Vec<String> {
     match mode {
-        BuildMode::Full { prune_stale, force_rewalk } => {
+        BuildMode::Full {
+            prune_stale,
+            force_rewalk,
+        } => {
             let mut a = Vec::new();
             if *prune_stale {
                 a.push("--prune-stale".to_string());
@@ -2072,7 +2139,10 @@ pub(crate) fn decode_pending_mode(stored: Option<&str>) -> Option<BuildMode> {
 ///   commit is not an ancestor of HEAD.
 pub(crate) fn resumed_build_mode(stored: Option<BuildMode>, git: &GitFacts) -> BuildMode {
     match stored {
-        None => BuildMode::Full { prune_stale: false, force_rewalk: false },
+        None => BuildMode::Full {
+            prune_stale: false,
+            force_rewalk: false,
+        },
         Some(full @ BuildMode::Full { .. }) => full,
         Some(BuildMode::Incremental { since_commit }) => {
             let still_valid = git.head.as_deref() == Some(since_commit.as_str())
@@ -2080,7 +2150,10 @@ pub(crate) fn resumed_build_mode(stored: Option<BuildMode>, git: &GitFacts) -> B
             if still_valid {
                 BuildMode::Incremental { since_commit }
             } else {
-                BuildMode::Full { prune_stale: true, force_rewalk: false }
+                BuildMode::Full {
+                    prune_stale: true,
+                    force_rewalk: false,
+                }
             }
         }
     }
@@ -2094,8 +2167,17 @@ pub(crate) fn resumed_build_mode(stored: Option<BuildMode>, git: &GitFacts) -> B
 /// message asks for writes the generation stamp that walk owed. A stored
 /// incremental pass is covered by the full pass and adds nothing.
 pub(crate) fn retry_build_mode(prune_stale: bool, stored: Option<&BuildMode>) -> BuildMode {
-    let force_rewalk = matches!(stored, Some(BuildMode::Full { force_rewalk: true, .. }));
-    BuildMode::Full { prune_stale, force_rewalk }
+    let force_rewalk = matches!(
+        stored,
+        Some(BuildMode::Full {
+            force_rewalk: true,
+            ..
+        })
+    );
+    BuildMode::Full {
+        prune_stale,
+        force_rewalk,
+    }
 }
 
 /// How the project's `code_graph_builds` row reads for this decision.
@@ -2128,7 +2210,9 @@ pub(crate) fn classify_last_build(
     match r.status.as_str() {
         build_status::SUCCESS | build_status::PARTIAL => LastBuild::Completed,
         build_status::SKIPPED => LastBuild::Absent,
-        build_status::FAILED => LastBuild::Failed { status: r.status.clone() },
+        build_status::FAILED => LastBuild::Failed {
+            status: r.status.clone(),
+        },
         build_status::PENDING | build_status::RUNNING => {
             if r.pid.is_none()
                 && r.status == build_status::RUNNING
@@ -2139,12 +2223,18 @@ pub(crate) fn classify_last_build(
                     stale_secs,
                 )
             {
-                LastBuild::Failed { status: format!("{} (abandoned)", r.status) }
+                LastBuild::Failed {
+                    status: format!("{} (abandoned)", r.status),
+                }
             } else {
-                LastBuild::InFlight { status: r.status.clone() }
+                LastBuild::InFlight {
+                    status: r.status.clone(),
+                }
             }
         }
-        other => LastBuild::Failed { status: other.to_string() },
+        other => LastBuild::Failed {
+            status: other.to_string(),
+        },
     }
 }
 
@@ -2202,7 +2292,10 @@ pub(crate) fn decide_post_bundle_codegraph_pass(
     git: &GitFacts,
 ) -> CodegraphPass {
     let full = |prune_stale: bool, force_rewalk: bool, reason: String| CodegraphPass::Run {
-        mode: BuildMode::Full { prune_stale, force_rewalk },
+        mode: BuildMode::Full {
+            prune_stale,
+            force_rewalk,
+        },
         reason,
     };
     if is_initial_create {
@@ -2237,7 +2330,11 @@ pub(crate) fn decide_post_bundle_codegraph_pass(
             return full(true, false, "no completed build is recorded".to_string())
         }
         LastBuild::Failed { status } => {
-            return full(true, false, format!("the last build did not complete ({})", status))
+            return full(
+                true,
+                false,
+                format!("the last build did not complete ({})", status),
+            )
         }
         LastBuild::Completed | LastBuild::InFlight { .. } => {}
     }
@@ -2265,7 +2362,9 @@ pub(crate) fn decide_post_bundle_codegraph_pass(
     }
     if git.recorded_is_ancestor == Some(true) {
         return CodegraphPass::Run {
-            mode: BuildMode::Incremental { since_commit: recorded.to_string() },
+            mode: BuildMode::Incremental {
+                since_commit: recorded.to_string(),
+            },
             reason: format!(
                 "HEAD moved {}..{} — only the changed files are re-walked",
                 short_sha(recorded),
@@ -2289,10 +2388,16 @@ pub(crate) fn decide_post_bundle_codegraph_pass(
 pub(crate) fn codegraph_pass_notice(pass: &CodegraphPass) -> String {
     match pass {
         CodegraphPass::Nothing { reason } => format!("Code graph: nothing queued — {}.", reason),
-        CodegraphPass::Run { mode: BuildMode::Incremental { .. }, reason } => {
+        CodegraphPass::Run {
+            mode: BuildMode::Incremental { .. },
+            reason,
+        } => {
             format!("Code graph: incremental pass queued — {}.", reason)
         }
-        CodegraphPass::Run { mode: BuildMode::Full { .. }, reason } => {
+        CodegraphPass::Run {
+            mode: BuildMode::Full { .. },
+            reason,
+        } => {
             format!("Code graph: full pass queued — {}.", reason)
         }
     }
@@ -2315,7 +2420,10 @@ pub(crate) async fn probe_git_facts(folder: &std::path::Path, recorded: Option<&
             .ok()
     }
     let Some(rev_parse) = git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"]).await else {
-        return GitFacts { git_unavailable: true, ..GitFacts::default() };
+        return GitFacts {
+            git_unavailable: true,
+            ..GitFacts::default()
+        };
     };
     let head = Some(rev_parse)
         .filter(|o| o.status.success())
@@ -2333,7 +2441,11 @@ pub(crate) async fn probe_git_facts(folder: &std::path::Path, recorded: Option<&
         }
         _ => None,
     };
-    GitFacts { head, recorded_is_ancestor, git_unavailable: false }
+    GitFacts {
+        head,
+        recorded_is_ancestor,
+        git_unavailable: false,
+    }
 }
 
 /// Persist code-graph provenance into the project's binding after a successful
@@ -2374,7 +2486,9 @@ fn persist_codegraph_provenance(
         .as_ref()
         .map(|b| b.config.clone())
         .unwrap_or(serde_json::Value::Null);
-    let seeded = existing.as_ref().is_none_or(|b| b.last_analyzed_at.is_none());
+    let seeded = existing
+        .as_ref()
+        .is_none_or(|b| b.last_analyzed_at.is_none());
     let fill_toward_model = config
         .get("code_model_fill")
         .and_then(|f| f.get("target"))
@@ -2403,7 +2517,8 @@ fn persist_codegraph_provenance(
     ) {
         tracing::warn!(
             "[vct] warning: could not persist code-graph provenance for {}: {}",
-            project_id, e
+            project_id,
+            e
         );
     }
 }
@@ -2420,7 +2535,9 @@ fn persist_codegraph_provenance(
 ///
 /// Returns `None` if nothing resolves; caller records this as a build
 /// failure with a clear "script not found" message.
-pub(crate) fn resolve_analyzer_script(project_folder: &std::path::Path) -> Option<std::path::PathBuf> {
+pub(crate) fn resolve_analyzer_script(
+    project_folder: &std::path::Path,
+) -> Option<std::path::PathBuf> {
     let bin = if cfg!(windows) {
         "code-graph-analyze.ps1"
     } else {
@@ -2691,7 +2808,10 @@ fn emit_stale_wrapper_deferral(
     let detected = stale_wrapper_detected_text(&all_stale, stale_wrapper, fallback);
     // POSIX single-quote the folder for the emitted shell command (paths may
     // contain spaces; embedded single quotes use the standard '\'' escape).
-    let folder_sh = format!("'{}'", project_folder.display().to_string().replace('\'', r"'\''"));
+    let folder_sh = format!(
+        "'{}'",
+        project_folder.display().to_string().replace('\'', r"'\''")
+    );
     // install-bundle has NO single-file flag (verified against its argparse:
     // --folder/--update/--force/--dry-run only — no `--only`). Emitting an
     // invented flag would be argparse-rejected (the C-10 lesson). Give TWO
@@ -3109,7 +3229,9 @@ mod build_tests {
         // NOT marker-bearing upstream — the exclusions the old list spelled
         // out by hand are now derived. Marker-checking these would flag every
         // healthy copy as stale.
-        assert!(!wrapper_requires_resilience_marker("generate-kg-summary.py"));
+        assert!(!wrapper_requires_resilience_marker(
+            "generate-kg-summary.py"
+        ));
         // A file VCO does not ship at all is never condemned.
         assert!(!wrapper_requires_resilience_marker("not-a-vco-script"));
     }
@@ -3158,11 +3280,17 @@ mod build_tests {
         let healthy = d.join("healthy");
         let stale = d.join("stale");
         // Healthy wrapper, shape 1 (pre-v0.2.94): the tier is INLINED.
-        fs::write(&healthy, b"#!/bin/bash\nCANDIDATES=( \"${VCT_INSTALL_ROOT:-}/.venv\" )\n")
-            .unwrap();
+        fs::write(
+            &healthy,
+            b"#!/bin/bash\nCANDIDATES=( \"${VCT_INSTALL_ROOT:-}/.venv\" )\n",
+        )
+        .unwrap();
         // Stale pre-RT-4 wrapper: hardcoded absolute path, no ladder marker.
-        fs::write(&stale, b"#!/bin/bash\nsource /home/user/.venv/bin/activate\n")
-            .unwrap();
+        fs::write(
+            &stale,
+            b"#!/bin/bash\nsource /home/user/.venv/bin/activate\n",
+        )
+        .unwrap();
         // Healthy wrapper, shape 2 (v0.2.94+): the tier is SOURCED from the
         // shared ladder. Without `LADDER_DELEGATION_MARKER` this reads as
         // stale, and every freshly-installed wrapper would be condemned.
@@ -3198,13 +3326,20 @@ mod build_tests {
         let scripts = proj.join(".claude").join("scripts");
         fs::create_dir_all(&scripts).unwrap();
         let stale_p = scripts.join(bin);
-        fs::write(&stale_p, b"#!/bin/bash\nsource /nonexistent/.venv/bin/activate\n")
-            .unwrap();
+        fs::write(
+            &stale_p,
+            b"#!/bin/bash\nsource /nonexistent/.venv/bin/activate\n",
+        )
+        .unwrap();
 
         // Orchestrator copy reachable via VCT_LAUNCHER_SCRIPTS_DIR (candidate 2).
         let orch = tmpdir("orch-scripts");
         let orch_p = orch.join(bin);
-        fs::write(&orch_p, b"#!/bin/bash\n# $VCT_INSTALL_ROOT ladder\necho ok\n").unwrap();
+        fs::write(
+            &orch_p,
+            b"#!/bin/bash\n# $VCT_INSTALL_ROOT ladder\necho ok\n",
+        )
+        .unwrap();
 
         // SAFETY: crate tests run single-threaded by default (see the note in
         // resolve_analyzer_returns_none_when_nothing_found).
@@ -3223,7 +3358,10 @@ mod build_tests {
         }
 
         // The stale project-local copy must NOT have been picked.
-        assert_ne!(resolved, stale_p, "stale project-local wrapper must be skipped");
+        assert_ne!(
+            resolved, stale_p,
+            "stale project-local wrapper must be skipped"
+        );
         assert_eq!(resolved, orch_p, "orchestrator copy (candidate 2) must win");
 
         // Best-effort deferral: when python is on PATH + a repo root resolves,
@@ -3263,13 +3401,15 @@ mod build_tests {
         }
 
         // An empty PATH for THIS thread's lookups only (review R6).
-        let resolved = vct_launcher_core::paths::with_lookup_path(
-            Some(std::ffi::OsStr::new("")),
-            || resolve_analyzer_script(&d),
-        );
+        let resolved =
+            vct_launcher_core::paths::with_lookup_path(Some(std::ffi::OsStr::new("")), || {
+                resolve_analyzer_script(&d)
+            });
 
         if let Some(p) = saved_override {
-            unsafe { std::env::set_var("VCT_LAUNCHER_SCRIPTS_DIR", p); }
+            unsafe {
+                std::env::set_var("VCT_LAUNCHER_SCRIPTS_DIR", p);
+            }
         }
 
         // The current_exe lookup may still find the test binary's parent
@@ -3280,7 +3420,10 @@ mod build_tests {
         if let Some(p) = resolved {
             // If something was found via current_exe traversal, it must
             // not be inside our temp project dir.
-            assert!(!p.starts_with(&d), "must not find a non-existent project-local copy");
+            assert!(
+                !p.starts_with(&d),
+                "must not find a non-existent project-local copy"
+            );
         }
         fs::remove_dir_all(&d).ok();
     }
@@ -3338,52 +3481,52 @@ mod build_tests {
         // PATH is emptied for THIS thread's lookups only (review R6) — the
         // whole body below runs inside `with_lookup_path`.
         vct_launcher_core::paths::with_lookup_path(Some(std::ffi::OsStr::new("")), || {
+            // STATE 1: pre-bundle (the buggy pre-fix order). The folder has
+            // a `.claude/` from `populate_project_state_from_filesystem` but
+            // NO scripts dir yet — bundle hasn't run. Project-local lookup
+            // must NOT find a script under `<d>/.claude/scripts/`.
+            fs::create_dir_all(d.join(".claude")).unwrap();
+            let pre_resolved = resolve_analyzer_script(&d);
+            assert!(
+                pre_resolved.as_ref().map_or(true, |p| !p.starts_with(&d)),
+                "pre-bundle: project-local hit IMPOSSIBLE — got {:?}",
+                pre_resolved,
+            );
 
-        // STATE 1: pre-bundle (the buggy pre-fix order). The folder has
-        // a `.claude/` from `populate_project_state_from_filesystem` but
-        // NO scripts dir yet — bundle hasn't run. Project-local lookup
-        // must NOT find a script under `<d>/.claude/scripts/`.
-        fs::create_dir_all(d.join(".claude")).unwrap();
-        let pre_resolved = resolve_analyzer_script(&d);
-        assert!(
-            pre_resolved.as_ref().map_or(true, |p| !p.starts_with(&d)),
-            "pre-bundle: project-local hit IMPOSSIBLE — got {:?}",
-            pre_resolved,
-        );
-
-        // STATE 2: post-bundle (the fixed order). `run_install_bundle`
-        // has dropped the analyzer wrapper; project-local lookup MUST
-        // find it now and prefer it (step 1 of the resolve order is
-        // strictly highest priority). The bundle ships the RESILIENT
-        // (RT-4-era) wrapper, so include the `VCT_INSTALL_ROOT` marker the
-        // stale-wrapper health-check (v0.2.77) looks for.
-        fs::create_dir_all(&scripts).unwrap();
-        fs::write(
-            &script,
-            b"#!/usr/bin/env bash\n# CANDIDATES honour $VCT_INSTALL_ROOT\necho ok\n",
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&script).unwrap().permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&script, perms).unwrap();
-        }
-        let post_resolved = resolve_analyzer_script(&d).expect(
-            "post-bundle: project-local script MUST resolve — \
+            // STATE 2: post-bundle (the fixed order). `run_install_bundle`
+            // has dropped the analyzer wrapper; project-local lookup MUST
+            // find it now and prefer it (step 1 of the resolve order is
+            // strictly highest priority). The bundle ships the RESILIENT
+            // (RT-4-era) wrapper, so include the `VCT_INSTALL_ROOT` marker the
+            // stale-wrapper health-check (v0.2.77) looks for.
+            fs::create_dir_all(&scripts).unwrap();
+            fs::write(
+                &script,
+                b"#!/usr/bin/env bash\n# CANDIDATES honour $VCT_INSTALL_ROOT\necho ok\n",
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = fs::metadata(&script).unwrap().permissions();
+                perms.set_mode(0o755);
+                fs::set_permissions(&script, perms).unwrap();
+            }
+            let post_resolved = resolve_analyzer_script(&d).expect(
+                "post-bundle: project-local script MUST resolve — \
              this is the invariant the create_project_v2 ordering fix establishes",
-        );
-        assert_eq!(
-            post_resolved, script,
-            "post-bundle: must prefer project-local script over fallbacks"
-        );
-
+            );
+            assert_eq!(
+                post_resolved, script,
+                "post-bundle: must prefer project-local script over fallbacks"
+            );
         });
 
         // Restore env to avoid polluting later tests in the same process.
         if let Some(p) = saved_override {
-            unsafe { std::env::set_var("VCT_LAUNCHER_SCRIPTS_DIR", p); }
+            unsafe {
+                std::env::set_var("VCT_LAUNCHER_SCRIPTS_DIR", p);
+            }
         }
 
         fs::remove_dir_all(&d).ok();
@@ -3429,9 +3572,16 @@ mod build_tests {
             });
         });
 
-        assert_eq!(via_env, Some(orch.join(bin)), "tier 2 ($VCT_LAUNCHER_SCRIPTS_DIR)");
+        assert_eq!(
+            via_env,
+            Some(orch.join(bin)),
+            "tier 2 ($VCT_LAUNCHER_SCRIPTS_DIR)"
+        );
         assert_eq!(via_path, Some(orch.join(bin)), "tier 4 (PATH)");
-        assert_eq!(via_path, shared, "codegraph and the shared ladder give one answer");
+        assert_eq!(
+            via_path, shared,
+            "codegraph and the shared ladder give one answer"
+        );
 
         fs::remove_dir_all(&proj).ok();
         fs::remove_dir_all(&orch).ok();
@@ -3449,7 +3599,8 @@ mod build_tests {
 
     #[test]
     fn identity_prefers_binding_prefix_verbatim() {
-        let (id, src) = pick_codegraph_identity(Some("VibeCodedOrchestrator"), "VibeCoded Orchestrator");
+        let (id, src) =
+            pick_codegraph_identity(Some("VibeCodedOrchestrator"), "VibeCoded Orchestrator");
         assert_eq!(id, "VibeCodedOrchestrator");
         assert_eq!(src, IdentitySource::BindingPrefix);
     }
@@ -3502,8 +3653,14 @@ mod build_tests {
     fn resolve_identity_reads_binding_prefix_from_db() {
         let db = Db::open_in_memory().unwrap();
         let pid = uuid::Uuid::new_v4().to_string();
-        db.insert_project(&pid, "Spaced Name", "/tmp/spaced", ProjectHost::Base, "spaced")
-            .unwrap();
+        db.insert_project(
+            &pid,
+            "Spaced Name",
+            "/tmp/spaced",
+            ProjectHost::Base,
+            "spaced",
+        )
+        .unwrap();
         db.set_project_codegraph_binding(
             &pid,
             "CanonicalPrefix",
@@ -3526,8 +3683,14 @@ mod build_tests {
     fn resolve_identity_sanitizes_when_no_binding_row() {
         let db = Db::open_in_memory().unwrap();
         let pid = uuid::Uuid::new_v4().to_string();
-        db.insert_project(&pid, "Spaced Name", "/tmp/spaced2", ProjectHost::Base, "spaced2")
-            .unwrap();
+        db.insert_project(
+            &pid,
+            "Spaced Name",
+            "/tmp/spaced2",
+            ProjectHost::Base,
+            "spaced2",
+        )
+        .unwrap();
         // No codegraph binding → sanitized display name.
         assert_eq!(
             resolve_codegraph_identity(&db, &pid, "Spaced Name"),
@@ -3561,7 +3724,8 @@ mod build_tests {
 
     #[test]
     fn provenance_last_occurrence_wins() {
-        let stdout = "CODEGRAPH_PROVENANCE model=old dim=768 embed_revision=1 analyzed_commit=aaa\n\
+        let stdout =
+            "CODEGRAPH_PROVENANCE model=old dim=768 embed_revision=1 analyzed_commit=aaa\n\
             CODEGRAPH_PROVENANCE model=new dim=2048 embed_revision=3 analyzed_commit=bbb\n";
         let prov = parse_codegraph_provenance(stdout).expect("should parse");
         assert_eq!(prov.model, "new");
@@ -3605,7 +3769,10 @@ mod build_tests {
 
     #[test]
     fn identity_migration_summary_none_on_missing_token() {
-        assert!(parse_identity_migration_summary("IDENTITY_MIGRATION moved=5 deduped=2 left=1\n").is_none());
+        assert!(
+            parse_identity_migration_summary("IDENTITY_MIGRATION moved=5 deduped=2 left=1\n")
+                .is_none()
+        );
         assert!(parse_identity_migration_summary("no summary here\n").is_none());
     }
 
@@ -3654,11 +3821,13 @@ mod build_tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
         // Root folder == resolved orchestrator root, resume path → SKIP.
-        assert!(crate::commands::projects_v2::update_should_skip_root_autobuild(
-            &root,
-            Some(root.clone()),
-            false,
-        ));
+        assert!(
+            crate::commands::projects_v2::update_should_skip_root_autobuild(
+                &root,
+                Some(root.clone()),
+                false,
+            )
+        );
     }
 
     #[test]
@@ -3669,11 +3838,13 @@ mod build_tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&project).unwrap();
         // A normal user project → respawn (no skip).
-        assert!(!crate::commands::projects_v2::update_should_skip_root_autobuild(
-            &project,
-            Some(root),
-            false,
-        ));
+        assert!(
+            !crate::commands::projects_v2::update_should_skip_root_autobuild(
+                &project,
+                Some(root),
+                false,
+            )
+        );
     }
 
     #[test]
@@ -3681,11 +3852,13 @@ mod build_tests {
         // Fresh machine / no DB row → root unresolvable → fail-open (respawn as
         // before, never panic, never guess a path).
         let tmp = tempfile::tempdir().unwrap();
-        assert!(!crate::commands::projects_v2::update_should_skip_root_autobuild(
-            tmp.path(),
-            None,
-            false,
-        ));
+        assert!(
+            !crate::commands::projects_v2::update_should_skip_root_autobuild(
+                tmp.path(),
+                None,
+                false,
+            )
+        );
     }
 
     // ─── provenance persist: commit/timestamp only; the record is Python's ──
@@ -3694,7 +3867,8 @@ mod build_tests {
     fn persist_provenance_advances_commit_and_keeps_record_and_config() {
         let db = Db::open_in_memory().unwrap();
         let pid = uuid::Uuid::new_v4().to_string();
-        db.insert_project(&pid, "Proj", "/tmp/pp", ProjectHost::Base, "pp").unwrap();
+        db.insert_project(&pid, "Proj", "/tmp/pp", ProjectHost::Base, "pp")
+            .unwrap();
         // The analyzer stamped the record + a fill in progress before exiting.
         db.set_project_codegraph_binding(
             &pid,
@@ -3722,7 +3896,10 @@ mod build_tests {
         assert_eq!(b.last_analyzed_commit.as_deref(), Some("deadbeef"));
         assert_eq!(b.last_analyzed_at, Some(1_700_000_000_000));
         assert_eq!(b.config["keep"], serde_json::json!("me"));
-        assert_eq!(b.config["code_model_fill"]["target"], serde_json::json!("qwen3-embedding:0.6b"));
+        assert_eq!(
+            b.config["code_model_fill"]["target"],
+            serde_json::json!("qwen3-embedding:0.6b")
+        );
         assert_eq!(b.collection_prefix, "Proj");
     }
 
@@ -3733,9 +3910,16 @@ mod build_tests {
     fn persist_provenance_turns_a_seed_into_the_builds_record() {
         let db = Db::open_in_memory().unwrap();
         let pid = uuid::Uuid::new_v4().to_string();
-        db.insert_project(&pid, "Seed", "/tmp/ps", ProjectHost::Base, "ps").unwrap();
+        db.insert_project(&pid, "Seed", "/tmp/ps", ProjectHost::Base, "ps")
+            .unwrap();
         db.set_project_codegraph_binding(
-            &pid, "Seed", Some("codesage-large-v2"), Some(2048), None, None, true,
+            &pid,
+            "Seed",
+            Some("codesage-large-v2"),
+            Some(2048),
+            None,
+            None,
+            true,
             &serde_json::Value::Null,
         )
         .unwrap();
@@ -3762,15 +3946,27 @@ mod build_tests {
     fn persist_provenance_never_promotes_a_half_filled_target_onto_a_seed() {
         let cases: [(bool, bool, serde_json::Value); 3] = [
             (true, true, serde_json::Value::Null), // a fill run
-            (true, false, serde_json::json!({"code_model_fill": {"target": "qwen3-embedding:0.6b"}})),
+            (
+                true,
+                false,
+                serde_json::json!({"code_model_fill": {"target": "qwen3-embedding:0.6b"}}),
+            ),
             (false, false, serde_json::Value::Null), // PARTIAL build
         ];
         for (i, (complete, filling, config)) in cases.into_iter().enumerate() {
             let db = Db::open_in_memory().unwrap();
             let pid = uuid::Uuid::new_v4().to_string();
-            db.insert_project(&pid, "Seed", "/tmp/pf", ProjectHost::Base, "pf").unwrap();
+            db.insert_project(&pid, "Seed", "/tmp/pf", ProjectHost::Base, "pf")
+                .unwrap();
             db.set_project_codegraph_binding(
-                &pid, "Seed", Some("codesage-large-v2"), Some(2048), None, None, true, &config,
+                &pid,
+                "Seed",
+                Some("codesage-large-v2"),
+                Some(2048),
+                None,
+                None,
+                true,
+                &config,
             )
             .unwrap();
             let prov = CodegraphProvenance {
@@ -3801,9 +3997,7 @@ mod build_tests {
         .unwrap();
         assert!(!q.filling);
     }
-
 }
-
 
 #[cfg(test)]
 mod v02107_post_bundle_pass_tests {
@@ -3813,17 +4007,31 @@ mod v02107_post_bundle_pass_tests {
     const OLD: &str = "0000000000000000000000000000000000000000";
 
     fn git(head: Option<&str>, ancestor: Option<bool>) -> GitFacts {
-        GitFacts { head: head.map(str::to_string), recorded_is_ancestor: ancestor, git_unavailable: false }
+        GitFacts {
+            head: head.map(str::to_string),
+            recorded_is_ancestor: ancestor,
+            git_unavailable: false,
+        }
     }
 
-    fn decide(walk: BundleCodegraphWalk, last: LastBuild, recorded: Option<&str>, g: GitFacts) -> CodegraphPass {
+    fn decide(
+        walk: BundleCodegraphWalk,
+        last: LastBuild,
+        recorded: Option<&str>,
+        g: GitFacts,
+    ) -> CodegraphPass {
         decide_post_bundle_codegraph_pass(false, &walk, Some("rung r"), &last, recorded, &g)
     }
 
     /// A-016 leave-alone: HEAD equals the recorded commit, nothing owed → no pass.
     #[test]
     fn head_equal_to_the_recorded_commit_runs_nothing() {
-        let p = decide(BundleCodegraphWalk::NotOwed, LastBuild::Completed, Some(HEAD), git(Some(HEAD), None));
+        let p = decide(
+            BundleCodegraphWalk::NotOwed,
+            LastBuild::Completed,
+            Some(HEAD),
+            git(Some(HEAD), None),
+        );
         assert!(
             matches!(&p, CodegraphPass::Nothing { reason } if reason.contains("unchanged")),
             "{p:?}"
@@ -3833,7 +4041,12 @@ mod v02107_post_bundle_pass_tests {
     /// A-016 act: HEAD moved, recorded commit is an ancestor → incremental since it.
     #[test]
     fn head_moved_runs_an_incremental_pass_since_the_recorded_commit() {
-        let p = decide(BundleCodegraphWalk::NotOwed, LastBuild::Completed, Some(OLD), git(Some(HEAD), Some(true)));
+        let p = decide(
+            BundleCodegraphWalk::NotOwed,
+            LastBuild::Completed,
+            Some(OLD),
+            git(Some(HEAD), Some(true)),
+        );
         assert!(
             matches!(
                 &p,
@@ -3848,9 +4061,21 @@ mod v02107_post_bundle_pass_tests {
     /// even when HEAD did not move.
     #[test]
     fn an_owed_walk_runs_one_forced_full_pass() {
-        let p = decide(BundleCodegraphWalk::Forced, LastBuild::Completed, Some(HEAD), git(Some(HEAD), None));
+        let p = decide(
+            BundleCodegraphWalk::Forced,
+            LastBuild::Completed,
+            Some(HEAD),
+            git(Some(HEAD), None),
+        );
         match &p {
-            CodegraphPass::Run { mode: BuildMode::Full { prune_stale: true, force_rewalk: true }, reason } => {
+            CodegraphPass::Run {
+                mode:
+                    BuildMode::Full {
+                        prune_stale: true,
+                        force_rewalk: true,
+                    },
+                reason,
+            } => {
                 assert!(reason.contains("rung r"), "{reason}")
             }
             other => panic!("expected a forced full pass, got {other:?}"),
@@ -3860,8 +4085,19 @@ mod v02107_post_bundle_pass_tests {
     /// CGWRITE-03: a detached driver the bundle step started is the one walk.
     #[test]
     fn a_background_driver_means_no_launcher_pass() {
-        for last in [LastBuild::Completed, LastBuild::Absent, LastBuild::Failed { status: "failed".into() }] {
-            let p = decide(BundleCodegraphWalk::Background, last, Some(OLD), git(Some(HEAD), Some(true)));
+        for last in [
+            LastBuild::Completed,
+            LastBuild::Absent,
+            LastBuild::Failed {
+                status: "failed".into(),
+            },
+        ] {
+            let p = decide(
+                BundleCodegraphWalk::Background,
+                last,
+                Some(OLD),
+                git(Some(HEAD), Some(true)),
+            );
             assert!(matches!(p, CodegraphPass::Nothing { .. }), "{p:?}");
         }
     }
@@ -3870,7 +4106,9 @@ mod v02107_post_bundle_pass_tests {
     fn a_live_build_is_never_doubled() {
         let p = decide(
             BundleCodegraphWalk::Forced,
-            LastBuild::InFlight { status: "running".into() },
+            LastBuild::InFlight {
+                status: "running".into(),
+            },
             Some(OLD),
             git(Some(HEAD), Some(true)),
         );
@@ -3881,14 +4119,33 @@ mod v02107_post_bundle_pass_tests {
     fn missing_baselines_run_one_full_pass() {
         for (last, recorded, g) in [
             (LastBuild::Absent, Some(HEAD), git(Some(HEAD), None)),
-            (LastBuild::Failed { status: "failed".into() }, Some(HEAD), git(Some(HEAD), None)),
+            (
+                LastBuild::Failed {
+                    status: "failed".into(),
+                },
+                Some(HEAD),
+                git(Some(HEAD), None),
+            ),
             (LastBuild::Completed, None, git(Some(HEAD), None)),
-            (LastBuild::Completed, Some(OLD), git(Some(HEAD), Some(false))),
+            (
+                LastBuild::Completed,
+                Some(OLD),
+                git(Some(HEAD), Some(false)),
+            ),
             (LastBuild::Completed, Some(OLD), git(Some(HEAD), None)),
         ] {
             let p = decide(BundleCodegraphWalk::NotOwed, last.clone(), recorded, g);
             assert!(
-                matches!(p, CodegraphPass::Run { mode: BuildMode::Full { prune_stale: true, force_rewalk: false }, .. }),
+                matches!(
+                    p,
+                    CodegraphPass::Run {
+                        mode: BuildMode::Full {
+                            prune_stale: true,
+                            force_rewalk: false
+                        },
+                        ..
+                    }
+                ),
                 "{last:?} {recorded:?} → {p:?}"
             );
         }
@@ -3896,7 +4153,12 @@ mod v02107_post_bundle_pass_tests {
 
     #[test]
     fn no_git_head_runs_nothing_once_a_build_completed() {
-        let p = decide(BundleCodegraphWalk::NotOwed, LastBuild::Completed, Some(HEAD), git(None, None));
+        let p = decide(
+            BundleCodegraphWalk::NotOwed,
+            LastBuild::Completed,
+            Some(HEAD),
+            git(None, None),
+        );
         assert!(matches!(p, CodegraphPass::Nothing { .. }), "{p:?}");
     }
 
@@ -3906,8 +4168,16 @@ mod v02107_post_bundle_pass_tests {
     /// queues nothing.
     #[test]
     fn git_that_cannot_run_queues_a_full_pass_not_nothing() {
-        let unavailable = GitFacts { git_unavailable: true, ..GitFacts::default() };
-        let p = decide(BundleCodegraphWalk::NotOwed, LastBuild::Completed, Some(HEAD), unavailable);
+        let unavailable = GitFacts {
+            git_unavailable: true,
+            ..GitFacts::default()
+        };
+        let p = decide(
+            BundleCodegraphWalk::NotOwed,
+            LastBuild::Completed,
+            Some(HEAD),
+            unavailable,
+        );
         assert!(
             matches!(
                 &p,
@@ -3916,7 +4186,12 @@ mod v02107_post_bundle_pass_tests {
             ),
             "{p:?}"
         );
-        let p = decide(BundleCodegraphWalk::NotOwed, LastBuild::Completed, Some(HEAD), git(None, None));
+        let p = decide(
+            BundleCodegraphWalk::NotOwed,
+            LastBuild::Completed,
+            Some(HEAD),
+            git(None, None),
+        );
         assert!(
             matches!(&p, CodegraphPass::Nothing { reason } if reason.contains("no git HEAD")),
             "{p:?}"
@@ -3927,7 +4202,11 @@ mod v02107_post_bundle_pass_tests {
     /// reads as "ran, no HEAD", not as "git unavailable".
     #[tokio::test]
     async fn probe_tells_no_repository_from_no_git() {
-        if std::process::Command::new("git").arg("--version").output().is_err() {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
             return; // no git on this machine: nothing to tell apart
         }
         let td = tempfile::tempdir().expect("tempdir");
@@ -3946,7 +4225,16 @@ mod v02107_post_bundle_pass_tests {
             None,
             &GitFacts::default(),
         );
-        assert!(matches!(p, CodegraphPass::Run { mode: BuildMode::Full { prune_stale: false, force_rewalk: false }, .. }));
+        assert!(matches!(
+            p,
+            CodegraphPass::Run {
+                mode: BuildMode::Full {
+                    prune_stale: false,
+                    force_rewalk: false
+                },
+                ..
+            }
+        ));
     }
 
     /// Prune semantics under --incremental: the incremental shape never carries
@@ -3954,14 +4242,25 @@ mod v02107_post_bundle_pass_tests {
     /// pass skipped); deletions in the range are removed by --since-commit.
     #[test]
     fn incremental_args_never_carry_a_visit_based_prune() {
-        let a = build_mode_args(&BuildMode::Incremental { since_commit: OLD.into() });
+        let a = build_mode_args(&BuildMode::Incremental {
+            since_commit: OLD.into(),
+        });
         assert_eq!(a, vec!["--incremental", "--since-commit", OLD]);
-        assert!(!a.iter().any(|x| x == "--prune-stale" || x == "--force-rewalk"));
+        assert!(!a
+            .iter()
+            .any(|x| x == "--prune-stale" || x == "--force-rewalk"));
         assert_eq!(
-            build_mode_args(&BuildMode::Full { prune_stale: true, force_rewalk: true }),
+            build_mode_args(&BuildMode::Full {
+                prune_stale: true,
+                force_rewalk: true
+            }),
             vec!["--prune-stale", "--force-rewalk"]
         );
-        assert!(build_mode_args(&BuildMode::Full { prune_stale: false, force_rewalk: false }).is_empty());
+        assert!(build_mode_args(&BuildMode::Full {
+            prune_stale: false,
+            force_rewalk: false
+        })
+        .is_empty());
     }
 
     fn row(status: &str, pid: Option<i64>, beat_age_secs: Option<i64>) -> CodeGraphBuildRow {
@@ -3986,14 +4285,38 @@ mod v02107_post_bundle_pass_tests {
     fn build_rows_classify_for_the_decision() {
         let now = 1_700_000_000_000i64;
         assert_eq!(classify_last_build(None, now, 600), LastBuild::Absent);
-        assert_eq!(classify_last_build(Some(&row("success", None, None)), now, 600), LastBuild::Completed);
-        assert_eq!(classify_last_build(Some(&row("partial", None, None)), now, 600), LastBuild::Completed);
-        assert_eq!(classify_last_build(Some(&row("skipped", None, None)), now, 600), LastBuild::Absent);
-        assert!(matches!(classify_last_build(Some(&row("failed", None, None)), now, 600), LastBuild::Failed { .. }));
-        assert!(matches!(classify_last_build(Some(&row("running", None, Some(5))), now, 600), LastBuild::InFlight { .. }));
-        assert!(matches!(classify_last_build(Some(&row("running", None, Some(6000))), now, 600), LastBuild::Failed { .. }));
-        assert!(matches!(classify_last_build(Some(&row("running", Some(42), None)), now, 600), LastBuild::InFlight { .. }));
-        assert!(matches!(classify_last_build(Some(&row("pending", None, None)), now, 600), LastBuild::InFlight { .. }));
+        assert_eq!(
+            classify_last_build(Some(&row("success", None, None)), now, 600),
+            LastBuild::Completed
+        );
+        assert_eq!(
+            classify_last_build(Some(&row("partial", None, None)), now, 600),
+            LastBuild::Completed
+        );
+        assert_eq!(
+            classify_last_build(Some(&row("skipped", None, None)), now, 600),
+            LastBuild::Absent
+        );
+        assert!(matches!(
+            classify_last_build(Some(&row("failed", None, None)), now, 600),
+            LastBuild::Failed { .. }
+        ));
+        assert!(matches!(
+            classify_last_build(Some(&row("running", None, Some(5))), now, 600),
+            LastBuild::InFlight { .. }
+        ));
+        assert!(matches!(
+            classify_last_build(Some(&row("running", None, Some(6000))), now, 600),
+            LastBuild::Failed { .. }
+        ));
+        assert!(matches!(
+            classify_last_build(Some(&row("running", Some(42), None)), now, 600),
+            LastBuild::InFlight { .. }
+        ));
+        assert!(matches!(
+            classify_last_build(Some(&row("pending", None, None)), now, 600),
+            LastBuild::InFlight { .. }
+        ));
     }
 
     // ─── U-1: the decided shape survives a launcher restart ────────────
@@ -4003,20 +4326,41 @@ mod v02107_post_bundle_pass_tests {
     #[test]
     fn pending_mode_round_trips_every_decided_shape() {
         for mode in [
-            BuildMode::Full { prune_stale: true, force_rewalk: true },
-            BuildMode::Full { prune_stale: true, force_rewalk: false },
-            BuildMode::Full { prune_stale: false, force_rewalk: false },
-            BuildMode::Incremental { since_commit: OLD.into() },
+            BuildMode::Full {
+                prune_stale: true,
+                force_rewalk: true,
+            },
+            BuildMode::Full {
+                prune_stale: true,
+                force_rewalk: false,
+            },
+            BuildMode::Full {
+                prune_stale: false,
+                force_rewalk: false,
+            },
+            BuildMode::Incremental {
+                since_commit: OLD.into(),
+            },
         ] {
             let stored = encode_pending_mode(&mode);
-            assert_eq!(decode_pending_mode(Some(stored.as_str())), Some(mode), "{stored}");
+            assert_eq!(
+                decode_pending_mode(Some(stored.as_str())),
+                Some(mode),
+                "{stored}"
+            );
         }
         assert_eq!(
-            encode_pending_mode(&BuildMode::Full { prune_stale: true, force_rewalk: true }),
+            encode_pending_mode(&BuildMode::Full {
+                prune_stale: true,
+                force_rewalk: true
+            }),
             r#"{"kind":"full","prune_stale":true,"force_rewalk":true}"#
         );
         assert_eq!(decode_pending_mode(None), None);
-        assert_eq!(decode_pending_mode(Some("{\"kind\":\"from-the-future\"}")), None);
+        assert_eq!(
+            decode_pending_mode(Some("{\"kind\":\"from-the-future\"}")),
+            None
+        );
     }
 
     /// N-1: the Retry after the boot cap runs an owed forced walk as a forced
@@ -4024,23 +4368,40 @@ mod v02107_post_bundle_pass_tests {
     /// with the caller's prune either way.
     #[test]
     fn retry_after_the_boot_cap_keeps_an_owed_forced_walk() {
-        let forced = BuildMode::Full { prune_stale: true, force_rewalk: true };
+        let forced = BuildMode::Full {
+            prune_stale: true,
+            force_rewalk: true,
+        };
         assert_eq!(
             retry_build_mode(true, Some(&forced)),
-            BuildMode::Full { prune_stale: true, force_rewalk: true }
+            BuildMode::Full {
+                prune_stale: true,
+                force_rewalk: true
+            }
         );
         assert_eq!(
             retry_build_mode(false, Some(&forced)),
-            BuildMode::Full { prune_stale: false, force_rewalk: true }
+            BuildMode::Full {
+                prune_stale: false,
+                force_rewalk: true
+            }
         );
         for other in [
             None,
-            Some(BuildMode::Full { prune_stale: true, force_rewalk: false }),
-            Some(BuildMode::Incremental { since_commit: OLD.into() }),
+            Some(BuildMode::Full {
+                prune_stale: true,
+                force_rewalk: false,
+            }),
+            Some(BuildMode::Incremental {
+                since_commit: OLD.into(),
+            }),
         ] {
             assert_eq!(
                 retry_build_mode(true, other.as_ref()),
-                BuildMode::Full { prune_stale: true, force_rewalk: false },
+                BuildMode::Full {
+                    prune_stale: true,
+                    force_rewalk: false
+                },
                 "{other:?}"
             );
         }
@@ -4051,12 +4412,22 @@ mod v02107_post_bundle_pass_tests {
     /// writes its generation stamp. Git is not consulted for a full pass.
     #[test]
     fn a_resumed_forced_walk_keeps_force_rewalk() {
-        let decided = decide(BundleCodegraphWalk::Forced, LastBuild::Completed, Some(HEAD), git(Some(HEAD), None));
-        let CodegraphPass::Run { mode, .. } = decided else { panic!("expected a pass") };
+        let decided = decide(
+            BundleCodegraphWalk::Forced,
+            LastBuild::Completed,
+            Some(HEAD),
+            git(Some(HEAD), None),
+        );
+        let CodegraphPass::Run { mode, .. } = decided else {
+            panic!("expected a pass")
+        };
         let stored = decode_pending_mode(Some(encode_pending_mode(&mode).as_str()));
         for g in [GitFacts::default(), git(Some(HEAD), Some(false))] {
             let resumed = resumed_build_mode(stored.clone(), &g);
-            assert_eq!(build_mode_args(&resumed), vec!["--prune-stale", "--force-rewalk"]);
+            assert_eq!(
+                build_mode_args(&resumed),
+                vec!["--prune-stale", "--force-rewalk"]
+            );
         }
     }
 
@@ -4065,7 +4436,13 @@ mod v02107_post_bundle_pass_tests {
     #[test]
     fn a_resumed_row_without_a_shape_runs_the_old_plain_pass() {
         let resumed = resumed_build_mode(None, &git(Some(HEAD), Some(true)));
-        assert_eq!(resumed, BuildMode::Full { prune_stale: false, force_rewalk: false });
+        assert_eq!(
+            resumed,
+            BuildMode::Full {
+                prune_stale: false,
+                force_rewalk: false
+            }
+        );
         assert!(build_mode_args(&resumed).is_empty());
     }
 
@@ -4075,10 +4452,20 @@ mod v02107_post_bundle_pass_tests {
     /// what the decision itself picks for a non-ancestor recorded commit.
     #[test]
     fn a_resumed_incremental_pass_keeps_its_since_commit_only_while_it_is_trusted() {
-        let stored = Some(BuildMode::Incremental { since_commit: OLD.into() });
-        let incremental = BuildMode::Incremental { since_commit: OLD.into() };
-        assert_eq!(resumed_build_mode(stored.clone(), &git(Some(HEAD), Some(true))), incremental);
-        assert_eq!(resumed_build_mode(stored.clone(), &git(Some(OLD), None)), incremental);
+        let stored = Some(BuildMode::Incremental {
+            since_commit: OLD.into(),
+        });
+        let incremental = BuildMode::Incremental {
+            since_commit: OLD.into(),
+        };
+        assert_eq!(
+            resumed_build_mode(stored.clone(), &git(Some(HEAD), Some(true))),
+            incremental
+        );
+        assert_eq!(
+            resumed_build_mode(stored.clone(), &git(Some(OLD), None)),
+            incremental
+        );
         for g in [
             git(Some(HEAD), Some(false)),
             git(Some(HEAD), None),
@@ -4087,7 +4474,10 @@ mod v02107_post_bundle_pass_tests {
         ] {
             assert_eq!(
                 resumed_build_mode(stored.clone(), &g),
-                BuildMode::Full { prune_stale: true, force_rewalk: false },
+                BuildMode::Full {
+                    prune_stale: true,
+                    force_rewalk: false
+                },
                 "{g:?}"
             );
         }
@@ -4095,10 +4485,17 @@ mod v02107_post_bundle_pass_tests {
 
     #[test]
     fn every_decision_has_a_user_notice() {
-        let n = codegraph_pass_notice(&CodegraphPass::Nothing { reason: "HEAD x is unchanged".into() });
-        assert!(n.contains("nothing queued") && n.contains("unchanged"), "{n}");
+        let n = codegraph_pass_notice(&CodegraphPass::Nothing {
+            reason: "HEAD x is unchanged".into(),
+        });
+        assert!(
+            n.contains("nothing queued") && n.contains("unchanged"),
+            "{n}"
+        );
         let n = codegraph_pass_notice(&CodegraphPass::Run {
-            mode: BuildMode::Incremental { since_commit: OLD.into() },
+            mode: BuildMode::Incremental {
+                since_commit: OLD.into(),
+            },
             reason: "HEAD moved".into(),
         });
         assert!(n.contains("incremental pass queued"), "{n}");

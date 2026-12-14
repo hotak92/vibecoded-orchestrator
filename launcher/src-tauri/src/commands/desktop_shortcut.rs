@@ -53,10 +53,7 @@ use vct_launcher_core::process::CommandExt as _;
 ///              recreated by re-running `first-install.bat` — that
 ///              edge case is documented in
 ///              docs/TROUBLESHOOTING.md and is not the refresh path.
-pub fn refresh_desktop_shortcut(
-    install_path: &Path,
-    launcher_binary: &Path,
-) -> Result<(), String> {
+pub fn refresh_desktop_shortcut(install_path: &Path, launcher_binary: &Path) -> Result<(), String> {
     if std::env::var("VCT_NO_DESKTOP_ICON").as_deref() == Ok("1") {
         return Ok(());
     }
@@ -128,7 +125,8 @@ fn refresh_linux(install_path: &Path, launcher_binary: &Path) -> Result<(), Stri
     // appears in the system menu without a re-login. Failure is
     // intentionally swallowed — the file is already written, which is
     // the contract.
-    let _ = std::process::Command::new("update-desktop-database").silent()
+    let _ = std::process::Command::new("update-desktop-database")
+        .silent()
         .arg(&apps_dir)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -210,9 +208,10 @@ fn refresh_macos(launcher_binary: &Path) -> Result<(), String> {
     // Only meaningful when the launcher is inside a `.app` bundle. Bare
     // binaries (dev builds, cargo runs) don't have an .app to symlink.
     let bin_str = launcher_binary.display().to_string();
-    let Some(app_root) = bin_str.find("/Contents/MacOS/").map(|idx| {
-        PathBuf::from(&bin_str[..idx])
-    }) else {
+    let Some(app_root) = bin_str
+        .find("/Contents/MacOS/")
+        .map(|idx| PathBuf::from(&bin_str[..idx]))
+    else {
         return Ok(());
     };
     if !app_root.is_dir() {
@@ -231,8 +230,14 @@ fn refresh_macos(launcher_binary: &Path) -> Result<(), String> {
     if link.exists() || link.symlink_metadata().is_ok() {
         let _ = std::fs::remove_file(&link);
     }
-    std::os::unix::fs::symlink(&app_root, &link)
-        .map_err(|e| format!("symlink {} -> {}: {}", link.display(), app_root.display(), e))?;
+    std::os::unix::fs::symlink(&app_root, &link).map_err(|e| {
+        format!(
+            "symlink {} -> {}: {}",
+            link.display(),
+            app_root.display(),
+            e
+        )
+    })?;
     Ok(())
 }
 
@@ -254,9 +259,7 @@ mod tests {
         let bin = Path::new("/home/u/.local/share/vct-launcher/vct-launcher");
         let body = build_desktop_entry(bin, None);
         assert!(body.contains("Name=VCT Launcher"));
-        assert!(body.contains(
-            "Exec=\"/home/u/.local/share/vct-launcher/vct-launcher\""
-        ));
+        assert!(body.contains("Exec=\"/home/u/.local/share/vct-launcher/vct-launcher\""));
         assert!(body.contains("Type=Application"));
         assert!(body.contains("Categories=Development;IDE;"));
         // No icon line when icon path is None.
@@ -268,9 +271,7 @@ mod tests {
         let bin = Path::new("/usr/bin/vct-launcher");
         let icon = PathBuf::from("/opt/vct/launcher/src-tauri/icons/icon.png");
         let body = build_desktop_entry(bin, Some(&icon));
-        assert!(body.contains(
-            "Icon=/opt/vct/launcher/src-tauri/icons/icon.png"
-        ));
+        assert!(body.contains("Icon=/opt/vct/launcher/src-tauri/icons/icon.png"));
     }
 
     #[test]
@@ -314,26 +315,45 @@ mod tests {
         std::env::set_var("XDG_DATA_HOME", &xdg);
         std::env::remove_var("VCT_NO_DESKTOP_ICON");
 
-        let bin = tmp.path().join("launcher/src-tauri/target/release/vct-launcher");
+        let bin = tmp
+            .path()
+            .join("launcher/src-tauri/target/release/vct-launcher");
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
         std::fs::write(&bin, b"#!/bin/sh\necho launcher\n").unwrap();
 
         let result = refresh_desktop_shortcut(tmp.path(), &bin);
 
         // Restore env BEFORE asserting so a panic doesn't leak.
-        match prev_home { Some(v) => std::env::set_var("HOME", v), None => std::env::remove_var("HOME") }
-        match prev_xdg  { Some(v) => std::env::set_var("XDG_DATA_HOME", v), None => std::env::remove_var("XDG_DATA_HOME") }
-        match prev_optout { Some(v) => std::env::set_var("VCT_NO_DESKTOP_ICON", v), None => std::env::remove_var("VCT_NO_DESKTOP_ICON") }
+        match prev_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        match prev_xdg {
+            Some(v) => std::env::set_var("XDG_DATA_HOME", v),
+            None => std::env::remove_var("XDG_DATA_HOME"),
+        }
+        match prev_optout {
+            Some(v) => std::env::set_var("VCT_NO_DESKTOP_ICON", v),
+            None => std::env::remove_var("VCT_NO_DESKTOP_ICON"),
+        }
 
         result.expect("refresh should succeed");
         let primary = xdg.join("applications/vct-launcher.desktop");
-        assert!(primary.is_file(), "expected primary entry at {}", primary.display());
+        assert!(
+            primary.is_file(),
+            "expected primary entry at {}",
+            primary.display()
+        );
         let body = std::fs::read_to_string(&primary).unwrap();
         assert!(body.contains("Exec=\""));
         assert!(body.contains("Icon="));
 
         let on_desktop = home.join("Desktop/vct-launcher.desktop");
-        assert!(on_desktop.is_file(), "expected Desktop copy at {}", on_desktop.display());
+        assert!(
+            on_desktop.is_file(),
+            "expected Desktop copy at {}",
+            on_desktop.display()
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -356,8 +376,14 @@ mod tests {
         std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
         let result = refresh_desktop_shortcut(tmp.path(), &bin);
 
-        match prev_home { Some(v) => std::env::set_var("HOME", v), None => std::env::remove_var("HOME") }
-        match prev_optout { Some(v) => std::env::set_var("VCT_NO_DESKTOP_ICON", v), None => std::env::remove_var("VCT_NO_DESKTOP_ICON") }
+        match prev_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        match prev_optout {
+            Some(v) => std::env::set_var("VCT_NO_DESKTOP_ICON", v),
+            None => std::env::remove_var("VCT_NO_DESKTOP_ICON"),
+        }
 
         assert!(result.is_ok(), "opt-out must not error");
         // No .desktop file should have been created anywhere we look.

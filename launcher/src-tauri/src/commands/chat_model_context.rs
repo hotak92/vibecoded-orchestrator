@@ -93,7 +93,9 @@ pub fn export_path() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    vct_root_dir().join(GATEWAY_STATE_SUBDIR).join(EXPORT_BASENAME)
+    vct_root_dir()
+        .join(GATEWAY_STATE_SUBDIR)
+        .join(EXPORT_BASENAME)
 }
 
 /// Absolute path of the shipped seed, or `None` when no orchestrator clone is
@@ -583,12 +585,12 @@ pub async fn chat_model_context_status(
 
     let (seed_path_str, seed_available, seed_problem) = match load_seed_rows(&db) {
         Ok(Some((p, _))) => (Some(p.display().to_string()), true, None),
-        Ok(None) => (
+        Ok(None) => (seed_path(&db).map(|p| p.display().to_string()), false, None),
+        Err(e) => (
             seed_path(&db).map(|p| p.display().to_string()),
             false,
-            None,
+            Some(e),
         ),
-        Err(e) => (seed_path(&db).map(|p| p.display().to_string()), false, Some(e)),
     };
 
     Ok(ChatModelContextStatus {
@@ -660,11 +662,7 @@ pub const PROVENANCE_SOURCE_GUI_DELETE: &str = "gui-delete";
 pub const PROVENANCE_SOURCE_RESEED_IMPORT: &str = "reseed-import";
 
 /// The ONE log-line shape (pure, so tests pin the format itself).
-pub fn model_picker_row_provenance_line(
-    source: &str,
-    model_id: &str,
-    action: &str,
-) -> String {
+pub fn model_picker_row_provenance_line(source: &str, model_id: &str, action: &str) -> String {
     format!("[vct] model-picker row: model={model_id} source={source} action={action}")
 }
 
@@ -842,11 +840,8 @@ mod tests {
     }
 
     fn tmp_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "vct-cmc-{}-{}",
-            tag,
-            uuid::Uuid::new_v4().simple()
-        ));
+        let d =
+            std::env::temp_dir().join(format!("vct-cmc-{}-{}", tag, uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -866,7 +861,10 @@ mod tests {
         std::env::remove_var(EXPORT_PATH_ENV);
         let p = export_path();
         assert_eq!(p.file_name().unwrap(), EXPORT_BASENAME);
-        assert_eq!(p.parent().unwrap().file_name().unwrap(), GATEWAY_STATE_SUBDIR);
+        assert_eq!(
+            p.parent().unwrap().file_name().unwrap(),
+            GATEWAY_STATE_SUBDIR
+        );
         assert_eq!(p.parent().unwrap().parent().unwrap(), vct_root_dir());
         assert!(p.is_absolute() || vct_root_dir().is_relative());
     }
@@ -904,7 +902,9 @@ mod tests {
         assert_eq!(p.file_name().unwrap(), "chat_model_context.seed.json");
         assert_eq!(p.parent().unwrap().file_name().unwrap(), "model_router");
         assert!(
-            !SEED_RELATIVE_PATH.iter().any(|s| s.contains('/') || s.contains('\\')),
+            !SEED_RELATIVE_PATH
+                .iter()
+                .any(|s| s.contains('/') || s.contains('\\')),
             "path segments must not embed separators"
         );
     }
@@ -920,7 +920,8 @@ mod tests {
         std::env::set_var(EXPORT_PATH_ENV, &target);
 
         let db = make_db();
-        db.upsert_chat_model_context(input("glm-5.1"), false).unwrap();
+        db.upsert_chat_model_context(input("glm-5.1"), false)
+            .unwrap();
 
         let report = export_now(&db);
         std::env::remove_var(EXPORT_PATH_ENV);
@@ -958,12 +959,14 @@ mod tests {
         std::env::set_var(EXPORT_PATH_ENV, &target);
 
         let db = make_db();
-        db.upsert_chat_model_context(input("glm-5.1"), false).unwrap();
+        db.upsert_chat_model_context(input("glm-5.1"), false)
+            .unwrap();
         let report = export_now(&db);
 
         // A second export must NOT overwrite the preserved original with a
         // VCO-written copy.
-        db.upsert_chat_model_context(input("glm-5.2"), false).unwrap();
+        db.upsert_chat_model_context(input("glm-5.2"), false)
+            .unwrap();
         let second = export_now(&db);
         std::env::remove_var(EXPORT_PATH_ENV);
 
@@ -989,7 +992,8 @@ mod tests {
         let target = dir.join("chat_model_context.json");
         std::env::set_var(EXPORT_PATH_ENV, &target);
         let db = make_db();
-        db.upsert_chat_model_context(input("glm-5.1"), false).unwrap();
+        db.upsert_chat_model_context(input("glm-5.1"), false)
+            .unwrap();
         assert!(export_now(&db).ok);
         std::env::remove_var(EXPORT_PATH_ENV);
 
@@ -1019,7 +1023,8 @@ mod tests {
         std::env::set_var(EXPORT_PATH_ENV, blocker.join("chat_model_context.json"));
 
         let db = make_db();
-        db.upsert_chat_model_context(input("glm-5.1"), false).unwrap();
+        db.upsert_chat_model_context(input("glm-5.1"), false)
+            .unwrap();
         let report = export_now(&db);
         std::env::remove_var(EXPORT_PATH_ENV);
 
@@ -1059,7 +1064,11 @@ mod tests {
         assert!(line.contains("1 user edit(s) preserved"), "got: {}", line);
         // The retired IDS are in the per-row provenance lines; the summary
         // carries the hint those lines do not.
-        assert!(line.contains("re-add it in the model-context pane"), "got: {}", line);
+        assert!(
+            line.contains("re-add it in the model-context pane"),
+            "got: {}",
+            line
+        );
     }
 
     /// A boot that wrote nothing stays quiet — the unchanged/preserved
@@ -1085,8 +1094,22 @@ mod tests {
     #[test]
     fn the_boot_summary_fires_on_writes_without_retires_too() {
         for outcome in [
-            ReseedOutcome { inserted: 2, updated: 0, unchanged: 0, preserved_user_edits: 0, retired: 0, written: Vec::new() },
-            ReseedOutcome { inserted: 0, updated: 1, unchanged: 3, preserved_user_edits: 0, retired: 0, written: Vec::new() },
+            ReseedOutcome {
+                inserted: 2,
+                updated: 0,
+                unchanged: 0,
+                preserved_user_edits: 0,
+                retired: 0,
+                written: Vec::new(),
+            },
+            ReseedOutcome {
+                inserted: 0,
+                updated: 1,
+                unchanged: 3,
+                preserved_user_edits: 0,
+                retired: 0,
+                written: Vec::new(),
+            },
         ] {
             let line = converge_summary_line(Path::new("/s"), &outcome);
             assert!(
@@ -1340,9 +1363,11 @@ mod tests {
             "R10: no row without a cited source"
         );
 
-        let by_id = |id: &str| rows.iter().find(|r| r.model_id == id).unwrap_or_else(|| {
-            panic!("seed is missing {}", id)
-        });
+        let by_id = |id: &str| {
+            rows.iter()
+                .find(|r| r.model_id == id)
+                .unwrap_or_else(|| panic!("seed is missing {}", id))
+        };
         // The first-party rows: vendor `anthropic`, 1M, cited to Anthropic's
         // docs. They exist for the settings writer's [1m] decoration only.
         // The 5.5 generation (v0.2.102) cites the models-overview index
@@ -1382,7 +1407,11 @@ mod tests {
         // CLIENT's default window.
         let qwen: Vec<&ChatModelContextInput> =
             rows.iter().filter(|r| r.vendor == "qwen").collect();
-        assert_eq!(qwen.len(), 10, "the ten Token-Plan rows; no PAYG row exists");
+        assert_eq!(
+            qwen.len(),
+            10,
+            "the ten Token-Plan rows; no PAYG row exists"
+        );
         for row in &qwen {
             // v0.2.102 (S16-10): qwen3.8-max carries the endpoint's REAL
             // Claude Code ceiling — 983,616, live-verified by the vendor's
@@ -1395,9 +1424,7 @@ mod tests {
             // CLAUDE_CODE_MAX_CONTEXT_TOKENS=983616 for it. The other seven
             // rows keep the cited page's per-model 1M: only qwen3.8-max is
             // live-verified against the endpoint config value.
-            let expected_window = if row.model_id == "qwen3.8-max"
-                || row.model_id == "qwen4-max"
-            {
+            let expected_window = if row.model_id == "qwen3.8-max" || row.model_id == "qwen4-max" {
                 983_616
             } else {
                 1_000_000
@@ -1429,9 +1456,8 @@ mod tests {
         }
         // The correction's own evidence travels with the primary row.
         assert!(
-            qwen.iter()
-                .any(|r| r.source_note.contains("v0.2.98")
-                    && r.source_note.contains("CLIENT's default window")),
+            qwen.iter().any(|r| r.source_note.contains("v0.2.98")
+                && r.source_note.contains("CLIENT's default window")),
             "the qwen3.8-max note must say where the old 200K came from, so a \
              future editor does not 'correct' the row backwards"
         );
@@ -1675,14 +1701,23 @@ mod tests {
         assert_eq!(db.list_chat_model_context().unwrap().len(), 2);
         let written: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
-        assert_eq!(written["models"]["glm-5.2"]["window_1m"], serde_json::json!(true));
-        assert_eq!(written["models"]["glm-5.1"]["window_1m"], serde_json::json!(false));
+        assert_eq!(
+            written["models"]["glm-5.2"]["window_1m"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            written["models"]["glm-5.1"]["window_1m"],
+            serde_json::json!(false)
+        );
 
         // SECOND BOOT after a user edit: the converge still runs, but the
         // `user_edited` row is preserved byte-identically, and the export is
         // refreshed.
         db.upsert_chat_model_context(
-            ChatModelContextInput { context_window: 777, ..input("glm-5.1") },
+            ChatModelContextInput {
+                context_window: 777,
+                ..input("glm-5.1")
+            },
             true,
         )
         .unwrap();
@@ -1725,7 +1760,10 @@ mod tests {
             db.list_chat_model_context().unwrap().is_empty(),
             "nothing to seed from means nothing seeded — not a partial table"
         );
-        assert!(target.exists(), "an empty table still produces a valid export");
+        assert!(
+            target.exists(),
+            "an empty table still produces a valid export"
+        );
         let written: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
         assert_eq!(written["schema_version"], serde_json::json!(1));
@@ -1761,7 +1799,11 @@ mod tests {
 
         let err = load_seed_rows(&db).expect_err("a broken seed must be an error");
         assert!(err.contains("parse shipped seed"), "got: {}", err);
-        assert!(err.contains("chat_model_context.seed.json"), "must name the file: {}", err);
+        assert!(
+            err.contains("chat_model_context.seed.json"),
+            "must name the file: {}",
+            err
+        );
         assert!(db.list_chat_model_context().unwrap().is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1819,7 +1861,10 @@ mod tests {
             let line = model_picker_row_provenance_line(source, "glm-5.3", "inserted");
             assert_eq!(
                 line,
-                format!("[vct] model-picker row: model=glm-5.3 source={} action=inserted", source),
+                format!(
+                    "[vct] model-picker row: model=glm-5.3 source={} action=inserted",
+                    source
+                ),
                 "one shape, parameterised only by source"
             );
         }
@@ -1831,7 +1876,10 @@ mod tests {
             PROVENANCE_SOURCE_GUI_DELETE,
             PROVENANCE_SOURCE_RESEED_IMPORT,
         ];
-        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 4);
+        assert_eq!(
+            ids.iter().collect::<std::collections::HashSet<_>>().len(),
+            4
+        );
     }
 
     /// The GUI-delete path logs the row it removed — and, when no row
@@ -1848,7 +1896,8 @@ mod tests {
         let dir = tmp_dir("prov-delete");
         std::env::set_var(EXPORT_PATH_ENV, dir.join("chat_model_context.json"));
         let db = make_db();
-        db.upsert_chat_model_context(input("glm-5.1"), true).unwrap();
+        db.upsert_chat_model_context(input("glm-5.1"), true)
+            .unwrap();
 
         let logs = capture_tracing(|| {
             assert!(delete_and_export(&db, " glm-5.1 ").expect("delete").deleted);
@@ -1897,7 +1946,8 @@ mod tests {
         db.app_state_set("launcher.install_path", &clone.display().to_string())
             .unwrap();
         // A machine-written row the shipped seed (glm-5.3 only) no longer lists.
-        db.upsert_chat_model_context(input("glm-5.2"), false).unwrap();
+        db.upsert_chat_model_context(input("glm-5.2"), false)
+            .unwrap();
         std::env::set_var(EXPORT_PATH_ENV, dir.join("chat_model_context.json"));
 
         let logs = capture_tracing(|| seed_and_export_on_boot(&db));
@@ -1927,7 +1977,8 @@ mod tests {
         // The boot summary still carries the count and the re-add hint.
         assert!(
             logs.iter()
-                .any(|l| l.contains("1 retired") && l.contains("re-add it in the model-context pane")),
+                .any(|l| l.contains("1 retired")
+                    && l.contains("re-add it in the model-context pane")),
             "the boot summary keeps the retire count and the hint; got: {:?}",
             logs
         );
@@ -1944,7 +1995,8 @@ mod tests {
         let db = make_db();
         db.app_state_set("launcher.install_path", &clone.display().to_string())
             .unwrap();
-        db.upsert_chat_model_context(input("glm-5.2"), false).unwrap();
+        db.upsert_chat_model_context(input("glm-5.2"), false)
+            .unwrap();
         std::env::set_var(EXPORT_PATH_ENV, dir.join("chat_model_context.json"));
 
         let logs = capture_tracing(|| {
@@ -2183,12 +2235,16 @@ mod tests {
 
         // Edit ONE seeded field of that row: badge on, exactly that field.
         db.upsert_chat_model_context(
-            ChatModelContextInput { context_window: 777, ..seed_row() },
+            ChatModelContextInput {
+                context_window: 777,
+                ..seed_row()
+            },
             true,
         )
         .unwrap();
         // A hand-added model the seed does not ship: badge on, whole-row.
-        db.upsert_chat_model_context(input("my-own-model"), true).unwrap();
+        db.upsert_chat_model_context(input("my-own-model"), true)
+            .unwrap();
         let diffs = edited_diff_vs_seed(&db).expect("diff computes");
         assert_eq!(diffs.len(), 2);
         let edited = diffs
@@ -2223,7 +2279,12 @@ mod tests {
             .find(|d| d.model_id == "glm-5.3")
             .expect("the row is reported");
         assert!(!back.edited, "shipped values again ⇒ no badge");
-        assert!(db.get_chat_model_context("glm-5.3").unwrap().unwrap().user_edited);
+        assert!(
+            db.get_chat_model_context("glm-5.3")
+                .unwrap()
+                .unwrap()
+                .user_edited
+        );
 
         std::env::remove_var(EXPORT_PATH_ENV);
         std::fs::remove_dir_all(&dir).ok();
@@ -2242,7 +2303,8 @@ mod tests {
         db.app_state_set("launcher.install_path", &clone.display().to_string())
             .unwrap();
         std::env::set_var(EXPORT_PATH_ENV, dir.join("chat_model_context.json"));
-        db.upsert_chat_model_context(input("glm-5.3"), false).unwrap();
+        db.upsert_chat_model_context(input("glm-5.3"), false)
+            .unwrap();
 
         let diffs = edited_diff_vs_seed(&db).expect("no seed is not an error");
         assert!(diffs.is_empty(), "no badges without a seed to compare to");

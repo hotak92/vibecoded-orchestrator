@@ -54,8 +54,7 @@ use vct_launcher_core::logging as core_logging;
 /// Deliberately does no I/O: the stored preference arrives in
 /// [`apply_stored_level`].
 pub fn init_early() {
-    let level =
-        core_logging::resolve_log_level(core_logging::env_log_level().as_deref(), None);
+    let level = core_logging::resolve_log_level(core_logging::env_log_level().as_deref(), None);
     core_logging::init_tracing(level);
 }
 
@@ -76,10 +75,7 @@ fn resolve_level_from_db(db: &crate::db::Db) -> tracing::Level {
         .app_state_get(core_logging::LOG_LEVEL_APP_STATE_KEY)
         .ok()
         .flatten();
-    core_logging::resolve_log_level(
-        core_logging::env_log_level().as_deref(),
-        stored.as_deref(),
-    )
+    core_logging::resolve_log_level(core_logging::env_log_level().as_deref(), stored.as_deref())
 }
 
 /// Phase 2: fold the stored `logging.level` preference in, now that the
@@ -108,7 +104,10 @@ mod tests {
     struct EnvGuard(#[allow(dead_code)] vct_launcher_core::test_env::EnvGuard);
     impl EnvGuard {
         fn set(value: Option<&str>) -> Self {
-            EnvGuard(vct_launcher_core::test_env::env_guard(&[(core_logging::LOG_LEVEL_ENV, value)]))
+            EnvGuard(vct_launcher_core::test_env::env_guard(&[(
+                core_logging::LOG_LEVEL_ENV,
+                value,
+            )]))
         }
     }
 
@@ -221,8 +220,7 @@ mod tests {
 
     #[test]
     fn main_installs_the_subscriber_before_the_webkit_preflight() {
-        let main_rs =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs");
+        let main_rs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs");
         let src = std::fs::read_to_string(&main_rs)
             .unwrap_or_else(|e| panic!("read {}: {e}", main_rs.display()));
         let code = main_rs_code_lines(&src);
@@ -269,7 +267,9 @@ fn main() {
         // The naive locator is fooled: it finds the COMMENT first.
         assert!(
             shadowed.find("logging::init_early()").unwrap()
-                < shadowed.find("probe_and_apply_workaround_if_needed()").unwrap(),
+                < shadowed
+                    .find("probe_and_apply_workaround_if_needed()")
+                    .unwrap(),
             "precondition: a whole-file find must be fooled by this shape, \
              otherwise this test is not exercising the hazard"
         );

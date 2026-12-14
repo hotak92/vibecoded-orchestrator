@@ -277,10 +277,7 @@ fn resolve_install_root(db: &Db) -> String {
 /// (e.g. `node` / `python` invocations where the actual script is in
 /// args). Returns empty on absent / malformed.
 fn entry_resource_path(entry: &serde_json::Value) -> String {
-    let cmd = entry
-        .get("command")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let cmd = entry.get("command").and_then(|v| v.as_str()).unwrap_or("");
     // Heuristic match: if command looks like an absolute path (starts
     // with `/` on Unix or `C:` on Windows), prefer it. Otherwise the
     // resource path is probably the first arg.
@@ -449,11 +446,8 @@ pub async fn mcp_registration_status(
         Ok(s) => s,
         Err(_) => {
             // File absent: every MCP is "missing".
-            let (entries, _badge, _rem) = build_registration_view(
-                &install_root,
-                &serde_json::Map::new(),
-                None,
-            );
+            let (entries, _badge, _rem) =
+                build_registration_view(&install_root, &serde_json::Map::new(), None);
             return Ok(McpRegistrationStatusReport {
                 install_root,
                 claude_json_path,
@@ -497,15 +491,16 @@ pub async fn mcp_registration_status(
         entries,
         badge,
         npx_present: probe.as_ref().map(|p| p.npx_present),
-        npx_path: probe.as_ref().map(|p| p.npx_path.clone()).unwrap_or_default(),
+        npx_path: probe
+            .as_ref()
+            .map(|p| p.npx_path.clone())
+            .unwrap_or_default(),
         remediation,
     })
 }
 
 #[command]
-pub async fn rerun_mcp_registration(
-    db: State<'_, Db>,
-) -> Result<RegistrationReport, String> {
+pub async fn rerun_mcp_registration(db: State<'_, Db>) -> Result<RegistrationReport, String> {
     let install_root = resolve_install_root(&db);
     if install_root.is_empty() {
         return Err(
@@ -521,13 +516,8 @@ pub async fn rerun_mcp_registration(
     // a repair re-registered an adopted or moved service at 8081 / 11435.)
     let ports = crate::mcp_registration::machine_service_ports();
 
-    let report = register_default_orchestrator_mcps(
-        &install_path,
-        ports,
-        None,
-        Some(db.inner()),
-    )
-    .map_err(|e| format!("register_default_orchestrator_mcps: {}", e))?;
+    let report = register_default_orchestrator_mcps(&install_path, ports, None, Some(db.inner()))
+        .map_err(|e| format!("register_default_orchestrator_mcps: {}", e))?;
 
     let failures: Vec<String> = report
         .outcomes
@@ -736,27 +726,34 @@ pub async fn schema_migration_status(
         .get_orchestrator_root_kg_collection()
         .unwrap_or_else(|_| DEFAULT_SHARED_KG_CLASS.to_string());
 
-    let client = match vct_launcher_core::services::loopback_http::client_for(&base, Duration::from_secs(5)) {
-        Ok(c) => c,
-        Err(_) => {
-            return Ok(SchemaMigrationStatusReport {
-                weaviate_reachable: false,
-                weaviate_url: base,
-                development_collections: Vec::new(),
-                shared_kg_class,
-                shared_kg_exists: None,
-                shared_kg_index_null_state: None,
-                badge: "yellow".into(),
-            });
-        }
-    };
+    let client =
+        match vct_launcher_core::services::loopback_http::client_for(&base, Duration::from_secs(5))
+        {
+            Ok(c) => c,
+            Err(_) => {
+                return Ok(SchemaMigrationStatusReport {
+                    weaviate_reachable: false,
+                    weaviate_url: base,
+                    development_collections: Vec::new(),
+                    shared_kg_class,
+                    shared_kg_exists: None,
+                    shared_kg_index_null_state: None,
+                    badge: "yellow".into(),
+                });
+            }
+        };
 
     // Probe both readiness and schema.
     let ready = client
         .get(format!("{}/v1/.well-known/ready", base))
         .send()
         .await;
-    if ready.is_err() || !ready.as_ref().map(|r| r.status().is_success()).unwrap_or(false) {
+    if ready.is_err()
+        || !ready
+            .as_ref()
+            .map(|r| r.status().is_success())
+            .unwrap_or(false)
+    {
         return Ok(SchemaMigrationStatusReport {
             weaviate_reachable: false,
             weaviate_url: base,
@@ -855,7 +852,9 @@ fn migration_script_path(install_root: &Path, name: &str) -> PathBuf {
     } else {
         "sh"
     };
-    install_root.join("scripts").join(format!("{}.{}", name, ext))
+    install_root
+        .join("scripts")
+        .join(format!("{}.{}", name, ext))
 }
 
 fn run_migration_script(
@@ -997,10 +996,7 @@ pub struct RewriteReport {
 /// install layout (contains `claude_mcp_servers` or `.venv` segments)
 /// BUT doesn't start with the current install_root. Returns the per-entry
 /// stale tuple list so the GUI can show a checkbox row per entry.
-fn detect_stale_mcp_entries(
-    install_root: &str,
-    claude_json: &Path,
-) -> Vec<StaleMcpEntry> {
+fn detect_stale_mcp_entries(install_root: &str, claude_json: &Path) -> Vec<StaleMcpEntry> {
     if install_root.is_empty() {
         return Vec::new();
     }
@@ -1086,9 +1082,7 @@ fn suggest_rewrite_path(candidate: &str, install_root: &str) -> String {
             };
             // Trim a trailing separator off install_root so we don't
             // end up with `//`.
-            let trimmed = install_root
-                .trim_end_matches('/')
-                .trim_end_matches('\\');
+            let trimmed = install_root.trim_end_matches('/').trim_end_matches('\\');
             return format!("{}{}{}", trimmed, sep, suffix);
         }
     }
@@ -1129,9 +1123,7 @@ pub async fn rewrite_stale_mcp_entries(
     let mut skipped = Vec::new();
     let mut errors = Vec::new();
 
-    let servers = parsed
-        .get_mut("mcpServers")
-        .and_then(|v| v.as_object_mut());
+    let servers = parsed.get_mut("mcpServers").and_then(|v| v.as_object_mut());
     let Some(servers) = servers else {
         return Err("~/.claude.json has no mcpServers object".into());
     };
@@ -1191,8 +1183,8 @@ pub async fn rewrite_stale_mcp_entries(
 
     if !rewritten.is_empty() {
         // Atomic write via the same temp+rename pattern register_mcp uses.
-        let body = serde_json::to_string_pretty(&parsed)
-            .map_err(|e| format!("serialize: {}", e))?;
+        let body =
+            serde_json::to_string_pretty(&parsed).map_err(|e| format!("serialize: {}", e))?;
         // Backup first.
         let bak = claude_json.with_extension("json.bak");
         let _ = std::fs::copy(&claude_json, &bak);
@@ -1256,9 +1248,7 @@ pub async fn rewrite_stale_mcp_entries(
 /// `weaviate_mcp/server.py` matches the absolute path Claude Code uses
 /// to spawn the MCP (`<install>/claude_mcp_servers/weaviate_mcp/server.py`).
 /// `_mcp/server.py` alone would over-match.
-const MCP_PROCESS_PATTERNS: &[&str] = &[
-    "weaviate_mcp/server.py",
-];
+const MCP_PROCESS_PATTERNS: &[&str] = &["weaviate_mcp/server.py"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReloadReport {
@@ -1297,7 +1287,8 @@ struct ShellMaintRunner;
 
 impl MaintCommandRunner for ShellMaintRunner {
     fn pgrep(&self, pattern: &str) -> Result<String, String> {
-        let out = std::process::Command::new("pgrep").silent()
+        let out = std::process::Command::new("pgrep")
+            .silent()
             .arg("-f")
             .arg(pattern)
             .output()
@@ -1316,7 +1307,8 @@ impl MaintCommandRunner for ShellMaintRunner {
     }
 
     fn kill_sighup(&self, pid: u32) -> Result<(), String> {
-        let out = std::process::Command::new("kill").silent()
+        let out = std::process::Command::new("kill")
+            .silent()
             .arg("-HUP")
             .arg(pid.to_string())
             .output()
@@ -1514,9 +1506,11 @@ mod tests {
             serde_json::json!({"command": "npx", "args": ["-y", "@playwright/mcp@latest"]}),
         );
         let probe = probe_with(None, true);
-        let (entries, badge, remediation) =
-            build_registration_view(root, &servers, Some(&probe));
-        assert_eq!(badge, "yellow", "an MCP that cannot spawn must not read green");
+        let (entries, badge, remediation) = build_registration_view(root, &servers, Some(&probe));
+        assert_eq!(
+            badge, "yellow",
+            "an MCP that cannot spawn must not read green"
+        );
         assert!(
             remediation.contains("npx is not on PATH"),
             "remediation must name the npm-present case: {remediation}"
@@ -1535,12 +1529,15 @@ mod tests {
             serde_json::json!({"command": "npx", "args": ["-y", "@playwright/mcp@latest"]}),
         );
         let probe = probe_with(Some("/usr/bin/npx"), true);
-        let (entries, badge, remediation) =
-            build_registration_view(root, &servers, Some(&probe));
+        let (entries, badge, remediation) = build_registration_view(root, &servers, Some(&probe));
         assert_eq!(badge, "green");
         assert!(remediation.is_empty());
         assert_eq!(
-            entries.iter().find(|e| e.name == "playwright").unwrap().command_resolvable,
+            entries
+                .iter()
+                .find(|e| e.name == "playwright")
+                .unwrap()
+                .command_resolvable,
             Some(true),
         );
     }
@@ -1555,8 +1552,7 @@ mod tests {
         let root = "/opt/vco";
         let servers = servers_from(healthy_defaults(root));
         let probe = probe_with(None, false);
-        let (entries, badge, remediation) =
-            build_registration_view(root, &servers, Some(&probe));
+        let (entries, badge, remediation) = build_registration_view(root, &servers, Some(&probe));
         assert_eq!(badge, "green");
         assert!(remediation.is_empty());
         assert!(entries.iter().all(|e| e.name != "playwright"));
@@ -1573,10 +1569,17 @@ mod tests {
             serde_json::json!({"command": "npx", "args": ["-y", "@playwright/mcp@latest"]}),
         );
         let (entries, badge, remediation) = build_registration_view(root, &servers, None);
-        assert_eq!(badge, "green", "an unrunnable probe must not degrade the badge");
+        assert_eq!(
+            badge, "green",
+            "an unrunnable probe must not degrade the badge"
+        );
         assert!(remediation.is_empty());
         assert_eq!(
-            entries.iter().find(|e| e.name == "playwright").unwrap().command_resolvable,
+            entries
+                .iter()
+                .find(|e| e.name == "playwright")
+                .unwrap()
+                .command_resolvable,
             None,
         );
     }
@@ -1597,7 +1600,11 @@ mod tests {
         let (entries, badge, _) = build_registration_view(root, &servers, Some(&probe));
         assert_eq!(badge, "green");
         assert_eq!(
-            entries.iter().find(|e| e.name == "playwright").unwrap().command_resolvable,
+            entries
+                .iter()
+                .find(|e| e.name == "playwright")
+                .unwrap()
+                .command_resolvable,
             None,
         );
     }
@@ -1749,9 +1756,7 @@ mod tests {
     /// bundled MCP, so no bundled default can be deleted-then-re-added.
     #[test]
     fn remove_protection_covers_every_bundled_mcp() {
-        use vct_launcher_core::db::project_mcp_servers::{
-            is_bundled_mcp, BUNDLED_MCP_NAMES,
-        };
+        use vct_launcher_core::db::project_mcp_servers::{is_bundled_mcp, BUNDLED_MCP_NAMES};
         for name in BUNDLED_MCP_NAMES {
             assert!(
                 is_bundled_mcp(name),
@@ -1788,7 +1793,10 @@ mod tests {
             parse_schema_response(&schema, "VibeCodedOrchestrator_KnowledgeGraph");
 
         assert_eq!(dev.len(), 2);
-        let foo = dev.iter().find(|c| c.class_name == "Foo_Development").unwrap();
+        let foo = dev
+            .iter()
+            .find(|c| c.class_name == "Foo_Development")
+            .unwrap();
         assert_eq!(foo.temporal_props_present, vec!["created".to_string()]);
         assert_eq!(
             foo.temporal_props_missing,
@@ -1824,13 +1832,11 @@ mod tests {
         assert_eq!(exists, Some(true));
         assert_eq!(idx, Some(true));
 
-        let (_, exists2, idx2) =
-            parse_schema_response(&schema, "OtherTool_KnowledgeGraph");
+        let (_, exists2, idx2) = parse_schema_response(&schema, "OtherTool_KnowledgeGraph");
         assert_eq!(exists2, Some(true));
         assert_eq!(idx2, Some(false));
 
-        let (_, exists3, idx3) =
-            parse_schema_response(&schema, "NotPresent_KnowledgeGraph");
+        let (_, exists3, idx3) = parse_schema_response(&schema, "NotPresent_KnowledgeGraph");
         assert_eq!(exists3, Some(false));
         assert_eq!(idx3, None);
     }
@@ -1841,8 +1847,7 @@ mod tests {
             "class": "ExampleProj_KnowledgeGraph",
             "properties": [],
         })]);
-        let (_, exists, idx) =
-            parse_schema_response(&schema, "ExampleProj_KnowledgeGraph");
+        let (_, exists, idx) = parse_schema_response(&schema, "ExampleProj_KnowledgeGraph");
         assert_eq!(exists, Some(true));
         // indexNullState absent → treated as false.
         assert_eq!(idx, Some(false));
@@ -1897,9 +1902,17 @@ mod tests {
         // `weaviate-kg` is stale (venv outside install_root).
         // `other-vco-mcp` already anchored on install_root — not stale.
         // `user-mcp` is /usr/bin/node — not vco-shaped, ignored.
-        assert_eq!(stale.len(), 1, "expected exactly 1 stale entry, got: {:?}", stale);
+        assert_eq!(
+            stale.len(),
+            1,
+            "expected exactly 1 stale entry, got: {:?}",
+            stale
+        );
         assert_eq!(stale[0].name, "weaviate-kg");
-        assert!(!stale[0].suggested_path.is_empty(), "suggested path should be set");
+        assert!(
+            !stale[0].suggested_path.is_empty(),
+            "suggested path should be set"
+        );
         assert!(
             stale[0].suggested_path.starts_with(install_root),
             "suggested path must anchor on install_root: {}",
@@ -2077,9 +2090,10 @@ mod tests {
         // SIGHUP, no errors. (v0.2.101: only weaviate-kg remains a shipped
         // in-tree Python MCP process.)
         let mut runner = StubRunner::new();
-        runner
-            .pgrep_responses
-            .insert("weaviate_mcp/server.py".to_string(), Ok("1111\n2222\n".into()));
+        runner.pgrep_responses.insert(
+            "weaviate_mcp/server.py".to_string(),
+            Ok("1111\n2222\n".into()),
+        );
 
         let report = reload_mcps_with(&runner, MCP_PROCESS_PATTERNS);
 
@@ -2099,9 +2113,10 @@ mod tests {
         // A single MCP process could (hypothetically) match multiple
         // substrings. We must not send SIGHUP twice to the same PID.
         let mut runner = StubRunner::new();
-        runner
-            .pgrep_responses
-            .insert("weaviate_mcp/server.py".to_string(), Ok("9999\n9999\n".into()));
+        runner.pgrep_responses.insert(
+            "weaviate_mcp/server.py".to_string(),
+            Ok("9999\n9999\n".into()),
+        );
 
         let report = reload_mcps_with(&runner, MCP_PROCESS_PATTERNS);
 
@@ -2127,9 +2142,10 @@ mod tests {
         // PID disappeared between pgrep and kill (race). One kill
         // failure does NOT abort the batch.
         let mut runner = StubRunner::new();
-        runner
-            .pgrep_responses
-            .insert("weaviate_mcp/server.py".to_string(), Ok("4444\n5555\n".into()));
+        runner.pgrep_responses.insert(
+            "weaviate_mcp/server.py".to_string(),
+            Ok("4444\n5555\n".into()),
+        );
         runner
             .kill_failures
             .insert(4444, "No such process".to_string());
@@ -2197,13 +2213,17 @@ mod tests {
         // renames an existing one), this assertion will remind us to
         // update MCP_PROCESS_PATTERNS or the watcher loses coverage.
         assert!(
-            MCP_PROCESS_PATTERNS.iter().any(|p| p.contains("weaviate_mcp")),
+            MCP_PROCESS_PATTERNS
+                .iter()
+                .any(|p| p.contains("weaviate_mcp")),
             "weaviate_mcp pattern missing"
         );
         // v0.2.101: `search_mcp` was deleted, so only weaviate-kg remains an
         // in-tree Python MCP process to reload.
         assert!(
-            !MCP_PROCESS_PATTERNS.iter().any(|p| p.contains("search_mcp")),
+            !MCP_PROCESS_PATTERNS
+                .iter()
+                .any(|p| p.contains("search_mcp")),
             "search_mcp was removed in v0.2.101 — its pattern must be gone"
         );
         // Each pattern must be specific enough to NOT match unrelated

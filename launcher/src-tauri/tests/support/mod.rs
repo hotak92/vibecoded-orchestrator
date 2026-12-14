@@ -364,7 +364,10 @@ fn is_whole_file_test_cfg(stripped: &[String]) -> bool {
             }
         }
         let Some(end) = end else { return false };
-        let attr: String = text[pos..=end].iter().filter(|c| !c.is_whitespace()).collect();
+        let attr: String = text[pos..=end]
+            .iter()
+            .filter(|c| !c.is_whitespace())
+            .collect();
         if attr == "#![cfg(test)]" {
             return true;
         }

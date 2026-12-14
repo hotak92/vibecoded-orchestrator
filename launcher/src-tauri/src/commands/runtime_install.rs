@@ -153,7 +153,11 @@ pub async fn runtime_install_podman_linux(app: AppHandle) -> Result<(), String> 
         EVT_INSTALL_PROGRESS,
         InstallProgress {
             phase: "starting".into(),
-            message: format!("Installing podman via pkexec {} {} …", pkg_mgr, args.join(" ")),
+            message: format!(
+                "Installing podman via pkexec {} {} …",
+                pkg_mgr,
+                args.join(" ")
+            ),
         },
     );
 
@@ -292,7 +296,9 @@ const ALLOWED_INSTALL_URL_PREFIXES: &[&str] = &[
 /// `DISPLAY=:0` set actually invoked `xdg-open` and popped a browser
 /// tab on every `cargo test` run. Reported by user 2026-04-28.
 fn install_url_is_allowed(url: &str) -> bool {
-    ALLOWED_INSTALL_URL_PREFIXES.iter().any(|p| url.starts_with(p))
+    ALLOWED_INSTALL_URL_PREFIXES
+        .iter()
+        .any(|p| url.starts_with(p))
 }
 
 #[command]
@@ -322,7 +328,9 @@ pub async fn runtime_open_install_url(url: String) -> Result<(), String> {
 #[command]
 pub async fn runtime_recheck() -> Result<Option<String>, String> {
     invalidate_runtime_cache();
-    Ok(detect_runtime().await.map(|info| info.runtime.binary().to_string()))
+    Ok(detect_runtime()
+        .await
+        .map(|info| info.runtime.binary().to_string()))
 }
 
 // ---------------------------------------------------------------------------
@@ -347,14 +355,19 @@ mod tests {
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let both = std::env::join_paths([a.path(), b.path()]).unwrap();
-        let found = vct_launcher_core::paths::with_lookup_path(Some(&both), detect_linux_pkg_manager);
-        assert_eq!(found.map(|(m, _)| m), Some("dnf"), "dnf outranks pacman");
         let found =
-            vct_launcher_core::paths::with_lookup_path(Some(a.path().as_os_str()), detect_linux_pkg_manager);
+            vct_launcher_core::paths::with_lookup_path(Some(&both), detect_linux_pkg_manager);
+        assert_eq!(found.map(|(m, _)| m), Some("dnf"), "dnf outranks pacman");
+        let found = vct_launcher_core::paths::with_lookup_path(
+            Some(a.path().as_os_str()),
+            detect_linux_pkg_manager,
+        );
         assert_eq!(found.map(|(m, _)| m), Some("pacman"));
         let empty = tempfile::tempdir().unwrap();
-        let found =
-            vct_launcher_core::paths::with_lookup_path(Some(empty.path().as_os_str()), detect_linux_pkg_manager);
+        let found = vct_launcher_core::paths::with_lookup_path(
+            Some(empty.path().as_os_str()),
+            detect_linux_pkg_manager,
+        );
         assert!(found.is_none());
     }
 
@@ -407,6 +420,8 @@ mod tests {
     fn install_url_allowlist_accepts_redirected_podman_path() {
         // Podman renamed /getting-started/ → /docs/. Both the old and new
         // path live under the same allowlisted https://podman.io/ prefix.
-        assert!(install_url_is_allowed("https://podman.io/docs/installation"));
+        assert!(install_url_is_allowed(
+            "https://podman.io/docs/installation"
+        ));
     }
 }

@@ -69,21 +69,27 @@ mod tests {
     fn services_watcher_toggle_round_trips() {
         let db = Db::open_in_memory().expect("in-memory db");
         assert_eq!(
-            db.app_state_get_bool(APP_STATE_KEY_WATCHER_ENABLED).unwrap(),
+            db.app_state_get_bool(APP_STATE_KEY_WATCHER_ENABLED)
+                .unwrap(),
             None,
             "absent row = the shipped default"
         );
-        db.app_state_set_bool(APP_STATE_KEY_WATCHER_ENABLED, false).unwrap();
+        db.app_state_set_bool(APP_STATE_KEY_WATCHER_ENABLED, false)
+            .unwrap();
         assert_eq!(
-            db.app_state_get_bool(APP_STATE_KEY_WATCHER_ENABLED).unwrap(),
+            db.app_state_get_bool(APP_STATE_KEY_WATCHER_ENABLED)
+                .unwrap(),
             Some(false)
         );
         assert!(!resolve_services_watcher(
-            db.app_state_get_bool(APP_STATE_KEY_WATCHER_ENABLED).unwrap()
+            db.app_state_get_bool(APP_STATE_KEY_WATCHER_ENABLED)
+                .unwrap()
         ));
-        db.app_state_set_bool(APP_STATE_KEY_WATCHER_ENABLED, true).unwrap();
+        db.app_state_set_bool(APP_STATE_KEY_WATCHER_ENABLED, true)
+            .unwrap();
         assert!(resolve_services_watcher(
-            db.app_state_get_bool(APP_STATE_KEY_WATCHER_ENABLED).unwrap()
+            db.app_state_get_bool(APP_STATE_KEY_WATCHER_ENABLED)
+                .unwrap()
         ));
     }
 
@@ -102,6 +108,9 @@ mod tests {
     /// same literal).
     #[test]
     fn the_key_is_the_shared_one() {
-        assert_eq!(APP_STATE_KEY_WATCHER_ENABLED, "launcher.services_watcher_enabled");
+        assert_eq!(
+            APP_STATE_KEY_WATCHER_ENABLED,
+            "launcher.services_watcher_enabled"
+        );
     }
 }

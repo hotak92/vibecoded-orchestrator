@@ -5,6 +5,11 @@
   `model_gateway_usage_windows`). Every presentation decision lives in
   `$lib/subscription-usage.ts` (vitest-covered); this file is markup, a poll
   and a clock. Renders nothing on a machine where the gateway is not running.
+
+  Mounted on Home (back since 2026-12-14, owner) AND in Preferences →
+  Subscription usage. v0.2.111: a provider with several keys gets one block
+  of bars per KEY (`usageGroups`); one block per provider otherwise. `load`
+  is injectable so the component test drives the real card.
 -->
 <script lang="ts">
   import { onMount } from 'svelte';
@@ -19,16 +24,21 @@
     estimateNote,
     fetchUsage,
     INITIAL_CARD_STATE,
+    keyGroupLabel,
     nextPollMs,
     percentText,
     restartOffered,
     settle,
     unknownLabel,
+    usageGroups,
     vendorStatus,
     visibleAgents,
     visibleVendors,
+    type UsageBridgeResult,
     type UsageCardState,
   } from '$lib/subscription-usage';
+
+  let { load = fetchUsage }: { load?: () => Promise<UsageBridgeResult | null> } = $props();
   // v0.2.101 (P299-A2): the "Restart gateway…" affordance for an outdated
   // gateway. offer() re-asks the backend ignoring any stored dismissal and
   // opens the (layout-mounted) GatewayRestartModal only when the gateway is
@@ -60,7 +70,7 @@
         deferred = true;
         return;
       }
-      const next = await fetchUsage();
+      const next = await load();
       if (stopped) return;
       card = settle(card, next);
       now = Date.now();
@@ -122,22 +132,30 @@
                 <span class="usage-muted usage-status">{vendorStatus(vendor)}</span>
               {/if}
             </div>
-            {#each vendor.windows as w (w.id)}
-              <div class="usage-row">
-                <span class="usage-label">{w.label}</span>
-                {#if w.percent !== null}
-                  <div class="usage-track" role="progressbar" aria-label="{vendor.label} {w.label}"
-                       aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(w.percent)}>
-                    <div class="usage-fill tone-{barTone(w.percent)}" style:width={barWidth(w.percent)}></div>
-                  </div>
-                  <span class="usage-pct" title={estimateNote(w) ?? undefined}>{percentText({ ...w, percent: w.percent })}</span>
-                  <span class="usage-reset">{describeCountdown(w.resets_at, now)}</span>
-                  {#if estimateNote(w)}
-                    <span class="usage-estimate">{estimateNote(w)}</span>
-                  {/if}
-                {:else}
-                  <span class="usage-unknown">{unknownLabel(w.unknown_reason)}</span>
+            {#each usageGroups(vendor) as g (g.key ?? '')}
+              <div class="usage-key-block" data-usage-key={g.key ?? undefined}>
+                {#if g.key !== null}
+                  <div class="usage-key" class:usage-key-active={g.inUse}>{keyGroupLabel(g, now)}</div>
                 {/if}
+                {#each g.windows as w (w.id)}
+                  <div class="usage-row">
+                    <span class="usage-label">{w.label}</span>
+                    {#if w.percent !== null}
+                      <div class="usage-track" role="progressbar"
+                           aria-label="{vendor.label}{g.key ? ` ${g.key}` : ''} {w.label}"
+                           aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(w.percent)}>
+                        <div class="usage-fill tone-{barTone(w.percent)}" style:width={barWidth(w.percent)}></div>
+                      </div>
+                      <span class="usage-pct" title={estimateNote(w) ?? undefined}>{percentText({ ...w, percent: w.percent })}</span>
+                      <span class="usage-reset">{describeCountdown(w.resets_at, now)}</span>
+                      {#if estimateNote(w)}
+                        <span class="usage-estimate">{estimateNote(w)}</span>
+                      {/if}
+                    {:else}
+                      <span class="usage-unknown">{unknownLabel(w.unknown_reason)}</span>
+                    {/if}
+                  </div>
+                {/each}
               </div>
             {/each}
           </div>
@@ -217,6 +235,18 @@
     row-gap: 2px;
     font-size: 12px;
     margin: 4px 0;
+  }
+  .usage-key-block + .usage-key-block {
+    margin-top: 8px;
+  }
+  .usage-key {
+    font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    font-size: 11px;
+    color: var(--color-muted, #475569);
+    margin: 2px 0;
+  }
+  .usage-key-active {
+    color: var(--color-teal, #00bfa6);
   }
   .usage-label {
     color: var(--color-mid, #94a3b8);

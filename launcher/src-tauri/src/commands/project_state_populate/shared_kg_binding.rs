@@ -94,7 +94,10 @@ pub fn resolve_shared_kg_collection(db: &Db) -> Option<String> {
     {
         return Some(explicit);
     }
-    let root = db.get_project_by_slug(ORCHESTRATOR_ROOT_SLUG).ok().flatten()?;
+    let root = db
+        .get_project_by_slug(ORCHESTRATOR_ROOT_SLUG)
+        .ok()
+        .flatten()?;
     db.list_project_kg_bindings(&root.id)
         .ok()?
         .into_iter()
@@ -543,7 +546,8 @@ mod tests {
             Some(1024),
             None,
             Some("http://localhost:8081"),
-            config)
+            config,
+        )
         .unwrap();
     }
 
@@ -568,9 +572,21 @@ mod tests {
             "orchestrator-root",
             ProjectHost::OrchestratorRoot,
         );
-        seed_binding(&db, "root-id", "primary", "VCODev_KnowledgeGraph", &JsonValue::Null);
+        seed_binding(
+            &db,
+            "root-id",
+            "primary",
+            "VCODev_KnowledgeGraph",
+            &JsonValue::Null,
+        );
         seed_project(&db, "p1", "Transcrypt", "transcrypt", ProjectHost::Base);
-        seed_binding(&db, "p1", "primary", "Transcrypt_KnowledgeGraph", &JsonValue::Null);
+        seed_binding(
+            &db,
+            "p1",
+            "primary",
+            "Transcrypt_KnowledgeGraph",
+            &JsonValue::Null,
+        );
         seed_binding(
             &db,
             "p1",
@@ -654,15 +670,17 @@ mod tests {
     /// what catches it — the second half would start agreeing.
     #[test]
     fn shared_resolution_matches_env_settings_populate() {
-        use crate::commands::project_env_settings::{
-            populate, LAST_RESORT_SHARED_KG_COLLECTION,
-        };
+        use crate::commands::project_env_settings::{populate, LAST_RESORT_SHARED_KG_COLLECTION};
 
         let db = poisoned_db();
         let resolved = resolve_shared_kg_collection(&db);
         assert_eq!(
             resolved.as_deref(),
-            Some(populate(&db, "Transcrypt", Some("p1")).shared_kg_collection.as_str()),
+            Some(
+                populate(&db, "Transcrypt", Some("p1"))
+                    .shared_kg_collection
+                    .as_str()
+            ),
             "the two resolvers must agree whenever resolution succeeds"
         );
 
@@ -707,7 +725,13 @@ mod tests {
         assert_eq!(resolve_shared_kg_collection(&db), None);
 
         // Row 3: the orchestrator-root PRIMARY binding is the answer.
-        seed_binding(&db, "root-id", "primary", "VCODev_KnowledgeGraph", &JsonValue::Null);
+        seed_binding(
+            &db,
+            "root-id",
+            "primary",
+            "VCODev_KnowledgeGraph",
+            &JsonValue::Null,
+        );
         assert_eq!(
             resolve_shared_kg_collection(&db).as_deref(),
             Some("VCODev_KnowledgeGraph"),
@@ -733,7 +757,9 @@ mod tests {
 
     #[test]
     fn manual_override_matches_python_truthiness() {
-        assert!(has_manual_override(&cfg(r#"{"manual_override":"v0.2.40-prefix-adopt"}"#)));
+        assert!(has_manual_override(&cfg(
+            r#"{"manual_override":"v0.2.40-prefix-adopt"}"#
+        )));
         assert!(has_manual_override(&cfg(r#"{"manual_override":true}"#)));
         assert!(has_manual_override(&cfg(r#"{"manual_override":1}"#)));
 
@@ -973,10 +999,22 @@ mod tests {
         let db = poisoned_db();
         // A healthy project…
         seed_project(&db, "p2", "Healthy", "healthy", ProjectHost::Base);
-        seed_binding(&db, "p2", "shared", "VCODev_KnowledgeGraph", &JsonValue::Null);
+        seed_binding(
+            &db,
+            "p2",
+            "shared",
+            "VCODev_KnowledgeGraph",
+            &JsonValue::Null,
+        );
         // …and one with no shared row at all.
         seed_project(&db, "p3", "Rowless", "rowless", ProjectHost::Base);
-        seed_binding(&db, "p3", "primary", "Rowless_KnowledgeGraph", &JsonValue::Null);
+        seed_binding(
+            &db,
+            "p3",
+            "primary",
+            "Rowless_KnowledgeGraph",
+            &JsonValue::Null,
+        );
 
         let report = repair_shared_kg_bindings(&db, Some(&live_classes()), NO_LEDGER);
 

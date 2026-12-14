@@ -37,8 +37,7 @@ use crate::secrets::{self, SecretScope};
 /// `app_state` key recording whether the user has dismissed the
 /// "Found dev paid-modules" hint. Set to `"true"` after dismissal;
 /// absent or `"false"` means the hint is still active.
-pub const APP_STATE_KEY_DEV_AFFORDANCE_DISMISSED: &str =
-    "module_catalog.dev_affordance_dismissed";
+pub const APP_STATE_KEY_DEV_AFFORDANCE_DISMISSED: &str = "module_catalog.dev_affordance_dismissed";
 
 // ─── Catalog entry surface ──────────────────────────────────────────────
 
@@ -704,8 +703,7 @@ pub(crate) fn list_module_catalog_impl_with_l0(
                     let preserved_kind = modules[existing_idx].kind.clone();
                     let preserved_parent_id = modules[existing_idx].parent_id.clone();
                     let preserved_cta_route = modules[existing_idx].cta_route.clone();
-                    let preserved_coming_soon_tier =
-                        modules[existing_idx].coming_soon_tier.clone();
+                    let preserved_coming_soon_tier = modules[existing_idx].coming_soon_tier.clone();
                     let preserved_coming_soon_target =
                         modules[existing_idx].coming_soon_target.clone();
                     modules[existing_idx] = ModuleCatalogEntry {
@@ -749,11 +747,8 @@ fn bundled_catalog_entry(
     manifest: &ModuleManifest,
     path: &std::path::Path,
 ) -> ModuleCatalogEntry {
-    let mut entry = ModuleCatalogEntry::from_manifest(
-        manifest,
-        true,
-        format!("bundled:{}", path.display()),
-    );
+    let mut entry =
+        ModuleCatalogEntry::from_manifest(manifest, true, format!("bundled:{}", path.display()));
     match lookup_install_state(db, &manifest.id) {
         InstallState::None => {}
         InstallState::Installed { version } => {
@@ -791,7 +786,14 @@ enum InstallState {
 
 fn lookup_install_state(db: &Db, module_id: &str) -> InstallState {
     // installed > broken > anything-else > none
-    for status in &["installed", "broken", "installing", "running", "stopped", "error"] {
+    for status in &[
+        "installed",
+        "broken",
+        "installing",
+        "running",
+        "stopped",
+        "error",
+    ] {
         if let Ok(rows) = db.list_module_installs_with_status(status) {
             for row in rows {
                 if row.module_id == module_id {
@@ -901,10 +903,9 @@ fn installed_only_entry(
     // Mark with the legacy warning so the renderer shows the badge.
     let mut entry = entry;
     entry.kind = "installed".into();
-    entry.catalog_warning =
-        "This module is installed but no longer available in the catalog. \
+    entry.catalog_warning = "This module is installed but no longer available in the catalog. \
          It will continue to work but won't receive updates."
-            .into();
+        .into();
     (entry, parse_err)
 }
 
@@ -1107,9 +1108,7 @@ fn append_manifest_parse_error_log(err: &ManifestParseError) -> PathBuf {
 /// debugging aid, not load-bearing). Returns the resolved log path
 /// purely so the renderer can quote it in the modal footer.
 #[command]
-pub async fn log_manifest_parse_errors(
-    errors: Vec<ManifestParseError>,
-) -> Result<String, String> {
+pub async fn log_manifest_parse_errors(errors: Vec<ManifestParseError>) -> Result<String, String> {
     if errors.is_empty() {
         return Ok(resolve_launcher_errors_log_path().display().to_string());
     }
@@ -1172,8 +1171,8 @@ pub fn resolve_install_metadata(db: &Db, module_id: &str) -> Result<L0CatalogMod
                 module_id,
             )
         })?;
-    let envelope: L0CatalogResponse = serde_json::from_str(&raw)
-        .map_err(|e| format!("parse cached catalog: {}", e))?;
+    let envelope: L0CatalogResponse =
+        serde_json::from_str(&raw).map_err(|e| format!("parse cached catalog: {}", e))?;
     envelope
         .modules
         .into_iter()
@@ -1201,10 +1200,10 @@ pub fn find_installed_manifest(
             path.display()
         ));
     }
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|e| format!("read {}: {}", path.display(), e))?;
-    let m = ModuleManifest::from_json(&raw)
-        .map_err(|e| format!("parse {}: {}", path.display(), e))?;
+    let raw =
+        std::fs::read_to_string(&path).map_err(|e| format!("read {}: {}", path.display(), e))?;
+    let m =
+        ModuleManifest::from_json(&raw).map_err(|e| format!("parse {}: {}", path.display(), e))?;
     if m.id != module_id {
         return Err(format!(
             "manifest at {} declares id={:?} but caller asked for {:?}",
@@ -1259,8 +1258,12 @@ fn install_path_manifest_lookup(
 /// `why` is `ModuleManifest::from_json`'s own error, which names the field
 /// and the offending value. Sorted by module. Unreadable directories are
 /// skipped (nothing to name).
-pub(crate) fn invalid_installed_manifests(modules_dir: &std::path::Path) -> Vec<(String, PathBuf, String)> {
-    let Ok(rd) = std::fs::read_dir(modules_dir) else { return Vec::new() };
+pub(crate) fn invalid_installed_manifests(
+    modules_dir: &std::path::Path,
+) -> Vec<(String, PathBuf, String)> {
+    let Ok(rd) = std::fs::read_dir(modules_dir) else {
+        return Vec::new();
+    };
     let mut out: Vec<(String, PathBuf, String)> = rd
         .flatten()
         .filter_map(|entry| {
@@ -1275,7 +1278,9 @@ pub(crate) fn invalid_installed_manifests(modules_dir: &std::path::Path) -> Vec<
 }
 
 /// The `module_manifest_invalid` entry text for `invalid` (pure).
-pub(crate) fn invalid_manifest_entry_text(invalid: &[(String, PathBuf, String)]) -> (String, String) {
+pub(crate) fn invalid_manifest_entry_text(
+    invalid: &[(String, PathBuf, String)],
+) -> (String, String) {
     let detected = format!(
         "Installed module manifest(s) this launcher can no longer read: {}. The module no longer \
          resolves from its installed copy; the launcher falls back to the module catalog, and \
@@ -1304,15 +1309,26 @@ pub(crate) fn invalid_manifest_entry_text(invalid: &[(String, PathBuf, String)])
 fn write_invalid_manifest_record(now: &[(String, PathBuf, String)]) -> Result<(), String> {
     #[cfg(test)]
     {
-        let entry = if now.is_empty() { "resolve".to_string() } else { invalid_manifest_entry_text(now).0 };
-        TEST_MANIFEST_LEDGER.lock().unwrap_or_else(|p| p.into_inner()).push(entry);
+        let entry = if now.is_empty() {
+            "resolve".to_string()
+        } else {
+            invalid_manifest_entry_text(now).0
+        };
+        TEST_MANIFEST_LEDGER
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(entry);
         Ok(())
     }
     #[cfg(not(test))]
     {
         let root = crate::commands::installer::find_local_repo_root()?;
         if now.is_empty() {
-            return crate::services::deferral::resolve_deferral_conditions(&root, &root, &["module_manifest_invalid"]);
+            return crate::services::deferral::resolve_deferral_conditions(
+                &root,
+                &root,
+                &["module_manifest_invalid"],
+            );
         }
         let (detected, command) = invalid_manifest_entry_text(now);
         crate::services::deferral::emit_deferral_entry(
@@ -1333,10 +1349,12 @@ fn write_invalid_manifest_record(now: &[(String, PathBuf, String)]) -> Result<()
 }
 
 #[cfg(test)]
-pub(crate) static TEST_MANIFEST_LEDGER: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+pub(crate) static TEST_MANIFEST_LEDGER: std::sync::Mutex<Vec<String>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// The last invalid-manifest set this process recorded (emit on change only).
-static LAST_INVALID_MANIFESTS: std::sync::Mutex<Option<Vec<(String, PathBuf, String)>>> = std::sync::Mutex::new(None);
+static LAST_INVALID_MANIFESTS: std::sync::Mutex<Option<Vec<(String, PathBuf, String)>>> =
+    std::sync::Mutex::new(None);
 
 /// Keep `module_manifest_invalid` true (paired-resolution: this is the site
 /// its registry row names) — written while an installed manifest does not
@@ -1345,17 +1363,27 @@ static LAST_INVALID_MANIFESTS: std::sync::Mutex<Option<Vec<(String, PathBuf, Str
 /// ledger is touched only when the set changes. Best-effort.
 pub(crate) fn record_invalid_installed_manifests() {
     let now = invalid_installed_manifests(&crate::paths::vct_root_dir().join("modules"));
-    let mut last = LAST_INVALID_MANIFESTS.lock().unwrap_or_else(|p| p.into_inner());
+    let mut last = LAST_INVALID_MANIFESTS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     if last.as_ref() == Some(&now) {
         return;
     }
     for (id, path, why) in &now {
-        tracing::warn!("[modules] installed manifest of {} is unreadable ({}): {}", id, path.display(), why);
+        tracing::warn!(
+            "[modules] installed manifest of {} is unreadable ({}): {}",
+            id,
+            path.display(),
+            why
+        );
     }
     let result = write_invalid_manifest_record(&now);
     match result {
         Ok(()) => *last = Some(now),
-        Err(e) => tracing::warn!("[modules] module_manifest_invalid record not updated: {}", e),
+        Err(e) => tracing::warn!(
+            "[modules] module_manifest_invalid record not updated: {}",
+            e
+        ),
     }
 }
 
@@ -1593,9 +1621,8 @@ pub(crate) fn resolve_manifest_for_install(
     // surfaces "visit the Modules tab or call refresh_module_catalog
     // first", which is actionable for the user.
     let l0_slice = crate::commands::modules::resolve_install_metadata(db, module_id)?;
-    let mut synth = crate::commands::l0_manifest_synth::synthesize_install_manifest_from_l0(
-        &l0_slice,
-    )?;
+    let mut synth =
+        crate::commands::l0_manifest_synth::synthesize_install_manifest_from_l0(&l0_slice)?;
     apply_authoritative_scope(&mut synth, on_disk_scope, module_id);
     Ok((synth, ManifestSource::L0Synth))
 }
@@ -1745,7 +1772,14 @@ pub(crate) fn preflight_install(
     db: &Db,
     project_id: &str,
     module_id: &str,
-) -> Result<(crate::db::models::ProjectRow, ModuleManifest, ManifestSource), String> {
+) -> Result<
+    (
+        crate::db::models::ProjectRow,
+        ModuleManifest,
+        ManifestSource,
+    ),
+    String,
+> {
     // 1. Project exists + get host
     let project = db
         .get_project(project_id)?
@@ -1800,19 +1834,21 @@ pub(crate) fn dependency_gate(
     manifest: &ModuleManifest,
     action: &str,
 ) -> Result<(), String> {
-    vct_launcher_core::module_deps::check_dependencies(db, project_id, manifest, action).map_err(|msg| {
-        let _ = db.audit(
-            "module_dependency_refused",
-            Some(project_id),
-            Some(&manifest.id),
-            &serde_json::json!({
-                "action": action,
-                "depends_on": vct_launcher_core::module_deps::declared_dependencies(manifest),
-                "message": msg,
-            }),
-        );
-        msg
-    })
+    vct_launcher_core::module_deps::check_dependencies(db, project_id, manifest, action).map_err(
+        |msg| {
+            let _ = db.audit(
+                "module_dependency_refused",
+                Some(project_id),
+                Some(&manifest.id),
+                &serde_json::json!({
+                    "action": action,
+                    "depends_on": vct_launcher_core::module_deps::declared_dependencies(manifest),
+                    "message": msg,
+                }),
+            );
+            msg
+        },
+    )
 }
 
 /// `set_module_enabled_v2`'s gate: enabling a module whose declared
@@ -1862,13 +1898,14 @@ pub async fn install_module_for_project(
         let existing = if is_global {
             db.get_global_module_install(&module_id).ok().flatten()
         } else {
-            db.get_module_install(&project_id, &module_id).ok().flatten()
+            db.get_module_install(&project_id, &module_id)
+                .ok()
+                .flatten()
         };
         if let Some(prior) = existing {
             let now_ms = chrono::Utc::now().timestamp_millis();
-            let window_ms =
-                vct_launcher_core::services::container_runtime::module_pull_timeout()
-                    .as_millis() as i64;
+            let window_ms = vct_launcher_core::services::container_runtime::module_pull_timeout()
+                .as_millis() as i64;
             if install_in_flight_should_refuse(
                 Some(prior.status.clone()),
                 Some(prior.installed_at),
@@ -1935,10 +1972,7 @@ pub async fn install_module_for_project(
     // modules that might declare kg_collections in the future are
     // covered. Soft-fail per the helper's contract (the audit log
     // captures any error; install proceeds).
-    if let Err(e) = db.set_module_kg_collections(
-        &row.id,
-        manifest.kg_collections.as_deref(),
-    ) {
+    if let Err(e) = db.set_module_kg_collections(&row.id, manifest.kg_collections.as_deref()) {
         db.audit(
             "module_kg_collections_persist_failed",
             Some(&project_id),
@@ -2061,9 +2095,21 @@ pub async fn install_module_for_project(
     // registry image and the launcher-placed weights once the new container
     // runs (`registry_module_retirement`); read before run_install
     // materialises the new manifest over it.
-    let previous_manifest = find_installed_manifest(&db, &module_id).ok().map(|(m, _)| m);
+    let previous_manifest = find_installed_manifest(&db, &module_id)
+        .ok()
+        .map(|(m, _)| m);
 
-    match installer_engine::run_install(&app, &manifest, &ctx, &project_id, gpu_mode, &db, l0_pull_token_endpoint.as_deref()).await {
+    match installer_engine::run_install(
+        &app,
+        &manifest,
+        &ctx,
+        &project_id,
+        gpu_mode,
+        &db,
+        l0_pull_token_endpoint.as_deref(),
+    )
+    .await
+    {
         Ok(resolved_dir) => {
             // NEW-3.D (2026-05-28): validate manifest contract for container modules
             // before marking the row as Installed. Error-severity warnings (e.g.
@@ -2072,13 +2118,15 @@ pub async fn install_module_for_project(
             // warnings (e.g. missing container_name_template) are logged + audited
             // and do NOT block — backward compatible with existing RL Reranker manifests.
             {
-                use crate::manifest::{WarningSeverity};
+                use crate::manifest::WarningSeverity;
                 let warnings = manifest.validate_for_container_start();
-                let errors: Vec<_> = warnings.iter()
+                let errors: Vec<_> = warnings
+                    .iter()
                     .filter(|w| w.severity == WarningSeverity::Error)
                     .collect();
                 if !errors.is_empty() {
-                    let error_summary = errors.iter()
+                    let error_summary = errors
+                        .iter()
                         .map(|w| format!("{}: {}", w.field, w.message))
                         .collect::<Vec<_>>()
                         .join("; ");
@@ -2097,12 +2145,20 @@ pub async fn install_module_for_project(
                             Some(msg.clone()),
                         )?;
                     }
-                    return Err(format!("Install rejected for module {}: {}", module_id, msg));
+                    return Err(format!(
+                        "Install rejected for module {}: {}",
+                        module_id, msg
+                    ));
                 }
-                for w in warnings.iter().filter(|w| w.severity == WarningSeverity::Deprecation) {
+                for w in warnings
+                    .iter()
+                    .filter(|w| w.severity == WarningSeverity::Deprecation)
+                {
                     tracing::warn!(
                         "[install] manifest deprecation for {}: {}: {}",
-                        module_id, w.field, w.message
+                        module_id,
+                        w.field,
+                        w.message
                     );
                     let _ = db.audit(
                         "module_install_manifest_deprecation",
@@ -2157,8 +2213,10 @@ pub async fn install_module_for_project(
             // and returns the success count. We audit the count for
             // forensic trace.
             if manifest.install_scope_is_global() {
-                let seeded = crate::commands::module_enabled
-                    ::seed_enabled_rows_for_new_global_module(&db, &manifest, &module_id);
+                let seeded =
+                    crate::commands::module_enabled::seed_enabled_rows_for_new_global_module(
+                        &db, &manifest, &module_id,
+                    );
                 let _ = db.audit(
                     "module_global_enable_seeded_on_install",
                     Some(&project_id),
@@ -2199,7 +2257,9 @@ pub async fn install_module_for_project(
                                      — reconcile_module_tool_allowlist may have soft-failed. \
                                      Hub will fall back to hardcoded defaults until next \
                                      reconcile.",
-                                    module_id, mcp_reg.mcp_name, allowlist.len(),
+                                    module_id,
+                                    mcp_reg.mcp_name,
+                                    allowlist.len(),
                                 );
                                 let _ = db.audit(
                                     "module_mcp_tool_defaults_empty_after_install",
@@ -2216,7 +2276,9 @@ pub async fn install_module_for_project(
                                 tracing::error!(
                                     "[v0.2.43/V0243-17] {} (mcp={}): list_mcp_tool_defaults \
                                      query failed: {}",
-                                    module_id, mcp_reg.mcp_name, e,
+                                    module_id,
+                                    mcp_reg.mcp_name,
+                                    e,
                                 );
                             }
                         }
@@ -2255,120 +2317,121 @@ pub async fn install_module_for_project(
             // effects; the decision is tested there without an AppHandle.
             let outcome: crate::commands::registry_module_retirement::ContainerStepOutcome =
                 if manifest.install.method.runs_container_image()
-                && matches!(manifest.runtime.r#type.as_str(), "container" | "service")
-            {
-                // v0.2.49 Stream A: select global vs per-project start
-                // path. The global path doesn't take a ProjectRow; the
-                // container has no `{project_slug}` substitution and
-                // listens on the machine-wide `GLOBAL_RL_PORT`.
-                let start_result = if is_global {
-                    crate::commands::module_service::start_global_container_after_install(
-                        &manifest, &db,
-                    )
-                    .await
-                } else {
-                    crate::commands::module_service::start_container_after_install(
-                        &manifest, &project, &db,
-                    )
-                    .await
-                };
-                match &start_result
+                    && matches!(manifest.runtime.r#type.as_str(), "container" | "service")
                 {
-                    Ok(_) => {
-                        // v0.2.40 R5: first-install auto-download of
-                        // default weights. After the container starts
-                        // for the RL Reranker, trigger a one-shot
-                        // weights download so the project doesn't run
-                        // on baked-in qwen3-only weights for up to 24h
-                        // until the user manually clicks "Download
-                        // default weights" or the daily poll fires.
-                        //
-                        // Gates:
-                        //   - module_id == RL_RERANKER_MODULE_ID — the
-                        //     only module today that ships weights.
-                        //     Future modules with weights will need
-                        //     this gate widened (likely manifest-driven
-                        //     `runtime.weights_provider != None`); for
-                        //     v0.2.40 the explicit id-check is the
-                        //     narrowest correct scope.
-                        //   - `is_module_licensed` — paid-tier only.
-                        //     The manifest "Download default weights"
-                        //     button is already hidden for free-tier
-                        //     per `module_default_weights.rs:50-54`,
-                        //     so the auto-trigger mirrors that policy.
-                        //     Note: `is_module_licensed` was already
-                        //     checked above (line 1341) as the install
-                        //     gate, but we re-check here defensively
-                        //     in case the tier rotated mid-install.
-                        //
-                        // Detached spawn: the download is 50-500 MB
-                        // and can take minutes on a slow connection.
-                        // We emit `module://install-complete` BELOW
-                        // (after this match), and the user-visible
-                        // install is declared done at that point. The
-                        // weights download streams in the background.
-                        //
-                        // Soft-fail throughout: every error path in
-                        // `apply_default_weights_after_install` is
-                        // logged + recorded as
-                        // `module_settings.weights_download_deferred=
-                        // true` (per-(project,module)) so the GUI
-                        // tile can render "click Download default
-                        // weights to refresh". The install row stays
-                        // installed; the container is already running.
-                        //
-                        // Depends on (R4): the Supabase edge function
-                        // `rl-latest-weights` must be deployed for
-                        // this to succeed end-to-end. If R4 hasn't
-                        // shipped, the download soft-fails with a
-                        // clear 404 message and the deferred-flag is
-                        // set. See multi-Opus pre-push review item 5.
-                        // (v0.2.106: that function is retired with the
-                        // paid RL backend; only a not-yet-migrated
-                        // registry install still reaches this branch.)
-                        //
-                        // v0.2.106: never for a `container_build` module —
-                        // its image is built from this checkout WITH its
-                        // bundled weights, so there is no remote default
-                        // to fetch (and the edge endpoint would refuse an
-                        // unlicensed install anyway).
-                        if module_id == crate::commands::module_service::RL_RERANKER_MODULE_ID
-                            && manifest.install.method != crate::manifest::InstallMethod::ContainerBuild
-                            && is_module_licensed(&manifest, &db)
-                        {
-                            let app_clone = app.clone();
-                            let project_id_clone = project_id.clone();
-                            let module_id_clone = module_id.clone();
-                            let manifest_clone = manifest.clone();
-                            tauri::async_runtime::spawn(async move {
-                                use tauri::Manager;
-                                let db_state: tauri::State<'_, Db> = app_clone.state();
-                                let db_ref: &Db = db_state.inner();
-                                // v0.2.42 RT-6: re-check license INSIDE the
-                                // detached spawn, not just at spawn-gate time.
-                                // A user can deactivate their license between
-                                // the outer `is_module_licensed` check (which
-                                // runs synchronously before the spawn) and the
-                                // actual download attempt (which runs in this
-                                // background task, potentially seconds later).
-                                // Without this check the auto-trigger would
-                                // proceed for a de-licensed user and then set
-                                // `weights_download_deferred=true` on failure —
-                                // polluting the module tile's state with a
-                                // misleading "download pending" hint for a
-                                // user who chose the free tier.
-                                if !is_module_licensed(&manifest_clone, db_ref) {
-                                    tracing::warn!(
-                                        "[module_default_weights] R5 auto-trigger: \
+                    // v0.2.49 Stream A: select global vs per-project start
+                    // path. The global path doesn't take a ProjectRow; the
+                    // container has no `{project_slug}` substitution and
+                    // listens on the machine-wide `GLOBAL_RL_PORT`.
+                    let start_result = if is_global {
+                        crate::commands::module_service::start_global_container_after_install(
+                            &manifest, &db,
+                        )
+                        .await
+                    } else {
+                        crate::commands::module_service::start_container_after_install(
+                            &manifest, &project, &db,
+                        )
+                        .await
+                    };
+                    match &start_result {
+                        Ok(_) => {
+                            // v0.2.40 R5: first-install auto-download of
+                            // default weights. After the container starts
+                            // for the RL Reranker, trigger a one-shot
+                            // weights download so the project doesn't run
+                            // on baked-in qwen3-only weights for up to 24h
+                            // until the user manually clicks "Download
+                            // default weights" or the daily poll fires.
+                            //
+                            // Gates:
+                            //   - module_id == RL_RERANKER_MODULE_ID — the
+                            //     only module today that ships weights.
+                            //     Future modules with weights will need
+                            //     this gate widened (likely manifest-driven
+                            //     `runtime.weights_provider != None`); for
+                            //     v0.2.40 the explicit id-check is the
+                            //     narrowest correct scope.
+                            //   - `is_module_licensed` — paid-tier only.
+                            //     The manifest "Download default weights"
+                            //     button is already hidden for free-tier
+                            //     per `module_default_weights.rs:50-54`,
+                            //     so the auto-trigger mirrors that policy.
+                            //     Note: `is_module_licensed` was already
+                            //     checked above (line 1341) as the install
+                            //     gate, but we re-check here defensively
+                            //     in case the tier rotated mid-install.
+                            //
+                            // Detached spawn: the download is 50-500 MB
+                            // and can take minutes on a slow connection.
+                            // We emit `module://install-complete` BELOW
+                            // (after this match), and the user-visible
+                            // install is declared done at that point. The
+                            // weights download streams in the background.
+                            //
+                            // Soft-fail throughout: every error path in
+                            // `apply_default_weights_after_install` is
+                            // logged + recorded as
+                            // `module_settings.weights_download_deferred=
+                            // true` (per-(project,module)) so the GUI
+                            // tile can render "click Download default
+                            // weights to refresh". The install row stays
+                            // installed; the container is already running.
+                            //
+                            // Depends on (R4): the Supabase edge function
+                            // `rl-latest-weights` must be deployed for
+                            // this to succeed end-to-end. If R4 hasn't
+                            // shipped, the download soft-fails with a
+                            // clear 404 message and the deferred-flag is
+                            // set. See multi-Opus pre-push review item 5.
+                            // (v0.2.106: that function is retired with the
+                            // paid RL backend; only a not-yet-migrated
+                            // registry install still reaches this branch.)
+                            //
+                            // v0.2.106: never for a `container_build` module —
+                            // its image is built from this checkout WITH its
+                            // bundled weights, so there is no remote default
+                            // to fetch (and the edge endpoint would refuse an
+                            // unlicensed install anyway).
+                            if module_id == crate::commands::module_service::RL_RERANKER_MODULE_ID
+                                && manifest.install.method
+                                    != crate::manifest::InstallMethod::ContainerBuild
+                                && is_module_licensed(&manifest, &db)
+                            {
+                                let app_clone = app.clone();
+                                let project_id_clone = project_id.clone();
+                                let module_id_clone = module_id.clone();
+                                let manifest_clone = manifest.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    use tauri::Manager;
+                                    let db_state: tauri::State<'_, Db> = app_clone.state();
+                                    let db_ref: &Db = db_state.inner();
+                                    // v0.2.42 RT-6: re-check license INSIDE the
+                                    // detached spawn, not just at spawn-gate time.
+                                    // A user can deactivate their license between
+                                    // the outer `is_module_licensed` check (which
+                                    // runs synchronously before the spawn) and the
+                                    // actual download attempt (which runs in this
+                                    // background task, potentially seconds later).
+                                    // Without this check the auto-trigger would
+                                    // proceed for a de-licensed user and then set
+                                    // `weights_download_deferred=true` on failure —
+                                    // polluting the module tile's state with a
+                                    // misleading "download pending" hint for a
+                                    // user who chose the free tier.
+                                    if !is_module_licensed(&manifest_clone, db_ref) {
+                                        tracing::warn!(
+                                            "[module_default_weights] R5 auto-trigger: \
                                          skipping (license revoked between install-gate \
                                          and spawn) for module {} project {}",
-                                        module_id_clone, project_id_clone
-                                    );
-                                    return;
-                                }
-                                // soft-fail wrapper internally; we
-                                // discard the Result either way.
-                                let _ = crate::commands::module_default_weights::
+                                            module_id_clone,
+                                            project_id_clone
+                                        );
+                                        return;
+                                    }
+                                    // soft-fail wrapper internally; we
+                                    // discard the Result either way.
+                                    let _ = crate::commands::module_default_weights::
                                     apply_default_weights_after_install(
                                         &module_id_clone,
                                         &project_id_clone,
@@ -2376,75 +2439,75 @@ pub async fn install_module_for_project(
                                         &app_clone,
                                     )
                                     .await;
-                            });
+                                });
+                            }
                         }
-                    }
-                    Err(e) => {
-                        // NEW-3.C (2026-05-28): persist the error to
-                        // module_installs.last_error so the GUI tile renders a
-                        // clear failure state instead of "installed but no
-                        // container" silent-fail.
-                        if is_global {
-                            let _ = db.set_global_module_last_error(&module_id, Some(&e));
-                        } else {
-                            let _ = db.set_module_last_error(
-                                &project_id,
-                                &module_id,
-                                Some(&e),
-                            );
-                        }
-                        // v0.2.45 V45-E: ALSO flip status to 'error' so V44-G4
-                        // auto-retry can heal the row on the next
-                        // orchestrator-update. Pre-v0.2.45 the status stayed
-                        // 'installed' on a container-start-failure (only
-                        // last_error was set), leaving the row in:
-                        //   status='installed' + last_error != NULL + container_name = NULL
-                        // which is invisible to V44-G4's
-                        //   status IN ('error', 'broken')
-                        // predicate (see module_service::retry_failed_module_installs
-                        // around line 2057). The install itself succeeded
-                        // (image is on disk after a clean podman pull), but
-                        // the post-install container start failed — flipping
-                        // status to Error funnels the user to the same
-                        // recovery path as a true install-time failure
-                        // (Reinstall / auto-retry) instead of stranding the
-                        // row in a half-state that only manual GUI clicks
-                        // can recover from.
-                        // v0.2.111: the status flip, the audit row and the
-                        // log line are ONE recorder, shared with the
-                        // run_install failure below.
-                        let _ = crate::commands::registry_module_retirement::record_install_step_failure(
+                        Err(e) => {
+                            // NEW-3.C (2026-05-28): persist the error to
+                            // module_installs.last_error so the GUI tile renders a
+                            // clear failure state instead of "installed but no
+                            // container" silent-fail.
+                            if is_global {
+                                let _ = db.set_global_module_last_error(&module_id, Some(&e));
+                            } else {
+                                let _ = db.set_module_last_error(&project_id, &module_id, Some(&e));
+                            }
+                            // v0.2.45 V45-E: ALSO flip status to 'error' so V44-G4
+                            // auto-retry can heal the row on the next
+                            // orchestrator-update. Pre-v0.2.45 the status stayed
+                            // 'installed' on a container-start-failure (only
+                            // last_error was set), leaving the row in:
+                            //   status='installed' + last_error != NULL + container_name = NULL
+                            // which is invisible to V44-G4's
+                            //   status IN ('error', 'broken')
+                            // predicate (see module_service::retry_failed_module_installs
+                            // around line 2057). The install itself succeeded
+                            // (image is on disk after a clean podman pull), but
+                            // the post-install container start failed — flipping
+                            // status to Error funnels the user to the same
+                            // recovery path as a true install-time failure
+                            // (Reinstall / auto-retry) instead of stranding the
+                            // row in a half-state that only manual GUI clicks
+                            // can recover from.
+                            // v0.2.111: the status flip, the audit row and the
+                            // log line are ONE recorder, shared with the
+                            // run_install failure below.
+                            let _ = crate::commands::registry_module_retirement::record_install_step_failure(
                             &db,
                             crate::commands::registry_module_retirement::InstallStep::ContainerStart,
                             if is_global { None } else { Some(project_id.as_str()) },
                             &module_id,
                             e,
                         );
-                        let _ = app.emit(
-                            "module://container-start-failed",
-                            serde_json::json!({
-                                "project_id": if is_global { None } else { Some(&project_id) },
-                                "module_id": module_id,
-                                "scope": if is_global { "global" } else { "per_project" },
-                                "error": e,
-                            }),
-                        );
+                            let _ = app.emit(
+                                "module://container-start-failed",
+                                serde_json::json!({
+                                    "project_id": if is_global { None } else { Some(&project_id) },
+                                    "module_id": module_id,
+                                    "scope": if is_global { "global" } else { "per_project" },
+                                    "error": e,
+                                }),
+                            );
+                        }
                     }
-                }
-                crate::commands::registry_module_retirement::container_step_outcome(
-                    start_result,
-                    previous_manifest.as_ref(),
-                    &manifest,
-                    &crate::commands::registry_module_retirement::LiveRetirementEffects {
-                        db: &db,
-                        project_id: if is_global { None } else { Some(project_id.as_str()) },
-                        module_id: module_id.as_str(),
-                    },
-                )
-                .await
-            } else {
-                crate::commands::registry_module_retirement::ContainerStepOutcome::default()
-            };
+                    crate::commands::registry_module_retirement::container_step_outcome(
+                        start_result,
+                        previous_manifest.as_ref(),
+                        &manifest,
+                        &crate::commands::registry_module_retirement::LiveRetirementEffects {
+                            db: &db,
+                            project_id: if is_global {
+                                None
+                            } else {
+                                Some(project_id.as_str())
+                            },
+                            module_id: module_id.as_str(),
+                        },
+                    )
+                    .await
+                } else {
+                    crate::commands::registry_module_retirement::ContainerStepOutcome::default()
+                };
 
             // v0.2.59: the install pull/extract succeeded, but if the
             // post-install container start failed we must report THAT to
@@ -2456,7 +2519,11 @@ pub async fn install_module_for_project(
             let _ = app.emit(
                 "module://install-complete",
                 crate::commands::registry_module_retirement::install_complete_payload(
-                    if is_global { None } else { Some(project_id.as_str()) },
+                    if is_global {
+                        None
+                    } else {
+                        Some(project_id.as_str())
+                    },
                     &module_id,
                     &outcome,
                 ),
@@ -2491,7 +2558,11 @@ pub async fn install_module_for_project(
             crate::commands::registry_module_retirement::record_install_step_failure(
                 &db,
                 crate::commands::registry_module_retirement::InstallStep::RunInstall,
-                if is_global { None } else { Some(project_id.as_str()) },
+                if is_global {
+                    None
+                } else {
+                    Some(project_id.as_str())
+                },
                 &module_id,
                 &e,
             )?;
@@ -2687,8 +2758,10 @@ pub async fn update_module_for_project(
                                 tracing::info!(
                                     "[v0.2.43/V0243-17] update: {} (mcp={}): {} row(s) in \
                                      module_mcp_tool_defaults (expected >= 1 for {} tool(s))",
-                                    module_id, mcp_reg.mcp_name,
-                                    defaults.len(), allowlist.len(),
+                                    module_id,
+                                    mcp_reg.mcp_name,
+                                    defaults.len(),
+                                    allowlist.len(),
                                 );
                             }
                             Ok(_) => {
@@ -2696,7 +2769,8 @@ pub async fn update_module_for_project(
                                     "[v0.2.43/V0243-17] WARN: update: {} (mcp={}): \
                                      tool_allowlist non-empty but 0 rows in \
                                      module_mcp_tool_defaults after reconcile",
-                                    module_id, mcp_reg.mcp_name,
+                                    module_id,
+                                    mcp_reg.mcp_name,
                                 );
                                 let _ = db.audit(
                                     "module_mcp_tool_defaults_empty_after_update",
@@ -2713,7 +2787,9 @@ pub async fn update_module_for_project(
                                 tracing::error!(
                                     "[v0.2.43/V0243-17] update: {} (mcp={}): \
                                      list_mcp_tool_defaults failed: {}",
-                                    module_id, mcp_reg.mcp_name, e,
+                                    module_id,
+                                    mcp_reg.mcp_name,
+                                    e,
                                 );
                             }
                         }
@@ -2823,7 +2899,12 @@ pub async fn uninstall_module_v2(
 
     let row = db
         .get_module_install(&project_id, &module_id)?
-        .ok_or_else(|| format!("module {} not installed for project {}", module_id, project_id))?;
+        .ok_or_else(|| {
+            format!(
+                "module {} not installed for project {}",
+                module_id, project_id
+            )
+        })?;
 
     // Look up the manifest. On miss, fall back to legacy hardcoded behaviour
     // with a warning — never fail the uninstall over a missing manifest.
@@ -2841,7 +2922,8 @@ pub async fn uninstall_module_v2(
                  hardcoded behaviour (remove install_dir, no MCP deregister, no secret wipe). \
                  If the module declares preserve_paths or registers an MCP, manual cleanup \
                  may be required.",
-                module_id, e,
+                module_id,
+                e,
             );
             None
         }
@@ -2858,14 +2940,13 @@ pub async fn uninstall_module_v2(
     // when the container doesn't exist.
     if let Some(container_name) = row.container_name.as_deref() {
         if !container_name.is_empty() {
-            if let Err(e) = crate::commands::module_service::stop_container_for_project(
-                container_name,
-            )
-            .await
+            if let Err(e) =
+                crate::commands::module_service::stop_container_for_project(container_name).await
             {
                 tracing::error!(
                     "[uninstall] stop_container_for_project({}) failed: {}",
-                    container_name, e
+                    container_name,
+                    e
                 );
             }
         }
@@ -2879,15 +2960,15 @@ pub async fn uninstall_module_v2(
         // Stash preserve_paths to a sibling temp dir, wipe install_dir,
         // restore. Best-effort throughout — any error here is logged but
         // doesn't fail the uninstall.
-        let preserved = stash_preserve_paths(
-            &install_path,
-            &uninstall_block.preserve_paths,
-            &ctx,
-        )
-        .await;
+        let preserved =
+            stash_preserve_paths(&install_path, &uninstall_block.preserve_paths, &ctx).await;
 
         if let Err(e) = tokio::fs::remove_dir_all(&install_path).await {
-            tracing::warn!("[uninstall] remove_dir_all {}: {}", install_path.display(), e);
+            tracing::warn!(
+                "[uninstall] remove_dir_all {}: {}",
+                install_path.display(),
+                e
+            );
         }
 
         if !preserved.is_empty() {
@@ -2913,13 +2994,8 @@ pub async fn uninstall_module_v2(
             // recoverable; a stuck DB row is not.
             if let Some(home) = directories::UserDirs::new() {
                 let target = home.home_dir().join(".claude.json");
-                if let Err(e) =
-                    crate::mcp_registration::deregister_mcp(&target, &mcp.mcp_name)
-                {
-                    tracing::error!(
-                        "[uninstall] deregister_mcp({}) failed: {}",
-                        mcp.mcp_name, e
-                    );
+                if let Err(e) = crate::mcp_registration::deregister_mcp(&target, &mcp.mcp_name) {
+                    tracing::error!("[uninstall] deregister_mcp({}) failed: {}", mcp.mcp_name, e);
                 }
             }
         }
@@ -2931,13 +3007,19 @@ pub async fn uninstall_module_v2(
             for decl in &manifest.secrets {
                 let scope = match decl.scope.as_str() {
                     "global" => SecretScope::Global,
-                    "shared" => SecretScope::Shared { project_id: &project_id },
-                    _ => SecretScope::PerProject { project_id: &project_id },
+                    "shared" => SecretScope::Shared {
+                        project_id: &project_id,
+                    },
+                    _ => SecretScope::PerProject {
+                        project_id: &project_id,
+                    },
                 };
                 if let Err(e) = secrets::delete(scope, &module_id, &decl.key) {
                     tracing::error!(
                         "[uninstall] secrets::delete({}/{}) failed: {}",
-                        module_id, decl.key, e
+                        module_id,
+                        decl.key,
+                        e
                     );
                 }
             }
@@ -2964,7 +3046,8 @@ pub async fn uninstall_module_v2(
     if let Err(e) = db.clear_mcp_tool_defaults_for_module(&module_id) {
         tracing::error!(
             "[uninstall] clear_mcp_tool_defaults_for_module({}) failed: {}",
-            module_id, e
+            module_id,
+            e
         );
     }
     // v0.2.49 Stream B: drop every per-project `enabled_for_project`
@@ -2975,8 +3058,8 @@ pub async fn uninstall_module_v2(
     // toggle), so there's no need to gate on `install_scope_is_global()`
     // here. Idempotent and safe even when the manifest is missing (which
     // is why `clear_module_settings` above already runs unconditionally).
-    let cleared_enable_rows = crate::commands::module_enabled
-        ::clear_enabled_rows_for_uninstalled_module(&db, &module_id);
+    let cleared_enable_rows =
+        crate::commands::module_enabled::clear_enabled_rows_for_uninstalled_module(&db, &module_id);
     db.audit(
         "module_uninstall",
         Some(&project_id),
@@ -3014,7 +3097,8 @@ async fn uninstall_global_module(
             tracing::warn!(
                 "[uninstall] manifest for {} not in catalog ({}); falling back to legacy \
                  hardcoded behaviour (remove install_dir, no MCP deregister, no secret wipe).",
-                module_id, e,
+                module_id,
+                e,
             );
             None
         }
@@ -3029,14 +3113,13 @@ async fn uninstall_global_module(
     // dropping the install row.
     if let Some(container_name) = row.container_name.as_deref() {
         if !container_name.is_empty() {
-            if let Err(e) = crate::commands::module_service::stop_container_for_project(
-                container_name,
-            )
-            .await
+            if let Err(e) =
+                crate::commands::module_service::stop_container_for_project(container_name).await
             {
                 tracing::error!(
                     "[uninstall] global stop_container_for_project({}) failed: {}",
-                    container_name, e
+                    container_name,
+                    e
                 );
             }
         }
@@ -3057,10 +3140,7 @@ async fn uninstall_global_module(
         }
         if !preserved.is_empty() {
             if let Err(e) = restore_preserved_paths(&install_path, preserved).await {
-                tracing::error!(
-                    "[uninstall] global restore_preserved_paths failed: {}",
-                    e
-                );
+                tracing::error!("[uninstall] global restore_preserved_paths failed: {}", e);
             }
         }
     } else if !uninstall_block.remove_install_dir {
@@ -3078,12 +3158,11 @@ async fn uninstall_global_module(
         {
             if let Some(home) = directories::UserDirs::new() {
                 let target = home.home_dir().join(".claude.json");
-                if let Err(e) =
-                    crate::mcp_registration::deregister_mcp(&target, &mcp.mcp_name)
-                {
+                if let Err(e) = crate::mcp_registration::deregister_mcp(&target, &mcp.mcp_name) {
                     tracing::error!(
                         "[uninstall] global deregister_mcp({}) failed: {}",
-                        mcp.mcp_name, e
+                        mcp.mcp_name,
+                        e
                     );
                 }
             }
@@ -3098,12 +3177,12 @@ async fn uninstall_global_module(
         if let Some(manifest) = manifest_opt.as_ref() {
             for decl in &manifest.secrets {
                 if decl.scope.as_str() == "global" {
-                    if let Err(e) =
-                        secrets::delete(SecretScope::Global, &module_id, &decl.key)
-                    {
+                    if let Err(e) = secrets::delete(SecretScope::Global, &module_id, &decl.key) {
                         tracing::error!(
                             "[uninstall] global secrets::delete({}/{}) failed: {}",
-                            module_id, decl.key, e
+                            module_id,
+                            decl.key,
+                            e
                         );
                     }
                 }
@@ -3162,7 +3241,8 @@ async fn uninstall_global_module(
     if let Err(e) = db.clear_mcp_tool_defaults_for_module(&module_id) {
         tracing::error!(
             "[uninstall] global clear_mcp_tool_defaults_for_module({}) failed: {}",
-            module_id, e
+            module_id,
+            e
         );
     }
     db.audit(
@@ -3212,11 +3292,7 @@ fn default_uninstall_block() -> UninstallBlock {
 /// are upserted in-place. Per-project overrides in
 /// `project_mcp_tool_grants` are LEFT IN PLACE — they belong to the
 /// project, not the module.
-fn reconcile_module_tool_allowlist(
-    manifest: &ModuleManifest,
-    module_id: &str,
-    db: &Db,
-) {
+fn reconcile_module_tool_allowlist(manifest: &ModuleManifest, module_id: &str, db: &Db) {
     let mcp = match manifest.mcp_registration.as_ref() {
         Some(m) => m,
         None => return,
@@ -3234,7 +3310,9 @@ fn reconcile_module_tool_allowlist(
         Ok(n) => {
             tracing::info!(
                 "[v0.2.34] reconciled {} MCP tool default(s) for {} (mcp={})",
-                n, module_id, mcp.mcp_name
+                n,
+                module_id,
+                mcp.mcp_name
             );
         }
         Err(e) => {
@@ -3244,7 +3322,9 @@ fn reconcile_module_tool_allowlist(
                 "[v0.2.34] reconcile_mcp_tool_defaults({}, {}) failed: {} \
                  (install/update continues; hub will fall back to hardcoded \
                   defaults until next reconcile)",
-                mcp.mcp_name, module_id, e
+                mcp.mcp_name,
+                module_id,
+                e
             );
         }
     }
@@ -3438,10 +3518,7 @@ pub struct StartStopReq {
 }
 
 #[command]
-pub async fn module_start_v2(
-    req: StartStopReq,
-    db: State<'_, Db>,
-) -> Result<(), String> {
+pub async fn module_start_v2(req: StartStopReq, db: State<'_, Db>) -> Result<(), String> {
     db.set_module_status(&req.project_id, &req.module_id, ModuleStatus::Running, None)?;
     db.audit(
         "module_start",
@@ -3453,10 +3530,7 @@ pub async fn module_start_v2(
 }
 
 #[command]
-pub async fn module_stop_v2(
-    req: StartStopReq,
-    db: State<'_, Db>,
-) -> Result<(), String> {
+pub async fn module_stop_v2(req: StartStopReq, db: State<'_, Db>) -> Result<(), String> {
     db.set_module_status(&req.project_id, &req.module_id, ModuleStatus::Stopped, None)?;
     db.audit(
         "module_stop",
@@ -3502,8 +3576,16 @@ mod tests {
         let entries = builtin_catalog_entries(&db);
         let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
 
-        assert!(ids.contains(&"vct-launcher"), "missing vct-launcher: {:?}", ids);
-        assert!(ids.contains(&"orchestrator"), "missing orchestrator: {:?}", ids);
+        assert!(
+            ids.contains(&"vct-launcher"),
+            "missing vct-launcher: {:?}",
+            ids
+        );
+        assert!(
+            ids.contains(&"orchestrator"),
+            "missing orchestrator: {:?}",
+            ids
+        );
         // KG + Code Graph are sub-components of orchestrator.
         assert!(
             ids.contains(&"knowledge-graph"),
@@ -3841,8 +3923,7 @@ mod tests {
         // via other unknown strings.
         let db = open_db();
         for typo in &["Admin", "ADMIN", "godmode", "root", "superuser"] {
-            db.set_tier_cache(typo, &serde_json::json!({}), None)
-                .ok(); // db CHECK constraint may reject — that's also fine.
+            db.set_tier_cache(typo, &serde_json::json!({}), None).ok(); // db CHECK constraint may reject — that's also fine.
             if let Ok(cache) = db.get_tier_cache() {
                 if cache.orchestrator_tier == *typo {
                     let manifest = fake_pro_manifest();
@@ -3941,7 +4022,10 @@ mod tests {
         let m = manifest_with_uninstall_block(
             "vct-test-uninstall",
             false,
-            vec!["{install_dir}/user-config.toml", "{VCT_DATA}/{MODULE_ID}/cache"],
+            vec![
+                "{install_dir}/user-config.toml",
+                "{VCT_DATA}/{MODULE_ID}/cache",
+            ],
             false,
             true,
         );
@@ -3979,8 +4063,8 @@ mod tests {
             let throwaway_file = install_path.join("cache.db");
             tokio::fs::write(&throwaway_file, b"discard").await.unwrap();
 
-            let ctx = PlaceholderCtx::new("vct-test-preserve")
-                .with_install_dir(install_path.clone());
+            let ctx =
+                PlaceholderCtx::new("vct-test-preserve").with_install_dir(install_path.clone());
 
             let preserve_paths = vec!["user-config.toml".to_string()];
             let stashed = stash_preserve_paths(&install_path, &preserve_paths, &ctx).await;
@@ -4009,8 +4093,9 @@ mod tests {
                 .await
                 .expect("restore must succeed");
             assert!(user_file.exists(), "user-config.toml must be restored");
-            let restored =
-                tokio::fs::read(&user_file).await.expect("read restored file");
+            let restored = tokio::fs::read(&user_file)
+                .await
+                .expect("read restored file");
             assert_eq!(&restored, b"keep-me=true", "file contents must match");
             assert!(
                 !throwaway_file.exists(),
@@ -4033,8 +4118,7 @@ mod tests {
             let tmp = tempfile::tempdir().expect("create tempdir");
             let install_path = tmp.path().join("install");
             tokio::fs::create_dir_all(&install_path).await.unwrap();
-            let ctx = PlaceholderCtx::new("vct-test-noop")
-                .with_install_dir(install_path.clone());
+            let ctx = PlaceholderCtx::new("vct-test-noop").with_install_dir(install_path.clone());
 
             let stashed = stash_preserve_paths(&install_path, &[], &ctx).await;
             assert!(stashed.is_empty(), "empty preserve_paths -> empty stash");
@@ -4064,8 +4148,8 @@ mod tests {
             let tmp = tempfile::tempdir().expect("create tempdir");
             let install_path = tmp.path().join("install");
             tokio::fs::create_dir_all(&install_path).await.unwrap();
-            let ctx = PlaceholderCtx::new("vct-test-missing")
-                .with_install_dir(install_path.clone());
+            let ctx =
+                PlaceholderCtx::new("vct-test-missing").with_install_dir(install_path.clone());
 
             let preserve_paths = vec!["does-not-exist.toml".to_string()];
             let stashed = stash_preserve_paths(&install_path, &preserve_paths, &ctx).await;
@@ -4096,8 +4180,14 @@ mod tests {
         let db = open_db();
         // FK: module_installs.project_id references projects.id — must
         // insert a project row first.
-        db.insert_project("proj-1", "Test Project", "/tmp/test-proj", ProjectHost::Base, "test-proj")
-            .expect("insert project");
+        db.insert_project(
+            "proj-1",
+            "Test Project",
+            "/tmp/test-proj",
+            ProjectHost::Base,
+            "test-proj",
+        )
+        .expect("insert project");
         let now_before = chrono::Utc::now().timestamp_millis();
         let _row = db
             .insert_module_install(
@@ -4160,8 +4250,7 @@ mod tests {
     // vars; those mutations are process-wide.
 
     use crate::commands::module_catalog_client::{
-        L0CatalogModule, L0CatalogResponse, L0Compatibility, L0Install,
-        L0InstallContainer,
+        L0CatalogModule, L0CatalogResponse, L0Compatibility, L0Install, L0InstallContainer,
     };
 
     static CATALOG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -4228,10 +4317,18 @@ mod tests {
             .expect("bundled")
             .expect("valid shipped manifest")
             .0;
-        let cards: Vec<_> = response.modules.iter().filter(|e| e.id == "vct-rl-reranker").collect();
+        let cards: Vec<_> = response
+            .modules
+            .iter()
+            .filter(|e| e.id == "vct-rl-reranker")
+            .collect();
         assert_eq!(cards.len(), 1, "exactly one RL card: {:?}", cards);
         let rl = cards[0];
-        assert!(rl.manifest_source.starts_with("bundled:"), "{:?}", rl.manifest_source);
+        assert!(
+            rl.manifest_source.starts_with("bundled:"),
+            "{:?}",
+            rl.manifest_source
+        );
         assert_eq!(rl.version, checkout.version);
         assert_eq!(rl.kind, "available");
         assert!(!rl.license_required);
@@ -4248,7 +4345,10 @@ mod tests {
         let (manifest, source) =
             resolve_manifest_for_install(&db, "vct-rl-reranker").expect("bundled manifest");
         assert!(matches!(source, ManifestSource::Bundled(_)), "{:?}", source);
-        assert_eq!(manifest.install.method, crate::manifest::InstallMethod::ContainerBuild);
+        assert_eq!(
+            manifest.install.method,
+            crate::manifest::InstallMethod::ContainerBuild
+        );
         assert!(!manifest.license.required);
         assert!(is_module_licensed(&manifest, &db), "free tier, no key");
     }
@@ -4285,9 +4385,10 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         // CATALOG_TEST_LOCK is always taken BEFORE the workspace
         // GLOBAL_ENV_MUTEX (inside the guard) and never the other way round.
-        let state = vct_launcher_core::test_env::state_dir_guard_with(&[
-            ("VCT_LAUNCHER_DEV_CATALOG_PASSTHROUGH", None),
-        ]);
+        let state = vct_launcher_core::test_env::state_dir_guard_with(&[(
+            "VCT_LAUNCHER_DEV_CATALOG_PASSTHROUGH",
+            None,
+        )]);
         (lock, state)
     }
 
@@ -4328,7 +4429,11 @@ mod tests {
         // Builtin set: vct-launcher, orchestrator, knowledge-graph, code-graph.
         let ids: Vec<&str> = response.modules.iter().map(|e| e.id.as_str()).collect();
         assert!(ids.contains(&"vct-launcher"), "missing launcher: {:?}", ids);
-        assert!(ids.contains(&"orchestrator"), "missing orchestrator: {:?}", ids);
+        assert!(
+            ids.contains(&"orchestrator"),
+            "missing orchestrator: {:?}",
+            ids
+        );
         assert!(ids.contains(&"knowledge-graph"), "missing KG: {:?}", ids);
         assert!(ids.contains(&"code-graph"), "missing code-graph: {:?}", ids);
         // No paid placeholder (removed in v0.2.33).
@@ -4339,13 +4444,16 @@ mod tests {
         );
         // v0.2.106: the bundled RL reranker IS present with L0 empty — its
         // card comes from the checkout manifest, not from L0.
-        assert!(ids.contains(&"vct-rl-reranker"), "bundled RL card missing: {:?}", ids);
+        assert!(
+            ids.contains(&"vct-rl-reranker"),
+            "bundled RL card missing: {:?}",
+            ids
+        );
         // L0 status is Ok with 0 modules.
         match response.l0_status {
             L0Status::Ok { modules_count, .. } => assert_eq!(modules_count, 0),
             other => panic!("expected Ok status, got {:?}", other),
         }
-
     }
 
     /// v0.2.102 (W5-B S3): the deprecation field must flow from the L0
@@ -4367,8 +4475,7 @@ mod tests {
         l0.deprecation_message = "Use v2; EOL 2027-01-01.".into();
         l0.deprecation_eol_date = "2027-01-01".into();
         seed_install(&db, "vct-paid-example", "0.2.7", ModuleStatus::Installed);
-        let response =
-            list_module_catalog_impl_with_l0(&db, ok_envelope(vec![l0]));
+        let response = list_module_catalog_impl_with_l0(&db, ok_envelope(vec![l0]));
         let entry = response
             .modules
             .iter()
@@ -4398,10 +4505,8 @@ mod tests {
     fn list_module_catalog_renders_l0_module_as_available_when_uninstalled() {
         let (_lock, _tmp) = isolate_state();
         let db = open_db();
-        let response = list_module_catalog_impl_with_l0(
-            &db,
-            ok_envelope(vec![fake_l0_rl("0.2.7")]),
-        );
+        let response =
+            list_module_catalog_impl_with_l0(&db, ok_envelope(vec![fake_l0_rl("0.2.7")]));
 
         let rl = response
             .modules
@@ -4419,7 +4524,6 @@ mod tests {
             "manifest_source should be 'L0:<id>' for L0-sourced entries; got {:?}",
             rl.manifest_source,
         );
-
     }
 
     /// Test 3: admin tier + L0 paid module → is_licensed=true (L10 regression).
@@ -4430,10 +4534,8 @@ mod tests {
         db.set_tier_cache("admin", &serde_json::json!({}), None)
             .expect("set admin tier");
 
-        let response = list_module_catalog_impl_with_l0(
-            &db,
-            ok_envelope(vec![fake_l0_rl("0.2.7")]),
-        );
+        let response =
+            list_module_catalog_impl_with_l0(&db, ok_envelope(vec![fake_l0_rl("0.2.7")]));
 
         let rl = response
             .modules
@@ -4447,7 +4549,6 @@ mod tests {
              users saw 'Activate License' on a module they had universal \
              access to (L2/L10 regression guard)"
         );
-
     }
 
     /// Test 4: free tier + L0 paid module → is_licensed=false → button
@@ -4459,10 +4560,8 @@ mod tests {
         db.set_tier_cache("free", &serde_json::json!({}), None)
             .expect("set free tier");
 
-        let response = list_module_catalog_impl_with_l0(
-            &db,
-            ok_envelope(vec![fake_l0_rl("0.2.7")]),
-        );
+        let response =
+            list_module_catalog_impl_with_l0(&db, ok_envelope(vec![fake_l0_rl("0.2.7")]));
 
         let rl = response
             .modules
@@ -4476,7 +4575,6 @@ mod tests {
              install"
         );
         assert!(rl.license_required, "L0 says license_required=true");
-
     }
 
     /// Test 5: installed v0.2.7, L0 v0.2.8 → kind=update_available.
@@ -4486,10 +4584,8 @@ mod tests {
         let db = open_db();
         let _ = seed_install(&db, "vct-paid-example", "0.2.7", ModuleStatus::Installed);
 
-        let response = list_module_catalog_impl_with_l0(
-            &db,
-            ok_envelope(vec![fake_l0_rl("0.2.8")]),
-        );
+        let response =
+            list_module_catalog_impl_with_l0(&db, ok_envelope(vec![fake_l0_rl("0.2.8")]));
 
         let rl = response
             .modules
@@ -4502,7 +4598,6 @@ mod tests {
             "the catalog version reports the installed version; the renderer \
              reads it from the install row and compares to L0's latest"
         );
-
     }
 
     /// Test 6: installed v0.2.7, L0 v0.2.7 → kind=installed.
@@ -4512,10 +4607,8 @@ mod tests {
         let db = open_db();
         let _ = seed_install(&db, "vct-paid-example", "0.2.7", ModuleStatus::Installed);
 
-        let response = list_module_catalog_impl_with_l0(
-            &db,
-            ok_envelope(vec![fake_l0_rl("0.2.7")]),
-        );
+        let response =
+            list_module_catalog_impl_with_l0(&db, ok_envelope(vec![fake_l0_rl("0.2.7")]));
 
         let rl = response
             .modules
@@ -4524,7 +4617,6 @@ mod tests {
             .expect("entry present");
         assert_eq!(rl.kind, "installed", "versions match → installed");
         assert_eq!(rl.version, "0.2.7");
-
     }
 
     /// Test 7: install row with status='broken' → kind=broken (reconciler
@@ -4535,10 +4627,8 @@ mod tests {
         let db = open_db();
         let _ = seed_install(&db, "vct-paid-example", "0.2.7", ModuleStatus::Broken);
 
-        let response = list_module_catalog_impl_with_l0(
-            &db,
-            ok_envelope(vec![fake_l0_rl("0.2.7")]),
-        );
+        let response =
+            list_module_catalog_impl_with_l0(&db, ok_envelope(vec![fake_l0_rl("0.2.7")]));
 
         let rl = response
             .modules
@@ -4551,7 +4641,6 @@ mod tests {
              surface as kind='broken' so the renderer shows the Reinstall \
              CTA"
         );
-
     }
 
     /// Test 8: L0 unreachable with no cache → l0_status=Unavailable, only
@@ -4560,14 +4649,16 @@ mod tests {
     fn list_module_catalog_handles_l0_unavailable_with_no_cache() {
         let (_lock, _tmp) = isolate_state();
         let db = open_db();
-        let response = list_module_catalog_impl_with_l0(
-            &db,
-            Err("network: connection refused".into()),
-        );
+        let response =
+            list_module_catalog_impl_with_l0(&db, Err("network: connection refused".into()));
 
         match response.l0_status {
             L0Status::Unavailable { error } => {
-                assert!(error.contains("connection refused"), "must carry the underlying error: {}", error);
+                assert!(
+                    error.contains("connection refused"),
+                    "must carry the underlying error: {}",
+                    error
+                );
             }
             other => panic!("expected Unavailable, got {:?}", other),
         }
@@ -4577,7 +4668,6 @@ mod tests {
         assert!(ids.contains(&"orchestrator"));
         // No paid modules.
         assert!(!ids.contains(&"vct-paid-example"));
-
     }
 
     /// Test 9: L0 unreachable with stale cache present → the client
@@ -4617,7 +4707,6 @@ mod tests {
             .find(|e| e.id == "vct-paid-example")
             .expect("stale cache contents must still render");
         assert_eq!(rl.version, "0.2.6");
-
     }
 
     /// Test 10: installed row for a module NOT in L0 → render as
@@ -4651,7 +4740,6 @@ mod tests {
             "warning text must signal removal: {:?}",
             legacy.catalog_warning
         );
-
     }
 
     /// Test 11: `resolve_install_metadata` reads from the L0 cache and
@@ -4677,11 +4765,13 @@ mod tests {
             .expect("must find the L0 slice when cache is populated");
         assert_eq!(slice.id, "vct-paid-example");
         assert_eq!(slice.version, "0.2.7");
-        assert_eq!(slice.install.container.image, "ghcr.io/hotak92/vct-paid-example");
+        assert_eq!(
+            slice.install.container.image,
+            "ghcr.io/hotak92/vct-paid-example"
+        );
 
         let missing = resolve_install_metadata(&db, "vct-not-in-l0");
         assert!(missing.is_err(), "unknown module must Err");
-
     }
 
     /// Test 12: `find_installed_manifest` reads `~/.vct/modules/<id>/`.
@@ -4710,12 +4800,11 @@ mod tests {
         )
         .unwrap();
 
-        let (manifest, path) = find_installed_manifest(&db, "vct-test-installed")
-            .expect("must find on-disk manifest");
+        let (manifest, path) =
+            find_installed_manifest(&db, "vct-test-installed").expect("must find on-disk manifest");
         assert_eq!(manifest.id, "vct-test-installed");
         assert_eq!(manifest.version, "0.3.0");
         assert!(path.ends_with("vct-module.json"));
-
     }
 
     /// Test 13: `find_installed_manifest` returns Err when the on-disk
@@ -4736,7 +4825,6 @@ mod tests {
             "error must signal missing-manifest: {}",
             msg
         );
-
     }
 
     /// Plant a synthetic install-root under `<tmp>/install_root/` that
@@ -4751,7 +4839,11 @@ mod tests {
         // it's the cheaper path (no JSON to serialise).
         std::fs::write(install_root.join("CLAUDE.md"), "# stub").unwrap();
         std::fs::write(install_root.join("install.py"), "# stub").unwrap();
-        std::fs::write(install_root.join("vct-module.json"), r#"{"id": "orchestrator"}"#).unwrap(); // W1R-06
+        std::fs::write(
+            install_root.join("vct-module.json"),
+            r#"{"id": "orchestrator"}"#,
+        )
+        .unwrap(); // W1R-06
         std::fs::create_dir_all(install_root.join(".venv")).unwrap();
         db.app_state_set("launcher.install_path", install_root.to_str().unwrap())
             .unwrap();
@@ -4777,7 +4869,6 @@ mod tests {
             .expect("hint must fire when paid-modules/ exists + env var unset + not dismissed");
         assert_eq!(hint.env_var_name, "VCT_LAUNCHER_DEV_CATALOG_PASSTHROUGH");
         assert!(hint.paid_modules_path.ends_with("paid-modules"));
-
     }
 
     /// Test 15: dev affordance hint is suppressed after dismissal.
@@ -4796,7 +4887,6 @@ mod tests {
             response.dev_affordance_hint.is_none(),
             "after dismissal the hint must NOT re-fire on subsequent catalog reads"
         );
-
     }
 
     /// Test 16: dev paid-modules scan only runs when env var is set, and
@@ -4832,10 +4922,8 @@ mod tests {
 
         // Phase 1: env var UNSET → only L0 results visible.
         std::env::remove_var("VCT_LAUNCHER_DEV_CATALOG_PASSTHROUGH");
-        let response_off = list_module_catalog_impl_with_l0(
-            &db,
-            ok_envelope(vec![fake_l0_rl("0.2.7")]),
-        );
+        let response_off =
+            list_module_catalog_impl_with_l0(&db, ok_envelope(vec![fake_l0_rl("0.2.7")]));
         let rl_off = response_off
             .modules
             .iter()
@@ -4849,10 +4937,8 @@ mod tests {
 
         // Phase 2: env var ON → dev manifest wins for the same id.
         std::env::set_var("VCT_LAUNCHER_DEV_CATALOG_PASSTHROUGH", "1");
-        let response_on = list_module_catalog_impl_with_l0(
-            &db,
-            ok_envelope(vec![fake_l0_rl("0.2.7")]),
-        );
+        let response_on =
+            list_module_catalog_impl_with_l0(&db, ok_envelope(vec![fake_l0_rl("0.2.7")]));
         let rl_on = response_on
             .modules
             .iter()
@@ -4863,7 +4949,6 @@ mod tests {
             "with passthrough on, the dev manifest overrides the L0 \
              record for the same module_id — explicit opt-in semantics"
         );
-
     }
 
     // ─── v0.2.33 B2: cold-start install resolver integration ────────────
@@ -4916,9 +5001,8 @@ mod tests {
         );
 
         // Exercise the resolver.
-        let (manifest, source) =
-            resolve_manifest_for_install(&db, "vct-paid-example")
-                .expect("L0-synth must succeed when catalog cache is populated");
+        let (manifest, source) = resolve_manifest_for_install(&db, "vct-paid-example")
+            .expect("L0-synth must succeed when catalog cache is populated");
         assert_eq!(source, ManifestSource::L0Synth, "must take phase 3");
 
         // The synthesised manifest carries the L0 install-slice — enough
@@ -4949,7 +5033,6 @@ mod tests {
         // Audit-string format must encode the cold-start path so
         // post-incident triage can identify L0-synth installs.
         assert_eq!(source.as_audit_str(), "l0-synth");
-
     }
 
     /// Test 6 (re-install preference, v0.2.45 V45-C amended):
@@ -5018,8 +5101,7 @@ mod tests {
         .unwrap();
 
         let (manifest, source) =
-            resolve_manifest_for_install(&db, "vct-paid-example")
-                .expect("must resolve");
+            resolve_manifest_for_install(&db, "vct-paid-example").expect("must resolve");
         // Phase 1 wins — must NOT be L0Synth.
         match &source {
             ManifestSource::Installed(p) => {
@@ -5044,7 +5126,6 @@ mod tests {
             "on-disk version must win when L0 is equal — re-install \
              must not synthesize when nothing has changed"
         );
-
     }
 
     /// Test 7 (dev preference): when the on-disk manifest is absent BUT
@@ -5097,18 +5178,13 @@ mod tests {
             },
             "runtime": {"type": "container", "command": ""}
         });
-        std::fs::write(
-            dev_dir.join("vct-module.json"),
-            dev_manifest.to_string(),
-        )
-        .unwrap();
+        std::fs::write(dev_dir.join("vct-module.json"), dev_manifest.to_string()).unwrap();
 
         // Phase A: env var UNSET → phase 2 skipped, phase 3 (L0-synth)
         // takes over and we'd see v0.2.7.
         std::env::remove_var("VCT_LAUNCHER_DEV_CATALOG_PASSTHROUGH");
         let (manifest_off, source_off) =
-            resolve_manifest_for_install(&db, "vct-paid-example")
-                .expect("L0-synth path");
+            resolve_manifest_for_install(&db, "vct-paid-example").expect("L0-synth path");
         assert_eq!(
             source_off,
             ManifestSource::L0Synth,
@@ -5122,8 +5198,7 @@ mod tests {
         // Phase B: env var ON → dev branch fires, v9.9.9 wins.
         std::env::set_var("VCT_LAUNCHER_DEV_CATALOG_PASSTHROUGH", "1");
         let (manifest_on, source_on) =
-            resolve_manifest_for_install(&db, "vct-paid-example")
-                .expect("dev path");
+            resolve_manifest_for_install(&db, "vct-paid-example").expect("dev path");
         match &source_on {
             ManifestSource::Dev(p) => {
                 assert!(
@@ -5150,7 +5225,6 @@ mod tests {
             manifest_on.version, "9.9.9",
             "dev manifest version must win over L0 when the env var is set"
         );
-
     }
 
     // ─── L9 manifest-parse-error JSONL logger (v0.2.33, Agent E) ──────
@@ -5290,18 +5364,13 @@ mod tests {
             "test pre-cond: L0 cache must be empty for this branch",
         );
 
-        let (manifest, source) =
-            resolve_manifest_for_install(&db, "vct-paid-example")
-                .expect("phase 1 must succeed when L0 is absent");
+        let (manifest, source) = resolve_manifest_for_install(&db, "vct-paid-example")
+            .expect("phase 1 must succeed when L0 is absent");
         match &source {
             ManifestSource::Installed(_) => {}
-            other => panic!(
-                "L0 unavailable → on-disk must win, got {:?}",
-                other,
-            ),
+            other => panic!("L0 unavailable → on-disk must win, got {:?}", other,),
         }
         assert_eq!(manifest.version, "0.2.7");
-
     }
 
     /// Case 2: on-disk v0.2.7, L0 v0.2.7 (identical) → l0_is_newer = false →
@@ -5324,18 +5393,13 @@ mod tests {
         )
         .unwrap();
 
-        let (manifest, source) =
-            resolve_manifest_for_install(&db, "vct-paid-example")
-                .expect("phase 1 must succeed for equal versions");
+        let (manifest, source) = resolve_manifest_for_install(&db, "vct-paid-example")
+            .expect("phase 1 must succeed for equal versions");
         match &source {
             ManifestSource::Installed(_) => {}
-            other => panic!(
-                "equal versions → on-disk must win, got {:?}",
-                other,
-            ),
+            other => panic!("equal versions → on-disk must win, got {:?}", other,),
         }
         assert_eq!(manifest.version, "0.2.7");
-
     }
 
     /// Case 3 (THE bug fix): on-disk v0.2.7, L0 v0.2.8 → l0_is_newer =
@@ -5360,9 +5424,8 @@ mod tests {
         )
         .unwrap();
 
-        let (manifest, source) =
-            resolve_manifest_for_install(&db, "vct-paid-example")
-                .expect("phase 3 must succeed when L0 is newer + cache populated");
+        let (manifest, source) = resolve_manifest_for_install(&db, "vct-paid-example")
+            .expect("phase 3 must succeed when L0 is newer + cache populated");
         assert_eq!(
             source,
             ManifestSource::L0Synth,
@@ -5376,7 +5439,6 @@ mod tests {
             "L0Synth must carry the L0 version, not the on-disk one",
         );
         assert_eq!(source.as_audit_str(), "l0-synth");
-
     }
 
     /// Plant an on-disk extracted manifest with an explicit
@@ -5384,11 +5446,7 @@ mod tests {
     /// caller pin the scope (the steady-state extract carries the real
     /// identity-scope; the bare helper omits it → serde-defaults to
     /// per-project, which can't exercise the global-scope backstop).
-    fn plant_installed_manifest_scoped(
-        tmp: &std::path::Path,
-        version: &str,
-        scope: &str,
-    ) {
+    fn plant_installed_manifest_scoped(tmp: &std::path::Path, version: &str, scope: &str) {
         let module_dir = tmp.join("modules").join("vct-paid-example");
         std::fs::create_dir_all(&module_dir).unwrap();
         let installed_manifest = serde_json::json!({
@@ -5460,9 +5518,8 @@ mod tests {
         )
         .unwrap();
 
-        let (manifest, source) =
-            resolve_manifest_for_install(&db, "vct-paid-example")
-                .expect("must resolve on a newer-version update");
+        let (manifest, source) = resolve_manifest_for_install(&db, "vct-paid-example")
+            .expect("must resolve on a newer-version update");
 
         // It still takes the synth path (newer version) ...
         assert_eq!(
@@ -5490,7 +5547,6 @@ mod tests {
             "derived is_global() must be true so the installer inserts a \
              global row, not a schema-incoherent per-project row",
         );
-
     }
 
     /// Inverse guard for the backstop: an already-installed PER-PROJECT
@@ -5522,15 +5578,13 @@ mod tests {
         .unwrap();
 
         let (manifest, _source) =
-            resolve_manifest_for_install(&db, "vct-paid-example")
-                .expect("must resolve");
+            resolve_manifest_for_install(&db, "vct-paid-example").expect("must resolve");
         assert_eq!(
             manifest.install.scope,
             crate::manifest::InstallScope::PerProject,
             "on-disk per-project scope is authoritative — L0 advertising \
              global must NOT promote an already-per-project module",
         );
-
     }
 
     /// Case 4: on-disk v0.2.8, L0 v0.2.7 (catalog stale relative to disk)
@@ -5554,9 +5608,8 @@ mod tests {
         )
         .unwrap();
 
-        let (manifest, source) =
-            resolve_manifest_for_install(&db, "vct-paid-example")
-                .expect("phase 1 must succeed when L0 is older");
+        let (manifest, source) = resolve_manifest_for_install(&db, "vct-paid-example")
+            .expect("phase 1 must succeed when L0 is older");
         match &source {
             ManifestSource::Installed(_) => {}
             other => panic!(
@@ -5566,7 +5619,6 @@ mod tests {
             ),
         }
         assert_eq!(manifest.version, "0.2.8");
-
     }
 
     /// Case 5: on-disk version unparseable ("abc"), L0 v0.2.8.
@@ -5587,12 +5639,14 @@ mod tests {
         plant_installed_manifest(tmp.path(), "1.2.3");
         let good = tmp.path().join("modules");
         // The bad one: the same shape, a version a <=0.2.99 launcher accepted.
-        let raw = std::fs::read_to_string(good.join("vct-paid-example").join("vct-module.json")).unwrap();
+        let raw =
+            std::fs::read_to_string(good.join("vct-paid-example").join("vct-module.json")).unwrap();
         let bad = good.join("beta-mod");
         std::fs::create_dir_all(&bad).unwrap();
         std::fs::write(
             bad.join("vct-module.json"),
-            raw.replace("\"vct-paid-example\"", "\"beta-mod\"").replace("\"1.2.3\"", "\"1.0.0-beta\""),
+            raw.replace("\"vct-paid-example\"", "\"beta-mod\"")
+                .replace("\"1.2.3\"", "\"1.0.0-beta\""),
         )
         .unwrap();
         std::fs::create_dir_all(good.join("no-manifest")).unwrap();
@@ -5601,10 +5655,20 @@ mod tests {
         let invalid = invalid_installed_manifests(&tmp_root);
         assert_eq!(invalid.len(), 1, "{invalid:?}");
         assert_eq!(invalid[0].0, "beta-mod");
-        assert!(invalid[0].2.contains("1.0.0-beta"), "the offending value is named: {}", invalid[0].2);
+        assert!(
+            invalid[0].2.contains("1.0.0-beta"),
+            "the offending value is named: {}",
+            invalid[0].2
+        );
         let (detected, command) = invalid_manifest_entry_text(&invalid);
-        assert!(detected.contains("beta-mod") && detected.contains("vct-module.json"), "{detected}");
-        assert!(command.contains("Update (or Reinstall) beta-mod"), "{command}");
+        assert!(
+            detected.contains("beta-mod") && detected.contains("vct-module.json"),
+            "{detected}"
+        );
+        assert!(
+            command.contains("Update (or Reinstall) beta-mod"),
+            "{command}"
+        );
         // Leave-alone: valid manifests and module dirs without one are not named.
         assert!(!detected.contains("vct-paid-example") && !detected.contains("no-manifest"));
         assert!(invalid_installed_manifests(&tmp.path().join("absent")).is_empty());
@@ -5639,7 +5703,9 @@ mod tests {
         // the value that no longer parses.
         let ledger = TEST_MANIFEST_LEDGER.lock().unwrap().clone();
         assert!(
-            ledger.iter().any(|e| e.contains("vct-paid-example") && e.contains("abc")),
+            ledger
+                .iter()
+                .any(|e| e.contains("vct-paid-example") && e.contains("abc")),
             "the unreadable installed manifest must be recorded: {ledger:?}"
         );
     }
@@ -5651,9 +5717,18 @@ mod tests {
 
     #[test]
     fn installed_catalog_kind_orders_numerically() {
-        assert_eq!(installed_catalog_kind("0.2.99", "0.2.100"), ("update_available", None));
-        assert_eq!(installed_catalog_kind("0.2.100", "0.2.99"), ("installed", None));
-        assert_eq!(installed_catalog_kind("0.2.100", "0.2.100"), ("installed", None));
+        assert_eq!(
+            installed_catalog_kind("0.2.99", "0.2.100"),
+            ("update_available", None)
+        );
+        assert_eq!(
+            installed_catalog_kind("0.2.100", "0.2.99"),
+            ("installed", None)
+        );
+        assert_eq!(
+            installed_catalog_kind("0.2.100", "0.2.100"),
+            ("installed", None)
+        );
     }
 
     #[test]
@@ -5931,7 +6006,8 @@ mod tests {
 
     fn db_with_dep_project() -> Db {
         let db = open_db();
-        db.insert_project("p-dep", "Dep", "/tmp/p-dep", ProjectHost::Base, "p-dep").unwrap();
+        db.insert_project("p-dep", "Dep", "/tmp/p-dep", ProjectHost::Base, "p-dep")
+            .unwrap();
         db
     }
 
@@ -5944,10 +6020,24 @@ mod tests {
         let db = db_with_dep_project();
         write_dep_manifest(tmp.path(), "vct-needs-dep", &["vct-kg", "vct-dep"]);
         let err = preflight_install(&db, "p-dep", "vct-needs-dep").unwrap_err();
-        assert!(err.contains("cannot install vct-needs-dep") && err.contains("vct-dep"), "{}", err);
-        assert!(!err.contains("vct-kg,"), "a bundled dependency is never missing: {}", err);
-        assert!(db.get_module_install("p-dep", "vct-needs-dep").unwrap().is_none());
-        assert!(db.get_module_install("p-dep", "vct-dep").unwrap().is_none(), "never installed on the user's behalf");
+        assert!(
+            err.contains("cannot install vct-needs-dep") && err.contains("vct-dep"),
+            "{}",
+            err
+        );
+        assert!(
+            !err.contains("vct-kg,"),
+            "a bundled dependency is never missing: {}",
+            err
+        );
+        assert!(db
+            .get_module_install("p-dep", "vct-needs-dep")
+            .unwrap()
+            .is_none());
+        assert!(
+            db.get_module_install("p-dep", "vct-dep").unwrap().is_none(),
+            "never installed on the user's behalf"
+        );
     }
 
     /// ACT: with the dependency installed (or only bundled ones declared),
@@ -5957,12 +6047,18 @@ mod tests {
         let (_lock, tmp) = isolate_state();
         let db = db_with_dep_project();
         write_dep_manifest(tmp.path(), "vct-needs-dep", &["vct-kg", "vct-dep"]);
-        db.insert_module_install("i-dep", "p-dep", "vct-dep", "1.0.0", "/x").unwrap();
-        db.set_module_status("p-dep", "vct-dep", ModuleStatus::Installed, None).unwrap();
+        db.insert_module_install("i-dep", "p-dep", "vct-dep", "1.0.0", "/x")
+            .unwrap();
+        db.set_module_status("p-dep", "vct-dep", ModuleStatus::Installed, None)
+            .unwrap();
         let (_project, manifest, _src) = preflight_install(&db, "p-dep", "vct-needs-dep").unwrap();
         assert_eq!(manifest.id, "vct-needs-dep");
 
-        write_dep_manifest(tmp.path(), "vct-bundled-only", &["vct-kg", "vct-code-embedding"]);
+        write_dep_manifest(
+            tmp.path(),
+            "vct-bundled-only",
+            &["vct-kg", "vct-code-embedding"],
+        );
         assert!(preflight_install(&db, "p-dep", "vct-bundled-only").is_ok());
     }
 
@@ -5974,11 +6070,17 @@ mod tests {
         let db = db_with_dep_project();
         write_dep_manifest(tmp.path(), "vct-needs-dep", &["vct-dep"]);
         let err = enable_dependency_gate(&db, "p-dep", "vct-needs-dep", true).unwrap_err();
-        assert!(err.contains("cannot enable vct-needs-dep") && err.contains("vct-dep"), "{}", err);
+        assert!(
+            err.contains("cannot enable vct-needs-dep") && err.contains("vct-dep"),
+            "{}",
+            err
+        );
         assert!(enable_dependency_gate(&db, "p-dep", "vct-needs-dep", false).is_ok());
         assert!(enable_dependency_gate(&db, "p-dep", "vct-no-manifest", true).is_ok());
-        db.insert_global_module_install("g-dep", "vct-dep", "1.0.0", "/g").unwrap();
-        db.set_global_module_status("vct-dep", ModuleStatus::Running, None).unwrap();
+        db.insert_global_module_install("g-dep", "vct-dep", "1.0.0", "/g")
+            .unwrap();
+        db.set_global_module_status("vct-dep", ModuleStatus::Running, None)
+            .unwrap();
         assert!(enable_dependency_gate(&db, "p-dep", "vct-needs-dep", true).is_ok());
     }
 
@@ -5989,13 +6091,24 @@ mod tests {
         let (_lock, tmp) = isolate_state();
         let db = db_with_dep_project();
         write_dep_manifest(tmp.path(), "vct-needs-dep", &["vct-dep"]);
-        db.insert_module_install("i-m", "p-dep", "vct-needs-dep", "0.9.0", "/m").unwrap();
-        db.set_module_status("p-dep", "vct-needs-dep", ModuleStatus::Installed, None).unwrap();
+        db.insert_module_install("i-m", "p-dep", "vct-needs-dep", "0.9.0", "/m")
+            .unwrap();
+        db.set_module_status("p-dep", "vct-needs-dep", ModuleStatus::Installed, None)
+            .unwrap();
         let err = preflight_update(&db, "p-dep", "vct-needs-dep").unwrap_err();
-        assert!(err.contains("cannot update vct-needs-dep") && err.contains("vct-dep"), "{}", err);
-        db.insert_module_install("i-dep", "p-dep", "vct-dep", "1.0.0", "/x").unwrap();
-        db.set_module_status("p-dep", "vct-dep", ModuleStatus::Stopped, None).unwrap();
+        assert!(
+            err.contains("cannot update vct-needs-dep") && err.contains("vct-dep"),
+            "{}",
+            err
+        );
+        db.insert_module_install("i-dep", "p-dep", "vct-dep", "1.0.0", "/x")
+            .unwrap();
+        db.set_module_status("p-dep", "vct-dep", ModuleStatus::Stopped, None)
+            .unwrap();
         let (previous, manifest, _src) = preflight_update(&db, "p-dep", "vct-needs-dep").unwrap();
-        assert_eq!((previous.module_version.as_str(), manifest.version.as_str()), ("0.9.0", "1.0.0"));
+        assert_eq!(
+            (previous.module_version.as_str(), manifest.version.as_str()),
+            ("0.9.0", "1.0.0")
+        );
     }
 }

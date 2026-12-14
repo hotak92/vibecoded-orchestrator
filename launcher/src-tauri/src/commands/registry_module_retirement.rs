@@ -56,15 +56,28 @@ pub struct RetirementReport {
 /// The registry image repository to retire when `previous` was a registry
 /// install of the same module that `current` now builds locally; `None`
 /// for every other pair (nothing to retire).
-pub fn retired_registry_image(previous: &ModuleManifest, current: &ModuleManifest) -> Option<String> {
+pub fn retired_registry_image(
+    previous: &ModuleManifest,
+    current: &ModuleManifest,
+) -> Option<String> {
     if previous.id != current.id
         || previous.install.method != InstallMethod::ContainerPull
         || current.install.method != InstallMethod::ContainerBuild
     {
         return None;
     }
-    let old = previous.install.container.as_ref()?.image.trim().to_string();
-    let new = current.install.container.as_ref().map(|c| c.image.trim().to_string());
+    let old = previous
+        .install
+        .container
+        .as_ref()?
+        .image
+        .trim()
+        .to_string();
+    let new = current
+        .install
+        .container
+        .as_ref()
+        .map(|c| c.image.trim().to_string());
     if old.is_empty() || Some(&old) == new.as_ref() {
         return None;
     }
@@ -81,7 +94,9 @@ pub fn legacy_state_dirs(data_dir: &Path, module_id: &str) -> Vec<PathBuf> {
         return Vec::new();
     };
     let slug_shaped = |n: &str| {
-        !n.is_empty() && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        !n.is_empty()
+            && n.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     };
     let mut out: Vec<PathBuf> = entries
         .filter_map(|e| e.ok())
@@ -105,12 +120,17 @@ pub fn remove_managed_weights(dir: &Path) -> (Vec<PathBuf>, usize) {
     let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
     paths.sort();
     for p in paths {
-        let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
         if meta.is_dir() {
             continue;
         }
         let is_symlink = meta.file_type().is_symlink();
-        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
         // A marker is judged with the file it marks, never on its own.
         if !is_symlink && name.ends_with(managed_marker_suffix()) {
             continue;
@@ -126,7 +146,11 @@ pub fn remove_managed_weights(dir: &Path) -> (Vec<PathBuf>, usize) {
                     removed.push(p);
                 }
                 Err(e) => {
-                    tracing::warn!("[module_retirement] could not remove {}: {}", p.display(), e);
+                    tracing::warn!(
+                        "[module_retirement] could not remove {}: {}",
+                        p.display(),
+                        e
+                    );
                 }
             },
             WeightsOwner::User => kept += 1,
@@ -137,7 +161,9 @@ pub fn remove_managed_weights(dir: &Path) -> (Vec<PathBuf>, usize) {
 
 /// True when `dir` holds anything at all (files or subdirectories).
 fn has_entries(dir: &Path) -> bool {
-    std::fs::read_dir(dir).map(|mut it| it.next().is_some()).unwrap_or(false)
+    std::fs::read_dir(dir)
+        .map(|mut it| it.next().is_some())
+        .unwrap_or(false)
 }
 
 /// `repo:tag` of every local image of `repo` (untagged ones skipped).
@@ -184,7 +210,10 @@ async fn remove_repo_images(runtime: &str, repo: &str, report: &mut RetirementRe
         if ok {
             report.images_removed.push(r);
         } else {
-            tracing::info!("[module_retirement] {} kept (still in use, or the runtime refused)", r);
+            tracing::info!(
+                "[module_retirement] {} kept (still in use, or the runtime refused)",
+                r
+            );
             report.images_kept.push(r);
         }
     }
@@ -273,7 +302,11 @@ impl RetirementEffects for LiveRetirementEffects<'_> {
     }
 
     fn record(&self, report: &RetirementReport) {
-        tracing::info!("[modules] {}: registry install retired: {:?}", self.module_id, report);
+        tracing::info!(
+            "[modules] {}: registry install retired: {:?}",
+            self.module_id,
+            report
+        );
         let _ = self.db.audit(
             "module_registry_install_retired",
             self.project_id,
@@ -310,9 +343,17 @@ pub(crate) async fn container_step_outcome<E: RetirementEffects>(
 ) -> ContainerStepOutcome {
     let name = match start {
         Ok(name) => name,
-        Err(e) => return ContainerStepOutcome { start_error: Some(e), ..Default::default() },
+        Err(e) => {
+            return ContainerStepOutcome {
+                start_error: Some(e),
+                ..Default::default()
+            }
+        }
     };
-    let mut outcome = ContainerStepOutcome { container_name: Some(name), ..Default::default() };
+    let mut outcome = ContainerStepOutcome {
+        container_name: Some(name),
+        ..Default::default()
+    };
     let Some(prev) = previous.filter(|p| retired_registry_image(p, current).is_some()) else {
         return outcome;
     };
@@ -396,8 +437,12 @@ pub fn record_install_step_failure(
         );
     }
     match project_id {
-        None => db.set_global_module_status(module_id, ModuleStatus::Error, Some(error.to_string())),
-        Some(pid) => db.set_module_status(pid, module_id, ModuleStatus::Error, Some(error.to_string())),
+        None => {
+            db.set_global_module_status(module_id, ModuleStatus::Error, Some(error.to_string()))
+        }
+        Some(pid) => {
+            db.set_module_status(pid, module_id, ModuleStatus::Error, Some(error.to_string()))
+        }
     }
 }
 
@@ -414,7 +459,11 @@ pub fn log_install_step_failure(
 ) {
     tracing::error!(
         module_id,
-        scope = if project_id.is_none() { "global" } else { "per_project" },
+        scope = if project_id.is_none() {
+            "global"
+        } else {
+            "per_project"
+        },
         project_id = project_id.unwrap_or("-"),
         step = step.as_str(),
         error,
@@ -433,28 +482,71 @@ mod tests {
     #[test]
     fn a_failed_install_step_is_logged_and_recorded() {
         let db = vct_launcher_core::db::Db::open_in_memory().unwrap();
-        db.insert_global_module_install("g", "vct-rl-reranker", "0.3.2", "").unwrap();
-        db.insert_project("p1", "P1", "/nonexistent/p1", vct_launcher_core::db::models::ProjectHost::Base, "p1")
+        db.insert_global_module_install("g", "vct-rl-reranker", "0.3.2", "")
             .unwrap();
+        db.insert_project(
+            "p1",
+            "P1",
+            "/nonexistent/p1",
+            vct_launcher_core::db::models::ProjectHost::Base,
+            "p1",
+        )
+        .unwrap();
         db.insert_module_install("r2", "p1", "m2", "1", "").unwrap();
-        let build_err = "podman build of localhost/vco-rl-reranker:0.3.2-cuda failed (exit 125): no space";
+        let build_err =
+            "podman build of localhost/vco-rl-reranker:0.3.2-cuda failed (exit 125): no space";
 
         let capture = vct_launcher_core::test_logs::LogCapture::start();
-        record_install_step_failure(&db, InstallStep::RunInstall, None, "vct-rl-reranker", build_err)
+        record_install_step_failure(
+            &db,
+            InstallStep::RunInstall,
+            None,
+            "vct-rl-reranker",
+            build_err,
+        )
+        .unwrap();
+        record_install_step_failure(
+            &db,
+            InstallStep::ContainerStart,
+            Some("p1"),
+            "m2",
+            "not starting: owned",
+        )
+        .unwrap();
+        let global = db
+            .get_global_module_install("vct-rl-reranker")
+            .unwrap()
             .unwrap();
-        record_install_step_failure(&db, InstallStep::ContainerStart, Some("p1"), "m2", "not starting: owned")
-            .unwrap();
-        let global = db.get_global_module_install("vct-rl-reranker").unwrap().unwrap();
         assert_eq!(global.last_error.as_deref(), Some(build_err));
         let per_project = db.get_module_install("p1", "m2").unwrap().unwrap();
-        assert_eq!(per_project.last_error.as_deref(), Some("not starting: owned"));
-        let lines: Vec<String> =
-            capture.lines().into_iter().filter(|l| l.contains("[modules] install of")).collect();
+        assert_eq!(
+            per_project.last_error.as_deref(),
+            Some("not starting: owned")
+        );
+        let lines: Vec<String> = capture
+            .lines()
+            .into_iter()
+            .filter(|l| l.contains("[modules] install of"))
+            .collect();
         assert_eq!(lines.len(), 2, "{lines:#?}");
-        assert!(lines[0].contains("install of vct-rl-reranker failed at run_install"), "{}", lines[0]);
-        assert!(lines[0].contains("scope=global") && lines[0].contains("exit 125): no space"), "{}", lines[0]);
-        assert!(lines[1].contains("post-install container start"), "{}", lines[1]);
-        assert!(lines[1].contains("project_id=p1") && lines[1].contains("error=not starting: owned"));
+        assert!(
+            lines[0].contains("install of vct-rl-reranker failed at run_install"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains("scope=global") && lines[0].contains("exit 125): no space"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains("post-install container start"),
+            "{}",
+            lines[1]
+        );
+        assert!(
+            lines[1].contains("project_id=p1") && lines[1].contains("error=not starting: owned")
+        );
     }
 
     fn manifest(method: &str, image: &str) -> ModuleManifest {
@@ -488,8 +580,14 @@ mod tests {
         assert_eq!(retired_registry_image(&pull, &build).as_deref(), Some(OLD));
         // leave-alone: build -> build, pull -> pull, same repo, other module
         assert_eq!(retired_registry_image(&build, &build), None);
-        assert_eq!(retired_registry_image(&pull, &manifest("container_pull", OLD)), None);
-        assert_eq!(retired_registry_image(&manifest("container_pull", NEW), &build), None);
+        assert_eq!(
+            retired_registry_image(&pull, &manifest("container_pull", OLD)),
+            None
+        );
+        assert_eq!(
+            retired_registry_image(&manifest("container_pull", NEW), &build),
+            None
+        );
         let mut other = build.clone();
         other.id = "vct-other".into();
         assert_eq!(retired_registry_image(&pull, &other), None);
@@ -520,7 +618,10 @@ mod tests {
         assert!(!link.exists() && std::fs::symlink_metadata(&link).is_err());
         assert!(!copy.exists() && !managed_marker_path(&copy).exists());
         assert!(user.is_file(), "a user file is never removed");
-        assert!(tmp.path().join("download.bin").is_file(), "an unmarked file is the user's");
+        assert!(
+            tmp.path().join("download.bin").is_file(),
+            "an unmarked file is the user's"
+        );
         assert_eq!(kept, 2);
     }
 
@@ -577,15 +678,24 @@ mod tests {
         assert_eq!(report.images_removed, vec![format!("{OLD}:0.2.9-cuda")]);
         assert_eq!(report.images_kept, vec![format!("{OLD}:0.1.0")]);
         let calls = std::fs::read_to_string(tmp.path().join("calls.txt")).unwrap();
-        assert!(!calls.contains("rmi -f") && !calls.contains("--force"), "never forced: {calls}");
-        assert!(!calls.contains("rmi other/repo"), "only the retired repository: {calls}");
+        assert!(
+            !calls.contains("rmi -f") && !calls.contains("--force"),
+            "never forced: {calls}"
+        );
+        assert!(
+            !calls.contains("rmi other/repo"),
+            "only the retired repository: {calls}"
+        );
         assert!(std::fs::symlink_metadata(&cache_link).is_err());
         assert!(!cache.exists(), "an emptied download cache dir is removed");
         // the old data dirs stay, with the user's file; only the one with
         // content is named to the user
         assert!(user.is_file() && slug_state.is_dir() && empty_slug.is_dir());
         assert_eq!(report.notices.len(), 1, "{:?}", report.notices);
-        assert!(std::fs::symlink_metadata(&bundled_link).is_ok(), "the bundled mount is left alone");
+        assert!(
+            std::fs::symlink_metadata(&bundled_link).is_ok(),
+            "the bundled mount is left alone"
+        );
         assert!(report.notices[0].contains(&slug_state.display().to_string()));
     }
 
@@ -628,10 +738,15 @@ mod tests {
                 current.install.container.as_ref().unwrap().image,
                 runtime
             ));
-            RetirementReport { notices: self.notices.clone(), ..Default::default() }
+            RetirementReport {
+                notices: self.notices.clone(),
+                ..Default::default()
+            }
         }
         fn record(&self, report: &RetirementReport) {
-            self.calls.borrow_mut().push(format!("record {}", report.notices.len()));
+            self.calls
+                .borrow_mut()
+                .push(format!("record {}", report.notices.len()));
         }
     }
 
@@ -665,10 +780,18 @@ mod tests {
         let build = manifest("container_build", NEW);
         let fx = FakeEffects::new(Ok("podman"), &["kept data at /x"]);
         let out = container_step_outcome(Err("boom".into()), Some(&pull), &build, &fx).await;
-        assert!(fx.calls().is_empty(), "no retirement after a failed start: {:?}", fx.calls());
+        assert!(
+            fx.calls().is_empty(),
+            "no retirement after a failed start: {:?}",
+            fx.calls()
+        );
         assert_eq!(
             out,
-            ContainerStepOutcome { container_name: None, start_error: Some("boom".into()), notices: vec![] }
+            ContainerStepOutcome {
+                container_name: None,
+                start_error: Some("boom".into()),
+                notices: vec![]
+            }
         );
     }
 
@@ -681,14 +804,24 @@ mod tests {
         for prev in previous {
             let fx = FakeEffects::new(Ok("podman"), &["n"]);
             let out = container_step_outcome(Ok("c".into()), prev, &build, &fx).await;
-            assert!(fx.calls().is_empty(), "{:?}: {:?}", prev.map(|p| &p.id), fx.calls());
+            assert!(
+                fx.calls().is_empty(),
+                "{:?}: {:?}",
+                prev.map(|p| &p.id),
+                fx.calls()
+            );
             assert_eq!(out.container_name.as_deref(), Some("c"));
             assert!(out.notices.is_empty() && out.start_error.is_none());
         }
         // and with no container engine the migration is logged, not carried out
         let fx = FakeEffects::new(Err("no engine"), &["n"]);
-        let out =
-            container_step_outcome(Ok("c".into()), Some(&manifest("container_pull", OLD)), &build, &fx).await;
+        let out = container_step_outcome(
+            Ok("c".into()),
+            Some(&manifest("container_pull", OLD)),
+            &build,
+            &fx,
+        )
+        .await;
         assert_eq!(fx.calls(), vec!["runtime".to_string()]);
         assert!(out.notices.is_empty());
     }
@@ -727,7 +860,10 @@ mod tests {
         let build = manifest("container_build", NEW);
         let report = retire_registry_install(&build, &build, engine.to_str().unwrap(), &root).await;
         assert_eq!(report, RetirementReport::default());
-        assert!(!tmp.path().join("calls.txt").exists(), "the engine was never called");
+        assert!(
+            !tmp.path().join("calls.txt").exists(),
+            "the engine was never called"
+        );
         assert!(std::fs::symlink_metadata(&link).is_ok() && copy.is_file() && user.is_file());
     }
 }

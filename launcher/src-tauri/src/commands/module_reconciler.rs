@@ -102,9 +102,7 @@ fn manifest_indicates_container_pull(manifest_path: &std::path::Path) -> bool {
 ///   - "retrieve auth"  — Docker credential helper error
 fn last_error_indicates_pull_failure(last_error: &str) -> bool {
     let lower = last_error.to_lowercase();
-    lower.contains("pull fail")
-        || lower.contains("unauthorized")
-        || lower.contains("retrieve auth")
+    lower.contains("pull fail") || lower.contains("unauthorized") || lower.contains("retrieve auth")
 }
 
 /// Walk every `module_installs` row with `status='installed'`. For
@@ -170,7 +168,8 @@ fn reconcile_installed_modules_inner(
             let is_container_pull = manifest_indicates_container_pull(&manifest_path);
             if is_container_pull
                 && row.container_name.is_none()
-                && row.last_error
+                && row
+                    .last_error
                     .as_deref()
                     .map(last_error_indicates_pull_failure)
                     .unwrap_or(false)
@@ -190,7 +189,8 @@ fn reconcile_installed_modules_inner(
                     Err(e) => {
                         tracing::error!(
                             "[reconciler] failed to mark {} broken (pull-fail): {}",
-                            row.module_id, e
+                            row.module_id,
+                            e
                         );
                     }
                 }
@@ -219,7 +219,8 @@ fn reconcile_installed_modules_inner(
                 // a launcher that won't boot.
                 tracing::error!(
                     "[reconciler] failed to mark {} broken: {}",
-                    row.module_id, e
+                    row.module_id,
+                    e
                 );
             }
         }
@@ -230,10 +231,7 @@ fn reconcile_installed_modules_inner(
     // and never sees 'installing' rows) over status='installing'.
     heal_wedged_installing_rows(db, &mut report);
 
-    if !report.broken.is_empty()
-        || report.healthy > 0
-        || !report.healed_installing.is_empty()
-    {
+    if !report.broken.is_empty() || report.healthy > 0 || !report.healed_installing.is_empty() {
         tracing::info!(
             "[reconciler] swept {} installed module row(s): {} healthy, {} broken; \
              {} wedged-installing row(s) auto-healed to error",
@@ -314,7 +312,8 @@ fn heal_wedged_installing_rows(db: &Db, report: &mut ReconcileReport) {
                 // re-attempted on the next boot. Never block startup.
                 tracing::error!(
                     "[reconciler] failed to heal wedged 'installing' row {}: {}",
-                    row.module_id, e
+                    row.module_id,
+                    e
                 );
             }
         }
@@ -460,7 +459,8 @@ mod tests {
     fn place_container_pull_manifest(vct_root: &std::path::Path, module_id: &str) {
         let dir = vct_root.join("modules").join(module_id);
         std::fs::create_dir_all(&dir).expect("mkdir");
-        let manifest = r#"{"id":"x","install":{"method":"container_pull","install_dir":"{VCT_MODULES}"}}"#;
+        let manifest =
+            r#"{"id":"x","install":{"method":"container_pull","install_dir":"{VCT_MODULES}"}}"#;
         std::fs::write(dir.join("vct-module.json"), manifest).expect("write manifest");
     }
 
@@ -479,7 +479,8 @@ mod tests {
             "vct-pull-fail-mod",
             vct_launcher_core::db::models::ModuleStatus::Installed,
             Some("podman pull failed: unauthorized: authentication required".to_string()),
-        ).expect("set last_error");
+        )
+        .expect("set last_error");
 
         let report = reconcile_installed_modules_for_test(&db, tmp.path());
 
@@ -500,7 +501,8 @@ mod tests {
             "vct-benign-mod",
             vct_launcher_core::db::models::ModuleStatus::Installed,
             Some("port 11441 in use; retrying".to_string()),
-        ).expect("set last_error");
+        )
+        .expect("set last_error");
 
         let report = reconcile_installed_modules_for_test(&db, tmp.path());
 

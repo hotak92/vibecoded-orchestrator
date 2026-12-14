@@ -198,7 +198,11 @@ mod tests {
         let st = set_ollama_idle_with_db(&db, Some(" 120 ")).unwrap();
         assert_eq!(st.stored.as_deref(), Some("2m"), "stored normalised");
         assert_eq!(st.effective_secs, Some(120));
-        assert_eq!(lt::idle_from_db(&db).secs, Some(120), "the hub reads the same value");
+        assert_eq!(
+            lt::idle_from_db(&db).secs,
+            Some(120),
+            "the hub reads the same value"
+        );
         let st = set_ollama_idle_with_db(&db, Some("0")).unwrap();
         assert_eq!(st.effective, "0");
     }
@@ -211,7 +215,10 @@ mod tests {
         let st = set_ollama_idle_with_db(&db, Some(" never ")).unwrap();
         assert_eq!(st.stored.as_deref(), Some("never"));
         let hub = lt::idle_from_db(&db);
-        assert!(!hub.stored_invalid, "the hub must not fall back to the default for never");
+        assert!(
+            !hub.stored_invalid,
+            "the hub must not fall back to the default for never"
+        );
     }
 
     /// What "never" means to the hub: no idle time at all.
@@ -246,7 +253,8 @@ mod tests {
     #[test]
     fn a_hand_edited_row_is_flagged_not_honoured() {
         let db = Db::open_in_memory().unwrap();
-        db.app_state_set(lt::IDLE_APP_STATE_KEY, "sometime").unwrap();
+        db.app_state_set(lt::IDLE_APP_STATE_KEY, "sometime")
+            .unwrap();
         let st = state_from(&db);
         assert!(st.stored_invalid);
         assert_eq!(st.effective_secs, Some(600));
@@ -261,7 +269,10 @@ mod tests {
         let st = local_models_keep_loaded_state(&db);
         assert!(st.models.is_empty() && st.unknown.is_empty() && !st.stored_invalid);
         let ids: Vec<&str> = st.registry.iter().map(|m| m.id.as_str()).collect();
-        assert!(ids.contains(&QWEN) && ids.contains(&JINA) && ids.contains(&"qwen3.5:9b"), "{ids:?}");
+        assert!(
+            ids.contains(&QWEN) && ids.contains(&JINA) && ids.contains(&"qwen3.5:9b"),
+            "{ids:?}"
+        );
     }
 
     /// Round trip: what the command stores is the list the hub reads, by
@@ -269,22 +280,43 @@ mod tests {
     #[test]
     fn the_list_round_trips_through_the_hub_reader() {
         let db = Db::open_in_memory().unwrap();
-        let st = set_local_models_keep_loaded_with_db(&db, Some(&[JINA.to_string(), QWEN.to_string(), JINA.to_string()])).unwrap();
-        assert_eq!(st.models, vec![QWEN.to_string(), JINA.to_string()], "sorted, without repeats");
-        assert_eq!(keep::from_db(&db).served_names(), vec!["jina-embeddings-v2-base-code".to_string(), "qwen3-embedding-0.6b".to_string()]);
+        let st = set_local_models_keep_loaded_with_db(
+            &db,
+            Some(&[JINA.to_string(), QWEN.to_string(), JINA.to_string()]),
+        )
+        .unwrap();
+        assert_eq!(
+            st.models,
+            vec![QWEN.to_string(), JINA.to_string()],
+            "sorted, without repeats"
+        );
+        assert_eq!(
+            keep::from_db(&db).served_names(),
+            vec![
+                "jina-embeddings-v2-base-code".to_string(),
+                "qwen3-embedding-0.6b".to_string()
+            ]
+        );
         let cleared = set_local_models_keep_loaded_with_db(&db, None).unwrap();
         assert!(cleared.models.is_empty());
-        assert!(db.app_state_get(keep::APP_STATE_KEY).unwrap().is_none(), "clearing removes the row");
+        assert!(
+            db.app_state_get(keep::APP_STATE_KEY).unwrap().is_none(),
+            "clearing removes the row"
+        );
         set_local_models_keep_loaded_with_db(&db, Some(&[QWEN.to_string()])).unwrap();
         set_local_models_keep_loaded_with_db(&db, Some(&[])).unwrap();
-        assert!(db.app_state_get(keep::APP_STATE_KEY).unwrap().is_none(), "an empty list removes the row");
+        assert!(
+            db.app_state_get(keep::APP_STATE_KEY).unwrap().is_none(),
+            "an empty list removes the row"
+        );
     }
 
     #[test]
     fn a_list_the_hub_could_not_honour_is_refused_and_leaves_the_row_alone() {
         let db = Db::open_in_memory().unwrap();
         set_local_models_keep_loaded_with_db(&db, Some(&[QWEN.to_string()])).unwrap();
-        let unknown = set_local_models_keep_loaded_with_db(&db, Some(&["no-such-model".into()])).unwrap_err();
+        let unknown =
+            set_local_models_keep_loaded_with_db(&db, Some(&["no-such-model".into()])).unwrap_err();
         assert!(unknown.contains("not a model"), "{unknown}");
         // The shipped table has no row the pinned build cannot load, so this
         // path cannot reach the "cannot be loaded" refusal; `keep::set` goes
@@ -299,7 +331,8 @@ mod tests {
     #[test]
     fn an_id_the_table_does_not_list_is_reported_as_unknown() {
         let db = Db::open_in_memory().unwrap();
-        db.app_state_set(keep::APP_STATE_KEY, &format!("[\"{QWEN}\",\"gone-model\"]")).unwrap();
+        db.app_state_set(keep::APP_STATE_KEY, &format!("[\"{QWEN}\",\"gone-model\"]"))
+            .unwrap();
         let st = local_models_keep_loaded_state(&db);
         assert_eq!(st.models, vec![QWEN.to_string()]);
         assert_eq!(st.unknown, vec!["gone-model".to_string()]);
@@ -318,9 +351,17 @@ mod tests {
     fn the_options_say_which_model_the_build_cannot_load() {
         let db = Db::open_in_memory().unwrap();
         let shipped = local_models_keep_loaded_state(&db).registry;
-        assert!(shipped.iter().all(|m| m.loads_on_pinned_build), "every shipped row loads: {shipped:?}");
+        assert!(
+            shipped.iter().all(|m| m.loads_on_pinned_build),
+            "every shipped row loads: {shipped:?}"
+        );
         assert!(shipped.len() >= 2);
-        assert!(shipped.iter().any(|m| m.id == "snowflake-arctic-embed2:latest"), "arctic is offered");
+        assert!(
+            shipped
+                .iter()
+                .any(|m| m.id == "snowflake-arctic-embed2:latest"),
+            "arctic is offered"
+        );
 
         let mut registry = shipped.clone();
         registry.push(RegistryModel {
@@ -330,13 +371,23 @@ mod tests {
             loads_on_pinned_build: false,
             size_bytes: 0,
         });
-        let st = KeepLoadedState { models: vec![], registry, unknown: vec![], stored_invalid: false };
+        let st = KeepLoadedState {
+            models: vec![],
+            registry,
+            unknown: vec![],
+            stored_invalid: false,
+        };
         let wire = serde_json::to_value(&st).unwrap();
         let options = wire["registry"].as_array().expect("the options");
         let loads = |id: &str| {
-            options.iter().find(|m| m["id"] == id).expect(id)["loads_on_pinned_build"].as_bool().expect("a bool")
+            options.iter().find(|m| m["id"] == id).expect(id)["loads_on_pinned_build"]
+                .as_bool()
+                .expect("a bool")
         };
-        assert!(!loads("an-unloadable-model:latest"), "the GUI greys this one out");
+        assert!(
+            !loads("an-unloadable-model:latest"),
+            "the GUI greys this one out"
+        );
         assert!(loads(QWEN) && loads(JINA), "and offers the rest");
     }
 }

@@ -98,7 +98,8 @@ pub fn stop() -> StopOutcome {
     let Some(bin) = crate::hub_launcher::find_hub_binary() else {
         return StopOutcome::BinaryNotFound;
     };
-    let result = Command::new(&bin).silent()
+    let result = Command::new(&bin)
+        .silent()
         .arg("--stop")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -122,11 +123,7 @@ pub fn stop() -> StopOutcome {
         Ok(out) => {
             let stderr = String::from_utf8_lossy(&out.stderr).to_string();
             let code = out.status.code().unwrap_or(-1);
-            StopOutcome::Failed(format!(
-                "vct-hub --stop exited {}: {}",
-                code,
-                stderr.trim()
-            ))
+            StopOutcome::Failed(format!("vct-hub --stop exited {}: {}", code, stderr.trim()))
         }
         Err(e) => StopOutcome::Failed(format!("spawn failed: {}", e)),
     }
@@ -200,11 +197,9 @@ pub fn unregister_boot() -> Result<(), String> {
 /// user's toast instead of vanishing.
 fn run_boot_op(flag: &str) -> Result<(), String> {
     let Some(bin) = crate::hub_launcher::find_hub_binary() else {
-        return Err(
-            "vct-hub binary not found; cannot change boot autostart. \
+        return Err("vct-hub binary not found; cannot change boot autostart. \
              Reinstall or run the launcher from its install folder."
-                .to_string(),
-        );
+            .to_string());
     };
     let out = Command::new(&bin)
         .silent()

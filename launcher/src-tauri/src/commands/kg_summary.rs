@@ -183,7 +183,11 @@ pub async fn retry_kg_summary(
         Some(chrono::Utc::now().timestamp_millis()),
         None,
         None,
-        0, 0, 0, 0, 0,
+        0,
+        0,
+        0,
+        0,
+        0,
         None,
         None,
         None,
@@ -386,8 +390,7 @@ pub async fn recheck_summary_backend(
     db: State<'_, Db>,
 ) -> Result<SummaryRecheckView, String> {
     // Target resolution first — everything after this point needs no DB.
-    let orch_root =
-        crate::services::vco_lib_bridge::resolve_orchestrator_root(&db);
+    let orch_root = crate::services::vco_lib_bridge::resolve_orchestrator_root(&db);
     let (root, audit_project_id) = match project_id.as_deref() {
         Some(pid) => {
             let project = db
@@ -410,13 +413,12 @@ pub async fn recheck_summary_backend(
         ),
     };
     let python =
-        vct_launcher_core::python_resolve::resolve_python_for_vco_lib()
-            .ok_or_else(|| {
-                "no python interpreter found for vco_lib (checked $VCT_VENV, \
+        vct_launcher_core::python_resolve::resolve_python_for_vco_lib().ok_or_else(|| {
+            "no python interpreter found for vco_lib (checked $VCT_VENV, \
                  <VCT_INSTALL_ROOT>/.venv, then PATH). Re-run install.py to \
                  rebuild the orchestrator venv."
-                    .to_string()
-            })?;
+                .to_string()
+        })?;
 
     let mut cmd = summary_health_command(&python, orch_root.as_deref(), &root);
     // A dropped wait future does not kill the child by default; opt in so the
@@ -572,9 +574,7 @@ async fn run_recheck_and_audit(
                     // proof of ownership; the child itself dies with `wait`
                     // when this scope ends (`kill_on_drop`).
                     let descendants_killed = match child_pid {
-                        Some(pid) => {
-                            vct_launcher_core::process::kill_descendants(pid, spawned_at)
-                        }
+                        Some(pid) => vct_launcher_core::process::kill_descendants(pid, spawned_at),
                         // `id()` is `None` only once the child has been
                         // reaped, which cannot be true on this arm — and
                         // guessing a PID would be worse than doing nothing.
@@ -629,9 +629,7 @@ async fn run_recheck_and_audit(
                         pending_after: counts.as_ref().map(|c| c.pending_after),
                         spawned: counts.as_ref().map(|c| c.spawned),
                         failures: counts.as_ref().map(|c| c.failures),
-                        code_leg_skipped: counts
-                            .as_ref()
-                            .map_or(false, |c| c.code_leg_skipped),
+                        code_leg_skipped: counts.as_ref().map_or(false, |c| c.code_leg_skipped),
                         summary_line,
                     };
                     if output.status.success() {
@@ -760,17 +758,13 @@ pub fn resume_pending_summaries(
             Err(e) => {
                 tracing::warn!(
                     "[vct] warning: lookup for pending kg-summary {}: {}; skipping",
-                    pid, e
+                    pid,
+                    e
                 );
                 continue;
             }
         };
-        spawn_initial_summary(
-            app.clone(),
-            project.id,
-            project.name,
-            project.folder_path,
-        );
+        spawn_initial_summary(app.clone(), project.id, project.name, project.folder_path);
         respawned += 1;
     }
     (swept, respawned)
@@ -813,8 +807,14 @@ async fn run_summary_task(
         Some(started_at),
         None,
         None,
-        0, 0, 0, 0, 0,
-        None, None, None,
+        0,
+        0,
+        0,
+        0,
+        0,
+        None,
+        None,
+        None,
     );
     emit_summary(
         &app,
@@ -844,7 +844,11 @@ async fn run_summary_task(
             Some(started_at),
             Some(finished_at),
             Some(finished_at - started_at),
-            0, 0, 0, 0, 0,
+            0,
+            0,
+            0,
+            0,
+            0,
             None,
             Some("no knowledge/**/*.md files to summarise"),
             None,
@@ -1060,14 +1064,9 @@ async fn run_subprocess_loop(
             };
         }
 
-        let node_outcome = invoke_summariser_once(
-            venv_python,
-            script,
-            md_file,
-            project_folder,
-            env_settings,
-        )
-        .await;
+        let node_outcome =
+            invoke_summariser_once(venv_python, script, md_file, project_folder, env_settings)
+                .await;
 
         match node_outcome {
             NodeOutcome::Succeeded { backend, log } => {
@@ -1153,10 +1152,7 @@ async fn run_subprocess_loop(
 
     // Everything failed but threshold not hit (e.g. nodes_total <
     // SUBPROCESS_FAIL_FAST_THRESHOLD and they all failed).
-    if counts.nodes_failed > 0
-        && counts.nodes_succeeded == 0
-        && counts.nodes_unchanged == 0
-    {
+    if counts.nodes_failed > 0 && counts.nodes_succeeded == 0 && counts.nodes_unchanged == 0 {
         return LoopOutcome {
             status: summary_status::FAILED.to_string(),
             counts,
@@ -1321,7 +1317,11 @@ async fn invoke_summariser_once(
                 error: format!(
                     "exit {}: {}",
                     exit_code,
-                    if snippet.is_empty() { "no output" } else { &snippet },
+                    if snippet.is_empty() {
+                        "no output"
+                    } else {
+                        &snippet
+                    },
                 ),
             }
         }
@@ -1349,22 +1349,13 @@ async fn invoke_summariser_once(
 ///
 /// Capped at 200 chars, like the banner it feeds.
 fn failure_snippet(stdout: &str, stderr: &str) -> String {
-    let stdout_failure = stdout.lines().rev().find(|l| {
-        !l.trim().is_empty() && (l.contains("non-answer") || l.contains("failed"))
-    });
+    let stdout_failure = stdout
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty() && (l.contains("non-answer") || l.contains("failed")));
     stdout_failure
-        .or_else(|| {
-            stderr
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-        })
-        .or_else(|| {
-            stdout
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-        })
+        .or_else(|| stderr.lines().rev().find(|l| !l.trim().is_empty()))
+        .or_else(|| stdout.lines().rev().find(|l| !l.trim().is_empty()))
         .unwrap_or("")
         .chars()
         .take(200)
@@ -1480,7 +1471,8 @@ fn upsert_quiet(
     ) {
         tracing::warn!(
             "[vct] warning: kg_summaries upsert failed for {}: {}",
-            project_id, e
+            project_id,
+            e
         );
     }
 }
@@ -1501,7 +1493,11 @@ fn finalize_failed(
         Some(started_at),
         Some(finished_at),
         Some(finished_at - started_at),
-        nodes_total, 0, 0, 0, 0,
+        nodes_total,
+        0,
+        0,
+        0,
+        0,
         None,
         Some(&error),
         log_tail.as_deref(),
@@ -1651,10 +1647,7 @@ pub(crate) fn resolve_summary_script(
     // before — the point is that it no longer DEPENDS on that: the day the
     // shipped script grows the ladder, this call site inherits the check
     // instead of silently staying the one unguarded spawn site.
-    crate::commands::codegraph::resolve_bundled_script(
-        project_folder,
-        "generate-kg-summary.py",
-    )
+    crate::commands::codegraph::resolve_bundled_script(project_folder, "generate-kg-summary.py")
 }
 
 /// The interpreter for the per-node summariser spawn (v0.2.103).
@@ -1714,10 +1707,7 @@ mod tests {
 
     #[test]
     fn enumerate_handles_missing_dir() {
-        let bogus = std::env::temp_dir().join(format!(
-            "definitely-not-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let bogus = std::env::temp_dir().join(format!("definitely-not-{}", uuid::Uuid::new_v4()));
         let files = enumerate_markdown_files(&bogus);
         assert!(files.is_empty());
     }
@@ -1779,7 +1769,10 @@ mod tests {
         // dev machine where the orchestrator's .claude/scripts is in
         // PATH. Be tolerant — assert it's NOT the project-local path.
         if let Some(p) = resolved {
-            assert!(!p.starts_with(&d), "should not resolve inside the bare project");
+            assert!(
+                !p.starts_with(&d),
+                "should not resolve inside the bare project"
+            );
         }
         fs::remove_dir_all(&d).ok();
     }
@@ -1899,7 +1892,10 @@ mod tests {
                        \x20 KG-summary: backend 'cli' demoted — rate_limit/429; cooling down 900s\n\
                        \x20 KG-summary: falling through to the next backend tier\n\
                        \x20 KG-summary backend: ollama (qwen3.5:9b)\n";
-        assert_eq!(parse_backend_from_stdout(demoted).as_deref(), Some("ollama"));
+        assert_eq!(
+            parse_backend_from_stdout(demoted).as_deref(),
+            Some("ollama")
+        );
     }
 
     #[test]
@@ -1951,12 +1947,18 @@ mod tests {
         assert!(reason.contains("install the `claude` CLI"), "{reason}");
         assert!(reason.contains(NO_BACKEND_MARKER), "{reason}");
         // And a log with no marker at all falls back to the same hint.
-        assert_eq!(no_backend_reason("nothing relevant here"), NO_BACKEND_INSTALL_HINT);
+        assert_eq!(
+            no_backend_reason("nothing relevant here"),
+            NO_BACKEND_INSTALL_HINT
+        );
     }
 
     #[test]
     fn parse_backend_returns_none_when_marker_absent() {
-        assert_eq!(parse_backend_from_stdout("some other output").as_deref(), None);
+        assert_eq!(
+            parse_backend_from_stdout("some other output").as_deref(),
+            None
+        );
         assert_eq!(parse_backend_from_stdout("").as_deref(), None);
     }
 
@@ -2015,10 +2017,7 @@ mod tests {
             "[summary-health] recheck: ??? pending before, x after"
         )
         .is_none());
-        assert!(parse_recheck_summary_line(
-            "[summary-health] recheck: 3 pending before"
-        )
-        .is_none());
+        assert!(parse_recheck_summary_line("[summary-health] recheck: 3 pending before").is_none());
     }
 
     #[test]
@@ -2140,7 +2139,9 @@ mod tests {
 
         let spawn = recheck_audit_detail(
             "/tmp/p",
-            &RecheckOutcome::SpawnFailed { error: "no such file".into() },
+            &RecheckOutcome::SpawnFailed {
+                error: "no such file".into(),
+            },
         );
         assert_eq!(spawn["outcome"], "spawn_failed");
         assert_eq!(spawn["error"], "no such file");
@@ -2275,7 +2276,6 @@ mod tests {
         assert_eq!(detail["exit_code"], 3);
     }
 
-
     /// C-TIER PARITY LOCK for the `SummaryRecheckView` DTO (v0.2.96 D-6).
     ///
     /// The struct in this file and the `type SummaryRecheckView` in
@@ -2319,8 +2319,7 @@ mod tests {
         assert!(!rust_fields.is_empty(), "serde produced no fields");
 
         // ── TS side: the declaration in the preferences page ────────────
-        const MIRROR_REL: &[&str] =
-            &["src", "routes", "preferences", "+page.svelte"];
+        const MIRROR_REL: &[&str] = &["src", "routes", "preferences", "+page.svelte"];
         let mut mirror = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("CARGO_MANIFEST_DIR (launcher/src-tauri) has a parent")
@@ -2346,7 +2345,11 @@ mod tests {
             )
         }) + DECL.len();
         let len = src[start..].find("\n  };").unwrap_or_else(|| {
-            panic!("the `{}` block in {} is unterminated", DECL, mirror.display())
+            panic!(
+                "the `{}` block in {} is unterminated",
+                DECL,
+                mirror.display()
+            )
         });
         let body = &src[start..start + len];
 
@@ -2360,11 +2363,7 @@ mod tests {
                 continue;
             };
             let name = name.trim().trim_end_matches('?');
-            if !name.is_empty()
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
-            {
+            if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                 ts_fields.push(name.to_string());
             }
         }
@@ -2386,7 +2385,6 @@ mod tests {
             mirror.display()
         );
     }
-
 
     /// v0.2.96 (L-7) WIRING: a timed-out recheck reaps the GRANDCHILDREN
     /// its child left running, not just the child.
@@ -2471,5 +2469,4 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 }

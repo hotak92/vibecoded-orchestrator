@@ -11,15 +11,15 @@
 mod commands;
 mod hub_launcher;
 mod hub_status;
-mod instance_lock;
 mod installer_engine;
+mod instance_lock;
 // Shared read-modify-write primitives for USER-OWNED JSON files (advisory
 // lock + atomic rename + pre-write backup). Extracted from
 // `mcp_registration` when `commands::artifact_tool` became the second
 // call-site; both now go through one implementation.
 mod json_file;
-mod project_backfill;
 mod mcp_registration;
+mod project_backfill;
 mod quit_dialog;
 mod tray;
 
@@ -276,7 +276,11 @@ fn cli_register_default_mcps(install_root: &std::path::Path) -> i32 {
             println!(
                 "[vct] MCP registration: wrote {} entr{} to {}",
                 report.success_count(),
-                if report.success_count() == 1 { "y" } else { "ies" },
+                if report.success_count() == 1 {
+                    "y"
+                } else {
+                    "ies"
+                },
                 report.claude_json_path.display()
             );
             for o in &report.outcomes {
@@ -354,7 +358,11 @@ fn cli_rewrite_stale_mcps(install_root: &std::path::Path, accept_names: &[String
             println!(
                 "[vct] rewrite-stale-mcps: found {} stale entr{}",
                 report.stale_entries_found.len(),
-                if report.stale_entries_found.len() == 1 { "y" } else { "ies" }
+                if report.stale_entries_found.len() == 1 {
+                    "y"
+                } else {
+                    "ies"
+                }
             );
             for s in &report.stale_entries_found {
                 // [vct-print-contract] CLI output — see handle_cli_args() above.
@@ -556,10 +564,7 @@ fn reap_stale_install_py_lock() {
     // run starts clean.
     match std::fs::remove_file(&lock_path) {
         Ok(()) => {
-            tracing::info!(
-                "[vct] reaped stale install.py.lock from dead PID {}",
-                pid
-            );
+            tracing::info!("[vct] reaped stale install.py.lock from dead PID {}", pid);
         }
         Err(e) => {
             tracing::error!(
@@ -572,7 +577,6 @@ fn reap_stale_install_py_lock() {
         }
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // v0.2.95 (ruling R2) — tray-only start
@@ -798,9 +802,7 @@ pub fn run() {
     // to the ordinary single-instance behaviour.
     {
         let argv: Vec<String> = std::env::args().collect();
-        if let Some(parent_pid) =
-            commands::restart::relaunch_parent_pid(&argv)
-        {
+        if let Some(parent_pid) = commands::restart::relaunch_parent_pid(&argv) {
             commands::restart::wait_for_relaunch_parent_before_lock(parent_pid);
         }
         // v0.2.107 LAUNCH-ONCE: the per-user instance lock, BEFORE any
@@ -3997,7 +3999,11 @@ fn sweep_stale_binary_siblings(dist_dir: &std::path::Path) {
             .as_deref()
             .map(|c| std::fs::symlink_metadata(c).is_ok())
             .unwrap_or(true);
-        match decide_stale_sibling(is_old && canonical.is_some(), pid_is_alive(pid), canonical_exists) {
+        match decide_stale_sibling(
+            is_old && canonical.is_some(),
+            pid_is_alive(pid),
+            canonical_exists,
+        ) {
             StaleSiblingAction::Keep => {}
             StaleSiblingAction::RestoreToCanonical => {
                 // `canonical` is Some on this leg (is_old && canonical.is_some()).
@@ -4070,9 +4076,7 @@ fn consume_install_path_seed_if_present(db: &db::Db) -> bool {
 
     // Step 1: is app_state already warm with a VALID install path?
     if let Ok(Some(cached)) = db.app_state_get(APP_STATE_KEY_INSTALL_PATH) {
-        if !cached.is_empty()
-            && commands::installer::check_install_status(cached.clone())
-        {
+        if !cached.is_empty() && commands::installer::check_install_status(cached.clone()) {
             // DB cache is warm + valid. If a stale seed exists, clean
             // it up so the next install.py write isn't shadowed by
             // an out-of-date one — but only if it disagrees with the
@@ -4171,7 +4175,8 @@ fn process_install_path_seed(db: &db::Db, seed_path: &std::path::Path) -> bool {
         tracing::warn!(
             "[vct] install-path seed: could not write {} to app_state: {} \
              (seed file left in place; will retry next boot)",
-            install_path, e,
+            install_path,
+            e,
         );
         return false;
     }
@@ -4273,7 +4278,9 @@ mod boot_sweep_tests {
         // "broadcast-to-permitted-set" form (kill(-1, 0) returns 0).
         // See the pid_is_alive_returns_false_for_max_pid doc comment.
         let dead_pid_str = (i32::MAX as u32).to_string();
-        let dead = dir.path().join(format!("vct-launcher.old-{}", dead_pid_str));
+        let dead = dir
+            .path()
+            .join(format!("vct-launcher.old-{}", dead_pid_str));
         fs::write(&dead, "stale bytes").unwrap();
 
         // Live-pid file: must be preserved.
@@ -4281,7 +4288,9 @@ mod boot_sweep_tests {
         fs::write(&live, "current pid bytes").unwrap();
 
         // Pending-suffix variant for the same dead pid: also deleted.
-        let dead_pending = dir.path().join(format!("vct-launcher.exe.pending-{}", dead_pid_str));
+        let dead_pending = dir
+            .path()
+            .join(format!("vct-launcher.exe.pending-{}", dead_pid_str));
         fs::write(&dead_pending, "pending stale").unwrap();
 
         // Malformed names: kept.
@@ -4340,8 +4349,14 @@ mod boot_sweep_tests {
 
         let canonical = dir.path().join("vct-hub.exe");
         assert_eq!(fs::read_to_string(&canonical).unwrap(), "newest bytes");
-        assert!(!newest.exists(), "the restored backup is now the canonical file");
-        assert!(!older.exists(), "the older backup is deleted once the canonical is back");
+        assert!(
+            !newest.exists(),
+            "the restored backup is now the canonical file"
+        );
+        assert!(
+            !older.exists(),
+            "the older backup is deleted once the canonical is back"
+        );
     }
 
     /// UPDATER-02 LEAVE-ALONE: canonical present → the dead backup is deleted
@@ -4352,9 +4367,13 @@ mod boot_sweep_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let canonical = dir.path().join("vct-launcher.exe");
         fs::write(&canonical, "current").unwrap();
-        let dead = dir.path().join(format!("vct-launcher.exe.old-{}", i32::MAX as u32));
+        let dead = dir
+            .path()
+            .join(format!("vct-launcher.exe.old-{}", i32::MAX as u32));
         fs::write(&dead, "stale").unwrap();
-        let live = dir.path().join(format!("vct-hub.exe.old-{}", std::process::id()));
+        let live = dir
+            .path()
+            .join(format!("vct-hub.exe.old-{}", std::process::id()));
         fs::write(&live, "in-flight").unwrap();
 
         sweep_stale_binary_siblings(dir.path());
@@ -4394,10 +4413,8 @@ mod install_path_seed_tests {
     /// `installed:true`. The seed file points to THIS directory.
     fn fake_install_with_seed(seed_content: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         use std::fs;
-        let tmp = std::env::temp_dir().join(format!(
-            "vct-v0237-seed-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("vct-v0237-seed-{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(tmp.join(".vct")).unwrap();
         fs::create_dir_all(tmp.join("state")).unwrap();
         fs::write(tmp.join("install.py"), "# stub\n").unwrap();
@@ -4416,11 +4433,9 @@ mod install_path_seed_tests {
     #[test]
     fn process_install_path_seed_promotes_valid_path_and_deletes_seed() {
         let db = db::Db::open_in_memory().expect("in-memory db");
-        let (install_dir, seed) =
-            fake_install_with_seed(&format!("{}\n", "TMPDIR_PLACEHOLDER"));
+        let (install_dir, seed) = fake_install_with_seed(&format!("{}\n", "TMPDIR_PLACEHOLDER"));
         // Rewrite seed content with the actual path now that we have it.
-        std::fs::write(&seed, format!("{}\n", install_dir.to_string_lossy()))
-            .unwrap();
+        std::fs::write(&seed, format!("{}\n", install_dir.to_string_lossy())).unwrap();
 
         let consumed = process_install_path_seed(&db, &seed);
         assert!(consumed, "valid seed must be consumed (returns true)");
@@ -4487,10 +4502,8 @@ mod install_path_seed_tests {
     #[test]
     fn process_install_path_seed_drops_empty_seed() {
         let db = db::Db::open_in_memory().expect("in-memory db");
-        let dir = std::env::temp_dir().join(format!(
-            "vct-v0237-empty-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("vct-v0237-empty-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let seed = dir.join("seed.txt");
         std::fs::write(&seed, "").unwrap();
@@ -4658,8 +4671,8 @@ mod weights_poll_keychain_shape_tests {
         let src = include_str!("lib.rs");
         let flat: String = src.chars().filter(|c| !c.is_whitespace()).collect();
         // Assembled from split literals so this test's own source can't match.
-        let needle =
-            String::from("crate::secrets::get_with_context(") + "crate::secrets::SecretScope::Global";
+        let needle = String::from("crate::secrets::get_with_context(")
+            + "crate::secrets::SecretScope::Global";
         assert!(
             flat.contains(needle.as_str()),
             "the weights poll must read the license key via get_with_context \
@@ -4775,9 +4788,7 @@ mod hidden_start_tests {
         let src = include_str!("lib.rs");
         let flat: String = src.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(
-            flat.contains(
-                "StateFlags::all()-tauri_plugin_window_state::StateFlags::VISIBLE"
-            ),
+            flat.contains("StateFlags::all()-tauri_plugin_window_state::StateFlags::VISIBLE"),
             "the window-state plugin must be built WITHOUT StateFlags::VISIBLE — \
              with it, every launch is shown and focused by the plugin"
         );

@@ -172,14 +172,15 @@ fn refresh_env_after_user_secret_change(
     }
     if scope == "per_project" {
         // Single-project refresh — the entry only affects one project.
-        if let Err(e) =
-            crate::commands::projects_v2::refresh_project_env_with_db(db, project_id)
-        {
+        if let Err(e) = crate::commands::projects_v2::refresh_project_env_with_db(db, project_id) {
             tracing::warn!(
                 "[vct] warning: env-file refresh after {} on {}/{} failed: {}. \
                  The keychain change has committed; env surfaces may be stale \
                  until the next refresh.",
-                op, project_id, module_id, e
+                op,
+                project_id,
+                module_id,
+                e
             );
         }
         return;
@@ -195,20 +196,24 @@ fn refresh_env_after_user_secret_change(
                 "[vct] warning: env-file fan-out after {} on shared/global {} failed \
                  to list registered projects: {}. The keychain change has committed; \
                  env surfaces will pick it up on the next per-project refresh.",
-                op, module_id, e,
+                op,
+                module_id,
+                e,
             );
             return;
         }
     };
     for row in projects {
-        if let Err(e) =
-            crate::commands::projects_v2::refresh_project_env_with_db(db, &row.id)
-        {
+        if let Err(e) = crate::commands::projects_v2::refresh_project_env_with_db(db, &row.id) {
             tracing::warn!(
                 "[vct] warning: env-file refresh after {} on shared/global {}/{} \
                  for project {} failed: {}. Other registered projects continue \
                  to refresh; this one will be stale until next refresh.",
-                op, scope, module_id, row.id, e
+                op,
+                scope,
+                module_id,
+                row.id,
+                e
             );
         }
     }
@@ -232,8 +237,11 @@ async fn refresh_env_after_user_secret_change_blocking(
     if !is_user_emit_bucket(scope, module_id) {
         return;
     }
-    let (project_id, scope, module_id) =
-        (project_id.to_string(), scope.to_string(), module_id.to_string());
+    let (project_id, scope, module_id) = (
+        project_id.to_string(),
+        scope.to_string(),
+        module_id.to_string(),
+    );
     if let Err(e) = crate::commands::blocking::run_with_db_on_blocking_pool(
         app,
         "secret-change env re-projection",
@@ -243,7 +251,8 @@ async fn refresh_env_after_user_secret_change_blocking(
     {
         tracing::warn!(
             "[vct] warning: env-file refresh after {}: {} (keychain change already committed)",
-            op, e
+            op,
+            e
         );
     }
 }
@@ -341,8 +350,8 @@ pub async fn set_secret_v2(
     // `set_allowing_multiline` opt-out. With NO manifest regex the caller has
     // vouched nothing, so the default guarded `set` (blob-rejecting) applies.
     let manifest_vouched_shape = if let Some(pattern) = validation_regex.as_deref() {
-        let re = regex::Regex::new(pattern)
-            .map_err(|e| format!("invalid validation regex: {}", e))?;
+        let re =
+            regex::Regex::new(pattern).map_err(|e| format!("invalid validation regex: {}", e))?;
         if !re.is_match(&value) {
             return Err("value does not match validation pattern".into());
         }
@@ -384,8 +393,14 @@ pub async fn set_secret_v2(
     // ordering doesn't depend on an env-file write race. Soft-fail
     // (eprintln only) — the secret has already committed to the
     // keychain.
-    refresh_env_after_user_secret_change_blocking(app, &project_id, &scope, &module_id, "set_secret_v2")
-        .await;
+    refresh_env_after_user_secret_change_blocking(
+        app,
+        &project_id,
+        &scope,
+        &module_id,
+        "set_secret_v2",
+    )
+    .await;
     // v0.2.103 (plan item 12): a key change may add/remove a model provider —
     // re-render the model guidance (detached; writes only on change).
     crate::commands::model_guidance::spawn_model_guidance_refresh(
@@ -430,8 +445,14 @@ pub async fn clear_secret_v2(
     // `.vscode/settings.json` claude-code.env, and the BEGIN/END block
     // of `.claude/env`. The keychain value is intentionally preserved
     // (Lifecycle B) so reactivate is one-click.
-    refresh_env_after_user_secret_change_blocking(app, &project_id, &scope, &module_id, "clear_secret_v2")
-        .await;
+    refresh_env_after_user_secret_change_blocking(
+        app,
+        &project_id,
+        &scope,
+        &module_id,
+        "clear_secret_v2",
+    )
+    .await;
     // v0.2.103 (plan item 12): a paused key may remove a model provider —
     // re-render the model guidance (detached; writes only on change).
     crate::commands::model_guidance::spawn_model_guidance_refresh(
@@ -593,11 +614,7 @@ pub async fn remove_secret_v2(
 ///
 /// Metadata only: presence booleans and the KEY (already in this row). No
 /// value byte is read.
-fn remove_audit_payload(
-    scope: &str,
-    key: &str,
-    project_name: Option<&str>,
-) -> serde_json::Value {
+fn remove_audit_payload(scope: &str, key: &str, project_name: Option<&str>) -> serde_json::Value {
     let file_store_copy_remains = if scope == "global" {
         // No global namespace exists in the file store.
         false
@@ -964,7 +981,14 @@ pub async fn get_secret_status_v2(
     requester_project_id: Option<String>,
     db: State<'_, Db>,
 ) -> Result<SecretStatus, String> {
-    get_secret_status_impl(db.inner(), &project_id, &module_id, &scope, &key, requester_project_id.as_deref())
+    get_secret_status_impl(
+        db.inner(),
+        &project_id,
+        &module_id,
+        &scope,
+        &key,
+        requester_project_id.as_deref(),
+    )
 }
 
 /// The production body of [`get_secret_status_v2`].
@@ -1072,7 +1096,12 @@ pub async fn get_secret_preview(
     // preview path must agree with what `project_env` will actually
     // serve, so a per-project pause hides the masked preview too.
     let active = crate::db::secret_active::is_secret_active_cross_launcher_for_requester(
-        &db, &scope, &project_id, &module_id, &key, &project_id,
+        &db,
+        &scope,
+        &project_id,
+        &module_id,
+        &key,
+        &project_id,
     );
     if !active {
         return Ok(None);
@@ -1312,9 +1341,9 @@ pub async fn is_secret_paused_for_requester(
 /// needs to render the shadow badge.
 #[derive(Debug, Clone, Serialize)]
 pub struct UserSecretKeyRow {
-    pub scope: String,        // "per_project" | "shared" | "global"
-    pub project_id: String,   // owner project_id (sentinel for shared/global)
-    pub module_id: String,    // always "user" — kept for symmetry with other APIs
+    pub scope: String,      // "per_project" | "shared" | "global"
+    pub project_id: String, // owner project_id (sentinel for shared/global)
+    pub module_id: String,  // always "user" — kept for symmetry with other APIs
     pub key: String,
     /// Same gate as `get_secret_status_v2` — true ⇔ keychain has value AND
     /// per-requester active flag (with this `project_id` as the requester
@@ -1535,10 +1564,7 @@ fn union_db_and_file_keys(
 /// would vanish from the panel while still resolving, which is the same
 /// lie in a different shape. The union is what makes "everything this
 /// panel can affect, and everything that resolves" one list.
-fn list_user_secret_keys_impl(
-    db: &Db,
-    project_id: &str,
-) -> Result<Vec<UserSecretKeyRow>, String> {
+fn list_user_secret_keys_impl(db: &Db, project_id: &str) -> Result<Vec<UserSecretKeyRow>, String> {
     enforce_scope_invariants("per_project", project_id, db)?;
 
     // The file store keys per-project secrets under the project's NAME
@@ -1561,8 +1587,7 @@ fn list_user_secret_keys_impl(
         secrets_file_store::list_shared_keys(),
     );
     // The file store has no global namespace — see `file_store_dir_for_scope`.
-    let (gl_keys, gl_db) =
-        union_db_and_file_keys(db.list_global_user_secret_keys(), Vec::new());
+    let (gl_keys, gl_db) = union_db_and_file_keys(db.list_global_user_secret_keys(), Vec::new());
 
     // Build a per-key collision index up front so a single key appearing in
     // 2 or 3 scopes is flagged on EVERY row, not just one. Each value is
@@ -1593,14 +1618,8 @@ fn list_user_secret_keys_impl(
             "shared" => (SENTINEL_SHARED.to_string(), project_id.to_string()),
             _ => (project_id.to_string(), project_id.to_string()),
         };
-        let s = read_user_secret_status(
-            db,
-            scope,
-            &owner,
-            &requester,
-            key,
-            project_name.as_deref(),
-        );
+        let s =
+            read_user_secret_status(db, scope, &owner, &requester, key, project_name.as_deref());
         status_cache.insert(cache_key, s.clone());
         s
     };
@@ -1609,7 +1628,9 @@ fn list_user_secret_keys_impl(
 
     // Emit one row per (scope, key) the launcher has observed. The badge
     // condition is `scope_map[key].len() >= 2` (a KEY in ≥2 scopes).
-    let push_row = |scope: &str, owner: &str, key: &str,
+    let push_row = |scope: &str,
+                    owner: &str,
+                    key: &str,
                     has_launcher_row: bool,
                     scope_map: &HashMap<&str, Vec<&str>>,
                     status_for: &mut dyn FnMut(&str, &str) -> UserSecretStatus,
@@ -1645,10 +1666,7 @@ fn list_user_secret_keys_impl(
             // gated answer, so there is one computation, not two.
             pp.stores.shared_file_store.is_present(),
         );
-        let collisions = scope_map
-            .get(key)
-            .map(|v| v.len())
-            .unwrap_or(0);
+        let collisions = scope_map.get(key).map(|v| v.len()).unwrap_or(0);
         out.push(UserSecretKeyRow {
             scope: scope.to_string(),
             project_id: owner.to_string(),
@@ -1730,7 +1748,10 @@ mod tests {
     fn slot_exclusive_names_come_from_the_manifest() {
         let names = tauri::async_runtime::block_on(list_slot_exclusive_secret_names());
         assert!(names.iter().any(|n| n == "openai_api_key"), "{names:?}");
-        assert!(names.iter().any(|n| n == "ANTHROPIC_API_KEY_GATEWAY"), "{names:?}");
+        assert!(
+            names.iter().any(|n| n == "ANTHROPIC_API_KEY_GATEWAY"),
+            "{names:?}"
+        );
         assert!(!names.iter().any(|n| n == "github_pat"), "{names:?}");
     }
 
@@ -1742,21 +1763,53 @@ mod tests {
     #[test]
     fn write_setting_validates_and_honours_the_binding_table() {
         let db = make_db();
-        db.insert_project("p-f2", "P", "/tmp/p-f2", crate::db::models::ProjectHost::Base, "p-f2")
-            .unwrap();
+        db.insert_project(
+            "p-f2",
+            "P",
+            "/tmp/p-f2",
+            crate::db::models::ProjectHost::Base,
+            "p-f2",
+        )
+        .unwrap();
         let (session, lines) = ("vct-session-state", "CONTEXT_STATE_MAX_LINES");
 
-        let err = crate::commands::module_gui::write_setting(&db, session, lines, Some("p-f2"), &serde_json::json!("abc")).unwrap_err();
+        let err = crate::commands::module_gui::write_setting(
+            &db,
+            session,
+            lines,
+            Some("p-f2"),
+            &serde_json::json!("abc"),
+        )
+        .unwrap_err();
         assert!(err.contains("whole number"), "{err}");
         assert_eq!(db.get_setting("p-f2", session, lines).unwrap(), None);
 
-        let err = crate::commands::module_gui::write_setting(&db, "vct-kg", "KG_COLLECTION", Some("p-f2"), &serde_json::json!("X"))
-            .unwrap_err();
+        let err = crate::commands::module_gui::write_setting(
+            &db,
+            "vct-kg",
+            "KG_COLLECTION",
+            Some("p-f2"),
+            &serde_json::json!("X"),
+        )
+        .unwrap_err();
         assert!(err.contains("not stored in module settings"), "{err}");
-        assert_eq!(db.get_setting("p-f2", "vct-kg", "KG_COLLECTION").unwrap(), None);
+        assert_eq!(
+            db.get_setting("p-f2", "vct-kg", "KG_COLLECTION").unwrap(),
+            None
+        );
 
-        crate::commands::module_gui::write_setting(&db, session, lines, Some("p-f2"), &serde_json::json!(300)).unwrap();
-        assert_eq!(db.get_setting("p-f2", session, lines).unwrap(), Some(serde_json::json!(300)));
+        crate::commands::module_gui::write_setting(
+            &db,
+            session,
+            lines,
+            Some("p-f2"),
+            &serde_json::json!(300),
+        )
+        .unwrap();
+        assert_eq!(
+            db.get_setting("p-f2", session, lines).unwrap(),
+            Some(serde_json::json!(300))
+        );
     }
 
     /// Acquire the process-wide keychain test mutex. Every test in this
@@ -1858,7 +1911,11 @@ mod tests {
         unsafe {
             std::env::set_var("VCT_SECRETS_DIR", &root);
         }
-        FileStoreScratch { root, prev, _env: env }
+        FileStoreScratch {
+            root,
+            prev,
+            _env: env,
+        }
     }
 
     /// A scratch store with no files in it — for tests that assert a pure
@@ -1936,17 +1993,9 @@ mod tests {
     fn invariants_reject_path_traversal() {
         let db = make_db();
         for bad in [
-            "",
-            ".",
-            "..",
-            "../",
-            "./foo",
-            "foo/bar",
-            "foo\\bar",
-            "foo\0bar",
+            "", ".", "..", "../", "./foo", "foo/bar", "foo\\bar", "foo\0bar",
         ] {
-            let err =
-                enforce_scope_invariants("per_project", bad, &db).unwrap_err();
+            let err = enforce_scope_invariants("per_project", bad, &db).unwrap_err();
             assert!(
                 err.contains("invalid project_id"),
                 "expected traversal rejection for {:?}, got: {}",
@@ -1972,7 +2021,9 @@ mod tests {
         // the crate. Required since 2026-05-13 — see crate::secrets docs.
         let _kc_lock = keychain_test_lock();
         let db = make_db();
-        assert!(db.is_secret_active("global", SENTINEL_GLOBAL, "u", "K").unwrap());
+        assert!(db
+            .is_secret_active("global", SENTINEL_GLOBAL, "u", "K")
+            .unwrap());
     }
 
     /// Pure-DB regression for the unset → reactivate roundtrip.
@@ -1982,10 +2033,16 @@ mod tests {
     #[test]
     fn active_flag_unset_then_reactivate_roundtrip() {
         let db = make_db();
-        db.mark_secret_inactive("global", SENTINEL_GLOBAL, "u", "K").unwrap();
-        assert!(!db.is_secret_active("global", SENTINEL_GLOBAL, "u", "K").unwrap());
-        db.mark_secret_active("global", SENTINEL_GLOBAL, "u", "K").unwrap();
-        assert!(db.is_secret_active("global", SENTINEL_GLOBAL, "u", "K").unwrap());
+        db.mark_secret_inactive("global", SENTINEL_GLOBAL, "u", "K")
+            .unwrap();
+        assert!(!db
+            .is_secret_active("global", SENTINEL_GLOBAL, "u", "K")
+            .unwrap());
+        db.mark_secret_active("global", SENTINEL_GLOBAL, "u", "K")
+            .unwrap();
+        assert!(db
+            .is_secret_active("global", SENTINEL_GLOBAL, "u", "K")
+            .unwrap());
     }
 
     /// Canary test (Bug 3 security requirement): an Unset entry must NOT
@@ -2032,7 +2089,10 @@ mod tests {
         // Sanity: while ACTIVE the gate lets a masked preview through.
         // (We replicate `get_secret_preview`'s body since the
         // `#[command]` wrapper requires Tauri State.)
-        let preview_active = if db.is_secret_active(scope, project_id, module_id, &key).unwrap() {
+        let preview_active = if db
+            .is_secret_active(scope, project_id, module_id, &key)
+            .unwrap()
+        {
             secrets::get(scope_enum, module_id, &key)
                 .unwrap()
                 .map(|v| secrets::mask_preview(&v))
@@ -2059,7 +2119,9 @@ mod tests {
         );
 
         // But the read gate must lie about it:
-        let is_set_inactive = db.is_secret_active(scope, project_id, module_id, &key).unwrap()
+        let is_set_inactive = db
+            .is_secret_active(scope, project_id, module_id, &key)
+            .unwrap()
             && secrets::is_set(scope_enum, module_id, &key).unwrap();
         assert!(
             !is_set_inactive,
@@ -2067,7 +2129,10 @@ mod tests {
         );
 
         // And the preview gate MUST return None (not even a masked form):
-        let preview_inactive = if db.is_secret_active(scope, project_id, module_id, &key).unwrap() {
+        let preview_inactive = if db
+            .is_secret_active(scope, project_id, module_id, &key)
+            .unwrap()
+        {
             secrets::get(scope_enum, module_id, &key)
                 .unwrap()
                 .map(|v| secrets::mask_preview(&v))
@@ -2089,7 +2154,9 @@ mod tests {
 
         // The same gate now yields the value again WITHOUT having
         // re-typed it. This is the user-facing benefit of Lifecycle B.
-        let is_set_after = db.is_secret_active(scope, project_id, module_id, &key).unwrap()
+        let is_set_after = db
+            .is_secret_active(scope, project_id, module_id, &key)
+            .unwrap()
             && secrets::is_set(scope_enum, module_id, &key).unwrap();
         assert!(
             is_set_after,
@@ -2176,7 +2243,9 @@ mod tests {
         let module_id = "user";
         let key = "H3_TEST_KEY";
 
-        let active_own = db.is_secret_active(scope, project_id, module_id, key).unwrap();
+        let active_own = db
+            .is_secret_active(scope, project_id, module_id, key)
+            .unwrap();
         let active_cross = crate::db::secret_active::is_secret_active_cross_launcher(
             &db, scope, project_id, module_id, key,
         );
@@ -2184,17 +2253,21 @@ mod tests {
         assert!(active_cross);
 
         // Pause via own DB.
-        db.mark_secret_inactive(scope, project_id, module_id, key).unwrap();
+        db.mark_secret_inactive(scope, project_id, module_id, key)
+            .unwrap();
 
         // Both readers MUST now say "inactive" (cross-launcher short-circuits
         // on own-DB, see `is_secret_active_cross_launcher`).
-        assert!(!db.is_secret_active(scope, project_id, module_id, key).unwrap());
+        assert!(!db
+            .is_secret_active(scope, project_id, module_id, key)
+            .unwrap());
         assert!(!crate::db::secret_active::is_secret_active_cross_launcher(
             &db, scope, project_id, module_id, key,
         ));
 
         // Reactivate.
-        db.mark_secret_active(scope, project_id, module_id, key).unwrap();
+        db.mark_secret_active(scope, project_id, module_id, key)
+            .unwrap();
         assert!(crate::db::secret_active::is_secret_active_cross_launcher(
             &db, scope, project_id, module_id, key,
         ));
@@ -2248,7 +2321,8 @@ mod tests {
         let folder = seed_project_with_real_folder(&fx.db, "p_set_refresh", "SetRefreshProj");
         // Replicate the `#[command] set_secret_v2` body with the helpers the
         // command uses (the command itself needs Tauri State).
-        let (scope, project_id, module_id, key) = ("per_project", "p_set_refresh", "user", "REFRESH_TEST_KEY");
+        let (scope, project_id, module_id, key) =
+            ("per_project", "p_set_refresh", "user", "REFRESH_TEST_KEY");
         let canary = format!("set-refresh-canary-{}", uuid::Uuid::new_v4().simple());
         enforce_scope_invariants(scope, project_id, &fx.db).unwrap();
         let scope_enum = scope_from_manifest(scope, project_id);
@@ -2262,7 +2336,8 @@ mod tests {
     }
 
     fn db_mark(db: &Db, scope: &str, project_id: &str, module_id: &str, key: &str) {
-        db.mark_secret_active(scope, project_id, module_id, key).unwrap();
+        db.mark_secret_active(scope, project_id, module_id, key)
+            .unwrap();
     }
 
     /// A hermetic refresh fixture (v0.2.97 review F6): the keychain is the
@@ -2296,7 +2371,13 @@ mod tests {
         let conn = Connection::open(state.join("launcher.db")).unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         crate::db::migrations::apply(&conn).unwrap();
-        RefreshFixture { db: Db(Mutex::new(conn)), state, _mock: mock, _env: env, _kc: kc }
+        RefreshFixture {
+            db: Db(Mutex::new(conn)),
+            state,
+            _mock: mock,
+            _env: env,
+            _kc: kc,
+        }
     }
 
     impl Drop for RefreshFixture {
@@ -2308,9 +2389,17 @@ mod tests {
     /// The TRUE post-v0.2.73 behaviour of a refresh for one project: it RAN
     /// (the canonical env landed for THIS project, so the check is not
     /// vacuous) and the secret's value and key are in none of its env files.
-    fn assert_refreshed_without_secret(folder: &std::path::Path, project_id: &str, key: &str, canary: &str) {
+    fn assert_refreshed_without_secret(
+        folder: &std::path::Path,
+        project_id: &str,
+        key: &str,
+        canary: &str,
+    ) {
         assert_refreshed_without_secret_in(
-            folder, project_id, key, canary,
+            folder,
+            project_id,
+            key,
+            canary,
             &[
                 ".claude/settings.json",
                 ".claude/settings.local.json",
@@ -2322,7 +2411,11 @@ mod tests {
     }
 
     fn assert_refreshed_without_secret_in(
-        folder: &std::path::Path, project_id: &str, key: &str, canary: &str, rels: &[&str],
+        folder: &std::path::Path,
+        project_id: &str,
+        key: &str,
+        canary: &str,
+        rels: &[&str],
     ) {
         // v0.2.104 L5: VCT_PROJECT_ID is machine-local, so the projection
         // writes it to `.claude/settings.local.json` (never the committable
@@ -2349,11 +2442,21 @@ mod tests {
             cs["env"]
         );
         if rels.contains(&".claude/settings.json") {
-            assert!(cs["env"].get(key).is_none(), "the secret KEY was projected into {}: {}", project_id, cs["env"]);
+            assert!(
+                cs["env"].get(key).is_none(),
+                "the secret KEY was projected into {}: {}",
+                project_id,
+                cs["env"]
+            );
         }
         for rel in rels {
             if let Ok(text) = std::fs::read_to_string(folder.join(rel)) {
-                assert!(!text.contains(canary), "secret VALUE present in {}/{}", project_id, rel);
+                assert!(
+                    !text.contains(canary),
+                    "secret VALUE present in {}/{}",
+                    project_id,
+                    rel
+                );
             }
         }
     }
@@ -2391,13 +2494,22 @@ mod tests {
             &std::fs::read_to_string(folder.join(".claude/settings.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(cs["env"][key], canary, "no evidence VCO wrote it ⇒ not removed");
-        assert_eq!(cs["env"]["USER_OWN_KEY"], "keep", "a key VCO never wrote is untouched");
+        assert_eq!(
+            cs["env"][key], canary,
+            "no evidence VCO wrote it ⇒ not removed"
+        );
+        assert_eq!(
+            cs["env"]["USER_OWN_KEY"], "keep",
+            "a key VCO never wrote is untouched"
+        );
     }
 
-    const NOT_SETTINGS: &[&str] =
-        &[".claude/settings.local.json", ".claude/env", ".env", ".vscode/settings.json"];
-
+    const NOT_SETTINGS: &[&str] = &[
+        ".claude/settings.local.json",
+        ".claude/env",
+        ".env",
+        ".vscode/settings.json",
+    ];
 
     /// `remove_secret_v2` against the per-project user bucket: the refresh
     /// runs for the project, VCO projects no secret value anywhere, and a
@@ -2419,7 +2531,8 @@ mod tests {
     fn delete_secret_v2_per_project_drops_vco_exports_and_leaves_unprovable_copies() {
         let fx = refresh_fixture();
         let folder = seed_project_with_real_folder(&fx.db, "p_del_strip", "DelStripProj");
-        let (scope, project_id, module_id, key) = ("per_project", "p_del_strip", "user", "STRIP_TEST_KEY");
+        let (scope, project_id, module_id, key) =
+            ("per_project", "p_del_strip", "user", "STRIP_TEST_KEY");
         let canary = format!("del-strip-canary-{}", uuid::Uuid::new_v4().simple());
         let scope_enum = scope_from_manifest(scope, project_id);
         secrets::set(scope_enum, module_id, key, &canary).unwrap();
@@ -2428,12 +2541,24 @@ mod tests {
 
         // Replicate `remove_secret_v2`: keychain delete → refresh → forget.
         secrets::delete(scope_enum, module_id, key).unwrap();
-        refresh_env_after_user_secret_change(&fx.db, project_id, scope, module_id, "remove_secret_v2");
-        fx.db.forget_secret_active_state(scope, project_id, module_id, key).unwrap();
+        refresh_env_after_user_secret_change(
+            &fx.db,
+            project_id,
+            scope,
+            module_id,
+            "remove_secret_v2",
+        );
+        fx.db
+            .forget_secret_active_state(scope, project_id, module_id, key)
+            .unwrap();
 
         assert_refreshed_without_secret_in(&folder, project_id, key, &canary, NOT_SETTINGS);
         let claude_env = std::fs::read_to_string(folder.join(".claude/env")).unwrap();
-        assert!(!claude_env.contains(key), "legacy export survived:\n{}", claude_env);
+        assert!(
+            !claude_env.contains(key),
+            "legacy export survived:\n{}",
+            claude_env
+        );
         assert_unprovable_settings_value_left(&folder, key, &canary);
         std::fs::remove_dir_all(&folder).ok();
     }
@@ -2544,7 +2669,13 @@ mod tests {
         let scope_enum = scope_from_manifest(scope, project_id);
         secrets::set(scope_enum, module_id, &key, &canary).unwrap();
         db_mark(&fx.db, scope, project_id, module_id, &key);
-        refresh_env_after_user_secret_change(&fx.db, project_id, scope, module_id, "set_secret_v2_shared");
+        refresh_env_after_user_secret_change(
+            &fx.db,
+            project_id,
+            scope,
+            module_id,
+            "set_secret_v2_shared",
+        );
 
         assert_refreshed_without_secret(&folder1, "h2-p1", &key, &canary);
         assert_refreshed_without_secret(&folder2, "h2-p2", &key, &canary);
@@ -2568,7 +2699,13 @@ mod tests {
         let scope_enum = scope_from_manifest(scope, project_id);
         secrets::set(scope_enum, module_id, &key, &canary).unwrap();
         db_mark(&fx.db, scope, project_id, module_id, &key);
-        refresh_env_after_user_secret_change(&fx.db, project_id, scope, module_id, "set_secret_v2_global");
+        refresh_env_after_user_secret_change(
+            &fx.db,
+            project_id,
+            scope,
+            module_id,
+            "set_secret_v2_global",
+        );
 
         assert_refreshed_without_secret(&folder1, "h2-p1", &key, &canary);
         assert_refreshed_without_secret(&folder2, "h2-p2", &key, &canary);
@@ -2597,13 +2734,26 @@ mod tests {
         plant_legacy_claude_env_export(&folder2, &key, &canary);
 
         secrets::delete(scope_enum, module_id, &key).unwrap();
-        refresh_env_after_user_secret_change(&fx.db, project_id, scope, module_id, "remove_secret_v2_shared");
-        fx.db.forget_secret_active_state(scope, project_id, module_id, &key).unwrap();
+        refresh_env_after_user_secret_change(
+            &fx.db,
+            project_id,
+            scope,
+            module_id,
+            "remove_secret_v2_shared",
+        );
+        fx.db
+            .forget_secret_active_state(scope, project_id, module_id, &key)
+            .unwrap();
 
         for (pid, folder) in [("h2-p1", &folder1), ("h2-p2", &folder2)] {
             assert_refreshed_without_secret_in(folder, pid, &key, &canary, NOT_SETTINGS);
             let claude_env = std::fs::read_to_string(folder.join(".claude/env")).unwrap();
-            assert!(!claude_env.contains(&key), "[{}] legacy export survived:\n{}", pid, claude_env);
+            assert!(
+                !claude_env.contains(&key),
+                "[{}] legacy export survived:\n{}",
+                pid,
+                claude_env
+            );
             assert_unprovable_settings_value_left(folder, &key, &canary);
         }
         let _ = std::fs::remove_dir_all(&folder1);
@@ -2626,13 +2776,26 @@ mod tests {
         plant_legacy_claude_env_export(&folder2, &key, &canary);
 
         secrets::delete(scope_enum, module_id, &key).unwrap();
-        refresh_env_after_user_secret_change(&fx.db, project_id, scope, module_id, "remove_secret_v2_global");
-        fx.db.forget_secret_active_state(scope, project_id, module_id, &key).unwrap();
+        refresh_env_after_user_secret_change(
+            &fx.db,
+            project_id,
+            scope,
+            module_id,
+            "remove_secret_v2_global",
+        );
+        fx.db
+            .forget_secret_active_state(scope, project_id, module_id, &key)
+            .unwrap();
 
         for (pid, folder) in [("h2-p1", &folder1), ("h2-p2", &folder2)] {
             assert_refreshed_without_secret_in(folder, pid, &key, &canary, NOT_SETTINGS);
             let claude_env = std::fs::read_to_string(folder.join(".claude/env")).unwrap();
-            assert!(!claude_env.contains(&key), "[{}] legacy export survived:\n{}", pid, claude_env);
+            assert!(
+                !claude_env.contains(&key),
+                "[{}] legacy export survived:\n{}",
+                pid,
+                claude_env
+            );
             assert_unprovable_settings_value_left(folder, &key, &canary);
         }
         let _ = std::fs::remove_dir_all(&folder1);
@@ -2663,33 +2826,57 @@ mod tests {
             resolve_winning_scope(own, pp, sh, gl, false, false)
         };
         // All three set: per_project wins.
-        assert_eq!(scope_of("per_project", true, true, true),
-                   ("per_project".to_string(), WinningStore::Keychain));
-        assert_eq!(scope_of("shared", true, true, true),
-                   ("per_project".to_string(), WinningStore::Keychain));
-        assert_eq!(scope_of("global", true, true, true),
-                   ("per_project".to_string(), WinningStore::Keychain));
+        assert_eq!(
+            scope_of("per_project", true, true, true),
+            ("per_project".to_string(), WinningStore::Keychain)
+        );
+        assert_eq!(
+            scope_of("shared", true, true, true),
+            ("per_project".to_string(), WinningStore::Keychain)
+        );
+        assert_eq!(
+            scope_of("global", true, true, true),
+            ("per_project".to_string(), WinningStore::Keychain)
+        );
         // Per-project paused, shared+global active: shared wins.
-        assert_eq!(scope_of("per_project", false, true, true),
-                   ("shared".to_string(), WinningStore::Keychain));
-        assert_eq!(scope_of("shared", false, true, true),
-                   ("shared".to_string(), WinningStore::Keychain));
-        assert_eq!(scope_of("global", false, true, true),
-                   ("shared".to_string(), WinningStore::Keychain));
+        assert_eq!(
+            scope_of("per_project", false, true, true),
+            ("shared".to_string(), WinningStore::Keychain)
+        );
+        assert_eq!(
+            scope_of("shared", false, true, true),
+            ("shared".to_string(), WinningStore::Keychain)
+        );
+        assert_eq!(
+            scope_of("global", false, true, true),
+            ("shared".to_string(), WinningStore::Keychain)
+        );
         // Only global active.
-        assert_eq!(scope_of("per_project", false, false, true),
-                   ("global".to_string(), WinningStore::Keychain));
-        assert_eq!(scope_of("shared", false, false, true),
-                   ("global".to_string(), WinningStore::Keychain));
-        assert_eq!(scope_of("global", false, false, true),
-                   ("global".to_string(), WinningStore::Keychain));
+        assert_eq!(
+            scope_of("per_project", false, false, true),
+            ("global".to_string(), WinningStore::Keychain)
+        );
+        assert_eq!(
+            scope_of("shared", false, false, true),
+            ("global".to_string(), WinningStore::Keychain)
+        );
+        assert_eq!(
+            scope_of("global", false, false, true),
+            ("global".to_string(), WinningStore::Keychain)
+        );
         // No scope set → fall back to own (the row the user is looking at).
-        assert_eq!(scope_of("per_project", false, false, false),
-                   ("per_project".to_string(), WinningStore::NoStore));
-        assert_eq!(scope_of("shared", false, false, false),
-                   ("shared".to_string(), WinningStore::NoStore));
-        assert_eq!(scope_of("global", false, false, false),
-                   ("global".to_string(), WinningStore::NoStore));
+        assert_eq!(
+            scope_of("per_project", false, false, false),
+            ("per_project".to_string(), WinningStore::NoStore)
+        );
+        assert_eq!(
+            scope_of("shared", false, false, false),
+            ("shared".to_string(), WinningStore::NoStore)
+        );
+        assert_eq!(
+            scope_of("global", false, false, false),
+            ("global".to_string(), WinningStore::NoStore)
+        );
     }
 
     /// v0.3.0: the file store is tier 2 — it wins ONLY when no keychain
@@ -2829,9 +3016,15 @@ mod tests {
 
         use std::collections::HashMap;
         let mut scope_map: HashMap<&str, Vec<&str>> = HashMap::new();
-        for k in &pp { scope_map.entry(k.as_str()).or_default().push("per_project"); }
-        for k in &sh { scope_map.entry(k.as_str()).or_default().push("shared"); }
-        for k in &gl { scope_map.entry(k.as_str()).or_default().push("global"); }
+        for k in &pp {
+            scope_map.entry(k.as_str()).or_default().push("per_project");
+        }
+        for k in &sh {
+            scope_map.entry(k.as_str()).or_default().push("shared");
+        }
+        for k in &gl {
+            scope_map.entry(k.as_str()).or_default().push("global");
+        }
         assert_eq!(scope_map["ANTHROPIC_API_KEY"].len(), 3);
     }
 
@@ -2858,14 +3051,21 @@ mod tests {
 
         // From pB's POV: per_project bucket is empty for pB; only shared.
         let pp_b = db.list_user_secret_keys_for_project("pB");
-        assert!(pp_b.is_empty(), "project A's per-project key leaked into project B's bucket");
+        assert!(
+            pp_b.is_empty(),
+            "project A's per-project key leaked into project B's bucket"
+        );
 
         // Build pB's collision index — should NOT have a collision because
         // pB's per-project bucket has no OPENAI_API_KEY.
         use std::collections::HashMap;
         let mut scope_map: HashMap<&str, Vec<&str>> = HashMap::new();
-        for k in &pp_b { scope_map.entry(k.as_str()).or_default().push("per_project"); }
-        for k in &sh { scope_map.entry(k.as_str()).or_default().push("shared"); }
+        for k in &pp_b {
+            scope_map.entry(k.as_str()).or_default().push("per_project");
+        }
+        for k in &sh {
+            scope_map.entry(k.as_str()).or_default().push("shared");
+        }
         // OPENAI_API_KEY exists only in shared from pB's POV — no collision.
         assert_eq!(scope_map["OPENAI_API_KEY"].len(), 1);
     }
@@ -2905,7 +3105,11 @@ mod tests {
         seed_project(&db, "pfs", "FileStoreProj");
 
         // Only the file store has it — no keychain value, no launcher row.
-        fs.put(&fs.shared(), "FIELD_ONLY_IN_FILE_STORE", "canary-not-a-real-token");
+        fs.put(
+            &fs.shared(),
+            "FIELD_ONLY_IN_FILE_STORE",
+            "canary-not-a-real-token",
+        );
 
         let rows = list_user_secret_keys_impl(&db, "pfs").unwrap();
         let row = find(&rows, "shared", "FIELD_ONLY_IN_FILE_STORE")
@@ -2971,8 +3175,10 @@ mod tests {
         fs.put(&fs.shared(), "ATTR_KEY", "canary");
         // Give the same KEY a per_project and a global launcher row so all
         // three scopes emit a row for it.
-        db.mark_secret_active("per_project", "pattr", "user", "ATTR_KEY").unwrap();
-        db.mark_secret_active("global", SENTINEL_GLOBAL, "user", "ATTR_KEY").unwrap();
+        db.mark_secret_active("per_project", "pattr", "user", "ATTR_KEY")
+            .unwrap();
+        db.mark_secret_active("global", SENTINEL_GLOBAL, "user", "ATTR_KEY")
+            .unwrap();
 
         let rows = list_user_secret_keys_impl(&db, "pattr").unwrap();
         assert_eq!(
@@ -2980,7 +3186,10 @@ mod tests {
             Presence::Present
         );
         assert_eq!(
-            find(&rows, "per_project", "ATTR_KEY").unwrap().stores.file_store,
+            find(&rows, "per_project", "ATTR_KEY")
+                .unwrap()
+                .stores
+                .file_store,
             Presence::Absent
         );
         assert_eq!(
@@ -2991,7 +3200,10 @@ mod tests {
         // Attribution unchanged; the fall-through is a separate answer, so
         // the per-project row is not left implying the key is nowhere.
         assert_eq!(
-            find(&rows, "per_project", "ATTR_KEY").unwrap().stores.shared_file_store,
+            find(&rows, "per_project", "ATTR_KEY")
+                .unwrap()
+                .stores
+                .shared_file_store,
             Presence::Present
         );
     }
@@ -3008,7 +3220,8 @@ mod tests {
         let _fs = file_store_scratch();
         let db = make_db();
         seed_project(&db, "perr", "ErrProj");
-        db.mark_secret_active("shared", SENTINEL_SHARED, "user", "ERRING_KEY").unwrap();
+        db.mark_secret_active("shared", SENTINEL_SHARED, "user", "ERRING_KEY")
+            .unwrap();
 
         crate::secrets::for_tests::fail_next_get("ERRING_KEY");
         let rows = list_user_secret_keys_impl(&db, "perr").unwrap();
@@ -3018,7 +3231,10 @@ mod tests {
             Presence::Unknown,
             "a store we could not read must not claim the key is absent"
         );
-        assert!(!row.is_set, "an unreadable keychain cannot claim the key is live");
+        assert!(
+            !row.is_set,
+            "an unreadable keychain cannot claim the key is live"
+        );
     }
 
     /// The divergent-copy state: BOTH stores hold the key with DIFFERENT
@@ -3039,7 +3255,8 @@ mod tests {
 
         let shared = scope_from_manifest("shared", SENTINEL_SHARED);
         crate::secrets::set(shared, "user", "DIV_KEY", "canary-keychain-side").unwrap();
-        db.mark_secret_active("shared", SENTINEL_SHARED, "user", "DIV_KEY").unwrap();
+        db.mark_secret_active("shared", SENTINEL_SHARED, "user", "DIV_KEY")
+            .unwrap();
         fs.put(&fs.shared(), "DIV_KEY", "canary-file-side");
 
         let row_of = |db: &Db| {
@@ -3096,7 +3313,8 @@ mod tests {
         let canary = format!("leak-canary-{}", uuid::Uuid::new_v4().simple());
         let shared = scope_from_manifest("shared", SENTINEL_SHARED);
         crate::secrets::set(shared, "user", "LEAK_KEY", &canary).unwrap();
-        db.mark_secret_active("shared", SENTINEL_SHARED, "user", "LEAK_KEY").unwrap();
+        db.mark_secret_active("shared", SENTINEL_SHARED, "user", "LEAK_KEY")
+            .unwrap();
         let file_canary = format!("{}-file", canary);
         fs.put(&fs.shared(), "LEAK_KEY", &file_canary);
 
@@ -3182,8 +3400,9 @@ mod tests {
         // project's OWN file-store namespace, value present in `shared/`.
         fs.put(&fs.shared(), "FALLTHROUGH_KEY", "canary");
 
-        let st = get_secret_status_impl(&db, "pfall", "user", "per_project", "FALLTHROUGH_KEY", None)
-            .expect("status must resolve");
+        let st =
+            get_secret_status_impl(&db, "pfall", "user", "per_project", "FALLTHROUGH_KEY", None)
+                .expect("status must resolve");
 
         assert_eq!(st.stores.keychain, Presence::Absent);
         assert_eq!(
@@ -3199,7 +3418,13 @@ mod tests {
         );
         assert_eq!(
             st.stores.shared_file_store_path.as_deref(),
-            Some(fs.shared().join("FALLTHROUGH_KEY").display().to_string().as_str()),
+            Some(
+                fs.shared()
+                    .join("FALLTHROUGH_KEY")
+                    .display()
+                    .to_string()
+                    .as_str()
+            ),
             "the path must name the SHARED file, so Remove can say what survives"
         );
         // The permission gate is untouched: the file store is not gated by
@@ -3257,7 +3482,13 @@ mod tests {
         assert_eq!(st.stores.shared_file_store, Presence::Present);
         assert_eq!(
             st.stores.file_store_path.as_deref(),
-            Some(fs.project("BothProj").join("BOTH_KEY").display().to_string().as_str())
+            Some(
+                fs.project("BothProj")
+                    .join("BOTH_KEY")
+                    .display()
+                    .to_string()
+                    .as_str()
+            )
         );
     }
 
@@ -3356,7 +3587,12 @@ mod tests {
         write_opt_out_marker(&fs, "ReaderProj");
 
         let named = get_secret_status_impl(
-            &db, SENTINEL_SHARED, "user", "shared", "TEAM_TOKEN", Some("preader"),
+            &db,
+            SENTINEL_SHARED,
+            "user",
+            "shared",
+            "TEAM_TOKEN",
+            Some("preader"),
         )
         .expect("status");
         assert!(named.stores.shared_read_disabled);
@@ -3364,7 +3600,12 @@ mod tests {
 
         // A DIFFERENT reader never inherits its neighbour's opt-out.
         let neighbour = get_secret_status_impl(
-            &db, SENTINEL_SHARED, "user", "shared", "TEAM_TOKEN", Some("pother"),
+            &db,
+            SENTINEL_SHARED,
+            "user",
+            "shared",
+            "TEAM_TOKEN",
+            Some("pother"),
         )
         .expect("status");
         assert!(!neighbour.stores.shared_read_disabled);
@@ -3372,10 +3613,9 @@ mod tests {
 
         // And an omitted reader reproduces the pre-v0.3.0 answer exactly:
         // the owner sentinel has no opt-out, so nothing is suppressed.
-        let anonymous = get_secret_status_impl(
-            &db, SENTINEL_SHARED, "user", "shared", "TEAM_TOKEN", None,
-        )
-        .expect("status");
+        let anonymous =
+            get_secret_status_impl(&db, SENTINEL_SHARED, "user", "shared", "TEAM_TOKEN", None)
+                .expect("status");
         assert!(!anonymous.stores.shared_read_disabled);
         assert!(!anonymous.stores.shared_file_fallback_disabled);
     }
@@ -3398,10 +3638,18 @@ mod tests {
         // …and NO marker on disk.
 
         let st = get_secret_status_impl(
-            &db, SENTINEL_SHARED, "user", "shared", "HALF_KEY", Some("phalf"),
+            &db,
+            SENTINEL_SHARED,
+            "user",
+            "shared",
+            "HALF_KEY",
+            Some("phalf"),
         )
         .expect("status");
-        assert!(st.stores.shared_read_disabled, "the keychain bucket IS gated");
+        assert!(
+            st.stores.shared_read_disabled,
+            "the keychain bucket IS gated"
+        );
         assert!(
             !st.stores.shared_file_fallback_disabled,
             "the file tier is NOT gated until the marker file exists — the four \
@@ -3422,17 +3670,14 @@ mod tests {
         seed_project(&db, "pscope", "ScopeProj");
         opt_out_of_shared_secrets(&db, "pscope");
 
-        let pp = get_secret_status_impl(
-            &db, "pscope", "user", "per_project", "K", Some("pscope"),
-        )
-        .expect("status");
+        let pp = get_secret_status_impl(&db, "pscope", "user", "per_project", "K", Some("pscope"))
+            .expect("status");
         assert!(!pp.stores.shared_read_disabled);
         assert!(!pp.stores.shared_file_fallback_disabled);
 
-        let gl = get_secret_status_impl(
-            &db, SENTINEL_GLOBAL, "user", "global", "K", Some("pscope"),
-        )
-        .expect("status");
+        let gl =
+            get_secret_status_impl(&db, SENTINEL_GLOBAL, "user", "global", "K", Some("pscope"))
+                .expect("status");
         assert!(!gl.stores.shared_read_disabled);
         assert!(!gl.stores.shared_file_fallback_disabled);
     }
@@ -3467,7 +3712,11 @@ mod tests {
         // flag cannot be read as a project-wide banner.
         for r in rows.iter().filter(|r| r.scope != "shared") {
             assert!(!r.stores.shared_read_disabled, "{} leaked the gate", r.key);
-            assert!(!r.stores.shared_file_fallback_disabled, "{} leaked the gate", r.key);
+            assert!(
+                !r.stores.shared_file_fallback_disabled,
+                "{} leaked the gate",
+                r.key
+            );
         }
     }
 
@@ -3489,12 +3738,21 @@ mod tests {
         db.mark_secret_active("shared", SENTINEL_SHARED, "user", "PAUSED_TEAM_KEY")
             .unwrap();
         db.mark_secret_inactive_for_requester(
-            "shared", SENTINEL_SHARED, "user", "PAUSED_TEAM_KEY", "ppause",
+            "shared",
+            SENTINEL_SHARED,
+            "user",
+            "PAUSED_TEAM_KEY",
+            "ppause",
         )
         .unwrap();
 
         let for_reader = get_secret_status_impl(
-            &db, SENTINEL_SHARED, "user", "shared", "PAUSED_TEAM_KEY", Some("ppause"),
+            &db,
+            SENTINEL_SHARED,
+            "user",
+            "shared",
+            "PAUSED_TEAM_KEY",
+            Some("ppause"),
         )
         .expect("status");
         assert!(
@@ -3509,7 +3767,12 @@ mod tests {
         // The all-readers view is unchanged, which is why the reader has to
         // be named rather than inferred.
         let all_readers = get_secret_status_impl(
-            &db, SENTINEL_SHARED, "user", "shared", "PAUSED_TEAM_KEY", None,
+            &db,
+            SENTINEL_SHARED,
+            "user",
+            "shared",
+            "PAUSED_TEAM_KEY",
+            None,
         )
         .expect("status");
         assert!(all_readers.is_set);
@@ -3535,7 +3798,8 @@ mod tests {
         // The project's own keychain value…
         let pp = scope_from_manifest("per_project", "pfork");
         crate::secrets::set(pp, "user", "DUP_KEY", "canary-keychain").unwrap();
-        db.mark_secret_active("per_project", "pfork", "user", "DUP_KEY").unwrap();
+        db.mark_secret_active("per_project", "pfork", "user", "DUP_KEY")
+            .unwrap();
         // …and a second copy in the SHARED file store, which the launcher
         // has never been told about.
         fs.put(&fs.shared(), "DUP_KEY", "canary-shared-file");
@@ -3558,7 +3822,10 @@ mod tests {
             "isForked's inputs — so it stays false, correctly"
         );
         // The conflict is carried, on BOTH rows, with the winner named.
-        assert!(own.is_shadowed, "the conflict must be visible from the row in view");
+        assert!(
+            own.is_shadowed,
+            "the conflict must be visible from the row in view"
+        );
         assert!(shared_row.is_shadowed, "…and from the other one");
         assert_eq!(own.winning_scope, "per_project");
         assert_eq!(own.winning_store, WinningStore::Keychain);
@@ -3584,7 +3851,8 @@ mod tests {
         let canary = format!("wire-canary-{}", uuid::Uuid::new_v4().simple());
         let shared = scope_from_manifest("shared", SENTINEL_SHARED);
         crate::secrets::set(shared, "user", "WIRE_KEY", &canary).unwrap();
-        db.mark_secret_active("shared", SENTINEL_SHARED, "user", "WIRE_KEY").unwrap();
+        db.mark_secret_active("shared", SENTINEL_SHARED, "user", "WIRE_KEY")
+            .unwrap();
         fs.put(&fs.shared(), "WIRE_KEY", &canary);
         opt_out_of_shared_secrets(&db, "pwire");
         write_opt_out_marker(&fs, "WireProj");
@@ -3634,7 +3902,8 @@ mod tests {
         fs.put(&fs.shared(), "LIST_KEY", "canary");
         // A launcher row with no keychain value — the shape a Remove or a
         // hub-registered ref leaves behind.
-        db.mark_secret_active("per_project", "plist", "user", "LIST_KEY").unwrap();
+        db.mark_secret_active("per_project", "plist", "user", "LIST_KEY")
+            .unwrap();
 
         let rows = list_user_secret_keys_impl(&db, "plist").unwrap();
         let pp = find(&rows, "per_project", "LIST_KEY").expect("per-project row");
@@ -3654,12 +3923,17 @@ mod tests {
         let db = make_db();
         seed_project(&db, "pwinm", "WinMarkProj");
         fs.put(&fs.shared(), "WIN_KEY", "canary");
-        db.mark_secret_active("per_project", "pwinm", "user", "WIN_KEY").unwrap();
+        db.mark_secret_active("per_project", "pwinm", "user", "WIN_KEY")
+            .unwrap();
 
         let row_of = |db: &Db| {
-            find(&list_user_secret_keys_impl(db, "pwinm").unwrap(), "per_project", "WIN_KEY")
-                .cloned()
-                .expect("per-project row")
+            find(
+                &list_user_secret_keys_impl(db, "pwinm").unwrap(),
+                "per_project",
+                "WIN_KEY",
+            )
+            .cloned()
+            .expect("per-project row")
         };
 
         let open = row_of(&db);
@@ -3696,7 +3970,11 @@ mod tests {
             let st = get_secret_status_impl(&db, "pleak2", "user", "per_project", key, None)
                 .expect("status");
             let json = serde_json::to_string(&st).unwrap();
-            assert!(!json.contains(&canary), "a value reached the wire for {}", key);
+            assert!(
+                !json.contains(&canary),
+                "a value reached the wire for {}",
+                key
+            );
         }
         // The guard must not be satisfiable by omitting the report.
         let st = get_secret_status_impl(&db, "pleak2", "user", "per_project", "LEAK2_KEY", None)
@@ -3742,7 +4020,10 @@ mod tests {
         fs.put(&fs.project("RmProj"), "OWN_ONLY", "canary");
         let own = remove_audit_payload("per_project", "OWN_ONLY", Some("RmProj"));
         assert_eq!(own["file_store_copy_remains"], serde_json::json!(true));
-        assert_eq!(own["shared_file_store_copy_resolves"], serde_json::json!(false));
+        assert_eq!(
+            own["shared_file_store_copy_resolves"],
+            serde_json::json!(false)
+        );
 
         // Shared only — the case that used to audit as "nothing survives"
         // for a Remove no consumer could observe.
@@ -3758,12 +4039,18 @@ mod tests {
         // Opted out → the shared file is NOT a survivor for this project.
         write_opt_out_marker(&fs, "RmProj");
         let gated = remove_audit_payload("per_project", "SHARED_ONLY", Some("RmProj"));
-        assert_eq!(gated["shared_file_store_copy_resolves"], serde_json::json!(false));
+        assert_eq!(
+            gated["shared_file_store_copy_resolves"],
+            serde_json::json!(false)
+        );
 
         // Nowhere at all.
         let none = remove_audit_payload("per_project", "ABSENT", Some("RmProj"));
         assert_eq!(none["file_store_copy_remains"], serde_json::json!(false));
-        assert_eq!(none["shared_file_store_copy_resolves"], serde_json::json!(false));
+        assert_eq!(
+            none["shared_file_store_copy_resolves"],
+            serde_json::json!(false)
+        );
 
         // The payload carries the identifying metadata the audit reader
         // needs, and nothing else.
@@ -3812,8 +4099,14 @@ mod tests {
         let _fs = empty_file_store_guard();
         let pp = read_user_secret_status(&db, "per_project", "pwin", "pwin", &key, Some("pwin"));
         let sh = read_user_secret_status(&db, "shared", SENTINEL_SHARED, "pwin", &key, None);
-        assert!(!pp.is_set, "per_project must be is_set=false (keychain empty)");
-        assert!(sh.is_set, "shared must be is_set=true (keychain holds canary)");
+        assert!(
+            !pp.is_set,
+            "per_project must be is_set=false (keychain empty)"
+        );
+        assert!(
+            sh.is_set,
+            "shared must be is_set=true (keychain holds canary)"
+        );
 
         // Winning scope: shared wins because per_project has no keychain value.
         let winner = resolve_winning_scope("shared", pp.is_set, sh.is_set, false, false, false);
@@ -3892,8 +4185,16 @@ mod tests {
         assert_eq!(result.migrated, vec!["A_TOKEN".to_string()]);
         assert_eq!(result.failed, vec!["B_SECRET".to_string()]);
         let err = result.error.expect("error summary for failed keys");
-        assert!(err.contains("B_SECRET"), "error names the failed key: {}", err);
-        assert!(!err.contains("two"), "error must NOT leak the secret value: {}", err);
+        assert!(
+            err.contains("B_SECRET"),
+            "error names the failed key: {}",
+            err
+        );
+        assert!(
+            !err.contains("two"),
+            "error must NOT leak the secret value: {}",
+            err
+        );
     }
 
     #[test]
@@ -3956,9 +4257,7 @@ mod tests {
 // error panel keeps steering the user to `python install.py --update
 // --apply-deferred`. Nothing is written to disk in that case.
 
-use super::env_secrets_migrate::{
-    audit_env_secrets, EnvSecret,
-};
+use super::env_secrets_migrate::{audit_env_secrets, EnvSecret};
 
 /// FE-facing result. `failed` is a flat `Vec<String>` of key names (the
 /// SecretsTab.svelte panel renders key names only); per-key error detail
@@ -4028,7 +4327,8 @@ async fn post_secrets_to_hub(
     project_id: Option<&str>,
 ) -> Result<HubMigrateResponse, String> {
     let (port, token) = hub_port_token()?;
-    let client = vct_launcher_core::services::loopback_http::client(std::time::Duration::from_secs(30))?;
+    let client =
+        vct_launcher_core::services::loopback_http::client(std::time::Duration::from_secs(30))?;
     let url = format!("http://127.0.0.1:{}/api/v1/secrets/migrate", port);
     // GAP-1: forward the owning project id so the hub's scope policy (S1)
     // routes the keys to this project's scope (or Shared for the
@@ -4287,8 +4587,8 @@ pub async fn set_shared_secrets_read_disabled(
         let proj_dir = shared_dir.join("projects").join(&row.name);
         let marker = proj_dir.join(secrets_file_store::NO_SHARED_FALLBACK_MARKER);
         if read_disabled {
-            if let Err(e) = std::fs::create_dir_all(&proj_dir)
-                .and_then(|()| std::fs::write(&marker, b""))
+            if let Err(e) =
+                std::fs::create_dir_all(&proj_dir).and_then(|()| std::fs::write(&marker, b""))
             {
                 let msg = format!(
                     "could not create the file-store shared-fallback opt-out \
@@ -4334,4 +4634,3 @@ pub async fn set_shared_secrets_read_disabled(
 // marker could be written under `$HOME/.vct-secrets` while the resolvers
 // read a different root entirely.
 use crate::secrets_file_store::secrets_root as vct_secrets_shared_dir_for_marker;
-

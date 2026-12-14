@@ -124,13 +124,17 @@ pub struct TelemetryStatus {
 /// Run the master-switch verb off the async executor (the child is blocking).
 async fn run_master_verb(db: &Db, set: Option<bool>) -> Result<TelemetryMaster, String> {
     let root = crate::services::vco_lib_bridge::resolve_orchestrator_root(db);
-    tokio::task::spawn_blocking(move || crate::services::vco_lib_bridge::telemetry_master(root.as_deref(), set))
-        .await
-        .map_err(|e| format!("telemetry switch task join failed: {}", e))?
+    tokio::task::spawn_blocking(move || {
+        crate::services::vco_lib_bridge::telemetry_master(root.as_deref(), set)
+    })
+    .await
+    .map_err(|e| format!("telemetry switch task join failed: {}", e))?
 }
 
 /// `telemetry_status`'s master fields: the state, or why it is unknown.
-fn master_fields(result: Result<TelemetryMaster, String>) -> (Option<TelemetryMaster>, Option<String>) {
+fn master_fields(
+    result: Result<TelemetryMaster, String>,
+) -> (Option<TelemetryMaster>, Option<String>) {
     match result {
         Ok(state) => (Some(state), None),
         Err(e) => (None, Some(e)),
@@ -232,11 +236,9 @@ pub async fn telemetry_recent_events(limit: u32) -> Result<Vec<TelemetryEventVie
     if !path.exists() {
         return Ok(vec![]);
     }
-    let conn = rusqlite::Connection::open_with_flags(
-        &path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .map_err(|e| format!("open telemetry.db: {}", e))?;
+    let conn =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("open telemetry.db: {}", e))?;
     let mut stmt = conn
         .prepare(
             "SELECT id, event_type, payload_json, created_at, uploaded_at
@@ -306,7 +308,9 @@ pub(crate) fn clear_rl_logs_in(dir: &std::path::Path) -> Result<(u32, u64), Stri
     let mut bytes_freed: u64 = 0;
     for entry in entries.flatten() {
         let path = entry.path();
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue; };
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
         let is_log = name.starts_with("rl_events") && name.contains(".jsonl");
         let is_v1_bak = name.ends_with(".v1.bak");
         if !is_log || is_v1_bak || !path.is_file() {
@@ -341,7 +345,9 @@ pub(crate) fn clear_rl_logs_in(dir: &std::path::Path) -> Result<(u32, u64), Stri
 /// ``deleted_files``). Total bytes freed is reported so the UI can
 /// render a "Freed N MB" toast.
 #[command]
-pub async fn telemetry_clear_rl_local_cache(db: State<'_, Db>) -> Result<RlLocalCacheClearResult, String> {
+pub async fn telemetry_clear_rl_local_cache(
+    db: State<'_, Db>,
+) -> Result<RlLocalCacheClearResult, String> {
     let (deleted, bytes_freed) = clear_rl_logs_in(&rl_local_cache_dir())?;
 
     db.audit(
@@ -350,7 +356,10 @@ pub async fn telemetry_clear_rl_local_cache(db: State<'_, Db>) -> Result<RlLocal
         None,
         &serde_json::json!({"deleted_files": deleted, "bytes_freed": bytes_freed}),
     )?;
-    Ok(RlLocalCacheClearResult { deleted_files: deleted, bytes_freed })
+    Ok(RlLocalCacheClearResult {
+        deleted_files: deleted,
+        bytes_freed,
+    })
 }
 
 // ─── Internals ──────────────────────────────────────────────────────────
@@ -369,11 +378,9 @@ fn queue_row_count() -> Result<u32, String> {
     if !path.exists() {
         return Ok(0);
     }
-    let conn = rusqlite::Connection::open_with_flags(
-        &path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .map_err(|e| format!("open: {}", e))?;
+    let conn =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("open: {}", e))?;
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
         .unwrap_or(0);
@@ -385,11 +392,9 @@ fn queue_last_upload() -> Result<(Option<i64>, Option<String>), String> {
     if !path.exists() {
         return Ok((None, None));
     }
-    let conn = rusqlite::Connection::open_with_flags(
-        &path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .map_err(|e| format!("open: {}", e))?;
+    let conn =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("open: {}", e))?;
     let ts: Option<f64> = conn
         .query_row(
             "SELECT MAX(uploaded_at) FROM events WHERE uploaded_at IS NOT NULL",
@@ -410,7 +415,12 @@ mod tests {
     #[test]
     fn clear_rl_logs_in_deletes_only_event_logs() {
         let dir = tempfile::tempdir().unwrap();
-        for name in ["rl_events.jsonl", "rl_events.20261201.jsonl", "rl_events.jsonl.v1.bak", "notes.txt"] {
+        for name in [
+            "rl_events.jsonl",
+            "rl_events.20261201.jsonl",
+            "rl_events.jsonl.v1.bak",
+            "notes.txt",
+        ] {
             std::fs::write(dir.path().join(name), b"0123456789").unwrap();
         }
         let (deleted, freed) = clear_rl_logs_in(dir.path()).unwrap();
@@ -421,7 +431,10 @@ mod tests {
             .collect();
         left.sort();
         assert_eq!(left, ["notes.txt", "rl_events.jsonl.v1.bak"]);
-        assert_eq!(clear_rl_logs_in(&dir.path().join("absent")).unwrap(), (0, 0));
+        assert_eq!(
+            clear_rl_logs_in(&dir.path().join("absent")).unwrap(),
+            (0, 0)
+        );
     }
 
     /// v0.2.111 (owner ruling 2026-12-11, RL data is preserved): the action
@@ -430,7 +443,10 @@ mod tests {
     #[test]
     fn the_local_cache_dir_is_the_vct_root_home_not_the_legacy_corpus() {
         let dir = rl_local_cache_dir();
-        assert_eq!(dir, vct_launcher_core::paths::vct_root_dir().join("retrieval_rl_data"));
+        assert_eq!(
+            dir,
+            vct_launcher_core::paths::vct_root_dir().join("retrieval_rl_data")
+        );
         assert!(
             !dir.components().any(|c| c.as_os_str() == ".claude"),
             "{dir:?} is under a .claude folder"
@@ -473,12 +489,21 @@ mod tests {
     /// that turns telemetry off; anything else in the file names nothing.
     #[test]
     fn the_hooks_environment_off_status_names_the_variable() {
-        assert_eq!(environment_off_from("environment_off VCT_TELEMETRY\n").as_deref(), Some("VCT_TELEMETRY"));
+        assert_eq!(
+            environment_off_from("environment_off VCT_TELEMETRY\n").as_deref(),
+            Some("VCT_TELEMETRY")
+        );
         assert_eq!(
             environment_off_from("environment_off VIBECODED_TELEMETRY").as_deref(),
             Some("VIBECODED_TELEMETRY")
         );
-        for text in ["", "environment_off", "environment_off OPENAI_API_KEY", "something VCT_TELEMETRY", "\nenvironment_off VCT_TELEMETRY"] {
+        for text in [
+            "",
+            "environment_off",
+            "environment_off OPENAI_API_KEY",
+            "something VCT_TELEMETRY",
+            "\nenvironment_off VCT_TELEMETRY",
+        ] {
             assert_eq!(environment_off_from(text), None, "{text:?}");
         }
     }

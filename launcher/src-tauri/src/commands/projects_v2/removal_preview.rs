@@ -71,7 +71,10 @@ pub(crate) async fn removal_preview(
         let folder = Path::new(&row.folder_path);
         if folder.is_dir() {
             let root = crate::services::vco_lib_bridge::resolve_orchestrator_root(db);
-            match crate::services::vco_lib_bridge::preview_vco_project_files(root.as_deref(), folder) {
+            match crate::services::vco_lib_bridge::preview_vco_project_files(
+                root.as_deref(),
+                folder,
+            ) {
                 Ok(reply) => {
                     let fp = file_purge_from_reply(&reply);
                     p.files = fp.removed;
@@ -86,8 +89,9 @@ pub(crate) async fn removal_preview(
                     e
                 )),
             }
-            p.settings_entries
-                .push("the lines VCO wrote to the project's env files (.env, .claude/env)".to_string());
+            p.settings_entries.push(
+                "the lines VCO wrote to the project's env files (.env, .claude/env)".to_string(),
+            );
         } else {
             p.notes.push(format!(
                 "the folder {} no longer exists: only the registration goes",
@@ -112,9 +116,8 @@ pub(crate) async fn removal_preview(
     // A-022: name the RL training events and what happens to them. Only the
     // settings page offers to delete them; every terminal removal keeps them.
     if opts.delete_rl_events {
-        p.notes.push(
-            "this removal also deletes the project's RL training events".to_string(),
-        );
+        p.notes
+            .push("this removal also deletes the project's RL training events".to_string());
     } else {
         match db.count_project_rl_events(id) {
             Ok(n) => p.rl_events_kept = Some(n),
@@ -153,8 +156,16 @@ pub(crate) fn render(p: &RemovalPreview) -> String {
          settings, source, knowledge/).\n",
         p.project_name, p.folder
     );
-    list(&mut out, "These files and folders VCO put there would be removed:", &p.files);
-    list(&mut out, "VCO's entries would be taken out of:", &p.settings_entries);
+    list(
+        &mut out,
+        "These files and folders VCO put there would be removed:",
+        &p.files,
+    );
+    list(
+        &mut out,
+        "VCO's entries would be taken out of:",
+        &p.settings_entries,
+    );
     // Review L8: the purge's kept reasons belong in the preview too.
     list(&mut out, "These would stay, and why:", &p.kept);
     // Review L8: a kept copy can be your edit OR an older VCO version that
@@ -216,9 +227,11 @@ mod tests {
             files: vec![".claude/hooks/pre-tool-use.sh".into()],
             settings_entries: vec!["VCO's entries in .claude/settings.json".into()],
             files_kept_modified: vec![".claude/agents/planner.md".into()],
-            kept: vec![".claude/backups/ — VCO's update backups hold your own earlier \
+            kept: vec![
+                ".claude/backups/ — VCO's update backups hold your own earlier \
                         versions of files"
-                .into()],
+                    .into(),
+            ],
             collections: vec!["Alpha_KnowledgeGraph".into(), "Alpha_CodeFunction".into()],
             drops_collections: true,
             ..Default::default()
@@ -232,10 +245,16 @@ mod tests {
         assert!(text.contains("you changed — or an older VCO version shipped"));
         assert!(text.contains("These would stay, and why:") && text.contains(".claude/backups/"));
         assert!(!text.contains("RL training events"), "no events, no line");
-        let kept = render(&RemovalPreview { drops_collections: false, ..p.clone() });
+        let kept = render(&RemovalPreview {
+            drops_collections: false,
+            ..p.clone()
+        });
         assert!(kept.contains("collections are kept") && !kept.contains("DROPPED"));
         // A-022: a removal keeps the project's RL training events and says so.
-        let with_events = render(&RemovalPreview { rl_events_kept: Some(1234), ..p });
+        let with_events = render(&RemovalPreview {
+            rl_events_kept: Some(1234),
+            ..p
+        });
         assert!(with_events.contains("1234 RL training events are kept"));
     }
 }

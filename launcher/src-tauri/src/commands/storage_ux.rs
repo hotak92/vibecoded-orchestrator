@@ -301,7 +301,9 @@ fn compose_override_path() -> Result<PathBuf, String> {
 /// to BOTH names (the volumes half does the same in the other direction).
 fn compose_override_sibling_path() -> Result<PathBuf, String> {
     let root = super::installer::find_local_repo_root()?;
-    Ok(root.join("infrastructure").join("docker-compose.override.yml"))
+    Ok(root
+        .join("infrastructure")
+        .join("docker-compose.override.yml"))
 }
 
 // ---------------------------------------------------------------------------
@@ -334,8 +336,7 @@ fn write_storage_config_to(path: &Path, cfg: &StorageConfig) -> Result<(), Strin
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("create {}: {}", parent.display(), e))?;
     }
-    let body = toml::to_string_pretty(cfg)
-        .map_err(|e| format!("serialize storage.toml: {}", e))?;
+    let body = toml::to_string_pretty(cfg).map_err(|e| format!("serialize storage.toml: {}", e))?;
     let mut tmp = path.to_path_buf();
     tmp.set_extension("toml.tmp");
     std::fs::write(&tmp, &body).map_err(|e| format!("write tmp {}: {}", tmp.display(), e))?;
@@ -553,7 +554,8 @@ fn override_pair_divergent(infra_dir: &Path) -> Result<bool, String> {
         Some(verdict) => Ok(verdict == "divergent"),
         None => {
             // Couldn't ask the shared rule — conservative byte fallback.
-            let a = std::fs::read(&legacy).map_err(|e| format!("read {}: {e}", legacy.display()))?;
+            let a =
+                std::fs::read(&legacy).map_err(|e| format!("read {}: {e}", legacy.display()))?;
             let b = std::fs::read(&canonical)
                 .map_err(|e| format!("read {}: {e}", canonical.display()))?;
             Ok(a != b)
@@ -573,13 +575,9 @@ fn python_classify_override_pair(legacy: &Path, canonical: &Path) -> Option<Stri
         "import sys\nsys.path.insert(0, {})\nfrom pathlib import Path\n\
          from vco_lib.compose_override_pair import classify_pair\n\
          print(classify_pair(Path({}), Path({})))\n",
-        vct_launcher_core::services::deferral_bridge::py_quote(
-            &root.to_string_lossy()
-        ),
+        vct_launcher_core::services::deferral_bridge::py_quote(&root.to_string_lossy()),
         vct_launcher_core::services::deferral_bridge::py_quote(&legacy.to_string_lossy()),
-        vct_launcher_core::services::deferral_bridge::py_quote(
-            &canonical.to_string_lossy()
-        ),
+        vct_launcher_core::services::deferral_bridge::py_quote(&canonical.to_string_lossy()),
     );
     let mut cmd = std::process::Command::new(python).silent();
     cmd.arg("-c").arg(script);
@@ -683,8 +681,7 @@ pub(crate) async fn storage_runtime() -> Result<StorageRuntime, String> {
 pub(crate) async fn storage_runtime_at(
     install_root: Option<&Path>,
 ) -> Result<StorageRuntime, String> {
-    let (name, pin) =
-        container_runtime::detect_container_runtime_with_pin(install_root).await?;
+    let (name, pin) = container_runtime::detect_container_runtime_with_pin(install_root).await?;
     Ok(StorageRuntime { name, pin })
 }
 
@@ -743,7 +740,10 @@ async fn mountpoint_on_owning_runtime(
 /// and `existing_volumes_owned_by` (the merged volumes.rs half) go through it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum VolumeProbe {
-    Found { mountpoint: String, driver: String },
+    Found {
+        mountpoint: String,
+        driver: String,
+    },
     /// The runtime answered that it has no such volume — or the runtime is
     /// not installed at all, which holds nothing.
     Missing,
@@ -771,7 +771,11 @@ pub(crate) async fn probe_volume(runtime: &str, name: &str) -> VolumeProbe {
         if stderr.to_ascii_lowercase().contains("no such volume") {
             return VolumeProbe::Missing;
         }
-        let first = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+        let first = stderr
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim();
         return VolumeProbe::Unknown(if first.is_empty() {
             format!("`{runtime} volume inspect` exited {}", out.status)
         } else {
@@ -784,8 +788,16 @@ pub(crate) async fn probe_volume(runtime: &str, name: &str) -> VolumeProbe {
     };
     match parsed.as_array().and_then(|a| a.first()) {
         Some(item) => VolumeProbe::Found {
-            mountpoint: item.get("Mountpoint").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            driver: item.get("Driver").and_then(|v| v.as_str()).unwrap_or("local").to_string(),
+            mountpoint: item
+                .get("Mountpoint")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            driver: item
+                .get("Driver")
+                .and_then(|v| v.as_str())
+                .unwrap_or("local")
+                .to_string(),
         },
         None => VolumeProbe::Missing,
     }
@@ -868,7 +880,12 @@ async fn detect_legacy_volumes_inner() -> Vec<DetectedLegacyVolume> {
     for name in names {
         let (mountpoint, driver) = inspect_volume(&runtime, &name).await;
         let role = infer_role(&name);
-        detected.push(DetectedLegacyVolume { name, mountpoint, driver, role });
+        detected.push(DetectedLegacyVolume {
+            name,
+            mountpoint,
+            driver,
+            role,
+        });
     }
     detected
 }
@@ -952,10 +969,13 @@ fn emit_deferral(
         command_to_apply,
         severity,
     };
-    if let Err(e) =
-        crate::services::deferral::emit_deferral_entry(&repo_root, &repo_root, &fields)
+    if let Err(e) = crate::services::deferral::emit_deferral_entry(&repo_root, &repo_root, &fields)
     {
-        tracing::warn!("[storage_ux] deferral emit failed ({}): {}", condition_id, e);
+        tracing::warn!(
+            "[storage_ux] deferral emit failed ({}): {}",
+            condition_id,
+            e
+        );
     }
 }
 
@@ -997,12 +1017,14 @@ pub async fn set_storage_config(config: StorageConfig) -> Result<StorageConfigVi
             normalized.mode
         ));
     }
-    if normalized.mode == "bind" && normalized.bind_root.trim().is_empty()
-        && normalized.per_service_paths.iter().all(|(_, v)| v.trim().is_empty())
+    if normalized.mode == "bind"
+        && normalized.bind_root.trim().is_empty()
+        && normalized
+            .per_service_paths
+            .iter()
+            .all(|(_, v)| v.trim().is_empty())
     {
-        return Err(
-            "bind mode requires either bind_root or at least one per_service_path".into(),
-        );
+        return Err("bind mode requires either bind_root or at least one per_service_path".into());
     }
     for (k, v) in &normalized.external_aliases {
         if !is_valid_volume_name(v) {
@@ -1111,8 +1133,7 @@ pub fn set_storage_config_from_cli(
             // shape on every OS. PathBuf preserves the user's slashes so
             // we normalize here.
             let path_s = yaml_path_str(path);
-            cfg.per_service_paths
-                .insert(service.clone(), path_s);
+            cfg.per_service_paths.insert(service.clone(), path_s);
         }
     }
 
@@ -1132,9 +1153,7 @@ pub fn set_storage_config_from_cli(
             .iter()
             .all(|(_, v)| v.trim().is_empty())
     {
-        return Err(
-            "bind mode requires either bind_root or at least one per_service_path".into(),
-        );
+        return Err("bind mode requires either bind_root or at least one per_service_path".into());
     }
 
     let cfg_path = storage_config_path();
@@ -1180,7 +1199,6 @@ pub fn set_storage_config_from_cli(
 // boundaries below are historical, not architectural.
 // ─────────────────────────────────────────────────────────────────────
 
-
 // ---------------------------------------------------------------------------
 // Migration progress event
 // ---------------------------------------------------------------------------
@@ -1200,7 +1218,11 @@ pub enum MigratePhase {
     StoppingContainers,
     /// `volume_role` is "weaviate" / "ollama" / "code_embed" — frontend
     /// can show "Copying weaviate..." dynamically.
-    CopyingVolume { volume_role: String, index: u32, total: u32 },
+    CopyingVolume {
+        volume_role: String,
+        index: u32,
+        total: u32,
+    },
     WritingOverride,
     StartingContainers,
     WaitingForHealth,
@@ -1208,7 +1230,9 @@ pub enum MigratePhase {
     Done,
     /// Emitted before the function returns Err — frontend shows the
     /// rollback message instead of the success state.
-    RollingBack { reason: String },
+    RollingBack {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1222,7 +1246,10 @@ const MIGRATE_EVENT: &str = "volumes://migrate-progress";
 fn emit_phase(app: &AppHandle, phase: MigratePhase, message: &str) {
     let _ = app.emit(
         MIGRATE_EVENT,
-        MigrateProgress { phase, message: message.into() },
+        MigrateProgress {
+            phase,
+            message: message.into(),
+        },
     );
 }
 
@@ -1350,8 +1377,8 @@ pub fn write_launcher_config(cfg: &LauncherConfig) -> Result<(), String> {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("create {}: {}", parent.display(), e))?;
     }
-    let body = toml::to_string_pretty(cfg)
-        .map_err(|e| format!("serialize launcher.toml: {}", e))?;
+    let body =
+        toml::to_string_pretty(cfg).map_err(|e| format!("serialize launcher.toml: {}", e))?;
     let mut tmp = path.clone();
     tmp.set_extension("toml.tmp");
     std::fs::write(&tmp, &body).map_err(|e| format!("write tmp {}: {}", tmp.display(), e))?;
@@ -1410,7 +1437,10 @@ pub fn validate_custom_volumes_path(path: &str) -> Result<PathBuf, String> {
     }
     let p = PathBuf::from(trimmed);
     if !p.is_absolute() {
-        return Err(format!("custom volumes path must be absolute: {}", p.display()));
+        return Err(format!(
+            "custom volumes path must be absolute: {}",
+            p.display()
+        ));
     }
     // Forbid placing volumes inside the runtime-managed tree.
     if let Some(home) = directories::UserDirs::new().map(|d| d.home_dir().to_path_buf()) {
@@ -1537,8 +1567,7 @@ pub fn remove_compose_override() -> Result<(), String> {
     // sibling behind would resurrect stale aliases for one engine.
     for path in [compose_override_path()?, compose_override_sibling_path()?] {
         if path.exists() {
-            std::fs::remove_file(&path)
-                .map_err(|e| format!("remove {}: {}", path.display(), e))?;
+            std::fs::remove_file(&path).map_err(|e| format!("remove {}: {}", path.display(), e))?;
         }
     }
     Ok(())
@@ -1658,7 +1687,11 @@ async fn existing_volumes_owned_by(
     for name in super::installer::ORCHESTRATOR_VOLUME_NAMES {
         match probe_volume(&rt.name, name).await {
             VolumeProbe::Found { mountpoint, driver } => {
-                owned.push(ExistingVolume { name: name.to_string(), mountpoint, driver });
+                owned.push(ExistingVolume {
+                    name: name.to_string(),
+                    mountpoint,
+                    driver,
+                });
             }
             VolumeProbe::Unknown(why) => {
                 return Err(format!(
@@ -1773,9 +1806,7 @@ pub async fn get_volumes_config() -> Result<VolumesConfig, String> {
 ///   - Else: validates the custom path, generates the bind-mount override,
 ///     writes launcher.toml.
 #[command]
-pub async fn set_volumes_config_for_install(
-    path: String,
-) -> Result<VolumesConfig, String> {
+pub async fn set_volumes_config_for_install(path: String) -> Result<VolumesConfig, String> {
     // Read existing first — if anything is found, we go down the
     // "detected" branch regardless of what the caller passed.
     let existing = existing_volumes_on_storage_runtime("adopt").await?;
@@ -1854,8 +1885,7 @@ pub async fn set_volumes_config_for_install(
 fn create_custom_bind_dirs(root: &Path) -> Result<(), String> {
     for sub in LOGICAL_SERVICES {
         let p = root.join(sub);
-        std::fs::create_dir_all(&p)
-            .map_err(|e| format!("create {}: {}", p.display(), e))?;
+        std::fs::create_dir_all(&p).map_err(|e| format!("create {}: {}", p.display(), e))?;
     }
     Ok(())
 }
@@ -1983,11 +2013,7 @@ pub async fn set_volumes_config_dry_run(path: String) -> Result<MigrationPlan, S
 /// the work — the user explicitly requested migration; failure here
 /// must be reported synchronously so the rollback path is taken.
 #[command]
-pub async fn migrate_volumes(
-    app: AppHandle,
-    path: String,
-    confirmed: bool,
-) -> Result<(), String> {
+pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> Result<(), String> {
     if !confirmed {
         return Err("migration requires confirmed=true".into());
     }
@@ -2038,9 +2064,14 @@ pub async fn migrate_volumes(
 
     // 1. Stop services. NOTE: NO `--volumes` flag — this only stops
     //    containers, leaves volumes intact.
-    emit_phase(&app, MigratePhase::StoppingContainers, "Stopping containers");
+    emit_phase(
+        &app,
+        MigratePhase::StoppingContainers,
+        "Stopping containers",
+    );
     let compose_dir = root.join("infrastructure");
-    let compose_status = tokio::process::Command::new(&runtime).silent()
+    let compose_status = tokio::process::Command::new(&runtime)
+        .silent()
         .args(["compose", "stop"])
         .current_dir(&compose_dir)
         .status()
@@ -2049,7 +2080,9 @@ pub async fn migrate_volumes(
     if !compose_status.success() {
         emit_phase(
             &app,
-            MigratePhase::RollingBack { reason: "compose stop failed".into() },
+            MigratePhase::RollingBack {
+                reason: "compose stop failed".into(),
+            },
             "Rolling back",
         );
         return Err(format!("compose stop failed (status {})", compose_status));
@@ -2072,7 +2105,9 @@ pub async fn migrate_volumes(
         if let Err(e) = std::fs::create_dir_all(&dest) {
             emit_phase(
                 &app,
-                MigratePhase::RollingBack { reason: format!("create dest: {}", e) },
+                MigratePhase::RollingBack {
+                    reason: format!("create dest: {}", e),
+                },
                 "Rolling back",
             );
             // Failure BEFORE we changed anything substantive — try to
@@ -2084,7 +2119,8 @@ pub async fn migrate_volumes(
                 e
             ));
         }
-        let cp_status = tokio::process::Command::new("cp").silent()
+        let cp_status = tokio::process::Command::new("cp")
+            .silent()
             .args(["-a", &ev.mountpoint, dest.to_str().unwrap_or("")])
             .status()
             .await;
@@ -2093,7 +2129,9 @@ pub async fn migrate_volumes(
             other => {
                 emit_phase(
                     &app,
-                    MigratePhase::RollingBack { reason: format!("cp -a failed: {:?}", other) },
+                    MigratePhase::RollingBack {
+                        reason: format!("cp -a failed: {:?}", other),
+                    },
                     "Rolling back",
                 );
                 // Rollback: remove the override (if we wrote one yet —
@@ -2112,15 +2150,27 @@ pub async fn migrate_volumes(
     }
 
     // 3. Write the bind-mount override + .env entry.
-    emit_phase(&app, MigratePhase::WritingOverride, "Writing compose override");
+    emit_phase(
+        &app,
+        MigratePhase::WritingOverride,
+        "Writing compose override",
+    );
     let body = generate_override_yaml(&OverrideShape::CustomBindMounts(target.clone()));
     if let Err(e) = write_compose_override(&body) {
-        emit_phase(&app, MigratePhase::RollingBack { reason: e.clone() }, "Rolling back");
+        emit_phase(
+            &app,
+            MigratePhase::RollingBack { reason: e.clone() },
+            "Rolling back",
+        );
         let _ = restart_services_for_rollback(&runtime, &compose_dir).await;
         return Err(format!("{} (rolled back; old volumes intact)", e));
     }
     if let Err(e) = write_volumes_env_var(&target) {
-        emit_phase(&app, MigratePhase::RollingBack { reason: e.clone() }, "Rolling back");
+        emit_phase(
+            &app,
+            MigratePhase::RollingBack { reason: e.clone() },
+            "Rolling back",
+        );
         let _ = remove_compose_override();
         let _ = restart_services_for_rollback(&runtime, &compose_dir).await;
         return Err(format!("{} (rolled back; old volumes intact)", e));
@@ -2128,8 +2178,13 @@ pub async fn migrate_volumes(
 
     // 4. compose up -d. If it fails, ditch the override + .env entry
     //    and restart with old volumes.
-    emit_phase(&app, MigratePhase::StartingContainers, "Starting containers");
-    let up_status = tokio::process::Command::new(&runtime).silent()
+    emit_phase(
+        &app,
+        MigratePhase::StartingContainers,
+        "Starting containers",
+    );
+    let up_status = tokio::process::Command::new(&runtime)
+        .silent()
         .args(["compose", "up", "-d"])
         .current_dir(&compose_dir)
         .status()
@@ -2138,7 +2193,9 @@ pub async fn migrate_volumes(
     if !up_ok {
         emit_phase(
             &app,
-            MigratePhase::RollingBack { reason: format!("compose up failed: {:?}", up_status) },
+            MigratePhase::RollingBack {
+                reason: format!("compose up failed: {:?}", up_status),
+            },
             "Rolling back",
         );
         let _ = remove_compose_override();
@@ -2173,7 +2230,11 @@ pub async fn migrate_volumes(
 
     // 6. New bind-mounts verified healthy. NOW we may safely remove the
     //    legacy volumes — they're no longer referenced.
-    emit_phase(&app, MigratePhase::RemovingLegacyVolumes, "Cleaning up legacy volumes");
+    emit_phase(
+        &app,
+        MigratePhase::RemovingLegacyVolumes,
+        "Cleaning up legacy volumes",
+    );
     for ev in &existing {
         // Skip canonical names: those are the same names we just bound,
         // not "legacy" — removing them would point compose's volume
@@ -2182,7 +2243,8 @@ pub async fn migrate_volumes(
         if canonical.contains(&ev.name.as_str()) {
             continue;
         }
-        let _ = tokio::process::Command::new(&runtime).silent()
+        let _ = tokio::process::Command::new(&runtime)
+            .silent()
             .args(["volume", "rm", &ev.name])
             .status()
             .await;
@@ -2202,7 +2264,8 @@ pub async fn migrate_volumes(
 /// effort — used during rollback so even if it fails the user knows
 /// what to do (run `podman-compose up -d` themselves).
 async fn restart_services_for_rollback(runtime: &str, compose_dir: &Path) -> Result<(), String> {
-    let status = tokio::process::Command::new(runtime).silent()
+    let status = tokio::process::Command::new(runtime)
+        .silent()
         .args(["compose", "up", "-d"])
         .current_dir(compose_dir)
         .status()
@@ -2251,13 +2314,16 @@ struct HealthTarget {
 fn healthy_probe_targets() -> Vec<HealthTarget> {
     use vct_launcher_core::services::service_endpoints::{machine_row_from_disk, CoreService};
     use vct_launcher_core::services::service_status::health_url;
-    [(CoreService::Weaviate, "Weaviate"), (CoreService::LocalModels, "Ollama")]
-        .into_iter()
-        .map(|(s, label)| HealthTarget {
-            label,
-            url: health_url(s, machine_row_from_disk(s).as_ref()),
-        })
-        .collect()
+    [
+        (CoreService::Weaviate, "Weaviate"),
+        (CoreService::LocalModels, "Ollama"),
+    ]
+    .into_iter()
+    .map(|(s, label)| HealthTarget {
+        label,
+        url: health_url(s, machine_row_from_disk(s).as_ref()),
+    })
+    .collect()
 }
 
 /// The health URLs the wait polls (derived from [`healthy_probe_targets`]).
@@ -2369,7 +2435,12 @@ async fn migrate_health_step(
         ),
         HealthWaitOutcome::Unprobeable(e) => format!("health probe unusable: {}", e),
     };
-    emit(MigratePhase::RollingBack { reason: reason.clone() }, "Rolling back");
+    emit(
+        MigratePhase::RollingBack {
+            reason: reason.clone(),
+        },
+        "Rolling back",
+    );
     Err(reason)
 }
 
@@ -2421,10 +2492,7 @@ mod cli_helper_tests {
             let cfg_path = dir.join("storage.toml");
             let bind_paths = vec![
                 ("ollama".to_string(), PathBuf::from("/foo/bar/ollama")),
-                (
-                    "weaviate".to_string(),
-                    PathBuf::from("/foo/bar/weaviate"),
-                ),
+                ("weaviate".to_string(), PathBuf::from("/foo/bar/weaviate")),
             ];
             set_storage_config_from_cli("bind", bind_paths).unwrap();
             assert!(cfg_path.exists());
@@ -2663,9 +2731,7 @@ pub async fn migrate_to_bind_path(
         mountpoint_on_owning_runtime(&runtime, source_named_volume.trim(), "migrate data out of")
             .await?;
     if mountpoint.is_empty() {
-        return Err(format!(
-            "source volume {source_named_volume:?} not found"
-        ));
+        return Err(format!("source volume {source_named_volume:?} not found"));
     }
 
     if let Err(e) = std::fs::create_dir_all(&target) {
@@ -2673,7 +2739,11 @@ pub async fn migrate_to_bind_path(
     }
 
     if cfg!(target_os = "windows") {
-        let cmd = format!("robocopy \"{}\" \"{}\" /E /COPYALL", mountpoint, target.display());
+        let cmd = format!(
+            "robocopy \"{}\" \"{}\" /E /COPYALL",
+            mountpoint,
+            target.display()
+        );
         emit_deferral(
             "storage_migration_windows_manual",
             "Volume migration on Windows requires a manual copy",
@@ -2693,7 +2763,12 @@ pub async fn migrate_to_bind_path(
             bytes_copied: 0,
             source: source_named_volume,
             target: target.display().to_string(),
-            message: format!("Windows: copy {} into {} manually using `{}`.", mountpoint, target.display(), cmd),
+            message: format!(
+                "Windows: copy {} into {} manually using `{}`.",
+                mountpoint,
+                target.display(),
+                cmd
+            ),
             deferral_emitted: true,
         });
     }
@@ -2838,7 +2913,10 @@ pub(crate) mod fake_runtime_support {
         let script = dir.path().join("busy");
         std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let writer = std::fs::OpenOptions::new().write(true).open(&script).unwrap();
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&script)
+            .unwrap();
         let closer = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(80));
             drop(writer);
@@ -2918,11 +2996,14 @@ pub(crate) mod fake_runtime_support {
                 }
                 let _restore = RestoreDeferralRoot;
                 super::set_deferral_root_for_tests(Some(dir.to_path_buf()));
-                let rt =
-                    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-                out = Some(vct_launcher_core::paths::with_lookup_path(Some(dir.as_os_str()), || {
-                    rt.block_on(fut)
-                }));
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                out = Some(vct_launcher_core::paths::with_lookup_path(
+                    Some(dir.as_os_str()),
+                    || rt.block_on(fut),
+                ));
             },
         );
         out.unwrap()
@@ -2954,9 +3035,9 @@ pub(crate) mod fake_runtime_support {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     #[cfg(unix)]
     use super::fake_runtime_support::{fake_runtime, fake_runtime_with, with_fake_runtimes};
+    use super::*;
 
     // ----- Runtime choice (v0.2.97 owner ruling "Honour the pin") ----------
 
@@ -2970,7 +3051,13 @@ mod tests {
         fake_runtime(dir.path(), "podman", &[]);
         fake_runtime(dir.path(), "docker", &[]);
         let rt = with_fake_runtimes(dir.path(), Some("docker"), storage_runtime_at(None)).unwrap();
-        assert_eq!(rt, StorageRuntime { name: "docker".into(), pin: Some(RuntimePinSource::EnvOverride) });
+        assert_eq!(
+            rt,
+            StorageRuntime {
+                name: "docker".into(),
+                pin: Some(RuntimePinSource::EnvOverride)
+            }
+        );
     }
 
     /// No pin: unchanged — podman is preferred when both answer.
@@ -2981,7 +3068,13 @@ mod tests {
         fake_runtime(dir.path(), "podman", &[]);
         fake_runtime(dir.path(), "docker", &[]);
         let rt = with_fake_runtimes(dir.path(), None, storage_runtime_at(None)).unwrap();
-        assert_eq!(rt, StorageRuntime { name: "podman".into(), pin: None });
+        assert_eq!(
+            rt,
+            StorageRuntime {
+                name: "podman".into(),
+                pin: None
+            }
+        );
     }
 
     /// The install-time record is a pin too (`state/install/runtime.txt`).
@@ -2996,8 +3089,15 @@ mod tests {
         std::fs::write(root.path().join("state/install/runtime.txt"), "docker\n").unwrap();
         use crate::commands::storage_ux::fake_runtime_support::use_checkout_vco_lib;
         use_checkout_vco_lib(root.path());
-        let rt = with_fake_runtimes(dir.path(), None, storage_runtime_at(Some(root.path()))).unwrap();
-        assert_eq!(rt, StorageRuntime { name: "docker".into(), pin: Some(RuntimePinSource::RuntimeTxt) });
+        let rt =
+            with_fake_runtimes(dir.path(), None, storage_runtime_at(Some(root.path()))).unwrap();
+        assert_eq!(
+            rt,
+            StorageRuntime {
+                name: "docker".into(),
+                pin: Some(RuntimePinSource::RuntimeTxt)
+            }
+        );
     }
 
     /// The refusal, end to end through the command: docker is pinned, the
@@ -3013,10 +3113,7 @@ mod tests {
         let err = with_fake_runtimes(
             dir.path(),
             Some("docker"),
-            migrate_to_named_volume(
-                source.path().display().to_string(),
-                "weaviate_data".into(),
-            ),
+            migrate_to_named_volume(source.path().display().to_string(), "weaviate_data".into()),
         )
         .unwrap_err();
         for needle in [
@@ -3033,7 +3130,9 @@ mod tests {
             Some("docker"),
             migrate_to_bind_path("weaviate_data".into(), target.path().display().to_string()),
         );
-        assert!(out.unwrap_err().contains("refusing to migrate data out of volume"));
+        assert!(out
+            .unwrap_err()
+            .contains("refusing to migrate data out of volume"));
     }
 
     /// Leave-alone: the pinned runtime owns the volume → its mountpoint, no
@@ -3044,7 +3143,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fake_runtime(dir.path(), "podman", &["weaviate_data"]);
         fake_runtime(dir.path(), "docker", &["weaviate_data"]);
-        let rt = StorageRuntime { name: "docker".into(), pin: Some(RuntimePinSource::EnvOverride) };
+        let rt = StorageRuntime {
+            name: "docker".into(),
+            pin: Some(RuntimePinSource::EnvOverride),
+        };
         let (owned, unknown) = with_fake_runtimes(dir.path(), Some("docker"), async {
             (
                 mountpoint_on_owning_runtime(&rt, "weaviate_data", "migrate").await,
@@ -3065,13 +3167,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fake_runtime_with(dir.path(), "docker", &[], &["weaviate_data"]);
         fake_runtime(dir.path(), "podman", &["weaviate_data"]);
-        let rt = StorageRuntime { name: "docker".into(), pin: Some(RuntimePinSource::EnvOverride) };
+        let rt = StorageRuntime {
+            name: "docker".into(),
+            pin: Some(RuntimePinSource::EnvOverride),
+        };
         let err = with_fake_runtimes(dir.path(), Some("docker"), async {
             mountpoint_on_owning_runtime(&rt, "weaviate_data", "migrate").await
         })
         .unwrap_err();
-        assert!(err.contains("could not tell whether docker holds volume `weaviate_data`"), "{err}");
-        assert!(!err.contains("exists only under"), "a failed inspect became a refusal: {err}");
+        assert!(
+            err.contains("could not tell whether docker holds volume `weaviate_data`"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("exists only under"),
+            "a failed inspect became a refusal: {err}"
+        );
 
         let other = tempfile::tempdir().unwrap();
         fake_runtime(other.path(), "docker", &[]);
@@ -3079,7 +3190,11 @@ mod tests {
         let out = with_fake_runtimes(other.path(), Some("docker"), async {
             mountpoint_on_owning_runtime(&rt, "weaviate_data", "migrate").await
         });
-        assert_eq!(out.unwrap(), "", "an unknown answer from the other runtime is not ownership");
+        assert_eq!(
+            out.unwrap(),
+            "",
+            "an unknown answer from the other runtime is not ownership"
+        );
     }
 
     // ----- Allowlist filtering ---------------------------------------------
@@ -3305,15 +3420,23 @@ mod tests {
         .unwrap();
         let (cfg, synthesized) = read_storage_config_from(&path);
         assert!(!synthesized);
-        assert_eq!(cfg.per_service_paths.get("ollama").map(String::as_str), Some("/mnt/big/ollama-models"));
+        assert_eq!(
+            cfg.per_service_paths.get("ollama").map(String::as_str),
+            Some("/mnt/big/ollama-models")
+        );
         let body = render_override_yaml(&cfg);
         assert!(
-            body.contains("  local_models:\n    volumes:\n      - /mnt/big/ollama-models:/root/.ollama:Z\n"),
+            body.contains(
+                "  local_models:\n    volumes:\n      - /mnt/big/ollama-models:/root/.ollama:Z\n"
+            ),
             "{body}"
         );
         // A round trip through the writer keeps the key.
         write_storage_config_to(&path, &cfg).unwrap();
-        assert_eq!(read_storage_config_from(&path).0.per_service_paths, cfg.per_service_paths);
+        assert_eq!(
+            read_storage_config_from(&path).0.per_service_paths,
+            cfg.per_service_paths
+        );
     }
 
     /// The `device:` directories of a `CustomBindMounts` override, with
@@ -3338,7 +3461,10 @@ mod tests {
         for d in &devices {
             assert!(d.is_dir(), "{} is bound but was never created", d.display());
         }
-        let mut created: Vec<PathBuf> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).collect();
+        let mut created: Vec<PathBuf> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
         created.sort();
         let mut bound = devices.clone();
         bound.sort();
@@ -3356,9 +3482,16 @@ mod tests {
         // Every volume the move path can find (`existing_volumes_owned_by`).
         for volume in super::super::installer::ORCHESTRATOR_VOLUME_NAMES {
             let dest = migrate_destination(&target, volume);
-            assert!(devices.contains(&dest), "{volume} copied to {} but mounts are {devices:?}", dest.display());
+            assert!(
+                devices.contains(&dest),
+                "{volume} copied to {} but mounts are {devices:?}",
+                dest.display()
+            );
         }
-        assert_eq!(migrate_destination(&target, "ollama_data"), target.join("ollama"));
+        assert_eq!(
+            migrate_destination(&target, "ollama_data"),
+            target.join("ollama")
+        );
     }
 
     #[test]
@@ -3508,7 +3641,11 @@ mod tests {
         write_storage_config_to(&cfg_path, &cfg).unwrap();
         // The tmp sibling should not linger.
         let tmp = dir.path().join("nested").join("storage.toml.tmp");
-        assert!(!tmp.exists(), "atomic write left .tmp behind: {}", tmp.display());
+        assert!(
+            !tmp.exists(),
+            "atomic write left .tmp behind: {}",
+            tmp.display()
+        );
         let raw = std::fs::read_to_string(&cfg_path).unwrap();
         assert!(raw.contains("mode = \"bind\""));
         assert!(raw.contains("/srv/example"));
@@ -3602,7 +3739,10 @@ mod tests {
             "DIFFERENT configurations",
             "refusing to overwrite either",
         ] {
-            assert!(refusal.contains(needle), "{needle:?} missing from {refusal:?}");
+            assert!(
+                refusal.contains(needle),
+                "{needle:?} missing from {refusal:?}"
+            );
         }
     }
 
@@ -3653,8 +3793,14 @@ mod tests {
         let canonical = dir.path().join("compose.override.yaml");
         let legacy = dir.path().join("docker-compose.override.yml");
         write_compose_override_at(&canonical, &legacy, "services: {new: true}\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&canonical).unwrap(), "services: {new: true}\n");
-        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "services: {new: true}\n");
+        assert_eq!(
+            std::fs::read_to_string(&canonical).unwrap(),
+            "services: {new: true}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&legacy).unwrap(),
+            "services: {new: true}\n"
+        );
 
         // SINGLE half: also written (nothing to diverge).
         let dir = override_pair_fixture(None, Some(MANAGED_A));
@@ -3694,8 +3840,7 @@ mod tests {
         ];
 
         // The one visible skip: this environment positively has no Python.
-        let Some(python) = vct_launcher_core::python_resolve::resolve_python_for_vco_lib()
-        else {
+        let Some(python) = vct_launcher_core::python_resolve::resolve_python_for_vco_lib() else {
             eprintln!(
                 "SKIPPED (visible): no python interpreter resolves for vco_lib on this \
                  machine — the cross-language parity leg cannot run"
@@ -3796,7 +3941,10 @@ mod tests {
         // editor / linter picks the YAML mode and podman-compose's
         // auto-loader recognizes it).
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("infrastructure").join("compose.override.yaml");
+        let target = dir
+            .path()
+            .join("infrastructure")
+            .join("compose.override.yaml");
         write_override_yaml_to(&target, "services: {}\n").unwrap();
         assert!(target.exists());
         assert_eq!(
@@ -3856,11 +4004,11 @@ mod tests {
 
     #[tokio::test]
     async fn get_resolved_vct_root_dir_honors_env_override() {
-        let resolved = with_vct_state_dir_env_async(
-            Some("/tmp/vct-test-resolver-override"),
-            || async { get_resolved_vct_root_dir().await.unwrap() },
-        )
-        .await;
+        let resolved =
+            with_vct_state_dir_env_async(Some("/tmp/vct-test-resolver-override"), || async {
+                get_resolved_vct_root_dir().await.unwrap()
+            })
+            .await;
         assert_eq!(
             resolved, "/tmp/vct-test-resolver-override",
             "VCT_STATE_DIR override must reach the GUI-facing resolver"
@@ -3904,9 +4052,16 @@ mod volumes_tests {
         let dir = tempfile::tempdir().unwrap();
         fake_runtime(dir.path(), "podman", &["weaviate_data", "ollama_data"]);
         fake_runtime(dir.path(), "docker", &[]);
-        let rt = StorageRuntime { name: "docker".into(), pin: Some(RuntimePinSource::EnvOverride) };
-        let err = with_fake_runtimes(dir.path(), Some("docker"), existing_volumes_owned_by(&rt, "migrate"))
-            .unwrap_err();
+        let rt = StorageRuntime {
+            name: "docker".into(),
+            pin: Some(RuntimePinSource::EnvOverride),
+        };
+        let err = with_fake_runtimes(
+            dir.path(),
+            Some("docker"),
+            existing_volumes_owned_by(&rt, "migrate"),
+        )
+        .unwrap_err();
         for needle in [
             "refusing to migrate the orchestrator volume(s) `weaviate_data`, `ollama_data`",
             "exists only under podman",
@@ -3928,14 +4083,24 @@ mod volumes_tests {
         let dir = tempfile::tempdir().unwrap();
         fake_runtime(dir.path(), "podman", &["weaviate_data"]);
         fake_runtime(dir.path(), "docker", &["ollama_data"]);
-        let rt = StorageRuntime { name: "docker".into(), pin: Some(RuntimePinSource::EnvOverride) };
-        let err = with_fake_runtimes(dir.path(), Some("docker"), existing_volumes_owned_by(&rt, "migrate"))
-            .unwrap_err();
+        let rt = StorageRuntime {
+            name: "docker".into(),
+            pin: Some(RuntimePinSource::EnvOverride),
+        };
+        let err = with_fake_runtimes(
+            dir.path(),
+            Some("docker"),
+            existing_volumes_owned_by(&rt, "migrate"),
+        )
+        .unwrap_err();
         assert!(
             err.contains("refusing to migrate the orchestrator volume(s) `weaviate_data`:"),
             "{err}"
         );
-        assert!(!err.contains("`ollama_data`"), "a volume docker owns was named: {err}");
+        assert!(
+            !err.contains("`ollama_data`"),
+            "a volume docker owns was named: {err}"
+        );
     }
 
     /// Leave-alone: the runtime VCO drives owns the volumes → exactly its
@@ -3947,16 +4112,30 @@ mod volumes_tests {
         let dir = tempfile::tempdir().unwrap();
         fake_runtime(dir.path(), "podman", &["weaviate_data"]);
         fake_runtime(dir.path(), "docker", &["weaviate_data", "ollama_data"]);
-        let rt = StorageRuntime { name: "docker".into(), pin: Some(RuntimePinSource::EnvOverride) };
-        let found = with_fake_runtimes(dir.path(), Some("docker"), existing_volumes_owned_by(&rt, "migrate"))
-            .unwrap();
+        let rt = StorageRuntime {
+            name: "docker".into(),
+            pin: Some(RuntimePinSource::EnvOverride),
+        };
+        let found = with_fake_runtimes(
+            dir.path(),
+            Some("docker"),
+            existing_volumes_owned_by(&rt, "migrate"),
+        )
+        .unwrap();
         let mounts: Vec<&str> = found.iter().map(|v| v.mountpoint.as_str()).collect();
-        assert_eq!(mounts, ["/fake/docker/weaviate_data", "/fake/docker/ollama_data"]);
+        assert_eq!(
+            mounts,
+            ["/fake/docker/weaviate_data", "/fake/docker/ollama_data"]
+        );
 
         let empty = tempfile::tempdir().unwrap();
         fake_runtime(empty.path(), "podman", &[]);
         fake_runtime(empty.path(), "docker", &[]);
-        let none = with_fake_runtimes(empty.path(), Some("docker"), existing_volumes_owned_by(&rt, "migrate"));
+        let none = with_fake_runtimes(
+            empty.path(),
+            Some("docker"),
+            existing_volumes_owned_by(&rt, "migrate"),
+        );
         assert!(none.unwrap().is_empty());
     }
 
@@ -3983,7 +4162,10 @@ mod volumes_tests {
             })
             .unwrap()
         };
-        assert_eq!(list(Some("docker"))[0].mountpoint, "/fake/docker/weaviate_data");
+        assert_eq!(
+            list(Some("docker"))[0].mountpoint,
+            "/fake/docker/weaviate_data"
+        );
         assert_eq!(list(None)[0].mountpoint, "/fake/podman/weaviate_data");
 
         std::fs::create_dir_all(root.path().join("state/install")).unwrap();
@@ -4296,7 +4478,12 @@ mod volumes_tests {
         let ollama_port = mock("/v1/models").await;
         let db = crate::db::Db::open().unwrap();
         use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
-        let mut w = ServiceEndpointRow::new("weaviate", EndpointMode::VcoManaged, "127.0.0.1", weaviate_port);
+        let mut w = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::VcoManaged,
+            "127.0.0.1",
+            weaviate_port,
+        );
         w.grpc_port = Some(50052);
         db.service_endpoint_seed_for_tests(&w).unwrap();
         db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
@@ -4388,7 +4575,10 @@ mod volumes_tests {
     #[tokio::test]
     async fn a_slow_then_healthy_service_is_waited_for_without_rollback() {
         let url = slow_then_healthy(8).await;
-        let targets = [HealthTarget { label: "Weaviate", url }];
+        let targets = [HealthTarget {
+            label: "Weaviate",
+            url,
+        }];
         let mut events: Vec<(&'static str, String)> = Vec::new();
         let result = migrate_health_step(
             &targets,
@@ -4399,7 +4589,11 @@ mod volumes_tests {
         )
         .await;
 
-        assert_eq!(result, Ok(()), "a service that comes up must not be rolled back");
+        assert_eq!(
+            result,
+            Ok(()),
+            "a service that comes up must not be rolled back"
+        );
         assert!(
             events.iter().all(|(p, _)| *p == "waiting_for_health"),
             "only waiting events — no rollback: {:?}",
@@ -4410,10 +4604,14 @@ mod volumes_tests {
             "the up-front line names the bound"
         );
         let progress: Vec<&String> = events[1..].iter().map(|(_, m)| m).collect();
-        assert!(!progress.is_empty(), "the wait reported progress while pending");
         assert!(
-            progress.iter().all(|m| m.contains("Weaviate not answering yet")
-                && m.contains("of up to 30s")),
+            !progress.is_empty(),
+            "the wait reported progress while pending"
+        );
+        assert!(
+            progress
+                .iter()
+                .all(|m| m.contains("Weaviate not answering yet") && m.contains("of up to 30s")),
             "every progress line names the pending service and the bound: {:?}",
             progress
         );
@@ -4425,7 +4623,10 @@ mod volumes_tests {
     #[tokio::test]
     async fn a_service_that_never_answers_still_rolls_back() {
         let url = slow_then_healthy(usize::MAX).await;
-        let targets = [HealthTarget { label: "Weaviate", url }];
+        let targets = [HealthTarget {
+            label: "Weaviate",
+            url,
+        }];
         let mut events: Vec<(&'static str, String)> = Vec::new();
         let result = migrate_health_step(
             &targets,
@@ -4437,7 +4638,11 @@ mod volumes_tests {
         .await;
 
         let reason = result.expect_err("an unhealthy service must roll back");
-        assert!(reason.contains("Weaviate did not come up healthy within"), "got: {}", reason);
+        assert!(
+            reason.contains("Weaviate did not come up healthy within"),
+            "got: {}",
+            reason
+        );
         assert_eq!(events.first().map(|e| e.0), Some("waiting_for_health"));
         assert_eq!(events.last().map(|e| e.0), Some("rolling_back"));
     }
@@ -4448,7 +4653,10 @@ mod volumes_tests {
     #[tokio::test]
     async fn the_same_slow_service_rolls_back_under_a_bound_shorter_than_its_startup() {
         let url = slow_then_healthy(1_000).await;
-        let targets = [HealthTarget { label: "Weaviate", url }];
+        let targets = [HealthTarget {
+            label: "Weaviate",
+            url,
+        }];
         let result = migrate_health_step(
             &targets,
             std::time::Duration::from_millis(100),

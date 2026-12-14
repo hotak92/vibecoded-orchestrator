@@ -164,6 +164,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Subscription usage is back on the launcher's Home page.** The bars and reset countdowns per
+  provider had moved to Preferences only with the new Home layout; they show on Home again, above
+  the tool cards (Preferences keeps them too). A provider with several keys shows one set of bars
+  per key: the key in use with its current reading, the others with their last reading or "not
+  checked". On a machine without the model gateway Home looks as before.
+
 - **A manual `python install.py --update` stops a running vct-hub before it updates launcher.db.**
   The update's service-endpoint step applies launcher.db migrations (055 renames the local model
   service), and the old hub must not keep reading the changed database until step 8 starts the new

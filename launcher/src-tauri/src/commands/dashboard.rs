@@ -47,8 +47,8 @@ async fn save_config(config: &OrchestratorConfig) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await.ok();
     }
-    let json = serde_json::to_string_pretty(config)
-        .map_err(|e| format!("Serialize config: {}", e))?;
+    let json =
+        serde_json::to_string_pretty(config).map_err(|e| format!("Serialize config: {}", e))?;
     tokio::fs::write(&path, json)
         .await
         .map_err(|e| format!("Write config: {}", e))?;
@@ -80,12 +80,12 @@ async fn save_config(config: &OrchestratorConfig) -> Result<(), String> {
 /// "RL-scored retrieval").
 pub(crate) fn tier_required_message(min_tier: &str, feature: &str) -> String {
     let tier_label = match min_tier {
-        "free" => "any",  // shouldn't happen, but defensive
+        "free" => "any", // shouldn't happen, but defensive
         "pro" => "Pro",
         "mao" => "MAO",
         "enterprise" => "Enterprise",
         "admin" => "Admin",
-        other => other,  // forward-compat: unknown tier → use literal
+        other => other, // forward-compat: unknown tier → use literal
     };
     format!("{feature} requires a {tier_label} or higher tier license.")
 }
@@ -210,7 +210,10 @@ pub(crate) async fn rl_scoring_global_default(db: &Db) -> bool {
 }
 
 /// [`rl_scoring_global_default`] with the bundled-weights default injected.
-pub(crate) fn rl_scoring_global_default_with(db: &Db, rl_default_on: impl FnOnce() -> bool) -> bool {
+pub(crate) fn rl_scoring_global_default_with(
+    db: &Db,
+    rl_default_on: impl FnOnce() -> bool,
+) -> bool {
     use vct_launcher_core::db::settings::RL_RERANKER_MODULE_ID;
     match db.module_global_enabled(RL_RERANKER_MODULE_ID) {
         Ok(Some(on)) => on,
@@ -267,7 +270,11 @@ pub async fn get_orchestrator_config(db: State<'_, Db>) -> Result<OrchestratorCo
 /// Tier gating reads the cached license tier (`tier_cache`) — see
 /// `current_tier_slug` for the P0-5 rationale.
 #[command]
-pub async fn update_orchestrator_setting(key: String, value: String, db: State<'_, Db>) -> Result<OrchestratorConfig, String> {
+pub async fn update_orchestrator_setting(
+    key: String,
+    value: String,
+    db: State<'_, Db>,
+) -> Result<OrchestratorConfig, String> {
     let tier = current_tier_slug(&db);
     update_orchestrator_setting_inner(key, value, &tier, &db).await
 }
@@ -359,20 +366,30 @@ pub fn get_mcp_servers() -> Vec<McpServerConfig> {
 /// the disabled server (the original bug). Mirrors the pattern in
 /// `add_custom_mcp_server` / `remove_mcp_server`.
 #[command]
-pub async fn toggle_mcp_server(mcp_id: String, enabled: bool, db: State<'_, Db>) -> Result<Vec<McpServerConfig>, String> {
+pub async fn toggle_mcp_server(
+    mcp_id: String,
+    enabled: bool,
+    db: State<'_, Db>,
+) -> Result<Vec<McpServerConfig>, String> {
     let tier = current_tier_slug(&db);
     toggle_mcp_server_inner(mcp_id, enabled, &tier).await
 }
 
 /// Testable core of `toggle_mcp_server` — takes the resolved tier slug
 /// so unit tests don't need a managed `State<Db>`.
-async fn toggle_mcp_server_inner(mcp_id: String, enabled: bool, tier: &str) -> Result<Vec<McpServerConfig>, String> {
+async fn toggle_mcp_server_inner(
+    mcp_id: String,
+    enabled: bool,
+    tier: &str,
+) -> Result<Vec<McpServerConfig>, String> {
     let mut config = load_config();
     // Cloned up front: composing the canonical bundled entry below needs
     // the install path while `server` mutably borrows `config`.
     let install_path = config.install_path.clone();
 
-    let server = config.mcp_servers.iter_mut()
+    let server = config
+        .mcp_servers
+        .iter_mut()
         .find(|s| s.id == mcp_id)
         .ok_or_else(|| format!("MCP server '{}' not found", mcp_id))?;
 
@@ -458,11 +475,15 @@ pub async fn update_mcp_setting(
 ) -> Result<McpServerConfig, String> {
     let mut config = load_config();
 
-    let server = config.mcp_servers.iter_mut()
+    let server = config
+        .mcp_servers
+        .iter_mut()
         .find(|s| s.id == mcp_id)
         .ok_or_else(|| format!("MCP server '{}' not found", mcp_id))?;
 
-    let setting = server.settings.get_mut(&setting_key)
+    let setting = server
+        .settings
+        .get_mut(&setting_key)
         .ok_or_else(|| format!("Setting '{}' not found on MCP '{}'", setting_key, mcp_id))?;
 
     if !setting.editable {
@@ -474,7 +495,11 @@ pub async fn update_mcp_setting(
     // keychain and the launcher config untouched. A Secret-typed setting is
     // never exported (see `mcp_env_block`), so its value is irrelevant here.
     let is_secret = setting.setting_type == McpSettingType::Secret;
-    setting.value = if is_secret { String::new() } else { setting_value.clone() };
+    setting.value = if is_secret {
+        String::new()
+    } else {
+        setting_value.clone()
+    };
     let updated = server.clone();
     apply_mcp_to_claude_settings(&config).await?;
 
@@ -517,7 +542,9 @@ pub async fn update_mcp_setting(
 /// 3. Re-applies the legacy env injection into the orchestrator's
 ///    `.claude/settings.json` for backward compat with the dashboard.
 #[command]
-pub async fn add_custom_mcp_server(server: McpServerConfig) -> Result<Vec<McpServerConfig>, String> {
+pub async fn add_custom_mcp_server(
+    server: McpServerConfig,
+) -> Result<Vec<McpServerConfig>, String> {
     let mut config = load_config();
 
     // Check for duplicate ID
@@ -578,7 +605,10 @@ pub async fn remove_mcp_server(mcp_id: String) -> Result<Vec<McpServerConfig>, S
     // forbids). Protecting EVERY bundled MCP steers the user to disable
     // (enabled=false, survives updates) rather than remove.
     if vct_launcher_core::db::project_mcp_servers::is_bundled_mcp(&mcp_id) {
-        return Err(format!("Cannot remove built-in MCP server '{}'. Disable it instead.", mcp_id));
+        return Err(format!(
+            "Cannot remove built-in MCP server '{}'. Disable it instead.",
+            mcp_id
+        ));
     }
 
     config.mcp_servers.retain(|s| s.id != mcp_id);
@@ -640,8 +670,8 @@ pub fn migrate_plaintext_mcp_secrets_to_keychain(
         return Ok(report);
     }
 
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|e| format!("read {}: {}", path.display(), e))?;
+    let raw =
+        std::fs::read_to_string(&path).map_err(|e| format!("read {}: {}", path.display(), e))?;
     let mut config: OrchestratorConfig = match serde_json::from_str(&raw) {
         Ok(c) => c,
         Err(e) => {
@@ -680,17 +710,18 @@ pub fn migrate_plaintext_mcp_secrets_to_keychain(
                     // their secret; they can re-set it through the GUI once
                     // the keychain backend comes back. We do NOT flip the
                     // flag in this case so a future boot retries.
-                    report.skipped_keys.push(format!("{}/{}: {}", server.id, key, e));
+                    report
+                        .skipped_keys
+                        .push(format!("{}/{}: {}", server.id, key, e));
                 }
             }
         }
     }
 
     if config_dirty {
-        let json = serde_json::to_string_pretty(&config)
-            .map_err(|e| format!("serialize: {}", e))?;
-        std::fs::write(&path, json)
-            .map_err(|e| format!("write {}: {}", path.display(), e))?;
+        let json =
+            serde_json::to_string_pretty(&config).map_err(|e| format!("serialize: {}", e))?;
+        std::fs::write(&path, json).map_err(|e| format!("write {}: {}", path.display(), e))?;
     }
 
     // Only flip the flag if EVERY found secret was migrated successfully.
@@ -930,11 +961,7 @@ mod tests {
         std::fs::create_dir_all(state_dir).unwrap();
         let config = OrchestratorConfig::default();
         let path = state_dir.join("orchestrator.json");
-        std::fs::write(
-            &path,
-            serde_json::to_string_pretty(&config).unwrap(),
-        )
-        .unwrap();
+        std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
         path
     }
 
@@ -1019,7 +1046,10 @@ mod tests {
             "Multi-agent orchestration requires a MAO or higher tier license."
         );
         // Critical sanity: no Pro upsell language leaked into a MAO-gated copy.
-        assert!(!msg.contains("Pro"), "MAO-gated message must not mention Pro: {msg}");
+        assert!(
+            !msg.contains("Pro"),
+            "MAO-gated message must not mention Pro: {msg}"
+        );
     }
 
     /// Regression guard: the bug this helper fixes was MAO users seeing
@@ -1108,9 +1138,11 @@ mod tests {
     #[test]
     fn current_tier_slug_reads_tier_cache() {
         let db = Db::open_in_memory().expect("in-memory db");
-        db.set_tier_cache("pro", &serde_json::json!({}), None).unwrap();
+        db.set_tier_cache("pro", &serde_json::json!({}), None)
+            .unwrap();
         assert_eq!(current_tier_slug(&db), "pro");
-        db.set_tier_cache("admin", &serde_json::json!({}), None).unwrap();
+        db.set_tier_cache("admin", &serde_json::json!({}), None)
+            .unwrap();
         assert_eq!(current_tier_slug(&db), "admin");
     }
 
@@ -1148,11 +1180,14 @@ mod tests {
     #[test]
     fn require_tier_reads_the_tier_cache_row() {
         let db = Db::open_in_memory().expect("in-memory db");
-        db.set_tier_cache("free", &serde_json::json!({}), None).unwrap();
+        db.set_tier_cache("free", &serde_json::json!({}), None)
+            .unwrap();
         assert!(require_tier(&db, "pro", "Team coordination").is_err());
-        db.set_tier_cache("pro", &serde_json::json!({}), None).unwrap();
+        db.set_tier_cache("pro", &serde_json::json!({}), None)
+            .unwrap();
         assert!(require_tier(&db, "pro", "Team coordination").is_ok());
-        db.set_tier_cache("admin", &serde_json::json!({}), None).unwrap();
+        db.set_tier_cache("admin", &serde_json::json!({}), None)
+            .unwrap();
         assert!(require_tier(&db, "pro", "Team coordination").is_ok());
     }
 
@@ -1198,7 +1233,8 @@ mod tests {
                         "env": {}
                     }
                 }
-            })).unwrap(),
+            }))
+            .unwrap(),
         )
         .unwrap();
 
@@ -1232,7 +1268,7 @@ mod tests {
     /// v0.2.73) so Claude Code can actually spawn it.
     ///
     /// (v0.2.5: previously used `code-embed`. v0.2.11: was `ollama`. v0.2.101:
-/// now uses `weaviate-kg` — the last venv-python-backed bundled default.
+    /// now uses `weaviate-kg` — the last venv-python-backed bundled default.
     /// Exercise the toggle-on path by first flipping `weaviate-kg` off in the
     /// seeded config and then toggling it back on.)
     ///
@@ -1369,12 +1405,28 @@ mod tests {
         std::fs::write(&settings, broken).unwrap();
         let cfg_before = std::fs::read_to_string(&cfg_path).unwrap();
 
-        let res = rt().block_on(toggle_mcp_server_inner("weaviate-kg".to_string(), false, "free"));
+        let res = rt().block_on(toggle_mcp_server_inner(
+            "weaviate-kg".to_string(),
+            false,
+            "free",
+        ));
 
         let msg = res.expect_err("the refused settings write must fail the toggle");
-        assert!(msg.contains("NOT updated"), "the refusal names the file: {}", msg);
-        assert_eq!(std::fs::read_to_string(&settings).unwrap(), broken, "byte-identical");
-        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), cfg_before, "config untouched");
+        assert!(
+            msg.contains("NOT updated"),
+            "the refusal names the file: {}",
+            msg
+        );
+        assert_eq!(
+            std::fs::read_to_string(&settings).unwrap(),
+            broken,
+            "byte-identical"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&cfg_path).unwrap(),
+            cfg_before,
+            "config untouched"
+        );
         assert_eq!(
             std::fs::read_to_string(&claude_json).unwrap(),
             claude_json_before,
@@ -1400,10 +1452,15 @@ mod tests {
         let mut config = OrchestratorConfig::default();
         config.install_path = install_dir.display().to_string();
 
-        rt().block_on(apply_mcp_to_claude_settings(&config)).expect("JSONC is editable");
+        rt().block_on(apply_mcp_to_claude_settings(&config))
+            .expect("JSONC is editable");
 
         let after = std::fs::read_to_string(&settings_path).unwrap();
-        assert!(after.contains("// hand-kept"), "comments survive: {}", after);
+        assert!(
+            after.contains("// hand-kept"),
+            "comments survive: {}",
+            after
+        );
         assert!(after.contains("\"PRE_EXISTING\": \"keep\""), "{}", after);
     }
 
@@ -1430,22 +1487,39 @@ mod tests {
             min_tier: OrchestratorTier::Free,
             port: None,
             configurable: true,
-            settings: settings.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            settings: settings
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
         };
         let mut config = OrchestratorConfig::default();
         config.mcp_servers = vec![
-            server("on", true, vec![
-                ("Z_KEY", setting("z", McpSettingType::Text)),
-                ("A_KEY", setting("a", McpSettingType::Text)),
-                ("A_SECRET", setting("s", McpSettingType::Secret)),
-                ("KG_COLLECTION", setting("KnowledgeGraph", McpSettingType::Text)),
-            ]),
-            server("off", false, vec![("OFF_KEY", setting("o", McpSettingType::Text))]),
+            server(
+                "on",
+                true,
+                vec![
+                    ("Z_KEY", setting("z", McpSettingType::Text)),
+                    ("A_KEY", setting("a", McpSettingType::Text)),
+                    ("A_SECRET", setting("s", McpSettingType::Secret)),
+                    (
+                        "KG_COLLECTION",
+                        setting("KnowledgeGraph", McpSettingType::Text),
+                    ),
+                ],
+            ),
+            server(
+                "off",
+                false,
+                vec![("OFF_KEY", setting("o", McpSettingType::Text))],
+            ),
         ];
         let (set, owned) = mcp_env_block(&config);
         assert_eq!(
             set,
-            vec![("A_KEY".to_string(), "a".to_string()), ("Z_KEY".to_string(), "z".to_string())]
+            vec![
+                ("A_KEY".to_string(), "a".to_string()),
+                ("Z_KEY".to_string(), "z".to_string())
+            ]
         );
         assert_eq!(owned, vec!["A_KEY", "OFF_KEY", "Z_KEY"]);
     }
@@ -1612,11 +1686,7 @@ mod tests {
         let claude_dir = install_dir.join(".claude");
         std::fs::create_dir_all(&claude_dir).unwrap();
         let settings_path = claude_dir.join("settings.json");
-        std::fs::write(
-            &settings_path,
-            r#"{"env": {"PRE_EXISTING": "keep"}}"#,
-        )
-        .unwrap();
+        std::fs::write(&settings_path, r#"{"env": {"PRE_EXISTING": "keep"}}"#).unwrap();
 
         let mut config = OrchestratorConfig::default();
         config.install_path = install_dir.display().to_string();
@@ -1701,7 +1771,11 @@ mod tests {
         ] {
             std::fs::write(&settings_path, original).unwrap();
             let res = rt().block_on(apply_mcp_to_claude_settings(&config));
-            assert!(res.is_err(), "an unreadable settings.json must be refused: {:?}", res);
+            assert!(
+                res.is_err(),
+                "an unreadable settings.json must be refused: {:?}",
+                res
+            );
             assert_eq!(
                 std::fs::read_to_string(&settings_path).unwrap(),
                 original,
@@ -1711,7 +1785,8 @@ mod tests {
 
         // Leave-alone's counterpart: a readable file is still written.
         std::fs::write(&settings_path, r#"{"hooks": {"Stop": []}, "env": {}}"#).unwrap();
-        rt().block_on(apply_mcp_to_claude_settings(&config)).expect("readable file writes");
+        rt().block_on(apply_mcp_to_claude_settings(&config))
+            .expect("readable file writes");
         let parsed: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&settings_path).unwrap()).unwrap();
         assert_eq!(parsed["hooks"], serde_json::json!({"Stop": []}));
@@ -1801,10 +1876,7 @@ mod tests {
 
         // Seed orchestrator.json with a plaintext Secret value (the
         // pre-fix bad state). Use a unique canary.
-        let canary = format!(
-            "migration-canary-{}",
-            uuid::Uuid::new_v4().simple()
-        );
+        let canary = format!("migration-canary-{}", uuid::Uuid::new_v4().simple());
         // Build a config with a synthetic MCP carrying a plaintext Secret.
         let mut config = OrchestratorConfig::default();
         let mut secret_settings = HashMap::new();
@@ -1842,19 +1914,16 @@ mod tests {
 
         // Run #1: should migrate.
         let report = migrate_plaintext_mcp_secrets_to_keychain(&db).unwrap();
+        assert!(!report.already_done, "first run should not be already_done");
         assert!(
-            !report.already_done,
-            "first run should not be already_done"
-        );
-        assert!(
-            report.migrated_keys.iter().any(|k| k == "legacy-mcp/LEGACY_PAT"),
+            report
+                .migrated_keys
+                .iter()
+                .any(|k| k == "legacy-mcp/LEGACY_PAT"),
             "expected legacy-mcp/LEGACY_PAT migrated, got: {:?}",
             report.migrated_keys
         );
-        assert!(
-            report.flag_set,
-            "flag should flip after a clean migration"
-        );
+        assert!(report.flag_set, "flag should flip after a clean migration");
 
         // JSON cleared.
         let after = std::fs::read_to_string(&path).unwrap();
@@ -1898,11 +1967,7 @@ mod tests {
     /// the ONE shared predicate in
     /// `secrets::for_tests::is_keychain_unavailable_err` (same helper
     /// as `commands::secrets_cmd`'s tests).
-    fn cleanup_keychain_delete(
-        scope: crate::secrets::SecretScope,
-        module_id: &str,
-        key: &str,
-    ) {
+    fn cleanup_keychain_delete(scope: crate::secrets::SecretScope, module_id: &str, key: &str) {
         if let Err(e) = crate::secrets::delete(scope, module_id, key) {
             if crate::secrets::for_tests::is_keychain_unavailable_err(&e) {
                 eprintln!(
@@ -1939,7 +2004,11 @@ mod rl_scoring_default_tests {
     /// Drive an async resolver on a current-thread runtime ON THIS THREAD,
     /// so the per-thread bundled-model override applies.
     fn block<F: std::future::Future>(f: F) -> F::Output {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
     }
 
     /// v0.2.106 (owner 2026-11-12): no host-wide row reads as the
@@ -1950,9 +2019,15 @@ mod rl_scoring_default_tests {
         assert!(rl_scoring_global_default_with(&db, || true));
         assert!(!rl_scoring_global_default_with(&db, || false));
         set_rl_scoring_global_default(&db, false).unwrap();
-        assert!(!rl_scoring_global_default_with(&db, || true), "a host-wide off beats bundled");
+        assert!(
+            !rl_scoring_global_default_with(&db, || true),
+            "a host-wide off beats bundled"
+        );
         set_rl_scoring_global_default(&db, true).unwrap();
-        assert!(rl_scoring_global_default_with(&db, || false), "a host-wide on without weights");
+        assert!(
+            rl_scoring_global_default_with(&db, || false),
+            "a host-wide on without weights"
+        );
     }
 
     #[test]
@@ -1963,7 +2038,9 @@ mod rl_scoring_default_tests {
         assert!(!block(rl_scoring_global_default(&db)));
         let cfg = block(with_rl_scoring_default(&db, OrchestratorConfig::default()));
         assert!(!cfg.rl_retrieval_enabled);
-        assert!(!db.module_effective_enabled(&pid, RL_RERANKER_MODULE_ID).unwrap());
+        assert!(!db
+            .module_effective_enabled(&pid, RL_RERANKER_MODULE_ID)
+            .unwrap());
     }
 
     /// Writing the switch changes what the per-project resolver answers for a
@@ -1973,13 +2050,18 @@ mod rl_scoring_default_tests {
         let (db, pid) = db_with_project();
         set_rl_scoring_global_default(&db, true).unwrap();
         assert!(block(rl_scoring_global_default(&db)));
-        assert!(db.module_effective_enabled(&pid, RL_RERANKER_MODULE_ID).unwrap());
-        assert!(block(with_rl_scoring_default(&db, OrchestratorConfig::default())).rl_retrieval_enabled);
+        assert!(db
+            .module_effective_enabled(&pid, RL_RERANKER_MODULE_ID)
+            .unwrap());
+        assert!(
+            block(with_rl_scoring_default(&db, OrchestratorConfig::default())).rl_retrieval_enabled
+        );
 
         db.module_write_enabled_for_project(&pid, RL_RERANKER_MODULE_ID, Some(false))
             .unwrap();
         assert!(
-            !db.module_effective_enabled(&pid, RL_RERANKER_MODULE_ID).unwrap(),
+            !db.module_effective_enabled(&pid, RL_RERANKER_MODULE_ID)
+                .unwrap(),
             "an explicit per-project row beats the global default"
         );
 
@@ -1994,9 +2076,15 @@ mod rl_scoring_default_tests {
         let (db, pid) = db_with_project();
         let err = apply_rl_scoring_switch(&db, true, Some("locked")).unwrap_err();
         assert!(err.contains("locked"), "{err}");
-        assert_eq!(db.module_global_enabled(RL_RERANKER_MODULE_ID).unwrap(), None);
+        assert_eq!(
+            db.module_global_enabled(RL_RERANKER_MODULE_ID).unwrap(),
+            None
+        );
         apply_rl_scoring_switch(&db, false, Some("locked")).expect("off is always allowed");
-        assert_eq!(db.module_global_enabled(RL_RERANKER_MODULE_ID).unwrap(), Some(false));
+        assert_eq!(
+            db.module_global_enabled(RL_RERANKER_MODULE_ID).unwrap(),
+            Some(false)
+        );
         assert!(!db.rl_scoring_enabled_with_lock(&pid, None).unwrap());
     }
 
@@ -2007,28 +2095,50 @@ mod rl_scoring_default_tests {
     fn the_setting_arm_turns_on_and_off_with_the_lock_lifted() {
         let (_tmp, _g) = super::tests::setup_temp_env_for_sibling();
         let (db, pid) = db_with_project();
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        assert!(vct_launcher_core::rl_scoring_lock::rl_scoring_lock().is_none(), "ships unlocked");
-        assert!(!db.rl_scoring_enabled_for_project(&pid).unwrap(), "off until the user turns it on");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert!(
+            vct_launcher_core::rl_scoring_lock::rl_scoring_lock().is_none(),
+            "ships unlocked"
+        );
+        assert!(
+            !db.rl_scoring_enabled_for_project(&pid).unwrap(),
+            "off until the user turns it on"
+        );
 
         for tier in ["free", "pro", "mao"] {
             let cfg = rt
                 .block_on(update_orchestrator_setting_inner(
-                    "rl_retrieval_enabled".into(), "true".into(), tier, &db,
+                    "rl_retrieval_enabled".into(),
+                    "true".into(),
+                    tier,
+                    &db,
                 ))
                 .unwrap();
             assert!(cfg.rl_retrieval_enabled, "{tier}");
-            assert_eq!(db.module_global_enabled(RL_RERANKER_MODULE_ID).unwrap(), Some(true), "{tier}");
+            assert_eq!(
+                db.module_global_enabled(RL_RERANKER_MODULE_ID).unwrap(),
+                Some(true),
+                "{tier}"
+            );
         }
         assert!(db.rl_scoring_enabled_for_project(&pid).unwrap());
 
         let cfg = rt
             .block_on(update_orchestrator_setting_inner(
-                "rl_retrieval_enabled".into(), "false".into(), "pro", &db,
+                "rl_retrieval_enabled".into(),
+                "false".into(),
+                "pro",
+                &db,
             ))
             .unwrap();
         assert!(!cfg.rl_retrieval_enabled);
-        assert_eq!(db.module_global_enabled(RL_RERANKER_MODULE_ID).unwrap(), Some(false));
+        assert_eq!(
+            db.module_global_enabled(RL_RERANKER_MODULE_ID).unwrap(),
+            Some(false)
+        );
         assert!(!db.rl_scoring_enabled_for_project(&pid).unwrap());
     }
 
@@ -2040,11 +2150,16 @@ mod rl_scoring_default_tests {
     fn an_unlicensed_install_can_enable_once_unlocked() {
         let (db, pid) = db_with_project();
         apply_rl_scoring_switch(&db, true, None).expect("no licence gate");
-        assert_eq!(db.module_global_enabled(RL_RERANKER_MODULE_ID).unwrap(), Some(true));
+        assert_eq!(
+            db.module_global_enabled(RL_RERANKER_MODULE_ID).unwrap(),
+            Some(true)
+        );
         assert!(db.rl_scoring_enabled_with_lock(&pid, None).unwrap());
         // ...and the shipped lock still wins over the stored row.
         assert!(apply_rl_scoring_switch(&db, true, Some("locked")).is_err());
-        assert!(!db.rl_scoring_enabled_with_lock(&pid, Some("locked")).unwrap());
+        assert!(!db
+            .rl_scoring_enabled_with_lock(&pid, Some("locked"))
+            .unwrap());
     }
 
     /// The free tier's flags carry no RL field at all any more.

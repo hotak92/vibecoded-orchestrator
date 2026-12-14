@@ -26,8 +26,8 @@ use tauri::{command, State};
 use crate::commands::dashboard::require_tier;
 use crate::db::Db;
 use crate::secrets::{self, SecretScope};
-use vct_launcher_core::secrets_file_store::Presence;
 use vct_launcher_core::process::CommandExt as _;
+use vct_launcher_core::secrets_file_store::Presence;
 
 const MODULE_ID: &str = "vct-coordination";
 
@@ -46,7 +46,7 @@ pub struct CoordinationConfig {
     pub project_id: String,
     pub installed: bool,
     pub enabled: bool,
-    pub supabase_url: Option<String>,      // URL is not a secret — we return it
+    pub supabase_url: Option<String>, // URL is not a secret — we return it
     /// Presence only, never a value — and TRI-state, not a boolean.
     ///
     /// A locked or erroring keychain used to collapse to `false` here,
@@ -100,7 +100,9 @@ pub async fn coordination_get_config(
     db: State<'_, Db>,
 ) -> Result<CoordinationConfig, String> {
     require_tier(&db, MIN_TIER, FEATURE)?;
-    let scope = SecretScope::PerProject { project_id: &project_id };
+    let scope = SecretScope::PerProject {
+        project_id: &project_id,
+    };
     let install_row = db.get_module_install(&project_id, MODULE_ID)?;
 
     // Settings
@@ -181,7 +183,9 @@ pub async fn coordination_set_config(
     db: State<'_, Db>,
 ) -> Result<CoordinationConfig, String> {
     require_tier(&db, MIN_TIER, FEATURE)?;
-    let scope = SecretScope::PerProject { project_id: &project_id };
+    let scope = SecretScope::PerProject {
+        project_id: &project_id,
+    };
 
     if let Some(url) = update.supabase_url.as_deref() {
         let re = regex::Regex::new(r"^https://[a-z0-9-]+\.supabase\.co$")
@@ -195,7 +199,9 @@ pub async fn coordination_set_config(
         // service_role keys are either sb_secret_* (new) or eyJ... JWTs (legacy)
         let ok = key.starts_with("sb_secret_") || key.starts_with("eyJ");
         if !ok || key.len() < 20 {
-            return Err("supabase_key looks malformed (expected sb_secret_* or eyJ... with len>=20)".into());
+            return Err(
+                "supabase_key looks malformed (expected sb_secret_* or eyJ... with len>=20)".into(),
+            );
         }
         secrets::set(scope, MODULE_ID, "SUPABASE_KEY", key)?;
     }
@@ -230,14 +236,23 @@ pub async fn coordination_set_config(
         )?;
     }
     if let Some(ch) = update.channels_enabled.as_ref() {
-        let allowed = ["messages", "decisions", "work_items", "activity", "bugs", "telegram"];
+        let allowed = [
+            "messages",
+            "decisions",
+            "work_items",
+            "activity",
+            "bugs",
+            "telegram",
+        ];
         for c in ch {
             if !allowed.contains(&c.as_str()) {
                 return Err(format!("unknown channel: {}", c));
             }
         }
         let arr = serde_json::Value::Array(
-            ch.iter().map(|s| serde_json::Value::String(s.clone())).collect(),
+            ch.iter()
+                .map(|s| serde_json::Value::String(s.clone()))
+                .collect(),
         );
         db.set_setting(&project_id, MODULE_ID, "CHANNEL_WATCH", &arr)?;
     }
@@ -286,11 +301,11 @@ pub async fn coordination_test_connection(
     db: State<'_, Db>,
 ) -> Result<ConnectionTestResult, String> {
     require_tier(&db, MIN_TIER, FEATURE)?;
-    let scope = SecretScope::PerProject { project_id: &project_id };
-    let url = secrets::get(scope, MODULE_ID, "SUPABASE_URL")?
-        .ok_or("SUPABASE_URL not set")?;
-    let key = secrets::get(scope, MODULE_ID, "SUPABASE_KEY")?
-        .ok_or("SUPABASE_KEY not set")?;
+    let scope = SecretScope::PerProject {
+        project_id: &project_id,
+    };
+    let url = secrets::get(scope, MODULE_ID, "SUPABASE_URL")?.ok_or("SUPABASE_URL not set")?;
+    let key = secrets::get(scope, MODULE_ID, "SUPABASE_KEY")?.ok_or("SUPABASE_KEY not set")?;
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
@@ -300,7 +315,10 @@ pub async fn coordination_test_connection(
 
     // 1. Reachability + auth: query team_members (small table, exists in v1 schema)
     let resp = client
-        .get(format!("{}/rest/v1/team_members?select=username&limit=1", url))
+        .get(format!(
+            "{}/rest/v1/team_members?select=username&limit=1",
+            url
+        ))
         .header("apikey", &key)
         .header("Authorization", format!("Bearer {}", key))
         .send()
@@ -329,7 +347,10 @@ pub async fn coordination_test_connection(
     let error = if !auth_ok {
         Some(format!("HTTP {}", status_code))
     } else if !schema_applied {
-        Some(format!("auth OK but schema not applied (got {})", status_code))
+        Some(format!(
+            "auth OK but schema not applied (got {})",
+            status_code
+        ))
     } else {
         None
     };
@@ -358,11 +379,11 @@ pub async fn coordination_apply_schema(
     let install = db
         .get_module_install(&project_id, MODULE_ID)?
         .ok_or("coordination module not installed for this project")?;
-    let scope = SecretScope::PerProject { project_id: &project_id };
-    let url = secrets::get(scope, MODULE_ID, "SUPABASE_URL")?
-        .ok_or("SUPABASE_URL not set")?;
-    let key = secrets::get(scope, MODULE_ID, "SUPABASE_KEY")?
-        .ok_or("SUPABASE_KEY not set")?;
+    let scope = SecretScope::PerProject {
+        project_id: &project_id,
+    };
+    let url = secrets::get(scope, MODULE_ID, "SUPABASE_URL")?.ok_or("SUPABASE_URL not set")?;
+    let key = secrets::get(scope, MODULE_ID, "SUPABASE_KEY")?.ok_or("SUPABASE_KEY not set")?;
 
     let python = if cfg!(target_os = "windows") {
         format!("{}\\.venv\\Scripts\\python.exe", install.install_path)
@@ -370,7 +391,8 @@ pub async fn coordination_apply_schema(
         format!("{}/.venv/bin/python", install.install_path)
     };
 
-    let output = tokio::process::Command::new(&python).silent()
+    let output = tokio::process::Command::new(&python)
+        .silent()
         .args(["setup.py", "--non-interactive"])
         .current_dir(&install.install_path)
         .env_clear()
@@ -431,7 +453,9 @@ pub async fn coordination_team_status(
     db: State<'_, Db>,
 ) -> Result<TeamStatus, String> {
     require_tier(&db, MIN_TIER, FEATURE)?;
-    let scope = SecretScope::PerProject { project_id: &project_id };
+    let scope = SecretScope::PerProject {
+        project_id: &project_id,
+    };
     let url = secrets::get(scope, MODULE_ID, "SUPABASE_URL")?.ok_or("SUPABASE_URL not set")?;
     let key = secrets::get(scope, MODULE_ID, "SUPABASE_KEY")?.ok_or("SUPABASE_KEY not set")?;
 
@@ -584,7 +608,9 @@ mod tests {
     #[test]
     fn errored_keychain_read_is_unknown_not_absent() {
         let _g = vct_launcher_core::secrets::for_tests::MockGuard::new();
-        let scope = SecretScope::PerProject { project_id: "coord-proj" };
+        let scope = SecretScope::PerProject {
+            project_id: "coord-proj",
+        };
 
         // ABSENT: the store answered, and the answer was "no such key".
         assert_eq!(

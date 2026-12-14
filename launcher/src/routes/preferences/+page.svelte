@@ -3833,7 +3833,7 @@
           <OllamaIdleUnload />
         </section>
         {:else if id === 'subscription-usage'}
-        <!-- Machine-wide usage, so it lives here rather than on Home. -->
+        <!-- Machine-wide usage. Also on Home again since 2026-12-14 (owner). -->
         <section class="pr-section">
           <SubscriptionUsageCard />
         </section>

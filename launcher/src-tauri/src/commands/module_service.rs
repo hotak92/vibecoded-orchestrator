@@ -377,7 +377,15 @@ pub async fn start_container_for_module_with_gpu_mode(
         }
     }
     let prepared = prepare_container_start(manifest, ctx, project, rl_port, gpu_mode, podman, db)?;
-    launch_prepared_start(manifest, ctx, project, rl_port, prepared, &SystemContainerCli).await
+    launch_prepared_start(
+        manifest,
+        ctx,
+        project,
+        rl_port,
+        prepared,
+        &SystemContainerCli,
+    )
+    .await
 }
 
 /// A per-project start that passed every check that can refuse it: the
@@ -437,12 +445,26 @@ pub(crate) fn prepare_container_start(
     // so a refused start — a required secret that did not resolve — leaves
     // the running container alone.
     let spawn = vct_launcher_core::services::container_runtime::spawn_args_for_project(
-        manifest, ctx, project, rl_port, &container_name, &image, &podman, gpu_mode, db,
+        manifest,
+        ctx,
+        project,
+        rl_port,
+        &container_name,
+        &image,
+        &podman,
+        gpu_mode,
+        db,
     )?;
     let claimed = vct_launcher_core::services::container_runtime::module_claim_for_start(
         db, manifest, ctx, project, rl_port,
     );
-    Ok(PreparedStart { podman, container_name, image, spawn, claimed })
+    Ok(PreparedStart {
+        podman,
+        container_name,
+        image,
+        spawn,
+        claimed,
+    })
 }
 
 /// The container CLI's fire-and-forget subcommands (`stop`, `rm`) — output
@@ -464,9 +486,11 @@ pub(crate) trait ContainerCli: Sync {
         name: &'a str,
         claimed: &'a vct_launcher_core::services::container_runtime::ModuleClaim,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(vct_launcher_core::services::container_runtime::clear_module_name_for_start(
-            program, name, claimed,
-        ))
+        Box::pin(
+            vct_launcher_core::services::container_runtime::clear_module_name_for_start(
+                program, name, claimed,
+            ),
+        )
     }
 
     /// Check-only twin of [`ContainerCli::clear_name_for_start`]: `Err` when
@@ -477,9 +501,11 @@ pub(crate) trait ContainerCli: Sync {
         name: &'a str,
         claimed: &'a vct_launcher_core::services::container_runtime::ModuleClaim,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(vct_launcher_core::services::container_runtime::check_module_name_for_start(
-            program, name, claimed,
-        ))
+        Box::pin(
+            vct_launcher_core::services::container_runtime::check_module_name_for_start(
+                program, name, claimed,
+            ),
+        )
     }
 }
 
@@ -541,7 +567,13 @@ async fn launch_prepared_start(
     prepared: PreparedStart,
     cli: &dyn ContainerCli,
 ) -> Result<String, String> {
-    let PreparedStart { podman, container_name, image, spawn, claimed } = prepared;
+    let PreparedStart {
+        podman,
+        container_name,
+        image,
+        spawn,
+        claimed,
+    } = prepared;
 
     // v0.2.47: pre-pull the variant-correct image with auth context
     // attached, so a cache-evicted host doesn't fall through to
@@ -573,7 +605,8 @@ async fn launch_prepared_start(
     // Idempotency: replace a prior container with the same name — but only
     // one this install may remove (v0.2.100 W4R-01, the one rule shared with
     // the hub's supervisor). Another install's container refuses the start.
-    cli.clear_name_for_start(&podman, &container_name, &claimed).await?;
+    cli.clear_name_for_start(&podman, &container_name, &claimed)
+        .await?;
 
     // mkdir -p every volume host path so podman doesn't fail on bind
     // mounts of nonexistent directories.
@@ -830,10 +863,8 @@ fn ensure_hub_bind_widened_for_module(module_id: &str) {
         crate::hub_status::probe(),
         crate::hub_status::HubStatus::Running { .. }
     );
-    let recorded_bind = std::fs::read_to_string(
-        vct_launcher_core::paths::vct_root_dir().join("hub.bind"),
-    )
-    .ok();
+    let recorded_bind =
+        std::fs::read_to_string(vct_launcher_core::paths::vct_root_dir().join("hub.bind")).ok();
 
     match widen_restart_action(env_value.as_deref(), hub_alive, recorded_bind.as_deref()) {
         WidenAction::LeaveAloneUserOptIn => {
@@ -964,7 +995,12 @@ pub async fn start_global_container_for_module(
     // returns the resolved `container_name`.
     let container_name = hub_proxy_global_module_start(module_id)
         .await
-        .map_err(|e| format!("hub-delegated global start for '{}' failed: {}", module_id, e))?;
+        .map_err(|e| {
+            format!(
+                "hub-delegated global start for '{}' failed: {}",
+                module_id, e
+            )
+        })?;
 
     // (3) Persist resolved container_name on the global install row so
     // subsequent resume sweeps short-circuit on the running-probe path.
@@ -1064,7 +1100,8 @@ pub(crate) async fn auto_migrate_per_project_to_global_with(
             Err(e) => {
                 tracing::error!(
                     "[auto_migrate] list_module_installs_with_status({}) failed: {}",
-                    status, e
+                    status,
+                    e
                 );
             }
         }
@@ -1093,7 +1130,8 @@ pub(crate) async fn auto_migrate_per_project_to_global_with(
             Err(e) => {
                 tracing::error!(
                     "[auto_migrate] get_global_module_install({}) failed: {}",
-                    module_id, e
+                    module_id,
+                    e
                 );
                 continue;
             }
@@ -1105,7 +1143,8 @@ pub(crate) async fn auto_migrate_per_project_to_global_with(
             Err(e) => {
                 tracing::error!(
                     "[auto_migrate] list_per_project_installs_for_module({}) failed: {}",
-                    module_id, e
+                    module_id,
+                    e
                 );
                 continue;
             }
@@ -1133,7 +1172,8 @@ pub(crate) async fn auto_migrate_per_project_to_global_with(
                     if let Err(e) = ops.stop_per_project(container_name).await {
                         tracing::error!(
                             "[auto_migrate] stop_container_for_project({}) failed: {}",
-                            container_name, e
+                            container_name,
+                            e
                         );
                     }
                 }
@@ -1156,13 +1196,17 @@ pub(crate) async fn auto_migrate_per_project_to_global_with(
                 if let Err(e) = db.delete_module_install(pid, &module_id) {
                     tracing::error!(
                         "[auto_migrate] delete_module_install({}, {}) failed: {}",
-                        pid, module_id, e
+                        pid,
+                        module_id,
+                        e
                     );
                 }
                 if let Err(e) = db.delete_module_port(pid, &module_id) {
                     tracing::error!(
                         "[auto_migrate] delete_module_port({}, {}) failed: {}",
-                        pid, module_id, e
+                        pid,
+                        module_id,
+                        e
                     );
                 }
             }
@@ -1180,7 +1224,8 @@ pub(crate) async fn auto_migrate_per_project_to_global_with(
             Err(e) => {
                 tracing::error!(
                     "[auto_migrate] insert_global_module_install({}) failed: {}",
-                    module_id, e
+                    module_id,
+                    e
                 );
                 continue;
             }
@@ -1201,22 +1246,22 @@ pub(crate) async fn auto_migrate_per_project_to_global_with(
 
         // Best-effort start. Failures are logged and surfaced via
         // last_error; the resume sweep will retry on next boot.
-        if matches!(
-            manifest.runtime.r#type.as_str(),
-            "container" | "service"
-        ) && manifest.install.method.runs_container_image()
+        if matches!(manifest.runtime.r#type.as_str(), "container" | "service")
+            && manifest.install.method.runs_container_image()
         {
             match ops.start_global(&manifest, db).await {
                 Ok(name) => {
                     tracing::info!(
                         "[auto_migrate] started global container {} for {}",
-                        name, module_id
+                        name,
+                        module_id
                     );
                 }
                 Err(e) => {
                     tracing::error!(
                         "[auto_migrate] start_global_container_after_install({}) failed: {}",
-                        module_id, e
+                        module_id,
+                        e
                     );
                     let _ = db.set_global_module_last_error(&module_id, Some(&e));
                 }
@@ -1299,9 +1344,7 @@ pub async fn reconcile_rl_port_to_bound(
     let module_id = &manifest.id;
 
     // Resolve the running container's name (manifest template + slug).
-    let name_template = manifest
-        .runtime
-        .resolve_container_name_template(module_id);
+    let name_template = manifest.runtime.resolve_container_name_template(module_id);
     let container_name = match resolve_container_name(&name_template, &project.slug) {
         Ok(n) => n,
         Err(e) => {
@@ -1309,7 +1352,9 @@ pub async fn reconcile_rl_port_to_bound(
                 "[module_service] port-reconcile: resolve_container_name({}/{}): {} — leaving alone",
                 project.id, module_id, e
             );
-            return PortReconcileOutcome::LeftAlone { reason: "container_name_unresolved" };
+            return PortReconcileOutcome::LeftAlone {
+                reason: "container_name_unresolved",
+            };
         }
     };
 
@@ -1317,8 +1362,7 @@ pub async fn reconcile_rl_port_to_bound(
     // container runtime (never restarts). An Err (no running container /
     // runtime absent) → leave-alone; Ok(Some/None) feeds the decision.
     let bound_result =
-        vct_launcher_core::services::container_runtime::read_bound_host_port(&container_name)
-            .await;
+        vct_launcher_core::services::container_runtime::read_bound_host_port(&container_name).await;
     reconcile_rl_port_with_bound(db, project, module_id, bound_result).await
 }
 
@@ -1344,17 +1388,19 @@ async fn reconcile_rl_port_with_bound(
             // "port gone" (option b conservative-on-doubt).
             tracing::error!(
                 "[module_service] port-reconcile: inspect {}/{} failed: {} — leaving alone",
-                project.id, module_id, e
+                project.id,
+                module_id,
+                e
             );
-            return PortReconcileOutcome::LeftAlone { reason: "introspection_error" };
+            return PortReconcileOutcome::LeftAlone {
+                reason: "introspection_error",
+            };
         }
     };
 
     let row_port = db.get_module_port(&project.id, module_id).unwrap_or(None);
     match decide_port_reconcile(row_port, bound) {
-        PortReconcileDecision::LeaveAlone { reason } => {
-            PortReconcileOutcome::LeftAlone { reason }
-        }
+        PortReconcileDecision::LeaveAlone { reason } => PortReconcileOutcome::LeftAlone { reason },
         PortReconcileDecision::AlreadyCurrent { port } => {
             PortReconcileOutcome::AlreadyCurrent { port }
         }
@@ -1373,14 +1419,22 @@ async fn reconcile_rl_port_with_bound(
                     "[module_service] port-reconcile: set_module_port({}/{}, {}): {} — leaving alone",
                     project.id, module_id, bound, e
                 );
-                return PortReconcileOutcome::LeftAlone { reason: "db_write_failed" };
+                return PortReconcileOutcome::LeftAlone {
+                    reason: "db_write_failed",
+                };
             }
             tracing::info!(
                 "[module_service] port-reconcile: {}/{} module_ports {:?} → {} (recorded live \
                  container bind; hub ProjectConfig now serves the correct RL port)",
-                project.id, module_id, row, bound
+                project.id,
+                module_id,
+                row,
+                bound
             );
-            PortReconcileOutcome::Updated { previous: row, bound }
+            PortReconcileOutcome::Updated {
+                previous: row,
+                bound,
+            }
         }
     }
 }
@@ -1393,8 +1447,8 @@ async fn reconcile_rl_port_with_bound(
 /// — the launcher's Cargo.toml gates rand to a minimal feature set and
 /// `thread_rng` isn't enabled.
 fn allocate_random_rl_port() -> u16 {
-    use rand::{Rng, SeedableRng};
     use rand::rngs::StdRng;
+    use rand::{Rng, SeedableRng};
     let mut rng = StdRng::from_os_rng();
     rng.random_range(RL_PORT_RANGE_LO..=RL_PORT_RANGE_HI)
 }
@@ -1412,7 +1466,8 @@ pub async fn stop_container_for_project(container_name: &str) -> Result<(), Stri
 
 /// `stop -t 10` then `rm` through `cli` (both idempotent; failures ignored).
 async fn stop_container_with(cli: &dyn ContainerCli, podman: &str, container_name: &str) {
-    cli.run_quiet(podman, &["stop", "-t", "10", container_name]).await;
+    cli.run_quiet(podman, &["stop", "-t", "10", container_name])
+        .await;
     cli.run_quiet(podman, &["rm", container_name]).await;
 }
 
@@ -1436,7 +1491,12 @@ async fn restart_container_with(
     let prepared = prepare_container_start(manifest, ctx, project, rl_port, gpu_mode, podman, db)?;
     // v0.2.100 (W4R-01): a name held by another install refuses BEFORE the
     // stop, so the refused restart leaves that container running.
-    cli.check_name_for_start(&prepared.podman, &prepared.container_name, &prepared.claimed).await?;
+    cli.check_name_for_start(
+        &prepared.podman,
+        &prepared.container_name,
+        &prepared.claimed,
+    )
+    .await?;
     stop_container_with(cli, &prepared.podman, container_name).await;
     launch_prepared_start(manifest, ctx, project, rl_port, prepared, cli).await
 }
@@ -1445,7 +1505,8 @@ async fn restart_container_with(
 /// when the container doesn't exist OR is in any non-running state.
 pub async fn is_container_running(container_name: &str) -> Result<bool, String> {
     let podman = detect_container_runtime().await?;
-    let output = Command::new(&podman).silent()
+    let output = Command::new(&podman)
+        .silent()
         .args(["inspect", "--format", "{{.State.Status}}", container_name])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1516,8 +1577,8 @@ pub async fn restart_module_container(
         .get_project(&project_id)?
         .ok_or_else(|| format!("project {} not found", project_id))?;
 
-    let manifest = crate::commands::modules::find_manifest_for_resume(&db, &module_id)
-        .ok_or_else(|| {
+    let manifest =
+        crate::commands::modules::find_manifest_for_resume(&db, &module_id).ok_or_else(|| {
             format!(
                 "manifest for {} not in catalog (cannot restart container)",
                 module_id
@@ -1801,7 +1862,9 @@ pub async fn check_weights_update(
 /// to None when the file is missing / malformed / has no `ACTIVE_EMBEDDING`
 /// line. The caller then defaults to `DEFAULT_EMBEDDING_SOURCE`.
 pub fn read_active_embedding_source(project: &ProjectRow) -> Option<String> {
-    let env_path = PathBuf::from(&project.folder_path).join(".claude").join("env");
+    let env_path = PathBuf::from(&project.folder_path)
+        .join(".claude")
+        .join("env");
     parse_active_embedding_from_env_file(&env_path)
 }
 
@@ -2026,10 +2089,8 @@ pub async fn apply_weights_update(
             // v0.2.61 (Option H B2): honor global scope — a global install
             // listens on GLOBAL_RL_PORT, not the (now-absent) per-project port.
             let rl_port = resolve_rl_port_for_project(&db, &project_id)?;
-            let container_path = container_weights_path(
-                &response.embedding_source,
-                &response.latest_version,
-            );
+            let container_path =
+                container_weights_path(&response.embedding_source, &response.latest_version);
             signal_rotate_weights(rl_port, &container_path, &project_id).await?;
             Ok(())
         }
@@ -2086,7 +2147,8 @@ impl FinetuneSentinel {
             tracing::error!(
                 "[module_service] could not write finetune sentinel {:?}: {} \
                  (hub may recreate the container mid-job)",
-                path, e
+                path,
+                e
             );
         }
         Self { path }
@@ -2127,7 +2189,10 @@ enum FtOutcome {
 ///     key; C-FE).
 ///   * `is_hard_error` — true when the task itself must return Err (rotate
 ///     failed AND the fine-tune didn't succeed → nothing usable happened).
-fn finetune_emit_decision(outcome: &FtOutcome, rotate_ok: bool) -> (&'static str, &'static str, bool) {
+fn finetune_emit_decision(
+    outcome: &FtOutcome,
+    rotate_ok: bool,
+) -> (&'static str, &'static str, bool) {
     match (outcome, rotate_ok) {
         // Trained successfully AND rotated in → the only genuine success.
         (FtOutcome::Done, true) => ("module://finetune-progress", "done", false),
@@ -2162,10 +2227,8 @@ async fn run_finetune_then_rotate_async(
     // v0.2.61 (Option H B2): honor global scope — a global install listens on
     // GLOBAL_RL_PORT, not the (now-absent) per-project port.
     let rl_port = resolve_rl_port_for_project(&db, &project_id)?;
-    let container_path = container_weights_path(
-        &response.embedding_source,
-        &response.latest_version,
-    );
+    let container_path =
+        container_weights_path(&response.embedding_source, &response.latest_version);
 
     // v0.2.61 (Option H B1): write the "finetune in flight" sentinel so the
     // hub's boot resume sweep does NOT recreate (podman rm -f) the global
@@ -2311,17 +2374,17 @@ async fn run_finetune_then_rotate_async(
                     Ok(s) => {
                         // Non-2xx from /finetune_status (e.g. fresh container
                         // 404s on an unknown job_id after a recreate).
-                        loop_outcome = Some(FtOutcome::Failed(format!(
-                            "finetune_status {}",
-                            s.status()
-                        )));
+                        loop_outcome =
+                            Some(FtOutcome::Failed(format!("finetune_status {}", s.status())));
                         break;
                     }
                     Err(e) => {
                         consecutive_conn_errors += 1;
                         tracing::error!(
                             "[module_service] finetune_status poll error ({}/{}): {}",
-                            consecutive_conn_errors, MAX_CONSECUTIVE_CONN_ERRORS, e
+                            consecutive_conn_errors,
+                            MAX_CONSECUTIVE_CONN_ERRORS,
+                            e
                         );
                         if consecutive_conn_errors >= MAX_CONSECUTIVE_CONN_ERRORS {
                             // The container is gone and isn't coming back on
@@ -2659,10 +2722,12 @@ pub async fn get_rl_dashboard_state(
 /// failure. 2s timeout matches the existing per-call timeouts in this
 /// file (see `signal_rotate_weights`, `apply_weights_update`, etc.).
 async fn probe_state_summary(port: u16) -> (Option<u32>, Option<bool>) {
-    let client = match vct_launcher_core::services::loopback_http::client(std::time::Duration::from_secs(2)) {
-        Ok(c) => c,
-        Err(_) => return (None, None),
-    };
+    let client =
+        match vct_launcher_core::services::loopback_http::client(std::time::Duration::from_secs(2))
+        {
+            Ok(c) => c,
+            Err(_) => return (None, None),
+        };
     let url = format!("http://127.0.0.1:{}/state_summary", port);
     let resp = match client.get(&url).send().await {
         Ok(r) if r.status().is_success() => r,
@@ -2733,7 +2798,9 @@ pub(crate) fn rl_event_counts_by_source(db: &Db, project_id: &str) -> Vec<RlSour
     };
     let mut by: std::collections::BTreeMap<String, RlSourceEventCount> = Default::default();
     for (src, event_type, n) in rows {
-        let key = src.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "unknown".to_string());
+        let key = src
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "unknown".to_string());
         let e = by.entry(key.clone()).or_insert_with(|| RlSourceEventCount {
             embedding_source: key,
             retrieval: 0,
@@ -2890,12 +2957,14 @@ where
             Some(c) => c,
             None => continue,
         };
-        let image_template = manifest.runtime.resolve_image_ref(container, &manifest.version);
-        if let Ok(image) =
-            vct_launcher_core::services::container_runtime::resolve_image_ref(
-                &image_template, &manifest, gpu_mode,
-            )
-        {
+        let image_template = manifest
+            .runtime
+            .resolve_image_ref(container, &manifest.version);
+        if let Ok(image) = vct_launcher_core::services::container_runtime::resolve_image_ref(
+            &image_template,
+            &manifest,
+            gpu_mode,
+        ) {
             expected_map.insert(cname.clone(), image);
         }
     }
@@ -2924,10 +2993,14 @@ where
     if report.reaped > 0 || report.errors > 0 {
         tracing::info!(
             "[module_service] V52-D.2 reaper: pass complete, reaped={} errors={}",
-            report.reaped, report.errors
+            report.reaped,
+            report.errors
         );
     }
-    vct_launcher_core::services::container_runtime::record_unlabelled_modules_off_runtime(report.unlabelled.clone()).await;
+    vct_launcher_core::services::container_runtime::record_unlabelled_modules_off_runtime(
+        report.unlabelled.clone(),
+    )
+    .await;
 }
 
 /// Test-friendly variant: same logic as `resume_containers_on_startup`
@@ -3000,8 +3073,7 @@ where
                 // a reconcile hiccup never blocks the sweep.
                 if let Some(ref pid) = project_id_opt {
                     if let Ok(Some(project)) = db.get_project(pid) {
-                        let _ =
-                            reconcile_rl_port_to_bound(db, &project, &manifest).await;
+                        let _ = reconcile_rl_port_to_bound(db, &project, &manifest).await;
                     }
                 }
                 continue;
@@ -3026,12 +3098,11 @@ where
                 // and can't be started, that returns a clear Err — logged
                 // + stamped to last_error below; the sweep does not crash
                 // and the per-project rows still get resumed.
-                if let Err(e) =
-                    start_global_container_for_module(&manifest, &module_id, db).await
-                {
+                if let Err(e) = start_global_container_for_module(&manifest, &module_id, db).await {
                     tracing::warn!(
                         "[module_service] resume: start_global_container_for_module({}): {}",
-                        module_id, e
+                        module_id,
+                        e
                     );
                     // Mirror NEW-3.C: surface to last_error so the GUI
                     // can render a clear failure state. Soft-fail.
@@ -3052,7 +3123,8 @@ where
                     Err(e) => {
                         tracing::warn!(
                             "[module_service] resume: get_project({}): {}",
-                            project_id, e
+                            project_id,
+                            e
                         );
                         continue;
                     }
@@ -3065,13 +3137,15 @@ where
                             Err(e) => {
                                 tracing::warn!(
                                     "[module_service] resume: ensure_rl_port({}): {}",
-                                    project_id, e
+                                    project_id,
+                                    e
                                 );
                                 continue;
                             }
                         };
                         let ctx = PlaceholderCtx::new(&module_id);
-                        match start_container_for_module(&manifest, &ctx, &project, rl_port, db).await
+                        match start_container_for_module(&manifest, &ctx, &project, rl_port, db)
+                            .await
                         {
                             Ok(resolved_name) => {
                                 // V52-D: when the manifest's template
@@ -3096,16 +3170,22 @@ where
                                     tracing::info!(
                                         "[module_service] resume: V52-D container_name drift \
                                          for {}/{}: DB='{}' → resolved='{}'; updating DB.",
-                                        project_id, module_id,
-                                        prior_container_name, resolved_name,
+                                        project_id,
+                                        module_id,
+                                        prior_container_name,
+                                        resolved_name,
                                     );
                                     if let Err(e) = db.set_module_container_name(
-                                        &project_id, &module_id, &resolved_name,
+                                        &project_id,
+                                        &module_id,
+                                        &resolved_name,
                                     ) {
                                         tracing::warn!(
                                             "[module_service] resume: V52-D \
                                              set_module_container_name({}, {}): {}",
-                                            project_id, module_id, e
+                                            project_id,
+                                            module_id,
+                                            e
                                         );
                                     }
                                 }
@@ -3113,9 +3193,7 @@ where
                                 // successful restart so the GUI no
                                 // longer renders an error state for a
                                 // healthy container.
-                                let _ = db.set_module_last_error(
-                                    &project_id, &module_id, None,
-                                );
+                                let _ = db.set_module_last_error(&project_id, &module_id, None);
                             }
                             Err(e) => {
                                 tracing::warn!(
@@ -3126,8 +3204,7 @@ where
                         }
                     }
                     None => {
-                        if let Err(e) =
-                            start_container_after_install(&manifest, &project, db).await
+                        if let Err(e) = start_container_after_install(&manifest, &project, db).await
                         {
                             tracing::warn!(
                                 "[module_service] resume: start_container_after_install({}, {}): {}",
@@ -3164,8 +3241,8 @@ where
             // network outage that wakes up multiple launchers
             // simultaneously doesn't hammer the edge function.
             let jitter = {
-                use rand::{Rng, SeedableRng};
                 use rand::rngs::StdRng;
+                use rand::{Rng, SeedableRng};
                 let mut rng = StdRng::from_os_rng();
                 rng.random_range(-300i64..=300)
             };
@@ -3273,7 +3350,8 @@ where
             Err(e) => {
                 tracing::warn!(
                     "[module_service] daily poll: check_weights_update({}): {}",
-                    project.id, e
+                    project.id,
+                    e
                 );
             }
         }
@@ -3340,8 +3418,7 @@ pub struct RetryReport {
 /// table (orchestrator-level — `module_settings.project_id` has a FK to
 /// `projects` so it can't carry orchestrator-wide keys). Default `true`
 /// per user directive 2026-06-01.
-pub const RETRY_SETTING_KEY: &str =
-    "auto_retry_failed_paid_module_installs_on_orchestrator_update";
+pub const RETRY_SETTING_KEY: &str = "auto_retry_failed_paid_module_installs_on_orchestrator_update";
 
 /// Read the boolean settings toggle that gates Trigger B. Defaults to
 /// `true` when the row is absent OR malformed (legitimate first-run
@@ -3362,9 +3439,7 @@ pub fn set_auto_retry_on_orchestrator_update(db: &Db, enabled: bool) -> Result<(
 
 /// Tauri command surface — read the toggle for the Settings page renderer.
 #[command]
-pub async fn get_auto_retry_failed_installs_setting(
-    db: State<'_, Db>,
-) -> Result<bool, String> {
+pub async fn get_auto_retry_failed_installs_setting(db: State<'_, Db>) -> Result<bool, String> {
     Ok(auto_retry_on_orchestrator_update_enabled(&db))
 }
 
@@ -3433,14 +3508,10 @@ pub async fn retry_failed_module_installs(
     // Snapshot the candidate rows up front so we don't re-query mid-loop
     // (each retry mutates module_installs.status; iterating live would
     // pick up rows we just patched).
-    let mut candidates: Vec<(String, String, Option<String>, String, Option<String>)> =
-        Vec::new();
+    let mut candidates: Vec<(String, String, Option<String>, String, Option<String>)> = Vec::new();
     // (project_id, module_id, container_name, prior_status, prior_error)
 
-    let collect = |status: &str| -> Result<
-        Vec<crate::db::models::ModuleInstallRow>,
-        String,
-    > {
+    let collect = |status: &str| -> Result<Vec<crate::db::models::ModuleInstallRow>, String> {
         db.list_module_installs_with_status(status)
     };
 
@@ -3477,7 +3548,8 @@ pub async fn retry_failed_module_installs(
                 tracing::warn!(
                     "[module_service] retry_failed_module_installs: \
                      list_module_installs_with_status({}) failed: {}",
-                    status, e
+                    status,
+                    e
                 );
             }
         }
@@ -3596,15 +3668,16 @@ pub async fn retry_failed_module_installs(
                 {
                     tracing::warn!(
                         "[module_service] retry self_heal: set_module_status({}, {}): {}",
-                        project_id, module_id, e
+                        project_id,
+                        module_id,
+                        e
                     );
                     new_status_str = prior_status.clone();
                 }
                 if container_name_opt.is_none() {
                     // Persist the resolved name so future probes can
                     // skip the resolve step.
-                    let _ =
-                        db.set_module_container_name(&project_id, &module_id, name);
+                    let _ = db.set_module_container_name(&project_id, &module_id, name);
                 }
                 let detail = serde_json::json!({
                     "project_id": project_id,
@@ -3737,8 +3810,6 @@ pub async fn retry_failed_module_installs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vct_launcher_core::services::container_runtime::build_podman_run_args;
-    use vct_launcher_core::services::container_runtime::SpawnArgs;
     use crate::db::models::ProjectHost;
     use crate::manifest::{
         Compatibility, ContainerInstallBlock, HealthCheck, InstallBlock, InstallMethod,
@@ -3746,6 +3817,8 @@ mod tests {
         VolumeMount,
     };
     use std::collections::HashMap;
+    use vct_launcher_core::services::container_runtime::build_podman_run_args;
+    use vct_launcher_core::services::container_runtime::SpawnArgs;
 
     /// R12-bis N4 wiring test (module_service spawn call-site): the
     /// `podman run` child's env is EXACTLY the ONE child-env table's
@@ -3761,7 +3834,24 @@ mod tests {
     /// omitting revert cannot hide behind "the key was absent anyway".
     #[test]
     fn container_run_child_env_is_exactly_the_child_env_table() {
-        let table_keys = ["PATH", "TEMP", "TMP", "TMPDIR", "USER", "LANG", "LC_ALL", "XDG_RUNTIME_DIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "COMSPEC"];
+        let table_keys = [
+            "PATH",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "USER",
+            "LANG",
+            "LC_ALL",
+            "XDG_RUNTIME_DIR",
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "SYSTEMROOT",
+            "COMSPEC",
+        ];
         let vars: Vec<(String, Option<String>)> = table_keys
             .iter()
             .map(|k| (k.to_string(), Some(format!("sentinel-{k}"))))
@@ -3770,8 +3860,10 @@ mod tests {
                 Some("leaky-decoy".to_string()),
             )))
             .collect();
-        let vars: Vec<(&str, Option<&str>)> =
-            vars.iter().map(|(k, v)| (k.as_str(), v.as_deref())).collect();
+        let vars: Vec<(&str, Option<&str>)> = vars
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_deref()))
+            .collect();
 
         vct_launcher_core::test_env::with_env_vars(&vars, || {
             // No secrets → the child env is exactly the table.
@@ -3839,7 +3931,11 @@ mod tests {
     /// user's real RL data dir (W6-KC R3, finding K1).
     const FIXTURE_RL_LOGS_HOST: &str = "{VCT_DATA}/retrieval_rl_data";
 
-    fn make_manifest(tag_from_version: bool, auto_restart: bool, logs_host: &str) -> ModuleManifest {
+    fn make_manifest(
+        tag_from_version: bool,
+        auto_restart: bool,
+        logs_host: &str,
+    ) -> ModuleManifest {
         let mut env_fixed = HashMap::new();
         env_fixed.insert("RL_SERVER_PORT".into(), "11438".into());
         env_fixed.insert("PYTHONUNBUFFERED".into(), "1".into());
@@ -3977,8 +4073,12 @@ mod tests {
             program: &'a str,
             name: &'a str,
             _claimed: &'a vct_launcher_core::services::container_runtime::ModuleClaim,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-            self.0.lock().unwrap().push(vec![program.into(), "clear-name".into(), name.into()]);
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
+        {
+            self.0
+                .lock()
+                .unwrap()
+                .push(vec![program.into(), "clear-name".into(), name.into()]);
             Box::pin(async { Ok(()) })
         }
 
@@ -3987,8 +4087,12 @@ mod tests {
             program: &'a str,
             name: &'a str,
             _claimed: &'a vct_launcher_core::services::container_runtime::ModuleClaim,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-            self.0.lock().unwrap().push(vec![program.into(), "check-name".into(), name.into()]);
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
+        {
+            self.0
+                .lock()
+                .unwrap()
+                .push(vec![program.into(), "check-name".into(), name.into()]);
             Box::pin(async { Ok(()) })
         }
     }
@@ -4002,21 +4106,39 @@ mod tests {
         let _state = vct_launcher_core::test_env::state_dir_guard_with(&[]);
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let manifest = make_manifest(true, true, PROD_RL_LOGS_HOST);
-        assert!(!manifest.runtime.volumes.is_empty(), "precondition: the manifest mounts something");
+        assert!(
+            !manifest.runtime.volumes.is_empty(),
+            "precondition: the manifest mounts something"
+        );
         let (db, pid) = open_db_with_resume_project();
         let mut project = make_project();
         project.id = pid.clone();
         project.slug = "rs-slug".into();
         let ctx = PlaceholderCtx::new(&manifest.id);
 
-        let unclaimed = prepare_container_start(&manifest, &ctx, &project, 11533, None, "podman".into(), &db).unwrap();
+        let unclaimed =
+            prepare_container_start(&manifest, &ctx, &project, 11533, None, "podman".into(), &db)
+                .unwrap();
         assert!(!unclaimed.claimed.claimed && unclaimed.claimed.recorded_mounts.is_empty());
 
-        db.insert_module_install("install-r18f06", &pid, &manifest.id, "0.1.0", "/tmp/r18f06").unwrap();
-        let prepared = prepare_container_start(&manifest, &ctx, &project, 11533, None, "podman".into(), &db).unwrap();
+        db.insert_module_install("install-r18f06", &pid, &manifest.id, "0.1.0", "/tmp/r18f06")
+            .unwrap();
+        let prepared =
+            prepare_container_start(&manifest, &ctx, &project, 11533, None, "podman".into(), &db)
+                .unwrap();
         assert!(prepared.claimed.claimed);
-        let dests: Vec<&str> = prepared.claimed.recorded_mounts.iter().map(|m| m.destination.as_str()).collect();
-        let want: Vec<&str> = manifest.runtime.volumes.iter().map(|v| v.container.as_str()).collect();
+        let dests: Vec<&str> = prepared
+            .claimed
+            .recorded_mounts
+            .iter()
+            .map(|m| m.destination.as_str())
+            .collect();
+        let want: Vec<&str> = manifest
+            .runtime
+            .volumes
+            .iter()
+            .map(|v| v.container.as_str())
+            .collect();
         assert_eq!(dests, want);
     }
 
@@ -4053,7 +4175,11 @@ mod tests {
         .unwrap_err();
 
         assert!(err.contains("RL_API_TOKEN"), "{err}");
-        assert!(cli.0.lock().unwrap().is_empty(), "calls: {:?}", cli.0.lock().unwrap());
+        assert!(
+            cli.0.lock().unwrap().is_empty(),
+            "calls: {:?}",
+            cli.0.lock().unwrap()
+        );
     }
 
     /// A CLI whose label check refuses the name (another install's
@@ -4077,18 +4203,34 @@ mod tests {
             _program: &'a str,
             name: &'a str,
             _claimed: &'a vct_launcher_core::services::container_runtime::ModuleClaim,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-            self.0.lock().unwrap().push(vec!["clear-name".into(), name.into()]);
-            Box::pin(async move { Err(format!("container '{name}' was created by another VCO install")) })
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
+        {
+            self.0
+                .lock()
+                .unwrap()
+                .push(vec!["clear-name".into(), name.into()]);
+            Box::pin(async move {
+                Err(format!(
+                    "container '{name}' was created by another VCO install"
+                ))
+            })
         }
         fn check_name_for_start<'a>(
             &'a self,
             _program: &'a str,
             name: &'a str,
             _claimed: &'a vct_launcher_core::services::container_runtime::ModuleClaim,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-            self.0.lock().unwrap().push(vec!["check-name".into(), name.into()]);
-            Box::pin(async move { Err(format!("container '{name}' was created by another VCO install")) })
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
+        {
+            self.0
+                .lock()
+                .unwrap()
+                .push(vec!["check-name".into(), name.into()]);
+            Box::pin(async move {
+                Err(format!(
+                    "container '{name}' was created by another VCO install"
+                ))
+            })
         }
     }
 
@@ -4120,15 +4262,21 @@ mod tests {
 
         assert!(err.contains("another VCO install"), "{err}");
         let calls = cli.0.lock().unwrap().clone();
-        assert_eq!(calls, vec![vec!["check-name".to_string(), "vct-rl-reranker-acme-corp".into()]]);
+        assert_eq!(
+            calls,
+            vec![vec![
+                "check-name".to_string(),
+                "vct-rl-reranker-acme-corp".into()
+            ]]
+        );
     }
 
     // ─── resolve_container_name ──────────────────────────────────────
 
     #[test]
     fn resolve_container_name_uses_project_slug() {
-        let got = resolve_container_name("vct-rl-reranker-{project_slug}", "acme-corp")
-            .expect("resolve");
+        let got =
+            resolve_container_name("vct-rl-reranker-{project_slug}", "acme-corp").expect("resolve");
         assert_eq!(got, "vct-rl-reranker-acme-corp");
     }
 
@@ -4251,18 +4399,22 @@ mod tests {
         let _g = vct_launcher_core::test_env::state_dir_guard();
         crate::db::Db::open()
             .unwrap()
-            .service_endpoint_seed_for_tests(&vct_launcher_core::db::service_endpoints::ServiceEndpointRow::new(
-                "local_models",
-                vct_launcher_core::db::service_endpoints::EndpointMode::VcoManaged,
-                "localhost",
-                21435,
-            ))
+            .service_endpoint_seed_for_tests(
+                &vct_launcher_core::db::service_endpoints::ServiceEndpointRow::new(
+                    "local_models",
+                    vct_launcher_core::db::service_endpoints::EndpointMode::VcoManaged,
+                    "localhost",
+                    21435,
+                ),
+            )
             .unwrap();
         let manifest = make_manifest(true, true, PROD_RL_LOGS_HOST);
         let project = make_project();
         let ctx = PlaceholderCtx::new(&manifest.id);
-        let args = build_podman_run_args(&manifest, &ctx, &project, 11533, "x", "img:tag", "podman", None)
-            .expect("build args");
+        let args = build_podman_run_args(
+            &manifest, &ctx, &project, 11533, "x", "img:tag", "podman", None,
+        )
+        .expect("build args");
 
         // env_fixed RL_SERVER_PORT=11438.
         assert!(
@@ -4284,8 +4436,10 @@ mod tests {
         let manifest = make_manifest(true, true, PROD_RL_LOGS_HOST);
         let project = make_project();
         let ctx = PlaceholderCtx::new(&manifest.id);
-        let args = build_podman_run_args(&manifest, &ctx, &project, 11533, "x", "img:tag", "podman", None)
-            .expect("build args");
+        let args = build_podman_run_args(
+            &manifest, &ctx, &project, 11533, "x", "img:tag", "podman", None,
+        )
+        .expect("build args");
 
         let state_vol = args
             .iter()
@@ -4319,9 +4473,10 @@ mod tests {
         // guard points at its scratch dir — the same resolution the real
         // resume path performs inside the fixture.
         let ctx = PlaceholderCtx::new(&manifest.id);
-        let args =
-            build_podman_run_args(&manifest, &ctx, &project, 11533, "x", "img:tag", "podman", None)
-                .expect("build args");
+        let args = build_podman_run_args(
+            &manifest, &ctx, &project, 11533, "x", "img:tag", "podman", None,
+        )
+        .expect("build args");
 
         let logs_vol = args
             .iter()
@@ -4349,9 +4504,10 @@ mod tests {
         let manifest = make_manifest(true, true, PROD_RL_LOGS_HOST);
         let project = make_project();
         let ctx = PlaceholderCtx::new(&manifest.id);
-        let args =
-            build_podman_run_args(&manifest, &ctx, &project, 11533, "x", "img:tag", "podman", None)
-                .expect("build args");
+        let args = build_podman_run_args(
+            &manifest, &ctx, &project, 11533, "x", "img:tag", "podman", None,
+        )
+        .expect("build args");
         assert!(args.iter().any(|a| a == "--restart=unless-stopped"));
     }
 
@@ -4360,9 +4516,10 @@ mod tests {
         let manifest = make_manifest(true, false, PROD_RL_LOGS_HOST);
         let project = make_project();
         let ctx = PlaceholderCtx::new(&manifest.id);
-        let args =
-            build_podman_run_args(&manifest, &ctx, &project, 11533, "x", "img:tag", "podman", None)
-                .expect("build args");
+        let args = build_podman_run_args(
+            &manifest, &ctx, &project, 11533, "x", "img:tag", "podman", None,
+        )
+        .expect("build args");
         assert!(!args.iter().any(|a| a.starts_with("--restart")));
     }
 
@@ -4372,9 +4529,10 @@ mod tests {
         manifest.runtime.r#type = "mcp_stdio".into();
         let project = make_project();
         let ctx = PlaceholderCtx::new(&manifest.id);
-        let err =
-            build_podman_run_args(&manifest, &ctx, &project, 11533, "x", "img:tag", "podman", None)
-                .expect_err("must reject non-container runtime");
+        let err = build_podman_run_args(
+            &manifest, &ctx, &project, 11533, "x", "img:tag", "podman", None,
+        )
+        .expect_err("must reject non-container runtime");
         assert!(err.contains("container"));
     }
 
@@ -4388,9 +4546,10 @@ mod tests {
         manifest.runtime.r#type = "service".into();
         let project = make_project();
         let ctx = PlaceholderCtx::new(&manifest.id);
-        let args =
-            build_podman_run_args(&manifest, &ctx, &project, 11533, "x", "img:tag", "podman", None)
-                .expect("service runtime must be accepted after NEW-3 widening");
+        let args = build_podman_run_args(
+            &manifest, &ctx, &project, 11533, "x", "img:tag", "podman", None,
+        )
+        .expect("service runtime must be accepted after NEW-3 widening");
         assert!(args.iter().any(|a| a == "--restart=unless-stopped"));
     }
 
@@ -4411,12 +4570,17 @@ mod tests {
         let ctx = PlaceholderCtx::new(&manifest.id);
 
         // Synthesize the name/image the way start_container_for_module will.
-        let name_template =
-            manifest.runtime.resolve_container_name_template(&manifest.id);
+        let name_template = manifest
+            .runtime
+            .resolve_container_name_template(&manifest.id);
         let container_name = resolve_container_name(&name_template, &project.slug)
             .expect("synthesized name must resolve");
         let image_template = manifest.runtime.resolve_image_ref(
-            manifest.install.container.as_ref().expect("container block present"),
+            manifest
+                .install
+                .container
+                .as_ref()
+                .expect("container block present"),
             &manifest.version,
         );
         let image = resolve_image_ref(&image_template, &manifest, None)
@@ -4424,16 +4588,26 @@ mod tests {
 
         // Must not panic/error — the "container_name_template missing" error
         // must no longer be reachable.
-        let args =
-            build_podman_run_args(&manifest, &ctx, &project, 11533, &container_name, &image, "podman", None)
-                .expect("build_podman_run_args must succeed with synthesized defaults");
+        let args = build_podman_run_args(
+            &manifest,
+            &ctx,
+            &project,
+            11533,
+            &container_name,
+            &image,
+            "podman",
+            None,
+        )
+        .expect("build_podman_run_args must succeed with synthesized defaults");
 
         // Synthesized container name: module id = "vct-rl-reranker" + project slug = "acme-corp"
         assert_eq!(container_name, "vct-rl-reranker-acme-corp");
         // Synthesized image: tag_from_version=true → image:version
         assert_eq!(image, "ghcr.io/hotak92/vct-rl-reranker:0.1.0");
-        assert!(args.iter().any(|a| a == "vct-rl-reranker-acme-corp"),
-            "container name must appear in podman args");
+        assert!(
+            args.iter().any(|a| a == "vct-rl-reranker-acme-corp"),
+            "container name must appear in podman args"
+        );
     }
 
     #[test]
@@ -4441,9 +4615,10 @@ mod tests {
         let manifest = make_manifest(true, true, PROD_RL_LOGS_HOST);
         let project = make_project();
         let ctx = PlaceholderCtx::new(&manifest.id);
-        let args =
-            build_podman_run_args(&manifest, &ctx, &project, 11533, "x", "img:tag", "podman", None)
-                .expect("build args");
+        let args = build_podman_run_args(
+            &manifest, &ctx, &project, 11533, "x", "img:tag", "podman", None,
+        )
+        .expect("build args");
         assert!(args
             .iter()
             .any(|a| a == "/data/logs/rl_events_acme-corp.jsonl"));
@@ -4467,15 +4642,28 @@ mod tests {
 
     #[test]
     fn finetune_choice_serde_round_trip() {
-        for choice in [FinetuneChoice::Now, FinetuneChoice::Later, FinetuneChoice::Skip] {
+        for choice in [
+            FinetuneChoice::Now,
+            FinetuneChoice::Later,
+            FinetuneChoice::Skip,
+        ] {
             let s = serde_json::to_string(&choice).expect("ser");
             let d: FinetuneChoice = serde_json::from_str(&s).expect("de");
             assert_eq!(d, choice);
         }
         // Wire-shape pin: snake_case via serde rename_all.
-        assert_eq!(serde_json::to_string(&FinetuneChoice::Now).unwrap(), "\"now\"");
-        assert_eq!(serde_json::to_string(&FinetuneChoice::Later).unwrap(), "\"later\"");
-        assert_eq!(serde_json::to_string(&FinetuneChoice::Skip).unwrap(), "\"skip\"");
+        assert_eq!(
+            serde_json::to_string(&FinetuneChoice::Now).unwrap(),
+            "\"now\""
+        );
+        assert_eq!(
+            serde_json::to_string(&FinetuneChoice::Later).unwrap(),
+            "\"later\""
+        );
+        assert_eq!(
+            serde_json::to_string(&FinetuneChoice::Skip).unwrap(),
+            "\"skip\""
+        );
     }
 
     // ─── weights_update_event_payload ─────────────────────────────────
@@ -4522,7 +4710,10 @@ mod tests {
     #[test]
     fn sanitize_path_component_rewrites_unsafe_chars() {
         assert_eq!(sanitize_path_component("qwen3"), "qwen3");
-        assert_eq!(sanitize_path_component("qwen3-2026-05-16"), "qwen3-2026-05-16");
+        assert_eq!(
+            sanitize_path_component("qwen3-2026-05-16"),
+            "qwen3-2026-05-16"
+        );
         assert_eq!(sanitize_path_component("a.b_c-d"), "a.b_c-d");
         assert_eq!(sanitize_path_component("evil/../path"), "evil_.._path");
         assert_eq!(sanitize_path_component("with space"), "with_space");
@@ -4563,10 +4754,14 @@ mod tests {
     fn rl_dashboard_state_state_summary_fields_wire_shape() {
         let s = RlDashboardState::empty();
         let v = serde_json::to_value(&s).expect("ser");
-        assert!(v.get("dynamic_types_count").is_some(),
-            "wire shape regression: missing dynamic_types_count");
-        assert!(v.get("d1_marker_present").is_some(),
-            "wire shape regression: missing d1_marker_present");
+        assert!(
+            v.get("dynamic_types_count").is_some(),
+            "wire shape regression: missing dynamic_types_count"
+        );
+        assert!(
+            v.get("d1_marker_present").is_some(),
+            "wire shape regression: missing d1_marker_present"
+        );
         assert!(v["dynamic_types_count"].is_null());
         assert!(v["d1_marker_present"].is_null());
         // Reverse: a JSON missing these fields still deserializes
@@ -4625,11 +4820,22 @@ mod tests {
     fn parse_active_embedding_reads_the_managed_block_and_the_override() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("env");
-        let block = "# vco-managed-begin\n# header\nexport ACTIVE_EMBEDDING=\"qwen3\"\n# vco-managed-end\n";
+        let block =
+            "# vco-managed-begin\n# header\nexport ACTIVE_EMBEDDING=\"qwen3\"\n# vco-managed-end\n";
         std::fs::write(&path, block).expect("write");
-        assert_eq!(parse_active_embedding_from_env_file(&path).as_deref(), Some("qwen3"));
-        std::fs::write(&path, format!("{block}\nexport ACTIVE_EMBEDDING='arctic'\n")).expect("write");
-        assert_eq!(parse_active_embedding_from_env_file(&path).as_deref(), Some("arctic"));
+        assert_eq!(
+            parse_active_embedding_from_env_file(&path).as_deref(),
+            Some("qwen3")
+        );
+        std::fs::write(
+            &path,
+            format!("{block}\nexport ACTIVE_EMBEDDING='arctic'\n"),
+        )
+        .expect("write");
+        assert_eq!(
+            parse_active_embedding_from_env_file(&path).as_deref(),
+            Some("arctic")
+        );
         // An empty last assignment leaves the shell with an empty value → None.
         std::fs::write(&path, format!("{block}ACTIVE_EMBEDDING=\n")).expect("write");
         assert!(parse_active_embedding_from_env_file(&path).is_none());
@@ -4639,7 +4845,8 @@ mod tests {
     fn parse_active_embedding_skips_comments() {
         let dir = std::env::temp_dir();
         let path = dir.join(format!("rl_env_test_comment_{}.env", std::process::id()));
-        std::fs::write(&path, "# ACTIVE_EMBEDDING=qwen3\nACTIVE_EMBEDDING=arctic\n").expect("write");
+        std::fs::write(&path, "# ACTIVE_EMBEDDING=qwen3\nACTIVE_EMBEDDING=arctic\n")
+            .expect("write");
         let got = parse_active_embedding_from_env_file(&path);
         // Should pick up the un-commented line, not the comment.
         assert_eq!(got.as_deref(), Some("arctic"));
@@ -4670,10 +4877,22 @@ mod tests {
         let (db, pid) = fixture_project_db();
         let now = 10 * RL_RECENT_WINDOW_MS;
         // 2 recent, 1 older than 24h.
-        for (i, ts) in [now - 1_000, now - 5_000, now - RL_RECENT_WINDOW_MS - 1].iter().enumerate() {
+        for (i, ts) in [now - 1_000, now - 5_000, now - RL_RECENT_WINDOW_MS - 1]
+            .iter()
+            .enumerate()
+        {
             db.insert_rl_event(
-                "retrieval", 3, *ts, Some(&pid), None, &format!("t{i}"),
-                None, None, None, None, "{}",
+                "retrieval",
+                3,
+                *ts,
+                Some(&pid),
+                None,
+                &format!("t{i}"),
+                None,
+                None,
+                None,
+                None,
+                "{}",
             )
             .unwrap();
         }
@@ -4684,8 +4903,20 @@ mod tests {
     #[test]
     fn rl_event_counts_is_scoped_to_the_project() {
         let (db, pid) = fixture_project_db();
-        db.insert_rl_event("retrieval", 3, 5, None, None, "free", None, None, None, None, "{}")
-            .unwrap();
+        db.insert_rl_event(
+            "retrieval",
+            3,
+            5,
+            None,
+            None,
+            "free",
+            None,
+            None,
+            None,
+            None,
+            "{}",
+        )
+        .unwrap();
         assert_eq!(rl_event_counts(&db, &pid, 10), (0, 0));
     }
 
@@ -4695,8 +4926,20 @@ mod tests {
     fn rl_event_counts_by_source_splits_qwen3_arctic_and_types() {
         let (db, pid) = fixture_project_db();
         let ins = |et: &str, src: Option<&str>, task: &str| {
-            db.insert_rl_event(et, 3, 1, Some(&pid), None, task, None, src, None, None, "{}")
-                .unwrap();
+            db.insert_rl_event(
+                et,
+                3,
+                1,
+                Some(&pid),
+                None,
+                task,
+                None,
+                src,
+                None,
+                None,
+                "{}",
+            )
+            .unwrap();
         };
         ins("retrieval", Some("qwen3"), "a");
         ins("retrieval", Some("arctic"), "a:arctic");
@@ -4704,13 +4947,46 @@ mod tests {
         ins("citation", Some("arctic"), "a-c:arctic");
         ins("retrieval", Some("arctic"), "b:arctic");
         ins("retrieval", None, "legacy");
-        db.insert_rl_event("retrieval", 3, 1, None, None, "other", None, Some("qwen3"), None, None, "{}")
-            .unwrap();
+        db.insert_rl_event(
+            "retrieval",
+            3,
+            1,
+            None,
+            None,
+            "other",
+            None,
+            Some("qwen3"),
+            None,
+            None,
+            "{}",
+        )
+        .unwrap();
         let got = rl_event_counts_by_source(&db, &pid);
-        let row = |src: &str| got.iter().find(|r| r.embedding_source == src).cloned().unwrap();
+        let row = |src: &str| {
+            got.iter()
+                .find(|r| r.embedding_source == src)
+                .cloned()
+                .unwrap()
+        };
         assert_eq!(got.len(), 3, "{got:?}");
-        assert_eq!(row("arctic"), RlSourceEventCount { embedding_source: "arctic".into(), retrieval: 2, citation: 1, total: 3 });
-        assert_eq!(row("qwen3"), RlSourceEventCount { embedding_source: "qwen3".into(), retrieval: 1, citation: 1, total: 2 });
+        assert_eq!(
+            row("arctic"),
+            RlSourceEventCount {
+                embedding_source: "arctic".into(),
+                retrieval: 2,
+                citation: 1,
+                total: 3
+            }
+        );
+        assert_eq!(
+            row("qwen3"),
+            RlSourceEventCount {
+                embedding_source: "qwen3".into(),
+                retrieval: 1,
+                citation: 1,
+                total: 2
+            }
+        );
         assert_eq!(row("unknown").total, 1);
         let v = serde_json::to_value(RlDashboardState::empty()).unwrap();
         assert_eq!(v["events_by_embedding_source"], serde_json::json!([]));
@@ -4813,10 +5089,7 @@ mod tests {
     /// (b) absent file / line falls back to "qwen3".
     #[test]
     fn read_active_embedding_source_returns_active_embedding_when_set() {
-        let tmp = std::env::temp_dir().join(format!(
-            "vct_l7_test_present_{}",
-            std::process::id()
-        ));
+        let tmp = std::env::temp_dir().join(format!("vct_l7_test_present_{}", std::process::id()));
         let claude_dir = tmp.join(".claude");
         std::fs::create_dir_all(&claude_dir).expect("mkdir .claude");
         std::fs::write(
@@ -4845,10 +5118,7 @@ mod tests {
     #[test]
     fn read_active_embedding_source_falls_back_to_default_when_missing() {
         // Pointing at a folder that doesn't have `.claude/env` at all.
-        let tmp = std::env::temp_dir().join(format!(
-            "vct_l7_test_missing_{}",
-            std::process::id()
-        ));
+        let tmp = std::env::temp_dir().join(format!("vct_l7_test_missing_{}", std::process::id()));
         std::fs::create_dir_all(&tmp).expect("mkdir");
 
         let project = ProjectRow {
@@ -4971,7 +5241,12 @@ mod tests {
                 .map(|a| a.port())
                 .expect("free loopback port");
             db.set_project_rl_port(&pid, port).expect("pin rl_port");
-            Self { db, pid, slug, _state: state }
+            Self {
+                db,
+                pid,
+                slug,
+                _state: state,
+            }
         }
 
         /// The container name the fixture manifest's template resolves to.
@@ -5203,13 +5478,19 @@ mod tests {
                 "vct-rl-reranker", // matches make_manifest's id
             );
         let resolved_name = resolved_template.replace("{project_slug}", &slug);
-        assert_eq!(resolved_name, fx.container_name(), "fixture name matches the template");
+        assert_eq!(
+            resolved_name,
+            fx.container_name(),
+            "fixture name matches the template"
+        );
         let observed = row_after.container_name.as_deref().unwrap_or("");
         assert!(
             observed == prepopulated || observed == resolved_name.as_str(),
             "container_name must be either the pre-populated value (no-podman regime) \
              or the V52-D-resolved value ({}); got '{}', row={:?}",
-            resolved_name, observed, row_after,
+            resolved_name,
+            observed,
+            row_after,
         );
     }
 
@@ -5245,7 +5526,10 @@ mod tests {
     #[test]
     fn v0252_d_resume_named_container_drift_persists_resolved_name() {
         let fx = RealPodmanResumeFixture::new();
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         rt.block_on(async {
             // Gate on a real podman + cached image. Skip cleanly on
             // headless CI.
@@ -5421,13 +5705,8 @@ mod tests {
             &format!("/tmp/{}", module_id),
         )
         .expect("insert");
-        db.set_module_status(
-            pid,
-            module_id,
-            ModuleStatus::Error,
-            Some(error.to_string()),
-        )
-        .expect("flip to error");
+        db.set_module_status(pid, module_id, ModuleStatus::Error, Some(error.to_string()))
+            .expect("flip to error");
     }
 
     /// v0.2.100 WP-01 (leave-alone): satisfied / unsatisfied, numerically.
@@ -5523,15 +5802,17 @@ mod tests {
         let reports = retry_failed_module_installs(Some(&pid_a), &db, None).await;
 
         // Exactly one report — project A's row only.
-        assert_eq!(reports.len(), 1, "scope must filter to A only: {:?}", reports);
+        assert_eq!(
+            reports.len(),
+            1,
+            "scope must filter to A only: {:?}",
+            reports
+        );
         assert_eq!(reports[0].project_id, pid_a);
         assert_eq!(reports[0].module_id, "module-a");
 
         // Project B's row must be unchanged + uninspected.
-        let row_b = db
-            .get_module_install(&pid_b, "module-b")
-            .unwrap()
-            .unwrap();
+        let row_b = db.get_module_install(&pid_b, "module-b").unwrap().unwrap();
         assert_eq!(row_b.status, ModuleStatus::Error);
         assert_eq!(row_b.last_error.as_deref(), Some("err B"));
     }
@@ -5563,8 +5844,7 @@ mod tests {
         let reports = retry_failed_module_installs(None, &db, None).await;
         assert_eq!(reports.len(), 2, "unscoped must visit both: {:?}", reports);
 
-        let mut module_ids: Vec<String> =
-            reports.iter().map(|r| r.module_id.clone()).collect();
+        let mut module_ids: Vec<String> = reports.iter().map(|r| r.module_id.clone()).collect();
         module_ids.sort();
         assert_eq!(module_ids, vec!["module-x", "module-y"]);
     }
@@ -5611,20 +5891,13 @@ mod tests {
         .unwrap();
 
         // Also seed a healthy `installed` row to confirm it's IGNORED.
-        db.insert_module_install(
-            "install-ok-1",
-            &pid,
-            "module-ok",
-            "0.1.0",
-            "/tmp/module-ok",
-        )
-        .unwrap();
+        db.insert_module_install("install-ok-1", &pid, "module-ok", "0.1.0", "/tmp/module-ok")
+            .unwrap();
         db.set_module_status(&pid, "module-ok", ModuleStatus::Installed, None)
             .unwrap();
 
         let reports = retry_failed_module_installs(Some(&pid), &db, None).await;
-        let module_ids: Vec<&str> =
-            reports.iter().map(|r| r.module_id.as_str()).collect();
+        let module_ids: Vec<&str> = reports.iter().map(|r| r.module_id.as_str()).collect();
         assert!(
             module_ids.contains(&"module-err"),
             "error row must be visited: {:?}",
@@ -5720,7 +5993,11 @@ mod tests {
             rocm: "{version}-rocm".into(),
         });
         let template = manifest.runtime.resolve_image_ref(
-            manifest.install.container.as_ref().expect("container block"),
+            manifest
+                .install
+                .container
+                .as_ref()
+                .expect("container block"),
             &manifest.version,
         );
         let image = resolve_image_ref(
@@ -5745,7 +6022,11 @@ mod tests {
             rocm: "{version}-rocm".into(),
         });
         let template = manifest.runtime.resolve_image_ref(
-            manifest.install.container.as_ref().expect("container block"),
+            manifest
+                .install
+                .container
+                .as_ref()
+                .expect("container block"),
             &manifest.version,
         );
         let image = resolve_image_ref(
@@ -5814,11 +6095,18 @@ mod tests {
 
     impl MigrationContainerOps for RecordingMigrationOps {
         async fn stop_per_project(&self, container_name: &str) -> Result<(), String> {
-            self.stopped.lock().unwrap().push(container_name.to_string());
+            self.stopped
+                .lock()
+                .unwrap()
+                .push(container_name.to_string());
             Ok(())
         }
 
-        async fn start_global(&self, manifest: &ModuleManifest, _db: &Db) -> Result<String, String> {
+        async fn start_global(
+            &self,
+            manifest: &ModuleManifest,
+            _db: &Db,
+        ) -> Result<String, String> {
             self.started.lock().unwrap().push(manifest.id.clone());
             Ok(format!("{}-recorded", manifest.id))
         }
@@ -5854,8 +6142,13 @@ mod tests {
                 "/per-project",
             )
             .expect("pp insert");
-            db.set_module_status(&project_id, "vct-rl-reranker", ModuleStatus::Installed, None)
-                .expect("set installed");
+            db.set_module_status(
+                &project_id,
+                "vct-rl-reranker",
+                ModuleStatus::Installed,
+                None,
+            )
+            .expect("set installed");
 
             // Resolver returns a manifest with scope=PerProject (default).
             let manifest = make_manifest(true, true, PROD_RL_LOGS_HOST);
@@ -5879,7 +6172,10 @@ mod tests {
                 .get_global_module_install("vct-rl-reranker")
                 .unwrap()
                 .is_none());
-            assert!(ops.started().is_empty(), "no-op migration must start nothing");
+            assert!(
+                ops.started().is_empty(),
+                "no-op migration must start nothing"
+            );
         });
     }
 
@@ -5892,14 +6188,8 @@ mod tests {
             let db = Db::open_in_memory().expect("DB");
             // Three projects, all with the per-project install row.
             for (id, slug) in [("p1", "p1-slug"), ("p2", "p2-slug"), ("p3", "p3-slug")] {
-                db.insert_project(
-                    id,
-                    "Test",
-                    &format!("/tmp/{}", id),
-                    ProjectHost::Base,
-                    slug,
-                )
-                .expect("insert project");
+                db.insert_project(id, "Test", &format!("/tmp/{}", id), ProjectHost::Base, slug)
+                    .expect("insert project");
                 db.insert_module_install(
                     &format!("install-{}", id),
                     id,
@@ -5914,7 +6204,8 @@ mod tests {
                 db.set_project_rl_port(id, 11738).expect("per-project port");
             }
             // Another module's port is not the migration's business.
-            db.set_module_port("p1", "other-module", 12001).expect("other port");
+            db.set_module_port("p1", "other-module", 12001)
+                .expect("other port");
 
             // Manifest now declares scope=global.
             let mut manifest = make_manifest(true, true, PROD_RL_LOGS_HOST);
@@ -5941,7 +6232,10 @@ mod tests {
             for id in ["p1", "p2", "p3"] {
                 assert_eq!(db.get_project_rl_port(id).unwrap(), None, "{id} port left");
             }
-            assert_eq!(db.get_module_port("p1", "other-module").unwrap(), Some(12001));
+            assert_eq!(
+                db.get_module_port("p1", "other-module").unwrap(),
+                Some(12001)
+            );
 
             // One global row created.
             let g_row = db
@@ -5965,14 +6259,8 @@ mod tests {
         rt.block_on(async {
             let db = Db::open_in_memory().expect("DB");
             let project_id = "p1".to_string();
-            db.insert_project(
-                &project_id,
-                "Test",
-                "/tmp/p1",
-                ProjectHost::Base,
-                "p1-slug",
-            )
-            .expect("insert project");
+            db.insert_project(&project_id, "Test", "/tmp/p1", ProjectHost::Base, "p1-slug")
+                .expect("insert project");
             db.insert_module_install(
                 "install-pp",
                 &project_id,
@@ -6051,12 +6339,12 @@ mod tests {
             auto_migrate_per_project_to_global_with(&db, |_| None, &ops).await;
 
             // Per-project row untouched.
-            let pp = db
-                .get_module_install(&pid, "unknown-mod")
-                .unwrap()
-                .unwrap();
+            let pp = db.get_module_install(&pid, "unknown-mod").unwrap().unwrap();
             assert!(pp.project_id.is_some(), "per-project row preserved");
-            assert!(db.get_global_module_install("unknown-mod").unwrap().is_none());
+            assert!(db
+                .get_global_module_install("unknown-mod")
+                .unwrap()
+                .is_none());
             assert!(ops.started().is_empty());
         });
     }
@@ -6074,7 +6362,8 @@ mod tests {
             .expect("insert project");
         // A STALE per-project port row exists (the pre-migration value) — the
         // resolver must IGNORE it for a global install and return GLOBAL_RL_PORT.
-        db.set_project_rl_port("p1", 11533).expect("set stale per-project port");
+        db.set_project_rl_port("p1", 11533)
+            .expect("set stale per-project port");
         // Global install row present.
         db.insert_global_module_install(
             "install-global",
@@ -6098,10 +6387,14 @@ mod tests {
         let db = Db::open_in_memory().expect("DB");
         db.insert_project("p1", "Test", "/tmp/p1", ProjectHost::Base, "p1-slug")
             .expect("insert project");
-        db.set_project_rl_port("p1", 11533).expect("set per-project port");
+        db.set_project_rl_port("p1", 11533)
+            .expect("set per-project port");
         // NO global row.
         let port = resolve_rl_port_for_project(&db, "p1").expect("resolve");
-        assert_eq!(port, 11533, "per-project install must use the allocated per-project port");
+        assert_eq!(
+            port, 11533,
+            "per-project install must use the allocated per-project port"
+        );
     }
 
     /// B2 regression: per-project install with NO allocated port errors clearly
@@ -6113,7 +6406,11 @@ mod tests {
             .expect("insert project");
         // No global row, no per-project port.
         let err = resolve_rl_port_for_project(&db, "p1").unwrap_err();
-        assert!(err.contains("no rl_port"), "clear error on missing port: {}", err);
+        assert!(
+            err.contains("no rl_port"),
+            "clear error on missing port: {}",
+            err
+        );
     }
 
     // ─── v0.2.61 (Option H B1): finetune emit-decision (the no-false-Done guarantee) ───
@@ -6160,16 +6457,19 @@ mod tests {
     /// guard against a future edit re-introducing the false-Done bug.
     #[test]
     fn v0261_finetune_no_outcome_other_than_done_emits_success() {
-        for outcome in [
-            FtOutcome::Failed("x".into()),
-            FtOutcome::Inconclusive,
-        ] {
+        for outcome in [FtOutcome::Failed("x".into()), FtOutcome::Inconclusive] {
             for rotate_ok in [true, false] {
                 let (event, state, _) = finetune_emit_decision(&outcome, rotate_ok);
-                assert_ne!(event, "module://finetune-progress",
-                    "{:?}/{} must NOT emit the success event", outcome, rotate_ok);
-                assert_ne!(state, "done",
-                    "{:?}/{} must NOT report state=done", outcome, rotate_ok);
+                assert_ne!(
+                    event, "module://finetune-progress",
+                    "{:?}/{} must NOT emit the success event",
+                    outcome, rotate_ok
+                );
+                assert_ne!(
+                    state, "done",
+                    "{:?}/{} must NOT report state=done",
+                    outcome, rotate_ok
+                );
             }
         }
     }
@@ -6197,20 +6497,25 @@ mod tests {
             event, "module://finetune-failed",
             "(Failed, rotate-Err) must emit finetune-failed (NOT a silent return Err)"
         );
-        assert_eq!(state, "failed", "(Failed, rotate-Err) state must be 'failed'");
+        assert_eq!(
+            state, "failed",
+            "(Failed, rotate-Err) state must be 'failed'"
+        );
         assert!(
             is_hard_error,
             "(Failed, rotate-Err) must be a hard error — the task returns Err AFTER emitting"
         );
 
         // Fine-tune inconclusive AND rotate failed → EMIT finetune-failed, is_hard_error.
-        let (event, state, is_hard_error) =
-            finetune_emit_decision(&FtOutcome::Inconclusive, false);
+        let (event, state, is_hard_error) = finetune_emit_decision(&FtOutcome::Inconclusive, false);
         assert_eq!(
             event, "module://finetune-failed",
             "(Inconclusive, rotate-Err) must emit finetune-failed (NOT a silent return Err)"
         );
-        assert_eq!(state, "failed", "(Inconclusive, rotate-Err) state must be 'failed'");
+        assert_eq!(
+            state, "failed",
+            "(Inconclusive, rotate-Err) state must be 'failed'"
+        );
         assert!(
             is_hard_error,
             "(Inconclusive, rotate-Err) must be a hard error — the task returns Err AFTER emitting"
@@ -6288,16 +6593,19 @@ mod tests {
         let (db, pid) = open_db_with_resume_project();
         let project = db.get_project(&pid).expect("get_project").expect("row");
         // Row says 11442; the running container is actually bound on 11450.
-        db.set_module_port(&pid, RL_RERANKER_MODULE_ID, 11442).unwrap();
+        db.set_module_port(&pid, RL_RERANKER_MODULE_ID, 11442)
+            .unwrap();
 
-        let outcome = reconcile_rl_port_with_bound(
-            &db, &project, RL_RERANKER_MODULE_ID, Ok(Some(11450)),
-        )
-        .await;
+        let outcome =
+            reconcile_rl_port_with_bound(&db, &project, RL_RERANKER_MODULE_ID, Ok(Some(11450)))
+                .await;
 
         assert_eq!(
             outcome,
-            PortReconcileOutcome::Updated { previous: Some(11442), bound: 11450 },
+            PortReconcileOutcome::Updated {
+                previous: Some(11442),
+                bound: 11450
+            },
         );
         // Row now records reality.
         assert_eq!(
@@ -6312,16 +6620,17 @@ mod tests {
     async fn reconcile_no_bound_leaves_row_alone() {
         let (db, pid) = open_db_with_resume_project();
         let project = db.get_project(&pid).expect("get_project").expect("row");
-        db.set_module_port(&pid, RL_RERANKER_MODULE_ID, 11442).unwrap();
+        db.set_module_port(&pid, RL_RERANKER_MODULE_ID, 11442)
+            .unwrap();
 
-        let outcome = reconcile_rl_port_with_bound(
-            &db, &project, RL_RERANKER_MODULE_ID, Ok(None),
-        )
-        .await;
+        let outcome =
+            reconcile_rl_port_with_bound(&db, &project, RL_RERANKER_MODULE_ID, Ok(None)).await;
 
         assert_eq!(
             outcome,
-            PortReconcileOutcome::LeftAlone { reason: "no_running_container_or_no_bind" },
+            PortReconcileOutcome::LeftAlone {
+                reason: "no_running_container_or_no_bind"
+            },
         );
         // Row unchanged.
         assert_eq!(
@@ -6336,17 +6645,22 @@ mod tests {
     async fn reconcile_introspection_error_leaves_row_alone() {
         let (db, pid) = open_db_with_resume_project();
         let project = db.get_project(&pid).expect("get_project").expect("row");
-        db.set_module_port(&pid, RL_RERANKER_MODULE_ID, 11442).unwrap();
+        db.set_module_port(&pid, RL_RERANKER_MODULE_ID, 11442)
+            .unwrap();
 
         let outcome = reconcile_rl_port_with_bound(
-            &db, &project, RL_RERANKER_MODULE_ID,
+            &db,
+            &project,
+            RL_RERANKER_MODULE_ID,
             Err("podman inspect returned non-zero (container absent)".into()),
         )
         .await;
 
         assert_eq!(
             outcome,
-            PortReconcileOutcome::LeftAlone { reason: "introspection_error" },
+            PortReconcileOutcome::LeftAlone {
+                reason: "introspection_error"
+            },
         );
         assert_eq!(
             db.get_module_port(&pid, RL_RERANKER_MODULE_ID).unwrap(),
@@ -6360,14 +6674,17 @@ mod tests {
     async fn reconcile_matching_row_is_already_current() {
         let (db, pid) = open_db_with_resume_project();
         let project = db.get_project(&pid).expect("get_project").expect("row");
-        db.set_module_port(&pid, RL_RERANKER_MODULE_ID, 11450).unwrap();
+        db.set_module_port(&pid, RL_RERANKER_MODULE_ID, 11450)
+            .unwrap();
 
-        let outcome = reconcile_rl_port_with_bound(
-            &db, &project, RL_RERANKER_MODULE_ID, Ok(Some(11450)),
-        )
-        .await;
+        let outcome =
+            reconcile_rl_port_with_bound(&db, &project, RL_RERANKER_MODULE_ID, Ok(Some(11450)))
+                .await;
 
-        assert_eq!(outcome, PortReconcileOutcome::AlreadyCurrent { port: 11450 });
+        assert_eq!(
+            outcome,
+            PortReconcileOutcome::AlreadyCurrent { port: 11450 }
+        );
         assert_eq!(
             db.get_module_port(&pid, RL_RERANKER_MODULE_ID).unwrap(),
             Some(11450),
@@ -6382,16 +6699,21 @@ mod tests {
         let (db, pid) = open_db_with_resume_project();
         let project = db.get_project(&pid).expect("get_project").expect("row");
         // No module_ports row set at all.
-        assert_eq!(db.get_module_port(&pid, RL_RERANKER_MODULE_ID).unwrap(), None);
+        assert_eq!(
+            db.get_module_port(&pid, RL_RERANKER_MODULE_ID).unwrap(),
+            None
+        );
 
-        let outcome = reconcile_rl_port_with_bound(
-            &db, &project, RL_RERANKER_MODULE_ID, Ok(Some(11450)),
-        )
-        .await;
+        let outcome =
+            reconcile_rl_port_with_bound(&db, &project, RL_RERANKER_MODULE_ID, Ok(Some(11450)))
+                .await;
 
         assert_eq!(
             outcome,
-            PortReconcileOutcome::Updated { previous: None, bound: 11450 },
+            PortReconcileOutcome::Updated {
+                previous: None,
+                bound: 11450
+            },
         );
         assert_eq!(
             db.get_module_port(&pid, RL_RERANKER_MODULE_ID).unwrap(),

@@ -267,12 +267,15 @@ mod tests {
         let async_thread = std::thread::current().id();
         let (probe_thread_tx, probe_thread_rx) = std::sync::mpsc::channel();
         let status = runtime
-            .block_on(keychain_lock_status_with_probe(Platform::Linux, move || {
-                probe_thread_tx
-                    .send(std::thread::current().id())
-                    .expect("record probe thread");
-                Some(true)
-            }))
+            .block_on(keychain_lock_status_with_probe(
+                Platform::Linux,
+                move || {
+                    probe_thread_tx
+                        .send(std::thread::current().id())
+                        .expect("record probe thread");
+                    Some(true)
+                },
+            ))
             .expect("probe status");
         assert_eq!(status.state, "locked");
         assert_ne!(

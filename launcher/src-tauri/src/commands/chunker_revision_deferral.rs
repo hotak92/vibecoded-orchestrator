@@ -173,7 +173,10 @@ fn write_revision_deferral_for_root_project(db: &Db, prev: &str, current: &str) 
     let repo_root = match super::installer::find_local_repo_root() {
         Ok(r) => r,
         Err(e) => {
-            tracing::warn!("[chunker-revision] cannot locate repo root: {} — skipping", e);
+            tracing::warn!(
+                "[chunker-revision] cannot locate repo root: {} — skipping",
+                e
+            );
             return 0;
         }
     };
@@ -207,7 +210,10 @@ fn write_revision_deferral_for_root_project(db: &Db, prev: &str, current: &str) 
             0
         }
         Err(e) => {
-            tracing::warn!("[chunker-revision] deferral python helper spawn failed: {}", e);
+            tracing::warn!(
+                "[chunker-revision] deferral python helper spawn failed: {}",
+                e
+            );
             0
         }
     }
@@ -263,7 +269,9 @@ pub fn write_chunker_deferral_if_revision_changed(db: &Db) -> RevisionOutcome {
             tracing::info!(
                 "[chunker-revision] revision changed {} → {}; wrote re-sync notice \
                  to orchestrator-root project ({} written)",
-                prev, current, touched
+                prev,
+                current,
+                touched
             );
             RevisionOutcome::Changed {
                 prev,
@@ -340,13 +348,19 @@ mod tests {
             } => {
                 assert_eq!(prev, "v0.0.0-stale");
                 assert_ne!(current, "v0.0.0-stale", "current must be the live revision");
-                assert_eq!(projects_touched, 0, "no orchestrator-root row in in-memory db");
+                assert_eq!(
+                    projects_touched, 0,
+                    "no orchestrator-root row in in-memory db"
+                );
                 // Marker advanced to the live value → next boot is Unchanged.
                 let advanced = db
                     .app_state_get(APP_STATE_KEY_CHUNKER_REVISION)
                     .expect("app_state_get")
                     .expect("marker present");
-                assert_eq!(advanced, current, "marker must advance to the live revision");
+                assert_eq!(
+                    advanced, current,
+                    "marker must advance to the live revision"
+                );
             }
             RevisionOutcome::Skipped => {
                 eprintln!("skipping: revision reader unavailable");

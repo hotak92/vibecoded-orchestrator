@@ -36,9 +36,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use crate::db::module_db_migrations::{
-    apply_module_db_migrations as core_apply, MigrationReport,
-};
+use crate::db::module_db_migrations::{apply_module_db_migrations as core_apply, MigrationReport};
 use crate::db::Db;
 use crate::manifest::ModuleManifest;
 
@@ -73,8 +71,7 @@ pub async fn apply_module_db_migrations(
     module_id: String,
 ) -> Result<MigrationReport, String> {
     // Resolve manifest + install_dir.
-    let (manifest, install_dir) =
-        resolve_manifest_and_install_dir(db.inner(), &module_id)?;
+    let (manifest, install_dir) = resolve_manifest_and_install_dir(db.inner(), &module_id)?;
 
     // Apply. The Tauri command runs on a tokio worker; the apply does
     // blocking SQLite work synchronously. This is fine — apply is
@@ -124,10 +121,7 @@ fn read_failure_map(db: &Db) -> std::collections::BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
-fn write_failure_map(
-    db: &Db,
-    map: &std::collections::BTreeMap<String, String>,
-) {
+fn write_failure_map(db: &Db, map: &std::collections::BTreeMap<String, String>) {
     if map.is_empty() {
         // An empty map removes the row entirely: `list_...` then reports
         // "no failures" from the ABSENT key, not from a `{}` nobody wrote.
@@ -172,7 +166,9 @@ pub fn clear_migration_failure(db: &Db, module_id: &str) {
 /// The GUI's read for the module-tile repair affordance: every module
 /// whose last apply reported errors, with the recorded detail.
 #[tauri::command]
-pub fn list_module_db_migration_failures(db: State<'_, Db>) -> Result<Vec<ModuleDbMigrationFailure>, String> {
+pub fn list_module_db_migration_failures(
+    db: State<'_, Db>,
+) -> Result<Vec<ModuleDbMigrationFailure>, String> {
     Ok(read_failure_map(db.inner())
         .into_iter()
         .map(|(module_id, detail)| ModuleDbMigrationFailure { module_id, detail })
@@ -285,8 +281,14 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let t = get_or_issue_module_token(&db, "m", "p").expect("issue");
         assert_eq!(t.len(), TOKEN_BYTES * 2);
-        assert!(t.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
-        assert_eq!(token_row(&db, "m", "p").unwrap().0, t, "the issued token is persisted");
+        assert!(t
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_eq!(
+            token_row(&db, "m", "p").unwrap().0,
+            t,
+            "the issued token is persisted"
+        );
     }
 
     /// Leave-alone: a fresh cached token is returned unchanged.
@@ -314,7 +316,9 @@ mod tests {
         assert_ne!(t1, t2, "tokens must differ after a re-issue");
         let n: i64 = db
             .lock()
-            .query_row("SELECT COUNT(*) FROM module_access_tokens", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM module_access_tokens", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(n, 1);
         assert!(token_row(&db, "m", "p").unwrap().1 > near + TOKEN_REFRESH_MARGIN_MS);
@@ -365,7 +369,10 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].module_id, "b");
         clear_migration_failure(&db, "b");
-        assert!(recorded(&db).is_empty(), "the map empties with the last row");
+        assert!(
+            recorded(&db).is_empty(),
+            "the map empties with the last row"
+        );
         assert!(
             db.app_state_get(MIGRATION_FAILURES_KEY).unwrap().is_none(),
             "an empty map removes the app_state row entirely"

@@ -162,9 +162,18 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                EnvSecret { key: "GITHUB_TOKEN".into(), value: "ghp_realvalue".into() },
-                EnvSecret { key: "OPENAI_API_KEY".into(), value: "sk-abc123".into() },
-                EnvSecret { key: "DB_PASSWORD".into(), value: "hunter2".into() },
+                EnvSecret {
+                    key: "GITHUB_TOKEN".into(),
+                    value: "ghp_realvalue".into()
+                },
+                EnvSecret {
+                    key: "OPENAI_API_KEY".into(),
+                    value: "sk-abc123".into()
+                },
+                EnvSecret {
+                    key: "DB_PASSWORD".into(),
+                    value: "hunter2".into()
+                },
             ]
         );
     }
@@ -178,7 +187,13 @@ OLD_SECRET=__vco_keychain__
 GOOD_TOKEN=real
 ";
         let got = audit_env_secrets(env);
-        assert_eq!(got, vec![EnvSecret { key: "GOOD_TOKEN".into(), value: "real".into() }]);
+        assert_eq!(
+            got,
+            vec![EnvSecret {
+                key: "GOOD_TOKEN".into(),
+                value: "real".into()
+            }]
+        );
     }
 
     #[test]
@@ -191,8 +206,14 @@ B_SECRET=\"has # inside quotes\"
         assert_eq!(
             got,
             vec![
-                EnvSecret { key: "A_TOKEN".into(), value: "abc".into() },
-                EnvSecret { key: "B_SECRET".into(), value: "has # inside quotes".into() },
+                EnvSecret {
+                    key: "A_TOKEN".into(),
+                    value: "abc".into()
+                },
+                EnvSecret {
+                    key: "B_SECRET".into(),
+                    value: "has # inside quotes".into()
+                },
             ]
         );
     }
@@ -220,8 +241,14 @@ B_SECRET=\"has # inside quotes\"
         assert_eq!(
             got,
             vec![
-                EnvSecret { key: "GIT_CREDENTIALS".into(), value: "https://u:t@host".into() },
-                EnvSecret { key: "SENTRY_DSN".into(), value: "https://k@o.ingest/1".into() },
+                EnvSecret {
+                    key: "GIT_CREDENTIALS".into(),
+                    value: "https://u:t@host".into()
+                },
+                EnvSecret {
+                    key: "SENTRY_DSN".into(),
+                    value: "https://k@o.ingest/1".into()
+                },
                 EnvSecret {
                     key: "BASE64_SECRET".into(),
                     value: "/k9Xy2AbCdEfGhIjKlMnOpQrStUvWxYz0".into(),
