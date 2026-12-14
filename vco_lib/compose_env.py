@@ -196,6 +196,18 @@ def compose_substitution_env(embed_config: dict, *,
     mem_limit = weaviate_memory.env_value(embed_config.get("host_ram_gb"))
     if mem_limit is not None:
         env[weaviate_memory.ENV_KEY] = mem_limit
+    # v0.2.111 (P3): the HOST directory the local model container reads
+    # /models from — where step 7 places the chat GGUFs by sha256
+    # (vco_lib.local_model_server.provision_wire). Compose's default is a named
+    # volume the installer cannot write, so install always states a directory:
+    # the one the file already carries (a user's choice is kept), else
+    # ~/.vct/local-models. Same honour-explicit-config rule as above.
+    from vco_lib.local_model_server import provision_wire  # noqa: PLC0415
+
+    key = provision_wire.LOCAL_MODELS_SOURCE_KEY
+    if key not in os.environ:
+        current = provision_wire.configured_source(key, infra_dir, {}) if infra_dir is not None else ""
+        env[key] = current or str(provision_wire.default_local_models_dir())
     return env
 
 
@@ -217,8 +229,24 @@ def write_infrastructure_env(
     occurred during write (caller decides whether to warn or escalate).
     A successful no-op (no managed keys to write) returns
     ``(True, "")``.
+
+    v0.2.111: the ``/models`` host directory
+    (``VCT_LOCAL_MODELS_SOURCE``) is created here — compose refuses a bind
+    whose source does not exist (podman) or creates it root-owned (docker).
     """
-    return _write_managed_keys(infra_dir, compose_substitution_env(embed_config, infra_dir=infra_dir))
+    managed = compose_substitution_env(embed_config, infra_dir=infra_dir)
+    from vco_lib.local_model_server import provision_wire  # noqa: PLC0415
+
+    models_source = managed.get(provision_wire.LOCAL_MODELS_SOURCE_KEY, "")
+    if provision_wire.is_host_path(models_source):
+        try:
+            provision_wire.local_models_dir(infra_dir, {provision_wire.LOCAL_MODELS_SOURCE_KEY: models_source}
+                                            ).mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            ok, msg = _write_managed_keys(infra_dir, managed)
+            return False, f"could not create the local model directory {models_source}: {exc}" + (
+                "" if ok else f"; {msg}")
+    return _write_managed_keys(infra_dir, managed)
 
 
 def code_embed_body_template_drifted(infra_dir: Path, embed_config: dict) -> bool:

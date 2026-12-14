@@ -290,6 +290,18 @@ services:
       # but invisible to the service). To reuse an existing named volume
       # instead, set VCT_OLLAMA_VOLUME_NAME below.
       - ${VCT_OLLAMA_DATA_SOURCE:-ollama_data}:/root/.ollama:ro
+      # v0.2.111 (P3): the model files that are NOT Ollama blobs — the chat
+      # GGUFs and arctic, `hf:` rows of the model table, downloaded by sha256
+      # — are read from /models/<file>. The embedders keep reading their blob
+      # from the store above (nothing is copied or linked for them). Install
+      # writes VCT_LOCAL_MODELS_SOURCE into infrastructure/.env as a HOST
+      # directory (default ~/.vct/local-models) and provisions the files there
+      # before the server reads them (vco_lib/local_model_server/provision_wire.py);
+      # the installer cannot write into a Docker named volume, so the default
+      # below only stands in until install has run (the router then serves the
+      # embedders and lists the chat models without a file). Read-only: the
+      # server never writes a model file.
+      - ${VCT_LOCAL_MODELS_SOURCE:-local_models}:/models:ro
       # The router preset, generated from the model table (see above).
       - ./local-models.ini:/etc/vco/local-models.ini:ro
     # No OLLAMA_* server env any more: the window, the KV cache (q8_0), flash
@@ -525,3 +537,9 @@ volumes:
     name: ${VCT_OLLAMA_VOLUME_NAME:-vco_ollama_data}
   code_embed_cache:
     name: ${VCT_CODE_EMBED_VOLUME_NAME:-vco_code_embed_cache}
+  # v0.2.111: the stand-in for /models until install points it at a host
+  # directory (see the ollama service). Not a data volume: every file in it is
+  # re-obtainable by sha256, so it is not one of VCO's data volumes
+  # (vco_lib.runtime_reconcile.VCO_VOLUME_NAMES) and has no rename knob.
+  local_models:
+    name: vco_local_models

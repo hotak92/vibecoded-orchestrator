@@ -11853,12 +11853,15 @@ def _ollama_models_step(embed_config: dict, sysinfo, report) -> int | None:
     plan on the FINAL config; Ollama down → restart it only if VCO owns it, else
     continue with pulls + the KG seed owed to the retry driver; an embedding
     pull failure → deferral + exit 1 (None = carry on)."""
+    provision, after_provision = _ollama_pull.machine_provision(  # v0.2.111 P3: place by sha256, then reload
+        PROJECT_ROOT, str(_service_endpoint_urls()["ollama_url"]).rstrip("/"), runtime=lambda: getattr(
+            sysinfo, "container_cmd", "") or "", row=lambda: _SERVICE_ENDPOINTS["rows"].get("ollama"))
     out = _ollama_pull.install_step(
         _service_endpoint_urls(), report, log_event=_log_install_event, timeout_s=HEALTH_TIMEOUT,
         resume=_RESUME_ENABLED, plan=lambda: _embedding_pull_plan.plan_for_install(
             PROJECT_ROOT, embed_config, capability_tier=_inference_models_for_capability(sysinfo),
             code_embed_url=_service_endpoint_urls()["code_embed_url"], runtime=getattr(sysinfo, "container_cmd", "")),
-        recover=lambda: _ollama_pull.restart_owned_ollama(
+        provision=provision, after_provision=after_provision, recover=lambda: _ollama_pull.restart_owned_ollama(
             PROJECT_ROOT, getattr(sysinfo, "container_cmd", ""), _SERVICE_ENDPOINTS["rows"].get("ollama")))
     _SERVICE_ENDPOINTS["ollama_owed"] = out.owed
     return out.rc

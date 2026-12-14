@@ -319,8 +319,14 @@ class PullFailed(RuntimeError):
 
 #: Makes one missing model present (raises :class:`PullFailed`). The local
 #: model server cannot download anything itself; placing model files by
-#: sha256 is the provisioning step's.
+#: sha256 is the provisioning step's
+#: (:class:`vco_lib.local_model_server.provision_wire.ModelProvisioner`).
 Provision = Callable[[str], None]
+#: Run once after at least one model was provisioned, before the check that
+#: the server now lists it: the router reads every preset model's GGUF header
+#: at start, so a file placed while it runs is listed only after a restart
+#: (:func:`reload_owned_server`).
+AfterProvision = Callable[[], None]
 
 
 def missing_reason(model: str) -> str:
@@ -346,10 +352,13 @@ def ensure(
     skip_present: bool = True,
     roles: Optional[Mapping[str, str]] = None,
     provision: Optional[Provision] = None,
+    after_provision: Optional[AfterProvision] = None,
 ) -> EnsureResult:
     """Make ``models`` present: skip what the server lists as readable, hand
     the rest to ``provision``, verify afterwards. With no ``provision`` a
-    missing model fails with :func:`missing_reason`. Raises
+    missing model fails with :func:`missing_reason`. ``after_provision`` runs
+    once when anything was provisioned, before that verification (the server
+    re-reads its model files). Raises
     :class:`OllamaPullError` (after trying every model) when a
     ``load_bearing`` one failed; other failures are returned.
     ``skip_present=False`` (``install.py --no-resume``) provisions every model."""
@@ -392,6 +401,13 @@ def ensure(
             res.failed[m] = str(exc)
             out(f"  {m} ... FAILED ({exc})")
     if res.pulled:
+        if after_provision is not None:
+            try:
+                after_provision()
+            except (OllamaStepError,) + _PROBE_ERRORS as exc:
+                # Not fatal here: the check below reports every model the
+                # server still does not list.
+                out(f"  (reloading the local model server after provisioning failed: {exc})")
         try:
             _p, unlisted = verify_present(base, res.pulled, http=http)
         except _PROBE_ERRORS as exc:
@@ -399,7 +415,9 @@ def ensure(
             out(f"  (post-provisioning {MODELS_LIST_PATH} check failed: {exc})")
         for m in unlisted:
             res.pulled.remove(m)
-            res.failed[m] = "provisioning reported success but the server does not list it as readable"
+            res.failed[m] = ("provisioning reported success but the server does not list it as readable "
+                             f"({missing_reason(m)}; a container created before that file's mount "
+                             "existed is recreated by `python install.py --update`)")
     lb = {_norm(m) for m in load_bearing}
     bad = {m: why for m, why in res.failed.items() if _norm(m) in lb}
     if bad:
@@ -450,11 +468,12 @@ def wait_ready_step(base_url: str, *, timeout_s: float, log_event: LogEvent,
 def ensure_plan_step(plan: PullPlan, urls: Mapping[str, Any], report: Any,
                      *, log_event: LogEvent, resume: bool = True,
                      http: Optional[OllamaHttp] = None,
-                     provision: Optional[Provision] = None) -> EnsureResult:
-    """install.py step 7: ensure the plan's models (``provision`` makes a
-    missing one present — none yet: model files are placed by sha256 in the
-    provisioning phase of the llama.cpp migration), report non-fatal failures +
-    a down code backend into the run's deferral report; raise
+                     provision: Optional[Provision] = None,
+                     after_provision: Optional[AfterProvision] = None) -> EnsureResult:
+    """install.py step 7: ensure the plan's models (``provision`` places a
+    missing one's file by sha256 — :func:`machine_provision` — and
+    ``after_provision`` makes the server re-read its files), report non-fatal
+    failures + a down code backend into the run's deferral report; raise
     :class:`OllamaPullError` for embeddings. With ``resume`` (the default) a
     plan whose every model the server lists as present prints "verified, skipped"."""
     print("[7/10] Local models (exactly the ones in use) ... ", flush=True)
@@ -469,7 +488,7 @@ def ensure_plan_step(plan: PullPlan, urls: Mapping[str, Any], report: Any,
         # code-graph embedder that is missing is recorded and the run goes
         # on — the KG seed and the steps after this one do not depend on it.
         res = ensure(base, plan.models, load_bearing=plan.kg_embedding, skip_present=resume,
-                     http=http, roles=roles, provision=provision)
+                     http=http, roles=roles, provision=provision, after_provision=after_provision)
     except OllamaPullError as exc:
         log_event("7/10", "error", str(exc), data={"failed": exc.failed})
         raise
@@ -500,7 +519,9 @@ class StepOutcome:
 def install_step(urls: Mapping[str, Any], report: Any, *, plan: Callable[[], PullPlan],
                  log_event: LogEvent, timeout_s: float, resume: bool = True,
                  recover: Optional[Callable[[], "tuple[str, str]"]] = None,
-                 http: Optional[OllamaHttp] = None) -> StepOutcome:
+                 http: Optional[OllamaHttp] = None,
+                 provision: Optional[Provision] = None,
+                 after_provision: Optional[AfterProvision] = None) -> StepOutcome:
     """install.py steps 6+7 (see the module docstring for the server-down flow).
 
     Every failure lands in the run ``report`` — the run's exit-path flush
@@ -514,7 +535,8 @@ def install_step(urls: Mapping[str, Any], report: Any, *, plan: Callable[[], Pul
               f"recorded as {NOT_READY_CID} — VCO retries both once the local model server answers.")
         return StepOutcome(owed=True)
     try:
-        ensure_plan_step(plan(), urls, report, log_event=log_event, resume=resume, http=http)
+        ensure_plan_step(plan(), urls, report, log_event=log_event, resume=resume, http=http,
+                         provision=provision, after_provision=after_provision)
     except OllamaPullError as exc:
         if report is not None:
             report.add_entry(exc.deferral_entry())
@@ -697,6 +719,86 @@ def restart_owned_ollama(install_root: Path, runtime: str, row: Any, *,
         return RESTART_FAILED, (f"`{runtime} restart {name}` failed"
                                 f"{': ' + tail[0] if tail else ''}")
     return RESTARTED, f"restarted VCO's own container {name}"
+
+
+# ── provisioning on this machine (v0.2.111, P3 of the llama.cpp migration) ──
+
+
+#: The bounded wait for the server after the restart that makes it read a
+#: newly placed model file.
+RELOAD_WAIT_S = 120.0
+
+
+def reload_owned_server(install_root: Path, runtime: str, row: Any, base_url: str, *,
+                        timeout_s: float = RELOAD_WAIT_S, http: Optional[OllamaHttp] = None,
+                        out: Callable[[str], None] = print,
+                        restart: Optional[Callable[..., "tuple[str, str]"]] = None) -> None:
+    """After a model file was placed: the router reads every preset model's
+    GGUF header at start, so VCO's OWN container is restarted
+    (:func:`restart_owned_ollama` — never an adopted or foreign server) and
+    waited for. Any other outcome is printed and nothing more is done; the
+    check after this reports every model the server still does not list.
+    Raises :class:`OllamaNotReadyError` when the restarted server does not
+    answer within ``timeout_s``."""
+    outcome, detail = (restart or restart_owned_ollama)(Path(install_root), runtime, row)
+    out(f"  Local model server reload (to read the new model files): {detail}")
+    if outcome == RESTARTED:
+        wait_ready(base_url, timeout_s=timeout_s, http=http)
+
+
+def machine_provision(install_root: Path, base_url: str, *,
+                      runtime: Optional[Callable[[], str]] = None,
+                      row: Optional[Callable[[], Any]] = None,
+                      http: Optional[OllamaHttp] = None,
+                      out: Callable[[str], None] = print) -> "tuple[Any, AfterProvision]":
+    """``(provision, after_provision)`` for :func:`ensure` on this install:
+    the :class:`~vco_lib.local_model_server.provision_wire.ModelProvisioner`
+    placing files where ``<install_root>/infrastructure``'s compose mounts
+    ``/models`` (its ``results`` say what each row did), and the reload of
+    VCO's own container. ``runtime`` / ``row`` are read only when a reload is
+    needed (default: the machine's container runtime and ``ollama``
+    ``service_endpoints`` row)."""
+    from vco_lib.local_model_server import provision_wire
+
+    root = Path(install_root)
+    provisioner = provision_wire.machine_provisioner(root)
+
+    def after() -> None:
+        reload_owned_server(root, runtime() if runtime is not None else _machine_runtime(root),
+                            row() if row is not None else _machine_ollama_row(None),
+                            base_url, http=http, out=out)
+
+    return provisioner, after
+
+
+def _machine_runtime(root: Path) -> str:
+    from vco_lib import containers
+
+    try:
+        return containers.resolve(install_root=root, probe_compose=False).runtime or ""
+    except Exception:  # noqa: BLE001 — no runtime: nothing is restarted, the check reports it
+        return ""
+
+
+def _machine_ollama_row(launcher_db: Optional[Path]) -> Any:
+    from vco_lib import service_endpoints
+    from vco_lib.paths import launcher_db_path
+
+    try:
+        return service_endpoints.load_rows(Path(launcher_db) if launcher_db else launcher_db_path()).get("ollama")
+    except Exception:  # noqa: BLE001 — an unreadable registry is "no row" (VCO's default)
+        return None
+
+
+def provisioned_summary(provision: Any) -> dict[str, str]:
+    """``{model: "<status>: <detail>"}`` for every row a
+    :class:`~vco_lib.local_model_server.provision_wire.ModelProvisioner`
+    obtained (``{}`` for any other callable) — what the launcher shows."""
+    results = getattr(provision, "results", None)
+    if not isinstance(results, dict):
+        return {}
+    return {m: f"{r.status}: {r.detail}" if r.detail else r.status
+            for m, r in results.items() if getattr(r, "ok", False)}
 
 
 CODE_EMBED_READY = "ready"
@@ -1341,26 +1443,39 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 def ensure_for_machine(plan: PullPlan, root: Path, *, launcher_db: Optional[Path] = None,
                        wait_s: float = 30.0, quiet: bool = False,
-                       http: Optional[OllamaHttp] = None) -> dict[str, Any]:
-    """Ensure ``plan`` on this machine's local model server (the service_endpoints row)."""
+                       http: Optional[OllamaHttp] = None,
+                       provision: Optional[Provision] = None,
+                       after_provision: Optional[AfterProvision] = None) -> dict[str, Any]:
+    """Ensure ``plan`` on this machine's local model server (the service_endpoints row).
+
+    A missing model is provisioned (default: :func:`machine_provision` —
+    its file placed by sha256 where the container reads it, then VCO's own
+    container reloaded); ``provisioned`` in the result names how each placed
+    model was obtained."""
     from vco_lib import service_endpoints
     from vco_lib.deferral_emit import emit, resolve_conditions
 
     base = str(service_endpoints.machine_service_urls(launcher_db)["ollama_url"]).rstrip("/")
     say: Callable[[str], None] = (lambda _s: None) if quiet else print
+    if provision is None:
+        provision, machine_after = machine_provision(
+            Path(root), base, row=lambda: _machine_ollama_row(launcher_db), http=http, out=say)
+        after_provision = after_provision or machine_after
     out: dict[str, Any] = {"ok": False, "ollama_url": base, "present": [], "pulled": [],
-                           "failed": {}, "deferral": None, "error": None}
+                           "failed": {}, "provisioned": {}, "deferral": None, "error": None}
     try:
         wait_ready(base, timeout_s=wait_s, http=http)
         res = ensure(base, plan.models, load_bearing=plan.kg_embedding, http=http, out=say,
-                     roles=model_roles(plan))
+                     roles=model_roles(plan), provision=provision, after_provision=after_provision)
     except OllamaStepError as exc:
         entry = exc.deferral_entry()
         emit(Path(root), entry)
         out.update(error=str(exc), deferral=entry.condition_id,
-                   failed=getattr(exc, "failed", {}))
+                   failed=getattr(exc, "failed", {}), provisioned=provisioned_summary(provision))
         return out
-    out.update(present=res.present, pulled=res.pulled, failed=res.failed)
+    out.update(present=res.present, pulled=res.pulled, failed=res.failed,
+               provisioned={m: why for m, why in provisioned_summary(provision).items()
+                            if m in res.pulled})
     if res.failed:
         emit(Path(root), pull_failed_entry(res.failed, base, model_roles(plan)))
         out.update(deferral=PULL_FAILED_CID, error="some models could not be pulled")
@@ -1398,10 +1513,12 @@ def retry_owed_model_work(folder: Path, *, seed: Callable[[], bool],
         wait_ready(base, timeout_s=wait_s, http=http)
     except OllamaNotReadyError as exc:
         return BLOCKED, f"{exc} — the entry stays for the next retry"
+    provision, after_provision = machine_provision(
+        folder, base, row=lambda: _machine_ollama_row(launcher_db), http=http, out=out)
     try:
         pp = plan_from_machine(folder, launcher_db)
         res = ensure(base, pp.models, load_bearing=pp.kg_embedding, http=http, out=out,
-                     roles=model_roles(pp))
+                     roles=model_roles(pp), provision=provision, after_provision=after_provision)
         missing = [] if res.failed else verify_present(base, pp.models, http=http)[1]
     except PlanUnavailable as exc:
         return RETRY_FAILED, str(exc)

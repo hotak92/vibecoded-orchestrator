@@ -836,6 +836,49 @@ def pytest_configure(config):
         "vco_lib.weaviate_raft_guard.upgrade_check (every other test gets the "
         "stub from _stub_weaviate_raft_upgrade_check).",
     )
+    config.addinivalue_line(
+        "markers",
+        "real_model_provisioning: v0.2.111 — build the REAL machine model "
+        "provisioner (every other test gets the refusing stub from "
+        "_block_real_model_provisioning).",
+    )
+
+
+@pytest.fixture(autouse=True)
+def _block_real_model_provisioning(request):
+    """v0.2.111 (P3): install step 7, the launcher's ensure and the deferral
+    retry hand a missing model to the MACHINE provisioner, which downloads
+    multi-gigabyte GGUFs from Hugging Face into the directory the install's
+    ``infrastructure/.env`` names. Tests that drive those paths with a fake
+    server describe a missing model, not a download: here the machine
+    provisioner refuses every model (a failed row, as a real failure would be),
+    so no test can reach the network or the developer's model directory.
+    Tests of the wiring itself build :class:`ModelProvisioner` directly or
+    carry the ``real_model_provisioning`` marker.
+
+    Patches by hand, NOT via ``monkeypatch``: requesting the shared
+    function-scoped ``monkeypatch`` here would keep it alive past the env-leak
+    guards' teardown (they check the env AFTER monkeypatch has restored it),
+    so a test that pins WEAVIATE_URL/GRPC_PORT would read as a leak. Manual
+    setattr/restore leaves the monkeypatch teardown order untouched."""
+    if request.node.get_closest_marker("real_model_provisioning") is not None:
+        yield
+        return
+    from vco_lib.local_model_server import provision_wire as _pw
+
+    def _refusing(*_a, **_kw):
+        def provision(model: str) -> None:
+            from vco_lib.ollama_pull import PullFailed
+
+            raise PullFailed(f"{model}: model provisioning is blocked in tests (tests/conftest.py)")
+        return provision
+
+    original = _pw.machine_provisioner
+    _pw.machine_provisioner = _refusing
+    try:
+        yield
+    finally:
+        _pw.machine_provisioner = original
 
 
 @pytest.fixture

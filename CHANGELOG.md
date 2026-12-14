@@ -19,7 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on any mismatch or failed download the temporary file is deleted and nothing is written. A file
   with a different digest is reported and left alone — it is replaced only with `--replace`. Select
   with `--model`, `--role embed|chat` or `--all`; `--dry-run` prints the plan without writing or
-  downloading, `--json` prints a machine-readable result. The installer does not call it yet.
+  downloading, `--json` prints a machine-readable result. The installer uses it (next entry).
+- **The local model server gets its model files at install.** Install and update now place the
+  model files the machine uses before the local model server needs them. Chat models are downloaded
+  from Hugging Face and kept only when their sha256 matches; they go into a folder on the host
+  (`~/.vct/local-models` by default, set as `VCT_LOCAL_MODELS_SOURCE` in `infrastructure/.env`, where
+  an existing value is kept) that the container reads, read-only, as `/models`. The embedding models
+  keep using your existing Ollama files in place — nothing is copied or re-downloaded, and the Ollama
+  store is still never written. A file that is already there with the right sha256 is skipped, so a
+  re-run downloads nothing. After placing a file, VCO restarts only its own model container so the
+  server picks the file up. A model that cannot be placed is reported by name with the reason (for an
+  embedding model whose Ollama file lives in a different store, that store is named); a missing
+  knowledge-graph embedding model still stops the install with a recorded entry. The launcher's
+  "Download now" and the background model check use the same path, and say how the file was obtained.
 - **Working notes and documents are searchable.** Besides `docs/`, the knowledge search now also
   covers `documents/` (Markdown and PDF) and the `.claude/context/` folder where agents keep plans,
   reviews and handoffs. All three go into the project's Development collection through one indexing

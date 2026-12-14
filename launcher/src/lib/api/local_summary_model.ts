@@ -145,16 +145,36 @@ export function canDownload(st: LocalSummaryStatus): boolean {
   return st.enabled && st.present === false;
 }
 
+/** v0.2.111: one line for a model the ensure provisioned, from its
+ *  `provisioned` entry (`<status>: <detail>`, `vco_lib.ollama_pull.
+ *  provisioned_summary`; status values are `provision.OUTCOMES`). */
+export function provisionedText(model: string, how: string | undefined): string {
+  const status = (how ?? '').split(':', 1)[0].trim();
+  if (status === 'downloaded') return `${model} downloaded and checked against its pinned sha256.`;
+  if (status === 'reused_ollama_blob' || status === 'copied_ollama_blob') {
+    return `${model} taken from the Ollama store (the same file, nothing downloaded).`;
+  }
+  if (status === 'already_present') return `${model} was already on disk; the local model server now reads it.`;
+  return `${model} downloaded.`;
+}
+
 /** The finished "Download now" run (`dual_flags::MODEL_ENSURE_EVENT`,
  *  host-wide scope), as one line naming THIS model. */
 export function downloadOutcomeText(
-  outcome: { ok: boolean; pulled: string[]; present: string[]; failed: Record<string, string>; error: string | null },
+  outcome: {
+    ok: boolean;
+    pulled: string[];
+    present: string[];
+    failed: Record<string, string>;
+    provisioned?: Record<string, string>;
+    error: string | null;
+  },
   model: string,
 ): { ok: boolean; text: string } {
   const why = outcome.failed?.[model];
   if (why) return { ok: false, text: `Could not download ${model}: ${why}.` };
   if (!outcome.ok) return { ok: false, text: `The model download failed: ${outcome.error ?? 'unknown error'}.` };
-  if (outcome.pulled.includes(model)) return { ok: true, text: `${model} downloaded.` };
+  if (outcome.pulled.includes(model)) return { ok: true, text: provisionedText(model, outcome.provisioned?.[model]) };
   if (outcome.present.includes(model)) return { ok: true, text: `${model} is already downloaded.` };
   return { ok: false, text: `${model} was not downloaded — the local summary model may be turned off.` };
 }

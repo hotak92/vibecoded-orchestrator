@@ -52,10 +52,12 @@ Where each model's FILE is, inside the container (:func:`container_model_path`):
   mounts READ-ONLY from the same source the Ollama container used
   (``VCT_OLLAMA_DATA_SOURCE`` / the ``ollama_data`` volume). Same file,
   different runtime: no download, no re-embed, and the store is never written.
-* ``hf:<repo>/<file>`` rows (the chat GGUFs) point at ``/models/<file>``;
-  placing them there (download by pinned sha256) is the provisioning phase's
-  (P3). The router starts and serves the embedders without them; a request
-  for a chat model whose file is absent is answered ``500 … failed to load``.
+* ``hf:<repo>/<file>`` rows (the chat GGUFs) point at ``/models/<file>``,
+  which the compose file mounts read-only from the host directory install
+  names in ``VCT_LOCAL_MODELS_SOURCE``; install step 7 places them there by
+  pinned sha256 (:mod:`vco_lib.local_model_server.provision_wire`). The
+  router starts and serves the embedders without them; a request for a chat
+  model whose file is absent is answered ``500 … failed to load``.
 
 Stdlib only (install's bootstrap path may render it before the venv exists).
 """
@@ -91,7 +93,9 @@ SLEEP_IDLE_DISABLED = -1
 #: and ``vco_lib.service_adoption.CONTAINER_MOUNT_TARGETS["ollama"]`` (a parity
 #: test pins all three).
 OLLAMA_STORE_MOUNT = "/root/.ollama"
-#: Where the chat GGUFs are read from inside the container (P3 mounts it).
+#: Where the chat GGUFs are read from inside the container. MUST MATCH the
+#: ``ollama`` service's ``${VCT_LOCAL_MODELS_SOURCE:-local_models}`` volume
+#: target (pinned by ``tests/test_v02111_local_model_provision_wire.py``).
 MODELS_MOUNT = "/models"
 #: Where the compose file mounts the rendered preset. MUST MATCH the compose
 #: ``volumes`` entry and ``command`` (pinned by the same test).
