@@ -347,8 +347,17 @@ class VendorKeyResolver:
         miss_log_level: int = logging.WARNING,
         hub_reviver: Optional[HubReviver] = None,
         key_plan: Optional[KeyPlanSource] = None,
+        wall_clock: Callable[[], float] = time.time,
     ) -> None:
         self._project = project
+        #: v0.2.111: ``(vendor_id, key NAME) -> (until, reason)`` for a key
+        #: the upstream refused (exhausted, rate limited, invalid). Wall
+        #: clock, because the ends come from vendor reset times. Keyed on the
+        #: NAME: the value is never held anywhere but the cache entry.
+        self._cooling: dict[tuple[str, str], tuple[float, str]] = {}
+        self._wall_clock = wall_clock
+        #: vendor_id -> the name that served its last request (``/health``).
+        self._last_served: dict[str, str] = {}
         #: v0.2.111: the per-vendor key-name choice (see :data:`KeyPlanSource`)
         #: and what it last said per vendor. ``_names_in_force`` is what
         #: resolution tries; a change in it is the LIVE SWITCH
@@ -808,11 +817,18 @@ class VendorKeyResolver:
         return self._plans.get(vendor_id)
 
     def _names_for(self, vendor: Vendor) -> tuple[str, ...]:
+        """The names in force: :func:`vco_lib.gateway_vendor_keys.candidate_names`'s
+        rule, minus the names that are COOLING when fallback is allowed. When
+        every name is cooling the whole list is used, in order — the gateway
+        never refuses a request locally for a cooldown it inferred."""
         plan = self._plans.get(vendor.vendor_id)
         if plan is None:
             return tuple(vendor.secret_keys)
         names, fallback = plan
-        return tuple(names) if fallback else tuple(names[:1])
+        if not fallback:
+            return tuple(names[:1])
+        live = tuple(n for n in names if self.cooling_until(vendor.vendor_id, n) is None)
+        return live or tuple(names)
 
     def _sync_plan(self, vendor: Vendor) -> None:
         """Read the vendor's entry (one stat of the contract file) and apply
@@ -831,14 +847,99 @@ class VendorKeyResolver:
             )
             return
         self._plans[vendor_id] = plan
+        self._apply_names(vendor, "the key-name choice changed")
+
+    def _apply_names(self, vendor: Vendor, why: str) -> None:
+        """Recompute the names in force (the plan, minus cooling names) and
+        switch when they changed. No I/O: a cooldown that ENDED is noticed
+        here, on the next lookup, which is how a cooled key comes back
+        without a restart."""
+        vendor_id = vendor.vendor_id
         names = self._names_for(vendor)
         previous = self._names_in_force.get(vendor_id)
         self._names_in_force[vendor_id] = names
         if previous is not None and previous != names:
-            self._switch_names(vendor, previous, names)
+            self._switch_names(vendor, previous, names, why=why)
+
+    # ── v0.2.111: a refused key cools; the next one serves ───────────────
+    def fallback_allowed(self, vendor: Vendor) -> bool:
+        """True when the vendor's entry lists more than one name and allows
+        them to serve as fallbacks. With no entry: False (nothing changes)."""
+        plan = self._plans.get(vendor.vendor_id)
+        return plan is not None and bool(plan[1]) and len(plan[0]) > 1
+
+    def wall_now(self) -> float:
+        """The wall clock cooldowns are measured on (injectable for tests)."""
+        return self._wall_clock()
+
+    def cooling_until(self, vendor_id: str, name: str) -> Optional[float]:
+        """Wall-clock end of ``name``'s cooldown, or ``None`` when it is not
+        cooling (an expired cooldown is dropped here — it ends by itself)."""
+        entry = self._cooling.get((vendor_id, name))
+        if entry is None:
+            return None
+        if self._wall_clock() >= entry[0]:
+            self._cooling.pop((vendor_id, name), None)
+            return None
+        return entry[0]
+
+    def next_name(self, vendor: Vendor, after: str) -> Optional[str]:
+        """The name a retry after ``after`` was refused would use: the first
+        name in force that is not ``after`` and not cooling, or ``None``."""
+        if not self.fallback_allowed(vendor):
+            return None
+        for name in self._plans[vendor.vendor_id][0]:  # type: ignore[index]
+            if name != after and self.cooling_until(vendor.vendor_id, name) is None:
+                return name
+        return None
+
+    def mark_cooling(self, vendor: Vendor, name: str, *, until: float, reason: str) -> None:
+        """Remember that the upstream refused ``name`` (exhausted, rate
+        limited or invalid) until ``until`` (wall clock), and move the vendor
+        to the next name at once. Names and times only are logged."""
+        vendor_id = vendor.vendor_id
+        self._cooling[(vendor_id, name)] = (float(until), reason)
+        logger.warning(
+            "model-gateway: vendor %s key %r refused by the upstream (%s); cooling "
+            "until %s — requests use the next key meanwhile",
+            vendor_id, name, reason,
+            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(until)),
+        )
+        self._apply_names(vendor, f"key {name!r} is cooling ({reason})")
+
+    def key_states(self, vendor: Vendor) -> list[dict]:
+        """``/health``'s per-key rows for a vendor WITH an entry: name, role,
+        ``ok``/``cooling`` and until when. Names and times only."""
+        plan = self._plans.get(vendor.vendor_id)
+        if plan is None:
+            return []
+        in_use = self._last_served.get(vendor.vendor_id)
+        rows = []
+        for index, name in enumerate(plan[0]):
+            until = self.cooling_until(vendor.vendor_id, name)
+            reason = self._cooling.get((vendor.vendor_id, name), (0.0, None))[1]
+            rows.append({
+                "name": name,
+                "primary": index == 0,
+                "state": "cooling" if until is not None else "ok",
+                "cooling_until": (
+                    time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(until))
+                    if until is not None else None
+                ),
+                "reason": reason if until is not None else None,
+                "in_use": name == in_use,
+                "used": index == 0 or bool(plan[1]),
+            })
+        return rows
+
+    def note_served(self, vendor_id: str, name: Optional[str]) -> None:
+        """Record which name served the vendor's last request (``/health``)."""
+        if name:
+            self._last_served[vendor_id] = name
 
     def _switch_names(
         self, vendor: Vendor, previous: tuple[str, ...], names: tuple[str, ...],
+        *, why: str = "the key-name choice changed",
     ) -> None:
         """Drop what was resolved under the old names.
 
@@ -861,9 +962,9 @@ class VendorKeyResolver:
         self._transient_logged.discard(vendor_id)
         self._hub_down_logged.discard(vendor_id)
         logger.info(
-            "model-gateway: vendor %s key names changed to %s (were %s); the "
-            "next request resolves %r — no restart",
-            vendor_id, ", ".join(names), ", ".join(previous), names[0],
+            "model-gateway: vendor %s now uses key names %s (were %s) — %s; the "
+            "next request resolves %r, no restart",
+            vendor_id, ", ".join(names), ", ".join(previous), why, names[0],
         )
 
     def resolve(self, vendor: Vendor) -> KeyResult:

@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Several keys for one AI provider: choose which one the model gateway uses, and let the others
+  stand in.** With a second subscription of a provider, store its key as a second shared secret
+  (`glm_api_key_2`, …). Preferences → Other AI providers → **Keys per provider** lists every key
+  found for each provider by name, with a **Use** choice, a **Fallback** box for each other key and
+  a **Use other keys as fallback** switch; **Add another key** opens the Secrets form with the next
+  free name filled in. A change reaches a running gateway on its next request — no restart, for a
+  switch or a switch back. With fallback on, a request the provider refuses for an exhausted,
+  rate-limited or rejected key is sent again with the next key before anything of the answer
+  reached Claude Code; the refused key rests until its quota window resets (or a few minutes when
+  no reset is known) and is used again by itself. The gateway's log line, the usage ledger and
+  `/health` name the key that served — by name, never its value. A provider you never set up this
+  way works exactly as before. Same from a shell: `python -m vco_lib.gateway_vendor_keys`.
+
 - **`python install.py --update` moves an existing install from the Ollama container to the local
   model server.** An install from before v0.2.111 still runs the container `vco_ollama`, which holds
   the embedding model files. A new update step, `[5d/10]`, replaces it with `vco_local_models`. While

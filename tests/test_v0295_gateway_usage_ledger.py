@@ -567,7 +567,7 @@ class LedgerTests(unittest.TestCase):
         )
 
     def test_keep_lines_is_about_a_quarter_of_the_cap(self) -> None:
-        """The documented figure, at the shipped default: 13 003 lines.
+        """The documented figure, at the shipped default: 11 755 lines.
 
         Re-measured at v0.2.102 (review LOW H1): the constant is the LONGEST
         realistic fully-populated row across every route (776 bytes of JSON +
@@ -580,10 +580,11 @@ class LedgerTests(unittest.TestCase):
         the row is 791 + newline and the line count moved again.
         Q7 (v0.2.106): the figure is now MEASURED from a built row with every
         field at its maximum, v0.2.105's compaction and account fields
-        included (1007 + newline) — see the test below.
+        included (1007 + newline) — see the test below. v0.2.111: the vendor
+        key name and its fallback flag (1114 + newline).
         """
         ledger = U.UsageLedger(self.path)
-        self.assertEqual(ledger._keep_lines(), 13_003)
+        self.assertEqual(ledger._keep_lines(), 11_755)
         surviving = ledger._keep_lines() * U.LEDGER_ROW_BYTES
         self.assertAlmostEqual(
             surviving / U.LEDGER_MAX_BYTES, 0.25, places=2,
@@ -619,6 +620,9 @@ class LedgerTests(unittest.TestCase):
             account="a" * 32,  # vco_lib.gateway_accounts.ID_PATTERN's maximum
             account_source="default",
             account_fallback=REASON_REGISTRY_UNREADABLE,
+            # vco_lib.gateway_vendor_keys.NAME_PATTERN's maximum (v0.2.111).
+            vendor_key="k" * 64,
+            vendor_key_fallback=True,
         )
         self.assertEqual(len(record.to_json().encode("utf-8")) + 1, U.LEDGER_ROW_BYTES)
 

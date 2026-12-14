@@ -67,6 +67,7 @@
   import UpdateOptions from '$lib/preferences/UpdateOptions.svelte';
   import ChatModelContext from '$lib/preferences/ChatModelContext.svelte';
   import ClaudeAccounts from '$lib/preferences/ClaudeAccounts.svelte';
+  import ProviderKeys from '$lib/preferences/ProviderKeys.svelte';
   import WeaviateUntracked from '$lib/preferences/WeaviateUntracked.svelte';
   import RetrievalTuningPanel from '$lib/components/RetrievalTuningPanel.svelte';
   import StorageSettingsCard from '$lib/components/StorageSettingsCard.svelte';
@@ -2961,6 +2962,9 @@
         <h2 class="pr-section-title">Other AI providers</h2>
         <p class="pr-plain">Use models from other companies inside Claude Code. Each one needs your own subscription and key; if you don't have one, leave it off.</p>
         <ModelProvidersCard />
+        <!-- v0.2.111: which key each provider uses, and whether its other
+             keys stand in when that one is refused. -->
+        <ProviderKeys />
       </section>
         {:else if id === 'embedding-profile'}
         <!-- v0.2.23 F2 wave 2b: Embedding profile (global). Relocated from

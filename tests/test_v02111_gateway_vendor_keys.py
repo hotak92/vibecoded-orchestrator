@@ -164,10 +164,16 @@ def env(tmp_path, monkeypatch):
     return db, export
 
 
-def run_cli(db: Path, *argv: str, probe=None) -> tuple[int, dict]:
+#: The running gateway's view as the stub answers it (``show``); a test never
+#: reaches a real gateway on this machine.
+GATEWAY_DOWN = {"ok": False, "reason": "not_running"}
+
+
+def run_cli(db: Path, *argv: str, probe=None, gateway=None) -> tuple[int, dict]:
     out = io.StringIO()
     with redirect_stdout(out):
-        code = vk.main(["--db", str(db), *argv], probe=probe, table=TABLE)
+        code = vk.main(["--db", str(db), *argv], probe=probe, table=TABLE,
+                       gateway=gateway or (lambda: dict(GATEWAY_DOWN)))
     return code, json.loads(out.getvalue())
 
 
@@ -236,6 +242,48 @@ def test_cli_discover_lists_names_that_resolve_and_never_a_value(env):
     assert code == 1 and out["present"] == []
     code, out = run_cli(db, "discover", "--vendor", "nope", probe=probe)
     assert code == 2
+
+
+def test_cli_show_discover_and_the_gateway_view_for_the_gui(env):
+    """What the Preferences card reads in one call: the entry, the names that
+    resolve per vendor, and the running gateway's per-key state."""
+    db, _ = env
+    assert run_cli(db, "set", "--vendor", "acme", "--keys", "acme_key_2,acme_key",
+                   "--fallback")[0] == 0
+    view = {"ok": True, "vendors": {"acme": {"in_use": "acme_key", "in_use_is_fallback": True,
+                                             "fallback": True, "keys": []}}}
+    probe_calls: list[str] = []
+
+    def probe(name):
+        probe_calls.append(name)
+        return "present" if name in {"acme_key", "acme_key_2"} else "absent"
+
+    code, plain = run_cli(db, "show", probe=probe, gateway=lambda: view)
+    assert code == 0 and probe_calls == []  # leave-alone: no probe without --discover
+    assert plain["gateway"] == view
+    assert "keys" not in plain["vendors"][0]
+    code, shown = run_cli(db, "show", "--discover", probe=probe, gateway=lambda: view)
+    rows = {r["vendor"]: r for r in shown["vendors"]}
+    assert rows["acme"]["present"] == ["acme_key", "acme_key_2"]
+    assert rows["acme"]["next_free_name"] == "acme_key_3"
+    assert rows["zeta"]["present"] == [] and rows["zeta"]["next_free_name"] == "zeta_api_key_2"
+    assert rows["acme"]["display"] == "acme"  # the test table carries no display names
+    for value in VALUES.values():
+        assert value not in json.dumps(shown)
+
+
+def test_gateway_view_reads_health_and_degrades(monkeypatch):
+    import vco_lib.gateway_client as client
+
+    block = {"file": {"source": "file"}, "vendors": {"acme": {"in_use": "acme_key"}}}
+    monkeypatch.setattr(client, "get_json",
+                        lambda route, timeout_s: {"ok": True, "payload": {"vendor_key_choice": block}})
+    assert vk._gateway_view() == {"ok": True, "vendors": block["vendors"], "file": block["file"]}
+    monkeypatch.setattr(client, "get_json", lambda route, timeout_s: {"ok": True, "payload": {}})
+    assert vk._gateway_view()["reason"] == "outdated_gateway"
+    monkeypatch.setattr(client, "get_json",
+                        lambda route, timeout_s: {"ok": False, "reason": "not_running"})
+    assert vk._gateway_view() == {"ok": False, "reason": "not_running", "message": None}
 
 
 def test_the_exported_file_holds_names_only(env):

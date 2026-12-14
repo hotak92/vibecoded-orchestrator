@@ -709,7 +709,7 @@ class HealthTests(GatewayTestBase):
         "catalog_filter", "window_rows", "picker_usage", "catalog_hidden",
         "context_table_source", "context_table_path", "oauth_present",
         "oauth_state", "oauth_expires_in_s", "vendors", "vendor_keys_cached",
-        "vendor_keys_stale",
+        "vendor_keys_stale", "vendor_key_choice",
         "secret_scope",
         "model_echo_mismatches",
         "token_file_permissions", "host_token_file", "usage_ledger", "accounts",

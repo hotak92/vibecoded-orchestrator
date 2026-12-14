@@ -10,7 +10,12 @@
   // `list_user_secret_keys_v2` Tauri commands. Toast is rendered globally by
   // `+layout.svelte`, so we don't double-mount it here.
 
+  import { page } from '$app/state';
   import SecretsPanel from '$lib/components/SecretsPanel.svelte';
+
+  // v0.2.111: `?add=<name>` — "Add another key" from Preferences → Keys per
+  // provider opens the add form pre-filled with that NAME.
+  const prefillKey = page.url.searchParams.get('add') ?? '';
 </script>
 
 <svelte:head>
@@ -20,7 +25,7 @@
 <div class="sec-page">
   <h1 class="visually-hidden">Secrets</h1>
   <main class="sec-main">
-    <SecretsPanel />
+    <SecretsPanel {prefillKey} />
   </main>
 </div>
 

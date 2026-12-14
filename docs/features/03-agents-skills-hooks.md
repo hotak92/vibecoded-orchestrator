@@ -56,6 +56,17 @@ per-project Agents toggle carry no such marker and are never restored. Check the
 parks/restores the definitions itself and prints the follow-up for the guidance render
 (`python -m vco_lib.model_guidance refresh --orchestrator-root <install root> --trigger providers`).
 
+**Several keys per provider (v0.2.111).** Beside that card, Preferences → Other AI providers → **Keys per
+provider** chooses, per provider, which key NAME the gateway sends and whether the provider's other keys stand in
+when that one is out of quota, rate limited or rejected. The one home is `vco_lib.gateway_vendor_keys` (truth:
+`launcher.db` `app_state` `model_gateway.vendor_keys`; gateway contract: `<vct-state-dir>/model-gateway/vendor-keys.json`,
+names only), shelled by the launcher's `gateway_vendor_keys_show` / `_set` / `_clear` commands (rung A). The
+gateway's `VendorKeyResolver` reads the file through the same parser, re-parsed only on a changed stat stamp, and
+drops its cached key for a vendor whose choice changed — the next request uses the new name, no restart. The
+fallback retry happens before the first byte of the answer is relayed, once per key; a refused key cools until its
+known window reset (else `Retry-After`, else a bounded backoff). A provider without a choice is untouched. Details
+and the recorded fields: `docs/CONFIGURATION.md`, "Several keys for one provider".
+
 ### Opt-in packs (`templates/packs/`)
 
 v0.2.101 moved the topical specialists out of the default catalogue into **eleven opt-in packs**, so an install carries only the roles it needs: `dev-advisors`, `devops-reliability`, `ai-engineering`, `science`, `marketing-sales-product`, `consulting`, `design-media`, `design-ux`, `gtm-marketing`, `ops-sre`, `migration`. A pack installs with `install-bundle --pack <name>` (or the launcher's Packs tab), records itself in the project manifest, and comes along on every later bundle update; `--remove-pack` backs a modified member up before removing it. Members are ordinary agent and skill definitions — e.g. `dev-advisors` carries the `architect`, `debug-expert`, `security-reviewer`, `accessibility-checker` and `ai-rag-advisor` skills; `ops-sre` carries the `sre-incident-responder`, `postmortem-author` and `automation-engineer` agents.

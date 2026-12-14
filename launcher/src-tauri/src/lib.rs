@@ -917,6 +917,8 @@ pub fn run() {
     // v0.2.105: re-write the gateway's copy of the Claude account registry
     // from the launcher DB (fire-and-forget, soft-fail).
     commands::gateway_accounts::export_on_boot();
+    // v0.2.111: the same for the per-vendor key-name choice.
+    commands::gateway_vendor_keys::export_on_boot();
 
     // v0.2.21 Step 19: launcher-startup project-row backfill. Sweep
     // every registered project and ensure the v0.2.21 resolver
@@ -3354,6 +3356,9 @@ pub fn run() {
             commands::gateway_accounts::gateway_accounts_set_default,
             commands::gateway_accounts::project_gateway_account_set,
             commands::gateway_accounts::project_gateway_account_status,
+            commands::gateway_vendor_keys::gateway_vendor_keys_show,
+            commands::gateway_vendor_keys::gateway_vendor_keys_set,
+            commands::gateway_vendor_keys::gateway_vendor_keys_clear,
             commands::project_state_cmd::add_project_permission,
             commands::project_state_cmd::delete_project_permission,
             // 0.2.x backlog #5: per-project MCP toggle UI.

@@ -154,6 +154,7 @@ from . import provider_switch
 from vco_lib.gateway_accounts import PRIMARY_ID as PRIMARY_ACCOUNT_ID
 # One log line per record: the one home of the CR/LF/control-char rule.
 from vco_lib.log_setup import log_safe as _log_safe
+from vco_lib.retry_after import parse_retry_after
 
 from .accounts import (
     AccountChoice,
@@ -483,6 +484,20 @@ _UPSTREAM_RETRY_BACKOFF_CAP_S = 5.0
 #: client-controlled, so the triple edge-set is bounded like ``_id_maps``.
 VENDOR_AUTH_STRIKE_LIMIT = 3
 _ECHO_LOG_CAP = 256
+
+#: v0.2.111 key fallback: why the upstream refused a key (the cooldown
+#: reason, the ``key_refused=<name>:<verdict>`` access field).
+KEY_REFUSED_EXHAUSTED = "exhausted"
+KEY_REFUSED_INVALID = "invalid"
+#: How long a refused key cools when no reset time is known. An exhausted or
+#: rate-limited key with no ``Retry-After`` and no known quota-window reset
+#: is tried again after 5 minutes; a key the vendor REJECTS (401, key-level
+#: 403) after 30 — a rejected key rarely heals by itself, and the user who
+#: fixes it can switch to it at once from the launcher. Nothing cools longer
+#: than 8 days (a weekly window plus a margin): every cooldown ends by itself.
+KEY_COOLDOWN_EXHAUSTED_S = 300.0
+KEY_COOLDOWN_INVALID_S = 1800.0
+KEY_COOLDOWN_MAX_S = 8 * 86400.0
 
 
 def _error_body(kind: str, message: str) -> dict:
@@ -833,6 +848,10 @@ class Gateway:
             fetch=session_fetcher(lambda: self.session),
             ledger_path=lambda: self.usage.path,
             accounts=self._usage_accounts,
+            # v0.2.111: quota windows are read with the key IN USE and kept
+            # per key NAME; a vendor's other keys show their last reading.
+            vendor_key_named=self._usage_vendor_key,
+            key_names=lambda vendor_id: (self.keys.plan_of(vendor_id) or ((), False))[0],
         )
 
     def _usage_accounts(self) -> "tuple[str, list[tuple[str, str, Optional[str]]]]":
@@ -935,6 +954,31 @@ class Gateway:
     async def _catalog_vendor_key(self, vendor: Vendor) -> Optional[str]:
         result = await self.keys.aresolve(vendor)
         return result.key
+
+    async def _usage_vendor_key(self, vendor: Vendor) -> "tuple[Optional[str], Optional[str]]":
+        """``(key, its NAME)`` for a quota-window read: the key IN USE, so a
+        vendor with several keys has its windows read for the one serving."""
+        result = await self.keys.aresolve(vendor)
+        return result.key, result.resolved_from
+
+    def vendor_key_health(self) -> dict:
+        """``/health``'s ``vendor_key_choice``: the contract file's state and,
+        per vendor with an entry, its keys by NAME with ok/cooling. Reads
+        memory only (the plan the last lookup read)."""
+        vendors: dict[str, Any] = {}
+        for vendor_id, vendor in self.vendors.items():
+            states = self.keys.key_states(vendor)
+            if not states:
+                continue
+            plan = self.keys.plan_of(vendor_id)
+            in_use = next((s["name"] for s in states if s["in_use"]), None)
+            vendors[vendor_id] = {
+                "fallback": bool(plan and plan[1]),
+                "in_use": in_use,
+                "in_use_is_fallback": bool(in_use and plan and in_use != plan[0][0]),
+                "keys": states,
+            }
+        return {"file": self.vendor_keys.health(), "vendors": vendors}
 
     # ── issue 9: model echo assertion ────────────────────────────────────
     def note_model_echo_mismatch(
@@ -1186,7 +1230,10 @@ async def health_handler(request: web.Request) -> web.Response:
     ``context_table_source``, ``context_table_path``, ``oauth_present``
     (bool), ``oauth_state`` (``present``/``expired``/``absent``/
     ``unreadable``), ``oauth_expires_in_s`` (int seconds, negative once past,
-    ``null`` when the file states no expiry), ``vendors``,
+    ``null`` when the file states no expiry), ``vendor_key_choice``
+    (v0.2.111: the ``vendor-keys.json`` state and, per vendor with a key-name
+    entry, which key NAME serves, whether it is a fallback, and each key's
+    ``ok``/``cooling`` state with its end — names and times only), ``vendors``,
     ``vendor_keys_cached``,
     ``vendor_keys_stale`` (vendor ids currently answered from the
     last-known-good store — issue 12's serve-stale state; empty on a healthy
@@ -1287,6 +1334,10 @@ async def health_handler(request: web.Request) -> web.Response:
             # negative-cache / serve-stale state stays visible through a hub
             # blip instead of reading as "no key".
             "vendor_keys_stale": list(gateway.keys.serving_stale_ids()),
+            # v0.2.111: per vendor WITH a key-name entry, which key serves and
+            # each key's state (ok / cooling until when). Memory only — names
+            # and times, never a value.
+            "vendor_key_choice": gateway.vendor_key_health(),
             # Cached verdict only — `scope_status` touches no store. The two
             # fields above say WHICH vendors exist and which have a live key;
             # this one says whether a key could be found at all.
@@ -1739,6 +1790,8 @@ def _submit_usage(
     fallback_from: str = "",
     effort_requested: Optional[str] = None,
     effort_forwarded: Optional[str] = None,
+    vendor_key: str = "",
+    vendor_key_fallback: bool = False,
 ) -> None:
     """Write one ledger row for a finished request, or decline to.
 
@@ -1778,6 +1831,8 @@ def _submit_usage(
         account_fallback=(
             facts.account.fallback_reason if facts.account is not None else None
         ),
+        vendor_key=vendor_key or None,
+        vendor_key_fallback=True if vendor_key and vendor_key_fallback else None,
     )
     try:
         loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
@@ -2883,6 +2938,9 @@ def _ladder_escalation(
             images=images,
             facts=facts,
             allow_oauth_retry=False,
+            # v0.2.111: the rung's own key name — its vendor's entry decides
+            # whether that key may fall back to the vendor's next one.
+            key_name=key_result.resolved_from or "",
             effort_requested=(
                 escalation_effort_requested
                 if escalation_effort_requested is not _ABANDON
@@ -3256,6 +3314,8 @@ async def messages_handler(request: web.Request) -> web.StreamResponse:
     effort_translated = False
     text_only_images_omitted = 0
     clear_thinking_applied = False
+    #: v0.2.111: the secret NAME of the vendor key sent (vendor route only).
+    vendor_key_name = ""
     account_note = ""
     #: The "conversation already told" claim taken when the fallback notice
     #: is injected; settled after the upstream answers (A5).
@@ -3371,6 +3431,7 @@ async def messages_handler(request: web.Request) -> web.StreamResponse:
                 ),
             )
         headers[vendor.auth_header] = f"{vendor.auth_scheme}{key_result.key}"
+        vendor_key_name = key_result.resolved_from or ""
         # Sanitise inherited history BEFORE restoring ids: a block converted
         # to text must not leave a mapped id behind, and no vendor may receive
         # another vendor's server-only block type.
@@ -3590,6 +3651,7 @@ async def messages_handler(request: web.Request) -> web.StreamResponse:
             ladder_escalate=ladder_hook,
             effort_requested=effort_requested,
             effort_forwarded=effort_forwarded,
+            key_name=vendor_key_name,
         )
     except BaseException:
         _settle_notice_claim(gateway, notice_key, None)
@@ -3833,8 +3895,15 @@ async def _proxy(
     allow_ladder_retry: bool = True,
     effort_requested: Optional[str] = None,
     effort_forwarded: Optional[str] = None,
+    key_name: str = "",
+    keys_tried: tuple[str, ...] = (),
 ) -> web.StreamResponse:
     """Forward one request upstream and relay the answer.
+
+    ``key_name`` (v0.2.111) is the secret NAME of the vendor key in this
+    attempt's headers — never the key — and ``keys_tried`` the names earlier
+    attempts of the same request were refused with. Together they drive the
+    KEY FALLBACK branch below and the ``key=`` access field / ledger column.
 
     ``body`` is bytes on the ordinary path and an async iterator when the
     request outgrew the rewrite buffer — aiohttp sends the latter chunked,
@@ -3883,6 +3952,12 @@ async def _proxy(
     """
     started = time.monotonic() if started is None else started
     route_label = _route_label(decision)
+    # v0.2.111: which key served, recorded ONLY for a vendor whose entry
+    # names its keys — a vendor with no entry writes the same line and row
+    # as before. The name, never a value or a prefix of one.
+    served_key, served_key_fallback = _served_key_fields(gateway, decision, key_name)
+    if served_key and decision.vendor is not None:
+        gateway.keys.note_served(decision.vendor.vendor_id, served_key)
     #: Set when a RESPONSE-side repair was abandoned (:func:`_guarded`). A
     #: plain local read by the closure below, because the failure can happen
     #: at any point of the relay while the line is written at the end — and
@@ -3912,6 +3987,10 @@ async def _proxy(
         # oauth retry, a quota reprobe, a ladder escalation — each record
         # the pair for THEIR attempt without every caller re-adding it.
         parts.append(effort_extra(effort_requested, effort_forwarded))
+        if served_key:
+            parts.append(f"key={served_key}")
+            if served_key_fallback:
+                parts.append("key_fallback=1")
         # THE terminal point of this request, so it is also where the
         # accounting is closed: one access line and at most one ledger row,
         # written from the same place, can never disagree about how a request
@@ -3977,6 +4056,8 @@ async def _proxy(
                     # observation the access line above just recorded.
                     effort_requested=effort_requested,
                     effort_forwarded=effort_forwarded,
+                    vendor_key=served_key,
+                    vendor_key_fallback=served_key_fallback,
                 ),
                 what="usage ledger",
             )
@@ -4125,6 +4206,84 @@ async def _proxy(
                         effort_forwarded=effort_forwarded,
                     )
             vendor = decision.vendor
+            # v0.2.111: KEY FALLBACK. When the vendor's entry lets its other
+            # keys serve (``vco_lib.gateway_vendor_keys``) and the upstream
+            # refuses THIS key — a quota status (429/402, the statuses the
+            # quota machinery below already owns), a 401, or a key-level 403
+            # (exhausted when it carries quota evidence, else invalid) — the
+            # key is marked cooling and the SAME request is sent again with
+            # the next key, once per key (``keys_tried``). A retry is
+            # possible ONLY HERE, before the first byte of the answer has been
+            # forwarded to the client, and only for a bytes body (a streamed
+            # body is consumed). With fallback off, or no entry, this block
+            # does nothing and every branch below runs exactly as before. A
+            # 403 read to classify it is handed on (``held_auth``) so nothing
+            # below reads the body twice.
+            held_auth: Optional[tuple[bytes, bool]] = None
+            if (
+                vendor is not None
+                and key_name
+                and isinstance(body, (bytes, bytearray))
+                and (upstream.status in QUOTA_STATUSES or upstream.status in (401, 403))
+                and gateway.keys.fallback_allowed(vendor)
+            ):
+                verdict: Optional[str] = None
+                if upstream.status in QUOTA_STATUSES:
+                    verdict = KEY_REFUSED_EXHAUSTED
+                elif upstream.status == 401:
+                    verdict = KEY_REFUSED_INVALID
+                else:
+                    held_auth = await _buffer_bounded(
+                        upstream.content, _AUTH_BODY_LIMIT_BYTES,
+                    )
+                    raw403, over403 = held_auth
+                    if not over403 and _auth_rejection_is_key_level(403, raw403):
+                        verdict = (
+                            KEY_REFUSED_EXHAUSTED
+                            if is_quota_refusal(403, raw403, upstream.headers)
+                            else KEY_REFUSED_INVALID
+                        )
+                if verdict is not None:
+                    gateway.keys.mark_cooling(
+                        vendor, key_name,
+                        until=_key_cooling_until(gateway, vendor, key_name, verdict,
+                                                 upstream.headers),
+                        reason=f"{verdict} (HTTP {upstream.status})",
+                    )
+                    tried = (*keys_tried, key_name)
+                    nxt = await gateway.keys.aresolve(vendor)
+                    if nxt.key and nxt.resolved_from and nxt.resolved_from not in tried:
+                        retry_headers = dict(headers)
+                        retry_headers[vendor.auth_header] = f"{vendor.auth_scheme}{nxt.key}"
+                        return await _proxy(
+                            request,
+                            gateway,
+                            decision,
+                            url,
+                            retry_headers,
+                            body,
+                            requested_model=requested_model,
+                            stream_requested=stream_requested,
+                            started=started,
+                            note=(f"{note} note=key_fallback "
+                                  f"key_refused={key_name}:{verdict}").strip(),
+                            images=images,
+                            facts=facts,
+                            allow_oauth_retry=False,
+                            allow_quota_reprobe=allow_quota_reprobe,
+                            ladder_escalate=ladder_escalate,
+                            fallback_from=fallback_from,
+                            allow_ladder_retry=allow_ladder_retry,
+                            effort_requested=effort_requested,
+                            effort_forwarded=effort_forwarded,
+                            key_name=nxt.resolved_from,
+                            keys_tried=tried,
+                        )
+                    logger.warning(
+                        "model-gateway: vendor %s refused key %r and no other key "
+                        "can serve (tried %s); relaying the refusal",
+                        vendor.vendor_id, key_name, ", ".join(tried),
+                    )
             # The owner's fallback ladder (OD-9). Armed only for a route
             # with a next rung and a body that can be re-sent. Defined before
             # the branches that may need it — the quota-status arm below and
@@ -4153,6 +4312,8 @@ async def _proxy(
                     allow_ladder_retry=False,
                     effort_requested=effort_requested,
                     effort_forwarded=effort_forwarded,
+                    key_name=key_name,
+                    keys_tried=keys_tried,
                 )
 
             async def _quota_in_disguise(
@@ -4201,6 +4362,8 @@ async def _proxy(
                             fallback_from=fallback_from,
                             effort_requested=effort_requested,
                             effort_forwarded=effort_forwarded,
+                            key_name=key_name,
+                            keys_tried=keys_tried,
                         )
                         if allow_quota_reprobe
                         and isinstance(body, (bytes, bytearray))
@@ -4225,6 +4388,7 @@ async def _proxy(
                 return await _auth_rejection_response(
                     request, gateway, vendor, upstream, access,
                     quota_route=_quota_in_disguise,
+                    held=held_auth,
                 )
             if vendor is not None and 200 <= upstream.status < 300:
                 gateway.note_vendor_success(vendor.vendor_id)
@@ -4272,6 +4436,8 @@ async def _proxy(
                             fallback_from=fallback_from,
                             effort_requested=effort_requested,
                             effort_forwarded=effort_forwarded,
+                            key_name=key_name,
+                            keys_tried=keys_tried,
                         )
                         if allow_quota_reprobe
                         and isinstance(body, (bytes, bytearray))
@@ -4578,6 +4744,49 @@ def _log_repair(family_id: str, stats: RepairStats, suppressed: int = 0) -> None
     )
 
 
+def _key_cooling_until(
+    gateway: "Gateway", vendor: Vendor, name: str, verdict: str,
+    headers: "Mapping[str, str]",
+) -> float:
+    """When a refused key may serve again (wall clock), v0.2.111.
+
+    Exhausted / rate limited: the reset of the quota window the gateway last
+    read FOR THAT KEY (:meth:`UsageWindows.known_reset` — no new quota call),
+    else the upstream's ``Retry-After``, else :data:`KEY_COOLDOWN_EXHAUSTED_S`.
+    Rejected (invalid): :data:`KEY_COOLDOWN_INVALID_S`. Always bounded by
+    :data:`KEY_COOLDOWN_MAX_S`, so a cooldown always ends by itself.
+    """
+    now = gateway.keys.wall_now()
+    if verdict == KEY_REFUSED_EXHAUSTED:
+        reset = gateway.usage_windows.known_reset(vendor.vendor_id, name, now=now)
+        wait = parse_retry_after(headers.get("Retry-After"))
+        if reset is not None:
+            until = reset
+        elif wait is not None and wait > 0:
+            until = now + wait
+        else:
+            until = now + KEY_COOLDOWN_EXHAUSTED_S
+    else:
+        until = now + KEY_COOLDOWN_INVALID_S
+    return min(until, now + KEY_COOLDOWN_MAX_S)
+
+
+def _served_key_fields(
+    gateway: "Gateway", decision: Route, key_name: str,
+) -> "tuple[str, bool]":
+    """``(name, is_fallback)`` to record for this attempt — ``("", False)``
+    unless the attempt is on a vendor route whose vendor HAS an entry, so a
+    vendor without one writes the access line and ledger row it always did.
+    ``is_fallback``: the name is not the entry's primary."""
+    vendor = decision.vendor
+    if vendor is None or not key_name:
+        return "", False
+    plan = gateway.keys.plan_of(vendor.vendor_id)
+    if plan is None:
+        return "", False
+    return key_name, key_name != plan[0][0]
+
+
 def _auth_rejection_is_key_level(status: int, raw: bytes) -> bool:
     """Is a vendor 401/403 about the KEY, or about the MODEL?
 
@@ -4693,8 +4902,13 @@ async def _auth_rejection_response(
     access: Callable[..., None],
     *,
     quota_route: Optional[Callable[[bytes], Awaitable[web.StreamResponse]]] = None,
+    held: Optional[tuple[bytes, bool]] = None,
 ) -> web.StreamResponse:
     """Classify a vendor 401/403, then relay the vendor's own answer verbatim.
+
+    ``held`` (v0.2.111): the ``(prefix, overflowed)`` the key-fallback
+    branch of :func:`_proxy` already read to classify a 403 — used instead of
+    reading the stream again, which would answer empty.
 
     The body has to be read to classify it (see
     :func:`_auth_rejection_is_key_level`), and an aiohttp ``StreamReader``
@@ -4719,7 +4933,7 @@ async def _auth_rejection_response(
     model exemption takes precedence over the quota carve-out.
     """
     relay = gateway.relay_headers(upstream)
-    raw, overflowed = await _buffer_bounded(
+    raw, overflowed = held if held is not None else await _buffer_bounded(
         upstream.content, _AUTH_BODY_LIMIT_BYTES,
     )
     if (
@@ -5052,6 +5266,8 @@ def _quota_reprobe(
     fallback_from: str = "",
     effort_requested: Optional[str] = None,
     effort_forwarded: Optional[str] = None,
+    key_name: str = "",
+    keys_tried: tuple[str, ...] = (),
 ) -> Callable[[str], Awaitable[web.StreamResponse]]:
     """A single re-send of a request whose quota refusal is being re-checked.
 
@@ -5111,6 +5327,8 @@ def _quota_reprobe(
             fallback_from=fallback_from,
             effort_requested=effort_requested,
             effort_forwarded=effort_forwarded,
+            key_name=key_name,
+            keys_tried=keys_tried,
         )
 
     return resend

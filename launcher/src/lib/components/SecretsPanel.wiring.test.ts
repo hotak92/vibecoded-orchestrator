@@ -404,3 +404,39 @@ describe('SecretsPanel hints that slot-exclusive names are served from Shared on
     expect(renderedText(arm!.consequent)).toContain('served from shared only');
   });
 });
+
+// ─── v0.2.111: "Add another key" opens the add form pre-filled ─────────────
+// Preferences → Keys per provider navigates to `/preferences/secrets?add=<name>`;
+// the route hands the NAME to the panel as `prefillKey`. On mount the panel
+// must put it in the KEY field, switch to the Shared scope (the gateway reads
+// the shared scope) and open the form — and only for a NAME-shaped value.
+describe('SecretsPanel opens the add form pre-filled from prefillKey', () => {
+  const isIdent = (n: unknown, name: string) =>
+    (n as Record<string, unknown> | undefined)?.type === 'Identifier' &&
+    (n as Record<string, unknown>).name === name;
+
+  it('declares the prefillKey prop', () => {
+    const decl = NODES.find(
+      (n) =>
+        n.type === 'VariableDeclarator' &&
+        [...walk(n.id)].some((m) => isIdent(m, 'prefillKey')) &&
+        [...walk(n.init)].some((m) => isIdent(m, '$props')),
+    );
+    expect(decl, 'prefillKey is not read from $props()').toBeTruthy();
+  });
+
+  it('on mount: KEY field, shared scope, form open — behind the name check', () => {
+    const mountCall = NODES.find((n) => n.type === 'CallExpression' && isIdent(n.callee, 'onMount'));
+    expect(mountCall, 'no onMount call').toBeTruthy();
+    const guard = [...walk(mountCall)].find(
+      (n) => n.type === 'IfStatement' && [...walk(n.test)].some((m) => isIdent(m, 'PREFILL_NAME_RE')),
+    );
+    expect(guard, 'the prefill is not guarded by PREFILL_NAME_RE').toBeTruthy();
+    const inside = [...walk(guard!.consequent)];
+    const assigns = (name: string) =>
+      inside.filter((n) => n.type === 'AssignmentExpression' && isIdent(n.left, name));
+    expect(assigns('newKey').length).toBe(1);
+    expect(assigns('scope').some((n) => subtreeHasLiteral(n.right, 'shared'))).toBe(true);
+    expect(inside.some((n) => n.type === 'CallExpression' && isIdent(n.callee, 'openAdd'))).toBe(true);
+  });
+});

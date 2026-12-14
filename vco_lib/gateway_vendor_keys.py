@@ -369,22 +369,47 @@ def next_free_name(declared: Sequence[str], taken: Sequence[str]) -> Optional[st
 # ── CLI (the Rust/GUI entry point) ───────────────────────────────────────
 
 
-def _vendor_table() -> dict:
-    """``vendor_id -> declared secret_keys`` from the gateway registry."""
+def _vendor_registry() -> "tuple[dict, dict]":
+    """``(vendor_id -> declared secret_keys, vendor_id -> display name)``
+    from the gateway registry."""
     from vco_lib.gateway_package import ensure_importable
 
     ensure_importable()
     from model_router.vendors import VENDORS  # pyright: ignore[reportMissingImports]
 
-    return {vid: tuple(v.secret_keys) for vid, v in VENDORS.items()}
+    table = {vid: tuple(v.secret_keys) for vid, v in VENDORS.items()}
+    names = {vid: (getattr(v, "display_name", "") or vid) for vid, v in VENDORS.items()}
+    return table, names
 
 
-def describe(doc: Document, table: Mapping[str, Sequence[str]]) -> dict:
+def _gateway_view() -> dict:
+    """The running gateway's ``/health`` ``vendor_key_choice`` block — which
+    key NAME serves each vendor with an entry and which are cooling — or a
+    reason it is not available. Names and times only; never raises."""
+    try:
+        from vco_lib.gateway_client import get_json
+    except ImportError:  # pragma: no cover — shipped module
+        return {"ok": False, "reason": "broken_install"}
+    answer = get_json("/health", timeout_s=2.0)
+    if not answer.get("ok"):
+        return {"ok": False, "reason": answer.get("reason"), "message": answer.get("message")}
+    block = (answer.get("payload") or {}).get("vendor_key_choice")
+    if not isinstance(block, dict):
+        return {"ok": False, "reason": "outdated_gateway",
+                "message": "the running gateway predates the key choice; restart it after the update"}
+    vendors = block.get("vendors")
+    return {"ok": True, "vendors": vendors if isinstance(vendors, dict) else {},
+            "file": block.get("file")}
+
+
+def describe(doc: Document, table: Mapping[str, Sequence[str]],
+             display: Optional[Mapping[str, str]] = None) -> dict:
     rows = []
     for vid in sorted(table):
         entry = doc.entry(vid)
         rows.append({
             "vendor": vid,
+            "display": (display or {}).get(vid) or vid,
             "declared": list(table[vid]),
             "entry": entry.to_json() if entry is not None else None,
             "candidates": list(candidate_names(table[vid], entry)),
@@ -393,6 +418,17 @@ def describe(doc: Document, table: Mapping[str, Sequence[str]]) -> dict:
     unknown = sorted(v for v in doc.vendors if v not in table)
     return {"ok": True, "vendors": rows, "unknown_entries": unknown,
             "path": str(vendor_keys_path())}
+
+
+def _discover_row(doc: Document, vendor_id: str, declared: Sequence[str],
+                  probe: NameProbe) -> dict:
+    entry = doc.entry(vendor_id)
+    rows = discover(declared, probe, entry.keys if entry is not None else ())
+    return {
+        "keys": rows,
+        "present": [r["name"] for r in rows if r["state"] == "present"],
+        "next_free_name": next_free_name(declared, [r["name"] for r in rows]),
+    }
 
 
 def _emit(obj: Mapping[str, Any]) -> None:
@@ -404,7 +440,9 @@ def _build_parser() -> argparse.ArgumentParser:
                                 description="Which key names the model gateway uses per vendor")
     p.add_argument("--db", type=Path, default=None, help="launcher DB (tests)")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("show", help="every vendor, its declared names and its entry (JSON)")
+    sh = sub.add_parser("show", help="every vendor, its declared names and its entry (JSON)")
+    sh.add_argument("--discover", action="store_true",
+                    help="also list, per vendor, the key NAMES that resolve (name-level probes)")
     st = sub.add_parser("set", help="choose the ordered key names of one vendor")
     st.add_argument("--vendor", required=True)
     st.add_argument("--keys", required=True, help="comma-separated NAMES, primary first")
@@ -420,31 +458,38 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[Sequence[str]] = None, *, probe: Optional[NameProbe] = None,
-         table: Optional[Mapping[str, Sequence[str]]] = None) -> int:
+         table: Optional[Mapping[str, Sequence[str]]] = None,
+         gateway: Optional[Callable[[], dict]] = None) -> int:
+    """``table`` / ``probe`` / ``gateway`` are test seams: the vendor
+    registry, the name-level probe and the running gateway's view."""
     args = _build_parser().parse_args(argv)
     try:
         doc = load(args.db)
         if args.cmd == "export":
             _emit({"ok": True, "path": str(export(doc))})
             return 0
-        vendors = table if table is not None else _vendor_table()
+        if table is not None:
+            vendors, display = table, {}
+        else:
+            vendors, display = _vendor_registry()
         if args.cmd == "show":
-            _emit(describe(doc, vendors))
+            out = describe(doc, vendors, display)
+            out["gateway"] = (gateway or _gateway_view)()
+            if args.discover:
+                asked = probe or _default_probe()
+                for row in out["vendors"]:
+                    row.update(_discover_row(doc, row["vendor"], vendors[row["vendor"]], asked))
+            _emit(out)
             return 0
         if args.cmd == "discover":
             if args.vendor not in vendors:
                 raise VendorKeysError(f"unknown vendor {args.vendor!r}")
             declared = tuple(vendors[args.vendor])
-            entry = doc.entry(args.vendor)
-            rows = discover(declared, probe or _default_probe(),
-                            entry.keys if entry is not None else ())
-            present = [r["name"] for r in rows if r["state"] == "present"]
-            _emit({"ok": True, "vendor": args.vendor, "declared": list(declared),
-                   "keys": rows, "present": present,
-                   "next_free_name": next_free_name(declared, [r["name"] for r in rows])})
+            found = _discover_row(doc, args.vendor, declared, probe or _default_probe())
+            _emit({"ok": True, "vendor": args.vendor, "declared": list(declared), **found})
             # Exit 0 when at least one name resolves, 1 when none does: a
             # script can branch on it; the JSON says which names were asked.
-            return 0 if present else 1
+            return 0 if found["present"] else 1
         if args.cmd == "set":
             new = set_vendor(doc, args.vendor, args.keys.split(","),
                              fallback=args.fallback, known_vendors=list(vendors))
