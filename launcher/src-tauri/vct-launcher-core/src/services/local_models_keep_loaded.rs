@@ -199,10 +199,16 @@ pub fn from_db(db: &Db) -> KeepLoadedSetting {
 /// table serves, and one the pinned llama.cpp build can load. Returns the
 /// ids to store (sorted, without repeats).
 pub fn validate(ids: &[String]) -> Result<Vec<String>, String> {
+    validate_with(registry(), ids)
+}
+
+/// [`validate`] against the given table rows instead of the compiled-in one
+/// (tests use it to reach a row the shipped table does not have).
+pub fn validate_with(rows: &[RegistryModel], ids: &[String]) -> Result<Vec<String>, String> {
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
         let id = id.trim();
-        let Some(row) = registry_model(id) else {
+        let Some(row) = rows.iter().find(|m| m.id == id) else {
             return Err(format!("{id:?} is not a model VCO's local model server serves"));
         };
         if !row.loads_on_pinned_build {
@@ -233,6 +239,7 @@ mod tests {
 
     const QWEN: &str = "qwen3-embedding:0.6b";
     const JINA: &str = "unclemusclez/jina-embeddings-v2-base-code:latest";
+    const ARCTIC: &str = "snowflake-arctic-embed2:latest";
 
     /// The Rust reader sees the rows the Python renderer wrote into the
     /// committed router preset: every section header of
@@ -260,9 +267,27 @@ mod tests {
         assert_eq!(qwen.size_bytes, 639_150_592);
         let chat = registry_model("qwen3.5:9b").expect("the summary model");
         assert_eq!((chat.served_as.as_str(), chat.role.as_str()), ("qwen3.5-9b", "chat"));
-        // The one row the pinned build cannot load (measured), as the table says.
-        assert!(!registry_model("snowflake-arctic-embed2:latest").expect("the arctic row").loads_on_pinned_build);
+        // arctic used to be the row the pinned build could not load (the Ollama
+        // blob); its Hugging Face GGUF loads (P3, 2026-12-14), so the flag is gone.
+        let arctic = registry_model(ARCTIC).expect("the arctic row");
+        assert!(arctic.loads_on_pinned_build);
+        assert_eq!((arctic.served_as.as_str(), arctic.role.as_str()), ("snowflake-arctic-embed2", "embed"));
+        assert_eq!(arctic.size_bytes, 1_157_672_160);
+        let unloadable: Vec<&str> = registry().iter().filter(|m| !m.loads_on_pinned_build).map(|m| m.id.as_str()).collect();
+        assert!(unloadable.is_empty(), "every shipped row loads on the pinned build: {unloadable:?}");
         assert!(registry_model("qwen3-embedding-0.6b").is_none(), "a served name is not a VCO id");
+    }
+
+    /// A row the pinned build cannot load — the shipped table has none, so the
+    /// refusal of one is tested against a synthetic row.
+    fn unloadable_row() -> RegistryModel {
+        RegistryModel {
+            id: "an-unloadable-model:latest".into(),
+            served_as: "an-unloadable-model".into(),
+            role: "embed".into(),
+            loads_on_pinned_build: false,
+            size_bytes: 0,
+        }
     }
 
     #[test]
@@ -309,9 +334,16 @@ mod tests {
         assert_eq!(validate(&[JINA.into(), QWEN.into()]).unwrap(), vec![QWEN.to_string(), JINA.to_string()]);
         let unknown = validate(&["no-such-model".into()]).unwrap_err();
         assert!(unknown.contains("not a model"), "{unknown}");
-        let arctic = validate(&["snowflake-arctic-embed2:latest".into()]).unwrap_err();
-        assert!(arctic.contains("cannot be loaded"), "{arctic}");
+        assert_eq!(validate(&[ARCTIC.into()]).unwrap(), vec![ARCTIC.to_string()], "arctic loads now");
         assert!(validate(&[]).unwrap().is_empty());
+        // The unloadable refusal, against a table that records such a row.
+        let mut rows = registry().to_vec();
+        rows.push(unloadable_row());
+        let refused = validate_with(&rows, &[QWEN.into(), unloadable_row().id]).unwrap_err();
+        assert!(refused.contains("cannot be loaded"), "{refused}");
+        assert_eq!(validate_with(&rows, &[QWEN.into()]).unwrap(), vec![QWEN.to_string()]);
+        let unknown = validate_with(&rows, &["no-such-model".into()]).unwrap_err();
+        assert!(unknown.contains("not a model"), "{unknown}");
     }
 
     /// What the command stores is what the hub reads.

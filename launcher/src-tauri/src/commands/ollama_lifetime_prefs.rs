@@ -286,8 +286,11 @@ mod tests {
         set_local_models_keep_loaded_with_db(&db, Some(&[QWEN.to_string()])).unwrap();
         let unknown = set_local_models_keep_loaded_with_db(&db, Some(&["no-such-model".into()])).unwrap_err();
         assert!(unknown.contains("not a model"), "{unknown}");
-        let arctic = set_local_models_keep_loaded_with_db(&db, Some(&["snowflake-arctic-embed2:latest".into()])).unwrap_err();
-        assert!(arctic.contains("cannot be loaded"), "{arctic}");
+        // The shipped table has no row the pinned build cannot load, so this
+        // path cannot reach the "cannot be loaded" refusal; `keep::set` goes
+        // through `keep::validate`, whose refusal of such a row is covered
+        // against a synthetic row by
+        // `local_models_keep_loaded::tests::validate_refuses_what_the_hub_could_not_honour`.
         assert_eq!(keep::from_db(&db).models, vec![QWEN.to_string()]);
     }
 
@@ -307,11 +310,33 @@ mod tests {
     }
 
     /// The field must be able to offer every model the table says the pinned
-    /// build can load, and to grey out the one it cannot.
+    /// build can load, and to grey out one it cannot. The shipped table has
+    /// no such row today (arctic's GGUF loads since P3, 2026-12-14), so the
+    /// grey-out is checked on a synthetic row: the control disables a box on
+    /// `registry[].loads_on_pinned_build == false`, the field as serialised.
     #[test]
     fn the_options_say_which_model_the_build_cannot_load() {
-        let rows = keep::registry();
-        assert!(rows.iter().any(|m| !m.loads_on_pinned_build), "the table records one such row");
-        assert!(rows.iter().filter(|m| m.loads_on_pinned_build).count() >= 2);
+        let db = Db::open_in_memory().unwrap();
+        let shipped = local_models_keep_loaded_state(&db).registry;
+        assert!(shipped.iter().all(|m| m.loads_on_pinned_build), "every shipped row loads: {shipped:?}");
+        assert!(shipped.len() >= 2);
+        assert!(shipped.iter().any(|m| m.id == "snowflake-arctic-embed2:latest"), "arctic is offered");
+
+        let mut registry = shipped.clone();
+        registry.push(RegistryModel {
+            id: "an-unloadable-model:latest".into(),
+            served_as: "an-unloadable-model".into(),
+            role: "embed".into(),
+            loads_on_pinned_build: false,
+            size_bytes: 0,
+        });
+        let st = KeepLoadedState { models: vec![], registry, unknown: vec![], stored_invalid: false };
+        let wire = serde_json::to_value(&st).unwrap();
+        let options = wire["registry"].as_array().expect("the options");
+        let loads = |id: &str| {
+            options.iter().find(|m| m["id"] == id).expect(id)["loads_on_pinned_build"].as_bool().expect("a bool")
+        };
+        assert!(!loads("an-unloadable-model:latest"), "the GUI greys this one out");
+        assert!(loads(QWEN) && loads(JINA), "and offers the rest");
     }
 }
