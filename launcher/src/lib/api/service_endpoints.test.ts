@@ -197,20 +197,22 @@ describe('row actions', () => {
     ]);
   });
 
-  it('an adopted container gets lifecycle by name; "Let VCO manage it" only where the snapshot offers it', () => {
+  it('an adopted Weaviate gets lifecycle by name; a legacy adopted Ollama gets no action', () => {
     // Offered (Rust `hand_to_vco_offered`: VCO's compose name).
-    const offered = state('local_models', row('local_models', 'adopted_container', { container_name: 'vco_local_models' }), {
+    const offered = state('weaviate', row('weaviate', 'adopted_container', { container_name: 'vco_weaviate' }), {
       hand_to_vco_offered: true,
     });
     expect(serviceActions(offered)).toEqual(['start', 'stop', 'restart', 'change', 'hand_to_vco']);
     // Not offered: a container under another name (the verb would refuse it).
-    const foreign = state('local_models', row('local_models', 'adopted_container', { container_name: 'legacy_ollama' }), {
+    const foreign = state('weaviate', row('weaviate', 'adopted_container', { container_name: 'their_weaviate' }), {
       hand_to_vco_offered: false,
     });
     expect(serviceActions(foreign)).toEqual(['start', 'stop', 'restart', 'change']);
-    // An older snapshot without the field offers nothing.
-    const legacy = state('local_models', row('local_models', 'adopted_container', { container_name: 'vco_local_models' }));
-    expect(serviceActions(legacy)).not.toContain('hand_to_vco');
+    // A foreign Ollama is left alone even if a stale snapshot offers hand-over.
+    const legacy = state('local_models', row('local_models', 'adopted_container', { container_name: 'vco_local_models' }), {
+      hand_to_vco_offered: true,
+    });
+    expect(serviceActions(legacy)).toEqual([]);
   });
 
   it('the page never re-derives the hand-over rule from the row', () => {
@@ -224,8 +226,8 @@ describe('row actions', () => {
     expect(serviceActions(url)).toContain('hand_to_vco');
   });
 
-  it('an adopted URL has no lifecycle — only Change…', () => {
-    expect(serviceActions(state('local_models', row('local_models', 'adopted_external')))).toEqual(['change']);
+  it('a legacy adopted Ollama URL has no lifecycle or adoption action', () => {
+    expect(serviceActions(state('local_models', row('local_models', 'adopted_external')))).toEqual([]);
   });
 
   it('a service waiting for your choice offers only the choice (no Start on a disabled row)', () => {
@@ -274,11 +276,9 @@ describe('the adoption dialog', () => {
       service: 'weaviate',
       container: 'their_weaviate',
     });
-    expect(adoptActionFor('local_models', { url: 'http://localhost:11434', kind: 'process' })).toEqual({
-      action: 'adopt',
-      service: 'local_models',
-      url: 'http://localhost:11434',
-    });
+    expect(() => adoptActionFor('local_models', { url: 'http://localhost:11434', kind: 'process' })).toThrow(
+      'cannot be adopted',
+    );
   });
 
   it('leaving a Weaviate that holds VCO data needs the KG confirmation (I6)', () => {

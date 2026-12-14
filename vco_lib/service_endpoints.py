@@ -576,8 +576,10 @@ def plan(rows: Mapping[str, EndpointRow]) -> dict[str, Any]:
     ``managed_services``: compose service names VCO may bring up — rows in
     ``vco_managed`` mode that are ``enabled``, plus services with NO row
     (the pre-reconcile default is VCO's own stack). ``adopted_containers``:
-    the names of ``adopted_container`` rows with ``autostart`` — started by
-    name, never recreated. ``adopted_external`` rows appear in neither."""
+    the names of adopted Weaviate rows with ``autostart`` — started by name,
+    never recreated. A legacy adopted local_models row is excluded from that
+    start list; its recorded container name remains descriptive only.
+    ``adopted_external`` rows appear in neither."""
     from vco_lib.containers import CANONICAL_CONTAINERS  # noqa: PLC0415
 
     managed: list[str] = []
@@ -594,7 +596,9 @@ def plan(rows: Mapping[str, EndpointRow]) -> dict[str, Any]:
             container = row.container_name if row is not None else None
         if mode == "vco_managed" and enabled:
             managed.append(service)
-        if mode == "adopted_container" and autostart and container:
+        if service != "local_models" and mode == "adopted_container" and autostart and container:
+            # A legacy adopted local_models row is a foreign Ollama: update
+            # converts it, while every other path leaves the container alone.
             adopted.append(container)
         entry: dict[str, Any] = {
             "present": row is not None,
@@ -1145,9 +1149,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_cand.add_argument("--json", action="store_true")
     p_cand.set_defaults(handler=reconcile_verb("candidates"))
 
-    p_adopt = sub.add_parser("adopt", help="point VCO at a running Weaviate/Ollama")
-    p_adopt.add_argument("--service", required=True, choices=("weaviate", "local_models"),
-                         type=current_service_name)
+    p_adopt = sub.add_parser("adopt", help="point VCO at a running Weaviate")
+    p_adopt.add_argument("--service", required=True, choices=("weaviate",))
     which = p_adopt.add_mutually_exclusive_group(required=True)
     which.add_argument("--container", help="a container VCO then starts/stops by name, never recreates")
     which.add_argument("--url", help="a URL (a native process or another host)")
@@ -1171,7 +1174,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_copy.set_defaults(handler=reconcile_verb("use-vco-copy"))
 
     p_move = sub.add_parser(
-        "move", help="follow an adopted Weaviate/Ollama to its new endpoint, or move VCO's own "
+        "move", help="follow an adopted Weaviate to its new endpoint, or move VCO's own "
                      "Weaviate/Ollama/code-embed to a new port (re-created with its data)")
     p_move.add_argument("--service", required=True, choices=SERVICES, type=current_service_name)
     p_move.add_argument("--port", type=int, default=None)
@@ -1186,9 +1189,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     root_arg(p_move)
     p_move.set_defaults(handler=reconcile_verb("move"))
 
-    p_hand = sub.add_parser("hand-to-vco", help="let VCO's compose manage an adopted container (same data mount)")
-    p_hand.add_argument("--service", required=True, choices=("weaviate", "local_models"),
-                        type=current_service_name)
+    p_hand = sub.add_parser("hand-to-vco", help="let VCO's compose manage an adopted Weaviate container (same data mount)")
+    p_hand.add_argument("--service", required=True, choices=("weaviate",))
     db_arg(p_hand)
     root_arg(p_hand)
     p_hand.set_defaults(handler=reconcile_verb("hand-to-vco"))

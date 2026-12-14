@@ -62,8 +62,7 @@ export interface ServiceRuntimeState {
   /**
    * Offer "Let VCO manage it" — computed server-side by the rule the
    * `hand-to-vco` verb enforces (Rust `service_endpoints::hand_to_vco_offered`:
-   * an adopted Weaviate/Ollama container under the name VCO's compose
-   * creates). The page reads this; it keeps no copy of the rule.
+   * an adopted Weaviate container under the name VCO's compose creates). The page reads this; it keeps no copy of the rule.
    */
   hand_to_vco_offered?: boolean;
 }
@@ -360,22 +359,24 @@ export type ServiceActionId = 'start' | 'stop' | 'restart' | 'recover' | 'change
  * The buttons a Services row offers. Never "refuse" or "reset": changing
  * where a service runs is "Change…" (pick another endpoint), and the
  * opt-in ownership transfer is "Let VCO manage it" (owner ruling Q2), shown
- * exactly where the snapshot says `hand_to_vco_offered` (plan §12).
+ * exactly where the snapshot says `hand_to_vco_offered` for Weaviate. A legacy
+ * adopted local-models row has no action here: update converts the row and a
+ * foreign Ollama is left alone.
  */
 export function serviceActions(s: ServiceRuntimeState): ServiceActionId[] {
   const out: ServiceActionId[] = [];
   const mode: EndpointMode = s.endpoint?.mode ?? s.mode ?? 'vco_managed';
-  const adoptable = s.name === 'weaviate' || s.name === 'local_models';
+  const adoptable = s.name === 'weaviate';
   // Waiting for the user's choice (the disabled Weaviate row, owner ruling
   // Q1): nothing runs yet, so the one thing to do is choose — use that
   // instance (`adopt`) or run VCO's own copy (`use-vco-copy`).
   if (s.pending_choice && adoptable) return ['change'];
-  if (mode === 'vco_managed' || mode === 'adopted_container') {
+  if (mode === 'vco_managed' || (mode === 'adopted_container' && s.name === 'weaviate')) {
     out.push('start', 'stop', 'restart');
     if (s.zombie) out.push('recover');
   }
   if (adoptable) out.push('change');
-  if (s.hand_to_vco_offered === true) out.push('hand_to_vco');
+  if (s.name === 'weaviate' && s.hand_to_vco_offered === true) out.push('hand_to_vco');
   return out;
 }
 
@@ -431,6 +432,9 @@ export function adoptNeedsKgConfirm(
 
 /** The action "Use this one" sends for `c`: its container by name, else its URL. */
 export function adoptActionFor(service: CoreServiceName, c: EndpointCandidate, acceptEmptyKg = false): EndpointAction {
+  if (service !== 'weaviate') {
+    throw new Error(`${service} cannot be adopted; VCO runs its own service`);
+  }
   const base: EndpointAction = c.container_name
     ? { action: 'adopt', service, container: c.container_name }
     : { action: 'adopt', service, url: c.url };

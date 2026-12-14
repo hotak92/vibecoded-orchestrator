@@ -293,7 +293,7 @@ def test_h_registry_unavailable_pins_the_run(tmp_path):
                           ensure_db=lambda: (False, "no vct-hub binary found"))
     assert result.pinned and not result.registry_ok
     assert "service_registry_unavailable" in [e.condition_id for e in result.entries]
-    assert result.rows["local_models"].port == 11434  # the decision still exists, in memory
+    assert result.rows["local_models"].port == 11435  # the decision still exists, in memory
     assert not empty_db.exists()
 
 
@@ -304,7 +304,7 @@ def test_h_failed_ensure_db_is_recorded_even_when_an_older_table_is_writable(tmp
     result, db, *_ = run_case(tmp_path, case, ensure_db=lambda: (False, "exited 2"))
     assert "service_registry_unavailable" in [e.condition_id for e in result.entries]
     assert not result.pinned
-    assert se.load_rows(db)["local_models"].port == 11434
+    assert se.load_rows(db)["local_models"].port == 11435
 
 
 def test_h_install_pins_reach_settings_defaults_and_registration(tmp_path, monkeypatch):
@@ -334,7 +334,8 @@ def test_h_install_pins_reach_settings_defaults_and_registration(tmp_path, monke
     report = mock.Mock()
     decisions = install._reconcile_service_endpoints(args, sysinfo, report)
     assert decisions is not None
-    assert decisions["local_models"]["probe"] == install.PROBE_FOREIGN  # adopted → never touched
+    assert decisions["local_models"]["action"] == install.ACTION_START
+    assert decisions["local_models"]["probe"] == install.PROBE_NOT_RUNNING  # foreign Ollama left alone
     assert decisions["weaviate"]["action"] == install.ACTION_START
     added = [c.args[0].condition_id for c in report.add_entry.call_args_list]
     assert "service_registry_unavailable" in added
@@ -413,13 +414,13 @@ def test_l_second_run_writes_nothing(tmp_path):
 def test_adopted_container_port_move_is_followed(tmp_path):
     case = next(c for c in CASES if c["id"] == "a_dogfood_shape")
     _first, db, machine, rec, _root = run_case(tmp_path, case)
-    machine.containers["vco_ollama"]["ports"] = {"11434": 11500}
-    machine.http["localhost:11500"] = machine.http.pop("localhost:11435")
+    machine.containers["vco_weaviate"]["ports"] = {"8080": 18081, "50051": 50052}
+    machine.http["localhost:18081"] = machine.http.pop("localhost:8081")
     second, *_ = run_case(tmp_path, case, db=db, machine=machine, recorder=rec, phase="session")
-    row = se.load_rows(db)["local_models"]
+    row = se.load_rows(db)["weaviate"]
     assert (row.mode, row.container_name, row.port, row.source) == (
-        "adopted_container", "vco_ollama", 11500, "live_reconcile")
-    assert second.written == ["local_models"]
+        "adopted_container", "vco_weaviate", 18081, "live_reconcile")
+    assert second.written == ["weaviate"]
 
 
 def test_vanished_adopted_container_is_reported_not_replaced(tmp_path):
@@ -493,9 +494,10 @@ def test_markers_are_one_list():
 
 def test_service_flags():
     assert sr.parse_service_flag("weaviate=adopt:container:w") == sr.Choice("weaviate", "adopt_container", "w")
-    assert sr.parse_service_flag("local_models=adopt:url:http://h:1") == sr.Choice("local_models", "adopt_url", "http://h:1")
+    assert sr.parse_service_flag("local_models=vco:11435") == sr.Choice("local_models", "vco", "11435")
     assert sr.parse_service_flag("code_embed=vco:11441") == sr.Choice("code_embed", "vco", "11441")
-    for bad in ("code_embed=adopt:url:http://h:1", "neo4j=vco", "weaviate=maybe"):
+    for bad in ("code_embed=adopt:url:http://h:1", "local_models=adopt:url:http://h:1",
+                "local_models=adopt:container:their_ollama", "neo4j=vco", "weaviate=maybe"):
         with pytest.raises(ValueError):
             sr.parse_service_flag(bad)
 
@@ -564,11 +566,11 @@ def test_awaiting_confirmation_skips_collections(monkeypatch):
 
 
 def test_dual_ollama_uses_the_row_port(monkeypatch):
-    """An adopted Ollama on 11434 IS the one VCO uses: the dual-daemon check
-    compares against the row's port, not the compiled 11435."""
+    """The dual-daemon check compares against VCO's managed row port, not the
+    compiled 11435, including after a foreign daemon forced an alternate port."""
     import install
 
-    rows = {"local_models": se.EndpointRow("local_models", "adopted_external", 11434, "install_probe")}
+    rows = {"local_models": se.EndpointRow("local_models", "vco_managed", 11436, "install_probe")}
     monkeypatch.setattr(install, "_SERVICE_ENDPOINTS", {"rows": rows, "pinned": True, "weaviate_pending": False})
     seen = {}
 
@@ -578,7 +580,7 @@ def test_dual_ollama_uses_the_row_port(monkeypatch):
 
     monkeypatch.setattr(install, "_probe_dual_ollama_instances", probe)
     install._emit_dual_ollama_deferral(mock.Mock())
-    assert seen["canonical"] == 11434
+    assert seen["canonical"] == 11436
 
 
 def test_reconcile_json_keeps_stdout_machine_readable(tmp_path, monkeypatch, capsys):
@@ -600,9 +602,9 @@ def test_reconcile_json_keeps_stdout_machine_readable(tmp_path, monkeypatch, cap
     rc = se._main(["reconcile", "--phase", "update", "--json", "--db-path", str(db), "--root", str(root)])
     out = capsys.readouterr()
     payload = json.loads(out.out)
-    assert rc == 0 and payload["rows"]["local_models"]["port"] == 11434
-    assert "service_adopted_without_prompt" in payload["entries"]
-    assert "[ollama]" in out.err
+    assert rc == 0 and payload["rows"]["local_models"]["port"] == 11435
+    assert "service_adopted_without_prompt" not in payload["entries"]
+    assert "[local_models]" in out.err
 
 
 def test_a_waiting_weaviate_is_settled_by_a_later_run_that_can_answer(tmp_path):
@@ -636,9 +638,9 @@ def test_step5_compose_argv_names_services_with_no_deps(monkeypatch):
         return mock.Mock(returncode=0, stdout="", stderr="")
 
     decisions = {
-        "weaviate": {"action": install.ACTION_START, "probe": install.PROBE_NOT_RUNNING},
-        "local_models": {"action": install.ACTION_ADOPT, "probe": install.PROBE_FOREIGN},
-        "code_embed": {"action": install.ACTION_ADOPT, "probe": install.PROBE_FOREIGN},
+        "weaviate": {"action": install.ACTION_ADOPT, "probe": install.PROBE_FOREIGN},
+        "local_models": {"action": install.ACTION_START, "probe": install.PROBE_NOT_RUNNING},
+        "code_embed": {"action": install.ACTION_START, "probe": install.PROBE_NOT_RUNNING},
     }
     sysinfo = mock.Mock(container_cmd="podman", has_gpu=False, gpu_vendor=None)
     with mock.patch.object(install, "_detect_existing_services",
@@ -649,8 +651,8 @@ def test_step5_compose_argv_names_services_with_no_deps(monkeypatch):
          mock.patch.object(install.subprocess, "run", side_effect=fake_run):
         install._start_services(sysinfo, argparse.Namespace(update=True), {}, decisions=decisions)
     up = seen["cmd"][seen["cmd"].index("up"):]
-    assert "--no-deps" in up and up[-1] == "weaviate"
-    assert "local_models" not in up and "code_embed" not in up
+    assert "--no-deps" in up and "weaviate" not in up
+    assert "local_models" in up and "code_embed" not in up  # CPU host: code-embed is disabled
 
 
 # ─── round 2: bounded reads ─────────────────────────────────────────────
@@ -727,16 +729,17 @@ _OLLAMA_C = {"name": "their_ollama", "image": "ollama/ollama:latest", "state": "
              "project": "theirs", "ports": {"11434": 11500}}
 
 
-def test_move_follows_an_adopted_container_to_its_new_port(tmp_path):
+def test_move_refuses_a_legacy_adopted_local_models_container_without_touching_it(tmp_path):
     db = _seed(tmp_path, [se.EndpointRow("local_models", "adopted_container", 11434, "user_cli",
                                          container_name="their_ollama")])
     machine = FakeMachine([_OLLAMA_C], {"localhost:11500": {"service": "local_models", "models": []}})
     rec = Recorder()
-    rc, _ = _move(tmp_path, db, machine, rec, "local_models")
+    rc, lines = _move(tmp_path, db, machine, rec, "local_models")
     row = se.load_rows(db)["local_models"]
-    assert rc == 0 and (row.port, row.container_name, row.source) == (11500, "their_ollama", "user_cli")
-    assert rec.reprojected == 1  # the follow-up chain ran (infra .env, projection, registration)
-    assert not any(a[1] in ("rm", "stop", "run", "compose") for a in machine.argv_log)
+    assert rc == 1 and "never an adopted Ollama" in lines[-1]
+    assert (row.port, row.mode, row.container_name) == (11434, "adopted_container", "their_ollama")
+    assert rec.reprojected == 0
+    assert not any(a[1] in ("rm", "stop", "start", "run", "compose") for a in machine.argv_log)
 
 
 def test_move_never_moves_the_container_itself(tmp_path):
@@ -744,17 +747,17 @@ def test_move_never_moves_the_container_itself(tmp_path):
                                          container_name="their_ollama")])
     machine = FakeMachine([_OLLAMA_C], {"localhost:11500": {"service": "local_models", "models": []}})
     rc, lines = _move(tmp_path, db, machine, Recorder(), "local_models", port=11600)
-    assert rc == 1 and "does not move it" in lines[-1]
+    assert rc == 1 and "never an adopted Ollama" in lines[-1]
     assert se.load_rows(db)["local_models"].port == 11434
 
 
-def test_move_on_an_external_endpoint_verifies_the_new_url(tmp_path):
+def test_move_on_a_legacy_adopted_local_models_url_is_refused_without_repointing(tmp_path):
     db = _seed(tmp_path, [se.EndpointRow("local_models", "adopted_external", 11434, "user_cli")])
     machine = FakeMachine(http={"localhost:11500": {"service": "local_models", "models": []}})
-    rc, _ = _move(tmp_path, db, machine, Recorder(), "local_models", url="http://localhost:11999")
-    assert rc == 1 and se.load_rows(db)["local_models"].port == 11434  # nothing answers there
-    rc, _ = _move(tmp_path, db, machine, Recorder(), "local_models", url="http://localhost:11500")
-    assert rc == 0 and se.load_rows(db)["local_models"].port == 11500
+    for url in ("http://localhost:11999", "http://localhost:11500"):
+        rc, lines = _move(tmp_path, db, machine, Recorder(), "local_models", url=url)
+        assert rc == 1 and "never an adopted Ollama" in lines[-1]
+        assert se.load_rows(db)["local_models"].port == 11434
 
 
 def test_move_never_trades_vco_data_for_an_empty_weaviate_silently(tmp_path):
@@ -934,7 +937,7 @@ def test_install_takes_no_port_from_env(monkeypatch):
     import install
 
     rows = {"weaviate": se.EndpointRow("weaviate", "vco_managed", 18081, "user_cli", grpc_port=51081),
-            "local_models": se.EndpointRow("local_models", "adopted_external", 11434, "user_cli"),
+            "local_models": se.EndpointRow("local_models", "vco_managed", 11435, "user_cli"),
             "code_embed": se.EndpointRow("code_embed", "vco_managed", 11441, "user_cli")}
     monkeypatch.setattr(install, "_SERVICE_ENDPOINTS", {"rows": rows, "pinned": True, "weaviate_pending": False})
     for key, val in (("WEAVIATE_PORT", "1"), ("LOCAL_MODELS_PORT", "2"), ("OLLAMA_PORT", "5"), ("CODE_EMBED_PORT", "3"),
@@ -954,7 +957,7 @@ def test_install_takes_no_port_from_env(monkeypatch):
          pytest.raises(Stop):
         install._start_services(mock.Mock(container_cmd="podman", has_gpu=False),
                                 argparse.Namespace(update=True), {}, decisions={})
-    assert seen["ports"] == (18081, 11434, 11441)
+    assert seen["ports"] == (18081, 11435, 11441)
     urls = []
 
     def fake_urlopen(url, **_k):
@@ -964,7 +967,7 @@ def test_install_takes_no_port_from_env(monkeypatch):
     with mock.patch.object(install.urllib.request, "urlopen", side_effect=fake_urlopen), \
          mock.patch.object(install.time, "sleep", side_effect=Stop()), pytest.raises(Stop):
         install._wait_for_ollama()
-    assert urls == ["http://localhost:11434/v1/models"]
+    assert urls == ["http://localhost:11435/v1/models"]
     assert install._bootstrap_weaviate_endpoints()["base"] == "http://localhost:18081"
 
 
@@ -1041,7 +1044,7 @@ def test_a_chain_killed_mid_way_is_rerun_by_the_next_reconcile(tmp_path):
     with pytest.raises(Killed):
         run_case(tmp_path, case, apply_kwargs=kw)
     db = tmp_path / "launcher.db"
-    assert se.load_rows(db)["local_models"].port == 11434  # the rows made it
+    assert se.load_rows(db)["local_models"].port == 11435  # the rows made it
     assert se.propagated_digest(db) is None           # the chain did not
     rec = Recorder()
     again, *_ = run_case(tmp_path, case, db=db, recorder=rec)
@@ -1056,10 +1059,10 @@ def test_the_session_phase_commits_rows_but_leaves_the_chain_to_the_next_update(
     killed after 8 s); the next update-phase reconcile runs it."""
     case = next(c for c in CASES if c["id"] == "a_dogfood_shape")
     _first, db, machine, rec, _root = run_case(tmp_path, case)
-    machine.containers["vco_ollama"]["ports"] = {"11434": 11500}
-    machine.http["localhost:11500"] = machine.http.pop("localhost:11435")
+    machine.containers["vco_weaviate"]["ports"] = {"8080": 18081, "50051": 50052}
+    machine.http["localhost:18081"] = machine.http.pop("localhost:8081")
     session, *_ = run_case(tmp_path, case, db=db, machine=machine, recorder=rec, phase="session")
-    assert session.written == ["local_models"] and rec.reprojected == 1  # no chain at session start
+    assert session.written == ["weaviate"] and rec.reprojected == 1  # no chain at session start
     assert se.propagated_digest(db) != se.rows_digest(se.load_rows(db))
     update, *_ = run_case(tmp_path, case, db=db, machine=machine, recorder=rec)
     assert update.written == [] and rec.reprojected == 2

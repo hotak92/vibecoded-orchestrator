@@ -69,13 +69,17 @@ describe('which rows offer "Move to another port"', () => {
     }
   });
 
-  it('an adopted row gets NO button — it says VCO follows the owner’s port', () => {
-    const container = moveOffer(state('local_models', row('local_models', 'adopted_container', { container_name: 'their-ollama' })));
+  it('an adopted Weaviate follows its owner; a legacy adopted Ollama gets no action', () => {
+    const container = moveOffer(state('weaviate', row('weaviate', 'adopted_container', { container_name: 'their-weaviate' })));
     expect(container.kind).toBe('follows_owner');
-    expect(container.kind === 'follows_owner' && container.note).toContain('their-ollama');
+    expect(container.kind === 'follows_owner' && container.note).toContain('their-weaviate');
     expect(container.kind === 'follows_owner' && container.note).toContain('follows the port');
     const external = moveOffer(state('weaviate', row('weaviate', 'adopted_external', { host: 'gpu-box' })));
     expect(external.kind).toBe('follows_owner');
+    expect(moveOffer(state('local_models', row('local_models', 'adopted_container', {
+      container_name: 'their-ollama',
+    })))).toEqual({ kind: 'none' });
+    expect(moveOffer(state('local_models', row('local_models', 'adopted_external')))).toEqual({ kind: 'none' });
   });
 
   it('nothing for a row not recorded yet, a pending choice, or a non-core service', () => {

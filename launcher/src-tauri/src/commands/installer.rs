@@ -3126,6 +3126,9 @@ fn parse_service_choice(choice: &str) -> Result<(&str, &str, Option<&str>), Stri
     if service == "code_embed" && kind != "vco" {
         return Err(bad("code-embed is always VCO's own (use vco[:<port>])"));
     }
+    if service == "local_models" && kind != "vco" {
+        return Err(bad("a foreign Ollama is never adopted (use vco[:<port>])"));
+    }
     let value = match kind {
         "adopt_container" => rest.strip_prefix("adopt:container:"),
         "adopt_url" => rest.strip_prefix("adopt:url:"),

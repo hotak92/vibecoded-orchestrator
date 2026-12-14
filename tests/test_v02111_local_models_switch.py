@@ -217,7 +217,7 @@ def test_a_verified_switch_stops_then_composes_then_removes_the_old_container(wo
     assert world.row_now().container_name == "vco_local_models" and world.row_now().data_mount == MOUNT
     assert res.row == world.row_now()
     assert (world.app_state(lms.SWITCHED_FROM_KEY) or "").startswith("ollama@")
-    assert world.markers_at_compose == ["local_models", "ollama"]   # both names held mid-switch
+    assert world.markers_at_compose == ["ollama"]   # the service's one marker file (kept name)
     assert not any(wp.pause_dir(world.vct).glob("*"))               # and lifted after
 
 
@@ -232,7 +232,7 @@ def test_a_user_pause_survives_the_switch(world):
     wp.create_pause_marker("local_models", world.vct)
     assert world.switch().outcome == lms.SWITCHED
     assert wp.is_service_paused("local_models", world.vct)
-    assert not wp.is_service_paused("ollama", world.vct)
+    assert wp.pause_marker_path("local_models", world.vct) == wp.pause_marker_path("ollama", world.vct)
 
 
 # ─── refusals: nothing stopped, started, removed or composed ────────────
@@ -497,12 +497,13 @@ def test_the_python_pause_writer_matches_the_parity_fixture(tmp_path):
     assert list(wp.PAUSE_DIR_REL.parts) == doc["dir"] == list(op.WATCHDOG_PAUSE_DIR_REL.parts)
     for service in doc["services"]:
         path = wp.pause_marker_path(service, tmp_path)
-        assert path == tmp_path.joinpath(*doc["dir"], service)
+        assert path == tmp_path.joinpath(*doc["dir"], wp.pause_marker_name(service))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("stale")
         wp.create_pause_marker(service, tmp_path)
         assert path.read_text() == doc["content"] and wp.is_service_paused(service, tmp_path)
-        assert op.ollama_paused(tmp_path) is (service == "ollama")   # the reader sees the writer
+        # the Python reader sees the writer for the local model server, under its kept name
+        assert op.ollama_paused(tmp_path) is (service in ("ollama", "local_models"))
         wp.remove_pause_marker(service, tmp_path)
         wp.remove_pause_marker(service, tmp_path)                  # idempotent
         assert not path.exists()

@@ -11,8 +11,9 @@ written only through :mod:`vco_lib.service_endpoints` (the one writer).
 **The ranking** (per service; :func:`decide`, pure and table-tested):
 
 1. A live, compatible candidate that holds VCO data (Weaviate: VCO classes;
-   Ollama: VCO models) and is the endpoint the continuity evidence names
-   (what the root project's projected env pointed clients at) → take it.
+   local models: VCO's preset on VCO's own llama.cpp server) and is the
+   endpoint the continuity evidence names (what the root project's projected
+   env pointed clients at) → take it.
 2. A single live candidate holding VCO data → take it.
 3. Several → the continuity pick, else the one on VCO's canonical port, else
    the installer-owned one; ``service_endpoint_ambiguous`` lists them all.
@@ -23,13 +24,14 @@ written only through :mod:`vco_lib.service_endpoints` (the one writer).
    cannot be probed for "holds VCO data", but it is where that data is.
    Several with nothing to tell them apart → ``service_endpoint_ambiguous``.
 4. Live and compatible, no VCO data (a third-party instance) → the §4b offer:
-   an interactive run asks (default: use it); ``--on-conflict`` answers for a
-   script; unattended, an **Ollama** is adopted
-   (``service_adopted_without_prompt``) and a **Weaviate** is NOT (owner
+   an interactive Weaviate run asks (default: use it); ``--on-conflict``
+   answers for a script; unattended, a **Weaviate** is NOT adopted (owner
    ruling Q1): VCO writes a *disabled* ``vco_managed`` row on a free port —
    nothing starts, nothing is written into the other instance, clients fail
    loudly rather than land somewhere unconfirmed — and records
-   ``service_adoption_confirmation_required`` naming both choices.
+   ``service_adoption_confirmation_required`` naming both choices. A foreign
+   **Ollama** is never adopted: ``local_models`` always chooses VCO's own
+   local model server on a free port and leaves that daemon alone.
 5. Nothing live → keep the previously effective endpoint (continuity, else the
    highest-precedence legacy statement, else the compiled default). A stopped
    container publishing it is kept by name. ``verified_at`` stays NULL, and an
@@ -562,6 +564,8 @@ def parse_service_flag(flag: str) -> Choice:
             "or vco[:<port>]")
     if service == "code_embed" and choice.kind != "vco":
         raise ValueError("--service code_embed: code-embed is always VCO's own (use vco[:<port>])")
+    if service == "local_models" and choice.kind != "vco":
+        raise ValueError("--service local_models: a foreign Ollama is never adopted (use vco[:<port>])")
     return choice
 
 
@@ -587,6 +591,9 @@ class ServiceInputs:
     #: anything about instances it did not look at (e.g. that the Weaviate a
     #: parked row waits on is gone).
     session: bool = False
+    #: Full phase name. Only ``update`` converts an Ollama-era adopted
+    #: local_models row; a session check leaves that legacy row untouched.
+    phase: str = "install"
     #: The runtime answered the container listing (``containers`` is then
     #: complete for what was asked about, so a name absent from it is gone).
     containers_listed: bool = False
@@ -656,7 +663,7 @@ def _row_for(inp: ServiceInputs, c: _det.Candidate, *, source: str, confirmed: b
         verified_at=verified, data_mount=_mount_of(service, container),
         compose_project=(container.compose_project or None) if container else None,
     )
-    if service == "code_embed" or (container is not None and c.ownership == "installer"):
+    if service in ("code_embed", "local_models") or (container is not None and c.ownership == "installer"):
         return _se.EndpointRow(
             service=service, mode="vco_managed", host="localhost",
             container_name=_containers.canonical_name(service), enabled=_enabled(inp), **common)
@@ -760,7 +767,52 @@ def decide(inp: ServiceInputs) -> Outcome:
     return out
 
 
+def _decide_fresh_local_models(inp: ServiceInputs) -> Outcome:
+    """Choose VCO's local model server, never a foreign Ollama endpoint.
+
+    A llama.cpp server positively identified as VCO's own keeps its observed
+    port and store. Every other live endpoint is evidence only. An Ollama-era
+    VCO container still contributes its recorded store, but not its runtime or
+    container name; the update's switch-over owns that container's lifecycle.
+    """
+    out = Outcome(inp.service)
+    own_live = [c for c in inp.candidates
+                if c.live and c.compatible and c.ownership in ("installer", "legacy_vco")]
+    if own_live:
+        pick = _pick(own_live, inp)
+        out.row = _row_for(inp, pick, source=_source_for(inp, pick),
+                           confirmed=pick.ownership == "legacy_vco")
+        out.chosen, out.how = pick, "vco_data" if pick.has_vco_data else "vco_container"
+        if len(own_live) > 1:
+            out.ambiguous = list(own_live)
+        out.lines.append(f"  [local_models] {_se.describe(inp.service, out.row)} — VCO's own local model server")
+        return out
+
+    mount = next((_mount_of(inp.service, c.container) for c in inp.candidates
+                  if c.ownership in ("installer", "legacy_vco")
+                  and _mount_of(inp.service, c.container) is not None), None)
+    row = _free_managed_row(inp, source="install_probe", mount=mount)
+    if row is None:
+        out.abort = "local_models: no free port for VCO's own local model server"
+        return out
+    out.row, out.how = row, "fresh"
+    from vco_lib.local_model_server.health import RUNTIME_FOREIGN  # noqa: PLC0415
+
+    foreign = next((c for c in inp.candidates
+                    if c.live and c.probe is not None and c.probe.runtime == RUNTIME_FOREIGN), None)
+    if foreign is not None:
+        out.lines.append(
+            f"  [local_models] foreign Ollama at {foreign.url} left alone; "
+            f"VCO's own local model server will use port {row.port}")
+    else:
+        note = "" if row.port == _se.DEFAULT_PORTS[inp.service] else " (the canonical port is taken)"
+        out.lines.append(f"  [local_models] VCO's own on port {row.port}{note}")
+    return out
+
+
 def _decide_fresh(inp: ServiceInputs) -> Outcome:
+    if inp.service == "local_models":
+        return _decide_fresh_local_models(inp)
     out = Outcome(inp.service)
     live = [c for c in inp.candidates if c.live]
     data = [c for c in live if c.compatible and c.has_vco_data]
@@ -836,6 +888,15 @@ def _decide_stopped_ours(inp: ServiceInputs, out: Outcome, ours: Sequence[_det.C
 
 def _decide_third_party(inp: ServiceInputs, out: Outcome, tp: _det.Candidate) -> Outcome:
     svc = inp.service
+    if svc == "local_models":
+        row = _free_managed_row(inp, source="install_probe", avoid=[tp.port])
+        if row is None:
+            out.abort = "local_models: no free port for VCO's own local model server"
+            return out
+        out.row, out.how = row, "vco_copy"
+        out.lines.append(f"  [local_models] {tp.url} left alone; VCO's own local model server "
+                         f"will use port {row.port}")
+        return out
     answer = inp.on_conflict
     via_flag = answer is not None
     if answer is None and inp.interactive and inp.prompt is not None:
@@ -857,15 +918,10 @@ def _decide_third_party(inp: ServiceInputs, out: Outcome, tp: _det.Candidate) ->
         out.row, out.how = row, "vco_copy"
         out.lines.append(f"  [{svc}] your {svc} at {tp.url} left alone; VCO runs its own on port {row.port}")
         return out
-    if svc == "local_models":
-        out.row = _row_for(inp, tp, source="install_probe", confirmed=False)
-        out.chosen, out.how, out.adopted_without_prompt = tp, "third_party_adopted", tp
-        out.lines.append(f"  [ollama] using the Ollama already at {tp.url} (no second copy started)")
-        return out
-    # Plan §4b decision policy, rule 3, as amended by owner ruling Q1
-    # ("Adopt Ollama, ask for Weaviate"): a third-party Weaviate with no VCO
-    # data is NOT adopted unattended. With no answer VCO starts nothing that
-    # would duplicate it and records an action_required deferral naming both
+    # Plan §4b decision policy, rule 3, as amended by owner ruling Q1: a
+    # third-party Weaviate with no VCO data is NOT adopted unattended. With no
+    # answer VCO starts nothing that would duplicate it and records an
+    # action_required deferral naming both
     # choices — never a silent duplicate, never a silent adoption.
     # THE WAITING STATE (accepted by the orchestrator, 2026-09-24): the row is
     # `vco_managed` with `enabled=0`, parked on a FREE port (never the other
@@ -1047,11 +1103,40 @@ def reclassify_own(inp: ServiceInputs, row: _se.EndpointRow) -> Optional[_se.End
                    source="live_reconcile")
 
 
+def _convert_adopted_local_models(inp: ServiceInputs, out: Outcome) -> Outcome:
+    """Convert an Ollama-era adopted row during update, never its daemon.
+
+    The store is the one continuity fact carried forward. A native endpoint
+    has no recorded mount, so it receives the same default store bind the
+    provisioner reads; no path is created or written here.
+    """
+    row = inp.existing
+    assert row is not None and inp.service == "local_models"
+    mount = dict(row.data_mount) if row.data_mount is not None else None
+    if mount is None:
+        from vco_lib.local_model_server.provision import default_ollama_store  # noqa: PLC0415
+
+        mount = {"kind": "bind", "source": str(default_ollama_store()),
+                 "destination": DATA_MOUNT_TARGETS["local_models"]}
+    converted = _free_managed_row(inp, source="live_reconcile", enabled=row.enabled, mount=mount)
+    if converted is None:
+        out.abort = "local_models: no free port for VCO's own local model server"
+        return out
+    old = row.container_name or _se.render_url("local_models", row)
+    out.row, out.how = converted, "converted_adopted_ollama"
+    out.lines.append(
+        f"  [local_models] Ollama-era endpoint {old} left alone; VCO's own local model server "
+        f"will use port {converted.port}; its model store is preserved")
+    return out
+
+
 def _decide_existing(inp: ServiceInputs) -> Outcome:
     svc = inp.service
     row = inp.existing
     assert row is not None
     out = Outcome(svc, row=row, how="existing")
+    if svc == "local_models" and inp.phase == "update" and row.mode != "vco_managed":
+        return _convert_adopted_local_models(inp, out)
     live_at_row = next((c for c in inp.candidates if c.live and c.port == row.port
                         and _norm_host(c.host) == _norm_host(row.host)), None)
     # A full run only: the session check never changes what VCO may do to a
@@ -1133,13 +1218,14 @@ def _foreign_at_managed_port(inp: ServiceInputs, row: _se.EndpointRow) -> Option
     for c in inp.candidates:
         if not (c.live and c.port == row.port and _norm_host(c.host) == _norm_host(row.host)):
             continue
-        if c.has_vco_data:
+        if c.has_vco_data and inp.service != "local_models":
             return None
         if c.container is not None:
             if (c.container.running and c.container.name != row.container_name
                     and c.ownership == "third_party"):
                 return c
-        elif mine is not None and not mine.running:
+        elif (mine is not None and not mine.running) or (
+                inp.service == "local_models" and mine is None and inp.containers_listed):
             return c
     return None
 
@@ -1155,10 +1241,9 @@ def _decide_foreign_at_managed_port(inp: ServiceInputs, row: _se.EndpointRow,
       copy resumes on its data) and ``service_adoption_confirmation_required``
       names both choices; ``service_endpoint_unreachable`` says VCO's own is
       not what answers.
-    * Ollama: VCO's own container still there (it holds the pulled models) →
-      the row is kept and reported unreachable (never re-routed away from
-      the data); no container of VCO's left → the Q1 default, adopt it with
-      the ``service_adopted_without_prompt`` record."""
+    * local models: VCO's own server moves to a free port with its recorded
+      store; the foreign Ollama keeps its port and is never adopted, stopped
+      or written to."""
     svc = inp.service
     out = Outcome(svc, row=row, how="existing")
     what = (f"{tp.url} is answered by another {svc}"
@@ -1177,14 +1262,14 @@ def _decide_foreign_at_managed_port(inp: ServiceInputs, row: _se.EndpointRow,
         out.lines.append(f"  [weaviate] {what} — VCO's own is parked on :{port} (disabled) until "
                          "you choose; nothing is written into the other one")
         return out
-    mine = next((x for x in inp.containers if x.name == row.container_name), None)
-    if mine is not None:
-        out.unreachable = f"{what}; VCO's container holds its models and cannot start there"
-        out.lines.append(f"  [{svc}] {out.unreachable}")
+    moved = _free_managed_row(inp, source="live_reconcile", enabled=row.enabled,
+                              avoid=[tp.port, row.port], mount=row.data_mount)
+    if moved is None:
+        out.abort = "local_models: no free port for VCO's own local model server"
         return out
-    out.row = _row_for(inp, tp, source="live_reconcile", confirmed=False)
-    out.chosen, out.how, out.adopted_without_prompt = tp, "third_party_adopted", tp
-    out.lines.append(f"  [{svc}] using the {svc} already at {tp.url} (VCO's own container is gone)")
+    out.row, out.how = moved, "foreign_ollama_left_alone"
+    out.lines.append(f"  [local_models] {what}; the foreign Ollama is left alone and VCO's own "
+                     f"local model server will use port {moved.port}")
     return out
 
 
@@ -1254,6 +1339,9 @@ def _decide_choice(inp: ServiceInputs) -> Outcome:
                 return out
             out.row = row
         out.lines.append(f"  [{svc}] {_se.describe(svc, out.row)} (your choice)")
+        return out
+    if svc == "local_models":
+        out.abort = "local_models cannot be adopted; VCO runs its own local model server (use vco[:<port>])"
         return out
     cand = _find_choice_candidate(inp)
     if cand is None or not cand.live:
@@ -1484,8 +1572,9 @@ class ReconcileResult:
 
 #: The prompt's "no answer" — Ctrl-C, or stdin closed mid-question. It is NOT
 #: consent: :func:`_decide_third_party` treats it as the unattended case
-#: (owner ruling Q1 — Ollama adopted with an informational record; a Weaviate
-#: parked, nothing started or written, ``service_adoption_confirmation_required``).
+#: (owner ruling Q1 — a Weaviate is parked, nothing started or written,
+#: ``service_adoption_confirmation_required``; local models never reach an
+#: adoption prompt).
 UNDECIDED = ""
 
 
@@ -1610,11 +1699,17 @@ def reconcile(
             continuity=legacy.continuity.get(service) if service not in existing else None,
             choice=by_service.get(service), interactive=interactive and phase != "session",
             on_conflict=on_conflict if phase != "session" else None, has_gpu=has_gpu,
-            taken_ports=frozenset((taken | others) - ({existing[service].port} if service in existing else set())),
+            taken_ports=frozenset((taken | others) - (
+                {existing[service].port}
+                if service in existing
+                and not (service == "local_models" and existing[service].mode != "vco_managed")
+                else set()
+            )),
             port_free=port_free or default_port_free,
             prompt=prompt or (_interactive_prompt if interactive else None),
             containers=detection.containers, now_ms=now, session=phase == "session",
             containers_listed=detection.listed,
+            phase=phase,
             installer_project=installer_project, infra_dir=infra_dir,
             installer_mount=installer_mounts.get(service),
         )
@@ -1872,7 +1967,9 @@ def _autostart_adopted(result: ReconcileResult, runtime: Optional[str], run: Opt
     if not runtime or result.detection is None:
         return
     for service, row in result.rows.items():
-        if row.mode != "adopted_container" or not row.autostart:
+        if service == "local_models" or row.mode != "adopted_container" or not row.autostart:
+            # A legacy adopted local_models row names a foreign Ollama. The
+            # update converts the row; no session path starts that container.
             continue
         c = result.detection.container_named(row.container_name or "")
         if c is None or c.running:
@@ -1916,12 +2013,17 @@ def verify(
         deadline = time.monotonic() + max(0.0, wait_s)
         while True:
             probe = _det.probe_endpoint(service, url, fetch=fetch)
-            if probe.answered and probe.is_service:
+            usable = probe.answered and probe.is_service
+            if service == "local_models":
+                # An Ollama answers /v1/models too, but is not VCO's server.
+                usable = usable and _det.compatibility(service, probe, None)[0]
+            if usable:
                 break
             if time.monotonic() >= deadline:
                 break
             sleep(2.0)
-        if probe.answered and probe.is_service:
+        if probe.answered and probe.is_service and (
+                service != "local_models" or _det.compatibility(service, probe, None)[0]):
             if row.verified_at is None:
                 stamp.append(replace(row, verified_at=now))
         else:
@@ -1966,6 +2068,13 @@ def _unreachable_entry(dead: Sequence[tuple[str, str, str]],
     lines = "\n".join(f"  - {s}: {url} — {why} ({_se.describe(s, rows.get(s))})"
                       for s, url, why in dead)
     first = dead[0][0]
+    remedy = f"{_CLI} candidates            # what is running, and which holds VCO data\n"
+    if first == "weaviate":
+        remedy += f"{_CLI} adopt --service weaviate --url <url>     # use a running instance\n"
+    remedy += (
+        f"{_CLI} use-vco-copy --service {first}          # run VCO's own copy\n"
+        f"{_CLI} reconcile             # re-check after starting it yourself"
+    )
     return DeferralEntry(
         condition_id=CID_UNREACHABLE,
         title=f"{len(dead)} service endpoint(s) do not answer",
@@ -1974,12 +2083,7 @@ def _unreachable_entry(dead: Sequence[tuple[str, str, str]],
             "VCO does not switch its clients to a different instance on its own — the "
             "one it recorded may hold your data. It keeps pointing where it pointed."
         ),
-        command_to_apply=(
-            f"{_CLI} candidates            # what is running, and which holds VCO data\n"
-            f"{_CLI} adopt --service {first} --url <url>     # use a running instance\n"
-            f"{_CLI} use-vco-copy --service {first}          # or run VCO's own copy\n"
-            f"{_CLI} reconcile             # re-check after starting it yourself"
-        ),
+        command_to_apply=remedy,
         severity="warning",
         dismiss_fields={"service": ",".join(s for s, _u, _w in dead),
                         "endpoint": ",".join(u for _s, u, _w in dead)},
@@ -1998,7 +2102,11 @@ def _ambiguous_entry(service: str, chosen: _det.Candidate,
         + f": {evidence(c)}"
         + ("   ← chosen" if c is chosen else "")
         for c in cands)
-    if chosen.live:
+    if chosen.live and service == "local_models":
+        title = f"More than one {service} holds VCO data — VCO picked one"
+        detected = f"{len(cands)} running {service} instances hold VCO data:\n{lines}"
+        remedy = f"# Keep VCO's own chosen server:\n{_CLI} use-vco-copy --service local_models"
+    elif chosen.live:
         title = f"More than one {service} holds VCO data — VCO picked one"
         detected = f"{len(cands)} running {service} instances hold VCO data:\n{lines}"
         remedy = (f"# Keep the chosen one (silences this entry):\n"
@@ -2008,9 +2116,11 @@ def _ambiguous_entry(service: str, chosen: _det.Candidate,
         title = f"More than one stopped VCO {service} container — VCO picked one"
         detected = (f"{len(cands)} stopped {service} containers were created by VCO; any of them "
                     f"may hold your data:\n{lines}")
-        remedy = (f"# Keep the chosen one: nothing to do (dismiss this entry).\n"
-                  f"# Or start another and pick it:\n"
-                  f"{_CLI} adopt --service {service} --container <name>")
+        remedy = ((f"# Keep VCO's own chosen server:\n{_CLI} use-vco-copy --service local_models")
+                  if service == "local_models" else
+                  (f"# Keep the chosen one: nothing to do (dismiss this entry).\n"
+                   f"# Or start another and pick it:\n"
+                   f"{_CLI} adopt --service {service} --container <name>"))
     return DeferralEntry(
         condition_id=CID_AMBIGUOUS,
         title=title,
@@ -2028,6 +2138,9 @@ def _legacy_unimported_entry(stmts: Sequence[Statement],
     lines = "\n".join(
         f"  - {s.source}: {s.value} (not answering) — using {_se.describe(s.service, rows.get(s.service))}"
         for s in stmts)
+    service = stmts[0].service
+    action = (f"{_CLI} adopt --service weaviate --url <url>" if service == "weaviate"
+              else f"{_CLI} use-vco-copy --service {service}")
     return DeferralEntry(
         condition_id=CID_LEGACY_UNIMPORTED,
         title=f"{len(stmts)} older endpoint setting(s) were not applied",
@@ -2038,7 +2151,7 @@ def _legacy_unimported_entry(stmts: Sequence[Statement],
         ),
         command_to_apply=(
             f"# If one of them is right, start that service and point VCO at it:\n"
-            f"{_CLI} adopt --service {stmts[0].service} --url <url>\n"
+            f"{action}\n"
             f"{_CLI} show                  # what VCO uses now"
         ),
         severity="warning",
@@ -2322,6 +2435,9 @@ def adopt_endpoint(service: str, *, container: Optional[str] = None, url: Option
     if service == "code_embed":
         out("code-embed is always VCO's own; nothing to adopt")
         return 2
+    if service == "local_models":
+        out("local_models cannot be adopted: a foreign Ollama is left alone; use `use-vco-copy`")
+        return 2
     choice = Choice(service, "adopt_container" if container else "adopt_url", container or url)
     rows = _se.load_rows(db_path)
     extra = []
@@ -2406,13 +2522,14 @@ def move_endpoint(
     :func:`vco_lib.service_endpoints.commit_rows`, so the infra ``.env``, the
     re-projection and the MCP registration follow.
 
-    * **An ADOPTED Weaviate / Ollama is never moved by VCO** (it is somebody
-      else's container). ``move`` follows the owner's new endpoint: the pinned
+    * **An ADOPTED Weaviate is never moved by VCO** (it is somebody else's
+      container). ``move`` follows the owner's new endpoint: the pinned
       container's newly published port (``adopted_container``), or a
       ``--url`` (``adopted_external``) — re-pointed only after that endpoint
-      answers as the service, passes the compatibility gate, and (Weaviate)
-      does not trade VCO data for an empty instance without
-      ``--accept-empty-kg`` (I6).
+      answers as the service, passes the compatibility gate, and does not
+      trade VCO data for an empty instance without ``--accept-empty-kg``
+      (I6). A legacy adopted local_models row is left alone until update
+      converts it.
     * **VCO's own (``vco_managed``) Weaviate / Ollama / code_embed** moves by
       being RE-CREATED on ``--port`` (Weaviate: and its gRPC port —
       ``--grpc-port``, else it keeps its offset from the HTTP port) with the
@@ -2432,6 +2549,10 @@ def move_endpoint(
         return _move_managed(row, rows, port=port, url=url, grpc_port=grpc_port, root=root,
                              db_path=db_path, runtime=runtime, fetch=fetch, port_free=port_free,
                              migrate=migrate, out=out, apply_kwargs=apply_kwargs)
+    if service == "local_models":
+        out("local_models is never an adopted Ollama endpoint: nothing was moved; "
+            "`python install.py --update` records VCO's own server")
+        return 1
     rt = runtime if runtime is not None else _runtime()
     if row.mode == "adopted_container":
         det = _det.detect(runtime=rt, run=run, fetch=fetch, tcp_open=tcp_open, services=(service,))
@@ -2594,7 +2715,8 @@ def can_hand_to_vco(service: str, container_name: Optional[str]) -> bool:
     container under the installer's project, and compose re-creates it under
     THAT name. Any other container would come back as a second, differently
     named container on the same data — never done."""
-    return bool(container_name) and container_name == _containers.canonical_name(service)
+    return (service != "local_models" and bool(container_name)
+            and container_name == _containers.canonical_name(service))
 
 
 def hand_to_vco_refusal(service: str, row: Optional[_se.EndpointRow]) -> Optional[str]:
@@ -2609,6 +2731,8 @@ def hand_to_vco_refusal(service: str, row: Optional[_se.EndpointRow]) -> Optiona
     hand_to_vco_allowed`` (the Services page shows "Let VCO manage it" only
     where this returns ``None``); both run the ``hand_to_vco_cases`` of
     ``tests/fixtures/service_endpoint_parity.json``."""
+    if service == "local_models":
+        return "local_models cannot be handed to VCO: a foreign Ollama is left alone; update starts VCO's own"
     if row is None:
         return "no row yet"
     if row.mode == "adopted_external":
