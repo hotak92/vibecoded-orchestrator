@@ -79,6 +79,11 @@
   //  page's narrow column and add/edit is a column BESIDE the key list, so
   //  it never covers the rows' buttons. Narrow windows: the panel stays in
   //  the column and add/edit opens in the side drawer.
+  // v0.2.111: "Add another key" (Preferences → Keys per provider) opens this
+  // panel with the add form pre-filled: `?add=<name>` on the secrets route.
+  // A NAME only — the value is typed here, by the user, as always.
+  let { prefillKey = '' }: { prefillKey?: string } = $props();
+
   let sectionSel = $state<string | null>(null);
   const step = $derived<SecretStep>(isSecretStep(sectionSel) ? sectionSel : 'keys');
   let viewportWidth = $state(typeof window !== 'undefined' ? window.innerWidth : 0);
@@ -177,6 +182,10 @@
     editingEntry ? ['file-store', 'shared-file-store'].includes(badgeOf(editingEntry)) : false,
   );
 
+  /** `vco_lib.gateway_vendor_keys.NAME_PATTERN`: anything else in `?add=`
+   *  is ignored rather than typed into the form. */
+  const PREFILL_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
+
   function openAdd() {
     editingKey = null;
     newError = null;
@@ -260,6 +269,13 @@
   }
 
   onMount(async () => {
+    const pre = prefillKey.trim();
+    if (pre && PREFILL_NAME_RE.test(pre)) {
+      // The gateway reads provider keys from the SHARED scope.
+      scope = 'shared';
+      newKey = pre;
+      openAdd();
+    }
     void listSlotExclusiveSecretNames().then((names) => {
       slotExclusiveNames = names;
     });

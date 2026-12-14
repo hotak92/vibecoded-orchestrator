@@ -874,8 +874,19 @@ class UsageWindows:
         kimi_5h_budget: Optional[int] = None,
         resets_path: Callable[[], Optional[Path]] = usage_resets_path,
         accounts: Optional[AccountsSource] = None,
+        vendor_key_named: Optional[
+            Callable[[Vendor], Awaitable["tuple[Optional[str], Optional[str]]"]]
+        ] = None,
+        key_names: Optional[Callable[[str], "tuple[str, ...]"]] = None,
     ) -> None:
         self._anthropic_upstream = anthropic_upstream.rstrip("/")
+        #: v0.2.111: ``vendor -> (key in use, its NAME)``; when given, quota
+        #: readings are remembered per key name. ``key_names`` answers the
+        #: names a vendor's entry lists (empty without one).
+        self._vendor_key_named = vendor_key_named
+        self._key_names: Callable[[str], "tuple[str, ...]"] = key_names or (lambda _vid: ())
+        self._key_readings: dict[tuple[str, str], "tuple[list[Window], Optional[str], float]"] = {}
+        self._key_in_use: dict[str, str] = {}
         self._vendors = vendors
         self._oauth_token = oauth_token
         self._vendor_key = vendor_key
@@ -1127,11 +1138,16 @@ class UsageWindows:
 
     async def _refresh_quota_vendor(self, vendor: Vendor) -> None:
         usage = self._usage[vendor.vendor_id]
-        key = await self._vendor_key(vendor)
+        key_name: Optional[str] = None
+        if self._vendor_key_named is not None:
+            key, key_name = await self._vendor_key_named(vendor)
+        else:
+            key = await self._vendor_key(vendor)
         if not key:
+            names = self._key_names(vendor.vendor_id) or tuple(vendor.secret_keys)
             usage.problem = (
                 f"no key resolved for {vendor.vendor_id} "
-                f"(tried: {', '.join(vendor.secret_keys)})"
+                f"(tried: {', '.join(names)})"
             )
             if not usage.windows:
                 usage.state = STATE_UNCONFIGURED
@@ -1148,6 +1164,7 @@ class UsageWindows:
                 usage, status, payload, vendor.vendor_id,
                 lambda body: parse(body, now=self._clock()),
             )
+            self._remember_key_reading(vendor.vendor_id, key_name, status, usage)
             return
         # A user-agent-gated endpoint: asked as a relayed client, never an
         # invented one (vendor ToS). With none relayed yet the fetch is NOT
@@ -1197,6 +1214,58 @@ class UsageWindows:
             usage, status, payload, vendor.vendor_id,
             lambda body: parse(body, now=self._clock()),
         )
+        self._remember_key_reading(vendor.vendor_id, key_name, status, usage)
+
+    # ── v0.2.111: readings per key NAME ──────────────────────────────────
+    def _remember_key_reading(self, vendor_id: str, key_name: Optional[str],
+                              status: Optional[int], usage: VendorUsage) -> None:
+        """Keep the reading just taken under the NAME of the key it was
+        taken with. Only the key in use is ever read — a vendor's other keys
+        keep their last reading, or none ("not checked"): no quota call is
+        added for them."""
+        if not key_name:
+            return
+        self._key_in_use[vendor_id] = key_name
+        if status == 200 and usage.problem is None and usage.windows:
+            self._key_readings[(vendor_id, key_name)] = (
+                list(usage.windows), usage.plan, self._clock(),
+            )
+
+    def known_reset(self, vendor_id: str, key_name: str, *,
+                    now: Optional[float] = None) -> Optional[float]:
+        """When the EXHAUSTED window of ``key_name``'s last reading resets
+        (epoch seconds), or ``None`` when no reading of that key shows a full
+        window with a future reset. Memory only — never a quota call."""
+        reading = self._key_readings.get((vendor_id, key_name))
+        if reading is None:
+            return None
+        moment = self._clock() if now is None else now
+        resets = [
+            w.resets_at for w in reading[0]
+            if w.percent is not None and w.percent >= 99.5
+            and w.resets_at is not None and w.resets_at > moment
+        ]
+        return max(resets) if resets else None
+
+    def _key_rows(self, vendor_id: str, now: float) -> Optional[list[dict]]:
+        """Per-key rows for a vendor whose entry names several keys."""
+        names = self._key_names(vendor_id)
+        if len(names) < 2:
+            return None
+        in_use = self._key_in_use.get(vendor_id)
+        rows = []
+        for name in names:
+            reading = self._key_readings.get((vendor_id, name))
+            rows.append({
+                "name": name,
+                "in_use": name == in_use,
+                "state": "checked" if reading is not None else "not_checked",
+                "checked_at": _iso(reading[2]) if reading is not None else None,
+                "plan": reading[1] if reading is not None else None,
+                "windows": ([_window_dict(w, now) for w in reading[0]]
+                            if reading is not None else []),
+            })
+        return rows
 
     def _apply(
         self,
@@ -1388,6 +1457,9 @@ class UsageWindows:
             ):
                 # The endpoint failed but the relayed headers answered.
                 entry["state"] = STATE_OK
+            key_rows = self._key_rows(usage.id, now)
+            if key_rows is not None:
+                entry["keys"] = key_rows
             if usage.tokens is not None:
                 t = usage.tokens
                 entry["tokens"] = {
