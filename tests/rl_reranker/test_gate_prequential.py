@@ -28,6 +28,7 @@ as a specification of this one.
 from __future__ import annotations
 
 import dataclasses
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -626,14 +627,25 @@ def test_with_a_check_made_the_reason_names_its_confidence(tmp_path, monkeypatch
     assert s2.checks > 0 and not s2.serving and "at confidence " in s2.reason
 
 
-def test_a_format_1_state_is_discarded(tmp_path):
+@pytest.mark.parametrize("old_format", [1, 2, 3, 4])
+def test_an_old_format_state_is_discarded(tmp_path, caplog, old_format):
+    """Every pre-current format starts over before its arrays are read.
+
+    The format-4 npz is deliberately invalid: a load that touched it would
+    raise, proving the version check precedes the array load.
+    """
     d = tmp_path / "state"
     d.mkdir()
-    (d / "online_qwen3.json").write_text('{"format_version": 1, "profile": "qwen3", '
-                                         '"emb_dim": 8, "serving": true}')
+    (d / "online_qwen3.json").write_text(
+        '{"format_version": %d, "profile": "qwen3", "emb_dim": 8, '
+        '"serving": true, "checks": 17}' % old_format)
+    if old_format == 4:
+        (d / "online_qwen3.npz").write_bytes(b"not a readable npz")
     m = _model(tmp_path)
-    back = ol.ProjectLearner.load(d, profile="qwen3", emb_dim=D, model=m)
-    assert back.serving is False and back.checks == 0
+    with caplog.at_level(logging.WARNING, logger=ol.__name__):
+        back = ol.ProjectLearner.load(d, profile="qwen3", emb_dim=D, model=m)
+    assert back.serving is False and back.checks == 0 and len(back.record) == 0
+    assert "another format/profile; starting over" in caplog.text
 
 
 # ─── the status surface ───────────────────────────────────────────────

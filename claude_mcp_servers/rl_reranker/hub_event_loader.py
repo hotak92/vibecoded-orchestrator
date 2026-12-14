@@ -55,11 +55,7 @@ from vco_lib.rl_vector_codec import decode_event_vectors
 
 logger = logging.getLogger(__name__)
 
-#: The two event types training reads, named ONCE on the training side
-#: (this module, ``offline_trainer.pair_events`` and ``training/export.py``
-#: import them). The reachability lane makes ``vco_lib/rl_event_types.py``
-#: the repo-wide home of every RL event name; when both lanes are merged,
-#: these two names re-point there (round-3 review B4-L1 / Part C).
+#: The training event names come from ``vco_lib.rl_event_types`` (one home repo-wide).
 # Event types the trainer consumes. PERMANENT — see module docstring.
 _TRAINABLE_EVENT_TYPES = TRAINING_PAIR
 

@@ -1451,9 +1451,12 @@ def check_command(cmd: str, _depth: int = 0, shell: str = "bash") -> tuple[bool,
 #:   drive / Windows / Users / profile roots (``[ps_remove_root]``). The
 #:   message ends with ``never_delete_note()`` and carries NO command: a
 #:   printed command is shipped code, and these are never handed on.
-#: * ``"after_retry"`` -- the confirm-once refusal of a deeper path
-#:   (``[rm_confirm]``): the identical retry first, then, if that retry is
-#:   refused too, ``user_handoff()`` with the exact command for the user.
+#: * ``"after_retry"`` -- the confirm-once refusal of a resolved deeper path
+#:   (``[rm_confirm]``), including a resolved variable or loop value: the
+#:   identical retry first, then, if that retry is refused too,
+#:   ``user_handoff()`` with the exact command for the user. A target whose
+#:   variable or home marker is still unresolved ends with
+#:   ``UNRESOLVED_DELETE_NOTE`` instead and carries NO hand-off.
 _DELETE_ENDINGS: dict[str, str] = {
     "[rm_root]": "never",
     "[ps_remove_root]": "never",
@@ -1472,7 +1475,8 @@ def _with_delete_handoff(cmd: str, shell: str, reason: str) -> str:
     if ending is None:
         return reason
     try:
-        from vco_lib.rm_guard import never_delete_note, user_handoff
+        from vco_lib.rm_guard import (
+            UNRESOLVED_DELETE_NOTE, never_delete_note, user_handoff)
     except ImportError as exc:
         # Only the never-delete tags reach here (``[rm_confirm]`` needs
         # vco_lib to be produced at all), so the fallback hands nothing on.
@@ -1484,6 +1488,8 @@ def _with_delete_handoff(cmd: str, shell: str, reason: str) -> str:
                 "wanted to remove and why.")
     if ending == "never":
         return f"{reason}\n{never_delete_note()}"
+    if UNRESOLVED_DELETE_NOTE in reason:
+        return reason
     return f"{reason}\n{user_handoff(cmd, shell, after_retry=True)}"
 
 

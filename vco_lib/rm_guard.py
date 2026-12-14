@@ -109,6 +109,7 @@ _UNPARSED_HOME_RM = re.compile(
 class Finding(NamedTuple):
     tier: str      # HARD or CONFIRM
     target: str    # the target word as written
+    unresolved: bool = False  # an unresolved variable / home: no hand-off
 
 
 def _home_dir(home: Optional[str]) -> Optional[str]:
@@ -217,7 +218,8 @@ def _rm_operands(args: List[str]) -> Tuple[bool, List[str]]:
 def _segment_findings(tokens: List[str], home: Optional[str],
                       cwd: Optional[str] = None,
                       varmap: Optional[dict] = None,
-                      cwd_proven: bool = True) -> List[Finding]:
+                      cwd_proven: bool = True,
+                      loop_vars: Optional[dict] = None) -> List[Finding]:
     peeled = bcw.peel_to_command(list(tokens))
     if peeled is None:
         return []
@@ -230,33 +232,66 @@ def _segment_findings(tokens: List[str], home: Optional[str],
     recursive, targets = _rm_operands(toks[1:])
     out: List[Finding] = []
     for t in targets:
-        word, shown, placed, from_cwd = _resolve_word(t, home, cwd, varmap)
-        tier = classify_target(word, home)
-        if tier == HARD and from_cwd and not cwd_proven:
-            # The cwd this relative target was resolved against sits at a
-            # walk depth where the walker may have flattened two sibling
-            # ``bash -c`` bodies into one chain — the resolution is not
-            # proven beyond doubt, so it is confirm-once, never a hard
-            # block on an ordinary relative delete (owner ruling, R-2).
-            out.append(Finding(CONFIRM, shown))
-        elif tier == HARD:
-            out.append(Finding(HARD, shown))
-        elif tier == "home_deep" and (recursive
-                                      or _GLOB_CHARS.search(word)
-                                      or _GLOB_CHARS.search(t)):
-            out.append(Finding(CONFIRM, shown))
-        elif tier is None and not placed and (recursive
-                                              or _GLOB_CHARS.search(word)):
-            # A delete the guard cannot place (relative with no known cwd,
-            # or an unresolvable ``$VAR``) never slips through silently:
-            # it is confirm-once (owner ruling, review R-2). A word the
-            # guard DID place outside every protected root runs, as before.
-            out.append(Finding(CONFIRM, shown))
+        words = _loop_expansions(t, loop_vars or {})
+        for target_word in words:
+            word, shown, placed, from_cwd, unresolved = _resolve_word(
+                target_word, home, cwd, varmap)
+            tier = classify_target(word, home)
+            if tier == HARD and from_cwd and not cwd_proven:
+                # The cwd this relative target was resolved against sits at a
+                # walk depth where the walker may have flattened two sibling
+                # ``bash -c`` bodies into one chain — the resolution is not
+                # proven beyond doubt, so it is confirm-once, never a hard
+                # block on an ordinary relative delete (owner ruling, R-2).
+                out.append(Finding(CONFIRM, shown, unresolved))
+            elif tier == HARD:
+                out.append(Finding(HARD, shown, unresolved))
+            elif tier == "home_deep" and (recursive
+                                          or _GLOB_CHARS.search(word)
+                                          or _GLOB_CHARS.search(target_word)):
+                out.append(Finding(CONFIRM, shown, unresolved))
+            elif tier is None and (not placed or _VAR_REF.search(t)) \
+                    and (recursive or _GLOB_CHARS.search(word)):
+                # A delete the guard cannot place never slips through silently.
+                # A variable indirection stays confirm-once even when its value
+                # resolves outside a protected root; a loop variable is judged
+                # against EVERY listed value above. An unresolved variable is
+                # marked so the refusal cannot hand the user a command.
+                out.append(Finding(CONFIRM, shown, unresolved))
     return out
 
 
 #: A ``$NAME`` / ``${NAME}`` reference in a target word.
 _VAR_REF = re.compile(r"\$(\{)?([A-Za-z_]\w*)(?(1)\})")
+
+
+def _loop_expansions(word: str, loop_vars: dict) -> List[str]:
+    """*word* expanded for every value of each ``for`` variable it uses.
+
+    A dangerous value therefore cannot hide behind a benign first value. A
+    pathological product of nested loop lists falls back to the unresolved
+    word, whose confirm refusal carries no user command.
+    """
+    words = [word]
+    for name, values in loop_vars.items():
+        expanded: List[str] = []
+        for current in words:
+            if not any(m.group(2) == name for m in _VAR_REF.finditer(current)):
+                expanded.append(current)
+                continue
+            for value in values:
+                expanded.append(_VAR_REF.sub(
+                    lambda m, v=value, n=name: v if m.group(2) == n else m.group(0),
+                    current))
+        words = expanded
+        if len(words) > 64:
+            return [word]
+    return words
+
+
+def _has_unresolved_var(word: str) -> bool:
+    """True for a variable reference other than the directly-resolved HOME."""
+    return any(m.group(2) != "HOME" for m in _VAR_REF.finditer(word))
 
 
 def _expand_vars(word: str, varmap: dict) -> Optional[str]:
@@ -269,9 +304,8 @@ def _expand_vars(word: str, varmap: dict) -> Optional[str]:
 
 
 def _resolve_word(t: str, home: Optional[str], cwd: Optional[str],
-                  varmap: Optional[dict]) -> Tuple[str, str, bool, bool]:
-    """``(effective word, target as shown, placed, from_cwd)`` for one rm
-    operand.
+                  varmap: Optional[dict]) -> Tuple[str, str, bool, bool, bool]:
+    """``(effective word, target as shown, placed, from_cwd, unresolved)``.
 
     ``placed`` is True when the word is determinable: ``$VAR`` references
     assigned earlier in the SAME command expanded, and a relative word
@@ -281,20 +315,26 @@ def _resolve_word(t: str, home: Optional[str], cwd: Optional[str],
     indeterminable word (unresolved ``$VAR``, or relative with no known
     cwd) is returned AS WRITTEN with ``placed=False``, so the caller can
     confirm-once instead of allowing silently; it is never resolved to a
-    guess and never hard-blocked.
+    guess and never hard-blocked. ``unresolved`` separately records a
+    variable or home marker that remains unresolved after path placement,
+    which suppresses the user hand-off.
     """
+    real_home = _home_dir(home)
     word = _expand_vars(t, varmap) if (varmap and "$" in t) else t
     if word is None:
-        return t, t, False, False
-    abs_word = _absolute(word, home)
+        return t, t, False, False, True
+    abs_word = _absolute(word, real_home)
     if abs_word is not None:
-        return abs_word[0], abs_word[0], True, False
+        unresolved = _has_unresolved_var(abs_word[0]) or (
+            real_home is None and (word.startswith("~") or bool(_HOME_VAR.match(word))))
+        return abs_word[0], abs_word[0], True, False, unresolved
     if not word.startswith("/") and word not in (".", ".."):
+        unresolved = _has_unresolved_var(word)
         if cwd:
             resolved = posixpath.normpath(cwd + "/" + word)
-            return resolved, resolved, True, True
-        return word, t, False, False
-    return word, t, word.startswith("/"), False
+            return resolved, resolved, True, True, unresolved
+        return word, t, False, False, unresolved
+    return word, t, word.startswith("/"), False, _has_unresolved_var(word)
 
 
 #: ``cd``-like builtins whose argument can move the shell's cwd. A cd the
@@ -345,6 +385,7 @@ def scan(cmd: str, home: Optional[str] = None) -> List[Finding]:
         return []
     out: List[Finding] = []
     varmap: dict = {}
+    loop_vars: dict = {}
     cwd: Optional[str] = None          # the established cwd, or _UNKNOWN
     cwd_depth: Optional[int] = None    # the walk depth it was set at
     cwd_pos: int = -1                  # last position seen at that depth
@@ -368,8 +409,27 @@ def scan(cmd: str, home: Optional[str] = None) -> List[Finding]:
             # expands ``$D`` before that assignment takes effect).
             for a in seg.assignments:
                 name, eq, value = a.partition("=")
-                if eq and name.isidentifier() and "$" not in value:
-                    varmap[name] = value
+                if eq and name.isidentifier():
+                    # HOME is known even though it is not assigned here. Keep
+                    # ~ paths spelled that way for _absolute to resolve when
+                    # the variable is used; an unknown variable makes the new
+                    # assignment unresolved instead of leaving a stale value.
+                    known = dict(varmap)
+                    real_home = _home_dir(home)
+                    if real_home:
+                        known.setdefault("HOME", real_home)
+                    expanded = _expand_vars(value, known) if "$" in value else value
+                    if expanded is None:
+                        varmap.pop(name, None)
+                    else:
+                        varmap[name] = expanded
+            continue
+        if (len(seg.tokens) >= 4 and seg.tokens[0] == "for"
+                and seg.tokens[1].isidentifier() and seg.tokens[2] == "in"):
+            # A for variable is multi-valued: _segment_findings judges the rm
+            # target once per listed word, so ANY home/system value is HARD.
+            loop_vars[seg.tokens[1]] = tuple(seg.tokens[3:])
+            varmap.pop(seg.tokens[1], None)
             continue
         peeled = bcw.peel_to_command(list(seg.tokens))
         if peeled is not None:
@@ -386,7 +446,8 @@ def scan(cmd: str, home: Optional[str] = None) -> List[Finding]:
                 continue
         out.extend(_segment_findings(
             seg.tokens, home, cwd, varmap,
-            cwd_proven=(cwd_depth == 0 or seg.depth > (cwd_depth or 0))))
+            cwd_proven=(cwd_depth == 0 or seg.depth > (cwd_depth or 0)),
+            loop_vars=loop_vars))
     return out
 
 
@@ -402,13 +463,26 @@ def hard_message(targets: List[str]) -> str:
             "name the deeper path you mean." % ", ".join(targets))
 
 
-def confirm_message(targets: List[str], note: str = "") -> str:
+#: Closing line of a confirm-once refusal whose target is not fully resolved.
+#: bash_security uses its presence to omit the command hand-off (R4 A-1).
+UNRESOLVED_DELETE_NOTE = (
+    "The target is not fully resolved, so this refusal carries no command for "
+    "the user. Do not work around it; name the resolved path, or stop and tell "
+    "the user in words what you wanted to remove and why.")
+
+
+def confirm_message(targets: List[str], note: str = "",
+                    unresolved: bool = False) -> str:
     msg = ("[rm_confirm] Are you sure you want to delete all the contents of "
            "%s? This is refused once. If you are 100%% sure the target is "
            "right, retry the exact same command; the second identical attempt "
            "(same chat or subagent, within %d minutes) is allowed."
            % (", ".join(targets), CONFIRM_TTL_S // 60))
-    return msg + (" " + note if note else "")
+    if note:
+        msg += " " + note
+    if unresolved:
+        msg += " " + UNRESOLVED_DELETE_NOTE
+    return msg
 
 
 #: The longest command :func:`user_handoff` repeats in full; a longer one is
@@ -601,4 +675,5 @@ def decide(cmd: str, findings: List[Finding],
     for f in findings:
         if f.target not in seen:
             seen.append(f.target)
-    return confirm_message(seen, note)
+    return confirm_message(
+        seen, note, unresolved=any(f.unresolved for f in findings))

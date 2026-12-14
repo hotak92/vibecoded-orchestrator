@@ -139,6 +139,49 @@ def test_confirm_once_keeps_retry_and_hands_off_after_a_refused_retry(guard_env)
     assert bs.check_command(cmd) == (True, "")
 
 
+@pytest.mark.parametrize("cmd", [
+    "D=$HOME; rm -rf $D/",
+    "D=${HOME}; rm -rf $D/",
+    'D="$HOME"; rm -rf "$D"',
+    "for d in ~ ~/x; do rm -rf $d; done",
+    "for d in /etc/*; do rm -rf $d; done",
+])
+def test_home_or_system_values_behind_variables_name_no_command(cmd, guard_env):
+    """R4 A-1: resolving a variable must not turn a never-delete target into
+    an indeterminable confirm-once delete handed to the user."""
+    ok, reason = bs.check_command(cmd)
+    assert not ok and reason.startswith("[rm_root]"), reason
+    _assert_never(reason, cmd)
+
+
+@pytest.mark.parametrize("cmd", ["rm -rf ~/$X", 'rm -rf "$UNSET_VAR/x"'])
+def test_an_unresolved_confirm_target_names_no_command(cmd, guard_env):
+    """The backstop: indeterminable never means 'give it to the user'."""
+    ok, reason = bs.check_command(cmd)
+    assert not ok and reason.startswith("[rm_confirm]"), reason
+    assert HANDOFF not in reason and "exactly this command" not in reason, reason
+    assert "not fully resolved" in reason, reason
+    assert "tell the user in words" in reason, reason
+
+
+def test_an_unresolved_home_marker_names_no_command(guard_env, monkeypatch):
+    monkeypatch.delenv("HOME")
+    ok, reason = bs.check_command("rm -rf ~/project")
+    assert not ok and reason.startswith("[rm_confirm]"), reason
+    assert HANDOFF not in reason and "exactly this command" not in reason, reason
+    assert rm_guard.UNRESOLVED_DELETE_NOTE in reason
+
+
+@pytest.mark.parametrize("cmd", [
+    'D=/tmp/somewhere; rm -rf "$D"',
+    "for d in /tmp/a /tmp/b; do rm -rf $d; done",
+])
+def test_a_resolved_confirm_target_keeps_the_handoff(cmd, guard_env):
+    ok, reason = bs.check_command(cmd)
+    assert not ok and reason.startswith("[rm_confirm]"), reason
+    _assert_handoff(reason, cmd)
+
+
 def test_no_session_refusal_hands_off_without_a_self_run_hint(guard_env, monkeypatch):
     monkeypatch.setenv(rm_guard.ENV_SESSION, "")
     cmd = "rm -rf /home/tester/proj/build"
