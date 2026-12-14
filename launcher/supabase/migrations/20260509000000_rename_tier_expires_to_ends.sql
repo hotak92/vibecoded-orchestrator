@@ -1,11 +1,11 @@
--- 20260509_rename_tier_expires_to_ends.sql
+-- 20260509000000_rename_tier_expires_to_ends.sql
 --
 -- Reconciles a column-name divergence between code and remote DB.
 --
 -- Code path (lemon-squeezy-webhook/orchestrator_additions.ts) reads/writes
 -- `orchestrator_tier_ends_at`. The remote `ovpdtijpdchzlxbojhsg` Supabase
 -- project was set up via an out-of-tree migration that named the column
--- `orchestrator_tier_expires_at`. Existing 20260418_tier_ends_at.sql tries
+-- `orchestrator_tier_expires_at`. Existing 20260418030000_tier_ends_at.sql tries
 -- to ADD COLUMN IF NOT EXISTS the canonical `_ends_at`, which would create
 -- a duplicate column on the remote.
 --

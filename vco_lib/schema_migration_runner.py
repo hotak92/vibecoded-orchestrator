@@ -720,6 +720,20 @@ def _split_sql_statements(sql: str) -> list[str]:
                 in_double = False
             i += 1
             continue
+        # PostgreSQL dollar quoting (``$$ … $$`` or ``$tag$ … $tag$``): a `;`
+        # inside the quoted body ends nothing. SQLite edges never use it; the
+        # static check of the Supabase migrations relies on it.
+        if ch == "$":
+            j = i + 1
+            while j < n and (sql[j].isalnum() or sql[j] == "_"):
+                j += 1
+            if j < n and sql[j] == "$":
+                opener = sql[i : j + 1]
+                end = sql.find(opener, j + 1)
+                if end >= 0:
+                    buf.append(sql[i : end + len(opener)])
+                    i = end + len(opener)
+                    continue
         # Not in any literal/comment.
         if ch == "-" and nxt == "-":
             in_line_comment = True

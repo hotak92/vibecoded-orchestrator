@@ -1,4 +1,4 @@
--- 20260516_paid_module_releases.sql
+-- 20260516010000_paid_module_releases.sql
 --
 -- Phase 3C (v0.2.21): the `paid_module_releases` table that the
 -- /rl-latest-version edge function reads to answer "is there a newer

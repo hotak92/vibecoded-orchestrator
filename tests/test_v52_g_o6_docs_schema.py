@@ -2,7 +2,7 @@
 # Copyright (c) 2026 VibeCoded Tools
 """V52-G + V52-O.6 — docs + schema-migration regression tests.
 
-V52-G: `launcher/supabase/migrations/20260516_telemetry_events.sql` was
+V52-G: `launcher/supabase/migrations/20260516020000_telemetry_events.sql` was
 rewritten 2026-06-09 to be idempotent against the production database's
 drift (deployed table predates this file and was missing
 `server_received_at`). Every `CREATE INDEX` must use `IF NOT EXISTS`, and
@@ -29,7 +29,7 @@ import pytest
 
 
 _REPO = Path(__file__).resolve().parent.parent
-_MIGRATION = _REPO / "launcher" / "supabase" / "migrations" / "20260516_telemetry_events.sql"
+_MIGRATION = _REPO / "launcher" / "supabase" / "migrations" / "20260516020000_telemetry_events.sql"
 _TEMPLATE = _REPO / "templates" / "ORCHESTRATOR-CLAUDE.md.template"
 
 

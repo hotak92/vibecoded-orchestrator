@@ -1,4 +1,4 @@
--- 20260516_telemetry_events.sql
+-- 20260516020000_telemetry_events.sql
 --
 -- Phase 2B (2026-05-16): create the telemetry_events table that the
 -- /telemetry edge function inserts into. Consumed by:
@@ -170,6 +170,8 @@ alter table public.telemetry_events enable row level security;
 -- the schedule itself.
 
 comment on table public.telemetry_events is
-  'Opt-in telemetry events from VCT orchestrator + launcher clients. ' ||
-  'Service-role-only writes via the /telemetry edge function. ' ||
+  'Opt-in telemetry events from VCT orchestrator + launcher clients. '
+  'Service-role-only writes via the /telemetry edge function. '
   'user_id_sha256 is SHA256(license_key) for GDPR data-deletion support.';
+-- (Adjacent string literals, not `||`: COMMENT ON … IS takes a string
+-- literal only — v0.2.111 fixed this, the `||` form is a syntax error.)

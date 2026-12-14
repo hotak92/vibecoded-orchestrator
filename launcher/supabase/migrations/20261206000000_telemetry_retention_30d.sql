@@ -6,7 +6,7 @@
 -- DECISION: owner 2026-12-04 ("ok 30 days", enforce). This aligns what we keep
 -- server-side with the privacy policy published on the website: telemetry
 -- events are retained for at most 30 days and then deleted automatically. The
--- previous intent (deferred in 20260516_telemetry_events.sql) was 180 days;
+-- previous intent (deferred in 20260516020000_telemetry_events.sql) was 180 days;
 -- that is superseded by this file.
 --
 -- DEPLOY IS THE RELEASE TAG. The `supabase-deploy` job in

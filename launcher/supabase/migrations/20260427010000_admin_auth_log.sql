@@ -1,4 +1,4 @@
--- 20260427_admin_auth_log.sql
+-- 20260427010000_admin_auth_log.sql
 --
 -- Audit log for Vault-token admin authentications.
 --

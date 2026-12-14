@@ -155,7 +155,7 @@ Deno.serve(async (req: Request) => {
   }
 
   // Bulk-insert via PostgREST. The `telemetry_events` table is created
-  // by the migration at supabase/migrations/20260516_telemetry_events.sql.
+  // by the migration at supabase/migrations/20260516020000_telemetry_events.sql.
   // Each row: event_type, created_at (client TS), timestamp (client TS),
   // machine_hash, os_*, python_version, user_id_sha256, payload (jsonb).
   const rows = validEvents.map((e) => ({

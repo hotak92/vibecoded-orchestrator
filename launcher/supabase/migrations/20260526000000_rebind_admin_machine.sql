@@ -1,4 +1,4 @@
--- 20260526_rebind_admin_machine.sql
+-- 20260526000000_rebind_admin_machine.sql
 --
 -- Adds public.rebind_vault_admin_machine() — the SECURITY DEFINER RPC
 -- that backs the `rebind-admin-token` edge function (v0.2.36).

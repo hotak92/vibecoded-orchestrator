@@ -1643,7 +1643,7 @@ jobs:
   # shipped a launcher binary calling the `rebind-admin-token` edge
   # function, but the function itself was never deployed to Supabase prod
   # — every admin recovery request hit a 404 NOT_FOUND. The migration
-  # backing the same function (`20260526_rebind_admin_machine.sql`) had to
+  # backing the same function (`20260526000000_rebind_admin_machine.sql`) had to
   # be hand-pasted into the SQL editor. This job closes that gap.
   #
   # Trade-off (intentional): this job runs AFTER `build` and

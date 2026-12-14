@@ -1,4 +1,4 @@
--- 20260418_profiles_schema.sql
+-- 20260418020000_profiles_schema.sql
 --
 -- Profiles table schema. Reverse-engineered from `supabase-setup.sql` and
 -- the runtime usage in `src/lib/stores/auth.ts` + `lemon-squeezy-webhook`.
@@ -6,7 +6,7 @@
 -- existing `supabase-setup.sql`.
 --
 -- This migration captures the BASE schema only. RLS policies are defined
--- separately in `20260418_license_rls.sql` so the security boundary is
+-- separately in `20260418000000_license_rls.sql` so the security boundary is
 -- reviewable in isolation.
 
 -- 1. Profiles table -----------------------------------------------------------

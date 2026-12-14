@@ -1,4 +1,4 @@
--- 20260418_license_rls.sql
+-- 20260418000000_license_rls.sql
 --
 -- Row-level security policies for `public.profiles`.
 --

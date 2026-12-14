@@ -33,7 +33,7 @@ from pathlib import Path
 _REPO = Path(__file__).resolve().parent.parent
 _MIGRATIONS = _REPO / "launcher" / "supabase" / "migrations"
 _RETENTION = _MIGRATIONS / "20261206000000_telemetry_retention_30d.sql"
-_SCHEMA = _MIGRATIONS / "20260516_telemetry_events.sql"
+_SCHEMA = _MIGRATIONS / "20260516020000_telemetry_events.sql"
 
 
 def _read(path: Path) -> str:

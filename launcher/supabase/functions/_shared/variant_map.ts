@@ -442,7 +442,7 @@ export async function bindVaultAdminMachine(
  *
  * v0.2.36: `outcome` accepts `"rebind"` for the explicit machine-rebind
  * path. The DB CHECK constraint is updated in
- * `20260526_rebind_admin_machine.sql` to allow this value.
+ * `20260526000000_rebind_admin_machine.sql` to allow this value.
  */
 export async function appendAdminAuthLog(
   supabaseUrl: string,

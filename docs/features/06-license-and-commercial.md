@@ -238,10 +238,10 @@ Adds `appId` to `profiles.apps` array (array_append, idempotent) and sets `profi
 ## Supabase Schema & RLS
 
 ### `profiles` table — entitlement store
-Columns: `id` (UUID FK → `auth.users`), `name`, `apps` (text array), `orchestrator_tier`. Five Supabase migrations as of v0.1.0: `20260418020000_profiles_schema.sql` (table + auto-create trigger), `20260418_orchestrator_tier.sql` (tier column), `20260418_tier_ends_at.sql` (subscription expiry tracking), `20260418_license_rls.sql` (RLS policy locking `apps`/`orchestrator_tier` to service-role writes), `20260427010000_admin_auth_log.sql` (Vault-token Path A: `admin_auth_log` table + `get_vault_admin_tokens` / `bind_vault_admin_machine` SECURITY DEFINER RPCs).
+Columns: `id` (UUID FK → `auth.users`), `name`, `apps` (text array), `orchestrator_tier`. Five Supabase migrations as of v0.1.0: `20260418020000_profiles_schema.sql` (table + auto-create trigger), `20260418010000_orchestrator_tier.sql` (tier column), `20260418030000_tier_ends_at.sql` (subscription expiry tracking), `20260418000000_license_rls.sql` (RLS policy locking `apps`/`orchestrator_tier` to service-role writes), `20260427010000_admin_auth_log.sql` (Vault-token Path A: `admin_auth_log` table + `get_vault_admin_tokens` / `bind_vault_admin_machine` SECURITY DEFINER RPCs).
 
 ### RLS policy — `apps` and `orchestrator_tier` client-immutable
-`20260418_license_rls.sql`: the `update_own_name` policy uses a `WITH CHECK` clause that rejects any client write that changes `apps` or `orchestrator_tier`. Only the service_role key (used by the webhook edge function) can write those columns.
+`20260418000000_license_rls.sql`: the `update_own_name` policy uses a `WITH CHECK` clause that rejects any client write that changes `apps` or `orchestrator_tier`. Only the service_role key (used by the webhook edge function) can write those columns.
 
 <details>
 <summary>Details</summary>

@@ -1,7 +1,7 @@
 -- Orchestrator tier supporting objects.
 --
 -- The orchestrator_tier column itself is defined in
--- 20260418_profiles_schema.sql. This migration only adds the analytics
+-- 20260418020000_profiles_schema.sql. This migration only adds the analytics
 -- index + column comment, to keep the concern separated.
 
 -- Analytics index — only index paid tiers, free is the vast majority.
