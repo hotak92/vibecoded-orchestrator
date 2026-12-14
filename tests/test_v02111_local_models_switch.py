@@ -1,0 +1,551 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 VibeCoded Tools
+"""v0.2.111 P7 lane C — the switch of an Ollama-era install, and its guards.
+
+* ``vco_lib.local_models_switch.switch_over`` (install.py step [5d/10]): every
+  numbered branch, proven by the state after it — what the fake engine was
+  told to stop / start / remove, whether compose ran, what the row says, which
+  ledger row is emitted;
+* the automatic paths that must leave an Ollama-era container alone: the
+  restart / heal of ``vco_lib.ollama_pull`` (an ``ollama/ollama`` image) and
+  the port move (``service_lifecycle.migrate_managed_service``); the session
+  zombie path is pinned in ``tests/test_v02100_data_identity.py``;
+* the Python pause-marker writer against the parity fixture the Rust writer
+  also reads;
+* the ``5d/10`` resume verifier, and install.py's wiring: the hub stopped
+  before step [5b], the step called only with a writable registry.
+
+Fakes only: a scripted engine, a fake ``/v1/models`` server, fake clients, a
+temp launcher.db. No container engine, no network.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import sqlite3
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Optional
+from unittest import mock
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from vco_lib import containers as _c  # noqa: E402
+from vco_lib import data_identity as di  # noqa: E402
+from vco_lib import install_resume as ir  # noqa: E402
+from vco_lib import local_models_switch as lms  # noqa: E402
+from vco_lib import ollama_pull as op  # noqa: E402
+from vco_lib import service_endpoints as se  # noqa: E402
+from vco_lib import service_lifecycle as sl  # noqa: E402
+from vco_lib import watchdog_pause as wp  # noqa: E402
+from vco_lib.local_model_server import registry  # noqa: E402
+
+OWN = "infrastructure"
+PORT = 11435
+MOUNT = {"kind": "volume", "source": "vco_ollama_data", "destination": "/root/.ollama"}
+EMBED = next(s for s in registry.embedding_models() if s.loads_on_pinned_build and s.dim)
+CHAT = next(s for s in registry.chat_models() if s.loads_on_pinned_build)
+
+
+def _cp(argv, rc=0, out="", err=""):
+    return subprocess.CompletedProcess(argv, rc, out, err)
+
+
+class Engine:
+    """A scripted container engine: containers by name, every argv recorded."""
+
+    def __init__(self, *, project: Optional[str] = OWN, fail: tuple = ()):
+        labels = {_c.COMPOSE_PROJECT_LABEL: project} if project else {}
+        self.boxes = {"vco_ollama": {"running": True, "labels": labels, "image": "ollama/ollama:0.5.7"}}
+        self.fail = set(fail)          # verbs ("stop", "start", "rm", "inspect") that fail
+        self.extra_publishers: list[str] = []
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv, **_kw):
+        argv = [str(a) for a in argv]
+        self.calls.append(argv)
+        verb, name = argv[1], argv[-1]
+        if verb in self.fail:
+            return _cp(argv, 125, "", f"Error: {verb} refused")
+        if verb == "inspect":
+            box = self.boxes.get(name)
+            if box is None:
+                return _cp(argv, 125, "", f"Error: no such container {name}")
+            return _cp(argv, 0, json.dumps([{"Id": f"id-{name}", "Config": {
+                "Labels": box["labels"], "Image": box["image"]}}]))
+        if verb == "stop":
+            self.boxes[name]["running"] = False
+        elif verb == "start":
+            self.boxes[name]["running"] = True
+        elif verb == "rm":
+            self.boxes.pop(name, None)
+        elif verb == "ps":
+            names = [n for n, b in self.boxes.items() if b["running"]] + self.extra_publishers
+            return _cp(argv, 0, "".join(f"{n}\t0.0.0.0:{PORT}->11434/tcp\n" for n in names))
+        return _cp(argv)
+
+    def verbs(self, verb: str) -> list[list[str]]:
+        return [a[2:] for a in self.calls if a[1] == verb]
+
+    def serving(self) -> bool:
+        return any(b["running"] for b in self.boxes.values())
+
+
+class Server:
+    """``/v1/models`` answers while any container runs; lists `readable`."""
+
+    def __init__(self, engine: Engine, readable=(EMBED.id, CHAT.id)):
+        self.engine, self.readable = engine, list(readable)
+
+    def get_json(self, url, timeout):
+        if not self.engine.serving():
+            raise OSError("connection refused")
+        return {"data": [{"id": registry.served_name(m), "owned_by": "llamacpp",
+                          "context_length": 512} for m in self.readable]}
+
+
+class World:
+    def __init__(self, tmp_path: Path, *, project: Optional[str] = OWN, fail: tuple = ()):
+        self.root = tmp_path / "root"
+        (self.root / "infrastructure").mkdir(parents=True)
+        (self.root / "infrastructure" / "docker-compose.yml").write_text("services: {}\n")
+        self.vct = tmp_path / "vct"
+        self.db = tmp_path / "launcher.db"
+        conn = sqlite3.connect(self.db)
+        conn.execute("CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER)")
+        conn.commit()
+        conn.close()
+        self.engine = Engine(project=project, fail=fail)
+        self.server = Server(self.engine)
+        self.row = se.EndpointRow(service="local_models", mode="vco_managed", port=PORT,
+                                  source="install_probe", container_name="vco_ollama")
+        self.committed: list = []
+        self.composed: list = []
+        self.markers_at_compose: list = []
+        self.guard_verdict = di.PRESERVES
+        self.compose_ok, self.compose_creates = True, True
+        self.provision_fails: set = set()
+        self.vector = [0.5] * (EMBED.dim or 4)
+        self.kg = (True, "1 hit(s)")
+        self.summary: object = (True, "answered")
+        self.lock_verdict = "acquired"
+
+    def guard(self, row, rows):
+        ok = self.guard_verdict == di.PRESERVES
+        return SimpleNamespace(verdict=self.guard_verdict, reason="" if ok else "no /root/.ollama mount",
+                               mount=MOUNT if ok else None,
+                               row=replace(row, data_mount=MOUNT) if ok else None)
+
+    def commit(self, rows):
+        self.committed.append(list(rows))
+
+    def compose(self, rows):
+        self.composed.append(dict(rows))
+        self.markers_at_compose = sorted(p.name for p in wp.pause_dir(self.vct).glob("*"))
+        if self.compose_creates:
+            self.engine.boxes["vco_local_models"] = {"running": True, "labels": {}, "image": "llama"}
+        return self.compose_ok
+
+    def provision(self, model):
+        if model in self.provision_fails:
+            raise op.PullFailed(f"{model}: no file")
+
+    def clients(self):
+        def summary():
+            if isinstance(self.summary, Exception):
+                raise self.summary
+            return self.summary
+        return lms.Clients(embed=lambda _m: self.vector, kg_query=lambda: self.kg,
+                           summary=summary, http=self.server)
+
+    def switch(self, plan=None):
+        plan = plan or SimpleNamespace(embedding=(EMBED.id,), inference=(CHAT.id,))
+        return lms.switch_over(
+            self.root, runtime="podman", rows={"local_models": self.row},
+            compose_argv=["podman", "compose"], plan=plan, clients=self.clients(),
+            ready_timeout_s=0, run=self.engine, db_path=self.db, vct_root=self.vct,
+            commit=self.commit, guard=self.guard, compose=self.compose,
+            provisioner=self.provision, lock=lambda: contextlib.nullcontext(self.lock_verdict),
+            out=lambda _l: None)
+
+    def row_now(self):
+        return self.committed[-1][0] if self.committed else self.row
+
+    def app_state(self, key):
+        conn = sqlite3.connect(self.db)
+        try:
+            got = conn.execute("SELECT value FROM app_state WHERE key = ?", (key,)).fetchone()
+        finally:
+            conn.close()
+        return got[0] if got else None
+
+
+@pytest.fixture()
+def world(tmp_path, monkeypatch):
+    monkeypatch.setattr(lms, "ROLLBACK_READY_S", 0)
+    return World(tmp_path)
+
+
+def _untouched(w: World) -> None:
+    """Nothing stopped, started, removed or composed; no marker left."""
+    assert w.engine.verbs("stop") == [] and w.engine.verbs("start") == []
+    assert w.engine.verbs("rm") == [] and w.composed == []
+    assert w.engine.boxes["vco_ollama"]["running"] is True
+    assert not any(wp.pause_dir(w.vct).glob("*"))
+
+
+# ─── success, idempotence, the pause markers ────────────────────────────
+
+
+def test_a_verified_switch_stops_then_composes_then_removes_the_old_container(world):
+    res = world.switch()
+    assert res.outcome == lms.SWITCHED and res.entries == []
+    assert world.engine.verbs("stop") == [["vco_ollama"]]
+    assert world.engine.verbs("rm") == [["vco_ollama"]]          # container only, never --force/-v
+    assert world.engine.verbs("start") == []
+    order = [a[1] for a in world.engine.calls if a[1] in ("stop", "rm", "ps")]
+    assert order == ["stop", "ps", "rm"]                           # verify (ps) before the rm
+    assert len(world.composed) == 1
+    assert world.row_now().container_name == "vco_local_models" and world.row_now().data_mount == MOUNT
+    assert res.row == world.row_now()
+    assert (world.app_state(lms.SWITCHED_FROM_KEY) or "").startswith("ollama@")
+    assert world.markers_at_compose == ["local_models", "ollama"]   # both names held mid-switch
+    assert not any(wp.pause_dir(world.vct).glob("*"))               # and lifted after
+
+
+def test_after_a_switch_the_step_is_not_needed(world):
+    assert world.switch().outcome == lms.SWITCHED
+    calls = len(world.engine.calls)
+    assert world.switch().outcome == lms.NOT_NEEDED
+    assert [a[1] for a in world.engine.calls[calls:]] == ["inspect"]
+
+
+def test_a_user_pause_survives_the_switch(world):
+    wp.create_pause_marker("local_models", world.vct)
+    assert world.switch().outcome == lms.SWITCHED
+    assert wp.is_service_paused("local_models", world.vct)
+    assert not wp.is_service_paused("ollama", world.vct)
+
+
+# ─── refusals: nothing stopped, started, removed or composed ────────────
+
+
+@pytest.mark.parametrize("project", ["vibecoded", None])
+def test_a_vco_ollama_another_compose_project_made_is_refused(tmp_path, project):
+    w = World(tmp_path, project=project)
+    res = w.switch()
+    assert res.outcome == lms.REFUSED
+    assert [e.condition_id for e in res.entries] == [lms.CID_OWED]
+    if project:
+        assert "vibecoded" in res.entries[0].detected
+    assert w.committed == []
+    _untouched(w)
+
+
+def test_leave_alone_our_own_project_is_not_refused(world):
+    """The leave-alone half of the foreign-project refusal."""
+    assert world.switch().outcome == lms.SWITCHED
+
+
+def test_no_vco_ollama_is_not_needed_and_touches_nothing(world):
+    world.engine.boxes.clear()
+    res = world.switch()
+    assert res.outcome == lms.NOT_NEEDED and res.entries == []
+    assert [a[1] for a in world.engine.calls] == ["inspect"] and world.committed == []
+
+
+# ─── stops before the stop: row as it was, old container running ───────
+
+
+def _not_attempted(w: World, res) -> None:
+    assert res.outcome == lms.NOT_ATTEMPTED
+    assert [e.condition_id for e in res.entries] == [lms.CID_INCOMPLETE]
+    assert w.row_now().container_name == "vco_ollama"
+    _untouched(w)
+
+
+def test_an_uninspectable_vco_ollama_stops_the_step(tmp_path):
+    w = World(tmp_path, fail=("inspect",))
+    _not_attempted(w, w.switch())
+
+
+def test_the_session_lock_held_elsewhere_stops_the_step(world):
+    world.lock_verdict = "timeout"
+    res = world.switch()
+    _not_attempted(world, res)
+    assert world.committed == []
+
+
+def test_an_unproven_data_mount_stops_the_step(world):
+    world.guard_verdict = di.REFUSE_UNKNOWN
+    res = world.switch()
+    _not_attempted(world, res)
+    assert world.committed == [] and "not proven" in res.detail
+
+
+def test_a_row_that_cannot_be_written_stops_the_step(world):
+    def refuse(_rows):
+        raise se.ServiceRegistryUnavailable("launcher.db is gone")
+    world.commit = refuse
+    _not_attempted(world, world.switch())
+
+
+def test_a_missing_embedding_model_stops_before_anything_is_stopped(world):
+    world.provision_fails = {EMBED.id}
+    res = world.switch()
+    _not_attempted(world, res)
+    assert [r[0].container_name for r in world.committed] == ["vco_local_models", "vco_ollama"]
+    assert EMBED.id in res.entries[0].detected
+
+
+def test_a_failed_chat_model_is_not_load_bearing(world):
+    world.provision_fails = {CHAT.id}
+    world.summary = AssertionError("the local summary must not be checked without its model")
+    world.server.readable = [EMBED.id]
+    assert world.switch().outcome == lms.SWITCHED
+
+
+# ─── past the stop: every failure rolls back ────────────────────────────
+
+
+def _rolled_back(w: World, res, *, created: bool) -> None:
+    assert res.outcome == lms.ROLLED_BACK
+    assert [e.condition_id for e in res.entries] == [lms.CID_INCOMPLETE]
+    assert "stay off until `python install.py --update`" in res.entries[0].why_deferred
+    assert w.engine.verbs("start") == [["vco_ollama"]]              # by name
+    assert w.engine.boxes["vco_ollama"]["running"] is True
+    assert ["vco_ollama"] not in w.engine.verbs("rm")               # the old one is never removed
+    assert (["--force", "vco_local_models"] in w.engine.verbs("rm")) is created
+    assert "vco_local_models" not in w.engine.boxes
+    assert w.row_now().container_name == "vco_ollama"
+    assert w.app_state(lms.SWITCHED_FROM_KEY) is None
+    assert not any(wp.pause_dir(w.vct).glob("*"))
+
+
+def test_a_failed_stop_rolls_back_without_composing(tmp_path, monkeypatch):
+    monkeypatch.setattr(lms, "ROLLBACK_READY_S", 0)
+    w = World(tmp_path, fail=("stop",))
+    res = w.switch()
+    assert w.composed == []
+    _rolled_back(w, res, created=False)
+
+
+@pytest.mark.parametrize("creates", [True, False])
+def test_a_failed_compose_rolls_back(world, creates):
+    world.compose_ok, world.compose_creates = False, creates
+    _rolled_back(world, world.switch(), created=creates)
+
+
+def test_a_server_that_never_answers_rolls_back(world):
+    world.server.get_json = mock.Mock(side_effect=[OSError("refused")] * 1 + [{"data": []}] * 5)
+    res = world.switch()
+    _rolled_back(world, res, created=True)
+    assert "did not answer" in res.detail
+
+
+@pytest.mark.parametrize("broken", ["listing", "zero_vector", "wrong_dim", "kg", "summary",
+                                    "client_raises", "second_publisher"])
+def test_a_failed_verification_rolls_back(world, broken):
+    if broken == "listing":
+        world.server.readable = [CHAT.id]
+    elif broken == "zero_vector":
+        world.vector = [0.0] * len(world.vector)
+    elif broken == "wrong_dim":
+        world.vector = world.vector + [0.5]
+    elif broken == "kg":
+        world.kg = (False, "0 hit(s)")
+    elif broken == "summary":
+        world.summary = (False, "a non-answer: ''")
+    elif broken == "client_raises":
+        world.summary = RuntimeError("HTTP 500")
+    else:
+        world.engine.extra_publishers = ["someone_else"]
+    res = world.switch()
+    _rolled_back(world, res, created=True)
+    assert "did not verify" in res.detail
+
+
+def test_a_start_that_fails_during_rollback_says_so(world):
+    world.compose_ok = False
+    world.engine.fail = {"start"}
+    res = world.switch()
+    assert res.outcome == lms.ROLLED_BACK
+    assert "starting vco_ollama again FAILED" in res.entries[0].detected
+    assert world.row_now().container_name == "vco_ollama"
+
+
+def test_after_a_rollback_the_step_repeats(world):
+    world.compose_ok = False
+    assert world.switch().outcome == lms.ROLLED_BACK
+    world.compose_ok = True
+    assert world.switch().outcome == lms.SWITCHED
+
+
+# ─── the automatic paths leave an Ollama-era container alone ────────────
+
+
+class Owned:
+    """An engine whose container is VCO's own; `image` is what it runs."""
+
+    def __init__(self, image: str):
+        self.image, self.calls = image, []
+
+    def __call__(self, argv, **_kw):
+        self.calls.append(list(argv))
+        if argv[1] == "inspect" and "{{.Config.Image}}" in argv:
+            return _cp(argv, 0, self.image + "\n")
+        if argv[1] == "inspect":
+            return _cp(argv, 0, "true\t2026-12-10T00:00:00Z\n")
+        return _cp(argv)
+
+
+def _restart(tmp_path, image):
+    (tmp_path / "infrastructure").mkdir(exist_ok=True)
+    (tmp_path / "infrastructure" / "docker-compose.yml").write_text("services: {}\n")
+    rt = Owned(image)
+    row = SimpleNamespace(mode="vco_managed", container_name="vco_ollama", url="")
+    out = op.restart_owned_ollama(tmp_path, "podman", row, run=rt, find=lambda *_a, **_k: "vco_ollama",
+                                  identity=lambda _n, _r: _c.ComposeIdentity(project=OWN))
+    return out, rt
+
+
+@pytest.mark.parametrize("image", ["ollama/ollama:0.5.7", "docker.io/ollama/ollama:latest"])
+def test_restart_never_restarts_the_ollama_image(tmp_path, image):
+    (outcome, detail), rt = _restart(tmp_path, image)
+    assert outcome == op.OLLAMA_ERA and "install.py --update" in detail
+    assert not any(c[1] == "restart" for c in rt.calls)
+
+
+def test_leave_alone_restart_still_restarts_the_local_model_server(tmp_path):
+    (outcome, _d), rt = _restart(tmp_path, "ghcr.io/ggml-org/llama.cpp:server")
+    assert outcome == op.RESTARTED and rt.calls[-1] == ["podman", "restart", "vco_ollama"]
+
+
+def _heal(tmp_path, image):
+    rt = Owned(image)
+    unloads: list = []
+    out = op.heal_owned_ollama(
+        op.OLLAMA_LOAD_CRASHED, "the model runner crashed", tmp_path, "podman",
+        SimpleNamespace(mode="vco_managed", container_name="vco_ollama", url=""),
+        run=rt, find=lambda *_a, **_k: "vco_ollama",
+        identity=lambda _n, _r: _c.ComposeIdentity(project="root"),
+        vct_root=tmp_path / "vct", now=lambda: 1_000.0, auto_restart=True, paused=False,
+        unload=lambda: unloads.append(1) or [], reprobe=lambda: (op.OLLAMA_LOAD_CRASHED, "still"))
+    return out, rt, unloads
+
+
+def test_heal_never_touches_the_ollama_image(tmp_path):
+    (tmp_path / "infrastructure").mkdir()
+    (tmp_path / "infrastructure" / "docker-compose.yml").write_text("name: root\nservices: {}\n")
+    (action, detail), rt, unloads = _heal(tmp_path, "ollama/ollama:0.5.7")
+    assert action == op.OLLAMA_ERA and unloads == []
+    assert not any(c[1] == "restart" for c in rt.calls)
+
+
+def test_leave_alone_heal_still_restarts_the_local_model_server(tmp_path):
+    (tmp_path / "infrastructure").mkdir()
+    (tmp_path / "infrastructure" / "docker-compose.yml").write_text("name: root\nservices: {}\n")
+    (action, _d), rt, unloads = _heal(tmp_path, "ghcr.io/ggml-org/llama.cpp:server")
+    assert action == op.RESTARTED and unloads == [1]
+
+
+class NoStateRead(Engine):
+    """Finds a container, but any templated inspect (its state) fails — the
+    migration refuses at its first read instead of probing further."""
+
+    def __call__(self, argv, **kw):
+        if argv[1] == "inspect" and "--format" in argv:
+            self.calls.append([str(a) for a in argv])
+            return _cp(argv, 125, "", "Error: inspect failed")
+        return super().__call__(argv, **kw)
+
+
+def _port_move(tmp_path, existing: str):
+    rt = NoStateRead()
+    rt.boxes = {existing: {"running": True, "labels": {}, "image": "x"}}
+    row = se.EndpointRow(service="local_models", mode="vco_managed", port=11500,
+                         source="user", container_name=None)
+    with mock.patch.object(se, "load_rows", return_value={}):
+        res = sl.migrate_managed_service(tmp_path, row, runtime="podman", run=rt, log=lambda _l: None)
+    return res, rt
+
+
+def test_a_port_move_refuses_while_the_ollama_era_container_holds_the_data(tmp_path):
+    res, rt = _port_move(tmp_path, "vco_ollama")
+    assert res.status == "refused" and "Ollama-era container 'vco_ollama'" in res.reason
+    assert {a[1] for a in rt.calls} == {"inspect"}                 # looked, touched nothing
+
+
+def test_leave_alone_a_port_move_of_the_canonical_container_is_not_that_refusal(tmp_path):
+    res, _rt = _port_move(tmp_path, "vco_local_models")
+    assert "Ollama-era" not in res.reason and "could not positively read" in res.reason
+
+
+# ─── the pause-marker writer, the resume verifier ───────────────────────
+
+
+def test_the_python_pause_writer_matches_the_parity_fixture(tmp_path):
+    doc = json.loads((REPO_ROOT / "tests" / "fixtures" / "watchdog_pause_parity.json").read_text())
+    assert list(wp.PAUSE_DIR_REL.parts) == doc["dir"] == list(op.WATCHDOG_PAUSE_DIR_REL.parts)
+    for service in doc["services"]:
+        path = wp.pause_marker_path(service, tmp_path)
+        assert path == tmp_path.joinpath(*doc["dir"], service)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("stale")
+        wp.create_pause_marker(service, tmp_path)
+        assert path.read_text() == doc["content"] and wp.is_service_paused(service, tmp_path)
+        assert op.ollama_paused(tmp_path) is (service == "ollama")   # the reader sees the writer
+        wp.remove_pause_marker(service, tmp_path)
+        wp.remove_pause_marker(service, tmp_path)                  # idempotent
+        assert not path.exists()
+
+
+@pytest.mark.parametrize("verdict,ok", [("not_found", True), ("exists", False), ("error", False)])
+def test_the_5d_resume_verifier_needs_vco_ollama_gone(verdict, ok):
+    assert ir.local_models_switch_verifier(lambda: verdict)({})[0] is ok
+
+
+# ─── install.py: hub stopped before [5b]; the step only with a registry ──
+
+
+def _shim(monkeypatch, *, update=True, no_hub=False, pinned=False):
+    import install
+
+    order: list = []
+    result = SimpleNamespace(lines=[], entries=[], abort=None, rows={}, pinned=pinned,
+                             weaviate_pending=False, migrate_code_embed=False,
+                             disposition=lambda _s: "start")
+    monkeypatch.setattr(install, "_stop_running_vct_hub_for_update", lambda _b: order.append("hub_stop"))
+    monkeypatch.setattr("vco_lib.service_reconcile.reconcile",
+                        lambda **_kw: order.append("reconcile") or result)
+    monkeypatch.setattr(lms, "install_step", lambda *_a, **_k: order.append("5d"))
+    monkeypatch.setattr(install, "_SERVICE_ENDPOINTS",
+                        {"rows": {}, "pinned": False, "weaviate_pending": False})
+    for key in se.transport_env({}):
+        monkeypatch.delenv(key, raising=False)
+    args = argparse.Namespace(update=update, yes=True, quiet=True, on_conflict=None, service=[],
+                              no_hub=no_hub, skip_mcp_registration=False)
+    assert install._reconcile_service_endpoints(
+        args, mock.Mock(container_cmd="podman", has_gpu=False), mock.Mock()) is not None
+    return order
+
+
+def test_an_update_stops_the_hub_before_step_5b_and_runs_the_switch_after(monkeypatch):
+    assert _shim(monkeypatch) == ["hub_stop", "reconcile", "5d"]
+
+
+@pytest.mark.parametrize("kw", [{"update": False}, {"no_hub": True}])
+def test_leave_alone_no_early_hub_stop_when_step_8_would_not_restart_it(monkeypatch, kw):
+    assert "hub_stop" not in _shim(monkeypatch, **kw)
+
+
+def test_pinned_rows_skip_the_switch(monkeypatch):
+    assert _shim(monkeypatch, pinned=True) == ["hub_stop", "reconcile"]

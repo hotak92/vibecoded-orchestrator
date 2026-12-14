@@ -1,0 +1,6 @@
+{
+  "_comment": "The watchdog pause marker, pinned for BOTH writers: vco_lib/watchdog_pause.py (tests/test_v02111_local_models_switch.py) and vct-launcher-core/src/services/watchdog_pause.rs (its own tests). dir: the path under the vct root; content: the bytes a create leaves (an existing marker is truncated); services: names each writer must place at <dir>/<service>.",
+  "dir": ["state", "watchdog-paused"],
+  "content": "",
+  "services": ["weaviate", "local_models", "ollama", "code_embed"]
+}

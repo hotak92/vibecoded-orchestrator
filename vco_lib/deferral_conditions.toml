@@ -553,6 +553,20 @@ clear_probe = "paired-resolution"
 emit_surfaces = ["ledger"]
 notes = "v0.2.111: the local model server (vco_local_models; llama-server since P2 of the llama.cpp migration) answers liveness probes but its model runner crashes, wedges, or returns zero/non-finite embeddings, and VCO's bounded automatic restarts of its OWN container did not restore a usable embed. Emitted only after the configured attempt budget is spent; the state file prevents restart loops. `heal_owned_ollama` resolves the row on a later finite, non-zero embed. Foreign/adopted Ollama containers, the shared pause marker, the user's auto-restart toggle, driver mismatch, a missing model, a model the server cannot load (MODEL_UNLOADABLE: an unreadable or unsupported file, a row the model table marks as not loading on the pinned build, or a load that failed on briefly exhausted GPU memory, for which the remedy offers one manual restart), a foreign model server and a busy model never reach the restart verb."
 
+[conditions.local_models_migration_incomplete]
+class = "action_required"
+owner = "install.py"
+clear_probe = "owned-drop-when-absent"
+emit_surfaces = ["ledger", "gui_badge"]
+notes = "v0.2.111 (P7): an Ollama-era install's switch to the local model server did not complete in install.py step [5d] (`vco_lib.local_models_switch`). The Ollama-era container vco_ollama was left running, or started again, and none of its data was touched, but v0.2.111 clients speak only to the local model server: KG search, embeddings and local summaries stay off until `python install.py --update` completes the switch. Dropped by the run that completes it."
+
+[conditions.local_models_switch_owed]
+class = "action_required"
+owner = "service_lifecycle"
+clear_probe = "owned-drop-when-absent"
+emit_surfaces = ["ledger"]
+notes = "v0.2.111 (P7): a recreate of the local model server was refused because an Ollama-era container (vco_ollama, or one named ollama / ollama_claude) still holds its data location, or install.py step [5d] refused a vco_ollama another compose project made. Only `python install.py --update` makes the switch from vco_ollama; nothing was started, removed or composed. Emitted by `data_identity.compose_name_conflict` (the session hooks, the hub watchdog's heal, install step 5) and by `local_models_switch.switch_over`. Dropped by the update that completes it."
+
 [conditions.services_stop_incomplete]
 class = "action_required"
 owner = "vct-launcher (commands/lifecycle.rs)"

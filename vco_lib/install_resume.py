@@ -32,6 +32,10 @@ step      work skipped                      verifier
                                             loads from the checkout with no
                                             site-packages copy; weaviate_mcp
                                             submodules import
+5d/10     the switch of an Ollama-era       no ``vco_ollama`` container exists
+          install to the local model        (inspect answers "no such container";
+          server (v0.2.111 P7,              a rollback leaves it, so the step
+          ``vco_lib.local_models_switch``)  repeats)
 7/10      model pulls                       ``/v1/models`` lists every planned model
                                             (``vco_lib.ollama_pull.ensure``)
 ========  ================================  ===========================================
@@ -235,6 +239,22 @@ def venv_python_runs(venv_python: Path, *, run: Callable[..., Any] = subprocess.
     if getattr(res, "returncode", 1) != 0:
         return False, f"{venv_python} exited {res.returncode}"
     return True, f"venv Python {(res.stdout or '').strip() or '?'} runs"
+
+
+def local_models_switch_verifier(probe: Callable[[], str]) -> Verifier:
+    """Step 5d/10: the Ollama-era container is gone. ``probe`` answers
+    :func:`vco_lib.containers.inspect_container_entry`'s verdict for
+    ``vco_ollama`` (``exists`` / ``not_found`` / ``error``)."""
+
+    def verify(_recorded: Mapping[str, Any]) -> "tuple[bool, str]":
+        verdict = probe()
+        if verdict == "not_found":
+            return True, "no vco_ollama container"
+        if verdict == "exists":
+            return False, "the Ollama-era container vco_ollama exists again"
+        return False, "vco_ollama could not be inspected"
+
+    return verify
 
 
 def deps_fingerprint(root: Path, *, dev: bool) -> dict:

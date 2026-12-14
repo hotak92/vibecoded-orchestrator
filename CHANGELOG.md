@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`python install.py --update` moves an existing install from the Ollama container to the local
+  model server.** An install from before v0.2.111 still runs the container `vco_ollama`, which holds
+  the embedding model files. A new update step, `[5d/10]`, replaces it with `vco_local_models`. While
+  it runs it holds the container session lock and pauses both watchdogs, so neither restarts a
+  container halfway through. Then, in this order: it checks where `vco_ollama` keeps its data and
+  that the new container would mount exactly that place. It records the new container name. It
+  places the model files with no server running; a missing embedding model stops the step here,
+  before anything is stopped. Only then is `vco_ollama` **stopped** (not removed). The new container
+  is started and checked through the clients VCO itself uses: the model list, one real embedding per
+  embedding model, one knowledge-graph search on the orchestrator's collection, one local summary,
+  and exactly one container on the port. Only after all of that passes is the stopped `vco_ollama`
+  removed (the container only — its data and image stay). If anything fails after the stop, the
+  step undoes it: the new container is removed, `vco_ollama` is started again by name, the recorded
+  name goes back, and `local_models_migration_incomplete` says what is off. Until the next
+  `python install.py --update` completes the switch, knowledge-graph search, embeddings and local
+  summaries stay off, because this release's clients speak only to the local model server. A
+  `vco_ollama` created by another compose project (the old `claude_mcp_servers/` stack) is never
+  touched; the step records `local_models_switch_owed` naming that project. After a switch the step
+  does nothing; after an undo it runs again on the next update.
+- **Nothing automatic replaces the Ollama-era container.** While an Ollama-era container holds the
+  local model server's data, the session hooks, the hub watchdog and a port move refuse to compose
+  `vco_local_models` and touch nothing. They record `local_models_switch_owed`. The hooks' zombie
+  recovery now removes only a container under the service's own name, never one under an old name
+  (for every service). The automatic restart and heal of the local model server never restart a
+  container that still runs the `ollama/ollama` image.
+
 - **Local model files are placed by their sha256.** A new command,
   `python -m vco_lib.local_model_server.provision`, puts the files of the local model server into a
   directory and checks each one against the digest its table row pins. A file that is already there
@@ -94,6 +120,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A manual `python install.py --update` stops a running vct-hub before it updates launcher.db.**
+  The update's service-endpoint step applies launcher.db migrations (055 renames the local model
+  service), and the old hub must not keep reading the changed database until step 8 starts the new
+  one. Nothing changes with `--no-hub` or `--skip-mcp-registration`: step 8 does not restart the hub
+  then, so it is not stopped early either. The launcher's own update already stopped the hub first.
 - **The local-model service has runtime-neutral stored identity.**
   - **Renamed:** the service key `ollama` → `local_models` (compose service, `service_endpoints` row,
     the Python/Rust/TypeScript registries, the hooks) and the container `vco_ollama` →
@@ -125,11 +156,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     re-projects can point at `localhost:11435` instead of an adopted remote endpoint; and the old
     Python writer's `ollama` row is refused by the new CHECK, so its write of that row fails. The
     reverse fails too: v0.2.111's Python against a launcher.db that an out-of-date hub binary never
-    migrated fails on every `local_models` write. During `install.py --update` the database is migrated
-    at step [5b], while a launcher and background hub from the previous release that are already running
-    keep running until the hub is replaced at step [8]; for that window they act on the migrated
-    database as described above. Quitting the launcher before the update shortens it; the hub is only
-    stopped at step [8].
+    migrated fails on every `local_models` write. `install.py --update` stops a running vct-hub
+  BEFORE step [5b], so no hub of the previous release reads the migrated database; a launcher
+  window of the previous release that is still open does, until you quit it.
 
 - **Local summaries now talk to the llama.cpp local model server.** The knowledge-graph, node-format,
   document and code summaries reach the local model through its OpenAI-compatible chat endpoint

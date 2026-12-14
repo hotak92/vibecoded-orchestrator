@@ -355,6 +355,18 @@ _V02107_OWNED_ADDITIONS = frozenset({
     "service_image_no_disk_space",
 })
 
+# v0.2.111 (P7 lane C): the switch of an Ollama-era install runs INSIDE
+# install.py (step [5d], vco_lib.local_models_switch) and its rows go into that
+# run's report: family A proper. `_migration_incomplete` is re-detected by every
+# update while the switch has not completed (vco_ollama exists again → the step
+# repeats). `_switch_owed` is also emitted by the session hooks' compose guard,
+# but every update re-detects it too: step 5's guard_compose_set refuses with it
+# while an alias holds the data, and step [5d] with it for a foreign vco_ollama.
+_V02111_OWNED_ADDITIONS = frozenset({
+    "local_models_migration_incomplete",
+    "local_models_switch_owed",
+})
+
 
 # v0.2.100 (PLAN-V0300-FIX AD-3 / AD-12, WP-04): fifteen ids registered in
 # wave 1 AHEAD of most of their emitters, every one `owned-drop-when-absent`
@@ -845,7 +857,8 @@ class TestOwnershipMigrationPin(unittest.TestCase):
             | _V02103_OWNED_ADDITIONS
             | _V02105_OWNED_ADDITIONS
             | _V02106_OWNED_ADDITIONS
-            | _V02107_OWNED_ADDITIONS,
+            | _V02107_OWNED_ADDITIONS
+            | _V02111_OWNED_ADDITIONS,
             "ownership grants changed. Ownership of a FOREIGN cid means it is "
             "dropped whenever install.py does not re-detect it — intended for "
             "one-shot records, catastrophic for anything whose emitter runs "

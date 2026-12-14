@@ -11324,10 +11324,18 @@ def _reconcile_service_endpoints(
     compose decisions, or ``None`` when the run must stop (the user chose
     abort, or a ``--service`` flag was malformed).
     """
+    from vco_lib import local_models_switch as _lms  # noqa: PLC0415
     from vco_lib import service_adoption as _sa, service_reconcile as _sr  # noqa: PLC0415
+    from vco_lib.hub_ensure import find_hub_binary  # noqa: PLC0415
 
     print("\n[5b/10] Service endpoints (detect → launcher.db) ...")
     _sa.report_override_renames(PROJECT_ROOT, log_event=_log_install_event)  # v0.2.111: before any compose load
+    update = getattr(args, "update", False) is True
+    if update and not (getattr(args, "no_hub", False) or getattr(args, "skip_mcp_registration", False)):
+        try:  # v0.2.111 P7: `--ensure-db` below migrates launcher.db; step 8 starts the new hub
+            _stop_running_vct_hub_for_update(find_hub_binary(PROJECT_ROOT))
+        except Exception as exc:  # noqa: BLE001 — soft-fail, as step 8a'
+            _log_install_event("5b/10", "warn", f"pre-[5b] vct-hub stop raised: {exc}")
     try:
         choices = [_sr.parse_service_flag(f) for f in (getattr(args, "service", None) or [])]
     except ValueError as exc:
@@ -11335,7 +11343,7 @@ def _reconcile_service_endpoints(
         return None
     rt = sysinfo.container_cmd if runtime == "auto" else runtime
     result = _sr.reconcile(
-        phase="update" if getattr(args, "update", False) is True else "install",
+        phase="update" if update else "install",
         orchestrator_root=PROJECT_ROOT, runtime=rt or None, has_gpu=bool(sysinfo.has_gpu),
         interactive=not (args.yes or args.quiet or not sys.stdin.isatty()),
         on_conflict=getattr(args, "on_conflict", None), choices=choices,
@@ -11360,6 +11368,11 @@ def _reconcile_service_endpoints(
     _service_endpoints.pin_process_env(result.rows)  # also ends the rows-pending grace
     if result.migrate_code_embed and rt:
         _migrate_code_embed_with_cache(result.rows["code_embed"], rt, deferral_report)
+    if rt and update and not result.pinned:  # step [5d/10] (v0.2.111 P7); pins: no row to write
+        _lms.install_step(PROJECT_ROOT, runtime=rt, compose_argv=lambda: _get_compose_command(rt), rows=_SERVICE_ENDPOINTS["rows"],
+                          report=deferral_report, log_event=_log_install_event, resumed=lambda v: _resume_verified(
+                              _lms.STEP, "Ollama-era switch", v), python=sys.executable, env=_subprocess_env_with_embedding(),
+                          kg_collection=lambda: getattr(_root_kg_decision(), "name", ""), ready_timeout_s=HEALTH_TIMEOUT)
     decisions: dict = {}
     for svc in ("weaviate", "local_models", "code_embed"):
         action, probe = _STEP5_DECISION[result.disposition(svc)]
@@ -18402,29 +18415,16 @@ def _force_kill_pid(pid: int) -> bool:
 
 
 def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
-    """Stop any vct-hub recorded in ``hub.pid`` so the post-deploy
-    ``--start-if-not-running`` brings up the freshly-installed binary.
-
-    This is the install.py mirror of the launcher GUI's
-    ``ensure_hub_stopped_for_update`` (``installer.rs``). The GUI's
-    update pipeline (``update_run::run_update``) stops the hub BEFORE invoking install.py, so
-    the GUI path already lands with the hub down. A MANUAL
-    ``python install.py --update`` has no such caller — without this
-    step the OLD hub stays alive, ``--start-if-not-running`` sees a live
-    lockfile and no-ops, and the stale binary keeps serving (the gap
-    documented in the v0.2.63 hub-staleness note as "remaining home #2").
-
-    Sequence (mirrors the Rust flow):
-      1. No lockfile / dead PID  → nothing to stop; clean a stale file.
-      2. Live PID                → polite ``<binary> --stop`` (lockfile-
-         driven; the new binary's --stop signals whatever PID owns the
-         lockfile), poll up to 10 s.
-      3. Still alive             → escalate to SIGKILL / TerminateProcess.
-      4. Clean the lockfile so step 8c's start sees a clean slate.
-
-    Returns True when a running hub was stopped, False when none was
-    running. Soft-fail: any unexpected error degrades to "leave the hub
-    to the idempotent start" rather than aborting the update.
+    """Stop any vct-hub recorded in ``hub.pid`` (the install.py mirror of the
+    GUI's ``ensure_hub_stopped_for_update``, ``installer.rs``, which stops it
+    before invoking install.py). A MANUAL ``--update`` calls it before step
+    [5b] (v0.2.111 P7: ``vct-hub --ensure-db`` migrates launcher.db, which an
+    OLD hub must not keep reading) and again at step 8a' (finds none unless
+    something started one), so 8c's ``--start-if-not-running`` brings up the
+    fresh binary instead of no-oping on a stale one (hub-staleness home #2).
+    No lockfile / dead PID → clean a stale file; live PID → polite ``<binary>
+    --stop`` (lockfile-driven), poll 10 s, then SIGKILL / TerminateProcess;
+    clean the lockfile. True when a running hub was stopped. Soft-fail.
     """
     from vco_lib.paths import vct_root_dir
     pid_file = vct_root_dir() / "hub.pid"
