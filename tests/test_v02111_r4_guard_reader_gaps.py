@@ -167,9 +167,11 @@ PIPE_TABLE = [
     ('printf "/etc\\n" | xargs -I{} rm -rf {}', "never", False),
     ('printf "/tmp/x\\n" | xargs -I{} rm -rf {}', "confirm", False),
     ('ls ~ | xargs -I{} rm -rf {}', "confirm", False),
-    # explicit operands keep today's behaviour (operands judged, not the pipe)
+    # explicit operands are judged AND the producer is judged on top (G3):
+    # xargs appends the pipe's lines to the operands, so a system producer is
+    # never-delete even alongside a free operand.
     ('xargs rm -rf ~/p/q', "confirm", True),
-    ('echo /etc | xargs rm -rf /tmp/x', "allowed", False),
+    ('echo /etc | xargs rm -rf /tmp/x', "never", False),
     # find -delete stays a documented limit (not implemented)
     ('find . -delete', "allowed", False),
 ]

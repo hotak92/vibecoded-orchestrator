@@ -255,6 +255,12 @@ class ChainSegment(NamedTuple):
                    pipe consumer, or sits in a re-positioned function
                    body). Read by the wait guard to see the code a
                    ``… | bash`` runs (v0.2.105); collectors ignore it.
+    ``op``        — the chain separator that PRECEDES this segment at its own
+                   chain level (``""`` for the first, else ``;`` ``&&`` ``||``
+                   ``|`` ``&``). The rm guard reads it to tell a plain
+                   ``;``/newline-separated assignment (a value the hand-off
+                   can vouch for) from a conditional ``&&``/``||`` one
+                   (v0.2.111 FINAL G4); other consumers ignore it.
     """
 
     tokens: List[str]
@@ -264,6 +270,7 @@ class ChainSegment(NamedTuple):
     depth: int
     assignments: Tuple[str, ...] = ()
     piped_from: Tuple[str, ...] = ()
+    op: str = ""
 
 # A collector receives ONE peeled segment (tokens) and returns whatever
 # path-ish strings it found in it.
@@ -992,8 +999,8 @@ def _function_body_layout(rows: List[_Row]) -> List[_Row]:
                 h += 1
                 continue
             if tail:
-                body.append((tail, out[h][3]))
-            body.extend((r[0], r[3]) for r in out[h + 1:closer])
+                body.append((tail, out[h][3], out[h][4]))
+            body.extend((r[0], r[3], r[4]) for r in out[h + 1:closer])
         else:
             # Subshell body: scan pieces until the paren depth closes; the
             # piece that closes is trimmed at the closing ``)`` and the
@@ -1026,7 +1033,7 @@ def _function_body_layout(rows: List[_Row]) -> List[_Row]:
                         if keep:
                             trimmed.append("".join(keep))
                         depth = 0
-                body.append((trimmed, out[k][3]))
+                body.append((trimmed, out[k][3], out[k][4]))
                 if depth == 0:
                     closer = k
                     break
@@ -1041,10 +1048,10 @@ def _function_body_layout(rows: List[_Row]) -> List[_Row]:
             h = closer + 1  # never runs: leave the definition untouched
             continue
         called_in_loop = any(flag for _i, flag in calls)
-        kept_body = [(toks, fl) for toks, fl in body if toks]
+        kept_body = [(toks, fl, op) for toks, fl, op in body if toks]
         size = len(kept_body)
-        new_rows = [(toks, j, size, fl or called_in_loop)
-                    for j, (toks, fl) in enumerate(kept_body)]
+        new_rows = [(toks, j, size, fl or called_in_loop, op)
+                    for j, (toks, fl, op) in enumerate(kept_body)]
         end = closer if not subshell_body else closer + 1
         out[h:end] = new_rows
         deleted += (end - h) - len(new_rows)
@@ -1145,13 +1152,13 @@ def walk_segments(command: str, depth: int = 0, *,
             pos, size = _position_override
         else:
             pos, size = i, chain_size
-        rows.append((segment, pos, size, flags[i]))
+        rows.append((segment, pos, size, flags[i], seg_ops[i][0] or ""))
     if _with_function_bodies:
         rows = _function_body_layout(rows)
 
     sub_budget = depth + 1 <= MAX_NESTING_DEPTH
     out: List[ChainSegment] = []
-    for segment, pos, size, in_loop in rows:
+    for segment, pos, size, in_loop, seg_op in rows:
         if not segment:
             continue
         seg_assignments, rest = split_assignment_prefix(segment)
@@ -1198,20 +1205,20 @@ def walk_segments(command: str, depth: int = 0, *,
                     # consumer that opted in (the wait guard).
                     out.append(ChainSegment(peeled, pos, size, in_loop, depth,
                                             tuple(seg_assignments),
-                                            piped.get(id(segment), ())))
+                                            piped.get(id(segment), ()), seg_op))
                 # Otherwise consumed: no sub-command (`bash script.sh`)
                 # or over budget → nothing emitted, exactly as parse_dash_c
                 # has always done.
             else:
                 out.append(ChainSegment(peeled, pos, size, in_loop, depth,
                                         tuple(seg_assignments),
-                                        piped.get(id(segment), ())))
+                                        piped.get(id(segment), ()), seg_op))
                 subst_src = segment
         elif _with_assignments and seg_assignments:
             # An assignment-only statement: emitted with EMPTY tokens
             # (collectors skip those) and its re-joined assignments.
             out.append(ChainSegment([], pos, size, in_loop, depth,
-                                    tuple(seg_assignments)))
+                                    tuple(seg_assignments), (), seg_op))
         if _with_substitutions and sub_budget:
             for sub_body in substitution_bodies(subst_src):
                 out.extend(walk_segments(
