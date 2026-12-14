@@ -13889,7 +13889,8 @@ MemAvailable:   23456789 kB
             // adopt-by-url, vco and vco-with-port all pass through verbatim.
             let argv = service_choice_args(&[
                 "weaviate=adopt:container:their_weaviate".to_string(),
-                "local_models=adopt:url:http://ollama.lan:11434".to_string(),
+                "weaviate=adopt:url:http://weaviate.lan:8081".to_string(),
+                "ollama=vco:11436".to_string(),
                 "weaviate=vco".to_string(),
                 "code_embed=vco:21440".to_string(),
             ])
@@ -13900,7 +13901,9 @@ MemAvailable:   23456789 kB
                     "--service".to_string(),
                     "weaviate=adopt:container:their_weaviate".to_string(),
                     "--service".to_string(),
-                    "local_models=adopt:url:http://ollama.lan:11434".to_string(),
+                    "weaviate=adopt:url:http://weaviate.lan:8081".to_string(),
+                    "--service".to_string(),
+                    "ollama=vco:11436".to_string(),
                     "--service".to_string(),
                     "weaviate=vco".to_string(),
                     "--service".to_string(),
@@ -13919,6 +13922,9 @@ MemAvailable:   23456789 kB
                 "weaviate=vco:",                 // empty port suffix
                 "code_embed=adopt:container:c",  // code-embed is VCO's own
                 "weaviate",                      // no '=' at all
+                // A foreign Ollama is never adopted (the alias names local_models).
+                "local_models=adopt:url:http://ollama.lan:11434",
+                "ollama=adopt:container:their_ollama",
             ] {
                 let err = service_choice_args(&[bad.to_string()])
                     .expect_err("must be rejected on the launcher side");

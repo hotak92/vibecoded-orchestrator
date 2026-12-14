@@ -106,6 +106,40 @@ def _probe_run(devices: str, rc: int = 0):
     return lambda argv, **_kw: _cp(argv, rc, devices if rc == 0 else "", "boom" if rc else "")
 
 
+@pytest.mark.parametrize("named,inspected", [
+    ("vco_ollama", "vco_ollama"),              # before install's v0.2.111 switch-over
+    ("vco_local_models", "vco_local_models"),  # after it
+    (None, "vco_local_models"),                # a row without a name: the canonical one
+])
+def test_the_check_inspects_the_container_the_local_models_row_names(tmp_path, monkeypatch, named, inspected):
+    """v0.2.111 (M6): before the switch-over `vco_local_models` does not exist;
+    the probe, the ledger row's recipe and the CLI all inspect the container the
+    row names."""
+    from tests.common.launcher_db_fixture import make_launcher_db
+    from vco_lib import service_endpoints as se
+
+    db = make_launcher_db(tmp_path / "launcher.db")
+    se.write_rows([se.EndpointRow("local_models", "vco_managed", 11435, "install_probe",
+                                  container_name=named)], db_path=db)
+    assert gv.checked_container(db) == inspected
+    asked: list[list[str]] = []
+
+    def run(argv, **_kw):
+        asked.append(list(argv))
+        return _cp(argv, 0, DEVICES_EMPTY, "")
+
+    monkeypatch.setenv("VCT_LAUNCHER_DB_PATH", str(db))  # the machine's row, as the wrappers read it
+    verdict = gv.probe("podman", run=run)
+    entry = gv.deferral_entry(verdict, runtime="podman")
+    assert asked and all(argv[-1] == inspected for argv in asked)
+    assert verdict.kind == gv.GPU_MISSING and entry is not None
+    assert inspected in entry.command_to_apply
+
+
+def test_an_unreadable_row_falls_back_to_the_canonical_container(tmp_path):
+    assert gv.checked_container(tmp_path / "absent.db") == gv.OLLAMA_CONTAINER
+
+
 def test_probe_ok_when_the_container_holds_the_device():
     v = gv.probe("podman", run=_probe_run(DEVICES_OK))
     assert v.kind == gv.GPU_OK and "/dev/nvidia0" in v.detail

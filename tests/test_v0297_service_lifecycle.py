@@ -319,6 +319,21 @@ class WriteServiceKeysTests(unittest.TestCase):
         self.assertNotIn("CODE_EMBED_LOCAL_MODELS_URL", self.keys())
         self.assertEqual(self.keys()["LOCAL_MODELS_PORT"], "11435")
 
+    def test_code_embed_reaches_the_container_the_managed_row_names(self):
+        """v0.2.111 (M6): before install's switch-over the local_models row is
+        VCO's own but still names the Ollama-era `vco_ollama` — the compose
+        default's `vco_local_models` does not exist yet, so code_embed is
+        pointed at the container that does. After the switch (the row names
+        `vco_local_models`) the key leaves and the compose default applies."""
+        before = {"local_models": _row("local_models", container_name="vco_ollama")}
+        compose_env.write_service_keys(self.tmp, before, runtime="podman")
+        got = self.keys()
+        self.assertEqual(got["CODE_EMBED_LOCAL_MODELS_URL"], "http://vco_ollama:11434")
+        self.assertEqual(got["LOCAL_MODELS_PORT"], "11435")
+        after = {"local_models": _row("local_models", container_name="vco_local_models")}
+        compose_env.write_service_keys(self.tmp, after, runtime="podman")
+        self.assertNotIn("CODE_EMBED_LOCAL_MODELS_URL", self.keys())
+
     def test_a_managed_row_without_an_observed_mount_leaves_a_user_knob(self):
         self.env.write_text("VCT_OLLAMA_DATA_SOURCE=/srv/models\n", encoding="utf-8")
         compose_env.write_service_keys(self.tmp, {"local_models": _row("local_models")}, runtime="podman")

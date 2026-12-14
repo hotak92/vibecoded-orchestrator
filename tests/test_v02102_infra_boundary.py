@@ -400,7 +400,22 @@ def test_a_declared_local_port_is_never_probed():
     det.detect(runtime=None, containers=[], fetch=fetch, tcp_open=lambda *a: False,
                services=("local_models",), unmanaged=(), declared_ports=(11435,))
     assert not any(":11435" in u for u in probed), probed
-    assert any(":11434" in u for u in probed), "undeclared default ports are still probed"
+    # v0.2.111: upstream Ollama's 11434 is not an endpoint VCO can use, so the
+    # local model server is never probed there — declared or not.
+    assert not any(":11434" in u for u in probed), probed
+
+    # Undeclared default ports are still probed: VCO's own local-models port
+    # when nothing declares it, and Weaviate's other default beside a declared one.
+    probed.clear()
+    det.detect(runtime=None, containers=[], fetch=fetch, tcp_open=lambda *a: False,
+               services=("local_models",), unmanaged=(), declared_ports=())
+    assert any(":11435" in u for u in probed), "undeclared default ports are still probed"
+    assert not any(":11434" in u for u in probed), probed
+    probed.clear()
+    det.detect(runtime=None, containers=[], fetch=fetch, tcp_open=lambda *a: False,
+               services=("weaviate",), unmanaged=(), declared_ports=(8081,))
+    assert not any(":8081" in u for u in probed), probed
+    assert any(":8080" in u for u in probed), "undeclared default ports are still probed"
 
 
 def _storage_failure():

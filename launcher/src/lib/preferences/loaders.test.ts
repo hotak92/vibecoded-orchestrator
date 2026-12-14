@@ -21,6 +21,8 @@ import { fileURLToPath } from 'node:url';
 const calls: string[] = [];
 /** What the mocked `services_status` answers (null = no snapshot). */
 let servicesSnapshot: unknown = null;
+/** What the mocked `get_local_models_keep_loaded` answers (null = unreadable). */
+let keepLoadedState: unknown = null;
 vi.mock('$lib/tauri', () => ({
   invoke: vi.fn(async (cmd: string) => {
     calls.push(cmd);
@@ -29,7 +31,7 @@ vi.mock('$lib/tauri', () => ({
   }),
   safeInvoke: vi.fn(async (cmd: string) => {
     calls.push(cmd);
-    return null;
+    return cmd === 'get_local_models_keep_loaded' ? keepLoadedState : null;
   }),
   listen: vi.fn(async (event: string) => {
     calls.push(`listen:${event}`);
@@ -114,10 +116,23 @@ describe('mount budget', () => {
         needs_podman_machine_start: false,
         endpoints_missing: false,
       };
+      // v0.2.111: the model table rides along (the pickers save VCO ids);
+      // an unreadable table is an empty one, never a failed probe.
       await expect(PREF_LOADERS.ollamaModels.load()).resolves.toEqual({
         url: 'http://gpu.lan:21435',
         models: ['gemma4-e4b', 'qwen3.5-9b'],
+        registry: [],
       });
+      keepLoadedState = {
+        models: [],
+        registry: [{ id: 'qwen3.5:9b', served_as: 'qwen3.5-9b', role: 'chat' }, { id: 7 }],
+      };
+      await expect(PREF_LOADERS.ollamaModels.load()).resolves.toMatchObject({
+        registry: [{ id: 'qwen3.5:9b', served_as: 'qwen3.5-9b' }],
+      });
+      keepLoadedState = null;
+      // The second (table) probe asked the same URL; drop it from the tally below.
+      expect(asked.splice(1, 1)).toEqual(['http://gpu.lan:21435/v1/models']);
       // No snapshot: the compiled default.
       servicesSnapshot = null;
       await expect(PREF_LOADERS.ollamaModels.load()).resolves.toMatchObject({ url: LOCAL_MODELS_URL });

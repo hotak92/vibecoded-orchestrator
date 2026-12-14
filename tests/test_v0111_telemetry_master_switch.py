@@ -305,3 +305,32 @@ def test_cli_set_without_an_env_file_is_a_json_error(tmp_path):
     assert reply["ok"] is False and reply["error"] == "set_failed"
     assert "installer" in reply["message"]
     assert not (tmp_path / ".env").exists()
+
+
+# ─── install.py's consent question (moved here from the installer monolith) ───
+
+
+@pytest.mark.parametrize("answer,expected", [("y", True), (" YES ", True), ("", False), ("n", False),
+                                             ("sure", False)])
+def test_the_install_question_is_yes_only_for_an_explicit_yes(answer, expected):
+    said: list = []
+    asked: list = []
+
+    def ask(prompt):
+        asked.append(prompt)
+        return answer
+
+    assert ts.ask_at_install(ask=ask, say=said.append) is expected
+    assert said == [ts.INSTALL_PROMPT] and asked == ["  Enable telemetry uploads? [y/N]: "]
+    # The prompt says what is and is never uploaded, and that No is the default.
+    for phrase in ("master switch (VCT_TELEMETRY in .env)", "Query and answer TEXT is never uploaded",
+                   "Default: No."):
+        assert phrase in ts.INSTALL_PROMPT
+
+
+@pytest.mark.parametrize("interrupt", [EOFError, KeyboardInterrupt])
+def test_an_interrupted_install_question_is_no(interrupt):
+    def ask(_prompt):
+        raise interrupt()
+
+    assert ts.ask_at_install(ask=ask, say=lambda _t: None) is False

@@ -396,6 +396,10 @@ DATA_KNOBS: dict[str, tuple[str, str]] = {
 #: exist when that endpoint is not VCO's compose service. Then this key carries
 #: a URL that does resolve.
 CODE_EMBED_LOCAL_MODELS_URL_KEY = "CODE_EMBED_LOCAL_MODELS_URL"
+#: The port the local model server listens on INSIDE its container — the
+#: compose default's ``http://vco_local_models:11434``; the Ollama-era
+#: ``vco_ollama`` listened on the same one.
+IN_NETWORK_LOCAL_MODELS_PORT = 11434
 
 #: v0.2.111 P7: managed keys whose NAME changed — ``{old: new}``. Compose reads
 #: only the new names, so an old-named line is dead. Inside the managed block
@@ -563,7 +567,8 @@ def service_key_values(
     ``CODE_EMBED_LOCAL_MODELS_URL`` is stated when the Ollama row is NOT
     ``vco_managed``; *runtime* picks the host alias for an adopted Ollama
     on this machine (``podman``/``docker``)."""
-    from vco_lib.service_endpoints import render_grpc_port, render_url  # noqa: PLC0415
+    from vco_lib.containers import canonical_name  # noqa: PLC0415
+    from vco_lib.service_endpoints import managed_container, render_grpc_port, render_url  # noqa: PLC0415
 
     values: dict[str, str] = {}
     notes: list[str] = []
@@ -601,10 +606,20 @@ def service_key_values(
         else:
             values[CODE_EMBED_LOCAL_MODELS_URL_KEY] = render_url("local_models", ollama)
             values[CODE_EMBED_HOST_GATEWAY_KEY] = ""
-    # When Ollama IS VCO's compose service the in-network default is right and
-    # nothing is stated: a URL this writer put in its block earlier leaves with
-    # the block rewrite, and a user line OUTSIDE the block (the documented
-    # power-user override to an Ollama on the host) is kept.
+    elif ollama is not None and managed_container("local_models", ollama) != canonical_name("local_models"):
+        # VCO's compose service, but its row names another container: before
+        # install's v0.2.111 switch-over that is the Ollama-era `vco_ollama`
+        # (same compose network, same in-container port) and the compose
+        # default's `vco_local_models` does not exist yet. The switch rewrites
+        # the row, and this key leaves with the next block rewrite.
+        name = managed_container("local_models", ollama)
+        values[CODE_EMBED_LOCAL_MODELS_URL_KEY] = (
+            f"http://{name}:{IN_NETWORK_LOCAL_MODELS_PORT}")
+        values[CODE_EMBED_HOST_GATEWAY_KEY] = ""
+    # When the row names VCO's canonical container the in-network default is
+    # right and nothing is stated: a URL this writer put in its block earlier
+    # leaves with the block rewrite, and a user line OUTSIDE the block (the
+    # documented power-user override to a server on the host) is kept.
     return values, notes
 
 

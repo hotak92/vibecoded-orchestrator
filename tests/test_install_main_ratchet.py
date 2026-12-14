@@ -426,7 +426,13 @@ _MAIN_SPAN_MAX = 1426
 # `wc -l`): the override rename lives in `vco_lib.service_adoption`
 # (`report_override_renames`, one call line at step [5b]) and the legacy-probe
 # volume table became one line.
-_TOTAL_LINES_MAX = 21594
+# v0.2.111 integration fix round — re-pinned DOWN 21594 -> 21583 (measured with
+# `wc -l`; the merged telemetry lane measured 21604 under the 21594 pin: its
+# +10 was the new install consent text). The prompt text and its question moved
+# to `vco_lib.telemetry_switch` (`INSTALL_PROMPT` / `ask_at_install`, beside the
+# switch it explains); `_telemetry_consent` keeps the flag / --yes / TTY rules
+# and one delegating call.
+_TOTAL_LINES_MAX = 21583
 
 
 def _measure() -> tuple:

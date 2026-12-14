@@ -570,6 +570,32 @@ def awaits_choice(service: str, row: Optional[EndpointRow]) -> bool:
     return service == "weaviate" and row.mode == "vco_managed" and not row.enabled
 
 
+def managed_container(service: str, row: Optional[EndpointRow]) -> str:
+    """The container VCO's compose service *service* runs as, per its row:
+    a ``vco_managed`` row's ``container_name``, else the canonical name (no
+    row, no name, or a row that is not VCO's compose service). The ONE answer
+    for code that must reach or inspect THAT container — before install's
+    v0.2.111 switch-over the ``local_models`` row still names the Ollama-era
+    ``vco_ollama`` (migration 055 keeps the name; the switch rewrites it to
+    ``vco_local_models`` once the new container is verified), and
+    ``vco_local_models`` does not exist yet."""
+    from vco_lib.containers import CANONICAL_CONTAINERS  # noqa: PLC0415
+
+    if row is not None and row.mode == "vco_managed" and row.container_name:
+        return row.container_name
+    return CANONICAL_CONTAINERS[service]
+
+
+def machine_managed_container(service: str, db_path: Optional[Path] = None) -> str:
+    """:func:`managed_container` for this machine's launcher.db row; the
+    canonical name when the row cannot be read (a missing DB is no row)."""
+    try:
+        row = load_rows(db_path).get(service)
+    except (OSError, sqlite3.Error, ServiceRegistryUnavailable, ValueError):
+        row = None
+    return managed_container(service, row)
+
+
 def plan(rows: Mapping[str, EndpointRow]) -> dict[str, Any]:
     """What lifecycle code acts on, per service, derived from *rows*.
 
@@ -580,8 +606,6 @@ def plan(rows: Mapping[str, EndpointRow]) -> dict[str, Any]:
     never recreated. A legacy adopted local_models row is excluded from that
     start list; its recorded container name remains descriptive only.
     ``adopted_external`` rows appear in neither."""
-    from vco_lib.containers import CANONICAL_CONTAINERS  # noqa: PLC0415
-
     managed: list[str] = []
     adopted: list[str] = []
     per_service: dict[str, dict[str, Any]] = {}
@@ -591,7 +615,7 @@ def plan(rows: Mapping[str, EndpointRow]) -> dict[str, Any]:
         enabled = row.enabled if row is not None else True
         autostart = row.autostart if row is not None else True
         if mode == "vco_managed":
-            container = (row.container_name if row is not None else None) or CANONICAL_CONTAINERS[service]
+            container = managed_container(service, row)
         else:
             container = row.container_name if row is not None else None
         if mode == "vco_managed" and enabled:

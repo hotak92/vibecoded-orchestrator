@@ -20260,29 +20260,8 @@ def _telemetry_consent(args: argparse.Namespace) -> bool:
         return args.telemetry == "on"
     if args.yes or not sys.stdin.isatty():
         return False
-
-    print()
-    print("  Telemetry")
-    print("  ---------")
-    print("  Help improve the orchestrator by uploading usage data? This is the")
-    print("  master switch (VCT_TELEMETRY in .env); each kind of data is also")
-    print("  opt-in on its own (today: retrieval training data, via the")
-    print("  launcher's upload toggle). Retrieval data, per knowledge-graph")
-    print("  search: the query embedding, the titles, embeddings and scores of")
-    print("  the entries found, the project name, session / task ids and the")
-    print("  query length; per answer: the cited titles, the answer-chunk")
-    print("  embeddings and an unsalted hash of each answer chunk. Every upload")
-    print("  carries a keyed hash of a hardware identifier and your OS / Python /")
-    print("  VCO versions. Query and answer TEXT is never uploaded, and code")
-    print("  searches are never uploaded. You can change it later in the")
-    print("  launcher (Preferences -> Privacy). Details: docs/TELEMETRY.md.")
-    print("  Default: No.")
-    print()
-    try:
-        ans = input("  Enable telemetry uploads? [y/N]: ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        ans = ""
-    return ans in ("y", "yes")
+    from vco_lib.telemetry_switch import ask_at_install  # stdlib-only (pre-venv safe)
+    return ask_at_install()
 
 
 def _normalise_parsed_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:

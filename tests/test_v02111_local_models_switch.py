@@ -550,3 +550,72 @@ def test_leave_alone_no_early_hub_stop_when_step_8_would_not_restart_it(monkeypa
 
 def test_pinned_rows_skip_the_switch(monkeypatch):
     assert _shim(monkeypatch, pinned=True) == ["hub_stop", "reconcile"]
+
+
+# ─── the production clients run in the venv, never in install.py's interpreter ─
+
+
+def test_the_embed_client_is_a_child_of_the_given_interpreter(tmp_path, monkeypatch):
+    """install.py is never re-exec'd into the venv, so the embed (which needs
+    ``requests``) must not run in its process: it is a child of *python*, and
+    its printed vector is what verify() checks."""
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_requests(name, *a, **k):
+        if name == "requests" or name.startswith("requests."):
+            raise AssertionError("requests imported in install.py's own process")
+        return real_import(name, *a, **k)
+
+    calls: list[list[str]] = []
+
+    def run(argv, **kw):
+        calls.append(list(argv))
+        return _cp(argv, out="noise\n[0.5, -0.25, 1]\n")
+
+    clients = lms.production_clients(tmp_path, "http://localhost:11435", python="/venv/bin/python",
+                                     env={"A": "1"}, kg_collection=lambda: "KG",
+                                     local_summary=False, run=run)
+    monkeypatch.setattr(builtins, "__import__", no_requests)
+    vector = clients.embed(EMBED.id)
+    monkeypatch.undo()
+    assert vector == [0.5, -0.25, 1.0]
+    argv = calls[-1]
+    assert argv[:2] == ["/venv/bin/python", "-c"]
+    assert argv[3:6] == [str(tmp_path), "http://localhost:11435", EMBED.id]
+
+
+def test_a_failed_embed_child_is_a_failed_check_that_names_why(tmp_path):
+    clients = lms.production_clients(
+        tmp_path, "http://localhost:11435", python="/venv/bin/python", env={},
+        kg_collection=lambda: "KG", local_summary=False,
+        run=lambda argv, **kw: _cp(argv, rc=1, err="Traceback\nModuleNotFoundError: requests\n"))
+    with pytest.raises(RuntimeError, match="exited 1: ModuleNotFoundError: requests"):
+        clients.embed(EMBED.id)
+
+
+def test_the_step_hands_the_clients_the_root_venv_interpreter(tmp_path, monkeypatch):
+    """``python=sys.executable`` from install.py is only the fallback: when the
+    root has its venv, the clients run under it."""
+    from vco_lib import embedding_pull_plan as epp
+    from vco_lib import python_exe
+
+    seen: list[str] = []
+    monkeypatch.setattr(epp, "plan_from_machine", lambda _root: SimpleNamespace(inference=()))
+    monkeypatch.setattr(lms, "production_clients", lambda *a, **kw: seen.append(kw["python"]))
+    monkeypatch.setattr(lms, "switch_over", lambda *a, **kw: lms.SwitchResult(lms.NOT_NEEDED, "fake"))
+
+    def step():
+        lms.install_step(tmp_path, runtime="podman", compose_argv=["podman", "compose"], rows={},
+                         report=None, log_event=lambda *a, **k: None, resumed=lambda _v: False,
+                         python="/system/python3", env={}, kg_collection=lambda: "KG",
+                         ready_timeout_s=1, run=lambda argv, **kw: _cp(argv))
+
+    step()
+    assert seen == ["/system/python3"]  # no venv yet: the fallback
+    venv_py = python_exe.venv_interpreters(tmp_path / python_exe.VENV_LAYOUTS[0])[0]
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_text("")
+    step()
+    assert seen[-1] == str(venv_py)

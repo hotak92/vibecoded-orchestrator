@@ -39,6 +39,7 @@ import {
 import { getVersion } from '@tauri-apps/api/app';
 import { getModuleUpdateAutoCheckEnabled } from '$lib/api/module_updates';
 import type { KgReviewerModelInfo } from './kg_reviewer_model';
+import type { ModelNameRow } from './local_model_options';
 
 /** The most IPC calls the eager loaders may make at mount (the section on
  *  screen, a component of its own, is not counted here). */
@@ -80,10 +81,13 @@ export const LOCAL_MODELS_URL = DEFAULT_LOCAL_MODELS_URL;
 export const LOCAL_MODELS_LIST_PATH = '/v1/models';
 
 /** What the local-model probe returns: the URL it asked (the service's
- *  resolved endpoint) and the router model names it lists, sorted. */
+ *  resolved endpoint), the router model names it lists, sorted, and VCO's
+ *  model table (id ↔ served name, `./local_model_options.ts`; empty when the
+ *  launcher could not read it — the names are then shown as listed). */
 export interface LocalModelList {
   url: string;
   models: string[];
+  registry: ModelNameRow[];
 }
 
 /** `app_state_get`'s row shape. */
@@ -180,8 +184,8 @@ export const PREF_LOADERS = {
         appStateGet(APP_STATE_KEY_KG_SUMMARY_MODEL),
         appStateGet(APP_STATE_KEY_KG_SUMMARY_OVERRIDE),
         appStateGet(APP_STATE_KEY_KG_SUMMARY_OLLAMA_MODEL),
-        // v0.2.102 W5-D: the tier table the "No Ollama models installed"
-        // hint names (soft: null when the resolver cannot run).
+        // v0.2.102 W5-D: the tier table the "No models on the local model
+        // server" hint names (soft: null when the resolver cannot run).
         safeInvoke<unknown>('get_summary_model_info'),
       ]),
   },
@@ -241,7 +245,13 @@ export const PREF_LOADERS = {
         .map((m) => m.id)
         .filter((id): id is string => typeof id === 'string' && id.length > 0)
         .sort();
-      return { url, models };
+      // VCO's model table, compiled into the launcher (the Keep loaded read
+      // serves it): the pickers save VCO ids, the server lists served names.
+      const kept = await safeInvoke<{ registry?: ModelNameRow[] }>('get_local_models_keep_loaded');
+      const registry = (kept?.registry ?? []).filter(
+        (r) => typeof r?.id === 'string' && typeof r?.served_as === 'string',
+      );
+      return { url, models, registry };
     },
   },
   stateDir: {

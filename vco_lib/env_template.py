@@ -508,11 +508,11 @@ def apply_env_template(
         return _report(rendered, set(), set(), set(), "created")
 
     before, block, after = _split_managed(prior)
-    previously_set = _user_set_keys(before + after) | _user_set_keys(block or "")
+    previously_set = _user_set_names(before + after) | _user_set_names(block or "")
     before, migrated_before = _migrate_legacy_sections(before, set(keys))
     after, migrated_after = _migrate_legacy_sections(after, set(keys))
     migrated = {**migrated_before, **migrated_after}
-    user_set = _user_set_keys(before + after) & set(keys)
+    user_set = _user_set_names(before + after) & set(keys)
     wanted = dict(keys)
     preserved: list[tuple[str, str]] = []
     if keep_existing_values:
@@ -528,7 +528,7 @@ def apply_env_template(
                 if not _is_placeholder(k, v)
             )
         wanted = {**{k: kept.get(k, v) for k, v in keys.items()}, **kept}
-        user_set = _user_set_keys(before + after) & set(wanted)
+        user_set = _user_set_names(before + after) & set(wanted)
     else:
         # Owner ruling (review R5 F35): VCO's value goes in the block, and a
         # DIFFERENT value a folded legacy line held stays discoverable as
@@ -712,6 +712,17 @@ def _user_set_keys(text: str) -> set[str]:
         if match:
             found.add(match.group(1))
     return found
+
+
+def _user_set_names(text: str) -> set[str]:
+    """:func:`_user_set_keys` under the CURRENT names: the user's own line
+    under an old name of a block key (:data:`_RENAMED_KEY_INPUTS`, e.g.
+    ``OLLAMA_URL``) assigns that key. Readers still honour the old name for
+    one release, but the new one first (``vco_lib/local_model_server/endpoint.py``),
+    so rendering ``LOCAL_MODELS_URL`` beside it would shadow the user's value —
+    and an update of a file that was complete before would no longer be a
+    no-op. The new name is written when something changes the value."""
+    return {_RENAMED_KEY_INPUTS.get(k, k) for k in _user_set_keys(text)}
 
 
 def effective_assignment(text: str, key: str) -> tuple[Optional[str], bool]:
@@ -1146,8 +1157,11 @@ def _legacy_line_is_retired(
     placeholder = _is_placeholder(key.group(2), key.group(3))
     # A legacy line under an OLD name of a block key is that key's line: it is
     # removed with the section and an active value carries into the block under
-    # the current name (a port the user moved survives the rename).
-    name = _RENAMED_KEY_INPUTS.get(key.group(2), key.group(2))
+    # the current name (a port the user moved survives the rename). A caller
+    # that names the old key itself (the unregister strip's key list) owns the
+    # line under THAT name — both names retire it, so the section goes whole.
+    current = _RENAMED_KEY_INPUTS.get(key.group(2), key.group(2))
+    name = key.group(2) if key.group(2) in owned else current
     if name in owned or (active and placeholder):
         return name, key.group(3) if active and not placeholder else None
     return None
@@ -1201,10 +1215,17 @@ def _migrate_legacy_sections(
         if any(_KEY_LINE.match(k.rstrip("\r")) for k in kept):
             out.append(lines[i])
             out.extend(kept)
-        elif out and not out[-1].strip():
-            # The whole section is gone: drop the blank line its writer
-            # put in front of it too, so migration leaves no gap behind.
-            out.pop()
+        else:
+            if out and not out[-1].strip():
+                # The whole section is gone: drop the blank line its writer
+                # put in front of it too, so migration leaves no gap behind.
+                out.pop()
+            if not out:
+                # It opened the text: drop the blank lines after it instead,
+                # so the text never starts with a blank block (the last
+                # element is the empty string after the final newline).
+                while end < len(lines) - 1 and not lines[end].strip():
+                    end += 1
         i = end
     return "\n".join(out), removed
 

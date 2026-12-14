@@ -314,7 +314,11 @@ def test_h_install_pins_reach_settings_defaults_and_registration(tmp_path, monke
 
     case = next(c for c in CASES if c["id"] == "b_native_ollama_on_upstream_port")
     root = _make_root(tmp_path, case)
-    machine = FakeMachine(case.get("containers", ()), case.get("http"))
+    # v0.2.111: the foreign Ollama on 11434 is never VCO's endpoint, so the
+    # pin is VCO's own server. Its canonical 11435 is held by something that
+    # does not answer, so the pin (11436) differs from the default and the
+    # assertions below can tell a pin from a default.
+    machine = FakeMachine(case.get("containers", ()), case.get("http"), busy_ports=(11435,))
     real = sr.reconcile
 
     def fake_reconcile(**kw):
@@ -341,11 +345,13 @@ def test_h_install_pins_reach_settings_defaults_and_registration(tmp_path, monke
     assert "service_registry_unavailable" in added
     defaults = install._build_vco_settings_defaults(
         {"text_model": "qwen3-embedding:0.6b", "active_embedding": "qwen3", "code_backend": "ollama"})
-    assert defaults["env"]["LOCAL_MODELS_URL"] == "http://localhost:11434"
+    assert defaults["env"]["LOCAL_MODELS_URL"] == "http://localhost:11436"
     assert "OLLAMA_URL" not in defaults["env"]
-    assert install._service_endpoint_urls()["ollama_port"] == 11434
+    assert install._service_endpoint_urls()["local_models_port"] == 11436
     import os
-    assert os.environ["LOCAL_MODELS_PORT"] == "11434"  # the run's own clients follow the pins
+    assert os.environ["LOCAL_MODELS_PORT"] == "11436"  # the run's own clients follow the pins
+    # ...and never the foreign Ollama's port.
+    assert "11434" not in defaults["env"]["LOCAL_MODELS_URL"]
 
 
 def test_i_compatibility_gate():

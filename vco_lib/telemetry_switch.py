@@ -193,6 +193,40 @@ def set_master(root: Path, on: bool) -> str:
             raise OSError(f"cannot replace {path}: {exc.strerror or type(exc).__name__}") from None
 
 
+#: What install.py's interactive consent prompt says the switch covers
+#: (:func:`ask_at_install`). Lives here, beside the switch it explains, rather
+#: than in the installer monolith (tests/test_install_main_ratchet.py).
+INSTALL_PROMPT = """
+  Telemetry
+  ---------
+  Help improve the orchestrator by uploading usage data? This is the
+  master switch (VCT_TELEMETRY in .env); each kind of data is also
+  opt-in on its own (today: retrieval training data, via the
+  launcher's upload toggle). Retrieval data, per knowledge-graph
+  search: the query embedding, the titles, embeddings and scores of
+  the entries found, the project name, session / task ids and the
+  query length; per answer: the cited titles, the answer-chunk
+  embeddings and an unsalted hash of each answer chunk. Every upload
+  carries a keyed hash of a hardware identifier and your OS / Python /
+  VCO versions. Query and answer TEXT is never uploaded, and code
+  searches are never uploaded. You can change it later in the
+  launcher (Preferences -> Privacy). Details: docs/TELEMETRY.md.
+  Default: No.
+"""
+
+
+def ask_at_install(ask=input, say=print) -> bool:
+    """install.py's interactive consent question (only asked on a TTY with
+    no ``--telemetry`` / ``--yes``): prints :data:`INSTALL_PROMPT` and returns
+    True only for an explicit yes; EOF / Ctrl-C / anything else is No."""
+    say(INSTALL_PROMPT)
+    try:
+        answer = ask("  Enable telemetry uploads? [y/N]: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    return answer in ("y", "yes")
+
+
 def _state_json(root: Path) -> dict:
     state = resolve(root)
     return {"on": state.on, "source": state.source, "env_file": str(env_file(root))}

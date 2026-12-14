@@ -48,9 +48,10 @@ row (:func:`held_reason`). Idempotent: after a switch no ``vco_ollama`` exists
 (``not_needed``); after a rollback it exists again and the next update repeats
 the step.
 
-Imports the stdlib and ``vco_lib`` only (the shipped clients of
-:func:`production_clients` import ``requests`` when they run — install.py runs
-in the venv); every engine call goes through the injectable ``run``.
+Imports the stdlib and ``vco_lib`` only — install.py runs this in its own
+interpreter, which is never re-exec'd into the venv, so the shipped clients of
+:func:`production_clients` (they need ``requests``) run as children of the
+root venv's interpreter; every engine call goes through the injectable ``run``.
 """
 from __future__ import annotations
 
@@ -596,16 +597,32 @@ _SUMMARY_PROBE = (
     "reply = sb.call_ollama(sys.argv[2])\n"
     "print(json.dumps({'non_answer': sb.is_non_answer(reply), 'reply': (reply or '')[:200]}))\n"
 )
+#: One embed through the shipped ``LlamaServerBackend`` (argv: orchestrator
+#: root, base URL, model, text, timeout); prints the vector as JSON. A child,
+#: because the backend needs ``requests`` and install.py's own interpreter is
+#: the one that launched it — a fresh clone's system Python has no venv packages
+#: (tests/test_v0297_install_post_venv_third_party.py).
+_EMBED_PROBE = (
+    "import json, sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "import requests\n"
+    "from vco_lib.local_model_server.llamacpp import LlamaServerBackend\n"
+    "with requests.Session() as session:\n"
+    "    result = LlamaServerBackend(sys.argv[2], session, timeout=float(sys.argv[5])).embed(\n"
+    "        sys.argv[3], [sys.argv[4]])\n"
+    "print(json.dumps([float(v) for v in (result.vectors[0] if result.vectors else [])]))\n"
+)
 CLIENT_TIMEOUT_S = 300
 
 
 def production_clients(root: Path, base_url: str, *, python: str, env: Mapping[str, str],
                        kg_collection: Callable[[], str], local_summary: bool,
                        run: RunFn = subprocess.run) -> Clients:
-    """The clients :func:`verify` speaks through, as shipped: the embed via
-    ``LlamaServerBackend`` (imports ``requests`` when called — install.py runs
-    in the venv), the KG query through ``templates/scripts/search_knowledge.py``
-    on the orchestrator root's collection, the local summary through
+    """The clients :func:`verify` speaks through, as shipped, each a child of
+    *python* (the venv's interpreter — never this process, which may lack the
+    venv packages): the embed via ``LlamaServerBackend`` (:data:`_EMBED_PROBE`),
+    the KG query through ``templates/scripts/search_knowledge.py`` on the
+    orchestrator root's collection, the local summary through
     ``templates/scripts/summary_backends.py``'s local tier (``local_summary``:
     the machine's plan has a text-generation model)."""
     import json  # noqa: PLC0415
@@ -614,14 +631,18 @@ def production_clients(root: Path, base_url: str, *, python: str, env: Mapping[s
     scripts = Path(root) / "templates" / "scripts"
 
     def embed(model: str) -> Sequence[float]:
-        import requests  # noqa: PLC0415
-
-        from vco_lib.local_model_server.llamacpp import LlamaServerBackend  # noqa: PLC0415
-
-        with requests.Session() as session:
-            result = LlamaServerBackend(base_url, session, timeout=CLIENT_TIMEOUT_S).embed(
-                model, [SAMPLE_EMBED_TEXT])
-        return result.vectors[0] if result.vectors else []
+        res = run([python, "-c", _EMBED_PROBE, str(root), base_url, model, SAMPLE_EMBED_TEXT,
+                   str(CLIENT_TIMEOUT_S)],
+                  capture_output=True, text=True, timeout=CLIENT_TIMEOUT_S + 30, cwd=str(root),
+                  env=dict(env))
+        lines = (res.stdout or "").strip().splitlines()
+        if res.returncode != 0 or not lines:
+            tail = " ".join(((res.stderr or "").strip().splitlines() or [""])[-1:])
+            raise RuntimeError(f"the embed child exited {res.returncode}{': ' + tail if tail else ''}")
+        vector = json.loads(lines[-1])
+        if not isinstance(vector, list):
+            raise RuntimeError("the embed child printed no vector")
+        return [float(v) for v in vector]
 
     def kg_query() -> "tuple[bool, str]":
         name = kg_collection()
@@ -675,12 +696,16 @@ def install_step(root: Path, *, runtime: str,
     from vco_lib import install_resume as _ir  # noqa: PLC0415
     from vco_lib import service_endpoints as _se  # noqa: PLC0415
     from vco_lib import tool_search_dirs as _tsd  # noqa: PLC0415
+    from vco_lib.python_exe import resolve_root_venv_python  # noqa: PLC0415
 
     _run: RunFn = run or _tsd.run
     if resumed(_ir.local_models_switch_verifier(
             lambda: _containers.inspect_container_entry(OLD_CONTAINER, runtime, run=_run)[1])):
         return SwitchResult(NOT_NEEDED, "verified, skipped")
     root = Path(root)
+    # The clients need the venv packages; *python* (install.py's interpreter)
+    # is only the fallback when the root has no venv.
+    python = str(resolve_root_venv_python(root) or python)
     try:
         plan = _epp.plan_from_machine(root)
         clients = production_clients(root, _se.render_url(SERVICE, rows.get(SERVICE)),

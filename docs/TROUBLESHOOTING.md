@@ -489,20 +489,33 @@ docker run --rm --gpus all nvidia/cuda:12.0-base nvidia-smi   # verify Docker GP
 
 If the second command fails, install the NVIDIA Container Toolkit: <https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html>
 
-**Port 11435 in use**: same pattern as Weaviate — check with `lsof` / `netstat`, stop the conflicting process, or move VCO's Ollama with `python -m vco_lib.service_endpoints move --service local_models --port <free-port>`.
+**Port 11435 in use**: same pattern as Weaviate — check with `lsof` / `netstat`, stop the conflicting process, or move VCO's local model server with `python -m vco_lib.service_endpoints move --service local_models --port <free-port>`.
 
-**Model pull fails**:
-
-```bash
-df -h                          # check disk space (need ~10-15 GB free)
-curl -I https://ollama.com     # check network
-```
-
-If stuck, manually pull inside the container:
+**A model is missing or does not load** (v0.2.111+): the container runs llama.cpp's `llama-server`, not Ollama, so `ollama pull` / `ollama list` do not exist inside it. The server reads every model file from the host directory mounted at `/models` — `~/.vct/local-models` by default (`VCT_LOCAL_MODELS_SOURCE` in `infrastructure/.env` when install set another one). Install places each file there by sha256: an Ollama blob already on this machine is reused (hardlinked or copied), otherwise it is downloaded from Hugging Face.
 
 ```bash
-podman exec vco_ollama ollama pull qwen3-embedding:0.6b
+df -h ~/.vct/local-models          # check disk space (need ~10-15 GB free)
+curl -I https://huggingface.co     # check network (downloads come from Hugging Face)
 ```
+
+See what the server can serve, and why a model does not answer:
+
+```bash
+curl -s http://localhost:11435/v1/models       # every model it serves; one without a readable file has no "context_length"
+python -m vco_lib.ollama_pull ollama-health    # one real embed probe: names the cause (missing file, unloadable, busy, ...)
+```
+
+If a file is missing, place it again — each file is checked against the sha256 VCO's model table pins, and a file with the wrong digest is never overwritten unless you pass `--replace`:
+
+```bash
+python -m vco_lib.embedding_pull_plan show     # the models this machine uses
+python -m vco_lib.embedding_pull_plan ensure   # place what is missing, then reload VCO's container
+# or one model by hand (its id or an alias; --dry-run first shows what would happen):
+python -m vco_lib.local_model_server.provision --model qwen3-embedding:0.6b --dest ~/.vct/local-models --dry-run
+python -m vco_lib.local_model_server.provision --model qwen3-embedding:0.6b --dest ~/.vct/local-models
+```
+
+The by-hand route places the file only; the server reads it at its next start (`podman restart vco_local_models`, or `docker restart vco_local_models`). A model the health probe reports as unloadable is the file's problem as a rule — the probe's text says when one restart is worth trying.
 
 > The canonical container name is `vco_local_models` since v0.2.111 (per `vco_lib/containers.py::CANONICAL_CONTAINERS`). The older names `vco_ollama` and `ollama_claude` are kept as aliases in `HISTORICAL_ALIASES` so an existing container is still found — docs and tooling use the canonical form.
 
@@ -530,7 +543,7 @@ claude mcp list
 
 1. **Editor opened before containers started**: restart your Claude Code session (VS Code window reload, restart the CLI, or reopen Claude Desktop) once `docker ps` / `podman ps` shows Weaviate + Ollama running.
 2. **Wrong Python in MCP config**: `MCP_PYTHON` must point at the `install.py`-created venv, not system Python — check `.claude/settings.json` → `env` (the canonical channel; CLI / Desktop app / VS Code extension all read it, and MCP subprocesses inherit from it). Do NOT put these keys in `.vscode/settings.json` `claude-code.env` — that block does not propagate to MCP subprocesses on Linux (empirical sentinel testing confirmed). If your project has keys there, copy them into `.claude/settings.json` `env` — same shape, different file.
-3. **Embedding model mismatch**: `ACTIVE_EMBEDDING` must match a model actually loaded by Ollama. Default is `qwen3` with model `qwen3-embedding:0.6b`. Verify with `podman exec vco_ollama ollama list` (the canonical container name; legacy `ollama_claude` still works as an alias).
+3. **Embedding model mismatch**: `ACTIVE_EMBEDDING` must match a model the local model server can serve. Default is `qwen3` with model `qwen3-embedding:0.6b` (served as `qwen3-embedding-0.6b`). Verify with `curl -s http://localhost:11435/v1/models` — a model listed without `context_length` has no readable file — and `python -m vco_lib.embedding_pull_plan show` for the models this machine should have (see "A model is missing or does not load" above).
 4. **`npx` is not on PATH** (v0.2.91): `playwright` is registered as the bare command `npx`, which Claude Code resolves from the spawn PATH at MCP-launch time. With no Node.js installed there is nothing to resolve, so the server never starts and `claude mcp list` shows only "Failed to connect". This was silent for months in the field; it is now surfaced in three places:
 
    ```bash

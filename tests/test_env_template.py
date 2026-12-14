@@ -571,6 +571,25 @@ def test_legacy_old_name_lines_are_retired_under_their_new_name(tmp_path: Path) 
     assert _assignments(text, "LOCAL_MODELS_URL_old") == ["http://127.0.0.1:21435"]
 
 
+@pytest.mark.parametrize("keep_existing_values", [False, True])
+def test_a_users_own_old_name_line_is_the_new_keys_assignment(tmp_path: Path, keep_existing_values: bool) -> None:
+    """v0.2.111: the user's OWN `OLLAMA_URL=` line (outside any legacy section)
+    assigns LOCAL_MODELS_URL — readers honour the old name for one release, the
+    new one first — so the writer never renders the new name over it, and a
+    file that was complete before the rename stays exactly as it was."""
+    env_path = tmp_path / ".env"
+    keys = _acme_keys()
+    user = "".join(f"{k}={v}\n" for k, v in keys.items() if not k.startswith("LOCAL_MODELS_"))
+    user += "OLLAMA_URL=http://127.0.0.1:21435\nOLLAMA_PORT=21435\n"
+    env_path.write_text(user)
+
+    report = apply_env_template(keys, project_folder=tmp_path, keep_existing_values=keep_existing_values)
+
+    assert env_path.read_text() == user
+    assert report["action"] == ["unchanged"] and report["added"] == []
+    assert {"LOCAL_MODELS_URL", "LOCAL_MODELS_PORT"} <= set(report["user_set"])
+
+
 def test_legacy_rust_template_sections_migrate(tmp_path: Path) -> None:
     """A .env born from the retired Rust template: both managed sections
     (header, notes, commented and active lines) are replaced by the block;

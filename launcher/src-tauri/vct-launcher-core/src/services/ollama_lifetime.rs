@@ -98,9 +98,11 @@ pub fn parse_duration_secs(raw: &str) -> Result<u64, String> {
             'h' => 3600,
             'm' => 60,
             's' => 1,
-            _ => return Err(format!(
+            _ => {
+                return Err(format!(
                 "'{raw}' is not a duration (use whole hours/minutes/seconds, e.g. 10m, 90s, 1m30s)"
-            )),
+            ))
+            }
         };
         if digits.is_empty() {
             return Err(format!("'{raw}': a unit without a number"));

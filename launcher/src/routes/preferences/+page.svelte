@@ -25,6 +25,7 @@
     LOCAL_MODELS_URL,
   } from '$lib/preferences/loaders';
   import { parseSummaryTiers, type SummaryTier } from '$lib/preferences/summary_tiers';
+  import { localModelOptions, selectedModelValue, type ModelNameRow } from '$lib/preferences/local_model_options';
   import {
     kgReviewerModelHint,
     kgReviewerModelOptions,
@@ -1317,6 +1318,9 @@
   // Ollama isn't running or has no models pulled; the dropdown then
   // shows a hint instead of options.
   let ollamaModels = $state<string[]>([]);
+  /** VCO's model table (id ↔ served name): the pickers list served names and
+   *  save VCO ids (`$lib/preferences/local_model_options`). */
+  let localModelRegistry = $state<ModelNameRow[]>([]);
   let ollamaModelsLoading = $state(false);
   let ollamaModelsError = $state<string | null>(null);
   /** The URL the last probe asked — the service's resolved endpoint; the
@@ -1342,6 +1346,7 @@
       const list = await PREF_LOADERS.ollamaModels.load();
       localModelsUrl = list.url;
       ollamaModels = list.models;
+      localModelRegistry = list.registry;
     } catch (e) {
       // Soft-fail — Ollama not running or unreachable. The UI shows a
       // hint and the dropdowns become disabled.
@@ -3298,16 +3303,17 @@
                 </p>
               {:else if ollamaModels.length === 0}
                 <p class="pr-hint pr-kgsum-warn">
-                  No Ollama models installed. Pull the model for this machine's tier{#if summaryTiers.length}:
-                  {#each summaryTiers as tier, i}{i > 0 ? (i === summaryTiers.length - 1 ? ' or ' : ', ') : ' '}<code>ollama pull {tier.model}</code> ({tier.when}){/each}{/if}
-                  (re-running the orchestrator update pulls it for you), then
+                  No models on the local model server. The model for this machine's tier{#if summaryTiers.length}
+                  ({#each summaryTiers as tier, i}{i > 0 ? (i === summaryTiers.length - 1 ? ' or ' : ', ') : ''}<code>{tier.model}</code> {tier.when}{/each}){/if}
+                  is placed by re-running the orchestrator update, or by
+                  <code>python -m vco_lib.embedding_pull_plan ensure</code> in the orchestrator folder; then
                   <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
                 </p>
               {:else}
                 <select
                   id="pr-kgsum-ollama-model"
                   class="pr-kgsum-select"
-                  value={kgSummaryOllamaModel}
+                  value={selectedModelValue(kgSummaryOllamaModel, localModelRegistry)}
                   onchange={(e) => {
                     const t = e.currentTarget as HTMLSelectElement;
                     void saveKgSummaryOllamaModel(t.value);
@@ -3315,8 +3321,8 @@
                   disabled={kgSummarySaving}
                 >
                   <option value="">— Auto-select —</option>
-                  {#each ollamaModels as name}
-                    <option value={name}>{name}</option>
+                  {#each localModelOptions(ollamaModels, localModelRegistry, kgSummaryOllamaModel) as opt (opt.value)}
+                    <option value={opt.value}>{opt.label}</option>
                   {/each}
                 </select>
               {/if}
@@ -3577,14 +3583,14 @@
                   </p>
                 {:else if ollamaModels.length === 0}
                   <p class="pr-hint pr-kgsum-warn">
-                    No Ollama models installed.
+                    No models on the local model server.
                     <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
                   </p>
                 {:else}
                   <select
                     id="pr-codeembed-ollama-model"
                     class="pr-kgsum-select"
-                    value={codeEmbedOllamaModel}
+                    value={selectedModelValue(codeEmbedOllamaModel, localModelRegistry)}
                     onchange={(e) => {
                       const t = e.currentTarget as HTMLSelectElement;
                       void saveCodeEmbedOllamaModel(t.value);
@@ -3592,8 +3598,8 @@
                     disabled={codeEmbedSaving}
                   >
                     <option value="">— Select model —</option>
-                    {#each ollamaModels as name}
-                      <option value={name}>{name}</option>
+                    {#each localModelOptions(ollamaModels, localModelRegistry, codeEmbedOllamaModel) as opt (opt.value)}
+                      <option value={opt.value}>{opt.label}</option>
                     {/each}
                   </select>
                 {/if}

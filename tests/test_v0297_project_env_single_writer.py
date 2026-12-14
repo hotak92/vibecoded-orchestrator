@@ -315,6 +315,20 @@ def test_strip_removes_the_retired_writers_sections(tmp_path: Path) -> None:
                        "left": [], "preserved": []}
 
 
+def test_a_retired_section_that_opens_the_file_leaves_no_blank_block(tmp_path: Path) -> None:
+    """v0.2.111: a legacy section of old-name lines (`OLLAMA_*`) at the very top
+    goes whole under the CURRENT names too, and the blank line after it goes
+    with it — the file never starts with a blank block."""
+    folder = _folder(tmp_path)
+    (folder / ".env").write_bytes(
+        b"# === Service URLs (launcher-resolved) ===\r\n# OLLAMA_URL=\r\n# OLLAMA_PORT=11435\r\n"
+        b"\r\n\r\nUSER=1\r\n"
+    )
+    outcome = strip_project_env(folder, {"LOCAL_MODELS_URL", "LOCAL_MODELS_PORT"})
+    assert (folder / ".env").read_bytes() == b"USER=1\r\n"
+    assert outcome["removed"] == ["LOCAL_MODELS_PORT", "LOCAL_MODELS_URL"]
+
+
 def test_strip_removes_vcos_old_comment_and_leaves_the_old_values(tmp_path: Path) -> None:
     """Review R6 F47: the `_old` lines are the user's earlier values — left
     and reported; the comment VCO wrote above them goes with the block."""

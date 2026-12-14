@@ -129,9 +129,41 @@ def test_the_entry_names_the_image_and_why_and_keeps_the_remedies(tmp_path):
     assert ("local_models (vco_local_models): image docker.io/ollama/ollama:0.20.2, VCO pins 0.40.5 — "
             "the newer summary models need it") in entry.detected
     assert "OLLAMA_KEEP_ALIVE=None (VCO sets '10m')" in entry.detected
-    assert "python -m vco_lib.service_endpoints hand-to-vco --service local_models" in entry.command_to_apply
-    assert "dismiss this entry" in entry.command_to_apply
+    # v0.2.111: a foreign Ollama is never adopted or handed over, so the entry
+    # never offers the hand-over (the verb refuses this service) nor tells the
+    # user to re-tune that container; it says keep-and-dismiss and names what VCO
+    # does instead.
+    cmd = entry.command_to_apply
+    assert sr.hand_to_vco_refusal("local_models", result.rows["local_models"]) is not None
+    assert "hand-to-vco" not in cmd
+    assert "in its own compose" not in cmd
+    assert "vco_local_models (local_models) is a foreign Ollama" in cmd
+    assert "keep\n# it as it is and dismiss this entry" in cmd
+    assert "python install.py --update" in cmd and "local model server" in cmd
+    assert "never stopped or written to" in cmd
+    assert "Or keep it as it is" not in cmd, "the keep-and-dismiss remedy is said once, not as an alternative"
     assert "image" in entry.dismiss_fields["drift_keys"].split(",")
+
+
+def test_a_weaviate_beside_a_foreign_ollama_keeps_its_own_remedies(tmp_path):
+    """The local_models wording is per service: a Weaviate on an old image in
+    the same entry still gets its own remedy and the "Or keep it" alternative."""
+    weav = det.ContainerInfo("someone_weaviate", "cr.weaviate.io/semitechnologies/weaviate:1.20.0", "running")
+    compose = PIN_COMPOSE + ("  weaviate:\n    image: cr.weaviate.io/semitechnologies/weaviate:1.30.0\n"
+                             "    container_name: vco_weaviate\n")
+    result = sr.ReconcileResult(
+        rows={"local_models": se.EndpointRow("local_models", "adopted_container", 11435, "user_cli",
+                                             container_name="vco_local_models"),
+              "weaviate": se.EndpointRow("weaviate", "adopted_container", 8080, "user_cli",
+                                         container_name="someone_weaviate")},
+        detection=det.Detection(containers=[_ollama("docker.io/ollama/ollama:0.20.2", env={}), weav]))
+    entry = next(e for e in sr._outcome_entries(result, _root(tmp_path, compose))
+                 if e.condition_id == sr.CID_CONFIG_DRIFT)
+    cmd = entry.command_to_apply
+    assert "someone_weaviate (weaviate) is yours" in cmd
+    assert "weaviate_raft_guard snapshot --container someone_weaviate" in cmd
+    assert "vco_local_models (local_models) is a foreign Ollama" in cmd
+    assert cmd.endswith("# Or keep it as it is and dismiss this entry.")
 
 
 # ─── the clear probe ─────────────────────────────────────────────────────

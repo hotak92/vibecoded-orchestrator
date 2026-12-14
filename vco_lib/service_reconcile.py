@@ -2228,6 +2228,13 @@ def _outcome_entries(result: ReconcileResult, root: Path) -> list[DeferralEntry]
                        + "\n".join(f"{_CLI} hand-to-vco --service {s}" for s, _n in handable) + "\n")
         if foreign:
             remedy += "".join(
+                # v0.2.111: a foreign Ollama is never adopted or handed over
+                # (hand_to_vco_refusal); the update runs VCO's own server instead.
+                (f"# {n} (local_models) is a foreign Ollama: VCO never adopts it or takes it over, so keep\n"
+                 f"# it as it is and dismiss this entry. VCO runs its own local model server instead:\n"
+                 f"# `python install.py --update` starts it on a free port and points VCO at it; {n} is\n"
+                 f"# never stopped or written to.\n")
+                if s == "local_models" else
                 f"# {n} ({s}) is yours: apply the image and settings above in its own compose, if you want them.\n"
                 # v0.2.106: a newer Weaviate image on old data needs a raft
                 # snapshot taken by the old one first (vco_lib.weaviate_raft_guard).
@@ -2246,7 +2253,8 @@ def _outcome_entries(result: ReconcileResult, root: Path) -> list[DeferralEntry]
                           "does not carry these fixes. Weaviate's memory limit is the one "
                           "setting VCO applies to such a container in place, at every "
                           "session start."),
-            command_to_apply=remedy + "# Or keep it as it is and dismiss this entry.",
+            command_to_apply=(remedy.rstrip("\n") if all(s == "local_models" for s, _n, _d in drift_items)
+                              else remedy + "# Or keep it as it is and dismiss this entry."),
             severity="info",
             dismiss_fields={"service": ",".join(s for s, _n, _d in drift_items),
                             "drift_keys": ",".join(sorted({k for _s, _n, d in drift_items for k in d}))},

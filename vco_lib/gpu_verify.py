@@ -60,7 +60,7 @@ from vco_lib.deferral_report import DeferralEntry
 __all__ = [
     "CID_COMPOSE_GPU_DEVICE_MISSING",
     "GPU_OK", "GPU_MISSING", "GPU_UNKNOWN", "GPU_SKIP",
-    "OLLAMA_CONTAINER", "REASON_OVERLAY", "REASON_DEGRADED", "REASON_NO_CDI_TOOL",
+    "OLLAMA_CONTAINER", "checked_container", "REASON_OVERLAY", "REASON_DEGRADED", "REASON_NO_CDI_TOOL",
     "GPUVerdict", "probe", "decide", "deferral_entry", "main",
     "vendors_of_devices", "vendor_of_devices", "vendor_of_compose_service",
 ]
@@ -68,9 +68,21 @@ __all__ = [
 #: The registered deferral condition (deferral_conditions.toml).
 CID_COMPOSE_GPU_DEVICE_MISSING = "compose_gpu_device_missing"
 
-#: The container the check inspects — the compose files pin
-#: ``container_name: vco_local_models``, so the name is runtime-stable.
+#: The local model server's canonical container — the compose files pin
+#: ``container_name: vco_local_models``. Which container the check inspects is
+#: :func:`checked_container`: the one the ``local_models`` row names.
 OLLAMA_CONTAINER = "vco_local_models"
+
+
+def checked_container(db_path: Optional[Path] = None) -> str:
+    """The container the check inspects when the caller names none: the one
+    the ``local_models`` service row names
+    (:func:`vco_lib.service_endpoints.machine_managed_container`). Before
+    install's v0.2.111 switch-over that is the Ollama-era ``vco_ollama`` —
+    ``vco_local_models`` does not exist yet; after it, ``vco_local_models``."""
+    from vco_lib.service_endpoints import machine_managed_container  # noqa: PLC0415
+
+    return machine_managed_container("local_models", db_path)
 
 GPU_OK = "ok"
 GPU_MISSING = "missing"
@@ -262,7 +274,7 @@ def _request_evidence(req: Mapping) -> str:
 
 def probe(
     runtime: str,
-    container: str = OLLAMA_CONTAINER,
+    container: Optional[str] = None,
     gpu_vendor: Optional[str] = None,
     *,
     run: Optional[Callable[..., Any]] = None,
@@ -293,7 +305,10 @@ def probe(
       a request that asks for a bare ``gpu`` capability with no vendor
       evidence is ambiguous and answers ``unknown`` (never a false ``ok``).
       Only docker asks, and only when the device list alone did not answer.
+
+    *container*: default :func:`checked_container` (the row's container).
     """
+    container = container or checked_container()
     vendor = _vendor(gpu_vendor)
     _run = run or _tsd.run
     exe = (which or _tsd.which)(runtime) or runtime
@@ -456,15 +471,17 @@ def deferral_entry(
     *,
     reason: str = REASON_OVERLAY,
     runtime: str = "podman",
-    container: str = OLLAMA_CONTAINER,
+    container: Optional[str] = None,
     gpu_vendor: Optional[str] = None,
     infra_dir: Optional[Path] = None,
     rerun_cmd: str = "python install.py --update",
 ) -> Optional[DeferralEntry]:
     """The ``compose_gpu_device_missing`` row for a ``missing`` verdict —
-    ``None`` for every other kind (``unknown`` does NOTHING)."""
+    ``None`` for every other kind (``unknown`` does NOTHING). *container*:
+    default :func:`checked_container`."""
     if verdict.kind != GPU_MISSING:
         return None
+    container = container or checked_container()
     why = _REASON_TEXT.get(reason, _REASON_TEXT[REASON_OVERLAY])
     return DeferralEntry(
         condition_id=CID_COMPOSE_GPU_DEVICE_MISSING,
@@ -500,7 +517,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         prog="python -m vco_lib.gpu_verify",
         description="Post-start check: did the GPU reach the running container?")
     parser.add_argument("--runtime", required=True, help="podman | docker")
-    parser.add_argument("--container", default=OLLAMA_CONTAINER)
+    parser.add_argument("--container", default=None,
+                        help="default: the container the local_models service row names")
     parser.add_argument("--vendor", default="nvidia", choices=["nvidia", "amd"])
     parser.add_argument("--reason", default=REASON_OVERLAY,
                         choices=[REASON_OVERLAY, REASON_DEGRADED, REASON_NO_CDI_TOOL],
@@ -510,6 +528,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="the orchestrator root whose UPDATE_DEFERRED.md the row lands in")
     parser.add_argument("--json", action="store_true", help="machine-readable verdict on stdout")
     args = parser.parse_args(argv)
+    args.container = args.container or checked_container()
 
     verdict = decide(True, probe(args.runtime, args.container, args.vendor))
     root = Path(args.install_root) if args.install_root else None
