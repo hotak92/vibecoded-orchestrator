@@ -18,16 +18,29 @@
 #   role          "embed" or "chat".
 #   served_as     the router's model name (the models.ini section header) —
 #                 what goes in the request's "model" field on the wire.
-#   file          GGUF file name in VCO's model directory.
-#   sha256        sha256 of that file. `ollama-blob:` rows: the Ollama blob digest
-#                 of the SAME bytes (survey Appendix B), so the existing blob is
-#                 reused and no vector is re-embedded. `hf:` rows (the chat
-#                 models, and arctic): the downloaded file.
-#   size_bytes    the file's size.
-#   source        where the provisioner (P3) obtains the file when it is absent:
-#                 "ollama-blob:<tag>" (reuse by digest) or
-#                 "hf:<repo>/<file>" (download, verify sha256, refuse on
-#                 mismatch).
+#   file          GGUF file name in VCO's model directory. The server reads
+#                 every row at /models/<file>, whichever source placed it.
+#   sources       where the provisioner (P3) obtains that file when it is
+#                 absent: an ORDERED list, tried first to last; the first
+#                 candidate whose bytes verify is placed, and a row fails only
+#                 when every candidate failed (each one's reason is reported).
+#                 One candidate is { location, sha256, size_bytes }:
+#                   location    "ollama-blob:<tag>" — reuse the blob an Ollama
+#                               store already holds (hardlinked into the model
+#                               directory, copied where the disk refuses a
+#                               link; the store is never written) — or
+#                               "hf:<repo>/<file>" — download it.
+#                   sha256      the digest those bytes must have, checked
+#                               before the file is put in place: a mismatch is
+#                               refused and never placed. An ollama-blob
+#                               candidate's is the blob digest of the SAME bytes
+#                               (survey Appendix B), so no vector is re-embedded.
+#                   size_bytes  their size.
+#                 Every candidate is THIS row's model — never a different model
+#                 as a fallback: an ollama-blob candidate names the row's own tag
+#                 (its id or an alias), and no location or digest may be a
+#                 candidate of two rows. Two candidates may still be different
+#                 bytes of the same model, each pinned by its own digest (jina).
 #   dim           embedding dimension (embed rows).
 #   slot          the named-vector slot the id resolves to (embed rows).
 #   context       the served window (`c` in the preset). Embed rows MUST MATCH
@@ -69,7 +82,10 @@
 
 schema = 1
 
-# ── Embedding models (the "no re-embed" set; arctic alone is downloaded) ────
+# ── Embedding models (the "no re-embed" set) ────────────────────────────────
+# qwen and jina reuse the Ollama blob where the machine has one and are
+# downloaded from Hugging Face where it has none (owner 2026-12-14: the
+# model's official repos); arctic is always downloaded.
 
 [[model]]
 id = "qwen3-embedding:0.6b"
@@ -77,9 +93,12 @@ aliases = ["qwen3-embedding"]
 role = "embed"
 served_as = "qwen3-embedding-0.6b"
 file = "qwen3-embedding-0.6b.gguf"
-sha256 = "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439"
-size_bytes = 639150592
-source = "ollama-blob:qwen3-embedding:0.6b"
+# Ollama's blob and Qwen's own Q8_0 file are the SAME bytes (one digest,
+# checked against the Hugging Face API 2026-12-14).
+sources = [
+  { location = "ollama-blob:qwen3-embedding:0.6b", sha256 = "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439", size_bytes = 639150592 },
+  { location = "hf:Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf", sha256 = "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439", size_bytes = 639150592 },
+]
 dim = 1024
 slot = "qwen3_embed"
 context = 10240
@@ -95,9 +114,18 @@ aliases = ["jina-embeddings-v2-base-code"]
 role = "embed"
 served_as = "jina-embeddings-v2-base-code"
 file = "jina-embeddings-v2-base-code.gguf"
-sha256 = "33a8a1b6a1cbba662f292d32bb55f8d109c0e6cb02de2d243a1b70705ea20986"
-size_bytes = 322997312
-source = "ollama-blob:unclemusclez/jina-embeddings-v2-base-code:latest"
+# jinaai publishes no GGUF, and the Ollama blob (an F16 conversion) matches no
+# published file. A machine without that blob downloads second-state's F16
+# conversion of the same model (owner 2026-12-14): other bytes, so its own
+# digest; the same preset flags.
+sources = [
+  { location = "ollama-blob:unclemusclez/jina-embeddings-v2-base-code:latest", sha256 = "33a8a1b6a1cbba662f292d32bb55f8d109c0e6cb02de2d243a1b70705ea20986", size_bytes = 322997312 },
+  # PLACEHOLDER sha256 (all zeros): the file's real digest is not pinned yet.
+  # No file hashes to it, so this candidate is refused at verification and
+  # never placed; tests/test_v02111_local_model_server.py::
+  # test_no_source_pins_the_placeholder_digest fails until it is replaced.
+  { location = "hf:second-state/jina-embeddings-v2-base-code-GGUF/jina-embeddings-v2-base-code-f16.gguf", sha256 = "ca9829b369c715e486e9fdf7ec9bee3f91ad91028d867220bb686732947b65a5", size_bytes = 322997920 },
+]
 dim = 768
 slot = "jina_embed"
 context = 2048
@@ -123,9 +151,9 @@ file = "snowflake-arctic-embed2.gguf"
 # with the nearest neighbour unchanged on 300/300 (P3, 2026-12-14, CUDA and
 # CPU builds), so nothing is re-embedded. One known difference: text
 # containing the literal "<mask>" is tokenized differently.
-sha256 = "19227acecdaead5b4272216bda90c9025fa25c243f2abffe755cf89c7fc1b719"
-size_bytes = 1157672160
-source = "hf:hherb/snowflake-arctic-embed-l-v2.0-gguf/snowflake-arctic-embed-l-v2.0-F16.gguf"
+sources = [
+  { location = "hf:hherb/snowflake-arctic-embed-l-v2.0-gguf/snowflake-arctic-embed-l-v2.0-F16.gguf", sha256 = "19227acecdaead5b4272216bda90c9025fa25c243f2abffe755cf89c7fc1b719", size_bytes = 1157672160 },
+]
 dim = 1024
 slot = "arctic2_embed"
 context = 4096
@@ -143,9 +171,9 @@ id = "qwen3.5:9b"
 role = "chat"
 served_as = "qwen3.5-9b"
 file = "Qwen3.5-9B-Q4_K_M.gguf"
-sha256 = "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
-size_bytes = 5680522464
-source = "hf:unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf"
+sources = [
+  { location = "hf:unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf", sha256 = "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8", size_bytes = 5680522464 },
+]
 context = 8192
 tier = "summary-gpu"
 reasoning = "off"
@@ -156,9 +184,9 @@ id = "qwen3.5:4b"
 role = "chat"
 served_as = "qwen3.5-4b"
 file = "Qwen3.5-4B-Q4_K_M.gguf"
-sha256 = "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
-size_bytes = 2740937888
-source = "hf:unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf"
+sources = [
+  { location = "hf:unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf", sha256 = "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4", size_bytes = 2740937888 },
+]
 context = 8192
 tier = "summary-gpu-small"
 reasoning = "off"
@@ -172,9 +200,9 @@ served_as = "gemma4-e4b"
 # conversion the P0 spike had resolved. Loaded and answered on llama.cpp
 # b13119, CUDA and CPU images (P3, 2026-12-14).
 file = "gemma-4-E4B_q4_0-it.gguf"
-sha256 = "676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee"
-size_bytes = 5154941280
-source = "hf:google/gemma-4-E4B-it-qat-q4_0-gguf/gemma-4-E4B_q4_0-it.gguf"
+sources = [
+  { location = "hf:google/gemma-4-E4B-it-qat-q4_0-gguf/gemma-4-E4B_q4_0-it.gguf", sha256 = "676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee", size_bytes = 5154941280 },
+]
 context = 8192
 tier = "summary-cpu"
 reasoning = "off"
@@ -185,9 +213,9 @@ id = "qwen3.5:0.8b"
 role = "chat"
 served_as = "qwen3.5-0.8b"
 file = "Qwen3.5-0.8B-Q4_K_M.gguf"
-sha256 = "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"
-size_bytes = 532517120
-source = "hf:unsloth/Qwen3.5-0.8B-GGUF/Qwen3.5-0.8B-Q4_K_M.gguf"
+sources = [
+  { location = "hf:unsloth/Qwen3.5-0.8B-GGUF/Qwen3.5-0.8B-Q4_K_M.gguf", sha256 = "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517", size_bytes = 532517120 },
+]
 context = 8192
 tier = "summary-floor"
 reasoning = "off"

@@ -105,20 +105,27 @@ def test_every_registry_row_is_one_section_with_its_window_and_flags():
             assert sec["temp"] == "1"
 
 
-def test_embedders_read_the_ollama_blob_of_the_same_bytes_and_chat_reads_models():
+def test_every_model_is_read_from_models_whatever_its_sources():
+    """One path per row (owner 2026-12-14): the embedders VCO used under
+    Ollama are linked or downloaded into ``/models`` like every other file,
+    so the preset never names a blob in the store mount.
+
+    RED-PROOF: the pre-change preset read qwen and jina at
+    ``/root/.ollama/models/blobs/sha256-<digest>``."""
+    sections = _sections(ps.PRESET_FILE.read_text(encoding="utf-8"))
     for spec in registry.load_registry():
-        path = ps.container_model_path(spec)
-        if spec.source.startswith("ollama-blob:"):
-            assert path == f"/root/.ollama/models/blobs/sha256-{spec.sha256}"
-        else:
-            assert path == f"/models/{spec.file}"
+        assert ps.container_model_path(spec) == f"/models/{spec.file}", spec.id
+        assert sections[spec.served_as]["model"] == f"/models/{spec.file}", spec.id
+    assert ps.OLLAMA_STORE_MOUNT not in ps.render_preset()
 
 
 def test_an_unknown_source_or_sampling_key_is_a_broken_install():
+    from vco_lib.local_model_server import provision_plan as pp
+
     spec = registry.lookup("qwen3.5:9b")
     assert spec is not None
-    with pytest.raises(RuntimeError):
-        ps.container_model_path(dataclasses.replace(spec, source="s3:bucket/x"))
+    with pytest.raises(pp.ProvisionError, match="broken install"):
+        pp.parse_source("s3:bucket/x", spec)
     with pytest.raises(RuntimeError):
         ps._section(dataclasses.replace(spec, sampling={"min_p": 0.1}))
 
@@ -586,7 +593,7 @@ def test_a_load_failure_for_a_missing_file_is_model_missing_naming_the_path(tmp_
         state, why = op.ollama_embed_verdict(fake.url, QWEN, timeout_s=30,
                                              driver_probe=lambda: False)
     assert state == health.MODEL_MISSING
-    assert "sha256-06507c7b" in why
+    assert "/models/qwen3-embedding-0.6b.gguf" in why
     assert _heal(state, why, tmp_path)[0] == "not_restartable"
 
 
@@ -596,7 +603,9 @@ def unloadable_row(monkeypatch):
     real = registry.load_registry
     base = next(spec for spec in real() if spec.id == ARCTIC)
     row = dataclasses.replace(base, id=UNLOADABLE, aliases=(), served_as="test-unloadable-embed",
-                              file="test-unloadable-embed.gguf", sha256="f" * 64,
+                              file="test-unloadable-embed.gguf",
+                              sources=(registry.Candidate("hf:test/unloadable/test-unloadable-embed.gguf",
+                                                          "f" * 64, 1),),
                               loads_on_pinned_build=False)
     monkeypatch.setattr(registry, "load_registry", lambda: (*real(), row))
     return row
@@ -668,8 +677,9 @@ def test_an_unexplained_load_failure_names_both_causes_and_one_manual_restart(
 
 
 def test_the_registry_column_must_be_a_boolean():
-    row = {"id": "m", "role": "embed", "served_as": "m", "file": "m.gguf", "sha256": "a" * 64,
-           "size_bytes": 1, "source": "hf:x/y/m.gguf", "context": 8, "ubatch": 8, "batch": 8,
+    row = {"id": "m", "role": "embed", "served_as": "m", "file": "m.gguf",
+           "sources": [{"location": "hf:x/y/m.gguf", "sha256": "a" * 64, "size_bytes": 1}],
+           "context": 8, "ubatch": 8, "batch": 8,
            "pooling": "mean", "dim": 4, "slot": "s", "embd_normalize": 2, "tier": "t",
            "loads_on_pinned_build": "no"}
     with pytest.raises(RuntimeError, match="loads_on_pinned_build"):

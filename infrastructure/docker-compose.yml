@@ -277,11 +277,12 @@ services:
     ports:
       - "${OLLAMA_PORT:-11435}:11434"
     volumes:
-      # The model files the embedders read are the Ollama store's blobs of the
-      # SAME bytes (owner ruling 2026-12-10: same model files, different
-      # runtime — no download, no re-embed), so the store is mounted from the
-      # same source the Ollama container used, at the same path, READ-ONLY:
-      # VCO never writes into it.
+      # The Ollama store, from the same source the Ollama container used, at
+      # the same path, READ-ONLY: VCO never writes into it. The router reads
+      # no model from it — install reads the same source from the host and
+      # hardlinks (or copies) the embedders' blobs of the SAME bytes into
+      # /models below (owner ruling 2026-12-10: same model files, different
+      # runtime — no re-embed).
       # v0.2.97: env-overridable volume SOURCE — see the weaviate note.
       # The field case this fixes: Ollama models on a host path (110 GB)
       # shared with other containers' bind mounts; the default named
@@ -290,17 +291,16 @@ services:
       # but invisible to the service). To reuse an existing named volume
       # instead, set VCT_OLLAMA_VOLUME_NAME below.
       - ${VCT_OLLAMA_DATA_SOURCE:-ollama_data}:/root/.ollama:ro
-      # v0.2.111 (P3): the model files that are NOT Ollama blobs — the chat
-      # GGUFs and arctic, `hf:` rows of the model table, downloaded by sha256
-      # — are read from /models/<file>. The embedders keep reading their blob
-      # from the store above (nothing is copied or linked for them). Install
-      # writes VCT_LOCAL_MODELS_SOURCE into infrastructure/.env as a HOST
-      # directory (default ~/.vct/local-models) and provisions the files there
-      # before the server reads them (vco_lib/local_model_server/provision_wire.py);
-      # the installer cannot write into a Docker named volume, so the default
-      # below only stands in until install has run (the router then serves the
-      # embedders and lists the chat models without a file). Read-only: the
-      # server never writes a model file.
+      # v0.2.111 (P3): EVERY model file is read from /models/<file> — placed
+      # by sha256 from the first of its table row's sources that verifies: an
+      # Ollama blob from the store above (hardlink, or copy), else a Hugging
+      # Face download. Install writes VCT_LOCAL_MODELS_SOURCE into
+      # infrastructure/.env as a HOST directory (default ~/.vct/local-models)
+      # and provisions the files there before the server reads them
+      # (vco_lib/local_model_server/provision_wire.py); the installer cannot
+      # write into a Docker named volume, so the default below only stands in
+      # until install has run (the router then lists the models without a
+      # file). Read-only: the server never writes a model file.
       - ${VCT_LOCAL_MODELS_SOURCE:-local_models}:/models:ro
       # The router preset, generated from the model table (see above).
       - ./local-models.ini:/etc/vco/local-models.ini:ro

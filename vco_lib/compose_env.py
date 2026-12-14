@@ -197,7 +197,7 @@ def compose_substitution_env(embed_config: dict, *,
     if mem_limit is not None:
         env[weaviate_memory.ENV_KEY] = mem_limit
     # v0.2.111 (P3): the HOST directory the local model container reads
-    # /models from — where step 7 places the chat GGUFs by sha256
+    # /models from — where provisioning places every model file by sha256
     # (vco_lib.local_model_server.provision_wire). Compose's default is a named
     # volume the installer cannot write, so install always states a directory:
     # the one the file already carries (a user's choice is kept), else

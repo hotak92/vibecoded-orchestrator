@@ -25,13 +25,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from Hugging Face and kept only when their sha256 matches; they go into a folder on the host
   (`~/.vct/local-models` by default, set as `VCT_LOCAL_MODELS_SOURCE` in `infrastructure/.env`, where
   an existing value is kept) that the container reads, read-only, as `/models`. The embedding models
-  keep using your existing Ollama files in place — nothing is copied or re-downloaded, and the Ollama
-  store is still never written. A file that is already there with the right sha256 is skipped, so a
-  re-run downloads nothing. After placing a file, VCO restarts only its own model container so the
-  server picks the file up. A model that cannot be placed is reported by name with the reason (for an
-  embedding model whose Ollama file lives in a different store, that store is named); a missing
-  knowledge-graph embedding model still stops the install with a recorded entry. The launcher's
-  "Download now" and the background model check use the same path, and say how the file was obtained.
+  reuse your existing Ollama files (next entry), and the Ollama store is still never written. A file
+  that is already there with the right sha256 is skipped, so a re-run downloads nothing. After placing
+  a file, VCO restarts only its own model container so the server picks the file up. A model that
+  cannot be placed is reported by name with the reason (for an embedding model whose Ollama file
+  lives in a different store, that store is named); a missing knowledge-graph embedding model still
+  stops the install with a recorded entry. The launcher's "Download now" and the background model
+  check use the same path, and say how the file was obtained.
+- **A fresh install without Ollama gets its embedding models from Hugging Face.** The two embedding
+  models VCO used under Ollama (`qwen3-embedding:0.6b` and `jina-embeddings-v2-base-code`) used to
+  come only from an existing Ollama store, so a machine that never had Ollama could not install them.
+  Each now has an ordered list of sources: your Ollama file first, then the model's file on Hugging
+  Face (`Qwen/Qwen3-Embedding-0.6B-GGUF`, the very same bytes; for jina, which publishes no GGUF
+  itself, `second-state/jina-embeddings-v2-base-code-GGUF`). Every source is checked against its own
+  sha256 before the file is put in place; one that does not match is never used, and the next one is
+  tried. On an existing machine whose Ollama store is a host folder, the Ollama file is linked into the
+  model folder (free) or copied where the disk layout refuses a link; where the store is a container
+  volume the host cannot read, the two models are downloaded (about 0.96 GB). The install log says,
+  per model, which source was used, what it cost, and why each earlier one was not. Only when no
+  source works does the install stop, naming every source it tried. All models are now read from the
+  same model folder inside the container, whichever source placed them.
 - **Working notes and documents are searchable.** Besides `docs/`, the knowledge search now also
   covers `documents/` (Markdown and PDF) and the `.claude/context/` folder where agents keep plans,
   reviews and handoffs. All three go into the project's Development collection through one indexing

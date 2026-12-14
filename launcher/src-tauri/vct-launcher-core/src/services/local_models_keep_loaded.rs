@@ -51,7 +51,8 @@ pub struct RegistryModel {
     pub role: String,
     /// `false` on a row the pinned llama.cpp build is known not to load.
     pub loads_on_pinned_build: bool,
-    /// The model file's size in bytes (0 when the row does not say).
+    /// The model file's size in bytes: its first source's (every source of a
+    /// row is the same model; 0 when the row does not say).
     pub size_bytes: u64,
 }
 
@@ -78,10 +79,15 @@ fn parse_registry(text: &str) -> Result<Vec<RegistryModel>, String> {
             None => true,
             Some(v) => v.as_bool().ok_or_else(|| format!("model_registry.toml: row {id:?}: loads_on_pinned_build must be true or false"))?,
         };
-        let size_bytes = match table.get("size_bytes") {
-            None => 0,
-            Some(v) => v.as_integer().filter(|n| *n >= 0).unwrap_or(0) as u64,
-        };
+        let size_bytes = table
+            .get("sources")
+            .and_then(|v| v.as_array())
+            .and_then(|sources| sources.first())
+            .and_then(|first| first.as_table())
+            .and_then(|first| first.get("size_bytes"))
+            .and_then(|v| v.as_integer())
+            .filter(|n| *n >= 0)
+            .unwrap_or(0) as u64;
         out.push(RegistryModel {
             id: id.clone(),
             served_as: row_string(table, "served_as", &id)?,
