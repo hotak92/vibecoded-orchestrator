@@ -302,7 +302,7 @@ Same as `rl-latest-version`:
 - `launcher/src-tauri/src/commands/module_default_weights.rs` — the
   Rust caller. `DEFAULT_RL_LATEST_WEIGHTS_ENDPOINT` const at line 74
   pins this function's production URL.
-- `launcher/supabase/migrations/20260516_paid_module_releases.sql` —
+- `launcher/supabase/migrations/20260516010000_paid_module_releases.sql` —
   the table this function reads.
 
 ## Note

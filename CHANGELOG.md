@@ -502,6 +502,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Supabase migrations can be deployed by CI again (maintainers).** The files under
+  `launcher/supabase/migrations/` now have one unique version each: the April files, `admin_auth_log` and
+  `paid_module_releases` were renamed to the versions the production history already records for them, and
+  `20260427_gdpr_requests.sql` is a comment-only marker for a version applied before this set existed. Until
+  now `supabase db push` refused to start on that directory. The `supabase-deploy` workflow no longer refers
+  to a guide that is not part of the public repository: its messages name the two settings to make, and the
+  recovery commands and the reconciliation rules are in the job's header comment.
 - **A release-zip install becomes a git checkout, so the launcher can update it.** The published zip is a
   `git archive` tree with no `.git`, so the update check reported NotApplicable forever. On install, a tree that
   is not already a clone now gets `.git`, an `origin` remote at the public upstream, and the release tag

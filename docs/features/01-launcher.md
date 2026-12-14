@@ -910,7 +910,7 @@ Module install/uninstall requires the GUI (installer engine uses Tauri app handl
 `routes/+layout.ts` / `routes/+layout.svelte` guards the app behind authentication, redirecting unauthenticated users to `/auth`.
 
 ### Profiles Table + RLS
-`20260418_profiles_schema.sql` creates the `profiles` table with RLS policies. Auto-create profile trigger fires on signup. → See [06-license-and-commercial.md](06-license-and-commercial.md#supabase-schema--rls) for RLS details.
+`20260418020000_profiles_schema.sql` creates the `profiles` table with RLS policies. Auto-create profile trigger fires on signup. → See [06-license-and-commercial.md](06-license-and-commercial.md#supabase-schema--rls) for RLS details.
 
 ### Store Route (`/store`)
 `routes/store/+page.svelte` shows purchasable modules/apps. "Get" button opens the Lemon Squeezy checkout with the user's email pre-filled.

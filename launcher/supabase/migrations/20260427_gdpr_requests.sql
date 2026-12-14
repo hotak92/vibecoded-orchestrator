@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: AGPL-3.0-or-latest
+-- Copyright (c) 2026 VibeCoded Tools
+--
+-- v0.2.111: LEDGER MARKER — no DDL.
+--
+-- The production migration history records version 20260427 under the name
+-- `gdpr_requests`. It was applied from a migration set this repository no
+-- longer carries (the four April files were renamed to unique 14-digit
+-- versions in v0.2.111 so that `supabase db push` can compare them with the
+-- remote ledger). The objects it created — table `public.gdpr_requests` and
+-- function `public.notify_gdpr_request` — exist in production, and nothing in
+-- this repository references them.
+--
+-- This file exists so that the version has a local counterpart: without it
+-- `supabase db push` refuses to run ("Remote migration versions not found in
+-- local migrations directory"). It changes nothing when applied to a fresh
+-- database, which — as before — does not get those two objects.

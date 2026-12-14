@@ -260,7 +260,7 @@ deferred.
   CORS / tier / logging posture.
 - `launcher/supabase/functions/validate-tier/index.ts` — upstream
   tier validation we re-call.
-- `launcher/supabase/migrations/20260516_paid_module_releases.sql` —
+- `launcher/supabase/migrations/20260516010000_paid_module_releases.sql` —
   the table this function reads.
 - `paid-modules/vct-rl-reranker/vct-module.json` (when present) —
   manifest declaring this endpoint URL under
