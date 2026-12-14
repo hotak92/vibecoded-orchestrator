@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Consented telemetry is now actually uploaded.** If you opted in, the retrieval data you agreed
+  to share is sent to VCO's telemetry server in the background after each Claude reply; until now it
+  was only collected on your machine and never sent. What is sent: per search, the query embedding,
+  the titles, embeddings and scores of the knowledge-graph entries found, which of them the reply
+  cited, the project name and session ids — plus, on every event, a hashed machine ID and your OS,
+  Python and VCO versions. Query and answer text are never sent. Two switches must both be on:
+  telemetry for the install (`VCT_TELEMETRY=true` in the orchestrator's `.env`, which the installer
+  asks about, default off) and the launcher's "Upload retrieval data" toggle. With either off nothing
+  is sent, and data collected before you turn the toggle off is dropped, not sent. The chat never waits
+  for the upload; if it fails, the data waits for the next reply. Details: `docs/TELEMETRY.md`.
 - **Local model files are placed by their sha256.** A new command,
   `python -m vco_lib.local_model_server.provision`, puts the files of the local model server into a
   directory and checks each one against the digest its table row pins. A file that is already there

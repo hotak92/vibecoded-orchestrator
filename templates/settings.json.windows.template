@@ -836,6 +836,20 @@
             ],
             "timeout": 15,
             "async": true
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-NonInteractive",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/session-stop-telemetry-upload.ps1"
+            ],
+            "timeout": 5,
+            "async": true
           }
         ]
       }

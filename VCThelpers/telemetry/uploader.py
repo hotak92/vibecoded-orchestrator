@@ -3,37 +3,60 @@
 """Batch uploader for queued telemetry events.
 
 Design:
-    - Pulls up to BATCH_SIZE oldest un-uploaded events from the queue.
-    - POSTs a single JSON body { "events": [...] } to the endpoint.
+    - Pulls up to BATCH_SIZE oldest un-uploaded events from the queue and
+      packs as many as fit under MAX_BATCH_BYTES into one POST body
+      { "events": [...] }.
+    - Each event on the wire is exactly what the user consented to: the
+      envelope attached at enqueue (collector.enqueue_event — machine hash,
+      orchestrator / OS / Python versions, client timestamp), the event's
+      own payload, and the queue's created_at. Nothing else is sent.
     - Retries transient failures (connection errors, 5xx, 429 with
-      Retry-After) with exponential backoff (1s, 4s, 16s — 3 attempts).
-    - On success, marks those ids as uploaded and returns.
-    - On permanent failure (4xx other than 429), returns retryable=False
-      and leaves rows in the queue so the user can inspect them.
-    - Never spawns background threads. Callers are expected to call
-      upload_pending() opportunistically (session start / stop hooks,
-      once per N enqueues, nightly cron, etc).
+      Retry-After) with exponential backoff (1s, 4s, 16s — 3 retries).
+    - On 2xx, marks those ids as uploaded. A 2xx that reports
+      ``rejected > 0`` is a WARNING with the counts, never a silent success;
+      the rejected events are still marked uploaded (they cannot succeed on
+      a retry).
+    - An event that can never be sent (larger than a whole batch, refused
+      with 413 on its own, or queued without the envelope) is removed from
+      the queue with a warning instead of blocking the head forever.
+    - On other 4xx (not 404/413/429) returns retryable=False and leaves the
+      rows in the queue so the user can inspect them.
+    - Never spawns background threads. The one caller is the Stop hook
+      session-stop-telemetry-upload.sh/.ps1, which runs ``main()`` detached
+      via ``python -m VCThelpers.telemetry``.
+
+Gates (defence in depth — both must be on for anything to leave the machine):
+    1. ``VCT_TELEMETRY`` (alias ``VIBECODED_TELEMETRY``) — the installer's
+       telemetry consent, written to the orchestrator's ``.env``. Checked by
+       the Stop hook before any Python starts, and again by ``_disabled()``
+       here. Off → nothing is uploaded, whatever is queued.
+    2. Per-category consent in ``~/.vibecoded/config.json`` (``rl_data`` for
+       the RL writer — the launcher's upload toggle). Checked at ENQUEUE:
+       only events of a consented category ever enter the queue. Checked
+       again here (``collector.EVENT_CATEGORY``): an event whose category
+       has since been withdrawn is removed, never sent.
 
 Endpoint:
     Default https://ovpdtijpdchzlxbojhsg.supabase.co/functions/v1/telemetry
-    (canonical Supabase functions URL). The telemetry edge function is
-    NOT deployed yet — the URL exists but the function will return 404
-    until deployment. The pending-jsonl fallback path stays in place
-    for that interim window (writes to ~/.vibecoded/telemetry_pending.jsonl
-    when the upload returns the not-yet-deployed marker).
+    (the deployed /telemetry edge function,
+    launcher/supabase/functions/telemetry/index.ts).
     Override via VIBECODED_TELEMETRY_URL.
 """
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import logging
 import os
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
+from pathlib import Path
 from typing import List, Optional
 
+from .collector import EVENT_CATEGORY, TelemetryEvent
+from .consent import load_consent
 from .queue import TelemetryQueue, get_queue
 
 log = logging.getLogger(__name__)
@@ -42,20 +65,45 @@ log = logging.getLogger(__name__)
 # pattern as licensing.rs (no DNS alias indirection — the project ID is
 # already in the public AGPL source via launcher/supabase/config.toml,
 # so URL secrecy is theatre per the 2026-05-06 security review).
-#
-# v0.1.0 status: the telemetry edge function is NOT deployed yet. The
-# URL exists but returns 404 until deployment. The pending-jsonl
-# fallback path (_write_pending_jsonl) handles the interim — opted-in
-# events go to ~/.vibecoded/telemetry_pending.jsonl until the function
-# lands and replies 200. Override via VIBECODED_TELEMETRY_URL.
+# Override via VIBECODED_TELEMETRY_URL.
 DEFAULT_URL = "https://ovpdtijpdchzlxbojhsg.supabase.co/functions/v1/telemetry"
+# Must stay at or below MAX_EVENTS_PER_BATCH (200) in
+# launcher/supabase/functions/telemetry/index.ts (the function answers 400
+# above it). Pinned by tests/test_telemetry_upload_e2e.py.
 BATCH_SIZE = 100
+# Byte budget for one POST body. MUST stay below MAX_BODY_BYTES (5 MiB) in
+# launcher/supabase/functions/telemetry/index.ts — the function answers 413
+# above it. 4 MiB leaves a 1 MiB margin. Pinned by
+# tests/test_telemetry_upload_e2e.py, which reads the server constant.
+MAX_BATCH_BYTES = 4 * 1024 * 1024
 RETRY_DELAYS = (1.0, 4.0, 16.0)  # len = number of retries after the first try
+# A server Retry-After longer than this is clamped: the uploader runs
+# detached after a Stop and must end in bounded time (see MAX_RUN_SECONDS).
+MAX_RETRY_AFTER = RETRY_DELAYS[-1]
 REQUEST_TIMEOUT = 10.0
+# One-shot run budget (main): no NEW batch starts after this many seconds.
+# A batch already in flight finishes its own bounded retries (4 requests of
+# at most REQUEST_TIMEOUT each + at most 3 * MAX_RETRY_AFTER of backoff), so
+# one run ends within roughly 2.5 minutes in the worst case. The hook runs it
+# detached, so this never delays the chat.
+MAX_RUN_SECONDS = 60.0
 
-# The pending file the uploader writes to when DEFAULT_URL is in effect
-# (i.e. operator hasn't pointed at a real endpoint yet).
+# Where events are parked when the endpoint answers 404 (see upload_pending).
+# `vct-cli telemetry pending` reads this same file (its path constants must
+# match this one).
 _PENDING_FILE = "telemetry_pending.jsonl"
+# Single-flight marker for main(): Stop fires after every reply, and two
+# overlapping runs would read and POST the same pending rows twice.
+_LOCK_FILE = "telemetry_upload.lock"
+# A lock older than this is a crashed run's leftover (a live run ends well
+# within MAX_RUN_SECONDS + one batch's retries).
+_LOCK_STALE_SECONDS = 600.0
+
+_BODY_HEAD = b'{"events":['
+_BODY_TAIL = b"]}"
+# The envelope + payload fields a queued TelemetryEvent carries — the only
+# fields of a queued row that are ever sent.
+_EVENT_FIELDS = tuple(f.name for f in fields(TelemetryEvent))
 
 
 @dataclass
@@ -65,6 +113,13 @@ class UploadResult:
     retryable: bool = False
     attempts: int = 0
     status_code: Optional[int] = None
+    # Events the server answered 2xx for but did not store (its `rejected`).
+    rejected_count: int = 0
+    # Events removed from the queue because they can never be sent.
+    dropped_count: int = 0
+    # Set when the batch went through but not cleanly (rejected events,
+    # an event refused as too large). Always logged at WARNING too.
+    warning: Optional[str] = None
 
 
 def _resolve_endpoint(explicit: Optional[str]) -> str:
@@ -85,6 +140,7 @@ def _disabled() -> bool:
     enqueued, the uploader still won't ship them without an explicit opt-in.
 
     Only explicit truthy values ("true", "1", "yes", "on") enable uploads.
+    The Stop hook applies the same rule in shell before starting Python.
     """
     # B7 (2026-05-01): VCT_TELEMETRY is canonical; VIBECODED_TELEMETRY is a
     # read-time alias kept for ~3 releases of back-compat. Prefer canonical.
@@ -145,14 +201,13 @@ def _write_pending_jsonl(events: List[dict]) -> int:
     """Append events to ~/.vibecoded/telemetry_pending.jsonl (one JSON
     object per line). Returns count written.
 
-    Used when the default upload URL is still pointing at the pre-launch
-    stub endpoint — instead of HTTP-posting (and silently failing or
-    spamming an unhealthy endpoint), we persist events to disk so users
-    who opted in can inspect exactly what telemetry the orchestrator
-    WOULD have shipped. Surfaced via `vct-cli telemetry pending`, which
-    reads this same file (its path constants must match this one).
+    The 404 fallback: the endpoint answered "not found" (a mistyped
+    VIBECODED_TELEMETRY_URL, or the function was removed). Instead of
+    retrying forever, the events are parked on disk in their wire shape so
+    the user can inspect exactly what would have been sent. Surfaced via
+    `vct-cli telemetry pending`, which reads this same file (its path
+    constants must match this one).
     """
-    from pathlib import Path
     pending_dir = Path.home() / ".vibecoded"
     pending_dir.mkdir(parents=True, exist_ok=True)
     pending_path = pending_dir / _PENDING_FILE
@@ -164,98 +219,156 @@ def _write_pending_jsonl(events: List[dict]) -> int:
     return written
 
 
-def _is_pre_launch_stub_endpoint(url: str) -> bool:
-    """True iff the URL points at the canonical (but not-yet-deployed)
-    Supabase telemetry function. Used to short-circuit upload_pending()
-    to the pending-jsonl path BEFORE doing a network request that we
-    know will return 404.
+def _wire_event(row: dict) -> Optional[dict]:
+    """The event the function receives for one queued row, or None when the
+    row carries no envelope.
 
-    Real custom endpoints set via VIBECODED_TELEMETRY_URL bypass this —
-    the operator has explicitly accepted that they're posting somewhere
-    live.
+    Rows without one were queued before v0.2.111 by the RL writer, which then
+    stored the bare payload; the function drops any event without a string
+    ``machine_hash``, so sending them would only ship data to be discarded.
 
-    Once the telemetry function is actually deployed, switch this to
-    return False unconditionally (or delete the function and its caller),
-    and posts will go through normally. The same DEFAULT_URL keeps
-    pointing at the right endpoint either way — only the "do we trust
-    that it answers?" decision changes.
+    ``created_at`` is the queue's epoch seconds rendered as ISO-8601: the
+    function stores it in ``client_created_at timestamptz``, which rejects a
+    bare number (and with it the whole batch insert).
     """
-    return url == DEFAULT_URL
+    stored = row.get("payload")
+    if not isinstance(stored, dict):
+        return None
+    machine_hash = stored.get("machine_hash")
+    if not isinstance(machine_hash, str) or not machine_hash:
+        return None
+    if not isinstance(stored.get("payload"), dict):
+        return None
+    wire: dict = {
+        "event_type": row["event_type"],
+        "created_at": _dt.datetime.fromtimestamp(
+            float(row["created_at"]), tz=_dt.timezone.utc
+        ).isoformat(),
+    }
+    for name in _EVENT_FIELDS:
+        if name != "event_type" and name in stored:
+            wire[name] = stored[name]
+    return wire
+
+
+def _response_counts(resp_body: Optional[bytes]) -> tuple[Optional[int], int]:
+    """(accepted, rejected) from a 2xx body. Unparseable → (None, 0)."""
+    try:
+        data = json.loads(resp_body or b"")
+    except (TypeError, ValueError):
+        return None, 0
+    if not isinstance(data, dict):
+        return None, 0
+    accepted = data.get("accepted")
+    try:
+        rejected = int(data.get("rejected") or 0)
+    except (TypeError, ValueError):
+        rejected = 0
+    return (int(accepted) if isinstance(accepted, int) else None), rejected
 
 
 def upload_pending(
     endpoint: Optional[str] = None,
     *,
-    batch_size: int = BATCH_SIZE,
+    batch_size: Optional[int] = None,
     queue: Optional[TelemetryQueue] = None,
+    max_batch_bytes: Optional[int] = None,
 ) -> UploadResult:
     """Upload one batch of pending events.
 
-    Returns UploadResult regardless of outcome. Never raises.
-
-    v0.1.0: when the resolved endpoint is the pre-launch stub
-    (DEFAULT_URL), events are written to ~/.vibecoded/telemetry_pending.jsonl
-    and marked uploaded in the queue. Real upload resumes once
-    VIBECODED_TELEMETRY_URL points at a deployed endpoint.
+    The batch is the longest run of oldest pending events whose body fits
+    ``max_batch_bytes`` (default MAX_BATCH_BYTES) and ``batch_size``
+    (default BATCH_SIZE). Events that can never be sent are removed on the
+    way (see module docstring). Returns UploadResult regardless of outcome.
+    Never raises.
     """
     if _disabled():
         return UploadResult(uploaded_count=0, error="telemetry_disabled", retryable=False)
 
     url = _resolve_endpoint(endpoint)
     q = queue or get_queue()
+    if batch_size is None:
+        batch_size = BATCH_SIZE
+    if max_batch_bytes is None:
+        max_batch_bytes = MAX_BATCH_BYTES
 
     pending: List[dict] = q.pending_events(limit=batch_size)
     if not pending:
         return UploadResult(uploaded_count=0)
 
-    ids = [e["id"] for e in pending]
-    body_obj = {
-        "events": [
-            {
-                "event_type": e["event_type"],
-                "created_at": e["created_at"],
-                **e["payload"],
-            }
-            for e in pending
-        ],
-    }
-
-    # v0.1.0 pre-launch path: divert to pending file, mark queued events
-    # as uploaded so they aren't infinitely re-tried, and return a
-    # success-shaped result with a marker error code so callers can
-    # distinguish from real uploads if they care.
-    if _is_pre_launch_stub_endpoint(url):
+    consent = load_consent()
+    ids: List[int] = []
+    events: List[dict] = []
+    encoded: List[bytes] = []
+    unsendable: List[int] = []
+    frame = len(_BODY_HEAD) + len(_BODY_TAIL)
+    size = frame
+    for row in pending:
+        etype = row["event_type"]
+        if etype not in EVENT_CATEGORY:
+            log.warning(
+                "telemetry: removing queued event %s: event type %r has no "
+                "consent category (collector.EVENT_CATEGORY)",
+                row["id"], etype,
+            )
+            unsendable.append(row["id"])
+            continue
+        category = EVENT_CATEGORY[etype]
+        if category is not None and not consent.get(category, False):
+            log.info(
+                "telemetry: removing queued event %s (%s): consent %r was withdrawn",
+                row["id"], etype, category,
+            )
+            unsendable.append(row["id"])
+            continue
+        wire = _wire_event(row)
+        if wire is None:
+            log.warning(
+                "telemetry: removing queued event %s (%s): it has no telemetry "
+                "envelope (queued before v0.2.111) and the server would drop it",
+                row["id"], row["event_type"],
+            )
+            unsendable.append(row["id"])
+            continue
         try:
-            # Called for its side effect (writes the pending file); the
-            # count it returns is not part of this result shape.
-            _write_pending_jsonl(body_obj["events"])
-            marked = q.mark_uploaded(ids)
-            return UploadResult(
-                uploaded_count=marked,
-                error="endpoint_pending_deployment",
-                retryable=False,
-                attempts=0,
-                status_code=None,
+            raw = json.dumps(wire, separators=(",", ":"), default=str).encode("utf-8")
+        except (TypeError, ValueError) as e:
+            log.warning("telemetry: removing queued event %s: not serializable (%s)", row["id"], e)
+            unsendable.append(row["id"])
+            continue
+        if frame + len(raw) > max_batch_bytes:
+            log.warning(
+                "telemetry: removing queued event %s (%s): %d bytes is over the "
+                "%d-byte upload batch cap, so it could never be sent",
+                row["id"], row["event_type"], len(raw), max_batch_bytes,
             )
-        except OSError as e:
-            log.debug("Telemetry pending-file write failed: %s", e)
-            return UploadResult(
-                uploaded_count=0,
-                error=f"pending_write_failed: {e}",
-                retryable=True,
-                attempts=0,
-                status_code=None,
-            )
+            unsendable.append(row["id"])
+            continue
+        extra = len(raw) + (1 if encoded else 0)  # the "," separator
+        if size + extra > max_batch_bytes:
+            break  # the next batch starts with this event
+        ids.append(row["id"])
+        events.append(wire)
+        encoded.append(raw)
+        size += extra
 
-    try:
-        body = json.dumps(body_obj, separators=(",", ":"), default=str).encode("utf-8")
-    except (TypeError, ValueError) as e:
-        log.debug("Telemetry body serialization failed: %s", e)
-        return UploadResult(
-            uploaded_count=0,
-            error=f"serialization: {e}",
-            retryable=False,
-        )
+    dropped = q.remove(unsendable) if unsendable else 0
+    if not encoded:
+        return UploadResult(uploaded_count=0, dropped_count=dropped)
+    result = _send_batch(url, q, ids, events, encoded)
+    result.dropped_count += dropped
+    return result
+
+
+def _send_batch(
+    url: str,
+    q: TelemetryQueue,
+    ids: List[int],
+    events: List[dict],
+    encoded: List[bytes],
+) -> UploadResult:
+    """POST one packed batch with retries; settle the queue rows."""
+    body = _BODY_HEAD + b",".join(encoded) + _BODY_TAIL
 
     attempts = 0
     total_attempts = 1 + len(RETRY_DELAYS)
@@ -281,16 +394,56 @@ def upload_pending(
                 status_code=None,
             )
 
-        # Success: 2xx.
+        # Success: 2xx. A partial rejection is a warning, not a success.
         if 200 <= status < 300:
             marked = q.mark_uploaded(ids)
+            accepted, rejected = _response_counts(resp_body)
+            warning = None
+            if rejected > 0:
+                warning = f"server_rejected: {rejected} of {len(ids)} events"
+                log.warning(
+                    "telemetry: the server stored %s and rejected %d of %d events "
+                    "(unknown event_type or no machine_hash); rejected events are "
+                    "not retried",
+                    accepted if accepted is not None else "?", rejected, len(ids),
+                )
             return UploadResult(
                 uploaded_count=marked,
                 error=None,
                 retryable=False,
                 attempts=attempts,
                 status_code=status,
+                rejected_count=rejected,
+                warning=warning,
             )
+
+        # 413: the body is over the server's limit. A lone event is removed
+        # (it can never be sent); a batch is halved and the first half sent
+        # now — the rest stays pending for the next batch.
+        if status == 413:
+            if len(ids) == 1:
+                removed = q.remove(ids)
+                log.warning(
+                    "telemetry: the server refused event %s as too large (413, "
+                    "%d bytes); removed it from the queue",
+                    ids[0], len(body),
+                )
+                return UploadResult(
+                    uploaded_count=0,
+                    attempts=attempts,
+                    status_code=status,
+                    dropped_count=removed,
+                    warning="payload_too_large: removed 1 event",
+                )
+            half = len(ids) // 2
+            log.warning(
+                "telemetry: the server refused a %d-event batch as too large "
+                "(413, %d bytes); retrying with %d events",
+                len(ids), len(body), half,
+            )
+            result = _send_batch(url, q, ids[:half], events[:half], encoded[:half])
+            result.attempts += attempts
+            return result
 
         # Rate-limited.
         if status == 429:
@@ -298,7 +451,7 @@ def upload_pending(
             retry_after = _parse_retry_after(headers)
             if i < total_attempts - 1:
                 delay = retry_after if retry_after is not None else RETRY_DELAYS[i]
-                time.sleep(max(0.0, delay))
+                time.sleep(min(max(0.0, delay), MAX_RETRY_AFTER))
                 continue
             return UploadResult(
                 uploaded_count=0,
@@ -322,15 +475,14 @@ def upload_pending(
                 status_code=status,
             )
 
-        # 404: the endpoint URL is wrong OR the function is not deployed
-        # yet. Treat this the same as the pre-launch stub path: write to
-        # pending-jsonl, mark events uploaded so they don't infinitely
-        # retry. The user can inspect ~/.vibecoded/telemetry_pending.jsonl
-        # to see what would have been sent. Distinct error code so callers
-        # can distinguish from a deployed-but-misbehaving endpoint.
+        # 404: the URL answers "not found" — a mistyped
+        # VIBECODED_TELEMETRY_URL, or the function was removed. Park the
+        # events in the pending file (inspectable via `vct-cli telemetry
+        # pending`) and mark them uploaded so they don't retry forever.
+        # Distinct error code so callers can tell it from a real upload.
         if status == 404:
             try:
-                _write_pending_jsonl(body_obj["events"])
+                _write_pending_jsonl(events)
                 marked = q.mark_uploaded(ids)
                 return UploadResult(
                     uploaded_count=marked,
@@ -344,9 +496,9 @@ def upload_pending(
                 # Fall through to the generic 4xx path below so the queue
                 # doesn't lose events silently.
 
-        # 4xx (other than 429 / 404): do NOT retry, body is probably malformed
-        # or the endpoint rejected schema. Leave events in queue so the
-        # user can inspect via the dashboard CLI.
+        # 4xx (other than 404 / 413 / 429): do NOT retry, body is probably
+        # malformed or the endpoint rejected schema. Leave events in queue so
+        # the user can inspect via the dashboard CLI.
         body_snippet = ""
         if resp_body:
             try:
@@ -370,3 +522,82 @@ def upload_pending(
         attempts=attempts,
         status_code=last_status,
     )
+
+
+def _acquire_run_lock() -> Optional[Path]:
+    """Create the single-flight marker; None when another run holds it."""
+    lock = Path.home() / ".vibecoded" / _LOCK_FILE
+    try:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            if time.time() - lock.stat().st_mtime < _LOCK_STALE_SECONDS:
+                return None
+            lock.unlink()
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        try:
+            os.write(fd, str(os.getpid()).encode("ascii"))
+        finally:
+            os.close(fd)
+        return lock
+    except OSError as e:
+        log.debug("Telemetry run lock unavailable: %s", e)
+        return None
+
+
+def main(max_seconds: float = MAX_RUN_SECONDS) -> int:
+    """One-shot upload — the Stop hook's entry point (`python -m VCThelpers.telemetry`).
+
+    Uploads batches until the queue is empty, a batch fails, or
+    ``max_seconds`` have passed (see MAX_RUN_SECONDS for the full bound),
+    then purges rows uploaded more than a week ago. Single-flight via
+    ~/.vibecoded/telemetry_upload.lock. Logs to stderr (the hook sends it to
+    .claude/logs/telemetry_upload.log). Always returns 0: a failed upload
+    leaves its events queued for the next run.
+    """
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    if _disabled():
+        log.info("telemetry upload skipped: VCT_TELEMETRY is not on")
+        return 0
+    lock = _acquire_run_lock()
+    if lock is None:
+        log.info("telemetry upload skipped: another upload is running")
+        return 0
+    try:
+        q = get_queue()
+        started = time.monotonic()
+        sent = rejected = dropped = 0
+        while True:
+            result = upload_pending(queue=q)
+            sent += result.uploaded_count
+            rejected += result.rejected_count
+            dropped += result.dropped_count
+            if result.error:
+                log.warning(
+                    "telemetry upload stopped: %s (retryable=%s); the rest stays queued",
+                    result.error, result.retryable,
+                )
+                break
+            if result.uploaded_count == 0 and result.dropped_count == 0:
+                break  # queue empty
+            if time.monotonic() - started >= max_seconds:
+                log.info("telemetry upload: run budget reached; the rest goes next time")
+                break
+        q.cleanup_old()
+        log.info(
+            "telemetry upload done: %d sent, %d of them rejected by the server, "
+            "%d removed as unsendable",
+            sent, rejected, dropped,
+        )
+    except Exception as e:  # noqa: BLE001 — a one-shot run never raises
+        log.warning("telemetry upload failed: %s", e)
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+    return 0

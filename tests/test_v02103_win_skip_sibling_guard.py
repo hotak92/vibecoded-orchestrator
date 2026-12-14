@@ -130,7 +130,13 @@ SAME_TEST_PS1 = "this test's [ps1] param"
 #:   skips off POSIX — it plants an unprivileged symlink in the freed temp name to
 #:   prove the O_EXCL|O_NOFOLLOW copy fallback refuses it, a POSIX-only primitive
 #:   with no Windows counterpart and no .ps1 sibling to name.
-NON_CONVENTION_BASELINE = 199
+#: 199 -> 201 (v0.2.111 telemetry upload): tests/test_session_stop_telemetry_upload_hook.py's
+#:   two pwsh legs run the new Stop hook's .ps1 under pwsh when pwsh is installed;
+#:   they are skipped where it is not and on Windows itself (bash cannot drive the
+#:   .sh leg there). The skip is conditioned on the TOOL being absent, not on the
+#:   platform, so it is no bash-leg skip with a sibling to name; the .sh legs of
+#:   the same scenarios run everywhere POSIX.
+NON_CONVENTION_BASELINE = 201
 
 
 # -- which conditions skip on Windows --------------------------------------

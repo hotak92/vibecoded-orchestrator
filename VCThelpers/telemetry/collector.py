@@ -7,12 +7,19 @@ Every `collect_*` helper:
     - builds a TelemetryEvent with scrubbed payload,
     - enqueues it to the local SQLite queue.
 
-No collector spawns threads or does network I/O. Uploads are scheduled
-externally (see uploader.upload_pending).
+`enqueue_event` is the ONE way an event enters the queue: it wraps the
+payload in the envelope the /telemetry edge function requires (machine
+hash, orchestrator / OS / Python versions). The collect_* helpers and the
+RL writer (claude_mcp_servers/rl_client/telemetry_writer.py) both call it.
+
+No collector spawns threads or does network I/O. Uploads run from the
+Stop hook session-stop-telemetry-upload.sh/.ps1 (`python -m
+VCThelpers.telemetry`, see uploader.main).
 """
 from __future__ import annotations
 
 import datetime as _dt
+import functools
 import hashlib
 import logging
 import os
@@ -21,6 +28,7 @@ import re
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 log = logging.getLogger(__name__)
@@ -39,10 +47,25 @@ except Exception:  # pragma: no cover - optional attribute
     _COMMERCIAL_VERSION = None
 
 
+@functools.lru_cache(maxsize=1)
+def _pyproject_semver() -> Optional[str]:
+    """The release version via the ONE version resolver (vco_lib.vco_version).
+
+    VCThelpers has no ``__version__``, so before v0.2.111 every envelope said
+    ``0.0.0-dev``. Cached: resolved once per process. None when vco_lib is not
+    importable or the version is unknown.
+    """
+    try:
+        from vco_lib.vco_version import resolve
+    except Exception:  # noqa: BLE001 — the version is best-effort, never fatal
+        return None
+    return resolve(Path(__file__).resolve().parents[2]).semver
+
+
 def _orchestrator_version() -> str:
     if _COMMERCIAL_VERSION:
         return str(_COMMERCIAL_VERSION)
-    return os.environ.get("VIBECODED_VERSION", "0.0.0-dev")
+    return _pyproject_semver() or os.environ.get("VIBECODED_VERSION", "0.0.0-dev")
 
 
 # ---- event schema -------------------------------------------------------
@@ -193,7 +216,14 @@ def _hash_session_id(session_id: str) -> str:
 
 
 def _machine_hash() -> str:
-    """Share the same hash algorithm as the license validator."""
+    """SHA-256 of the network hardware address (``uuid.getnode()``).
+
+    This was the licence validator's algorithm until v0.2.36, when the
+    validator moved to the platform host id
+    (VCThelpers/license/validator.py::_machine_id_hash). Telemetry kept this
+    one, so a telemetry row cannot be joined to a licence activation by its
+    machine hash. Changing it is a privacy decision, not a refactor.
+    """
     node = uuid.getnode()
     return hashlib.sha256(node.to_bytes(8, "big")).hexdigest()
 
@@ -217,6 +247,36 @@ def _enqueue(event: TelemetryEvent) -> bool:
     except Exception as e:
         log.debug("Telemetry enqueue error: %s", e)
         return False
+
+
+# The consent category of every event type a client queues (None: no
+# category — gated by VCT_TELEMETRY alone). The uploader re-checks it before
+# sending, so withdrawing a category also stops the events already queued
+# under it; a type missing here is never sent. Keys must match
+# KNOWN_EVENT_TYPES in launcher/supabase/functions/telemetry/index.ts
+# (pinned by tests/test_telemetry_upload_e2e.py).
+EVENT_CATEGORY: Dict[str, Optional[str]] = {
+    "session_start": None,
+    "rl_retrieval": "rl_data",
+    "rl_citations": "rl_data",
+    "qlearning_routing": "routing_data",
+    "instinct_event": "instinct_data",
+    "hardware": "hardware",
+}
+
+
+def enqueue_event(event_type: str, payload: Dict[str, Any]) -> bool:
+    """Queue ``payload`` as a ``event_type`` event, wrapped in the envelope.
+
+    The envelope is attached HERE, at enqueue, so the queue holds exactly
+    what the uploader sends (the dashboard and ``vct-cli telemetry pending``
+    show the real wire shape) and the uploader never computes a machine hash
+    itself. Callers gate on consent BEFORE calling; this function does not.
+    The event type must be in KNOWN_EVENT_TYPES of
+    launcher/supabase/functions/telemetry/index.ts or the server drops it
+    (pinned by tests/test_telemetry_upload_e2e.py).
+    """
+    return _enqueue(_envelope(event_type, payload))
 
 
 # ---- always-on ---------------------------------------------------------
@@ -243,7 +303,7 @@ def collect_session_start(
         "session_id_hash": _hash_session_id(session_id or ""),
         "started_at": time.time(),
     }
-    return _enqueue(_envelope("session_start", payload))
+    return enqueue_event("session_start", payload)
 
 
 # ---- opt-in: RL retrieval ----------------------------------------------
@@ -287,7 +347,7 @@ def collect_rl_retrieval(
         "result_count": int(result_count if result_count is not None else len(nodes)),
         "latency_ms": float(latency_ms),
     }
-    return _enqueue(_envelope("rl_retrieval", payload))
+    return enqueue_event("rl_retrieval", payload)
 
 
 # ---- opt-in: Q-learning routing ----------------------------------------
@@ -332,7 +392,7 @@ def collect_qlearning_routing(
         ),
         "fallback_used": bool(fallback_used),
     }
-    return _enqueue(_envelope("qlearning_routing", payload))
+    return enqueue_event("qlearning_routing", payload)
 
 
 # ---- opt-in: Instinct pipeline -----------------------------------------
@@ -363,7 +423,7 @@ def collect_instinct_event(
         "duration_ms": (float(duration_ms) if duration_ms is not None else None),
         "ts": time.time(),
     }
-    return _enqueue(_envelope("instinct_event", payload))
+    return enqueue_event("instinct_event", payload)
 
 
 # ---- opt-in: Hardware --------------------------------------------------
@@ -386,4 +446,6 @@ def collect_hardware(*, force: bool = False) -> bool:
         log.debug("Hardware probe failed: %s", e)
         return False
 
-    return _enqueue(_envelope("hardware_profile", {"hardware": data}))
+    # "hardware" (was "hardware_profile" until v0.2.111): the name the
+    # /telemetry function's allow-list carries — any other name is dropped.
+    return enqueue_event("hardware", {"hardware": data})

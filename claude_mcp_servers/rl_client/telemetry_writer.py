@@ -33,13 +33,13 @@ Two-channel design (v0.2.47):
   2. **Upload queue** (opt-in only; gated on ``consent.rl_data ==
      True`` from ``~/.vibecoded/config.json``). Publishes the same
      event payload to the existing ``VCThelpers.telemetry.queue``
-     SQLite queue, which the uploader batch-sends to Supabase when
-     consented. The Supabase-side schema for these payloads
-     (``rl_retrieval`` / ``rl_citations`` event_types) has not been
-     verified end-to-end as of v0.2.47 ship; the payload builders
-     here already include the v3 fields so a future Supabase
-     migration only needs to add columns, not reshape the writer.
-     Track as v0.2.48 work — see SELF-HANDOFF v2 §"What's NOT in scope".
+     SQLite queue (wrapped in the telemetry envelope by
+     ``collector.enqueue_event``). The Stop hook
+     ``session-stop-telemetry-upload`` batch-sends it to the /telemetry
+     edge function when ``VCT_TELEMETRY`` is on too (v0.2.111). The
+     function stores the payload as jsonb, so new payload fields need no
+     server migration; a new event_type must be added to the function's
+     ``KNOWN_EVENT_TYPES`` (tests/test_telemetry_upload_e2e.py pins it).
 
 Migration of the historical 700 MB JSONL corpus at
 ``~/.claude/retrieval_rl_data/rl_events.jsonl`` happens via the C9
@@ -97,8 +97,10 @@ _LOCAL_OPT_OUT_ENV_GLOBAL = "RL_LOCAL_LOGGING_DISABLED_GLOBAL"
 _ONLINE_TRAINING_OPT_OUT_ENV = "RL_ONLINE_TRAINING_DISABLED"
 _ONLINE_TRAINING_OPT_OUT_ENV_GLOBAL = "RL_ONLINE_TRAINING_DISABLED_GLOBAL"
 
-# Telemetry event_type used for queue publishes. Hub-side schemas
-# key on this string; do not rename without coordinating server-side.
+# Telemetry event_type used for queue publishes. The /telemetry edge
+# function drops any type not in its KNOWN_EVENT_TYPES
+# (launcher/supabase/functions/telemetry/index.ts); renaming one here needs
+# the same change there (tests/test_telemetry_upload_e2e.py pins the pair).
 _EVENT_TYPE_RETRIEVAL = "rl_retrieval"
 _EVENT_TYPE_CITATIONS = "rl_citations"
 
@@ -267,13 +269,19 @@ def _upload_consent_granted() -> bool:
 
 
 def _enqueue(event_type: str, payload: Dict[str, Any]) -> bool:
-    """Publish to the VCThelpers telemetry queue. Soft-fail on import error."""
+    """Publish to the VCThelpers telemetry queue. Soft-fail on import error.
+
+    v0.2.111: through ``collector.enqueue_event``, the ONE place a queued event
+    gets the envelope (machine hash, orchestrator / OS / Python versions) the
+    /telemetry edge function requires. Before, the bare payload was queued and
+    the function would have dropped every RL event (no ``machine_hash``).
+    """
     try:
-        from VCThelpers.telemetry.queue import get_queue
+        from VCThelpers.telemetry.collector import enqueue_event
     except Exception:
         return False
     try:
-        return bool(get_queue().enqueue(event_type, payload))
+        return bool(enqueue_event(event_type, payload))
     except Exception as exc:
         logger.debug("RLTelemetryWriter: enqueue failed (%s)", exc)
         return False
@@ -416,11 +424,9 @@ class RLTelemetryWriter:
         # applies identically in both branches.
         self._maybe_prune_rl_events()
 
-        # Upload publish (gated on consent.rl_data). v0.2.47 note:
-        # the Supabase end-to-end wiring for these payloads has not been
-        # verified — the payload builder includes the v3 fields so a
-        # future Supabase migration just adds columns. Track as
-        # v0.2.48 work.
+        # Upload publish (gated on consent.rl_data). Queued with the
+        # telemetry envelope; uploaded by the Stop hook when VCT_TELEMETRY
+        # is on as well (v0.2.111).
         if _upload_consent_granted():
             payload = self._build_retrieval_payload(
                 task_id=task_id,

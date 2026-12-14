@@ -6,7 +6,7 @@ VCO runs in the background of Claude Code. It cannot make a chat local: when you
 
 - **Your prompt text leaves the machine** toward whichever model answers it — Anthropic (the default), or a third-party vendor you enabled through the model gateway.
 - **Anything VCO injects into the prompt leaves with it.** VCO injects knowledge-graph titles and excerpts, code-graph definitions and callers, and context from files you edited or read. When an injected note excerpt travels in a prompt, that excerpt reaches the answering vendor too.
-- **The knowledge graph and code graph themselves stay local.** The `knowledge/**.md` nodes, the Weaviate collections, the code graph and their embeddings are stored and indexed on this machine (embeddings are computed by the local Ollama service). They leave only as excerpts injected into a prompt you send.
+- **The knowledge graph and code graph themselves stay local.** The `knowledge/**.md` nodes, the Weaviate collections, the code graph and their embeddings are stored and indexed on this machine (embeddings are computed by the local Ollama service). They leave only as excerpts injected into a prompt you send, and — only if you opt in to [telemetry](TELEMETRY.md) — as the titles and embeddings of the entries a search returned.
 - **No vendor is contacted unless you enabled it.** A vendor's models are reachable only when that vendor's own key resolves on this machine and you select one of its models; otherwise nothing is sent to it.
 - **VCO does not promise that "nothing leaves the machine".** A prompt you send always reaches the model that answers it.
 

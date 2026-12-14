@@ -529,11 +529,11 @@ class UploaderTests(unittest.TestCase):
         self.assertIsNone(result.error)
 
 
-class PreLaunchStubDiversionTests(unittest.TestCase):
-    """Reviewer A round-2: telemetry endpoint is unreleased; opted-in users
-    must not silently 404 forever. Verify that when the resolved URL is
-    DEFAULT_URL (the pre-launch stub), events are diverted to
-    ~/.vibecoded/telemetry_pending.jsonl and removed from the live queue."""
+class DefaultEndpointPostsTests(unittest.TestCase):
+    """v0.2.111: the /telemetry edge function is deployed, so DEFAULT_URL is
+    a real endpoint. The pre-launch diversion (every opted-in event written
+    to ~/.vibecoded/telemetry_pending.jsonl instead of POSTed) is gone: the
+    default URL POSTs, and the pending file is written only on a 404."""
 
     def setUp(self) -> None:
         self._home_ctx = _fresh_home()
@@ -554,40 +554,43 @@ class PreLaunchStubDiversionTests(unittest.TestCase):
         self._env_patch.stop()
         self._home_ctx.__exit__(None, None, None)
 
-    def test_default_url_diverts_to_pending_jsonl(self) -> None:
+    def test_default_url_posts_to_the_function(self) -> None:
         # Sanity: the resolved URL is the default.
         self.assertEqual(
             self.uploader_mod._resolve_endpoint(None),
             self.uploader_mod.DEFAULT_URL,
         )
-        self.assertTrue(self.uploader_mod._is_pre_launch_stub_endpoint(
-            self.uploader_mod.DEFAULT_URL))
+        # The stub predicate is gone, not merely bypassed.
+        self.assertFalse(hasattr(self.uploader_mod, "_is_pre_launch_stub_endpoint"))
         self.assertEqual(self.queue.count_pending(), 1)
 
-        # Mock _post_json so any leak to the network would be visible —
-        # the diversion path must NOT call it.
+        # Mock _post_json: the default URL must reach it (no diversion), and
+        # nothing touches the real network.
         with mock.patch.object(
             self.uploader_mod, "_post_json",
-            side_effect=AssertionError("must not POST when endpoint is default stub"),
-        ):
+            return_value=(200, b'{"ok":true,"accepted":1,"rejected":0}', {}),
+        ) as posted:
             result = self.uploader_mod.upload_pending()
 
+        self.assertEqual(posted.call_count, 1)
+        self.assertEqual(posted.call_args[0][0], self.uploader_mod.DEFAULT_URL)
+        # The body is the function's wire shape: one event with its envelope.
+        body = json.loads(posted.call_args[0][1])
+        self.assertEqual(len(body["events"]), 1)
+        self.assertEqual(body["events"][0]["event_type"], "session_start")
+        self.assertIn("machine_hash", body["events"][0])
         self.assertEqual(result.uploaded_count, 1)
-        self.assertEqual(result.error, "endpoint_pending_deployment")
-        # Event removed from live queue (so we don't infinite-retry).
+        self.assertIsNone(result.error)
+        self.assertEqual(result.status_code, 200)
+        # Event marked uploaded (so it is not re-sent).
         self.assertEqual(self.queue.count_pending(), 0)
-        # Pending file contains exactly 1 JSON line.
+        # No pending file: that is the 404 fallback only.
         pending = Path(self._home) / ".vibecoded" / "telemetry_pending.jsonl"
-        self.assertTrue(pending.exists(), "pending jsonl must be written")
-        lines = pending.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(lines), 1)
-        # And it's parseable JSON.
-        ev = json.loads(lines[0])
-        self.assertIn("event_type", ev)
+        self.assertFalse(pending.exists(), "pending jsonl must not be written on a 2xx")
 
     def test_explicit_url_does_not_divert(self) -> None:
-        """Setting VIBECODED_TELEMETRY_URL to a real value bypasses the
-        pre-launch diversion — operator has explicitly accepted live POSTs."""
+        """Setting VIBECODED_TELEMETRY_URL to another endpoint POSTs there
+        normally (staging, a self-hosted copy of the function)."""
         with mock.patch.dict(
             os.environ,
             {"VIBECODED_TELEMETRY_URL": "https://real.example/telemetry"},

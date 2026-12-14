@@ -266,6 +266,30 @@ class TelemetryQueue:
             log.debug("Telemetry mark_uploaded failed: %s", e)
             return 0
 
+    def remove(self, ids: Iterable[int]) -> int:
+        """Delete these rows outright. For events that can never be sent
+        (larger than any upload batch, or queued without the envelope) —
+        marking them uploaded would be a lie in the dashboard."""
+        ids_list = [int(x) for x in ids]
+        if not ids_list:
+            return 0
+        placeholders = ",".join("?" for _ in ids_list)
+        try:
+            with self._lock:
+                conn = self._connect()
+                try:
+                    cur = conn.execute(
+                        f"DELETE FROM events WHERE id IN ({placeholders});",
+                        tuple(ids_list),
+                    )
+                    conn.commit()
+                    return int(cur.rowcount or 0)
+                finally:
+                    conn.close()
+        except sqlite3.Error as e:
+            log.debug("Telemetry remove failed: %s", e)
+            return 0
+
     def cleanup_old(self, retention_seconds: float = UPLOADED_RETENTION_SECONDS) -> int:
         """Purge rows already uploaded more than `retention_seconds` ago."""
         cutoff = time.time() - retention_seconds

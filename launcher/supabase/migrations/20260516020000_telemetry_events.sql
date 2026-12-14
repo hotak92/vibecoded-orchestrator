@@ -4,7 +4,8 @@
 -- /telemetry edge function inserts into. Consumed by:
 --   - VCThelpers/telemetry/uploader.py::upload_pending() (client)
 --   - launcher/supabase/functions/telemetry/index.ts (edge function)
---   - .claude/hooks/session-stop-telemetry-upload.sh (trigger)
+--   - .claude/hooks/session-stop-telemetry-upload.sh / .ps1 (trigger, Stop
+--     hook; shipped from templates/hooks/ since v0.2.111)
 --
 -- =====================================================================
 -- V52-G REWRITE (2026-06-09) — DRIFT-TOLERANT IDEMPOTENT VARIANT

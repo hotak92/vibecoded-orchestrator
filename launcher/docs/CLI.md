@@ -139,8 +139,9 @@ with no console at all (a shortcut, `start /b`) and without `--yes` it opens
 a console window to ask in, so the question is never invisible.
 
 `telemetry pending` is the one command that does not talk to the hub: it
-reads `~/.vibecoded/telemetry_pending.jsonl` (where opted-in telemetry waits
-while no upload endpoint is deployed — see `docs/TELEMETRY.md`) and prints
+reads `~/.vibecoded/telemetry_pending.jsonl` (where the uploader parks a batch
+when the telemetry endpoint answers 404, e.g. a mistyped
+`VIBECODED_TELEMETRY_URL` — see `docs/TELEMETRY.md`) and prints
 `{path, exists, count, unparsed_lines, events}`, so it works with the
 launcher closed.
 

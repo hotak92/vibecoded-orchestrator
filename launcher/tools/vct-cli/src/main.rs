@@ -213,9 +213,10 @@ enum TelemetryCmd {
     On,
     /// Revoke telemetry consent.
     Off,
-    /// Print the events waiting in ~/.vibecoded/telemetry_pending.jsonl —
-    /// what an opted-in install would have uploaded. Reads the file
-    /// directly, so the launcher does not need to be running.
+    /// Print the events parked in ~/.vibecoded/telemetry_pending.jsonl —
+    /// batches the uploader could not deliver because the endpoint answered
+    /// 404. Reads the file directly, so the launcher does not need to be
+    /// running.
     Pending,
 }
 
@@ -918,7 +919,7 @@ fn telemetry(hub: &Hub, cmd: TelemetryCmd) -> Result<()> {
     }
 }
 
-/// Where opted-in telemetry waits while no upload endpoint is deployed.
+/// Where the telemetry uploader parks a batch the endpoint answered 404 for.
 /// MUST MATCH the one writer, `VCThelpers/telemetry/uploader.py`
 /// (`Path.home() / ".vibecoded" / _PENDING_FILE`); pinned by
 /// `tests/test_v0297_cli_program_names.py`.

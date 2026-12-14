@@ -36,20 +36,33 @@ OPTIN_CATEGORIES = ("rl_data", "routing_data", "instinct_data", "hardware")
 # approximate content reconstruction from embeddings is possible in
 # principle (inversion attacks are published literature). Consent copy
 # must not undersell that; raw text itself is never uploaded.
+# v0.2.111: uploads are real now, so the copy lists what an uploaded event
+# actually carries (the envelope + the RL payload's titles, project name and
+# ids) and drops the [ALWAYS] lines — nothing records those events, and
+# nothing at all is sent without VCT_TELEMETRY. One description of the data:
+# docs/TELEMETRY.md.
 _PROMPT_TEXT = """\
-VibeCoded Tools collects:
-  - License validation status (hashed machine ID only)       [ALWAYS]
-  - Performance metrics (latency, error rates)               [ALWAYS]
-  - Hardware specs (CPU, RAM, GPU — paired with exec times)  [OPT-IN]
-  - RL training data: embeddings + similarity signals        [OPT-IN]
+VibeCoded Tools can upload usage data to help improve it. Nothing is sent
+unless telemetry is on (VCT_TELEMETRY=true; the installer asks, default
+off) AND you accept below.
+
+Every uploaded event carries a hashed machine ID (SHA-256 of a network
+hardware address) and your OS, Python and VibeCoded Tools versions.
+
+Opt-in items:
+  - RL training data: per search, the query embedding, the titles and
+    embeddings of the knowledge-graph entries returned, their scores,
+    which titles the reply cited, the project name and session ids
     (embeddings are mathematically derived from your text;
     approximate content reconstruction is possible in principle
-    — raw text is never uploaded)
-  - Routing decisions metadata (agent selection, outcomes)   [OPT-IN]
-  - Tool usage patterns (tool names + timing, no content)    [OPT-IN]
+    — raw query and answer text are never uploaded)
+  - Hardware specs (CPU, RAM, GPU)
+  - Routing decisions metadata (agent selection, outcomes)
+  - Tool usage patterns (tool names + timing, no content)
+  (Today only the RL training data is recorded.)
 
-Full details: vibecodedtools.com/privacy
-Opt out entirely: set VIBECODED_TELEMETRY=false in your environment
+Full details: docs/TELEMETRY.md and vibecodedtools.com/privacy
+Opt out entirely: set VCT_TELEMETRY=false in your environment
 
 Accept opt-in items? [Y/n]: """
 
@@ -149,5 +162,5 @@ def prompt_consent_if_needed(*, force: bool = False) -> Dict[str, Any]:
     if accept:
         print("Thanks — opt-in categories enabled. Edit ~/.vibecoded/config.json to change.")
     else:
-        print("OK — only always-on telemetry will be sent. Edit ~/.vibecoded/config.json to change.")
+        print("OK — no opt-in data will be recorded for upload. Edit ~/.vibecoded/config.json to change.")
     return consent

@@ -1194,8 +1194,8 @@
       rlUploadConsent = !!updated.rl_data;
       toast.success(
         next
-          ? 'Upload consent granted — anonymized retrieval data will be uploaded'
-          : 'Upload consent withdrawn — uploads stopped, local data unchanged',
+          ? 'Upload consent granted — retrieval data will be uploaded while telemetry (VCT_TELEMETRY) is on'
+          : 'Upload consent withdrawn — uploads stopped, queued uploads discarded, local data unchanged',
       );
     } catch (e) {
       toast.error(e);
@@ -2909,15 +2909,17 @@
 
         <div class="pr-rl-row">
           <label class="pr-rl-toggle"
-                 title="When ON, locally-collected events are also published (anonymized) to the central training queue and uploaded under the upload-consent telemetry flag (consent.rl_data). When OFF (default), nothing leaves your machine.">
+                 title="When ON (consent.rl_data), each search's retrieval event and each answer's citation event are queued in ~/.vibecoded/telemetry.db and uploaded to VCO's telemetry server after each Claude reply — only while telemetry is also on for this install (VCT_TELEMETRY=true in the orchestrator's .env). When OFF (default), nothing is queued and anything still queued is discarded, not sent.">
             <input type="checkbox" data-testid="privacy-telemetry-consent" checked={rlUploadConsent}
               disabled={rlUploadSaving}
               onchange={() => void toggleRlUploadConsent()} />
-            <strong>Upload anonymized retrieval data to improve the global model</strong>
+            <strong>Upload retrieval data to improve the global model</strong>
             <small>
-              OFF (default): no upload. ON: events also publish to
-              <code>~/.vibecoded/telemetry.db</code> and ship to the hub under
-              <code>consent.rl_data</code>. Query text is omitted from the upload payload.
+              OFF (default): no upload. ON: search embeddings, the titles and scores of the
+              knowledge-graph entries found, which titles the reply cited and the project
+              name are uploaded with a hashed machine ID and your OS / Python / VCO
+              versions — when telemetry is also on (<code>VCT_TELEMETRY=true</code>).
+              Query and answer text are never uploaded.
             </small>
           </label>
         </div>
@@ -3693,15 +3695,17 @@
 
           <div class="pr-rl-row">
             <label class="pr-rl-toggle"
-                   title="When ON, locally-collected events are also published (anonymized) to the central training queue and uploaded under the upload-consent telemetry flag (consent.rl_data). When OFF (default), nothing leaves your machine.">
+                   title="When ON (consent.rl_data), each search's retrieval event and each answer's citation event are queued in ~/.vibecoded/telemetry.db and uploaded to VCO's telemetry server after each Claude reply — only while telemetry is also on for this install (VCT_TELEMETRY=true in the orchestrator's .env). When OFF (default), nothing is queued and anything still queued is discarded, not sent.">
               <input type="checkbox" checked={rlUploadConsent}
                 disabled={rlUploadSaving}
                 onchange={() => void toggleRlUploadConsent()} />
-              <strong>Upload anonymized retrieval data to improve the global model</strong>
+              <strong>Upload retrieval data to improve the global model</strong>
               <small>
-                OFF (default): no upload. ON: events also publish to
-                <code>~/.vibecoded/telemetry.db</code> and ship to the hub under
-                <code>consent.rl_data</code>. Query text is omitted from the upload payload.
+                OFF (default): no upload. ON: search embeddings, the titles and scores of the
+                knowledge-graph entries found, which titles the reply cited and the project
+                name are uploaded with a hashed machine ID and your OS / Python / VCO
+                versions — when telemetry is also on (<code>VCT_TELEMETRY=true</code>).
+                Query and answer text are never uploaded.
               </small>
             </label>
           </div>

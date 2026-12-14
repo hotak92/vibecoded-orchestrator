@@ -23,7 +23,9 @@ Public entry points:
     collect_hardware()                — opt-in: CPU/RAM/GPU profile
 
     prompt_consent_if_needed()        — first-launch consent flow
-    upload_pending(endpoint)          — batch upload (call from hook)
+    upload_pending(endpoint)          — upload one batch
+    python -m VCThelpers.telemetry    — one-shot upload of the whole queue
+                                        (the Stop hook session-stop-telemetry-upload)
 
     TelemetryEvent                    — event schema
     TelemetryQueue                    — local SQLite queue

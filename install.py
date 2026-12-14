@@ -20264,14 +20264,18 @@ def _telemetry_consent(args: argparse.Namespace) -> bool:
         return False
 
     print()
-    print("  Anonymous telemetry")
-    print("  -------------------")
-    print("  Help us improve the orchestrator by sharing anonymous usage data?")
-    print("  All paths/emails/tokens are scrubbed before upload (see")
-    print("  VCThelpers/telemetry/collector.py::_scrub_pii). Default: No.")
+    print("  Telemetry")
+    print("  ---------")
+    print("  Help improve the orchestrator by uploading usage data? This is the")
+    print("  master switch (VCT_TELEMETRY in .env); each kind of data is also")
+    print("  opt-in on its own (today: retrieval training data, via the")
+    print("  launcher's upload toggle). An upload carries a hashed machine ID,")
+    print("  OS / Python / orchestrator versions and, for retrieval data,")
+    print("  embeddings and knowledge-graph titles - never query or answer")
+    print("  text. Details: docs/TELEMETRY.md. Default: No.")
     print()
     try:
-        ans = input("  Enable anonymous telemetry? [y/N]: ").strip().lower()
+        ans = input("  Enable telemetry uploads? [y/N]: ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         ans = ""
     return ans in ("y", "yes")
