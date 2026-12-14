@@ -266,7 +266,10 @@ mod tests {
                 }
             }
         }
-        assert!(missing.is_empty(), "bundled settings with no reader and no home: {missing:?}");
+        assert!(
+            missing.is_empty(),
+            "bundled settings with no reader and no home: {missing:?}"
+        );
     }
 
     /// And the table names nothing the manifests do not declare (a stale row
@@ -280,10 +283,17 @@ mod tests {
                 "{m}/{k} is in the binding table but no bundled manifest declares it"
             );
         }
-        let mut keys: Vec<(&str, &str)> = BUNDLED_SETTING_BINDINGS.iter().map(|(m, k, _)| (*m, *k)).collect();
+        let mut keys: Vec<(&str, &str)> = BUNDLED_SETTING_BINDINGS
+            .iter()
+            .map(|(m, k, _)| (*m, *k))
+            .collect();
         keys.sort();
         keys.dedup();
-        assert_eq!(keys.len(), BUNDLED_SETTING_BINDINGS.len(), "one row per setting");
+        assert_eq!(
+            keys.len(),
+            BUNDLED_SETTING_BINDINGS.len(),
+            "one row per setting"
+        );
     }
 
     /// The service endpoints the Services page shows and moves — Weaviate's
@@ -293,9 +303,17 @@ mod tests {
     /// editor" while the page can change it.
     #[test]
     fn service_endpoint_settings_link_to_the_services_page() {
-        for (m, k) in [("vct-kg", "WEAVIATE_URL"), ("vct-code-embedding", "CODE_EMBED_PORT")] {
+        for (m, k) in [
+            ("vct-kg", "WEAVIATE_URL"),
+            ("vct-code-embedding", "CODE_EMBED_PORT"),
+        ] {
             match bundled_binding(m, k).expect("a row") {
-                SettingBinding::Elsewhere { home, editor_route, editor_label, .. } => {
+                SettingBinding::Elsewhere {
+                    home,
+                    editor_route,
+                    editor_label,
+                    ..
+                } => {
                     assert_eq!(editor_route, Some("/services"), "{m}/{k}");
                     assert_eq!(editor_label, Some("Open Services"), "{m}/{k}");
                     assert!(home.contains("Services page"), "{m}/{k}: {home}");
@@ -313,9 +331,18 @@ mod tests {
         for (m, k, b) in BUNDLED_SETTING_BINDINGS {
             match b {
                 SettingBinding::Stored { reader } => assert!(!reader.trim().is_empty(), "{m}/{k}"),
-                SettingBinding::Elsewhere { home, editor_route, editor_label, .. } => {
+                SettingBinding::Elsewhere {
+                    home,
+                    editor_route,
+                    editor_label,
+                    ..
+                } => {
                     assert!(!home.trim().is_empty(), "{m}/{k}");
-                    assert_eq!(editor_route.is_some(), editor_label.is_some(), "{m}/{k}: route and label go together");
+                    assert_eq!(
+                        editor_route.is_some(),
+                        editor_label.is_some(),
+                        "{m}/{k}: route and label go together"
+                    );
                 }
             }
         }

@@ -38,11 +38,14 @@ fn load_fixture() -> Fixture {
     // shared fixture path.
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir
-        .parent()                          // <repo>/launcher
-        .and_then(|p| p.parent())          // <repo>
+        .parent() // <repo>/launcher
+        .and_then(|p| p.parent()) // <repo>
         .expect("CARGO_MANIFEST_DIR doesn't have two parents — unexpected build layout");
 
-    let fixture_path = repo_root.join("tests").join("fixtures").join("project_naming.json");
+    let fixture_path = repo_root
+        .join("tests")
+        .join("fixtures")
+        .join("project_naming.json");
     assert!(
         fixture_path.exists(),
         "Parity fixture missing: {} — this file is shared with \
@@ -168,10 +171,7 @@ fn fixture_pins_known_collision_cases() {
 /// public API, not just "some error".
 #[test]
 fn rust_error_variants_match_documented_api() {
-    assert_eq!(
-        canonical_class_prefix(""),
-        Err(CanonicalPrefixError::Empty)
-    );
+    assert_eq!(canonical_class_prefix(""), Err(CanonicalPrefixError::Empty));
     assert_eq!(
         canonical_class_prefix("   "),
         Err(CanonicalPrefixError::Empty)

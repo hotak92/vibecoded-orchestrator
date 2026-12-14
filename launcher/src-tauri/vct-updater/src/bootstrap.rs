@@ -131,8 +131,11 @@ pub fn decide(
             let Some(expected) = inputs.expected_engine_sha256.as_deref() else {
                 // No integrity anchor for the download → cannot trust it.
                 // Fall through to the on-disk fallback below.
-                return fallback_or_refuse(inputs, on_disk_engine,
-                    "downloaded engine present but no expected sha256 to verify it against");
+                return fallback_or_refuse(
+                    inputs,
+                    on_disk_engine,
+                    "downloaded engine present but no expected sha256 to verify it against",
+                );
             };
             match signature::verify_artifact(staged, expected, None, None) {
                 Ok(outcome) if outcome.may_exec() => (
@@ -310,7 +313,12 @@ mod tests {
         let staged = write_file(td.path(), "vct-updater-staged", b"abc");
         let decision = decide(&inputs, Some(&staged), None);
         match decision {
-            BootstrapDecision::Spawn { source, plan, trust, .. } => {
+            BootstrapDecision::Spawn {
+                source,
+                plan,
+                trust,
+                ..
+            } => {
                 assert!(matches!(source, EngineSource::StagedDownload(_)));
                 assert!(trust.may_exec());
                 // The plan declares the full inverted step set.

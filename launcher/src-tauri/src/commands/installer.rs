@@ -564,15 +564,7 @@ pub async fn detect_system() -> Result<SystemDetection, String> {
     // nvidia/amd scalar probes — it returns ALL GPUs (NVIDIA + AMD +
     // Intel/iGPU via lspci), which we then run through `select_gpu_device`
     // to pick the most-capable usable discrete card.
-    let (
-        gpus,
-        podman_ver,
-        docker_ver,
-        python_result,
-        claude,
-        git,
-        node,
-    ) = tokio::join!(
+    let (gpus, podman_ver, docker_ver, python_result, claude, git, node) = tokio::join!(
         enumerate_gpus(),
         detect_runtime_version("podman"),
         detect_runtime_version("docker"),
@@ -598,8 +590,7 @@ pub async fn detect_system() -> Result<SystemDetection, String> {
         .ok()
         .map(|v| v.trim().to_ascii_lowercase())
         .filter(|v| v == "nvidia" || v == "amd");
-    let chosen =
-        crate::commands::gpu_policy::select_gpu_device(&gpus, vendor_pref.as_deref());
+    let chosen = crate::commands::gpu_policy::select_gpu_device(&gpus, vendor_pref.as_deref());
 
     // `has_nvidia_gpu` / `gpu_name` keep their historical meaning ("an
     // NVIDIA card is present" / "first NVIDIA name") for backward compat
@@ -613,15 +604,23 @@ pub async fn detect_system() -> Result<SystemDetection, String> {
         .unwrap_or_default();
 
     let (vram_gb, gpu_vendor, chosen_gpu_name) = match &chosen {
-        Some(c) if c.vendor == "nvidia" => {
-            (c.vram_gb.round() as u64, Some("NVIDIA".to_string()), c.name.clone())
-        }
-        Some(c) if c.vendor == "amd" => {
-            (c.vram_gb.round() as u64, Some("AMD".to_string()), c.name.clone())
-        }
+        Some(c) if c.vendor == "nvidia" => (
+            c.vram_gb.round() as u64,
+            Some("NVIDIA".to_string()),
+            c.name.clone(),
+        ),
+        Some(c) if c.vendor == "amd" => (
+            c.vram_gb.round() as u64,
+            Some("AMD".to_string()),
+            c.name.clone(),
+        ),
         Some(c) => {
             // "unknown"-vendor kept-on-uncertainty — surface it generically.
-            (c.vram_gb.round() as u64, Some(c.vendor.to_uppercase()), c.name.clone())
+            (
+                c.vram_gb.round() as u64,
+                Some(c.vendor.to_uppercase()),
+                c.name.clone(),
+            )
         }
         None => (0, None, String::new()),
     };
@@ -660,7 +659,11 @@ pub async fn detect_system() -> Result<SystemDetection, String> {
 /// Takes an owned String so callers can compose URLs via format! without
 /// having to keep the formatted string alive themselves.
 async fn probe_http(url: String) -> Option<String> {
-    let client = vct_launcher_core::services::loopback_http::client_for(&url, std::time::Duration::from_secs(2)).ok()?;
+    let client = vct_launcher_core::services::loopback_http::client_for(
+        &url,
+        std::time::Duration::from_secs(2),
+    )
+    .ok()?;
     match client.get(&url).send().await {
         Ok(resp) if vct_launcher_core::services::probe_http::answered(resp.status()) => Some(url),
         _ => None,
@@ -700,7 +703,11 @@ fn detect_probe_urls() -> (String, String, String) {
     use vct_launcher_core::services::service_endpoints::{machine_row_from_disk, CoreService};
     use vct_launcher_core::services::service_status::health_url;
     let url = |s: CoreService| health_url(s, machine_row_from_disk(s).as_ref());
-    (url(CoreService::Weaviate), url(CoreService::LocalModels), url(CoreService::CodeEmbed))
+    (
+        url(CoreService::Weaviate),
+        url(CoreService::LocalModels),
+        url(CoreService::CodeEmbed),
+    )
 }
 
 #[command]
@@ -712,8 +719,7 @@ pub async fn detect_existing_services() -> Result<ServicesStatus, String> {
 
     // Run probes concurrently — total wall time is capped at the 2s timeout
     // of the slowest probe, not 6s sequentially.
-    let (weaviate_url, ollama_url, code_embed_url) =
-        tokio::join!(weaviate, ollama, code_embed);
+    let (weaviate_url, ollama_url, code_embed_url) = tokio::join!(weaviate, ollama, code_embed);
 
     let count = [&weaviate_url, &ollama_url, &code_embed_url]
         .iter()
@@ -816,11 +822,12 @@ pub async fn get_installed_version(path: String) -> Result<String, String> {
         return Err("Not a git repository".to_string());
     }
 
-    let tag_output =
-        run_git_raw(&p, &["describe", "--tags", "--abbrev=0"]).await?;
+    let tag_output = run_git_raw(&p, &["describe", "--tags", "--abbrev=0"]).await?;
 
     if tag_output.status.success() {
-        let tag = String::from_utf8_lossy(&tag_output.stdout).trim().to_string();
+        let tag = String::from_utf8_lossy(&tag_output.stdout)
+            .trim()
+            .to_string();
         if !tag.is_empty() {
             return Ok(tag);
         }
@@ -829,7 +836,9 @@ pub async fn get_installed_version(path: String) -> Result<String, String> {
     let hash_output = run_git_raw(&p, &["rev-parse", "--short", "HEAD"]).await?;
 
     if hash_output.status.success() {
-        return Ok(String::from_utf8_lossy(&hash_output.stdout).trim().to_string());
+        return Ok(String::from_utf8_lossy(&hash_output.stdout)
+            .trim()
+            .to_string());
     }
 
     Err("Could not determine version".to_string())
@@ -1108,9 +1117,7 @@ pub async fn check_for_updates(path: String) -> Result<UpdateStatus, String> {
             );
             match run_git_raw(&p, &["rev-list", "--count", revlist_spec.as_str()]).await {
                 Ok(revlist) if revlist.status.success() => {
-                    let raw = String::from_utf8_lossy(&revlist.stdout)
-                        .trim()
-                        .to_string();
+                    let raw = String::from_utf8_lossy(&revlist.stdout).trim().to_string();
                     match raw.parse::<u32>() {
                         Ok(n) => {
                             remote_ahead = n > 0;
@@ -1136,9 +1143,7 @@ pub async fn check_for_updates(path: String) -> Result<UpdateStatus, String> {
                     }
                 }
                 Ok(revlist) => {
-                    let stderr = String::from_utf8_lossy(&revlist.stderr)
-                        .trim()
-                        .to_string();
+                    let stderr = String::from_utf8_lossy(&revlist.stderr).trim().to_string();
                     tracing::warn!(
                         "[vct] check_for_updates: rev-list exited non-zero at {} ({})",
                         p.display(),
@@ -1600,7 +1605,9 @@ pub(crate) fn walk_for_install_markers() -> Option<PathBuf> {
 /// resolver maintains, so a binary launched outside its clone still finds
 /// the root launcher.db named (I-04).
 pub(crate) fn walk_for_orchestrator_root() -> Option<PathBuf> {
-    install_root::resolve_current_exe_without_db().ok().map(|r| r.path)
+    install_root::resolve_current_exe_without_db()
+        .ok()
+        .map(|r| r.path)
 }
 
 /// Structural marker predicate (`vct-module.json` OR `install.py` +
@@ -1644,8 +1651,8 @@ pub(crate) fn snapshot_from_system(s: &SystemDetection) -> HardwareSnapshot {
     // query_amd_gpu_present() so a host with BOTH NVIDIA + AMD detected
     // still records the AMD presence (decide_gpu_mode picks the right
     // mode via the precedence rules).
-    let has_amd_gpu = s.gpu_vendor.as_deref() == Some("AMD")
-        || crate::commands::gpu::query_amd_gpu_present();
+    let has_amd_gpu =
+        s.gpu_vendor.as_deref() == Some("AMD") || crate::commands::gpu::query_amd_gpu_present();
     // v0.2.9 (Bug K) + v0.2.20: map raw detection → GpuMode via the VRAM
     // threshold. No user override at the snapshot layer — the override
     // only applies at the install.py CLI surface (--gpu / --cpu-only).
@@ -1752,7 +1759,9 @@ fn snapshot_changed_fields(a: &HardwareSnapshot, b: &HardwareSnapshot) -> Vec<St
 /// Read the persisted hardware snapshot, if any. Soft-fails parse errors
 /// (returns `Ok(None)`) so a corrupted row can be overwritten by the
 /// next `redetect_hardware` call rather than wedging the Preferences UI.
-pub(crate) fn read_persisted_hardware_snapshot(db: &Db) -> Result<Option<HardwareSnapshot>, String> {
+pub(crate) fn read_persisted_hardware_snapshot(
+    db: &Db,
+) -> Result<Option<HardwareSnapshot>, String> {
     let raw = match db.app_state_get(APP_STATE_KEY_HARDWARE_SNAPSHOT)? {
         Some(s) if !s.is_empty() => s,
         _ => return Ok(None),
@@ -1770,8 +1779,8 @@ pub(crate) fn read_persisted_hardware_snapshot(db: &Db) -> Result<Option<Hardwar
 }
 
 fn write_persisted_hardware_snapshot(db: &Db, snap: &HardwareSnapshot) -> Result<(), String> {
-    let json = serde_json::to_string(snap)
-        .map_err(|e| format!("serialize hardware snapshot: {}", e))?;
+    let json =
+        serde_json::to_string(snap).map_err(|e| format!("serialize hardware snapshot: {}", e))?;
     db.app_state_set(APP_STATE_KEY_HARDWARE_SNAPSHOT, &json)
 }
 
@@ -1962,9 +1971,7 @@ pub(crate) fn clear_hardware_redetect_pending(db: &Db) {
 /// Spawning is done via `tauri::async_runtime::spawn` so the boot setup
 /// path doesn't block on detection. The flag is cleared SYNCHRONOUSLY
 /// before the spawn so a fast restart-during-restart doesn't double-fire.
-pub fn consume_pending_hardware_redetect_if_set<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-) {
+pub fn consume_pending_hardware_redetect_if_set<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     let Some(db) = app.try_state::<Db>() else {
         return;
     };
@@ -1984,9 +1991,7 @@ pub fn consume_pending_hardware_redetect_if_set<R: tauri::Runtime>(
         match redetect_hardware_with_probe(db.inner(), detect_system).await {
             Ok(diff) => {
                 if diff.changed_fields.is_empty() {
-                    tracing::info!(
-                        "[vct] post-update hardware redetect: snapshot unchanged"
-                    );
+                    tracing::info!("[vct] post-update hardware redetect: snapshot unchanged");
                 } else {
                     tracing::info!(
                         "[vct] post-update hardware redetect: {} field(s) changed: {:?}",
@@ -2037,9 +2042,7 @@ pub async fn apply_hardware_reconfig(
     let install_path_str = db
         .app_state_get(APP_STATE_KEY_INSTALL_PATH)?
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            "No known install — run the install wizard first.".to_string()
-        })?;
+        .ok_or_else(|| "No known install — run the install wizard first.".to_string())?;
     if !check_install_status(install_path_str.clone()) {
         return Err(format!(
             "Cached install path is no longer a valid VCO install: {}. \
@@ -2193,10 +2196,11 @@ pub async fn apply_hardware_reconfig(
 
     if success {
         let now = chrono::Utc::now().to_rfc3339();
-        if let Err(e) =
-            db.app_state_set(APP_STATE_KEY_HARDWARE_LAST_RECONFIGURED, &now)
-        {
-            tracing::error!("[vct] failed to persist hardware_last_reconfigured_at: {}", e);
+        if let Err(e) = db.app_state_set(APP_STATE_KEY_HARDWARE_LAST_RECONFIGURED, &now) {
+            tracing::error!(
+                "[vct] failed to persist hardware_last_reconfigured_at: {}",
+                e
+            );
         }
     }
 
@@ -2223,9 +2227,7 @@ pub async fn apply_hardware_reconfig(
 /// itself is `!Clone` — it wraps a `Mutex<Connection>`).
 ///
 /// Soft-fails every error path so a detection hiccup never affects boot.
-pub fn seed_initial_hardware_snapshot_if_missing<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-) {
+pub fn seed_initial_hardware_snapshot_if_missing<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     // Synchronous fast-path: skip the spawn entirely when the row is
     // already populated.
     if let Some(db) = app.try_state::<Db>() {
@@ -2362,13 +2364,14 @@ async fn detect_existing_volumes() -> (Vec<ExistingVolume>, Option<String>) {
 
 /// [`detect_existing_volumes`] with the install root (where
 /// `state/install/runtime.txt` lives) passed in — tests use a temp dir.
-async fn detect_existing_volumes_at(install_root: Option<&Path>) -> (Vec<ExistingVolume>, Option<String>) {
+async fn detect_existing_volumes_at(
+    install_root: Option<&Path>,
+) -> (Vec<ExistingVolume>, Option<String>) {
     match super::storage_ux::existing_volumes_on_storage_runtime_at(install_root, "adopt").await {
         Ok(found) => (found, None),
         Err(refusal) => (Vec::new(), Some(refusal)),
     }
 }
-
 
 /// v0.2.77 (Part 7c task 3): delegates to the shared
 /// `vct_launcher_core::paths::which_on_path` (one home). Behaviour upgrade
@@ -2399,7 +2402,10 @@ fn existing_collections_probe_url() -> String {
 /// not reachable.
 async fn detect_existing_collections() -> Vec<String> {
     let url = existing_collections_probe_url();
-    let client = match vct_launcher_core::services::loopback_http::client_for(&url, std::time::Duration::from_secs(2)) {
+    let client = match vct_launcher_core::services::loopback_http::client_for(
+        &url,
+        std::time::Duration::from_secs(2),
+    ) {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
@@ -2461,9 +2467,7 @@ fn list_user_paths_under(path: &Path, cap: usize) -> Vec<String> {
 /// check). Fully read-only — never mutates Weaviate, container
 /// state, or files at `install_path`.
 #[command]
-pub async fn preflight_install_safety_check(
-    install_path: String,
-) -> Result<SafetyReport, String> {
+pub async fn preflight_install_safety_check(install_path: String) -> Result<SafetyReport, String> {
     let target = PathBuf::from(&install_path);
 
     // 1. What orchestrator files are at the target? (will_overwrite from
@@ -2535,7 +2539,10 @@ pub async fn preflight_install_safety_check(
                     .to_string(),
             );
         } else {
-            risks.push(format!("Will overwrite orchestrator-managed path: {}", path));
+            risks.push(format!(
+                "Will overwrite orchestrator-managed path: {}",
+                path
+            ));
         }
     }
     if let Some(refusal) = volume_refusal {
@@ -2685,7 +2692,13 @@ pub async fn install_orchestrator(
     // Auto-create the install directory tree if it doesn't exist.
     tokio::fs::create_dir_all(&install_path)
         .await
-        .map_err(|e| format!("Cannot create install directory {}: {}", install_path.display(), e))?;
+        .map_err(|e| {
+            format!(
+                "Cannot create install directory {}: {}",
+                install_path.display(),
+                e
+            )
+        })?;
 
     // Stage 2: Copy orchestrator-managed paths.
     //
@@ -2703,36 +2716,40 @@ pub async fn install_orchestrator(
     let target_clone = install_path.clone();
     let source_clone = source.clone();
     let strategy_for_copy = effective_conflict.clone();
-    let conflict_report = tokio::task::spawn_blocking(move || -> Result<Option<ConflictApplyReport>, String> {
-        if let Some(c) = strategy_for_copy {
-            if classify_install_target(&target_clone) == InstallMode::Adopt {
-                let preserve = c
-                    .preserve_paths
-                    .clone()
-                    .unwrap_or_else(|| {
-                        DEFAULT_PRESERVE_LIST.iter().map(|s| s.to_string()).collect()
+    let conflict_report =
+        tokio::task::spawn_blocking(move || -> Result<Option<ConflictApplyReport>, String> {
+            if let Some(c) = strategy_for_copy {
+                if classify_install_target(&target_clone) == InstallMode::Adopt {
+                    let preserve = c.preserve_paths.clone().unwrap_or_else(|| {
+                        DEFAULT_PRESERVE_LIST
+                            .iter()
+                            .map(|s| s.to_string())
+                            .collect()
                     });
-                let report = apply_conflict_strategy(
-                    &source_clone,
-                    &target_clone,
-                    c.strategy,
-                    &preserve,
-                )?;
-                return Ok(Some(report));
+                    let report = apply_conflict_strategy(
+                        &source_clone,
+                        &target_clone,
+                        c.strategy,
+                        &preserve,
+                    )?;
+                    return Ok(Some(report));
+                }
             }
-        }
-        // Plain copy path (no conflict OR target became fresh).
-        copy_orchestrator_to_sync(&source_clone, &target_clone)?;
-        Ok(None)
-    })
-    .await
-    .map_err(|e| format!("copy task panicked: {}", e))?;
+            // Plain copy path (no conflict OR target became fresh).
+            copy_orchestrator_to_sync(&source_clone, &target_clone)?;
+            Ok(None)
+        })
+        .await
+        .map_err(|e| format!("copy task panicked: {}", e))?;
     let conflict_report = conflict_report?;
 
     // Emit a structured event in the install log so the conflict-resolve
     // step is auditable. Best-effort; never fails the install.
     if let Some(ref report) = conflict_report {
-        let log_path = install_path.join("state").join("logs").join("install.jsonl");
+        let log_path = install_path
+            .join("state")
+            .join("logs")
+            .join("install.jsonl");
         let _ = append_install_log_event(
             &log_path,
             "conflict-resolve",
@@ -2787,7 +2804,9 @@ pub async fn install_orchestrator(
     }
     // v0.2.97 (lane Y): the wizard's per-service endpoint answers (owner
     // ruling Q1) — install.py's `--service SVC=CHOICE` flags.
-    install_args.extend(service_choice_args(config.service_choices.as_deref().unwrap_or(&[]))?);
+    install_args.extend(service_choice_args(
+        config.service_choices.as_deref().unwrap_or(&[]),
+    )?);
 
     let python_cmd = &system.python_cmd;
     // v0.2.95 phase 3 (WP-3): the ONE home (see `install_py_command`).
@@ -2823,7 +2842,12 @@ pub async fn install_orchestrator(
     let stderr = String::from_utf8_lossy(&install_output.stderr);
 
     if !install_output.status.success() {
-        emit_progress(&window, "error", &format!("Installation failed: {}", stderr), 0.0);
+        emit_progress(
+            &window,
+            "error",
+            &format!("Installation failed: {}", stderr),
+            0.0,
+        );
         return Err(format!(
             "install.py failed (exit {}):\n{}\n{}",
             install_output.status, stdout, stderr
@@ -2844,7 +2868,12 @@ pub async fn install_orchestrator(
     // Soft-fail by design: install completion must not depend on MCP
     // registration succeeding. install.py's own post-step (Python-side
     // fallback) backstops this anyway.
-    emit_progress(&window, "register", "Registering MCP servers in ~/.claude.json...", 92.0);
+    emit_progress(
+        &window,
+        "register",
+        "Registering MCP servers in ~/.claude.json...",
+        92.0,
+    );
     let install_root_path = std::path::PathBuf::from(&config.install_path);
     // v0.2.97: the machine rows (`machine_service_ports`, gRPC included),
     // re-read now that install.py has run.
@@ -2911,14 +2940,22 @@ pub async fn install_orchestrator(
         return Err("Installation completed but verification failed".to_string());
     }
 
-    emit_progress(&window, "done", "Orchestrator installed successfully!", 100.0);
+    emit_progress(
+        &window,
+        "done",
+        "Orchestrator installed successfully!",
+        100.0,
+    );
 
     // Bug A (v0.2.5): persist the chosen install path so the launcher
     // can find it again on next boot regardless of where it was placed.
     // Soft-fail: a DB hiccup must not block install completion.
     if let Some(db) = window.app_handle().try_state::<Db>() {
         if let Err(e) = db.app_state_set(APP_STATE_KEY_INSTALL_PATH, &config.install_path) {
-            tracing::error!("[vct] install_orchestrator: failed to persist install_path: {}", e);
+            tracing::error!(
+                "[vct] install_orchestrator: failed to persist install_path: {}",
+                e
+            );
         }
     }
 
@@ -3028,7 +3065,10 @@ fn valid_adopt_url(url: &str) -> bool {
     if url.is_empty() || url.len() > 512 {
         return false;
     }
-    if url.chars().any(|c: char| c.is_whitespace() || c.is_control()) {
+    if url
+        .chars()
+        .any(|c: char| c.is_whitespace() || c.is_control())
+    {
         return false;
     }
     // parse_url: scheme://authority[/path]; the scheme is case-insensitive.
@@ -3096,10 +3136,11 @@ fn parse_service_choice(choice: &str) -> Result<(&str, &str, Option<&str>), Stri
         None => return Err(bad("expected <weaviate|local_models|code_embed>=<choice>")),
     };
     // `ollama` (the pre-v0.2.111 key) is an input alias; the parse names the current key.
-    let service = match vct_launcher_core::services::service_endpoints::CoreService::from_input(service) {
-        Some(s) => s.name(),
-        None => return Err(bad("expected <weaviate|local_models|code_embed>=<choice>")),
-    };
+    let service =
+        match vct_launcher_core::services::service_endpoints::CoreService::from_input(service) {
+            Some(s) => s.name(),
+            None => return Err(bad("expected <weaviate|local_models|code_embed>=<choice>")),
+        };
     let kind = if let Some(name) = rest.strip_prefix("adopt:container:") {
         if name.is_empty() {
             return Err(bad("adopt:container: needs a container name"));
@@ -3121,7 +3162,9 @@ fn parse_service_choice(choice: &str) -> Result<(&str, &str, Option<&str>), Stri
     {
         "vco"
     } else {
-        return Err(bad("choice must be adopt:container:<name>, adopt:url:<url> or vco[:<port>]"));
+        return Err(bad(
+            "choice must be adopt:container:<name>, adopt:url:<url> or vco[:<port>]",
+        ));
     };
     if service == "code_embed" && kind != "vco" {
         return Err(bad("code-embed is always VCO's own (use vco[:<port>])"));
@@ -3226,7 +3269,12 @@ async fn run_install_orchestrator_lightweight(
         ));
     }
 
-    emit_progress(&window, "lightweight", "Running install.py --lightweight...", 20.0);
+    emit_progress(
+        &window,
+        "lightweight",
+        "Running install.py --lightweight...",
+        20.0,
+    );
 
     let argv = build_lightweight_install_argv(
         config.use_gpu,
@@ -3273,9 +3321,7 @@ async fn run_install_orchestrator_lightweight(
     emit_progress(&window, "verify", "Verifying installation...", 90.0);
     let installed = check_install_status(install_path.to_string_lossy().to_string());
     if !installed {
-        return Err(
-            "Lightweight reinstall completed but verification failed".to_string(),
-        );
+        return Err("Lightweight reinstall completed but verification failed".to_string());
     }
 
     // PR-23 follow-up (v0.2.12): re-register MCPs on lightweight reinstall too.
@@ -3668,11 +3714,7 @@ pub(crate) fn pre_pull_rename_vct_hub_binary(install_path: &Path) -> Option<Path
     // be dead by next boot since we restart at the end of the update
     // (`update_run::run_update`, phase 13).
     let pid = std::process::id();
-    let backup_name = format!(
-        "{}.old-{}",
-        hub_canon.file_name()?.to_string_lossy(),
-        pid,
-    );
+    let backup_name = format!("{}.old-{}", hub_canon.file_name()?.to_string_lossy(), pid,);
     let backup_path = hub_canon.parent()?.join(backup_name);
 
     match std::fs::rename(&hub_canon, &backup_path) {
@@ -3993,7 +4035,10 @@ fn poll_hub_health(root: &Path, window: std::time::Duration) -> bool {
         let port = vct_launcher_core::services::hub_port::read_hub_port_file_in(root)
             .unwrap_or_else(|_| vct_launcher_core::services::hub_port::resolve_hub_port());
         if vct_launcher_core::services::hub_health::probe(port) {
-            tracing::info!("[vct] update: vct-hub /api/v1/health OK on 127.0.0.1:{}", port);
+            tracing::info!(
+                "[vct] update: vct-hub /api/v1/health OK on 127.0.0.1:{}",
+                port
+            );
             return true;
         }
         if std::time::Instant::now() >= deadline {
@@ -4122,7 +4167,11 @@ pub(crate) fn classify_install_phase_exit(
     if success {
         return None;
     }
-    let tail_source = if stderr.trim().is_empty() { stdout } else { stderr };
+    let tail_source = if stderr.trim().is_empty() {
+        stdout
+    } else {
+        stderr
+    };
     Some(InstallPhaseFailure {
         exit_code,
         last_step: last_install_step_marker(stdout, stderr),
@@ -4140,7 +4189,9 @@ fn last_install_step_marker(stdout: &str, stderr: &str) -> Option<String> {
             let rest = &text[i + 1..];
             let Some(end) = rest.find(']') else { continue };
             let inner = &rest[..end];
-            let Some((a, b)) = inner.split_once('/') else { continue };
+            let Some((a, b)) = inner.split_once('/') else {
+                continue;
+            };
             if !a.is_empty()
                 && !b.is_empty()
                 && a.bytes().all(|c| c.is_ascii_digit())
@@ -4275,7 +4326,15 @@ pub(crate) fn record_install_spawn_failure(
     surface: &str,
     spawn_error: &str,
 ) -> bool {
-    handle_install_phase_exit(vco_lib_root, install_path, surface, false, None, "", spawn_error)
+    handle_install_phase_exit(
+        vco_lib_root,
+        install_path,
+        surface,
+        false,
+        None,
+        "",
+        spawn_error,
+    )
 }
 
 /// A successful install.py run settles any prior failure row (no-op when
@@ -4319,16 +4378,14 @@ fn settle_update_install_phase_failed_row(vco_lib_root: &Path, install_path: &Pa
 // — the three surfaces that called it (merge / rebase / resume) now reach it
 // through `update_pipeline::stop_hub_and_rename_binaries_aside`, the one home
 // for the hub stop + both pre-pull renames.
-use crate::services::binary_freshness::RevertOutcome;
-use crate::commands::update_run::{UpdateKind, UpdateOutcome};
 use crate::commands::update_pipeline::UpdatePipelineError;
-
+use crate::commands::update_run::{UpdateKind, UpdateOutcome};
+use crate::services::binary_freshness::RevertOutcome;
 
 // v0.2.45 V45-B's binary-refresh wait (a 5-minute poll that re-ran
 // `git pull --ff-only` behind install.py's back every 15 s) is gone since
 // v0.2.100 (WP-03b, L2-F11): the update pipeline reads the dist sidecars ONCE
 // and decides with the version SSOT — `update_run::decide_binary_refresh`.
-
 
 /// v0.2.60: RAII guard that closes the launcher's managed `launcher.db`
 /// connection for the `install.py --update` window and reopens it on drop.
@@ -4373,9 +4430,7 @@ impl<R: Runtime> DbUpdateClosedGuard<R> {
                 );
             }
         } else {
-            tracing::info!(
-                "[vct] run_orchestrator_update: no managed Db state — nothing to close"
-            );
+            tracing::info!("[vct] run_orchestrator_update: no managed Db state — nothing to close");
         }
         Self { app, armed: true }
     }
@@ -4414,7 +4469,6 @@ impl<R: Runtime> Drop for DbUpdateClosedGuard<R> {
         self.reopen();
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // v0.2.23 (B4 / D19): divergence-recovery commands.
@@ -4520,11 +4574,8 @@ pub(crate) async fn collect_diverged_files(repo: &Path, branch: &str) -> Diverge
     // Find the merge-base. If this fails (e.g. unrelated histories,
     // which shouldn't happen for any real VCO clone), fall back to the
     // pre-v0.2.27 behaviour rather than blocking the modal.
-    let merge_base = match run_git_raw(repo, &["merge-base", "HEAD", upstream_ref.as_str()]).await
-    {
-        Ok(o) if o.status.success() => {
-            String::from_utf8_lossy(&o.stdout).trim().to_string()
-        }
+    let merge_base = match run_git_raw(repo, &["merge-base", "HEAD", upstream_ref.as_str()]).await {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
         _ => {
             // Fall through to the legacy single-list behaviour. Less
             // accurate but still informative.
@@ -4634,7 +4685,6 @@ pub(crate) async fn collect_conflicted_files(repo: &Path) -> Vec<String> {
         .collect()
 }
 
-
 /// The `orchestrator_update_conflict` payload the conflict modal renders
 /// (`event`, `operation`, `branch`, `conflicted_files`, `git_stderr`, plus the
 /// pipeline's `kind` + `message`). v0.2.100 (WP-03b): rendered by the ONE
@@ -4671,7 +4721,6 @@ fn autostash_pop_payload(branch: &str, conflicted: &[String], detail: &str) -> S
     .0
     .to_json()
 }
-
 
 // ---------------------------------------------------------------------------
 // v0.2.93 (field incident 2026-09-07) — stalled merge/rebase handling.
@@ -4742,15 +4791,14 @@ pub(crate) async fn refuse_if_merge_or_rebase_in_progress(
         "A {op} is already in progress in this clone (.git/{marker} present) — no new pull \
          was started. {next}",
         op = op,
-        marker = if op == "merge" { "MERGE_HEAD" } else { "rebase-merge" },
+        marker = if op == "merge" {
+            "MERGE_HEAD"
+        } else {
+            "rebase-merge"
+        },
         next = stalled_next_step(&conflicted),
     );
-    Some(conflict_payload(
-        op,
-        &branch,
-        &conflicted,
-        &explanation,
-    ))
+    Some(conflict_payload(op, &branch, &conflicted, &explanation))
 }
 
 /// The "what now" sentence for a stalled merge/rebase explanation. A stalled
@@ -4811,7 +4859,8 @@ pub(crate) async fn build_pending_conflict_payload(install_path: &Path) -> Resul
     if !install_path.join(".git").exists() {
         return Err("Not a git repository — no pending conflict to show".to_string());
     }
-    let live_op = crate::commands::git_user_editable_merge::merge_or_rebase_in_progress(install_path);
+    let live_op =
+        crate::commands::git_user_editable_merge::merge_or_rebase_in_progress(install_path);
     let sentinel = read_update_resume_sentinel(install_path);
     let conflicted = collect_conflicted_files(install_path).await;
 
@@ -4831,11 +4880,7 @@ pub(crate) async fn build_pending_conflict_payload(install_path: &Path) -> Resul
             conflicted.len(),
             s.written_at,
         );
-        return Ok(autostash_pop_payload(
-            &s.branch,
-            &conflicted,
-            &explanation,
-        ));
+        return Ok(autostash_pop_payload(&s.branch, &conflicted, &explanation));
     }
 
     let Some(op) = live_op else {
@@ -4909,7 +4954,11 @@ pub(crate) fn log_conflict_payload_return(
         operation,
         conflicted.len(),
         first,
-        if conflicted.len() > first.len() { ", …" } else { "" },
+        if conflicted.len() > first.len() {
+            ", …"
+        } else {
+            ""
+        },
         sentinel_written,
     );
 }
@@ -5044,7 +5093,8 @@ pub(crate) async fn handle_untracked_collisions_pre_pull(
             Ok(()) => tracing::info!(
                 "[vct] {}: auto-removed byte-identical untracked file {} \
                  (== incoming upstream blob) so the merge can take the tracked version",
-                operation, path,
+                operation,
+                path,
             ),
             Err(e) => {
                 // Could not remove → do NOT proceed as if resolved; the pull
@@ -5053,7 +5103,9 @@ pub(crate) async fn handle_untracked_collisions_pre_pull(
                 tracing::warn!(
                     "[vct] {}: failed to auto-remove byte-identical untracked {}: {} \
                      — surfacing modal instead of proceeding",
-                    operation, path, e,
+                    operation,
+                    path,
+                    e,
                 );
                 write_untracked_collision_deferral(
                     install_path,
@@ -5125,7 +5177,8 @@ fn write_untracked_collision_deferral(
     {
         tracing::warn!(
             "[vct] {}: could not emit untracked_collision_divergent deferral (non-fatal): {}",
-            operation, e,
+            operation,
+            e,
         );
     }
 }
@@ -5297,7 +5350,8 @@ pub(crate) async fn handle_untracked_overwrite_post_pull(
         if path.contains("..") || Path::new(&path).is_absolute() {
             tracing::warn!(
                 "[vct] {}: skipping suspicious collision path from stderr: {:?}",
-                operation, path
+                operation,
+                path
             );
             continue;
         }
@@ -5312,7 +5366,10 @@ pub(crate) async fn handle_untracked_overwrite_post_pull(
     // Classify each present path against the incoming upstream blob. The tip was
     // already fetched by the caller, so `theirs` resolves; if it can't, treat
     // every path as divergent (conservative — back up before delete).
-    let theirs = compute_theirs_sha(install_path, branch).await.ok().flatten();
+    let theirs = compute_theirs_sha(install_path, branch)
+        .await
+        .ok()
+        .flatten();
     let mut identical: Vec<String> = Vec::new();
     let mut divergent: Vec<String> = Vec::new();
     for path in present {
@@ -5606,16 +5663,13 @@ pub(crate) fn maybe_emit_pre_merge_deferrals(
     if actionable_count == 0 {
         return;
     }
-    if let Err(e) =
-        emit_orchestrator_user_modified_deferrals(install_path, outcomes, pull_branch)
-    {
+    if let Err(e) = emit_orchestrator_user_modified_deferrals(install_path, outcomes, pull_branch) {
         tracing::warn!(
             "[vct] pre_merge: deferral emission failed: {} — continuing (update succeeded)",
             e
         );
     }
 }
-
 
 /// What the post-pull HEAD-advance backstop established. Three outcomes, not
 /// two — see [`assert_head_reached_upstream`]'s `Err` arm for the third.
@@ -5737,7 +5791,10 @@ pub(crate) fn abort_update_restore_binaries_and_hub(
     // pop-conflict-after-success, …), which is exactly how `self_update.rs`
     // splits it too.
     let mut outcome = AbortRestoreOutcome::default();
-    for backup in [pre_pull_renamed, pre_pull_renamed_hub].into_iter().flatten() {
+    for backup in [pre_pull_renamed, pre_pull_renamed_hub]
+        .into_iter()
+        .flatten()
+    {
         if crate::services::binary_freshness::revert_and_record(install_path, backup)
             == RevertOutcome::ClobberAverted
         {
@@ -5757,7 +5814,6 @@ pub(crate) fn abort_update_restore_binaries_and_hub(
 pub(crate) struct AbortRestoreOutcome {
     pub(crate) clobber_averted: bool,
 }
-
 
 /// Abort an in-progress merge or rebase, restoring the working tree to
 /// the state it was in before the merge/rebase started. Best-effort:
@@ -5861,9 +5917,8 @@ pub(crate) async fn abort_merge_or_rebase_unclaimed(install_path: &Path) -> Resu
         }
     }
 
-    Err(last_err.unwrap_or_else(|| {
-        "No merge or rebase in progress, but abort was requested.".to_string()
-    }))
+    Err(last_err
+        .unwrap_or_else(|| "No merge or rebase in progress, but abort was requested.".to_string()))
 }
 
 // ---------------------------------------------------------------------------
@@ -5897,8 +5952,7 @@ pub(crate) async fn abort_merge_or_rebase_unclaimed(install_path: &Path) -> Resu
 /// Relative path to the resume sentinel from the install root. Stored
 /// under `.claude/state/` to keep the convention of one launcher-state
 /// folder per install (sibling of `launcher-restart-marker`, etc.).
-const UPDATE_RESUME_SENTINEL_REL: &str =
-    ".claude/state/orchestrator-update-resume-needed.json";
+const UPDATE_RESUME_SENTINEL_REL: &str = ".claude/state/orchestrator-update-resume-needed.json";
 
 /// On-disk shape of the resume sentinel. Versioned via the `schema`
 /// field so future readers can refuse / upgrade old layouts.
@@ -6057,11 +6111,7 @@ pub(crate) fn clear_update_resume_sentinel(install_path: &Path) {
 /// "comprehensive info for Claude" so the deferral can drive a
 /// session-start prompt that explains the state, the recovery, and the
 /// risk of leaving it unattended.
-fn write_update_resume_deferral(
-    install_path: &Path,
-    operation: &str,
-    branch: &str,
-) {
+fn write_update_resume_deferral(install_path: &Path, operation: &str, branch: &str) {
     let target = install_path.join(".claude/context/UPDATE_DEFERRED.md");
     let parent = match target.parent() {
         Some(p) => p,
@@ -6088,10 +6138,13 @@ fn write_update_resume_deferral(
     // design (the sentinel's whole point is "install.py never ran" → Python
     // cannot be assumed), so we take the flock directly. Best-effort (real flock
     // on POSIX, no-lock on Windows). Held until return.
-    let _deferral_lock =
-        vct_launcher_core::services::deferral_lock::lock_folder(install_path);
+    let _deferral_lock = vct_launcher_core::services::deferral_lock::lock_folder(install_path);
     let now = chrono::Utc::now().to_rfc3339();
-    let op_phrase = if operation == "rebase" { "rebase" } else { "merge" };
+    let op_phrase = if operation == "rebase" {
+        "rebase"
+    } else {
+        "merge"
+    };
     let install_root_display = install_path.display();
     // Format follows vco_lib/deferral_report.py::_render_entry exactly so
     // `DeferralReport.read()` round-trips it cleanly. The frontmatter is
@@ -6252,8 +6305,7 @@ pub(crate) fn clear_update_resume_deferral_if_solo(install_path: &Path) {
     // writer cannot add an entry between our read and our unlink (which would
     // make us delete a file that is no longer solo). Best-effort (real flock on
     // POSIX, no-lock on Windows). Held for the function's whole lifetime.
-    let _deferral_lock =
-        vct_launcher_core::services::deferral_lock::lock_folder(install_path);
+    let _deferral_lock = vct_launcher_core::services::deferral_lock::lock_folder(install_path);
     let target = install_path.join(".claude/context/UPDATE_DEFERRED.md");
     let Ok(content) = std::fs::read_to_string(&target) else {
         return;
@@ -6264,10 +6316,7 @@ pub(crate) fn clear_update_resume_deferral_if_solo(install_path: &Path) {
     let single_id = content
         .lines()
         .any(|l| l.trim() == "condition_ids: [update_resume_required]");
-    let section_count = content
-        .lines()
-        .filter(|l| l.starts_with("## "))
-        .count();
+    let section_count = content.lines().filter(|l| l.starts_with("## ")).count();
     // v0.2.76 (A2, acknowledged edge): the "solo" decision reads ONLY the .md
     // (single condition_id line + exactly one section), yet the Ok arm below
     // dual-unlinks the co-present UPDATE_DEFERRED.json too. A hand-edited .json
@@ -6346,7 +6395,6 @@ pub(crate) async fn detect_remaining_conflict_markers(repo: &Path) -> Vec<String
         .collect()
 }
 
-
 /// v0.2.78 ITEM #0 (F4) — decide whether a resume request is a benign no-op:
 /// the recorded conflict SHA is non-empty AND HEAD still equals it, i.e. the
 /// merge/rebase was aborted (nothing advanced), so there is nothing to resume.
@@ -6389,7 +6437,6 @@ pub(crate) fn classify_resume_noop(behind: u32) -> ResumeNoopKind {
         ResumeNoopKind::UpdateStillPending { behind }
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // v0.2.52 V52-A / V52-B — one-click conflict resolution from the modal.
@@ -6487,9 +6534,9 @@ pub(crate) async fn classify_one_click_state(install_path: &Path) -> OneClickSta
     // every hunk — and `git commit --no-edit` records the 2-parent merge
     // commit with no tree change. Only a rebase needs a differing index
     // (an empty replayed commit wants `rebase --skip`, which is not offered).
-    let in_merge = crate::commands::git_user_editable_merge::merge_or_rebase_in_progress(
-        install_path,
-    ) == Some("merge");
+    let in_merge =
+        crate::commands::git_user_editable_merge::merge_or_rebase_in_progress(install_path)
+            == Some("merge");
     match run_git_raw(install_path, &["diff", "--cached", "--quiet"]).await {
         Ok(out) if out.status.code() == Some(1) => OneClickState::CommitStagedResolution,
         Ok(out) if in_merge && out.status.code() == Some(0) => {
@@ -6505,7 +6552,10 @@ pub(crate) async fn classify_one_click_state(install_path: &Path) -> OneClickSta
 /// "user accepted the existing message". For a rebase, `--continue` pauses
 /// again if a LATER replayed commit conflicts — the modal then reopens on the
 /// fresh conflict. Returns the user-facing error text on failure.
-pub(crate) async fn finish_merge_or_rebase(install_path: &Path, in_merge: bool) -> Result<(), String> {
+pub(crate) async fn finish_merge_or_rebase(
+    install_path: &Path,
+    in_merge: bool,
+) -> Result<(), String> {
     let (args, what): (&[&str], &str) = if in_merge {
         (&["commit", "--no-edit"], "git commit")
     } else {
@@ -6583,12 +6633,10 @@ async fn resolve_conflict_and_resume<R: Runtime>(
                     "install_path": path,
                 }),
             );
-            return Err(
-                "No active conflict found. The merge or rebase may have \
+            return Err("No active conflict found. The merge or rebase may have \
                  already been aborted from the command line. Refresh the \
                  launcher and try the update again."
-                    .to_string(),
-            );
+                .to_string());
         }
     };
 
@@ -6691,7 +6739,14 @@ async fn resolve_conflict_and_resume<R: Runtime>(
                     "install_path": path,
                 }),
             );
-            return continue_update_under_claim(app, &window, UpdateKind::Resume, "one_click_conflict_resolution", flight).await;
+            return continue_update_under_claim(
+                app,
+                &window,
+                UpdateKind::Resume,
+                "one_click_conflict_resolution",
+                flight,
+            )
+            .await;
         }
         OneClickState::NothingToResolve => {
             // MERGE_HEAD/rebase-* present but git reports neither unmerged
@@ -6749,12 +6804,7 @@ async fn resolve_conflict_and_resume<R: Runtime>(
     for file in &conflicted {
         let out = run_git_raw(&install_path, &["checkout", flag, "--", file.as_str()])
             .await
-            .map_err(|e| {
-                format!(
-                    "git checkout {} -- {} failed to spawn: {}",
-                    flag, file, e,
-                )
-            })?;
+            .map_err(|e| format!("git checkout {} -- {} failed to spawn: {}", flag, file, e,))?;
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr);
             write_audit(
@@ -6864,7 +6914,14 @@ async fn resolve_conflict_and_resume<R: Runtime>(
     //    The pipeline's `Resume` stops the hub, renames the binaries aside,
     //    clears the sentinel + deferral, then runs install.py --update, the
     //    binary check and the relaunch.
-    continue_update_under_claim(app, &window, UpdateKind::Resume, "one_click_conflict_resolution", flight).await
+    continue_update_under_claim(
+        app,
+        &window,
+        UpdateKind::Resume,
+        "one_click_conflict_resolution",
+        flight,
+    )
+    .await
 }
 
 /// V52-B: keep local versions of every conflicted file, then continue the
@@ -6884,11 +6941,14 @@ pub async fn keep_local_and_continue_update<R: Runtime>(
     path: String,
     window: Window,
 ) -> Result<UpdateOutcome, String> {
-    crate::commands::update_run::require_gui_path_is_resolved_root(app.try_state::<crate::db::Db>().as_deref(), &path)?; // F-W3-14
-    // Ledger step 40 / v0.2.95 ship-gate MAJOR-3. NOT in the review's list of
-    // six, and found by making the wiring gate closed-world: this command
-    // runs `git checkout --ours` over every conflicted path and commits, then
-    // runs the whole resume tail. That is clone-writing work by any reading.
+    crate::commands::update_run::require_gui_path_is_resolved_root(
+        app.try_state::<crate::db::Db>().as_deref(),
+        &path,
+    )?; // F-W3-14
+        // Ledger step 40 / v0.2.95 ship-gate MAJOR-3. NOT in the review's list of
+        // six, and found by making the wiring gate closed-world: this command
+        // runs `git checkout --ours` over every conflicted path and commits, then
+        // runs the whole resume tail. That is clone-writing work by any reading.
     let flight = crate::commands::single_flight::begin_orchestrator_update_or_refuse(
         crate::commands::single_flight::OrchestratorClaim::Continue,
     )?;
@@ -6907,14 +6967,23 @@ pub async fn accept_upstream_and_continue_update<R: Runtime>(
     path: String,
     window: Window,
 ) -> Result<UpdateOutcome, String> {
-    crate::commands::update_run::require_gui_path_is_resolved_root(app.try_state::<crate::db::Db>().as_deref(), &path)?; // F-W3-14
-    // Ledger step 40 / v0.2.95 ship-gate MAJOR-3 — the sibling button, same
-    // claim. See `keep_local_and_continue_update`.
+    crate::commands::update_run::require_gui_path_is_resolved_root(
+        app.try_state::<crate::db::Db>().as_deref(),
+        &path,
+    )?; // F-W3-14
+        // Ledger step 40 / v0.2.95 ship-gate MAJOR-3 — the sibling button, same
+        // claim. See `keep_local_and_continue_update`.
     let flight = crate::commands::single_flight::begin_orchestrator_update_or_refuse(
         crate::commands::single_flight::OrchestratorClaim::Continue,
     )?;
-    resolve_conflict_and_resume(app, path, window, ConflictResolutionSide::AcceptUpstream, flight)
-        .await
+    resolve_conflict_and_resume(
+        app,
+        path,
+        window,
+        ConflictResolutionSide::AcceptUpstream,
+        flight,
+    )
+    .await
 }
 
 /// v0.2.88 (F2-followup / FIELD DEFECT) — per-file disposition of ONE
@@ -7056,16 +7125,15 @@ pub(crate) async fn claim_then_resolve_collision_files(
         Some(&branch),
     )
     .await;
-    let theirs = crate::commands::git_user_editable_merge::compute_theirs_sha(install_path, &branch)
-        .await
-        .ok()
-        .flatten();
+    let theirs =
+        crate::commands::git_user_editable_merge::compute_theirs_sha(install_path, &branch)
+            .await
+            .ok()
+            .flatten();
 
-    let results =
-        resolve_collision_files(install_path, files, theirs.as_deref(), backup_dir).await;
+    let results = resolve_collision_files(install_path, files, theirs.as_deref(), backup_dir).await;
     Ok((flight, branch, results))
 }
-
 
 #[command]
 pub async fn resolve_untracked_collision_and_retry<R: Runtime>(
@@ -7074,7 +7142,10 @@ pub async fn resolve_untracked_collision_and_retry<R: Runtime>(
     window: Window,
     files: Vec<String>,
 ) -> Result<UpdateOutcome, String> {
-    crate::commands::update_run::require_gui_path_is_resolved_root(app.try_state::<crate::db::Db>().as_deref(), &path)?; // F-W3-14
+    crate::commands::update_run::require_gui_path_is_resolved_root(
+        app.try_state::<crate::db::Db>().as_deref(),
+        &path,
+    )?; // F-W3-14
     let install_path = PathBuf::from(&path);
     if !install_path.join(".git").exists() {
         return Err("Not a git repository — cannot resolve collision".to_string());
@@ -7177,7 +7248,14 @@ pub async fn resolve_untracked_collision_and_retry<R: Runtime>(
     // modal — which is correct). The claim taken above travels WITH it, so the
     // deletions and the pull they unblock are one guarded operation rather
     // than two, with no window in between.
-    continue_update_under_claim(app, &window, UpdateKind::PullFf, "resolve_untracked_collision_and_retry", flight).await
+    continue_update_under_claim(
+        app,
+        &window,
+        UpdateKind::PullFf,
+        "resolve_untracked_collision_and_retry",
+        flight,
+    )
+    .await
 }
 
 /// v0.2.88 (F2-followup / FIELD DEFECT) — the pure per-file decision+I/O for
@@ -7367,13 +7445,16 @@ pub async fn resolve_autostash_pop_and_retry<R: Runtime>(
     files: Vec<String>,
     keep_updated: bool,
 ) -> Result<UpdateOutcome, String> {
-    crate::commands::update_run::require_gui_path_is_resolved_root(app.try_state::<crate::db::Db>().as_deref(), &path)?; // F-W3-14
-    // Ledger step 40 / v0.2.95 ship-gate MAJOR-3. Taken BEFORE the per-file
-    // `git checkout --ours|--theirs`, the `git add`, and the `git stash drop`
-    // below — not merely by the resume this tail-calls. The claim is handed
-    // DOWN to that resume so one claim spans the resolution and the update it
-    // unblocks; re-taking it there would refuse against this one, and taking
-    // it only there would leave the stash drop (irreversible) unguarded.
+    crate::commands::update_run::require_gui_path_is_resolved_root(
+        app.try_state::<crate::db::Db>().as_deref(),
+        &path,
+    )?; // F-W3-14
+        // Ledger step 40 / v0.2.95 ship-gate MAJOR-3. Taken BEFORE the per-file
+        // `git checkout --ours|--theirs`, the `git add`, and the `git stash drop`
+        // below — not merely by the resume this tail-calls. The claim is handed
+        // DOWN to that resume so one claim spans the resolution and the update it
+        // unblocks; re-taking it there would refuse against this one, and taking
+        // it only there would leave the stash drop (irreversible) unguarded.
     let flight = crate::commands::single_flight::begin_orchestrator_update_or_refuse(
         crate::commands::single_flight::OrchestratorClaim::Continue,
     )?;
@@ -7615,7 +7696,14 @@ pub async fn resolve_autostash_pop_and_retry<R: Runtime>(
     // Finish the update: install.py --update + binary refresh + auto-restart.
     // The merge already advanced HEAD past the sentinel's sha_at_conflict, and
     // the conflict markers are gone, so resume's preconditions are satisfied.
-    continue_update_under_claim(app, &window, UpdateKind::Resume, "resolve_autostash_pop_and_retry", flight).await
+    continue_update_under_claim(
+        app,
+        &window,
+        UpdateKind::Resume,
+        "resolve_autostash_pop_and_retry",
+        flight,
+    )
+    .await
 }
 
 /// Hand a conflict resolver's single-flight claim to THE update pipeline
@@ -7633,7 +7721,6 @@ async fn continue_update_under_claim<R: Runtime>(
         .await
         .map_err(|e| e.to_json())
 }
-
 
 // ---------------------------------------------------------------------------
 // Local-copy install (Bug 17): the launcher binary IS built from the
@@ -7773,8 +7860,7 @@ const APP_STATE_KEY_GITHUB_PAT_MIGRATED: &str = "github_pat.file_to_keychain.v1"
 /// Idempotent: `migrate_github_pat_installer_to_user_module_id` short-
 /// circuits when this flag is `true`. Pre-fix launchers never write
 /// this row, so the first post-fix call runs the migration once.
-const APP_STATE_KEY_PAT_MODULE_ID_MIGRATED: &str =
-    "github_pat.installer_to_user_module_id.v1";
+const APP_STATE_KEY_PAT_MODULE_ID_MIGRATED: &str = "github_pat.installer_to_user_module_id.v1";
 
 // v0.3.0: the file-store root/shared-dir resolution moved to
 // `vct_launcher_core::secrets_file_store` — the ONE home shared with
@@ -7864,7 +7950,10 @@ fn github_pat_from_keychain(db: &Db) -> Option<String> {
     };
 
     // Primary: new user-bucket slot.
-    if let Some(v) = secrets::get(scope, GITHUB_PAT_MODULE_ID, GITHUB_PAT_KEY).ok().flatten() {
+    if let Some(v) = secrets::get(scope, GITHUB_PAT_MODULE_ID, GITHUB_PAT_KEY)
+        .ok()
+        .flatten()
+    {
         if !v.trim().is_empty() {
             // Gate on the active flag (cross-launcher — a pause in any
             // sibling launcher's DB blocks the read here, matching the
@@ -8027,8 +8116,14 @@ pub(crate) fn migrate_github_pat_installer_to_user_module_id(
         }
     };
 
-    let old_nonempty = old_val.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false);
-    let new_nonempty = new_val.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false);
+    let old_nonempty = old_val
+        .as_ref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let new_nonempty = new_val
+        .as_ref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
     report.had_old_value = old_nonempty;
     report.had_new_value = new_nonempty;
 
@@ -8052,7 +8147,9 @@ pub(crate) fn migrate_github_pat_installer_to_user_module_id(
         ) {
             // Active-flag write failure is recoverable — default for
             // an absent row is ACTIVE. Log and continue.
-            report.warnings.push(format!("mark_secret_active new slot: {}", e));
+            report
+                .warnings
+                .push(format!("mark_secret_active new slot: {}", e));
         }
         report.winner = "old";
     } else if old_nonempty && new_nonempty {
@@ -8196,9 +8293,8 @@ pub(crate) fn migrate_github_pat_file_to_keychain(
     // → flip flag. Soft-fail at keychain step. The file is left in
     // place after a successful copy: it's user-owned data, and the
     // launcher does not delete it.
-    let raw = std::fs::read_to_string(&path).map_err(|e| {
-        format!("read {} during github_pat migration: {}", path.display(), e)
-    })?;
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| format!("read {} during github_pat migration: {}", path.display(), e))?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         // Empty file — nothing to migrate. Just flip the flag; leave
@@ -8216,11 +8312,9 @@ pub(crate) fn migrate_github_pat_file_to_keychain(
     // call `secrets::set`, and do NOT flip `APP_STATE_KEY_GITHUB_PAT_MIGRATED`
     // (so the migration re-attempts after the user fixes the file). The hint
     // carries the reason slug + byte-length ONLY — never the value.
-    if let Err(reason) = crate::commands::secret_value_shape::is_single_line_secret(
-        trimmed,
-        false,
-        GITHUB_PAT_KEY,
-    ) {
+    if let Err(reason) =
+        crate::commands::secret_value_shape::is_single_line_secret(trimmed, false, GITHUB_PAT_KEY)
+    {
         report.warnings.push(format!(
             "github_pat file at {} is a blob (reason: {}, bytes: {}); not \
              migrated. Run `vct doctor` / `vct recover-blob` to split it, then \
@@ -8243,8 +8337,12 @@ pub(crate) fn migrate_github_pat_file_to_keychain(
     }
     // Mark active so the gate in `github_pat_from_keychain` and the
     // hub's `/projects/{id}/env` endpoint surface the value.
-    if let Err(e) = db.mark_secret_active("shared", SENTINEL_SHARED, GITHUB_PAT_MODULE_ID, GITHUB_PAT_KEY)
-    {
+    if let Err(e) = db.mark_secret_active(
+        "shared",
+        SENTINEL_SHARED,
+        GITHUB_PAT_MODULE_ID,
+        GITHUB_PAT_KEY,
+    ) {
         // Active-flag write failure is recoverable — the default for an
         // absent row is ACTIVE, so the secret will still resolve. Log
         // the warning and continue.
@@ -8323,11 +8421,9 @@ fn github_pat_from_legacy_file() -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    if let Err(reason) = crate::commands::secret_value_shape::is_single_line_secret(
-        &trimmed,
-        false,
-        GITHUB_PAT_KEY,
-    ) {
+    if let Err(reason) =
+        crate::commands::secret_value_shape::is_single_line_secret(&trimmed, false, GITHUB_PAT_KEY)
+    {
         // Blob-shaped legacy file → refuse to propagate it. Metadata only:
         // reason slug + byte-length, NEVER the value.
         tracing::warn!(
@@ -8384,11 +8480,9 @@ pub async fn register_github_pat(
     force: Option<bool>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    crate::commands::blocking::run_with_db_on_blocking_pool(
-        app,
-        "register_github_pat",
-        move |db| register_github_pat_with_db(db, &token, force.unwrap_or(false)),
-    )
+    crate::commands::blocking::run_with_db_on_blocking_pool(app, "register_github_pat", move |db| {
+        register_github_pat_with_db(db, &token, force.unwrap_or(false))
+    })
     .await?
 }
 
@@ -8434,10 +8528,7 @@ pub fn register_github_pat_with_db(db: &Db, token: &str, force: bool) -> Result<
     match migrate_github_pat_file_to_keychain(db) {
         Ok(report) => {
             if !report.warnings.is_empty() {
-                tracing::warn!(
-                    "[vct] github_pat migration warnings: {:?}",
-                    report.warnings
-                );
+                tracing::warn!("[vct] github_pat migration warnings: {:?}", report.warnings);
             }
         }
         Err(e) => {
@@ -8480,8 +8571,13 @@ pub fn register_github_pat_with_db(db: &Db, token: &str, force: bool) -> Result<
     //    `/projects/{id}/env` endpoint) surfaces the value. Without
     //    this, a launcher running in `~/.vct-dev/` that paused the
     //    secret would still block reads here.
-    db.mark_secret_active("shared", SENTINEL_SHARED, GITHUB_PAT_MODULE_ID, GITHUB_PAT_KEY)
-        .map_err(|e| format!("mark_secret_active github_pat: {}", e))?;
+    db.mark_secret_active(
+        "shared",
+        SENTINEL_SHARED,
+        GITHUB_PAT_MODULE_ID,
+        GITHUB_PAT_KEY,
+    )
+    .map_err(|e| format!("mark_secret_active github_pat: {}", e))?;
 
     // 5. Files at `~/.vct-secrets/shared/<key>` and the legacy flat
     //    path are user-owned data: the launcher does not delete them.
@@ -8509,12 +8605,11 @@ pub fn register_github_pat_with_db(db: &Db, token: &str, force: bool) -> Result<
     //    log warnings to stderr; the main register call still succeeds.
     if let Ok(rows) = db.list_projects() {
         for row in rows {
-            if let Err(e) = crate::commands::projects_v2::refresh_project_env_with_db(
-                db, &row.id,
-            ) {
+            if let Err(e) = crate::commands::projects_v2::refresh_project_env_with_db(db, &row.id) {
                 tracing::error!(
                     "[vct] register_github_pat: env-refresh for project {} failed: {}",
-                    row.id, e
+                    row.id,
+                    e
                 );
             }
         }
@@ -8577,12 +8672,11 @@ pub fn clear_github_pat_with_db(db: &Db) -> Result<(), String> {
     // with register_github_pat's B2 fix (2026-05-08 integration review).
     if let Ok(rows) = db.list_projects() {
         for row in rows {
-            if let Err(e) = crate::commands::projects_v2::refresh_project_env_with_db(
-                db, &row.id,
-            ) {
+            if let Err(e) = crate::commands::projects_v2::refresh_project_env_with_db(db, &row.id) {
                 tracing::error!(
                     "[vct] clear_github_pat: env-refresh for project {} failed: {}",
-                    row.id, e
+                    row.id,
+                    e
                 );
             }
         }
@@ -8590,7 +8684,6 @@ pub fn clear_github_pat_with_db(db: &Db) -> Result<(), String> {
 
     Ok(())
 }
-
 
 // The installer progress + install-log event emitters (emit_progress,
 // installer_step_to_user_label, append_install_log_event, chrono_iso_z)
@@ -8678,10 +8771,7 @@ pub async fn launch_installer_terminal(install_root: String) -> Result<(), Strin
             .await
             .map_err(|e| format!("failed to spawn osascript: {e}"))?;
         if !status.success() {
-            return Err(format!(
-                "osascript exited with status {:?}",
-                status.code()
-            ));
+            return Err(format!("osascript exited with status {:?}", status.code()));
         }
         // Bring Terminal.app to the foreground so the user actually
         // sees the new window.
@@ -8809,12 +8899,14 @@ mod tests {
         let (w, _o, _c) = detect_probe_urls();
         assert_eq!(w, "http://localhost:18081/v1/meta");
         // An adopted external Ollama is probed at its host.
-        db.service_endpoint_seed_for_tests(&vct_launcher_core::db::service_endpoints::ServiceEndpointRow::new(
-            "local_models",
-            vct_launcher_core::db::service_endpoints::EndpointMode::AdoptedExternal,
-            "gpu.lan",
-            11434,
-        ))
+        db.service_endpoint_seed_for_tests(
+            &vct_launcher_core::db::service_endpoints::ServiceEndpointRow::new(
+                "local_models",
+                vct_launcher_core::db::service_endpoints::EndpointMode::AdoptedExternal,
+                "gpu.lan",
+                11434,
+            ),
+        )
         .unwrap();
         let (_w, o, _c) = detect_probe_urls();
         assert_eq!(o, "http://gpu.lan:11434/v1/models");
@@ -8911,7 +9003,10 @@ mod tests {
             r#"{"version":"0.1.0"}"#,
         )
         .unwrap();
-        assert!(!update_requires_hard_cut(root), "no floor declared → no hard-cut");
+        assert!(
+            !update_requires_hard_cut(root),
+            "no floor declared → no hard-cut"
+        );
 
         // Floor declared but no install-manifest (fresh install) → no hard-cut.
         let tmp2 = tempfile::tempdir().expect("tempdir");
@@ -8928,8 +9023,10 @@ mod tests {
     }
 
     fn tmp() -> PathBuf {
-        let p = std::env::temp_dir()
-            .join(format!("vct-installer-test-{}", uuid::Uuid::new_v4().simple()));
+        let p = std::env::temp_dir().join(format!(
+            "vct-installer-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         fs::create_dir_all(&p).unwrap();
         p
     }
@@ -8973,8 +9070,8 @@ mod tests {
         // return empty (would skip the emit_progress call on the
         // caller side).
         for step in &[
-            "3/10", "4/10", "4b/10", "5/10", "6/10", "7/10",
-            "7b/10", "7c/10", "7d/10", "7e/10", "8/10", "9/10", "10/10",
+            "3/10", "4/10", "4b/10", "5/10", "6/10", "7/10", "7b/10", "7c/10", "7d/10", "7e/10",
+            "8/10", "9/10", "10/10",
         ] {
             let label = installer_step_to_user_label(step, "");
             assert!(
@@ -8993,10 +9090,7 @@ mod tests {
     fn test_step_label_unknown_step_falls_back_to_detail() {
         // For an unmapped step, install.py's detail string is usually
         // human-readable. Surface it directly.
-        let label = installer_step_to_user_label(
-            "99/10",
-            "doing something interesting",
-        );
+        let label = installer_step_to_user_label("99/10", "doing something interesting");
         assert_eq!(label, "doing something interesting");
     }
 
@@ -9024,7 +9118,10 @@ mod tests {
         // input.
         assert_eq!(installer_step_to_user_label("", "x"), "x");
         assert_eq!(installer_step_to_user_label("garbage", "x"), "x");
-        assert_eq!(installer_step_to_user_label("7", ""), "Pulling embedding models from Ollama…");
+        assert_eq!(
+            installer_step_to_user_label("7", ""),
+            "Pulling embedding models from Ollama…"
+        );
         // Multi-digit numeric prefix without slash — splits at first
         // non-digit (none) → ("99", "") → unknown.
         assert_eq!(installer_step_to_user_label("99", "fallback"), "fallback");
@@ -9040,8 +9137,10 @@ mod tests {
 
     #[test]
     fn test_classify_install_target_fresh_nonexistent() {
-        let p = std::env::temp_dir()
-            .join(format!("vct-installer-no-such-{}", uuid::Uuid::new_v4().simple()));
+        let p = std::env::temp_dir().join(format!(
+            "vct-installer-no-such-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         assert_eq!(classify_install_target(&p), InstallMode::Fresh);
     }
 
@@ -9051,7 +9150,6 @@ mod tests {
         assert_eq!(classify_install_target(&p), InstallMode::Fresh);
         fs::remove_dir_all(&p).ok();
     }
-
 
     // ---- install_root_complete_at predicate ----------------------------
     //
@@ -9361,7 +9459,11 @@ mod tests {
         // (CLAUDE.md was previously the canonical fixture for this case but
         // PR-31 / v0.2.12 removed CLAUDE.md from the managed allowlist —
         // user projects render their own from templates/CLAUDE.md.template.)
-        fs::write(p.join(".claude/CONTEXT_STATE.md"), "# upstream context state\n").unwrap();
+        fs::write(
+            p.join(".claude/CONTEXT_STATE.md"),
+            "# upstream context state\n",
+        )
+        .unwrap();
         // `docs/` stays in the whitelist; use it as the "in-allowlist
         // directory with file" fixture. (`knowledge/` was removed from
         // the whitelist in v0.2.52 V52-C — shipped KG nodes are now
@@ -9613,7 +9715,8 @@ infrastructure
     /// on CI shards) shouldn't fail the suite. The non-git fallback path
     /// is exercised by the bundle-install case, which doesn't need git.
     fn try_git_init(dir: &Path) -> bool {
-        let init = std::process::Command::new("git").silent()
+        let init = std::process::Command::new("git")
+            .silent()
             .args(["init", "-q", "--initial-branch=main"])
             .current_dir(dir)
             .status();
@@ -9623,11 +9726,13 @@ infrastructure
         }
         // Local user.name/email so `git commit` doesn't blow up on
         // shards where git's global config isn't set.
-        let _ = std::process::Command::new("git").silent()
+        let _ = std::process::Command::new("git")
+            .silent()
             .args(["config", "user.email", "test@example.com"])
             .current_dir(dir)
             .status();
-        let _ = std::process::Command::new("git").silent()
+        let _ = std::process::Command::new("git")
+            .silent()
             .args(["config", "user.name", "test"])
             .current_dir(dir)
             .status();
@@ -9636,7 +9741,8 @@ infrastructure
 
     fn try_git_commit(dir: &Path, files: &[&str]) -> bool {
         for f in files {
-            let st = std::process::Command::new("git").silent()
+            let st = std::process::Command::new("git")
+                .silent()
                 .args(["add", "--", f])
                 .current_dir(dir)
                 .status();
@@ -9644,7 +9750,8 @@ infrastructure
                 return false;
             }
         }
-        let st = std::process::Command::new("git").silent()
+        let st = std::process::Command::new("git")
+            .silent()
             .args(["commit", "-q", "-m", "init"])
             .current_dir(dir)
             .status();
@@ -9717,11 +9824,7 @@ infrastructure
         fs::create_dir_all(src.join(".claude")).unwrap();
         fs::write(src.join(".claude/settings.json"), "{}").unwrap();
         fs::create_dir_all(src.join("infrastructure")).unwrap();
-        fs::write(
-            src.join("infrastructure/compose.yaml"),
-            "services: {}\n",
-        )
-        .unwrap();
+        fs::write(src.join("infrastructure/compose.yaml"), "services: {}\n").unwrap();
 
         // Leak content that MUST NOT propagate.
         fs::write(src.join("tools/vct-secrets/foo.token"), "LEAK").unwrap();
@@ -9768,7 +9871,8 @@ infrastructure
             ".claude/agents/ gitignore must block per-machine agent files"
         );
         assert!(
-            !dst.join("infrastructure/docker-compose.override.yml").exists(),
+            !dst.join("infrastructure/docker-compose.override.yml")
+                .exists(),
             "infrastructure override gitignore must block per-machine compose"
         );
 
@@ -9880,7 +9984,6 @@ MemAvailable:   23456789 kB
 
     // ─── Bug 20: inspect orchestrator state ────────────────────────
 
-
     #[test]
     fn test_inspect_orchestrator_at_fresh() {
         let p = tmp();
@@ -9911,7 +10014,11 @@ MemAvailable:   23456789 kB
         assert_eq!(s.version.as_deref(), Some(bundled.as_str()));
         assert_eq!(s.version_status, "current");
         // All three known files should be ok.
-        assert!(s.config_health.iter().all(|c| c.ok), "{:?}", s.config_health);
+        assert!(
+            s.config_health.iter().all(|c| c.ok),
+            "{:?}",
+            s.config_health
+        );
         fs::remove_dir_all(&p).ok();
     }
 
@@ -9948,7 +10055,11 @@ MemAvailable:   23456789 kB
         assert_eq!(s.version_status, "unknown");
         let bad = s.config_health.iter().filter(|c| !c.ok).count();
         // settings.json (json parse), CLAUDE.md (empty), vct-module.json (json parse)
-        assert!(bad >= 3, "expected ≥3 bad checks, got {:?}", s.config_health);
+        assert!(
+            bad >= 3,
+            "expected ≥3 bad checks, got {:?}",
+            s.config_health
+        );
         fs::remove_dir_all(&p).ok();
     }
 
@@ -9972,8 +10083,8 @@ MemAvailable:   23456789 kB
     #[test]
     fn inspect_project_leftovers_missing_dir_returns_none() {
         // Non-existent path is fine — no panic, just zeros.
-        let p = std::env::temp_dir()
-            .join(format!("vct-no-such-dir-{}", uuid::Uuid::new_v4().simple()));
+        let p =
+            std::env::temp_dir().join(format!("vct-no-such-dir-{}", uuid::Uuid::new_v4().simple()));
         let lo = inspect_project_leftovers(p.to_string_lossy().to_string());
         assert!(!lo.has_leftovers);
     }
@@ -10062,7 +10173,10 @@ MemAvailable:   23456789 kB
         fs::write(p.join("CLAUDE.md"), "# clone\n").unwrap();
 
         let s = inspect_orchestrator_at(p.to_string_lossy().to_string());
-        assert!(s.installed, "VCO clone with vct-module.json must register as installed");
+        assert!(
+            s.installed,
+            "VCO clone with vct-module.json must register as installed"
+        );
         assert_eq!(s.version.as_deref(), Some("1.2.3"));
         fs::remove_dir_all(&p).ok();
     }
@@ -10076,7 +10190,11 @@ MemAvailable:   23456789 kB
         // CI sandboxes.
         let url = "http://127.0.0.1:1/".to_string();
         let r = probe_http(url).await;
-        assert!(r.is_none(), "expected None for unreachable URL, got {:?}", r);
+        assert!(
+            r.is_none(),
+            "expected None for unreachable URL, got {:?}",
+            r
+        );
     }
 
     #[tokio::test]
@@ -10086,7 +10204,9 @@ MemAvailable:   23456789 kB
         // probes go to the unroutable sentinel (127.0.0.1:9), never to a real
         // local service — whatever VCT_STATE_DIR the test runner exported.
         let _g = vct_launcher_core::test_env::state_dir_guard();
-        let s = detect_existing_services().await.expect("command must not error");
+        let s = detect_existing_services()
+            .await
+            .expect("command must not error");
         // The Option fields are mutually consistent with the booleans.
         let count = [&s.weaviate_url, &s.ollama_url, &s.code_embed_url]
             .iter()
@@ -10152,8 +10272,8 @@ MemAvailable:   23456789 kB
         // audit keeps working across the convergence (and would still catch a
         // regression that reintroduced a raw destructive Request).
         let posts_via_kwarg = body.contains("method=\"POST\"");
-        let posts_via_helper = body.contains("_wh.http_request(\"POST\"")
-            || body.contains("http_request(\"POST\"");
+        let posts_via_helper =
+            body.contains("_wh.http_request(\"POST\"") || body.contains("http_request(\"POST\"");
         assert!(
             posts_via_kwarg || posts_via_helper,
             "expected a POST (method=\"POST\" or _wh.http_request(\"POST\", ...)) \
@@ -10263,11 +10383,7 @@ MemAvailable:   23456789 kB
             "projects": serde_json::Value::Object(projects_map),
             "feedbackSurveyState": {"lastShownTime": 1234567890},
         });
-        std::fs::write(
-            &target,
-            serde_json::to_string_pretty(&existing).unwrap(),
-        )
-        .unwrap();
+        std::fs::write(&target, serde_json::to_string_pretty(&existing).unwrap()).unwrap();
 
         // Now add a new MCP server (what install does).
         let new_entry = serde_json::json!({"type": "stdio", "command": "/usr/bin/weaviate-kg"});
@@ -10277,7 +10393,10 @@ MemAvailable:   23456789 kB
         let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
 
         // New server registered.
-        assert_eq!(v["mcpServers"]["weaviate-kg"]["command"], "/usr/bin/weaviate-kg");
+        assert_eq!(
+            v["mcpServers"]["weaviate-kg"]["command"],
+            "/usr/bin/weaviate-kg"
+        );
         // All 3 existing servers preserved.
         assert_eq!(v["mcpServers"]["alpha"]["command"], "/usr/bin/alpha");
         assert_eq!(v["mcpServers"]["beta"]["command"], "/usr/bin/beta");
@@ -10308,7 +10427,11 @@ MemAvailable:   23456789 kB
         let url = existing_collections_probe_url();
         assert_eq!(
             url,
-            format!("http://{}:{}/v1/schema", se::HARNESS_SENTINEL_HOST, se::HARNESS_SENTINEL_PORT)
+            format!(
+                "http://{}:{}/v1/schema",
+                se::HARNESS_SENTINEL_HOST,
+                se::HARNESS_SENTINEL_PORT
+            )
         );
         assert!(!url.contains(":8081"), "{url}");
         let db = vct_launcher_core::db::Db::open().unwrap();
@@ -10320,7 +10443,10 @@ MemAvailable:   23456789 kB
         );
         row.grpc_port = Some(50089);
         db.service_endpoint_seed_for_tests(&row).unwrap();
-        assert_eq!(existing_collections_probe_url(), "http://localhost:18089/v1/schema");
+        assert_eq!(
+            existing_collections_probe_url(),
+            "http://localhost:18089/v1/schema"
+        );
         drop(g);
     }
 
@@ -10342,10 +10468,9 @@ MemAvailable:   23456789 kB
         std::fs::create_dir_all(target.join("my_app")).unwrap();
         std::fs::write(target.join("README_USER.md"), "user readme").unwrap();
 
-        let report =
-            preflight_install_safety_check(target.to_string_lossy().to_string())
-                .await
-                .expect("preflight returns Ok");
+        let report = preflight_install_safety_check(target.to_string_lossy().to_string())
+            .await
+            .expect("preflight returns Ok");
 
         // User code surfaced.
         assert!(
@@ -10354,13 +10479,19 @@ MemAvailable:   23456789 kB
             report.will_preserve_user_code
         );
         assert!(
-            report.will_preserve_user_code.iter().any(|p| p == "README_USER.md"),
+            report
+                .will_preserve_user_code
+                .iter()
+                .any(|p| p == "README_USER.md"),
             "expected README_USER.md in will_preserve_user_code"
         );
         // services_running + services_to_start partition the three core services.
         let total_known = report.services_running.len() + report.services_to_start.len();
         // weaviate + ollama always classified; code_embed only listed when running.
-        assert!(total_known >= 2, "expected at least weaviate+ollama classified");
+        assert!(
+            total_known >= 2,
+            "expected at least weaviate+ollama classified"
+        );
         // new_collections_to_add is a subset of the required class names
         // when Weaviate is unreachable (returns empty existing_collections,
         // so the required classes are all "new"). Either way, never has
@@ -10368,8 +10499,11 @@ MemAvailable:   23456789 kB
         let mut sorted = report.new_collections_to_add.clone();
         sorted.sort();
         sorted.dedup();
-        assert_eq!(sorted.len(), report.new_collections_to_add.len(),
-            "new_collections_to_add must not contain duplicates");
+        assert_eq!(
+            sorted.len(),
+            report.new_collections_to_add.len(),
+            "new_collections_to_add must not contain duplicates"
+        );
 
         std::fs::remove_dir_all(&target).ok();
     }
@@ -10389,13 +10523,14 @@ MemAvailable:   23456789 kB
         // Scratch state dir: the probes reach the sentinel only.
         let _g = vct_launcher_core::test_env::state_dir_guard();
 
-        let report =
-            preflight_install_safety_check(target.to_string_lossy().to_string())
-                .await
-                .expect("preflight returns Ok");
+        let report = preflight_install_safety_check(target.to_string_lossy().to_string())
+            .await
+            .expect("preflight returns Ok");
 
         // .claude is in the overwrite list → preservation risk line emitted.
-        assert!(report.will_overwrite_orchestrator_files.contains(&".claude".to_string()));
+        assert!(report
+            .will_overwrite_orchestrator_files
+            .contains(&".claude".to_string()));
         let has_preservation_risk = report
             .risks
             .iter()
@@ -10423,9 +10558,15 @@ MemAvailable:   23456789 kB
         fake_runtime(dir.path(), "docker", &["weaviate_data", "ollama_data"]);
         let root = tempfile::tempdir().unwrap();
         crate::commands::storage_ux::fake_runtime_support::use_checkout_vco_lib(root.path());
-        let (found, refusal) =
-            with_fake_runtimes(dir.path(), None, detect_existing_volumes_at(Some(root.path())));
-        assert!(found.is_empty(), "docker's volumes were offered for reuse: {found:?}");
+        let (found, refusal) = with_fake_runtimes(
+            dir.path(),
+            None,
+            detect_existing_volumes_at(Some(root.path())),
+        );
+        assert!(
+            found.is_empty(),
+            "docker's volumes were offered for reuse: {found:?}"
+        );
         let refusal = refusal.expect("the volumes step refuses, so the preflight must say so");
         assert!(refusal.contains("exists only under docker"), "{refusal}");
         assert!(refusal.contains("podman was auto-detected"), "{refusal}");
@@ -10434,8 +10575,11 @@ MemAvailable:   23456789 kB
         let owned = tempfile::tempdir().unwrap();
         fake_runtime(owned.path(), "podman", &["weaviate_data"]);
         fake_runtime(owned.path(), "docker", &[]);
-        let (found, refusal) =
-            with_fake_runtimes(owned.path(), None, detect_existing_volumes_at(Some(root.path())));
+        let (found, refusal) = with_fake_runtimes(
+            owned.path(),
+            None,
+            detect_existing_volumes_at(Some(root.path())),
+        );
         assert_eq!(found.len(), 1);
         assert!(refusal.is_none());
     }
@@ -10692,8 +10836,14 @@ MemAvailable:   23456789 kB
         ]);
         // 3 valid records.
         assert_eq!(log.events.len(), 3);
-        assert!(log.state_summary.completed_steps.contains(&"2/10".to_string()));
-        assert!(log.state_summary.completed_steps.contains(&"3/10".to_string()));
+        assert!(log
+            .state_summary
+            .completed_steps
+            .contains(&"2/10".to_string()));
+        assert!(log
+            .state_summary
+            .completed_steps
+            .contains(&"3/10".to_string()));
     }
 
     #[test]
@@ -10836,7 +10986,10 @@ MemAvailable:   23456789 kB
         assert!(!report.notification_written);
 
         // User file untouched.
-        assert_eq!(fs::read_to_string(target.join("CLAUDE.md")).unwrap(), pre_user);
+        assert_eq!(
+            fs::read_to_string(target.join("CLAUDE.md")).unwrap(),
+            pre_user
+        );
         // Bytes outside allowlist also untouched.
         assert_eq!(
             fs::read_to_string(target.join("user_code.py")).unwrap(),
@@ -10896,7 +11049,10 @@ MemAvailable:   23456789 kB
         // CONTEXT_STATE.new.md sibling.
         // (CLAUDE.md was the previous canonical fixture but PR-31 / v0.2.12
         // removed it from the managed allowlist — see fake_repo_source.)
-        let preserve: Vec<String> = DEFAULT_PRESERVE_LIST.iter().map(|s| s.to_string()).collect();
+        let preserve: Vec<String> = DEFAULT_PRESERVE_LIST
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let report = apply_conflict_strategy(
             &source,
             &target,
@@ -10951,7 +11107,10 @@ MemAvailable:   23456789 kB
         // duplicate; the second run must REPLACE the first block in-place.
         let source = fake_repo_source();
         let target = fake_adopt_target();
-        let preserve: Vec<String> = DEFAULT_PRESERVE_LIST.iter().map(|s| s.to_string()).collect();
+        let preserve: Vec<String> = DEFAULT_PRESERVE_LIST
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
 
         apply_conflict_strategy(
             &source,
@@ -11069,13 +11228,8 @@ MemAvailable:   23456789 kB
     fn test_strategy_rejects_non_orchestrator_source() {
         let source = tmp(); // no vct-module.json
         let target = tmp();
-        let err = apply_conflict_strategy(
-            &source,
-            &target,
-            ConflictStrategy::OverwriteAll,
-            &[],
-        )
-        .unwrap_err();
+        let err = apply_conflict_strategy(&source, &target, ConflictStrategy::OverwriteAll, &[])
+            .unwrap_err();
         assert!(err.contains("not an orchestrator repo"));
         fs::remove_dir_all(&source).ok();
         fs::remove_dir_all(&target).ok();
@@ -11093,8 +11247,7 @@ MemAvailable:   23456789 kB
     #[test]
     fn test_replace_or_append_block_replaces_in_place() {
         let existing = "# header\n<!-- vct-merge-pending -->\nOLD STUFF\n<!-- /vct-merge-pending -->\n# tail\n";
-        let new_block =
-            "<!-- vct-merge-pending -->\nNEW STUFF\n<!-- /vct-merge-pending -->";
+        let new_block = "<!-- vct-merge-pending -->\nNEW STUFF\n<!-- /vct-merge-pending -->";
         let out = replace_or_append_block(existing, new_block);
         assert!(out.contains("NEW STUFF"));
         assert!(!out.contains("OLD STUFF"));
@@ -11108,11 +11261,8 @@ MemAvailable:   23456789 kB
     fn test_update_merge_notification_block_creates_file_if_missing() {
         let dir = tmp();
         let target_file = dir.join(".claude/CONTEXT_STATE.md");
-        let written = update_merge_notification_block(
-            &target_file,
-            &["CLAUDE.md".to_string()],
-        )
-        .unwrap();
+        let written =
+            update_merge_notification_block(&target_file, &["CLAUDE.md".to_string()]).unwrap();
         assert!(written);
         assert!(target_file.exists());
         let content = fs::read_to_string(&target_file).unwrap();
@@ -11218,8 +11368,10 @@ MemAvailable:   23456789 kB
         // install layout does not create it.
 
         let health = inspect_install_health_at(&p);
-        assert!(health.mcp_servers_ok,
-            "mcp_servers_ok must accept the modern <root>/.venv path");
+        assert!(
+            health.mcp_servers_ok,
+            "mcp_servers_ok must accept the modern <root>/.venv path"
+        );
         assert!(health.all_ok);
         fs::remove_dir_all(&p).ok();
     }
@@ -11256,10 +11408,14 @@ MemAvailable:   23456789 kB
         fs::create_dir_all(p.join("claude_mcp_servers").join(".venv")).unwrap();
 
         let health = inspect_install_health_at(&p);
-        assert!(!health.has_venv,
-            "<root>/.venv intentionally absent — checking legacy fallback");
-        assert!(health.mcp_servers_ok,
-            "mcp_servers_ok must accept the legacy claude_mcp_servers/.venv path");
+        assert!(
+            !health.has_venv,
+            "<root>/.venv intentionally absent — checking legacy fallback"
+        );
+        assert!(
+            health.mcp_servers_ok,
+            "mcp_servers_ok must accept the legacy claude_mcp_servers/.venv path"
+        );
         // has_venv still false → all_ok still false; mcp_servers_ok alone
         // is not sufficient for the install to be considered complete in
         // the modern world, but it documents that the legacy fallback is
@@ -11303,7 +11459,10 @@ MemAvailable:   23456789 kB
         let p = tmp();
         fs::write(p.join("install.py"), "# install\n").unwrap();
         let res = validate_source_repo(&p);
-        assert!(res.is_err(), "validate_source_repo accepted install.py-only dir");
+        assert!(
+            res.is_err(),
+            "validate_source_repo accepted install.py-only dir"
+        );
         fs::remove_dir_all(&p).ok();
     }
 
@@ -11316,7 +11475,11 @@ MemAvailable:   23456789 kB
         fs::write(p.join("install.py"), "# install\n").unwrap();
         fs::write(p.join("first-install.sh"), "#!/usr/bin/env bash\n").unwrap();
         let res = validate_source_repo(&p);
-        assert!(res.is_ok(), "validate_source_repo rejected a source repo: {:?}", res);
+        assert!(
+            res.is_ok(),
+            "validate_source_repo rejected a source repo: {:?}",
+            res
+        );
         fs::remove_dir_all(&p).ok();
     }
 
@@ -11514,7 +11677,10 @@ MemAvailable:   23456789 kB
         let p = tmp();
         write_test_sentinel(&p, "abcdef0123456789abcdef0123456789abcdef01");
         let parsed = read_update_resume_sentinel(&p).expect("valid sentinel must parse");
-        assert_eq!(parsed.sha_at_conflict, "abcdef0123456789abcdef0123456789abcdef01");
+        assert_eq!(
+            parsed.sha_at_conflict,
+            "abcdef0123456789abcdef0123456789abcdef01"
+        );
         fs::remove_dir_all(&p).ok();
     }
 
@@ -11625,7 +11791,11 @@ MemAvailable:   23456789 kB
             std::fs::create_dir_all(&tmp).unwrap();
             let prev_secrets_dir = std::env::var_os("VCT_SECRETS_DIR");
             std::env::set_var("VCT_SECRETS_DIR", &tmp);
-            let guard = EnvGuard { prev_secrets_dir, _lock: lock, _env: env };
+            let guard = EnvGuard {
+                prev_secrets_dir,
+                _lock: lock,
+                _env: env,
+            };
             (tmp, guard)
         }
 
@@ -11684,9 +11854,7 @@ MemAvailable:   23456789 kB
                         panic!(
                             "reading shared.{}/{} failed (a failed read must not \
                              masquerade as an empty slot): {}",
-                            GITHUB_PAT_MODULE_ID,
-                            GITHUB_PAT_KEY,
-                            e
+                            GITHUB_PAT_MODULE_ID, GITHUB_PAT_KEY, e
                         );
                     }
                 }
@@ -11717,9 +11885,7 @@ MemAvailable:   23456789 kB
                         panic!(
                             "reading shared.{}/{} failed (a failed read must not \
                              masquerade as an empty slot): {}",
-                            GITHUB_PAT_LEGACY_MODULE_ID,
-                            GITHUB_PAT_KEY,
-                            e
+                            GITHUB_PAT_LEGACY_MODULE_ID, GITHUB_PAT_KEY, e
                         );
                     }
                 }
@@ -11912,9 +12078,7 @@ MemAvailable:   23456789 kB
         /// false. Used ONLY to distinguish "Secret Service too slow under
         /// load" from a product regression; any other warning still fails
         /// the assert.
-        fn migration_report_indicates_keychain_timeout(
-            report: &GithubPatMigrationReport,
-        ) -> bool {
+        fn migration_report_indicates_keychain_timeout(report: &GithubPatMigrationReport) -> bool {
             report
                 .warnings
                 .iter()
@@ -12079,7 +12243,11 @@ MemAvailable:   23456789 kB
                 report,
             );
             assert!(report.flag_set, "expected flag_set=true: {:?}", report);
-            assert!(!report.already_done, "first run is not already_done: {:?}", report);
+            assert!(
+                !report.already_done,
+                "first run is not already_done: {:?}",
+                report
+            );
 
             // Keychain has the value.
             assert_eq!(keychain_value!(home).as_deref(), Some(canary.as_str()));
@@ -12098,7 +12266,8 @@ MemAvailable:   23456789 kB
 
             // app_state flag is set.
             assert_eq!(
-                db.app_state_get_bool(APP_STATE_KEY_GITHUB_PAT_MIGRATED).unwrap(),
+                db.app_state_get_bool(APP_STATE_KEY_GITHUB_PAT_MIGRATED)
+                    .unwrap(),
                 Some(true),
                 "migration flag must be set after a clean migration",
             );
@@ -12110,8 +12279,16 @@ MemAvailable:   23456789 kB
                 "second run should be a no-op: {:?}",
                 report2
             );
-            assert!(!report2.migrated, "second run must not re-migrate: {:?}", report2);
-            assert!(!report2.file_removed, "second run must not remove: {:?}", report2);
+            assert!(
+                !report2.migrated,
+                "second run must not re-migrate: {:?}",
+                report2
+            );
+            assert!(
+                !report2.file_removed,
+                "second run must not remove: {:?}",
+                report2
+            );
 
             // Cleanup.
             delete_keychain();
@@ -12216,7 +12393,11 @@ MemAvailable:   23456789 kB
                 std::fs::remove_dir_all(&home).ok();
                 return;
             }
-            assert!(report.migrated, "expected migrated=true (Case-3): {:?}", report);
+            assert!(
+                report.migrated,
+                "expected migrated=true (Case-3): {:?}",
+                report
+            );
             assert!(
                 !report.file_removed,
                 "non-destructive contract: file_removed must be false: {:?}",
@@ -12226,10 +12407,10 @@ MemAvailable:   23456789 kB
             // Query audit_log for the new row.
             let events = db
                 .audit_list(
-                    None, // project_id filter
-                    None, // actor filter
-                    None, // since
-                    None, // until
+                    None,                              // project_id filter
+                    None,                              // actor filter
+                    None,                              // since
+                    None,                              // until
                     Some("github_pat_file_migration"), // search
                     50,
                 )
@@ -12237,16 +12418,18 @@ MemAvailable:   23456789 kB
             let row = events
                 .iter()
                 .find(|e| e.operation == "github_pat_file_migration")
-                .unwrap_or_else(|| panic!(
-                    "expected an audit_log row with operation='github_pat_file_migration', \
+                .unwrap_or_else(|| {
+                    panic!(
+                        "expected an audit_log row with operation='github_pat_file_migration', \
                      got: {:?}",
-                    events.iter().map(|e| &e.operation).collect::<Vec<_>>(),
-                ));
+                        events.iter().map(|e| &e.operation).collect::<Vec<_>>(),
+                    )
+                });
 
             // Detail is stored as a JSON string; round-trip and assert
             // the `file_removed` key is explicitly the JSON bool `false`.
-            let detail: serde_json::Value = serde_json::from_str(&row.detail)
-                .expect("audit detail is valid json");
+            let detail: serde_json::Value =
+                serde_json::from_str(&row.detail).expect("audit detail is valid json");
             assert_eq!(
                 detail.get("file_removed").and_then(|v| v.as_bool()),
                 Some(false),
@@ -12282,7 +12465,8 @@ MemAvailable:   23456789 kB
             assert!(!report.already_done);
             assert!(report.flag_set, "expected flag_set=true: {:?}", report);
             assert_eq!(
-                db.app_state_get_bool(APP_STATE_KEY_GITHUB_PAT_MIGRATED).unwrap(),
+                db.app_state_get_bool(APP_STATE_KEY_GITHUB_PAT_MIGRATED)
+                    .unwrap(),
                 Some(true),
             );
 
@@ -12372,10 +12556,7 @@ MemAvailable:   23456789 kB
             let stored = keychain_value!(home);
             let stored_trim = stored.as_deref().unwrap_or("").trim();
             let guard_fires = !stored_trim.is_empty() && stored_trim != token.trim();
-            assert!(
-                !guard_fires,
-                "guard must NOT fire when incoming == stored",
-            );
+            assert!(!guard_fires, "guard must NOT fire when incoming == stored",);
 
             delete_keychain();
             std::fs::remove_dir_all(&home).ok();
@@ -12668,7 +12849,13 @@ MemAvailable:   23456789 kB
                 project_id: SENTINEL_SHARED,
             };
             // Seed the LEGACY slot only.
-            seed_keychain!(home, scope, GITHUB_PAT_LEGACY_MODULE_ID, GITHUB_PAT_KEY, &canary);
+            seed_keychain!(
+                home,
+                scope,
+                GITHUB_PAT_LEGACY_MODULE_ID,
+                GITHUB_PAT_KEY,
+                &canary
+            );
             // Pre-condition: new slot empty, old slot full.
             assert!(keychain_value!(home).is_none(), "new slot must start empty");
             assert_eq!(
@@ -12679,11 +12866,27 @@ MemAvailable:   23456789 kB
 
             let report = migrate_github_pat_installer_to_user_module_id(&db).unwrap();
             assert!(!report.already_done, "first run: {:?}", report);
-            assert!(report.had_old_value, "old slot must have held the seed: {:?}", report);
-            assert!(!report.had_new_value, "new slot must have started empty: {:?}", report);
+            assert!(
+                report.had_old_value,
+                "old slot must have held the seed: {:?}",
+                report
+            );
+            assert!(
+                !report.had_new_value,
+                "new slot must have started empty: {:?}",
+                report
+            );
             assert_eq!(report.winner, "old");
-            assert!(report.deleted_old_keychain_row, "old row must be deleted: {:?}", report);
-            assert!(report.forgot_old_active_state, "old active row must be dropped: {:?}", report);
+            assert!(
+                report.deleted_old_keychain_row,
+                "old row must be deleted: {:?}",
+                report
+            );
+            assert!(
+                report.forgot_old_active_state,
+                "old active row must be dropped: {:?}",
+                report
+            );
             assert!(report.flag_set, "expected flag_set=true: {:?}", report);
             assert!(
                 report.warnings.is_empty(),
@@ -12702,7 +12905,8 @@ MemAvailable:   23456789 kB
                 "old installer slot must be empty after migration",
             );
             assert_eq!(
-                db.app_state_get_bool(APP_STATE_KEY_PAT_MODULE_ID_MIGRATED).unwrap(),
+                db.app_state_get_bool(APP_STATE_KEY_PAT_MODULE_ID_MIGRATED)
+                    .unwrap(),
                 Some(true),
                 "migration flag must be set",
             );
@@ -12732,18 +12936,42 @@ MemAvailable:   23456789 kB
             // Seed BOTH slots — simulates user who used the wizard
             // (writes to old slot in 0.2.0) THEN the SecretsPanel
             // Shared tab (writes to new slot).
-            seed_keychain!(home, scope, GITHUB_PAT_LEGACY_MODULE_ID, GITHUB_PAT_KEY, &old_canary);
-            seed_keychain!(home, scope, GITHUB_PAT_MODULE_ID, GITHUB_PAT_KEY, &new_canary);
+            seed_keychain!(
+                home,
+                scope,
+                GITHUB_PAT_LEGACY_MODULE_ID,
+                GITHUB_PAT_KEY,
+                &old_canary
+            );
+            seed_keychain!(
+                home,
+                scope,
+                GITHUB_PAT_MODULE_ID,
+                GITHUB_PAT_KEY,
+                &new_canary
+            );
 
             let report = migrate_github_pat_installer_to_user_module_id(&db).unwrap();
-            assert!(report.had_old_value, "old slot must have held its seed: {:?}", report);
-            assert!(report.had_new_value, "new slot must have held its seed: {:?}", report);
+            assert!(
+                report.had_old_value,
+                "old slot must have held its seed: {:?}",
+                report
+            );
+            assert!(
+                report.had_new_value,
+                "new slot must have held its seed: {:?}",
+                report
+            );
             assert_eq!(
                 report.winner, "new",
                 "both slots populated → new wins (later-write); got {:?}",
                 report.winner
             );
-            assert!(report.deleted_old_keychain_row, "old row must be deleted: {:?}", report);
+            assert!(
+                report.deleted_old_keychain_row,
+                "old row must be deleted: {:?}",
+                report
+            );
             assert!(report.flag_set, "expected flag_set=true: {:?}", report);
 
             // Post-condition: new slot retains its value, old slot empty.
@@ -12778,11 +13006,27 @@ MemAvailable:   23456789 kB
             clean_keychain!(home);
 
             let report = migrate_github_pat_installer_to_user_module_id(&db).unwrap();
-            assert!(!report.already_done, "first run must not be already_done: {:?}", report);
-            assert!(!report.had_old_value, "old slot must be empty: {:?}", report);
-            assert!(!report.had_new_value, "new slot must be empty: {:?}", report);
+            assert!(
+                !report.already_done,
+                "first run must not be already_done: {:?}",
+                report
+            );
+            assert!(
+                !report.had_old_value,
+                "old slot must be empty: {:?}",
+                report
+            );
+            assert!(
+                !report.had_new_value,
+                "new slot must be empty: {:?}",
+                report
+            );
             assert_eq!(report.winner, "none");
-            assert!(!report.deleted_old_keychain_row, "nothing to delete: {:?}", report);
+            assert!(
+                !report.deleted_old_keychain_row,
+                "nothing to delete: {:?}",
+                report
+            );
             assert!(report.flag_set, "expected flag_set=true: {:?}", report);
 
             // Both slots still empty.
@@ -12791,9 +13035,17 @@ MemAvailable:   23456789 kB
 
             // Run #2: idempotent — already_done short-circuits.
             let report2 = migrate_github_pat_installer_to_user_module_id(&db).unwrap();
-            assert!(report2.already_done, "second run must short-circuit: {:?}", report2);
+            assert!(
+                report2.already_done,
+                "second run must short-circuit: {:?}",
+                report2
+            );
             assert_eq!(report2.winner, "none");
-            assert!(!report2.flag_set, "flag was already set; we don't re-set it: {:?}", report2);
+            assert!(
+                !report2.flag_set,
+                "flag was already set; we don't re-set it: {:?}",
+                report2
+            );
 
             std::fs::remove_dir_all(&home).ok();
         }
@@ -12815,14 +13067,27 @@ MemAvailable:   23456789 kB
             let scope = crate::secrets::SecretScope::Shared {
                 project_id: SENTINEL_SHARED,
             };
-            seed_keychain!(home, scope, GITHUB_PAT_LEGACY_MODULE_ID, GITHUB_PAT_KEY, &canary);
+            seed_keychain!(
+                home,
+                scope,
+                GITHUB_PAT_LEGACY_MODULE_ID,
+                GITHUB_PAT_KEY,
+                &canary
+            );
 
             let report = migrate_github_pat_installer_to_user_module_id(&db).unwrap();
             assert_eq!(report.winner, "old");
 
             // Audit row exists with the operation tag and module_id.
             let events = db
-                .audit_list(None, None, None, None, Some("github_pat_module_id_migration"), 100)
+                .audit_list(
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some("github_pat_module_id_migration"),
+                    100,
+                )
                 .unwrap();
             assert!(
                 events.iter().any(|e| e.operation == "github_pat_module_id_migration"
@@ -12838,11 +13103,23 @@ MemAvailable:   23456789 kB
                 .expect("audit row present");
             let detail: serde_json::Value =
                 serde_json::from_str(&row.detail).expect("audit detail is JSON");
-            assert_eq!(detail.get("from_module_id").and_then(|v| v.as_str()), Some("installer"));
-            assert_eq!(detail.get("to_module_id").and_then(|v| v.as_str()), Some("user"));
+            assert_eq!(
+                detail.get("from_module_id").and_then(|v| v.as_str()),
+                Some("installer")
+            );
+            assert_eq!(
+                detail.get("to_module_id").and_then(|v| v.as_str()),
+                Some("user")
+            );
             assert_eq!(detail.get("winner").and_then(|v| v.as_str()), Some("old"));
-            assert_eq!(detail.get("had_old_value").and_then(|v| v.as_bool()), Some(true));
-            assert_eq!(detail.get("had_new_value").and_then(|v| v.as_bool()), Some(false));
+            assert_eq!(
+                detail.get("had_old_value").and_then(|v| v.as_bool()),
+                Some(true)
+            );
+            assert_eq!(
+                detail.get("had_new_value").and_then(|v| v.as_bool()),
+                Some(false)
+            );
 
             delete_keychain();
             std::fs::remove_dir_all(&home).ok();
@@ -12869,7 +13146,13 @@ MemAvailable:   23456789 kB
             let scope = crate::secrets::SecretScope::Shared {
                 project_id: SENTINEL_SHARED,
             };
-            seed_keychain!(home, scope, GITHUB_PAT_LEGACY_MODULE_ID, GITHUB_PAT_KEY, &canary);
+            seed_keychain!(
+                home,
+                scope,
+                GITHUB_PAT_LEGACY_MODULE_ID,
+                GITHUB_PAT_KEY,
+                &canary
+            );
 
             // The fallback surfaces it.
             assert_eq!(
@@ -12912,10 +13195,21 @@ MemAvailable:   23456789 kB
             let scope = crate::secrets::SecretScope::Shared {
                 project_id: SENTINEL_SHARED,
             };
-            seed_keychain!(home, scope, GITHUB_PAT_LEGACY_MODULE_ID, GITHUB_PAT_KEY, &canary);
+            seed_keychain!(
+                home,
+                scope,
+                GITHUB_PAT_LEGACY_MODULE_ID,
+                GITHUB_PAT_KEY,
+                &canary
+            );
             // Pause the legacy slot.
-            db.mark_secret_inactive("shared", SENTINEL_SHARED, GITHUB_PAT_LEGACY_MODULE_ID, GITHUB_PAT_KEY)
-                .unwrap();
+            db.mark_secret_inactive(
+                "shared",
+                SENTINEL_SHARED,
+                GITHUB_PAT_LEGACY_MODULE_ID,
+                GITHUB_PAT_KEY,
+            )
+            .unwrap();
 
             assert_eq!(
                 resolve_github_pat(&db),
@@ -13226,9 +13520,8 @@ MemAvailable:   23456789 kB
             // never forward a Joern flag that CG-3 removed from install.py's
             // strict argparse (an unknown flag → exit 2 → every launcher-driven
             // install/update aborts).
-            let argv = build_lightweight_install_argv(
-                true, false, Some("podman"), true, Some("/old"),
-            );
+            let argv =
+                build_lightweight_install_argv(true, false, Some("podman"), true, Some("/old"));
             assert!(!argv.contains(&"--no-joern".to_string()));
             assert!(!argv.contains(&"--with-joern".to_string()));
         }
@@ -13250,7 +13543,10 @@ MemAvailable:   23456789 kB
                 .iter()
                 .position(|s| s == "--lightweight-old-path")
                 .expect("flag");
-            assert_eq!(argv.get(i + 1).map(String::as_str), Some("/old/install/path"));
+            assert_eq!(
+                argv.get(i + 1).map(String::as_str),
+                Some("/old/install/path")
+            );
         }
 
         #[test]
@@ -13265,10 +13561,10 @@ MemAvailable:   23456789 kB
         #[test]
         fn lightweight_argv_forwards_hardware_flags() {
             let argv = build_lightweight_install_argv(
-                true,            // gpu
-                false,           // not cpu_only
-                Some("podman"),  // container runtime
-                false,           // skip_containers
+                true,           // gpu
+                false,          // not cpu_only
+                Some("podman"), // container runtime
+                false,          // skip_containers
                 None,
             );
             assert!(argv.contains(&"--gpu".to_string()));
@@ -13283,16 +13579,14 @@ MemAvailable:   23456789 kB
             // Both flags can be passed; install.py validates exclusivity
             // itself. The launcher's job is to forward what the user
             // selected — we don't second-guess.
-            let argv =
-                build_lightweight_install_argv(true, true, None, false, None);
+            let argv = build_lightweight_install_argv(true, true, None, false, None);
             assert!(argv.contains(&"--gpu".to_string()));
             assert!(argv.contains(&"--cpu-only".to_string()));
         }
 
         #[test]
         fn lightweight_argv_skip_containers() {
-            let argv =
-                build_lightweight_install_argv(false, false, None, true, None);
+            let argv = build_lightweight_install_argv(false, false, None, true, None);
             assert!(argv.contains(&"--no-containers".to_string()));
         }
 
@@ -13561,7 +13855,10 @@ MemAvailable:   23456789 kB
                 "skip_containers": false,
             });
             let cfg: InstallConfig = serde_json::from_value(json_minimal).unwrap();
-            assert!(cfg.service_choices.is_none(), "default service_choices=None");
+            assert!(
+                cfg.service_choices.is_none(),
+                "default service_choices=None"
+            );
 
             let json_full = serde_json::json!({
                 "install_path": "/x",
@@ -13575,7 +13872,10 @@ MemAvailable:   23456789 kB
             let cfg: InstallConfig = serde_json::from_value(json_full).unwrap();
             assert_eq!(
                 cfg.service_choices.as_deref().unwrap_or(&[]),
-                &["weaviate=vco".to_string(), "local_models=adopt:url:http://ollama.lan:11434".to_string()],
+                &[
+                    "weaviate=vco".to_string(),
+                    "local_models=adopt:url:http://ollama.lan:11434".to_string()
+                ],
             );
         }
 
@@ -13611,14 +13911,14 @@ MemAvailable:   23456789 kB
 
             // The rejections mirror install.py's grammar.
             for bad in [
-                "redis=adopt:url:http://x:1",           // unknown service
-                "weaviate=adopt:container:",            // empty container name
-                "weaviate=adopt:url:not-a-url",         // not http(s)
-                "weaviate=adopt:url:http://a b",        // whitespace in URL
-                "weaviate=vco:abc",                     // non-numeric port
-                "weaviate=vco:",                        // empty port suffix
-                "code_embed=adopt:container:c",         // code-embed is VCO's own
-                "weaviate",                             // no '=' at all
+                "redis=adopt:url:http://x:1",    // unknown service
+                "weaviate=adopt:container:",     // empty container name
+                "weaviate=adopt:url:not-a-url",  // not http(s)
+                "weaviate=adopt:url:http://a b", // whitespace in URL
+                "weaviate=vco:abc",              // non-numeric port
+                "weaviate=vco:",                 // empty port suffix
+                "code_embed=adopt:container:c",  // code-embed is VCO's own
+                "weaviate",                      // no '=' at all
             ] {
                 let err = service_choice_args(&[bad.to_string()])
                     .expect_err("must be rejected on the launcher side");
@@ -13633,9 +13933,9 @@ MemAvailable:   23456789 kB
         /// one of the two implementations, never a reason to fork the table.
         #[test]
         fn service_flag_grammar_matches_the_committed_fixture() {
-            let table: serde_json::Value = serde_json::from_str(
-                include_str!("../../../../tests/fixtures/service_flag_grammar_cases.json"),
-            )
+            let table: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../tests/fixtures/service_flag_grammar_cases.json"
+            ))
             .expect("fixture must parse");
             let accept = table["accept"].as_array().expect("accept cases");
             let reject = table["reject"].as_array().expect("reject cases");
@@ -13645,7 +13945,11 @@ MemAvailable:   23456789 kB
                 let expect = &case["expect"];
                 let (service, kind, value) =
                     parse_service_choice(input).unwrap_or_else(|e| panic!("{input}: {e}"));
-                assert_eq!(service, expect["service"].as_str().expect("service"), "{input}");
+                assert_eq!(
+                    service,
+                    expect["service"].as_str().expect("service"),
+                    "{input}"
+                );
                 assert_eq!(kind, expect["kind"].as_str().expect("kind"), "{input}");
                 match expect["value"].as_str() {
                     Some(want) => assert_eq!(value, Some(want), "{input}"),
@@ -13697,8 +14001,11 @@ MemAvailable:   23456789 kB
                 let install_path = root.join("install");
                 std::fs::create_dir_all(&install_path).unwrap();
                 let result = ensure_hub_stopped_for_update(&install_path);
-                assert!(matches!(result, Ok(false)),
-                    "no hub.pid → Ok(false), got {:?}", result);
+                assert!(
+                    matches!(result, Ok(false)),
+                    "no hub.pid → Ok(false), got {:?}",
+                    result
+                );
             });
         }
 
@@ -13713,10 +14020,12 @@ MemAvailable:   23456789 kB
                 std::fs::create_dir_all(&install_path).unwrap();
 
                 let result = ensure_hub_stopped_for_update(&install_path);
-                assert!(matches!(result, Ok(false)),
-                    "malformed pid → Ok(false), got {:?}", result);
-                assert!(!pid_file.exists(),
-                    "malformed hub.pid should be removed");
+                assert!(
+                    matches!(result, Ok(false)),
+                    "malformed pid → Ok(false), got {:?}",
+                    result
+                );
+                assert!(!pid_file.exists(), "malformed hub.pid should be removed");
             });
         }
 
@@ -13727,11 +14036,13 @@ MemAvailable:   23456789 kB
                 // provably dead. Same pattern as
                 // vct_launcher_core::process::tests.
                 #[cfg(unix)]
-                let mut child = std::process::Command::new("true").silent()
+                let mut child = std::process::Command::new("true")
+                    .silent()
                     .spawn()
                     .expect("spawn true");
                 #[cfg(windows)]
-                let mut child = std::process::Command::new("cmd").silent()
+                let mut child = std::process::Command::new("cmd")
+                    .silent()
                     .args(["/c", "exit"])
                     .spawn()
                     .expect("spawn cmd /c exit");
@@ -13749,10 +14060,15 @@ MemAvailable:   23456789 kB
                 std::fs::create_dir_all(&install_path).unwrap();
 
                 let result = ensure_hub_stopped_for_update(&install_path);
-                assert!(matches!(result, Ok(false)),
-                    "stale dead pid → Ok(false), got {:?}", result);
-                assert!(!pid_file.exists(),
-                    "stale hub.pid for dead pid should be cleaned up");
+                assert!(
+                    matches!(result, Ok(false)),
+                    "stale dead pid → Ok(false), got {:?}",
+                    result
+                );
+                assert!(
+                    !pid_file.exists(),
+                    "stale hub.pid for dead pid should be cleaned up"
+                );
             });
         }
 
@@ -13766,11 +14082,13 @@ MemAvailable:   23456789 kB
             // case — proving the 2nd line is tolerated.
             with_vct_state_dir(|root| {
                 #[cfg(unix)]
-                let mut child = std::process::Command::new("true").silent()
+                let mut child = std::process::Command::new("true")
+                    .silent()
                     .spawn()
                     .expect("spawn true");
                 #[cfg(windows)]
-                let mut child = std::process::Command::new("cmd").silent()
+                let mut child = std::process::Command::new("cmd")
+                    .silent()
                     .args(["/c", "exit"])
                     .spawn()
                     .expect("spawn cmd /c exit");
@@ -13780,22 +14098,22 @@ MemAvailable:   23456789 kB
 
                 let pid_file = root.join("hub.pid");
                 // Two-line v0.2.69 format: pid on line 1, identity on line 2.
-                std::fs::write(
-                    &pid_file,
-                    format!("{}\n0.2.69+deadbeef1234\n", dead_pid),
-                )
-                .unwrap();
+                std::fs::write(&pid_file, format!("{}\n0.2.69+deadbeef1234\n", dead_pid)).unwrap();
                 assert!(pid_file.exists());
 
                 let install_path = root.join("install");
                 std::fs::create_dir_all(&install_path).unwrap();
 
                 let result = ensure_hub_stopped_for_update(&install_path);
-                assert!(matches!(result, Ok(false)),
+                assert!(
+                    matches!(result, Ok(false)),
                     "2-line lockfile with dead pid → Ok(false) (not malformed), got {:?}",
-                    result);
-                assert!(!pid_file.exists(),
-                    "stale 2-line hub.pid for dead pid should be cleaned up");
+                    result
+                );
+                assert!(
+                    !pid_file.exists(),
+                    "stale 2-line hub.pid for dead pid should be cleaned up"
+                );
             });
         }
 
@@ -13812,10 +14130,15 @@ MemAvailable:   23456789 kB
                 std::fs::create_dir_all(&install_path).unwrap();
 
                 let result = ensure_hub_stopped_for_update(&install_path);
-                assert!(matches!(result, Ok(false)),
-                    "pid 0 → Ok(false), got {:?}", result);
-                assert!(!pid_file.exists(),
-                    "hub.pid with sentinel pid 0 should be cleaned up");
+                assert!(
+                    matches!(result, Ok(false)),
+                    "pid 0 → Ok(false), got {:?}",
+                    result
+                );
+                assert!(
+                    !pid_file.exists(),
+                    "hub.pid with sentinel pid 0 should be cleaned up"
+                );
             });
         }
 
@@ -13829,10 +14152,15 @@ MemAvailable:   23456789 kB
                 std::fs::create_dir_all(&install_path).unwrap();
 
                 let result = ensure_hub_stopped_for_update(&install_path);
-                assert!(matches!(result, Ok(false)),
-                    "empty pid file → Ok(false), got {:?}", result);
-                assert!(!pid_file.exists(),
-                    "empty hub.pid should be cleaned up as malformed");
+                assert!(
+                    matches!(result, Ok(false)),
+                    "empty pid file → Ok(false), got {:?}",
+                    result
+                );
+                assert!(
+                    !pid_file.exists(),
+                    "empty hub.pid should be cleaned up as malformed"
+                );
             });
         }
 
@@ -13850,8 +14178,10 @@ MemAvailable:   23456789 kB
                 // No sentinel file present. (with_vct_state_dir gives
                 // us a fresh tempdir, so nothing is in it by default.)
                 let sentinel = root.join(V0_2_21_CUTOVER_SENTINEL_NAME);
-                assert!(!sentinel.exists(),
-                    "precondition: sentinel should be absent in fresh state dir");
+                assert!(
+                    !sentinel.exists(),
+                    "precondition: sentinel should be absent in fresh state dir"
+                );
                 assert!(
                     should_skip_redundant_health_poll(root, HubRestartContext::PostInstall),
                     "absent sentinel + PostInstall → poll must be skipped (install.py \
@@ -13872,8 +14202,10 @@ MemAvailable:   23456789 kB
             with_vct_state_dir(|root| {
                 let sentinel = root.join(V0_2_21_CUTOVER_SENTINEL_NAME);
                 std::fs::write(&sentinel, b"in-progress").unwrap();
-                assert!(sentinel.exists(),
-                    "precondition: sentinel must exist after write");
+                assert!(
+                    sentinel.exists(),
+                    "precondition: sentinel must exist after write"
+                );
                 assert!(
                     !should_skip_redundant_health_poll(root, HubRestartContext::PostInstall),
                     "present sentinel + PostInstall → poll MUST run (second-chance probe)"
@@ -13941,9 +14273,11 @@ MemAvailable:   23456789 kB
             let install_path = std::env::temp_dir();
             let result =
                 start_found_hub_after_update(&install_path, HubRestartContext::PostInstall, None);
-            assert!(result.is_ok(),
+            assert!(
+                result.is_ok(),
                 "missing binary should soft-fail to Ok(()), got {:?}",
-                result);
+                result
+            );
         }
 
         /// Under the cargo test harness the public entry refuses before any
@@ -13952,7 +14286,10 @@ MemAvailable:   23456789 kB
         #[test]
         fn ensure_hub_started_after_update_refuses_under_the_test_harness() {
             assert!(crate::hub_launcher::running_under_test_harness());
-            for ctx in [HubRestartContext::PostInstall, HubRestartContext::AbortRecovery] {
+            for ctx in [
+                HubRestartContext::PostInstall,
+                HubRestartContext::AbortRecovery,
+            ] {
                 assert!(ensure_hub_started_after_update(&std::env::temp_dir(), ctx).is_ok());
             }
         }
@@ -13997,14 +14334,22 @@ MemAvailable:   23456789 kB
                     mode
                 )
             };
-            db.app_state_set("launcher.hardware_snapshot", &row("cuda")).unwrap();
+            db.app_state_set("launcher.hardware_snapshot", &row("cuda"))
+                .unwrap();
             assert_eq!(
-                read_persisted_hardware_snapshot(&db).unwrap().unwrap().gpu_mode_decided,
+                read_persisted_hardware_snapshot(&db)
+                    .unwrap()
+                    .unwrap()
+                    .gpu_mode_decided,
                 GpuMode::Cuda
             );
-            db.app_state_set("launcher.hardware_snapshot", &row("cpu")).unwrap();
+            db.app_state_set("launcher.hardware_snapshot", &row("cpu"))
+                .unwrap();
             assert_eq!(
-                read_persisted_hardware_snapshot(&db).unwrap().unwrap().gpu_mode_decided,
+                read_persisted_hardware_snapshot(&db)
+                    .unwrap()
+                    .unwrap()
+                    .gpu_mode_decided,
                 GpuMode::Cpu
             );
         }
@@ -14083,7 +14428,8 @@ MemAvailable:   23456789 kB
                 "use_gpu": true,
                 "low_resource": false
             }"#;
-            db.app_state_set(APP_STATE_KEY_HARDWARE_SNAPSHOT, raw).unwrap();
+            db.app_state_set(APP_STATE_KEY_HARDWARE_SNAPSHOT, raw)
+                .unwrap();
         }
 
         /// (Test c) RTX-4080-style fixture (has_nvidia_gpu=true,
@@ -14181,7 +14527,9 @@ MemAvailable:   23456789 kB
             })
             .await;
 
-            let snap = result.expect("probe failure must fall back, not propagate, when a last-known snapshot exists");
+            let snap = result.expect(
+                "probe failure must fall back, not propagate, when a last-known snapshot exists",
+            );
             // Returned snapshot is the LAST-KNOWN one, not a default
             // empty value.
             assert_eq!(snap.gpu_mode_decided, GpuMode::Cuda);
@@ -14244,11 +14592,9 @@ MemAvailable:   23456789 kB
             );
 
             // The background job itself.
-            let diff = redetect_hardware_with_probe(&db, || async {
-                Ok(rtx4080_super_fixture())
-            })
-            .await
-            .expect("redetect_hardware_with_probe must succeed with mock probe");
+            let diff = redetect_hardware_with_probe(&db, || async { Ok(rtx4080_super_fixture()) })
+                .await
+                .expect("redetect_hardware_with_probe must succeed with mock probe");
 
             // before is None (no prior snapshot) so changed_fields is
             // empty by contract.
@@ -14292,13 +14638,14 @@ MemAvailable:   23456789 kB
             let db = crate::db::Db::open_in_memory().unwrap();
             write_partial_schema_snapshot(&db);
 
-            let diff = redetect_hardware_with_probe(&db, || async {
-                Ok(rtx4080_super_fixture())
-            })
-            .await
-            .expect("redetect must succeed");
+            let diff = redetect_hardware_with_probe(&db, || async { Ok(rtx4080_super_fixture()) })
+                .await
+                .expect("redetect must succeed");
 
-            assert!(diff.before.is_some(), "partial-schema row must parse as Some(before)");
+            assert!(
+                diff.before.is_some(),
+                "partial-schema row must parse as Some(before)"
+            );
             assert!(
                 diff.changed_fields.iter().any(|f| f == "gpu_mode_decided"),
                 "diff must surface gpu_mode_decided change, got {:?}",
@@ -14316,10 +14663,9 @@ MemAvailable:   23456789 kB
         #[tokio::test]
         async fn cpu_only_probe_resolves_to_cpu() {
             let db = crate::db::Db::open_in_memory().unwrap();
-            let diff =
-                redetect_hardware_with_probe(&db, || async { Ok(cpu_only_fixture()) })
-                    .await
-                    .expect("probe success");
+            let diff = redetect_hardware_with_probe(&db, || async { Ok(cpu_only_fixture()) })
+                .await
+                .expect("probe success");
             assert_eq!(diff.after.gpu_mode_decided, GpuMode::Cpu);
             assert!(!diff.after.use_gpu);
             assert_eq!(diff.after.vram_gb, 0.0);
@@ -14352,7 +14698,8 @@ MemAvailable:   23456789 kB
         /// Skip a test if `git --version` doesn't succeed.
         macro_rules! skip_if_no_git {
             () => {
-                if StdCommand::new("git").silent()
+                if StdCommand::new("git")
+                    .silent()
                     .arg("--version")
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -14369,7 +14716,6 @@ MemAvailable:   23456789 kB
         // ----------------------------------------------------------------
         // Unit tests — pure helpers, no git.
         // ----------------------------------------------------------------
-
 
         #[test]
         fn conflict_payload_produces_parseable_json() {
@@ -14446,11 +14792,17 @@ MemAvailable:   23456789 kB
         #[test]
         fn is_merge_or_rebase_conflict_ignores_unrelated_errors() {
             assert!(!is_merge_or_rebase_conflict("fatal: not a git repository"));
-            assert!(!is_merge_or_rebase_conflict("Could not resolve host: github.com"));
+            assert!(!is_merge_or_rebase_conflict(
+                "Could not resolve host: github.com"
+            ));
             assert!(!is_merge_or_rebase_conflict(""));
             // Network / fetch / spawn failures must still NOT look like conflicts.
-            assert!(!is_merge_or_rebase_conflict("fatal: unable to access 'https://...': Failed to connect"));
-            assert!(!is_merge_or_rebase_conflict("error: Permission denied (publickey)."));
+            assert!(!is_merge_or_rebase_conflict(
+                "fatal: unable to access 'https://...': Failed to connect"
+            ));
+            assert!(!is_merge_or_rebase_conflict(
+                "error: Permission denied (publickey)."
+            ));
         }
 
         #[test]
@@ -14475,7 +14827,8 @@ MemAvailable:   23456789 kB
             let local = root.join("local");
 
             // Init the bare remote.
-            let status = StdCommand::new("git").silent()
+            let status = StdCommand::new("git")
+                .silent()
                 .args(["init", "--bare", "--initial-branch=main"])
                 .arg(&remote)
                 .status()
@@ -14485,46 +14838,53 @@ MemAvailable:   23456789 kB
             // Init a seeding workdir, commit a base file, push to remote.
             let seed = root.join("seed");
             std::fs::create_dir_all(&seed).unwrap();
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["init", "--initial-branch=main"])
                 .current_dir(&seed)
                 .status()
                 .unwrap()
                 .success());
             // Local config so commit succeeds even when global config is empty.
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["config", "user.email", "test@example.com"])
                 .current_dir(&seed)
                 .status()
                 .unwrap()
                 .success());
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["config", "user.name", "Test"])
                 .current_dir(&seed)
                 .status()
                 .unwrap()
                 .success());
             std::fs::write(seed.join("README.md"), "base\n").unwrap();
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["add", "README.md"])
                 .current_dir(&seed)
                 .status()
                 .unwrap()
                 .success());
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["commit", "-m", "base"])
                 .current_dir(&seed)
                 .status()
                 .unwrap()
                 .success());
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["remote", "add", "origin"])
                 .arg(remote.to_str().unwrap())
                 .current_dir(&seed)
                 .status()
                 .unwrap()
                 .success());
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["push", "origin", "main"])
                 .current_dir(&seed)
                 .status()
@@ -14532,7 +14892,8 @@ MemAvailable:   23456789 kB
                 .success());
 
             // Clone the bare remote into the "local" workdir.
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["clone"])
                 .arg(remote.to_str().unwrap())
                 .arg(&local)
@@ -14540,13 +14901,15 @@ MemAvailable:   23456789 kB
                 .unwrap()
                 .success());
             // Local config in the clone.
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["config", "user.email", "test@example.com"])
                 .current_dir(&local)
                 .status()
                 .unwrap()
                 .success());
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["config", "user.name", "Test"])
                 .current_dir(&local)
                 .status()
@@ -14556,14 +14919,16 @@ MemAvailable:   23456789 kB
             // Add the canonical vco_upstream remote pointing at the bare
             // repo so the production code paths (which use vco_upstream,
             // not origin) work.
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["remote", "add", "vco_upstream"])
                 .arg(remote.to_str().unwrap())
                 .current_dir(&local)
                 .status()
                 .unwrap()
                 .success());
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["fetch", "vco_upstream"])
                 .current_dir(&local)
                 .status()
@@ -14574,19 +14939,22 @@ MemAvailable:   23456789 kB
             // "behind" (this gives the test a meaningful diff to detect).
             // Push the new commit via the seed workdir.
             std::fs::write(seed.join("UPSTREAM.md"), "upstream-only\n").unwrap();
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["add", "UPSTREAM.md"])
                 .current_dir(&seed)
                 .status()
                 .unwrap()
                 .success());
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["commit", "-m", "upstream commit"])
                 .current_dir(&seed)
                 .status()
                 .unwrap()
                 .success());
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["push", "origin", "main"])
                 .current_dir(&seed)
                 .status()
@@ -14594,7 +14962,8 @@ MemAvailable:   23456789 kB
                 .success());
 
             // Re-fetch so vco_upstream/main reflects the new tip.
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["fetch", "vco_upstream"])
                 .current_dir(&local)
                 .status()
@@ -14607,13 +14976,15 @@ MemAvailable:   23456789 kB
         /// Add a local commit to the clone, so HEAD differs from vco_upstream/main.
         fn add_local_divergent_commit(local: &Path, file: &str, body: &str) {
             std::fs::write(local.join(file), body).unwrap();
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["add", file])
                 .current_dir(local)
                 .status()
                 .unwrap()
                 .success());
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["commit", "-m", "local divergent"])
                 .current_dir(local)
                 .status()
@@ -14895,8 +15266,14 @@ MemAvailable:   23456789 kB
         #[test]
         fn v0278_f3_finalize_tail_stays_wired_on_success_paths() {
             let src = include_str!("installer.rs");
-            let resume = concat!("continue_update_under", "_claim(app, &window, UpdateKind::Resume");
-            let pull = concat!("continue_update_under", "_claim(app, &window, UpdateKind::PullFf");
+            let resume = concat!(
+                "continue_update_under",
+                "_claim(app, &window, UpdateKind::Resume"
+            );
+            let pull = concat!(
+                "continue_update_under",
+                "_claim(app, &window, UpdateKind::PullFf"
+            );
             assert!(
                 src.matches(resume).count() >= 3,
                 "the conflict resolvers (staged leg, checkout leg, autostash-pop) must \
@@ -15066,13 +15443,17 @@ MemAvailable:   23456789 kB
             // Attempt the same `git pull --ff-only` invocation
             // the update pipeline runs. It must fail with a non-FF stderr
             // pattern that `is_non_fast_forward` recognizes.
-            let pull = tokio::process::Command::new("git").silent()
+            let pull = tokio::process::Command::new("git")
+                .silent()
                 .args(["pull", "--ff-only", "vco_upstream", "main"])
                 .current_dir(&local)
                 .output()
                 .await
                 .expect("git pull spawn");
-            assert!(!pull.status.success(), "ff-only pull should fail on diverged history");
+            assert!(
+                !pull.status.success(),
+                "ff-only pull should fail on diverged history"
+            );
             let stderr = String::from_utf8_lossy(&pull.stderr);
             assert!(
                 crate::commands::self_update::is_non_fast_forward(&stderr),
@@ -15186,7 +15567,8 @@ MemAvailable:   23456789 kB
 
             // Run the same `git pull --no-rebase --no-edit vco_upstream main`
             // invocation `update_pipeline::merge_upstream` uses.
-            let pull = tokio::process::Command::new("git").silent()
+            let pull = tokio::process::Command::new("git")
+                .silent()
                 .args(["pull", "--no-rebase", "--no-edit", "vco_upstream", "main"])
                 .current_dir(&local)
                 .output()
@@ -15200,7 +15582,8 @@ MemAvailable:   23456789 kB
             );
 
             // Verify HEAD is now a merge commit (has two parents).
-            let parents = StdCommand::new("git").silent()
+            let parents = StdCommand::new("git")
+                .silent()
                 .args(["rev-list", "--parents", "-n", "1", "HEAD"])
                 .current_dir(&local)
                 .output()
@@ -15259,14 +15642,8 @@ MemAvailable:   23456789 kB
             );
 
             // Serializer round-trips.
-            let payload = conflict_payload(
-                "merge",
-                "main",
-                &conflicted,
-                combined.trim(),
-            );
-            let v: serde_json::Value =
-                serde_json::from_str(&payload).expect("payload valid JSON");
+            let payload = conflict_payload("merge", "main", &conflicted, combined.trim());
+            let v: serde_json::Value = serde_json::from_str(&payload).expect("payload valid JSON");
             assert_eq!(v["event"], "orchestrator_update_conflict");
             assert_eq!(v["operation"], "merge");
             let files = v["conflicted_files"].as_array().unwrap();
@@ -15274,7 +15651,8 @@ MemAvailable:   23456789 kB
 
             // Cleanup: abort the merge so the tempdir can be removed
             // without lingering MERGE_HEAD state confusing the OS.
-            let _ = StdCommand::new("git").silent()
+            let _ = StdCommand::new("git")
+                .silent()
                 .args(["merge", "--abort"])
                 .current_dir(&local)
                 .status();
@@ -15352,13 +15730,16 @@ MemAvailable:   23456789 kB
             let (_tmp, _remote, local) = init_remote_and_clone();
             let _pull = stall_merge_on_readme(&local);
             let merge_head = local.join(".git").join("MERGE_HEAD");
-            assert!(merge_head.exists(), "fixture must leave a merge in progress");
+            assert!(
+                merge_head.exists(),
+                "fixture must leave a merge in progress"
+            );
 
             // ACT: another surface is mid-update.
             let held = crate::commands::single_flight::begin_orchestrator_update_or_refuse(
                 crate::commands::single_flight::OrchestratorClaim::StartUpdate,
             )
-                .expect("the simulated in-flight update takes the claim");
+            .expect("the simulated in-flight update takes the claim");
 
             let refused = abort_orchestrator_merge_or_rebase(local.to_str().unwrap().to_string())
                 .await
@@ -15407,7 +15788,10 @@ MemAvailable:   23456789 kB
             let (_tmp_a, _remote_a, stalled) = init_remote_and_clone();
             let _pull = stall_merge_on_readme(&stalled);
             let merge_head = stalled.join(".git").join("MERGE_HEAD");
-            assert!(merge_head.exists(), "fixture must leave a merge in progress");
+            assert!(
+                merge_head.exists(),
+                "fixture must leave a merge in progress"
+            );
             abort_orchestrator_merge_or_rebase(stalled.to_str().unwrap().to_string())
                 .await
                 .expect("Abort must never be refused because index work runs");
@@ -15453,7 +15837,7 @@ MemAvailable:   23456789 kB
             let _held = crate::commands::single_flight::begin_orchestrator_update_or_refuse(
                 crate::commands::single_flight::OrchestratorClaim::StartUpdate,
             )
-                .expect("the caller takes the claim first, as the pipeline does");
+            .expect("the caller takes the claim first, as the pipeline does");
 
             abort_merge_or_rebase_unclaimed(&local)
                 .await
@@ -15671,12 +16055,14 @@ MemAvailable:   23456789 kB
             // And the post-pull handler on THIS state: no unmerged entries
             // remain, so the payload says so instead of listing nothing.
             let payload =
-                handle_merge_in_progress_refusal(&local, "test", "main", "merge", &combined)
-                    .await;
+                handle_merge_in_progress_refusal(&local, "test", "main", "merge", &combined).await;
             let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
             assert_eq!(v["operation"], "merge");
             assert!(v["conflicted_files"].as_array().unwrap().is_empty());
-            assert!(v["git_stderr"].as_str().unwrap().contains("not concluded your merge"));
+            assert!(v["git_stderr"]
+                .as_str()
+                .unwrap()
+                .contains("not concluded your merge"));
 
             let _ = StdCommand::new("git")
                 .silent()
@@ -15711,7 +16097,10 @@ MemAvailable:   23456789 kB
             let files = v["conflicted_files"].as_array().unwrap();
             assert!(files.iter().any(|f| f == "README.md"), "got {files:?}");
             assert!(
-                v["git_stderr"].as_str().unwrap().contains("already in progress"),
+                v["git_stderr"]
+                    .as_str()
+                    .unwrap()
+                    .contains("already in progress"),
                 "the explanation replaces live git output"
             );
 
@@ -15742,7 +16131,9 @@ MemAvailable:   23456789 kB
                 .args(["merge", "--abort"])
                 .current_dir(&local)
                 .status();
-            assert!(refuse_if_merge_or_rebase_in_progress(&local, "test").await.is_none());
+            assert!(refuse_if_merge_or_rebase_in_progress(&local, "test")
+                .await
+                .is_none());
         }
 
         /// The post-pull sibling: the refusal text + on-disk state produce the
@@ -15760,8 +16151,14 @@ MemAvailable:   23456789 kB
                 handle_merge_in_progress_refusal(&local, "test", "main", "rebase", text).await;
             let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
             assert_eq!(v["event"], "orchestrator_update_conflict");
-            assert_eq!(v["operation"], "merge", "label from .git/MERGE_HEAD, not the fallback");
-            assert!(v["git_stderr"].as_str().unwrap().contains("not concluded your merge"));
+            assert_eq!(
+                v["operation"], "merge",
+                "label from .git/MERGE_HEAD, not the fallback"
+            );
+            assert!(v["git_stderr"]
+                .as_str()
+                .unwrap()
+                .contains("not concluded your merge"));
             assert!(read_update_resume_sentinel(&local).is_some());
             let _ = StdCommand::new("git")
                 .silent()
@@ -15786,7 +16183,9 @@ MemAvailable:   23456789 kB
 
             // Stalled merge, NO sentinel (modal never opened): operation from
             // the live git state, branch resolved, files from the index.
-            let payload = build_pending_conflict_payload(&local).await.expect("payload");
+            let payload = build_pending_conflict_payload(&local)
+                .await
+                .expect("payload");
             let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
             assert_eq!(v["event"], "orchestrator_update_conflict");
             assert_eq!(v["operation"], "merge");
@@ -15799,7 +16198,9 @@ MemAvailable:   23456789 kB
             // written_at) — the field incident's exact on-disk state.
             write_update_resume_sentinel(&local, "merge", "main", "deadbeef");
             let written_at = read_update_resume_sentinel(&local).unwrap().written_at;
-            let payload = build_pending_conflict_payload(&local).await.expect("payload");
+            let payload = build_pending_conflict_payload(&local)
+                .await
+                .expect("payload");
             let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
             assert_eq!(v["operation"], "merge");
             assert_eq!(v["branch"], "main");
@@ -15872,14 +16273,25 @@ MemAvailable:   23456789 kB
             assert_eq!(hit.installed_version, "0.2.91");
             assert_eq!(hit.running_version, "0.2.92");
             assert_eq!(hit.cause, "merge");
-            assert!(binary_ahead_of_install_core(Some("sentinel"), Some("0.2.91".into()), "0.2.92").is_some());
+            assert!(binary_ahead_of_install_core(
+                Some("sentinel"),
+                Some("0.2.91".into()),
+                "0.2.92"
+            )
+            .is_some());
             // Leave alone: nothing pending (install_stale's job, not ours).
             assert!(binary_ahead_of_install_core(None, Some("0.2.91".into()), "0.2.92").is_none());
             // Leave alone: versions agree.
-            assert!(binary_ahead_of_install_core(Some("merge"), Some("0.2.92".into()), "0.2.92").is_none());
+            assert!(
+                binary_ahead_of_install_core(Some("merge"), Some("0.2.92".into()), "0.2.92")
+                    .is_none()
+            );
             // Leave alone: never installed (no manifest) / empty manifest version.
             assert!(binary_ahead_of_install_core(Some("merge"), None, "0.2.92").is_none());
-            assert!(binary_ahead_of_install_core(Some("merge"), Some(String::new()), "0.2.92").is_none());
+            assert!(
+                binary_ahead_of_install_core(Some("merge"), Some(String::new()), "0.2.92")
+                    .is_none()
+            );
         }
 
         /// v0.2.100 (AD-8, U3): "ahead" is a DIRECTION. A running binary
@@ -15887,9 +16299,20 @@ MemAvailable:   23456789 kB
         /// and the numeric order holds across the digit boundary.
         #[test]
         fn binary_ahead_of_install_is_direction_aware() {
-            assert!(binary_ahead_of_install_core(Some("merge"), Some("0.2.99".into()), "0.2.100").is_some());
-            assert!(binary_ahead_of_install_core(Some("merge"), Some("0.2.100".into()), "0.2.99").is_none());
-            assert!(binary_ahead_of_install_core(Some("merge"), Some("0.2.100-rc1".into()), "0.2.100").is_none());
+            assert!(
+                binary_ahead_of_install_core(Some("merge"), Some("0.2.99".into()), "0.2.100")
+                    .is_some()
+            );
+            assert!(
+                binary_ahead_of_install_core(Some("merge"), Some("0.2.100".into()), "0.2.99")
+                    .is_none()
+            );
+            assert!(binary_ahead_of_install_core(
+                Some("merge"),
+                Some("0.2.100-rc1".into()),
+                "0.2.100"
+            )
+            .is_none());
         }
 
         /// v0.2.100 (I-03): the post-update poll finds a hub that IS up. A
@@ -15920,7 +16343,10 @@ MemAvailable:   23456789 kB
             });
             let root = tempfile::tempdir().unwrap();
             std::fs::write(root.path().join("hub.port"), format!("{port}\n")).unwrap();
-            assert!(poll_hub_health(root.path(), std::time::Duration::from_secs(5)));
+            assert!(poll_hub_health(
+                root.path(),
+                std::time::Duration::from_secs(5)
+            ));
             server.join().unwrap();
 
             // Nothing listening on the named port → false after the window.
@@ -15928,7 +16354,10 @@ MemAvailable:   23456789 kB
             let dead_port = dead.local_addr().unwrap().port();
             drop(dead);
             std::fs::write(root.path().join("hub.port"), format!("{dead_port}\n")).unwrap();
-            assert!(!poll_hub_health(root.path(), std::time::Duration::from_millis(300)));
+            assert!(!poll_hub_health(
+                root.path(),
+                std::time::Duration::from_millis(300)
+            ));
         }
 
         /// v0.2.100 (U3, L2-F01): a running 0.2.100 with an on-disk 0.2.99
@@ -15960,7 +16389,10 @@ MemAvailable:   23456789 kB
             )
             .unwrap();
 
-            assert!(detect_binary_ahead_of_install(root).is_none(), "nothing pending");
+            assert!(
+                detect_binary_ahead_of_install(root).is_none(),
+                "nothing pending"
+            );
             assert!(!warn_if_binary_ahead_of_install(root));
 
             std::fs::write(root.join(".git/MERGE_HEAD"), "abc\n").unwrap();
@@ -15983,7 +16415,10 @@ MemAvailable:   23456789 kB
         /// Pure decision core, both legs.
         #[test]
         fn classify_install_phase_exit_records_failure_facts_and_ignores_success() {
-            assert_eq!(classify_install_phase_exit(true, Some(0), "[10/10] done\n", ""), None);
+            assert_eq!(
+                classify_install_phase_exit(true, Some(0), "[10/10] done\n", ""),
+                None
+            );
             let f = classify_install_phase_exit(
                 false,
                 Some(1),
@@ -16051,7 +16486,10 @@ MemAvailable:   23456789 kB
                 "[10/10] done\n",
                 "",
             ));
-            assert!(!report.exists(), "a successful install must not write a row");
+            assert!(
+                !report.exists(),
+                "a successful install must not write a row"
+            );
 
             // Act leg: exit 1 at step 5/10 records the action_required row.
             assert!(handle_install_phase_exit(
@@ -16166,8 +16604,11 @@ MemAvailable:   23456789 kB
             // Review R2 #1: a MERGE whose resolution equals HEAD (index ==
             // HEAD, nothing unmerged) is still a legitimate merge commit —
             // the commit leg, not a refusal.
-            std::fs::write(local.join(".git/MERGE_HEAD"), "0000000000000000000000000000000000000000\n")
-                .unwrap();
+            std::fs::write(
+                local.join(".git/MERGE_HEAD"),
+                "0000000000000000000000000000000000000000\n",
+            )
+            .unwrap();
             assert_eq!(
                 crate::commands::git_user_editable_merge::merge_or_rebase_in_progress(&local),
                 Some("merge")
@@ -16270,7 +16711,12 @@ MemAvailable:   23456789 kB
                 .await
                 .expect_err("a non-existent interpreter must fail to spawn");
             let msg = format!("install.py --update failed: {}", spawn_err);
-            assert!(record_install_spawn_failure(&repo_root, install.path(), "test", &msg));
+            assert!(record_install_spawn_failure(
+                &repo_root,
+                install.path(),
+                "test",
+                &msg
+            ));
 
             let body = std::fs::read_to_string(&report)
                 .unwrap_or_else(|e| panic!("no ledger at {}: {e}", report.display()));
@@ -16310,12 +16756,7 @@ MemAvailable:   23456789 kB
             assert!(read_update_resume_sentinel(&install).is_none());
 
             // Write.
-            write_update_resume_sentinel(
-                &install,
-                "merge",
-                "main",
-                "abc123def4567890",
-            );
+            write_update_resume_sentinel(&install, "merge", "main", "abc123def4567890");
             let target = install.join(UPDATE_RESUME_SENTINEL_REL);
             assert!(target.exists(), "sentinel file must be written");
 
@@ -16366,7 +16807,10 @@ MemAvailable:   23456789 kB
             let body = std::fs::read_to_string(&target).expect("read");
 
             // Required structural pieces (per vco_lib/deferral_report.py format).
-            assert!(body.starts_with("---\n"), "must start with YAML frontmatter");
+            assert!(
+                body.starts_with("---\n"),
+                "must start with YAML frontmatter"
+            );
             assert!(
                 body.contains("condition_ids: [update_resume_required]"),
                 "frontmatter must list our condition_id"
@@ -16399,7 +16843,10 @@ MemAvailable:   23456789 kB
             // the install.py command must use --update (not --force or
             // anything destructive).
             assert!(body.contains("Continue Update"), "missing GUI option");
-            assert!(body.contains("python install.py --update"), "missing CLI option");
+            assert!(
+                body.contains("python install.py --update"),
+                "missing CLI option"
+            );
         }
 
         #[test]
@@ -16407,10 +16854,8 @@ MemAvailable:   23456789 kB
             let dir = tempfile::tempdir().expect("tempdir");
             let install = dir.path().to_path_buf();
             write_update_resume_deferral(&install, "rebase", "main");
-            let body = std::fs::read_to_string(
-                install.join(".claude/context/UPDATE_DEFERRED.md"),
-            )
-            .unwrap();
+            let body = std::fs::read_to_string(install.join(".claude/context/UPDATE_DEFERRED.md"))
+                .unwrap();
             assert!(
                 body.contains("(rebase on `main`)"),
                 "rebase op must be reflected in Detected copy; got: {body}"
@@ -16436,8 +16881,7 @@ MemAvailable:   23456789 kB
             let folder = install.clone();
             let (ready_tx, ready_rx) = mpsc::channel::<()>();
             let holder = std::thread::spawn(move || {
-                let guard =
-                    vct_launcher_core::services::deferral_lock::lock_folder(&folder);
+                let guard = vct_launcher_core::services::deferral_lock::lock_folder(&folder);
                 ready_tx.send(()).unwrap();
                 std::thread::sleep(HOLD);
                 drop(guard);
@@ -16484,8 +16928,7 @@ MemAvailable:   23456789 kB
             let folder = install.clone();
             let (ready_tx, ready_rx) = mpsc::channel::<()>();
             let holder = std::thread::spawn(move || {
-                let guard =
-                    vct_launcher_core::services::deferral_lock::lock_folder(&folder);
+                let guard = vct_launcher_core::services::deferral_lock::lock_folder(&folder);
                 ready_tx.send(()).unwrap();
                 std::thread::sleep(HOLD);
                 drop(guard);
@@ -16517,7 +16960,6 @@ MemAvailable:   23456789 kB
         // for the relocated markdown-shape coverage. (The PRIMARY-BUG
         // direction test went with `finalize_update_and_restart` in v0.2.100:
         // the relaunch guard is `restart::relaunch`'s, tested there.)
-
 
         // ─── v0.2.53 DEDUP-14: paired sentinel + deferral writer ──────────
         //
@@ -16561,10 +17003,8 @@ MemAvailable:   23456789 kB
             let s = read_update_resume_sentinel(&install).expect("parse sentinel");
             assert_eq!(s.operation, "rebase");
             assert_eq!(s.branch, "release");
-            let body = std::fs::read_to_string(
-                install.join(".claude/context/UPDATE_DEFERRED.md"),
-            )
-            .expect("read deferral");
+            let body = std::fs::read_to_string(install.join(".claude/context/UPDATE_DEFERRED.md"))
+                .expect("read deferral");
             assert!(
                 body.contains("(rebase on `release`)"),
                 "deferral must reflect rebase variant; got: {body}"
@@ -16613,9 +17053,7 @@ MemAvailable:   23456789 kB
 
             // POST: both written.
             let sentinel_written = install.join(UPDATE_RESUME_SENTINEL_REL).exists();
-            let deferral_written = install
-                .join(".claude/context/UPDATE_DEFERRED.md")
-                .exists();
+            let deferral_written = install.join(".claude/context/UPDATE_DEFERRED.md").exists();
             assert!(
                 sentinel_written && deferral_written,
                 "paired writer MUST emit BOTH files (forgetting one is v0.2.51 Bug A class); \
@@ -16729,11 +17167,7 @@ severity_max: critical\n\
 **Title**: not ours\n\
 ";
             std::fs::write(&target, multi).unwrap();
-            std::fs::write(
-                &sidecar,
-                r#"{"schema_version": 1, "entries": []}"#,
-            )
-            .unwrap();
+            std::fs::write(&sidecar, r#"{"schema_version": 1, "entries": []}"#).unwrap();
 
             clear_update_resume_deferral_if_solo(&install);
             assert!(
@@ -16804,50 +17238,88 @@ severity_max: critical\n\
         /// the sentinel + deferral; abort_orchestrator_merge_or_rebase
         /// clears both.
         #[tokio::test]
-        async fn merge_conflict_writes_sentinel_and_deferral_and_abort_clears_both()
-        {
+        async fn merge_conflict_writes_sentinel_and_deferral_and_abort_clears_both() {
             skip_if_no_git!();
             let (_tmp, remote, local) = init_remote_and_clone();
 
             // Re-create the divergence-overlap scenario from the existing
             // tests: same file edited on both sides, then a `pull --merge`.
             std::fs::write(local.join("README.md"), "LOCAL CHANGE\n").unwrap();
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["config", "user.email", "test@example.com"])
-                .current_dir(&local).status().unwrap().success());
-            assert!(StdCommand::new("git").silent()
+                .current_dir(&local)
+                .status()
+                .unwrap()
+                .success());
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["config", "user.name", "Test"])
-                .current_dir(&local).status().unwrap().success());
-            assert!(StdCommand::new("git").silent()
+                .current_dir(&local)
+                .status()
+                .unwrap()
+                .success());
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["commit", "-am", "local README"])
-                .current_dir(&local).status().unwrap().success());
+                .current_dir(&local)
+                .status()
+                .unwrap()
+                .success());
 
             // Build an upstream divergence.
             let pusher = local.parent().unwrap().join("pusher");
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["clone", remote.to_str().unwrap()])
-                .arg(&pusher).status().unwrap().success());
-            assert!(StdCommand::new("git").silent()
+                .arg(&pusher)
+                .status()
+                .unwrap()
+                .success());
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["config", "user.email", "u@example.com"])
-                .current_dir(&pusher).status().unwrap().success());
-            assert!(StdCommand::new("git").silent()
+                .current_dir(&pusher)
+                .status()
+                .unwrap()
+                .success());
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["config", "user.name", "Up"])
-                .current_dir(&pusher).status().unwrap().success());
+                .current_dir(&pusher)
+                .status()
+                .unwrap()
+                .success());
             std::fs::write(pusher.join("README.md"), "UPSTREAM CHANGE\n").unwrap();
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["commit", "-am", "upstream README"])
-                .current_dir(&pusher).status().unwrap().success());
-            assert!(StdCommand::new("git").silent()
+                .current_dir(&pusher)
+                .status()
+                .unwrap()
+                .success());
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["push", "origin", "main"])
-                .current_dir(&pusher).status().unwrap().success());
+                .current_dir(&pusher)
+                .status()
+                .unwrap()
+                .success());
 
             // Trigger the merge conflict.
-            assert!(StdCommand::new("git").silent()
+            assert!(StdCommand::new("git")
+                .silent()
                 .args(["fetch", "origin"])
-                .current_dir(&local).status().unwrap().success());
-            let pull = StdCommand::new("git").silent()
+                .current_dir(&local)
+                .status()
+                .unwrap()
+                .success());
+            let pull = StdCommand::new("git")
+                .silent()
                 .args(["pull", "--no-rebase", "--no-edit", "origin", "main"])
-                .current_dir(&local).output().unwrap();
+                .current_dir(&local)
+                .output()
+                .unwrap();
             assert!(!pull.status.success(), "merge should conflict");
             assert!(local.join(".git").join("MERGE_HEAD").exists());
 
@@ -16932,7 +17404,10 @@ severity_max: critical\n\
             assert_eq!(v["identical_files"].as_array().unwrap().len(), 1);
             assert_eq!(v["divergent_files"].as_array().unwrap().len(), 0);
             // No mutation in the handler — the file must still be present.
-            assert!(f.exists(), "handler must not delete anything (classify only)");
+            assert!(
+                f.exists(),
+                "handler must not delete anything (classify only)"
+            );
         }
 
         /// The handler falls through (returns None) when the parsed path is not a
@@ -16943,7 +17418,10 @@ severity_max: critical\n\
             let (_tmp, _remote, local) = init_remote_and_clone();
             let stderr = "error: The following untracked working tree files would be overwritten by merge:\n\tnot/here.py\nPlease move or remove them before you merge.\n";
             let res = handle_untracked_overwrite_post_pull(&local, "merge", "main", stderr).await;
-            assert!(res.is_none(), "a non-existent parsed path must fall through (None)");
+            assert!(
+                res.is_none(),
+                "a non-existent parsed path must fall through (None)"
+            );
         }
 
         // ─── v0.2.88 (DEFECT 1) — resolve_collision_files decision tests ───
@@ -16962,10 +17440,11 @@ severity_max: critical\n\
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
             std::fs::write(&f, body).unwrap();
 
-            let theirs = crate::commands::git_user_editable_merge::compute_theirs_sha(&local, "main")
-                .await
-                .unwrap()
-                .unwrap();
+            let theirs =
+                crate::commands::git_user_editable_merge::compute_theirs_sha(&local, "main")
+                    .await
+                    .unwrap()
+                    .unwrap();
             let backup = local.join(".claude/state/backups-test");
             let results = resolve_collision_files(
                 &local,
@@ -16995,10 +17474,11 @@ severity_max: critical\n\
             let local_body = "mine = 999\n";
             std::fs::write(&f, local_body).unwrap();
 
-            let theirs = crate::commands::git_user_editable_merge::compute_theirs_sha(&local, "main")
-                .await
-                .unwrap()
-                .unwrap();
+            let theirs =
+                crate::commands::git_user_editable_merge::compute_theirs_sha(&local, "main")
+                    .await
+                    .unwrap()
+                    .unwrap();
             let backup = local.join(".claude/state/backups-test");
             let results = resolve_collision_files(
                 &local,
@@ -17009,10 +17489,16 @@ severity_max: critical\n\
             .await;
             assert_eq!(results.len(), 1);
             match &results[0] {
-                CollisionFileResult::BackedUpAndDeleted { path, backup: bpath } => {
+                CollisionFileResult::BackedUpAndDeleted {
+                    path,
+                    backup: bpath,
+                } => {
                     assert_eq!(path, "vco_lib/d.py");
                     let bcontent = std::fs::read_to_string(bpath).unwrap();
-                    assert_eq!(bcontent, local_body, "backup must preserve the local content");
+                    assert_eq!(
+                        bcontent, local_body,
+                        "backup must preserve the local content"
+                    );
                 }
                 other => panic!("divergent must be BackedUpAndDeleted, got {:?}", other),
             }
@@ -17049,10 +17535,7 @@ severity_max: critical\n\
             let backup = local.join(".claude/state/backups-test");
             let results = resolve_collision_files(
                 &local,
-                &[
-                    "../escape.py".to_string(),
-                    "/etc/passwd".to_string(),
-                ],
+                &["../escape.py".to_string(), "/etc/passwd".to_string()],
                 None,
                 &backup,
             )
@@ -17112,8 +17595,9 @@ severity_max: critical\n\
             // this second claim succeed.
             assert!(
                 crate::commands::single_flight::begin_orchestrator_update_or_refuse(
-                crate::commands::single_flight::OrchestratorClaim::StartUpdate,
-            ).is_err(),
+                    crate::commands::single_flight::OrchestratorClaim::StartUpdate,
+                )
+                .is_err(),
                 "the returned guard must still HOLD the claim: releasing it here \
                  reopens the window exactly where the tree is least consistent \
                  — files removed, pull not yet started",
@@ -17123,7 +17607,7 @@ severity_max: critical\n\
             let after = crate::commands::single_flight::begin_orchestrator_update_or_refuse(
                 crate::commands::single_flight::OrchestratorClaim::StartUpdate,
             )
-                .expect("dropping the guard must free the claim");
+            .expect("dropping the guard must free the claim");
             drop(after);
         }
 
@@ -17152,7 +17636,7 @@ severity_max: critical\n\
             let held = crate::commands::single_flight::begin_orchestrator_update_or_refuse(
                 crate::commands::single_flight::OrchestratorClaim::StartUpdate,
             )
-                .expect("fixture: take the claim first");
+            .expect("fixture: take the claim first");
 
             let backup = local.join(".claude/state/backups-test");
             let err = claim_then_resolve_collision_files(
@@ -17273,10 +17757,7 @@ severity_max: critical\n\
                  the user's WIP as the unbacked side",
             );
             // KeepLocal discards the merged/updated tree → stage 2.
-            assert_eq!(
-                autostash_discarded_stage(AutostashPopSide::KeepLocal),
-                2,
-            );
+            assert_eq!(autostash_discarded_stage(AutostashPopSide::KeepLocal), 2,);
         }
     }
 
@@ -17395,10 +17876,7 @@ severity_max: critical\n\
                 "'nothing to check' must be distinguishable from 'checked, fine'"
             );
             assert!(status.remote_check.is_known());
-            assert!(
-                !status.remote_ahead,
-                "non-git dir cannot be remote_ahead"
-            );
+            assert!(!status.remote_ahead, "non-git dir cannot be remote_ahead");
             assert!(
                 !status.head_detached,
                 "a non-git dir has no HEAD to be detached"
@@ -17461,14 +17939,15 @@ exit 0
             // The shim dir is the WHOLE lookup PATH: only our fake `git` can
             // be resolved, on this thread only.
             let repo_str = repo.to_str().unwrap().to_string();
-            let status = vct_launcher_core::paths::with_lookup_path(Some(shim_dir.as_os_str()), || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .unwrap();
-                rt.block_on(check_for_updates(repo_str.clone()))
-                    .expect("check_for_updates must NOT hard-fail on a rev-list failure")
-            });
+            let status =
+                vct_launcher_core::paths::with_lookup_path(Some(shim_dir.as_os_str()), || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    rt.block_on(check_for_updates(repo_str.clone()))
+                        .expect("check_for_updates must NOT hard-fail on a rev-list failure")
+                });
 
             assert!(
                 status.remote_check.is_unknown(),

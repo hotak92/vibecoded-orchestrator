@@ -301,7 +301,10 @@ mod tests {
     fn reconcile_stale_row_updates_to_bound_port() {
         assert_eq!(
             decide_port_reconcile(Some(11442), Some(11450)),
-            PortReconcileDecision::UpdateRow { row: Some(11442), bound: 11450 },
+            PortReconcileDecision::UpdateRow {
+                row: Some(11442),
+                bound: 11450
+            },
         );
     }
 
@@ -310,7 +313,10 @@ mod tests {
     fn reconcile_absent_row_records_bound_port() {
         assert_eq!(
             decide_port_reconcile(None, Some(11450)),
-            PortReconcileDecision::UpdateRow { row: None, bound: 11450 },
+            PortReconcileDecision::UpdateRow {
+                row: None,
+                bound: 11450
+            },
         );
     }
 

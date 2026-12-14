@@ -184,21 +184,33 @@ mod tests {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../tests/fixtures/pause_marker_names.json");
         let json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&fixture).expect("fixture")).expect("json");
+            serde_json::from_str(&std::fs::read_to_string(&fixture).expect("fixture"))
+                .expect("json");
         let markers = json["markers"].as_object().expect("markers");
         assert_eq!(markers.len(), CoreService::ALL.len());
         for service in CoreService::ALL {
             let file = markers[service.name()].as_str().expect("marker name");
             create_pause_marker(service.name()).expect("create");
-            assert!(pause_dir().join(file).is_file(), "{} wrote {file}", service.name());
+            assert!(
+                pause_dir().join(file).is_file(),
+                "{} wrote {file}",
+                service.name()
+            );
             remove_pause_marker(service.name()).expect("remove");
             assert!(!pause_dir().join(file).exists());
             // A marker left on disk under that name pauses the service key.
             std::fs::write(pause_dir().join(file), b"").unwrap();
-            assert!(is_service_paused(service.name()), "{} reads {file}", service.name());
+            assert!(
+                is_service_paused(service.name()),
+                "{} reads {file}",
+                service.name()
+            );
             remove_pause_marker(service.name()).expect("remove");
         }
-        assert!(!pause_dir().join("local_models").exists(), "no second marker name");
+        assert!(
+            !pause_dir().join("local_models").exists(),
+            "no second marker name"
+        );
     }
 
     /// v0.2.111 P7: the Python writer (`vco_lib/watchdog_pause.py`) mirrors
@@ -210,7 +222,12 @@ mod tests {
         let _root = temp_root();
         let text = include_str!("../../../../../tests/fixtures/watchdog_pause_parity.json");
         let doc: serde_json::Value = serde_json::from_str(text).expect("fixture parses");
-        let dir: Vec<&str> = doc["dir"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        let dir: Vec<&str> = doc["dir"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
         let content = doc["content"].as_str().unwrap();
         let mut expected_dir = crate::paths::vct_root_dir();
         for part in &dir {
@@ -222,8 +239,14 @@ mod tests {
             std::fs::create_dir_all(pause_dir()).unwrap();
             std::fs::write(pause_marker_path(service), b"stale").unwrap();
             create_pause_marker(service).expect("create marker");
-            assert_eq!(pause_marker_path(service), expected_dir.join(pause_marker_name(service)));
-            assert_eq!(std::fs::read_to_string(pause_marker_path(service)).unwrap(), content);
+            assert_eq!(
+                pause_marker_path(service),
+                expected_dir.join(pause_marker_name(service))
+            );
+            assert_eq!(
+                std::fs::read_to_string(pause_marker_path(service)).unwrap(),
+                content
+            );
             remove_pause_marker(service).unwrap();
         }
     }

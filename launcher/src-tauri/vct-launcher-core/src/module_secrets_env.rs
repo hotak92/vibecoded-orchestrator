@@ -81,7 +81,9 @@ impl SecretLookup {
             SecretLookup::Value(_) => "resolved",
             SecretLookup::Inactive => "not active for this requester (paused, or not granted)",
             SecretLookup::Missing => "not set",
-            SecretLookup::NoProject => "per-project secret, but a global container serves no single project",
+            SecretLookup::NoProject => {
+                "per-project secret, but a global container serves no single project"
+            }
             SecretLookup::ReadError(_) => "the keychain could not be read",
         }
     }
@@ -106,12 +108,21 @@ pub fn resolve_module_secret(
         (_, None) => return SecretLookup::NoProject,
     };
     let requester_id = requester.unwrap_or(REQUESTER_ANY);
-    if !is_secret_active_cross_launcher_for_requester(db, scope_str, slot, module_id, key, requester_id) {
+    if !is_secret_active_cross_launcher_for_requester(
+        db,
+        scope_str,
+        slot,
+        module_id,
+        key,
+        requester_id,
+    ) {
         return SecretLookup::Inactive;
     }
     let keychain_scope = match scope_str {
         "global" => SecretScope::Global,
-        "shared" => SecretScope::Shared { project_id: SENTINEL_SHARED },
+        "shared" => SecretScope::Shared {
+            project_id: SENTINEL_SHARED,
+        },
         _ => SecretScope::PerProject { project_id: slot },
     };
     match get_with_context(keychain_scope, module_id, key, CallContext::Background) {
@@ -261,10 +272,21 @@ mod tests {
             );
             ModuleManifest::from_json(&raw).expect("fixture parses")
         };
-        for key in ["PATH", "home", "VCT_MODULE_TOKEN", "VCT_HUB_BASE_URL", "BAD-NAME"] {
-            let err = resolve_env_from_secrets_with(&with(key, true), |_| SecretLookup::Value("v".into()))
-                .expect_err(key);
-            assert!(err.contains(key) && err.contains("cannot be passed"), "{err}");
+        for key in [
+            "PATH",
+            "home",
+            "VCT_MODULE_TOKEN",
+            "VCT_HUB_BASE_URL",
+            "BAD-NAME",
+        ] {
+            let err = resolve_env_from_secrets_with(&with(key, true), |_| {
+                SecretLookup::Value("v".into())
+            })
+            .expect_err(key);
+            assert!(
+                err.contains(key) && err.contains("cannot be passed"),
+                "{err}"
+            );
             let got = resolve_env_from_secrets_with(&with(key, false), |_| {
                 panic!("an unusable name is never looked up")
             })
@@ -278,7 +300,11 @@ mod tests {
     #[test]
     fn a_required_secret_that_does_not_resolve_refuses_the_start() {
         let m = manifest(&["OPT_TOKEN", "API_TOKEN"]);
-        for miss in [SecretLookup::Inactive, SecretLookup::Missing, SecretLookup::ReadError("x".into())] {
+        for miss in [
+            SecretLookup::Inactive,
+            SecretLookup::Missing,
+            SecretLookup::ReadError("x".into()),
+        ] {
             let reason = miss.reason();
             let cell = std::cell::RefCell::new(Some(miss));
             let err = resolve_env_from_secrets_with(&m, |d| match d.key.as_str() {
@@ -300,8 +326,13 @@ mod tests {
         let _state = crate::test_env::state_dir_guard_with(&[]);
         let _mock = crate::secrets::for_tests::MockGuard::new();
         let db = Db::open_in_memory().unwrap();
-        crate::secrets::set(SecretScope::PerProject { project_id: "p1" }, "vct-sec", "API_TOKEN", "v-api")
-            .unwrap();
+        crate::secrets::set(
+            SecretScope::PerProject { project_id: "p1" },
+            "vct-sec",
+            "API_TOKEN",
+            "v-api",
+        )
+        .unwrap();
         crate::secrets::set(SecretScope::Global, "vct-sec", "OPT_TOKEN", "v-opt").unwrap();
         let m = manifest(&["API_TOKEN", "OPT_TOKEN"]);
 
@@ -311,8 +342,14 @@ mod tests {
         );
 
         // Pause the global optional secret for p1 only: skipped for p1.
-        db.mark_secret_inactive_for_requester("global", SENTINEL_GLOBAL, "vct-sec", "OPT_TOKEN", "p1")
-            .unwrap();
+        db.mark_secret_inactive_for_requester(
+            "global",
+            SENTINEL_GLOBAL,
+            "vct-sec",
+            "OPT_TOKEN",
+            "p1",
+        )
+        .unwrap();
         assert_eq!(
             resolve_env_from_secrets(&m, Some("p1"), &db).unwrap(),
             vec![pair("API_TOKEN", "v-api")]
@@ -329,7 +366,10 @@ mod tests {
             resolve_module_secret(&db, "vct-sec", "API_TOKEN", "per-project", None),
             SecretLookup::NoProject
         ));
-        assert_eq!(format!("{:?}", SecretLookup::Value("v".into())), "Value(<redacted>)");
+        assert_eq!(
+            format!("{:?}", SecretLookup::Value("v".into())),
+            "Value(<redacted>)"
+        );
     }
 
     /// v0.2.102 R1 pin (owner 2026-10-07): the active/paused permission gate
@@ -376,7 +416,13 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            resolve_module_secret(&db, "vct-sec", "API_TOKEN", "per-project", Some("p-cachepin")),
+            resolve_module_secret(
+                &db,
+                "vct-sec",
+                "API_TOKEN",
+                "per-project",
+                Some("p-cachepin")
+            ),
             SecretLookup::Inactive
         ));
     }

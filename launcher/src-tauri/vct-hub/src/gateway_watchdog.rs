@@ -107,8 +107,8 @@ use crate::modules_api::LauncherDbHandle;
 // Re-exported rather than referenced through the path everywhere, so the many
 // uses below (and the tests) read unchanged.
 pub use vct_launcher_core::services::model_gateway_port::{
-    read_port_file, resolve_port, DEFAULT_GATEWAY_PORT, GATEWAY_SERVICE,
-    LAST_PORT_BASENAME, PORT_BASENAME, PORT_ENV,
+    read_port_file, resolve_port, DEFAULT_GATEWAY_PORT, GATEWAY_SERVICE, LAST_PORT_BASENAME,
+    PORT_BASENAME, PORT_ENV,
 };
 
 // ─── Watchdog configuration ─────────────────────────────────────────────
@@ -472,7 +472,9 @@ fn persist_condition(db: &LauncherDbHandle, state: &str, reason: &str, attempts:
     // path has no `catch_unwind` around it at all — the accessor cannot
     // panic. A failure is still only logged: a supervisor that could not
     // record its verdict must keep supervising.
-    if let Err(e) = db.0.app_state_set_nonpanicking(APP_STATE_KEY_CONDITION, &body) {
+    if let Err(e) =
+        db.0.app_state_set_nonpanicking(APP_STATE_KEY_CONDITION, &body)
+    {
         tracing::warn!(
             error = %e,
             "[vct-hub] gateway watchdog: persisting the gateway condition failed"
@@ -491,9 +493,8 @@ fn persist_condition(db: &LauncherDbHandle, state: &str, reason: &str, attempts:
 }
 
 fn clear_condition(db: &LauncherDbHandle) {
-    if let Err(e) = db
-        .0
-        .app_state_delete_like_nonpanicking(APP_STATE_KEY_CONDITION)
+    if let Err(e) =
+        db.0.app_state_delete_like_nonpanicking(APP_STATE_KEY_CONDITION)
     {
         tracing::warn!(
             error = %e,
@@ -951,7 +952,11 @@ mod tests {
                 "{}: a start is a start on every init system",
                 os
             );
-            assert!(!out.commands.is_empty(), "{}: the commands are reported", os);
+            assert!(
+                !out.commands.is_empty(),
+                "{}: the commands are reported",
+                os
+            );
         }
 
         // The leave-alone half, with each OS's own artefact path in the
@@ -1075,7 +1080,10 @@ mod tests {
     fn dormancy_suppresses_the_python_call_but_not_forever() {
         let mut st = SupervisorState::default();
         st.go_dormant(100);
-        assert!(!st.may_attempt(101), "an unregistered machine is left alone");
+        assert!(
+            !st.may_attempt(101),
+            "an unregistered machine is left alone"
+        );
         assert!(!st.may_attempt(100 + DORMANT_RECHECK_SECS - 1));
         assert!(
             st.may_attempt(100 + DORMANT_RECHECK_SECS),

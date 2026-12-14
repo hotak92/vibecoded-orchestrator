@@ -94,7 +94,9 @@ pub fn active_embedding_from_disk() -> String {
     };
     let get = |key: &str| -> Option<String> {
         conn.as_ref()?
-            .query_row("SELECT value FROM app_state WHERE key = ?1", [key], |r| r.get(0))
+            .query_row("SELECT value FROM app_state WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
             .ok()
     };
     global_active_embedding_with(get).unwrap_or_else(|| DEFAULT_ACTIVE_EMBEDDING.to_string())
@@ -109,14 +111,34 @@ mod tests {
     #[test]
     fn the_disk_reader_follows_the_db_rule() {
         let _state = crate::test_env::state_dir_guard_with(&[]);
-        assert_eq!(active_embedding_from_disk(), DEFAULT_ACTIVE_EMBEDDING, "no launcher.db yet");
+        assert_eq!(
+            active_embedding_from_disk(),
+            DEFAULT_ACTIVE_EMBEDDING,
+            "no launcher.db yet"
+        );
         let db = Db::open().expect("open launcher.db in the scratch state dir");
-        assert_eq!(active_embedding_from_disk(), DEFAULT_ACTIVE_EMBEDDING, "empty app_state");
-        db.app_state_set(APP_STATE_KEY_DEFAULT_TEXT_EMBEDDING, "snowflake-arctic-embed2:latest")
+        assert_eq!(
+            active_embedding_from_disk(),
+            DEFAULT_ACTIVE_EMBEDDING,
+            "empty app_state"
+        );
+        db.app_state_set(
+            APP_STATE_KEY_DEFAULT_TEXT_EMBEDDING,
+            "snowflake-arctic-embed2:latest",
+        )
+        .unwrap();
+        assert_eq!(
+            active_embedding_from_disk(),
+            "arctic",
+            "the hardware pick, mapped"
+        );
+        db.app_state_set(APP_STATE_KEY_ACTIVE_EMBEDDING, "qwen3")
             .unwrap();
-        assert_eq!(active_embedding_from_disk(), "arctic", "the hardware pick, mapped");
-        db.app_state_set(APP_STATE_KEY_ACTIVE_EMBEDDING, "qwen3").unwrap();
-        assert_eq!(active_embedding_from_disk(), "qwen3", "the profile key wins");
+        assert_eq!(
+            active_embedding_from_disk(),
+            "qwen3",
+            "the profile key wins"
+        );
         assert_eq!(active_embedding_from_disk(), resolve_active_embedding(&db));
     }
 }

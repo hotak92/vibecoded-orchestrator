@@ -70,13 +70,7 @@
 //! The same inviolable contract `secrets_import.rs` documents:
 //! the launcher reads, the caller never sees the value back.
 
-use axum::{
-    extract::State,
-    http::StatusCode,
-    response::IntoResponse,
-    routing::post,
-    Json, Router,
-};
+use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::post, Json, Router};
 use serde::{Deserialize, Serialize};
 
 use super::modules_api::LauncherDbHandle;
@@ -247,19 +241,20 @@ async fn migrate_secrets(
     // is written, because a silent Shared write would recreate the exact
     // cross-tenant leak this endpoint's fix prevents. The error carries the
     // id only (never a secret value).
-    let migration_scope = match vct_launcher_core::db::secret_scope_policy::decide_env_migration_scope(
-        &_h.0,
-        req.project_id.as_deref(),
-    ) {
-        Ok(s) => s,
-        Err(e) => {
-            return error_response(
-                StatusCode::NOT_FOUND,
-                "project_not_found",
-                format!("cannot resolve migration scope: {}", e),
-            );
-        }
-    };
+    let migration_scope =
+        match vct_launcher_core::db::secret_scope_policy::decide_env_migration_scope(
+            &_h.0,
+            req.project_id.as_deref(),
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                return error_response(
+                    StatusCode::NOT_FOUND,
+                    "project_not_found",
+                    format!("cannot resolve migration scope: {}", e),
+                );
+            }
+        };
 
     // Static scope descriptor for the write + active-flag + response, so the
     // per-item loop below never re-derives the branch.
@@ -344,12 +339,9 @@ async fn migrate_secrets(
                 // the caller can retry rather than believe it succeeded. The
                 // keychain value is left in place (idempotent: a retry's
                 // `secrets::set` overwrites it, then re-attempts the flag).
-                if let Err(e) = _h.0.mark_secret_active(
-                    scope_str,
-                    slot_project_id,
-                    IMPORT_MODULE_ID,
-                    &item.key,
-                ) {
+                if let Err(e) =
+                    _h.0.mark_secret_active(scope_str, slot_project_id, IMPORT_MODULE_ID, &item.key)
+                {
                     tracing::error!(
                         key = ?item.key,
                         error = %e,
@@ -477,11 +469,16 @@ mod tests {
     fn bundled_shared_names_migrate_only_into_the_shared_scope() {
         let bundled = vec!["openai_api_key".to_string()];
         assert!(is_migratable_key("openai_api_key", &bundled, true));
-        assert!(!is_migratable_key("openai_api_key", &bundled, false), "per-project copy nothing reads");
+        assert!(
+            !is_migratable_key("openai_api_key", &bundled, false),
+            "per-project copy nothing reads"
+        );
         assert!(!is_migratable_key("other_lower", &bundled, true));
         assert!(is_migratable_key("OPENAI_API_KEY", &bundled, false));
         // The real manifest declares the OpenAI slot (the name install.py sends).
-        assert!(bundled_shared_user_secret_names().iter().any(|k| k == "openai_api_key"));
+        assert!(bundled_shared_user_secret_names()
+            .iter()
+            .any(|k| k == "openai_api_key"));
     }
 
     #[test]
@@ -579,11 +576,11 @@ mod tests {
             ],
             project_id: None,
         };
-        let body_ok: Result<
-            Json<MigrateSecretsRequest>,
-            axum::extract::rejection::JsonRejection,
-        > = Ok(Json(req));
-        let resp = migrate_secrets(State(handle), body_ok).await.into_response();
+        let body_ok: Result<Json<MigrateSecretsRequest>, axum::extract::rejection::JsonRejection> =
+            Ok(Json(req));
+        let resp = migrate_secrets(State(handle), body_ok)
+            .await
+            .into_response();
         assert_eq!(resp.status(), StatusCode::OK);
 
         // Extract JSON body via the response's body reader.
@@ -633,11 +630,11 @@ mod tests {
             ],
             project_id: None,
         };
-        let body_ok: Result<
-            Json<MigrateSecretsRequest>,
-            axum::extract::rejection::JsonRejection,
-        > = Ok(Json(req));
-        let resp = migrate_secrets(State(handle), body_ok).await.into_response();
+        let body_ok: Result<Json<MigrateSecretsRequest>, axum::extract::rejection::JsonRejection> =
+            Ok(Json(req));
+        let resp = migrate_secrets(State(handle), body_ok)
+            .await
+            .into_response();
         assert_eq!(resp.status(), StatusCode::OK);
         let body_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
             .await
@@ -652,7 +649,11 @@ mod tests {
         // Error messages mention the key but NEVER the value.
         for f in &body.failed {
             assert!(f.error.contains(&f.key) || f.error.contains("invalid env key"));
-            assert!(!f.error.contains("rejected"), "error leaked value: {}", f.error);
+            assert!(
+                !f.error.contains("rejected"),
+                "error leaked value: {}",
+                f.error
+            );
         }
     }
 
@@ -682,10 +683,8 @@ mod tests {
             }],
             project_id: None,
         };
-        let body_ok: Result<
-            Json<MigrateSecretsRequest>,
-            axum::extract::rejection::JsonRejection,
-        > = Ok(Json(req));
+        let body_ok: Result<Json<MigrateSecretsRequest>, axum::extract::rejection::JsonRejection> =
+            Ok(Json(req));
         let resp = migrate_secrets(State(handle.clone()), body_ok)
             .await
             .into_response();
@@ -704,7 +703,9 @@ mod tests {
         assert_eq!(body.failed.len(), 1);
         assert_eq!(body.failed[0].key, "GITHUB_TOKEN");
         assert!(
-            body.failed[0].error.contains("marking the secret active failed"),
+            body.failed[0]
+                .error
+                .contains("marking the secret active failed"),
             "error should explain the mark-active failure: {}",
             body.failed[0].error
         );
@@ -736,11 +737,11 @@ mod tests {
             }],
             project_id: None,
         };
-        let body_ok: Result<
-            Json<MigrateSecretsRequest>,
-            axum::extract::rejection::JsonRejection,
-        > = Ok(Json(req));
-        let resp = migrate_secrets(State(handle), body_ok).await.into_response();
+        let body_ok: Result<Json<MigrateSecretsRequest>, axum::extract::rejection::JsonRejection> =
+            Ok(Json(req));
+        let resp = migrate_secrets(State(handle), body_ok)
+            .await
+            .into_response();
         assert_eq!(resp.status(), StatusCode::OK);
         let body_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
             .await
@@ -768,11 +769,11 @@ mod tests {
             }],
             project_id: None,
         };
-        let body_ok: Result<
-            Json<MigrateSecretsRequest>,
-            axum::extract::rejection::JsonRejection,
-        > = Ok(Json(req));
-        let resp = migrate_secrets(State(handle), body_ok).await.into_response();
+        let body_ok: Result<Json<MigrateSecretsRequest>, axum::extract::rejection::JsonRejection> =
+            Ok(Json(req));
+        let resp = migrate_secrets(State(handle), body_ok)
+            .await
+            .into_response();
         assert_eq!(resp.status(), StatusCode::OK);
         let body_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
             .await
@@ -813,10 +814,8 @@ mod tests {
             }],
             project_id: project_id.map(str::to_string),
         };
-        let body_ok: Result<
-            Json<MigrateSecretsRequest>,
-            axum::extract::rejection::JsonRejection,
-        > = Ok(Json(req));
+        let body_ok: Result<Json<MigrateSecretsRequest>, axum::extract::rejection::JsonRejection> =
+            Ok(Json(req));
         // Drive synchronously on the CURRENT thread via a current-thread
         // runtime so the thread-local MockGuard set by the caller stays in
         // scope for the whole handler + body read. `migrate_secrets` never
@@ -846,12 +845,18 @@ mod tests {
         assert_eq!(body.scope, "per_project");
 
         // (a) value readable at PerProject, ABSENT at Shared.
-        let per = secrets::SecretScope::PerProject { project_id: "proj-a" };
+        let per = secrets::SecretScope::PerProject {
+            project_id: "proj-a",
+        };
         assert_eq!(
-            secrets::get(per, IMPORT_MODULE_ID, "CLIENTA_DB_PASSWORD").unwrap().as_deref(),
+            secrets::get(per, IMPORT_MODULE_ID, "CLIENTA_DB_PASSWORD")
+                .unwrap()
+                .as_deref(),
             Some("pw-a")
         );
-        let shared = secrets::SecretScope::Shared { project_id: SENTINEL_SHARED };
+        let shared = secrets::SecretScope::Shared {
+            project_id: SENTINEL_SHARED,
+        };
         assert_eq!(
             secrets::get(shared, IMPORT_MODULE_ID, "CLIENTA_DB_PASSWORD").unwrap(),
             None,
@@ -890,9 +895,13 @@ mod tests {
         assert_eq!(body.scope, "shared");
 
         // Landed in Shared, NOT PerProject; no ref row.
-        let shared = secrets::SecretScope::Shared { project_id: SENTINEL_SHARED };
+        let shared = secrets::SecretScope::Shared {
+            project_id: SENTINEL_SHARED,
+        };
         assert_eq!(
-            secrets::get(shared, IMPORT_MODULE_ID, "ROOT_SHARED_KEY").unwrap().as_deref(),
+            secrets::get(shared, IMPORT_MODULE_ID, "ROOT_SHARED_KEY")
+                .unwrap()
+                .as_deref(),
             Some("rv")
         );
         let refs = handle.0.list_project_secret_refs("proj-root").unwrap();
@@ -915,10 +924,8 @@ mod tests {
             }],
             project_id: Some("ghost-project".to_string()),
         };
-        let body_ok: Result<
-            Json<MigrateSecretsRequest>,
-            axum::extract::rejection::JsonRejection,
-        > = Ok(Json(req));
+        let body_ok: Result<Json<MigrateSecretsRequest>, axum::extract::rejection::JsonRejection> =
+            Ok(Json(req));
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
@@ -935,7 +942,9 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         let body: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
         assert_eq!(
-            body.get("error").and_then(|e| e.get("code")).and_then(|v| v.as_str()),
+            body.get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|v| v.as_str()),
             Some("project_not_found")
         );
         // Error must never leak the value.
@@ -943,7 +952,9 @@ mod tests {
         assert!(!text.contains("leak-me"), "404 leaked the value: {}", text);
 
         // NOTHING written in either slot; no active rows.
-        let shared = secrets::SecretScope::Shared { project_id: SENTINEL_SHARED };
+        let shared = secrets::SecretScope::Shared {
+            project_id: SENTINEL_SHARED,
+        };
         assert_eq!(
             secrets::get(shared, IMPORT_MODULE_ID, "SHOULD_NOT_LAND").unwrap(),
             None
@@ -979,9 +990,13 @@ mod tests {
         assert!(!body.failed[0].error.contains("vv"), "error leaked value");
 
         // Keychain value present (retry-idempotent).
-        let per = secrets::SecretScope::PerProject { project_id: "proj-b" };
+        let per = secrets::SecretScope::PerProject {
+            project_id: "proj-b",
+        };
         assert_eq!(
-            secrets::get(per, IMPORT_MODULE_ID, "REF_FAIL_KEY").unwrap().as_deref(),
+            secrets::get(per, IMPORT_MODULE_ID, "REF_FAIL_KEY")
+                .unwrap()
+                .as_deref(),
             Some("vv")
         );
     }

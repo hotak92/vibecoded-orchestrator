@@ -81,7 +81,11 @@ fn set_args(vendor: &str, enabled: bool) -> Vec<String> {
         "set".to_string(),
         "--vendor".to_string(),
         vendor.to_string(),
-        if enabled { "--enabled".to_string() } else { "--disabled".to_string() },
+        if enabled {
+            "--enabled".to_string()
+        } else {
+            "--disabled".to_string()
+        },
         "--json".to_string(),
     ]
 }
@@ -134,8 +138,7 @@ fn run_model_providers_with(
     for a in args {
         cmd.arg(a);
     }
-    let (code, stdout, stderr) =
-        run_to_completion_within(cmd, "vco_lib.model_providers", limit)?;
+    let (code, stdout, stderr) = run_to_completion_within(cmd, "vco_lib.model_providers", limit)?;
     let body = stdout.trim();
     if body.is_empty() {
         return Err(format!(
@@ -215,7 +218,11 @@ pub async fn model_providers_set(
             return Err(e);
         }
     };
-    if payload.get("stored").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if payload
+        .get("stored")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         // Fire-and-forget, exactly like the Secrets-panel trigger: the write
         // has already committed, so a skipped refresh is a log line, never an
         // error the user must act on.

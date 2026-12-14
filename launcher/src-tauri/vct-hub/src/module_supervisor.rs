@@ -62,8 +62,8 @@ use vct_launcher_core::services::gpu_mode::GpuMode;
 // are gone. See
 // `knowledge/concepts/supervisor-image-resolution-variant-gap-2026-06-04.md`.
 pub use vct_launcher_core::services::container_runtime::{
-    build_podman_run_args, container_weights_path, ensure_volume_host_dirs,
-    resolve_container_name, resolve_image_ref, resolve_variant_tag, sanitize_path_component,
+    build_podman_run_args, container_weights_path, ensure_volume_host_dirs, resolve_container_name,
+    resolve_image_ref, resolve_variant_tag, sanitize_path_component,
 };
 
 #[allow(unused_imports)]
@@ -171,7 +171,15 @@ pub(crate) fn prepare_start_args(
     String,
 > {
     let spawn = vct_launcher_core::services::container_runtime::spawn_args_for_project(
-        manifest, ctx, project, rl_port, container_name, image, podman, gpu_mode, db,
+        manifest,
+        ctx,
+        project,
+        rl_port,
+        container_name,
+        image,
+        podman,
+        gpu_mode,
+        db,
     )?;
     let claimed = vct_launcher_core::services::container_runtime::module_claim_for_start(
         db, manifest, ctx, project, rl_port,
@@ -270,7 +278,15 @@ pub async fn start_container_for_module_with_gpu_mode(
     // the running container alone. The name-clear claim is read here too
     // ([`prepare_start_args`]).
     let (spawn, claimed) = prepare_start_args(
-        manifest, ctx, project, rl_port, &container_name, &image, &podman, gpu_mode, db,
+        manifest,
+        ctx,
+        project,
+        rl_port,
+        &container_name,
+        &image,
+        &podman,
+        gpu_mode,
+        db,
     )?;
 
     // v0.2.49 Phase 3: pre-pull the variant-correct image with the
@@ -314,7 +330,9 @@ pub async fn start_container_for_module_with_gpu_mode(
     // launcher's `module_service` start. `claimed` (from
     // [`prepare_start_args`]) carries the install's recorded mounts (R18F-06).
     vct_launcher_core::services::container_runtime::clear_module_name_for_start(
-        &podman, &container_name, &claimed,
+        &podman,
+        &container_name,
+        &claimed,
     )
     .await?;
 
@@ -409,8 +427,8 @@ pub fn ensure_project_rl_port(db: &Db, project: &ProjectRow) -> Result<u16, Stri
 
 /// Random port in `RL_PORT_RANGE_LO..=RL_PORT_RANGE_HI`.
 fn allocate_random_rl_port() -> u16 {
-    use rand::{Rng, SeedableRng};
     use rand::rngs::StdRng;
+    use rand::{Rng, SeedableRng};
     let mut rng = StdRng::from_os_rng();
     rng.random_range(RL_PORT_RANGE_LO..=RL_PORT_RANGE_HI)
 }
@@ -419,14 +437,16 @@ fn allocate_random_rl_port() -> u16 {
 pub async fn stop_container_for_project(container_name: &str) -> Result<(), String> {
     let podman = detect_container_runtime().await?;
 
-    let _ = Command::new(&podman).silent()
+    let _ = Command::new(&podman)
+        .silent()
         .args(["stop", "-t", "10", container_name])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .await;
 
-    let _ = Command::new(&podman).silent()
+    let _ = Command::new(&podman)
+        .silent()
         .args(["rm", container_name])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -439,7 +459,8 @@ pub async fn stop_container_for_project(container_name: &str) -> Result<(), Stri
 /// Is a container with this name currently running?
 pub async fn is_container_running(container_name: &str) -> Result<bool, String> {
     let podman = detect_container_runtime().await?;
-    let output = Command::new(&podman).silent()
+    let output = Command::new(&podman)
+        .silent()
         .args(["inspect", "--format", "{{.State.Status}}", container_name])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -618,10 +639,7 @@ pub async fn resume_containers_on_startup(db: &Db, resolve_manifest: ManifestRes
 /// V52-D.2 (hub-side mirror): build the (claimed_names,
 /// expected_image_for, name_filter) inputs the core reaper needs and
 /// invoke it. Soft-fail throughout.
-async fn reap_pathological_containers_for_resume(
-    db: &Db,
-    resolve_manifest: &ManifestResolver,
-) {
+async fn reap_pathological_containers_for_resume(db: &Db, resolve_manifest: &ManifestResolver) {
     let claimed = match db.list_module_installs_with_containers() {
         Ok(v) => v,
         Err(e) => {
@@ -644,12 +662,14 @@ async fn reap_pathological_containers_for_resume(
             Some(c) => c,
             None => continue,
         };
-        let image_template = manifest.runtime.resolve_image_ref(container, &manifest.version);
-        if let Ok(image) =
-            vct_launcher_core::services::container_runtime::resolve_image_ref(
-                &image_template, &manifest, gpu_mode,
-            )
-        {
+        let image_template = manifest
+            .runtime
+            .resolve_image_ref(container, &manifest.version);
+        if let Ok(image) = vct_launcher_core::services::container_runtime::resolve_image_ref(
+            &image_template,
+            &manifest,
+            gpu_mode,
+        ) {
             expected_map.insert(cname.clone(), image);
         }
     }
@@ -680,7 +700,10 @@ async fn reap_pathological_containers_for_resume(
             "[module_supervisor] V52-D.2 reaper: pass complete"
         );
     }
-    vct_launcher_core::services::container_runtime::record_unlabelled_modules_off_runtime(report.unlabelled.clone()).await;
+    vct_launcher_core::services::container_runtime::record_unlabelled_modules_off_runtime(
+        report.unlabelled.clone(),
+    )
+    .await;
 }
 
 /// Test-friendly variant of [`resume_containers_on_startup`] that takes
@@ -721,9 +744,8 @@ pub async fn resume_containers_on_startup_with_starter(
         };
 
         // Runtime-type gate (NEW-3 widening, v0.2.38).
-        let is_container_distributed =
-            manifest.install.method.runs_container_image()
-                && matches!(manifest.runtime.r#type.as_str(), "container" | "service");
+        let is_container_distributed = manifest.install.method.runs_container_image()
+            && matches!(manifest.runtime.r#type.as_str(), "container" | "service");
         if !is_container_distributed {
             continue;
         }
@@ -797,8 +819,7 @@ pub async fn resume_containers_on_startup_with_starter(
                     Some(name) => is_container_running(name).await.unwrap_or(false),
                     None => false,
                 };
-                let sentinel =
-                    vct_launcher_core::paths::finetune_sentinel_path(&module_id);
+                let sentinel = vct_launcher_core::paths::finetune_sentinel_path(&module_id);
                 if running && sentinel.exists() {
                     tracing::info!(
                         module_id,
@@ -869,7 +890,8 @@ pub async fn resume_containers_on_startup_with_starter(
                             }
                         };
                         let ctx = PlaceholderCtx::new(&module_id);
-                        match start_container_for_module(&manifest, &ctx, &project, rl_port, db).await
+                        match start_container_for_module(&manifest, &ctx, &project, rl_port, db)
+                            .await
                         {
                             Ok(resolved_name) => {
                                 // V52-D: mirror of the launcher-side
@@ -889,7 +911,9 @@ pub async fn resume_containers_on_startup_with_starter(
                                          drift; updating DB."
                                     );
                                     if let Err(e) = db.set_module_container_name(
-                                        &project_id, &module_id, &resolved_name,
+                                        &project_id,
+                                        &module_id,
+                                        &resolved_name,
                                     ) {
                                         tracing::error!(
                                             project_id,
@@ -902,9 +926,7 @@ pub async fn resume_containers_on_startup_with_starter(
                                 }
                                 // V52-W: clear stale last_error on
                                 // successful restart.
-                                let _ = db.set_module_last_error(
-                                    &project_id, &module_id, None,
-                                );
+                                let _ = db.set_module_last_error(&project_id, &module_id, None);
                             }
                             Err(e) => {
                                 tracing::error!(
@@ -917,17 +939,14 @@ pub async fn resume_containers_on_startup_with_starter(
                         }
                     }
                     None => {
-                        if let Err(e) =
-                            start_after_install(&manifest, &project, db).await
-                        {
+                        if let Err(e) = start_after_install(&manifest, &project, db).await {
                             tracing::error!(
                                 project_id,
                                 module_id,
                                 error = %e,
                                 "[module_supervisor] resume: start_container_after_install failed"
                             );
-                            let _ =
-                                db.set_module_last_error(&project_id, &module_id, Some(&e));
+                            let _ = db.set_module_last_error(&project_id, &module_id, Some(&e));
                         }
                     }
                 }
@@ -992,9 +1011,7 @@ fn module_spawn_lock(module_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> 
 ///   * `Installed` / `Running` / `Error` — proceed (recreate restores the token).
 ///   * `Installing`                       — proceed (transient; the install path
 ///                                           expects a running container next).
-fn should_deferred_remint(
-    status: Option<vct_launcher_core::db::models::ModuleStatus>,
-) -> bool {
+fn should_deferred_remint(status: Option<vct_launcher_core::db::models::ModuleStatus>) -> bool {
     use vct_launcher_core::db::models::ModuleStatus;
     match status {
         None => false,
@@ -1131,8 +1148,12 @@ struct GlobalSpawnEnv {
 
 fn resolve_global_spawn_env(manifest: &ModuleManifest, db: &Db) -> Result<GlobalSpawnEnv, String> {
     Ok(GlobalSpawnEnv {
-        settings: vct_launcher_core::module_settings_env::resolve_env_from_settings(manifest, None, db),
-        secrets: vct_launcher_core::module_secrets_env::resolve_env_from_secrets(manifest, None, db)?,
+        settings: vct_launcher_core::module_settings_env::resolve_env_from_settings(
+            manifest, None, db,
+        ),
+        secrets: vct_launcher_core::module_secrets_env::resolve_env_from_secrets(
+            manifest, None, db,
+        )?,
     })
 }
 
@@ -1159,7 +1180,11 @@ fn global_spawn_args(
     hub_port: u16,
 ) -> Result<vct_launcher_core::services::container_runtime::SpawnArgs, String> {
     use vct_launcher_core::services::container_runtime::MODULE_IDENTITY_ENV;
-    let is_identity = |k: &str| MODULE_IDENTITY_ENV.iter().any(|i| i.eq_ignore_ascii_case(k));
+    let is_identity = |k: &str| {
+        MODULE_IDENTITY_ENV
+            .iter()
+            .any(|i| i.eq_ignore_ascii_case(k))
+    };
     let mut valued: Vec<(String, String)> = env
         .settings
         .into_iter()
@@ -1279,7 +1304,10 @@ pub async fn start_global_container_supervisor(
         )
         .await
         {
-            Ok((_ref, vct_launcher_core::services::container_build::EnsureImageOutcome::Rebuilt)) => {
+            Ok((
+                _ref,
+                vct_launcher_core::services::container_build::EnsureImageOutcome::Rebuilt,
+            )) => {
                 tracing::info!(
                     module_id,
                     image = %image,
@@ -1460,7 +1488,14 @@ pub async fn start_global_container_supervisor(
     // the manifest placeholder `{hub_port}` — not a copy in this file.
     let hub_port = vct_launcher_core::services::hub_port::resolve_hub_port();
     let spawn = match global_spawn_args(
-        manifest, &ctx, &container_name, &image, &podman, gpu_mode, spawn_env, module_token,
+        manifest,
+        &ctx,
+        &container_name,
+        &image,
+        &podman,
+        gpu_mode,
+        spawn_env,
+        module_token,
         hub_port,
     ) {
         Ok(s) => s,
@@ -1488,7 +1523,10 @@ pub async fn start_global_container_supervisor(
         }
         Err(_) => {
             crate::module_identity::revoke(module_id);
-            return Err(format!("{} run timed out after 60s for {}", podman, container_name));
+            return Err(format!(
+                "{} run timed out after 60s for {}",
+                podman, container_name
+            ));
         }
     };
 
@@ -1653,10 +1691,8 @@ async fn verify_container_hub_reachability(
     container_name: &str,
     hub_port: u16,
 ) -> ReachabilityVerdict {
-    let recorded_bind = std::fs::read_to_string(
-        vct_launcher_core::paths::vct_root_dir().join("hub.bind"),
-    )
-    .ok();
+    let recorded_bind =
+        std::fs::read_to_string(vct_launcher_core::paths::vct_root_dir().join("hub.bind")).ok();
     let widened = matches!(
         recorded_bind.as_deref().map(str::trim),
         Some(b) if b != "127.0.0.1"
@@ -1686,10 +1722,7 @@ async fn run_in_container_hub_probe(
     container_name: &str,
     hub_port: u16,
 ) -> ExecProbeOutcome {
-    let url = format!(
-        "http://host.containers.internal:{}/api/v1/health",
-        hub_port
-    );
+    let url = format!("http://host.containers.internal:{}/api/v1/health", hub_port);
     let py_expr = format!(
         "import urllib.request; urllib.request.urlopen('{}', timeout=8)",
         url
@@ -1780,7 +1813,24 @@ mod tests {
     /// omitting revert cannot hide behind "the key was absent anyway".
     #[test]
     fn container_run_child_env_is_exactly_the_child_env_table() {
-        let table_keys = ["PATH", "TEMP", "TMP", "TMPDIR", "USER", "LANG", "LC_ALL", "XDG_RUNTIME_DIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "COMSPEC"];
+        let table_keys = [
+            "PATH",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "USER",
+            "LANG",
+            "LC_ALL",
+            "XDG_RUNTIME_DIR",
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "SYSTEMROOT",
+            "COMSPEC",
+        ];
         let vars: Vec<(String, Option<String>)> = table_keys
             .iter()
             .map(|k| (k.to_string(), Some(format!("sentinel-{k}"))))
@@ -1789,8 +1839,10 @@ mod tests {
                 Some("leaky-decoy".to_string()),
             )))
             .collect();
-        let vars: Vec<(&str, Option<&str>)> =
-            vars.iter().map(|(k, v)| (k.as_str(), v.as_deref())).collect();
+        let vars: Vec<(&str, Option<&str>)> = vars
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_deref()))
+            .collect();
 
         vct_launcher_core::test_env::with_env_vars(&vars, || {
             // No secrets → the child env is exactly the table.
@@ -1962,8 +2014,8 @@ mod tests {
 
     #[test]
     fn resolve_container_name_uses_project_slug() {
-        let got = resolve_container_name("vct-rl-reranker-{project_slug}", "acme-corp")
-            .expect("resolve");
+        let got =
+            resolve_container_name("vct-rl-reranker-{project_slug}", "acme-corp").expect("resolve");
         assert_eq!(got, "vct-rl-reranker-acme-corp");
     }
 
@@ -1994,11 +2046,17 @@ mod tests {
         .unwrap();
         manifest.runtime.env_from_secrets = vec!["G_API_KEY".into()];
         let db = Db::open_in_memory().unwrap();
-        db.set_global_setting(&manifest.id, "ACTIVE_EMBEDDING", &serde_json::json!("arctic"))
-            .unwrap();
+        db.set_global_setting(
+            &manifest.id,
+            "ACTIVE_EMBEDDING",
+            &serde_json::json!("arctic"),
+        )
+        .unwrap();
 
         // Required global secret not set: refused, naming the key.
-        let err = resolve_global_spawn_env(&manifest, &db).err().expect("refused");
+        let err = resolve_global_spawn_env(&manifest, &db)
+            .err()
+            .expect("refused");
         assert!(err.contains("G_API_KEY"), "{err}");
 
         let value = "g-secret-5e2a";
@@ -2013,7 +2071,15 @@ mod tests {
         let ctx = PlaceholderCtx::new(&manifest.id);
         let token = "tok-9f3c1e";
         let spawn = global_spawn_args(
-            &manifest, &ctx, "c", "img:tag", "podman", None, env, token.into(), 7711,
+            &manifest,
+            &ctx,
+            "c",
+            "img:tag",
+            "podman",
+            None,
+            env,
+            token.into(),
+            7711,
         )
         .unwrap();
         let image_at = spawn.args.iter().position(|a| a == "img:tag").unwrap();
@@ -2036,10 +2102,22 @@ mod tests {
                 "G_API_KEY",
             ]
         );
-        assert!(!env_flags.iter().any(|e| e.starts_with("VCT_MODULE_TOKEN=")), "{env_flags:?}");
-        assert!(!spawn.args.iter().any(|a| a.contains(token)), "module token in argv");
-        assert_eq!(spawn.secret_value_for_tests("VCT_MODULE_TOKEN"), Some(token));
-        assert!(!spawn.args.iter().any(|a| a.contains(value)), "secret value in argv");
+        assert!(
+            !env_flags.iter().any(|e| e.starts_with("VCT_MODULE_TOKEN=")),
+            "{env_flags:?}"
+        );
+        assert!(
+            !spawn.args.iter().any(|a| a.contains(token)),
+            "module token in argv"
+        );
+        assert_eq!(
+            spawn.secret_value_for_tests("VCT_MODULE_TOKEN"),
+            Some(token)
+        );
+        assert!(
+            !spawn.args.iter().any(|a| a.contains(value)),
+            "secret value in argv"
+        );
         assert_eq!(spawn.secret_value_for_tests("G_API_KEY"), Some(value));
     }
 
@@ -2131,7 +2209,10 @@ mod tests {
         let _state = vct_launcher_core::test_env::state_dir_guard_with(&[]);
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let manifest = make_manifest(true, true);
-        assert!(!manifest.runtime.volumes.is_empty(), "precondition: the manifest mounts something");
+        assert!(
+            !manifest.runtime.volumes.is_empty(),
+            "precondition: the manifest mounts something"
+        );
         let db = Db::open_in_memory().expect("DB");
         {
             use rusqlite::params;
@@ -2147,19 +2228,45 @@ mod tests {
         let project = make_project();
         let ctx = PlaceholderCtx::new(&manifest.id);
         let prep = |db: &Db| {
-            prepare_start_args(&manifest, &ctx, &project, 11533, "vct-rl-reranker-acme-corp", "img:1", "podman", None, db)
-                .unwrap()
-                .1
+            prepare_start_args(
+                &manifest,
+                &ctx,
+                &project,
+                11533,
+                "vct-rl-reranker-acme-corp",
+                "img:1",
+                "podman",
+                None,
+                db,
+            )
+            .unwrap()
+            .1
         };
 
         let unclaimed = prep(&db);
         assert!(!unclaimed.claimed && unclaimed.recorded_mounts.is_empty());
 
-        db.insert_module_install("install-r18f06", "proj-uuid", &manifest.id, "0.1.0", "/tmp/r18f06").unwrap();
+        db.insert_module_install(
+            "install-r18f06",
+            "proj-uuid",
+            &manifest.id,
+            "0.1.0",
+            "/tmp/r18f06",
+        )
+        .unwrap();
         let claim = prep(&db);
         assert!(claim.claimed);
-        let dests: Vec<&str> = claim.recorded_mounts.iter().map(|m| m.destination.as_str()).collect();
-        let want: Vec<&str> = manifest.runtime.volumes.iter().map(|v| v.container.as_str()).collect();
+        let dests: Vec<&str> = claim
+            .recorded_mounts
+            .iter()
+            .map(|m| m.destination.as_str())
+            .collect();
+        let want: Vec<&str> = manifest
+            .runtime
+            .volumes
+            .iter()
+            .map(|v| v.container.as_str())
+            .collect();
         assert_eq!(dests, want);
     }
 
@@ -2282,24 +2389,40 @@ mod tests {
         let ctx = PlaceholderCtx::new(&manifest.id);
 
         // Synthesize the way start_container_for_module now does.
-        let name_template =
-            manifest.runtime.resolve_container_name_template(&manifest.id);
+        let name_template = manifest
+            .runtime
+            .resolve_container_name_template(&manifest.id);
         let container_name = resolve_container_name(&name_template, &project.slug)
             .expect("synthesized name must resolve");
         let image_template = manifest.runtime.resolve_image_ref(
-            manifest.install.container.as_ref().expect("container block present"),
+            manifest
+                .install
+                .container
+                .as_ref()
+                .expect("container block present"),
             &manifest.version,
         );
         let image = resolve_image_ref(&image_template, &manifest, None)
             .expect("synthesized image must resolve");
 
-        assert_eq!(container_name, "vct-rl-reranker-acme-corp",
-            "synthesized container name must match module-id + project-slug");
-        assert_eq!(image, "ghcr.io/hotak92/vct-rl-reranker:0.1.0",
-            "synthesized image must use install.container.image + manifest.version");
+        assert_eq!(
+            container_name, "vct-rl-reranker-acme-corp",
+            "synthesized container name must match module-id + project-slug"
+        );
+        assert_eq!(
+            image, "ghcr.io/hotak92/vct-rl-reranker:0.1.0",
+            "synthesized image must use install.container.image + manifest.version"
+        );
 
         let args = build_podman_run_args(
-            &manifest, &ctx, &project, 11533, &container_name, &image, "podman", None,
+            &manifest,
+            &ctx,
+            &project,
+            11533,
+            &container_name,
+            &image,
+            "podman",
+            None,
         )
         .expect("build_podman_run_args must succeed with synthesized defaults");
         assert!(args.iter().any(|a| a == "vct-rl-reranker-acme-corp"));
@@ -2343,10 +2466,7 @@ mod tests {
     /// Build a manifest with the supplied runtime type and install method.
     /// Reuses `make_manifest`'s container block so resolve_image_ref can
     /// synthesize a valid image ref.
-    fn make_manifest_for_gate(
-        runtime_type: &str,
-        method: InstallMethod,
-    ) -> ModuleManifest {
+    fn make_manifest_for_gate(runtime_type: &str, method: InstallMethod) -> ModuleManifest {
         let mut m = make_manifest(true, true);
         m.runtime.r#type = runtime_type.into();
         m.install.method = method;
@@ -2362,7 +2482,10 @@ mod tests {
         let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let pp_calls = Arc::clone(&calls);
         let per_project: StartAfterInstall = Box::new(move |manifest, _project, _db| {
-            pp_calls.lock().unwrap().push(format!("project:{}", manifest.id));
+            pp_calls
+                .lock()
+                .unwrap()
+                .push(format!("project:{}", manifest.id));
             Box::pin(async move { Err("test stub: no real container start".to_string()) })
         });
         let g_calls = Arc::clone(&calls);
@@ -2515,13 +2638,8 @@ mod tests {
                 "/tmp/git-installed-module",
             )
             .expect("insert");
-            db.set_module_status(
-                &pid,
-                "git-installed-module",
-                ModuleStatus::Installed,
-                None,
-            )
-            .expect("set installed");
+            db.set_module_status(&pid, "git-installed-module", ModuleStatus::Installed, None)
+                .expect("set installed");
 
             // service runtime but GitClone install — the gate must
             // reject this row (resume-on-boot is for container-pull
@@ -2705,11 +2823,14 @@ mod tests {
             rocm: "{version}-rocm".into(),
         });
         let template = manifest.runtime.resolve_image_ref(
-            manifest.install.container.as_ref().expect("container block"),
+            manifest
+                .install
+                .container
+                .as_ref()
+                .expect("container block"),
             &manifest.version,
         );
-        let image = resolve_image_ref(&template, &manifest, Some(GpuMode::Cuda))
-            .expect("resolve");
+        let image = resolve_image_ref(&template, &manifest, Some(GpuMode::Cuda)).expect("resolve");
         assert_eq!(image, "ghcr.io/hotak92/vct-rl-reranker:0.2.8-cuda");
     }
 
@@ -2815,8 +2936,7 @@ mod tests {
     fn v0249_lookup_manifest_by_id_finds_bundled() {
         let g = VctStateDirGuard::new();
         write_manifest(&g.vct_root(), "vct-test-module-49a");
-        let m = lookup_manifest_by_id("vct-test-module-49a")
-            .expect("manifest must be found by id");
+        let m = lookup_manifest_by_id("vct-test-module-49a").expect("manifest must be found by id");
         assert_eq!(m.id, "vct-test-module-49a");
         assert_eq!(m.runtime.r#type, "container");
     }
@@ -2855,11 +2975,7 @@ mod tests {
     /// re-export OR renamed the function would fail compilation here).
     #[allow(dead_code)]
     fn _v0249_pre_pull_with_auth_for_start_reachable_from_hub() {
-        async fn _typecheck(
-            m: &ModuleManifest,
-            r: &str,
-            i: &str,
-        ) -> Result<(), String> {
+        async fn _typecheck(m: &ModuleManifest, r: &str, i: &str) -> Result<(), String> {
             vct_launcher_core::services::container_runtime::pre_pull_with_auth_for_start(m, r, i)
                 .await
         }
@@ -2891,12 +3007,8 @@ mod tests {
                 "/tmp/vct-rl-reranker",
             )
             .expect("global insert");
-            db.set_global_module_status(
-                "vct-rl-reranker",
-                ModuleStatus::Installed,
-                None,
-            )
-            .expect("set global installed");
+            db.set_global_module_status("vct-rl-reranker", ModuleStatus::Installed, None)
+                .expect("set global installed");
 
             let mut manifests = std::collections::HashMap::new();
             manifests.insert(
@@ -2944,19 +3056,10 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().expect("rt");
         rt.block_on(async {
             let db = Db::open_in_memory().expect("DB");
-            db.insert_global_module_install(
-                "install-g",
-                "vct-rl-reranker",
-                "0.2.10",
-                "/tmp/x",
-            )
-            .expect("insert global");
-            db.set_global_module_status(
-                "vct-rl-reranker",
-                ModuleStatus::Installed,
-                None,
-            )
-            .expect("installed");
+            db.insert_global_module_install("install-g", "vct-rl-reranker", "0.2.10", "/tmp/x")
+                .expect("insert global");
+            db.set_global_module_status("vct-rl-reranker", ModuleStatus::Installed, None)
+                .expect("installed");
 
             let mut manifests = std::collections::HashMap::new();
             manifests.insert(
@@ -2968,7 +3071,10 @@ mod tests {
             let (per_project, global, _starts) = recording_starters();
             resume_containers_on_startup_with_starter(&db, resolver, per_project, global).await;
 
-            assert!(visited.lock().unwrap().contains(&"vct-rl-reranker".to_string()));
+            assert!(visited
+                .lock()
+                .unwrap()
+                .contains(&"vct-rl-reranker".to_string()));
 
             // last_error must NOT be set — the gate rejected before reaching
             // the start path.
@@ -3000,7 +3106,10 @@ mod tests {
         );
         // Holding a1 means a2.try_lock fails (they're the same mutex).
         let _held = a1.lock().await;
-        assert!(a2.try_lock().is_err(), "second acquire of the same module lock must block");
+        assert!(
+            a2.try_lock().is_err(),
+            "second acquire of the same module lock must block"
+        );
 
         // A different module gets an independent lock (no false serialization).
         let other = module_spawn_lock("mod-serialize-other");
@@ -3008,7 +3117,10 @@ mod tests {
             !std::sync::Arc::ptr_eq(&a1, &other),
             "distinct module_ids must NOT share a lock"
         );
-        assert!(other.try_lock().is_ok(), "a different module's lock is free");
+        assert!(
+            other.try_lock().is_ok(),
+            "a different module's lock is free"
+        );
     }
 
     /// resolve_registered: true only while a token is registered for the

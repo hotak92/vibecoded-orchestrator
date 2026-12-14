@@ -179,7 +179,9 @@ impl RuntimeVerdict {
             resolved: state == "resolved",
             compose,
             compose_form: get_str("compose_form"),
-            binary_path: get_str("binary_path").filter(|s| !s.is_empty()).map(PathBuf::from),
+            binary_path: get_str("binary_path")
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
             search_path: get_str("search_path").filter(|s| !s.is_empty()),
             installed: get_str("installed"),
             requested: get_str("requested"),
@@ -212,12 +214,13 @@ impl RuntimeVerdict {
     /// The pin that chose the runtime, mapped to the module plane's pin
     /// source enum (`requested_via` `"env"` → the env override; `"record"`
     /// / `"confirmed"` → the runtime.txt record; `"auto"` → no pin).
-    pub fn pin_source(
-        &self,
-    ) -> Option<(&str, super::container_runtime::RuntimePinSource)> {
+    pub fn pin_source(&self) -> Option<(&str, super::container_runtime::RuntimePinSource)> {
         let name = self.requested.as_deref()?;
         match self.requested_via.as_str() {
-            "env" => Some((name, super::container_runtime::RuntimePinSource::EnvOverride)),
+            "env" => Some((
+                name,
+                super::container_runtime::RuntimePinSource::EnvOverride,
+            )),
             "record" | "confirmed" => {
                 Some((name, super::container_runtime::RuntimePinSource::RuntimeTxt))
             }
@@ -301,11 +304,7 @@ type CacheKey = (String, String, String, String, String, String);
 /// deferral ledger INTO THE CHECKOUT. A cache that can be keyed by inputs
 /// its callers vary is the order-dependence itself; the inputs are part
 /// of the identity of an answer.
-fn cache_key(
-    install_root: Option<&Path>,
-    mode: Mode,
-    purpose: Purpose,
-) -> Option<CacheKey> {
+fn cache_key(install_root: Option<&Path>, mode: Mode, purpose: Purpose) -> Option<CacheKey> {
     Some((
         install_root?.display().to_string(),
         mode.as_str().to_string(),
@@ -449,17 +448,15 @@ pub async fn decide_uncached(opts: VerdictOpts<'_>) -> Result<RuntimeVerdict, St
 
     let python = match opts.python {
         Some(p) => p.to_path_buf(),
-        None => crate::python_resolve::resolve_python_for_vco_lib().ok_or_else(
-            || {
-                // Loud-fail: a post-install surface with no vco_lib-capable
-                // Python is a broken install, never a Rust fallback.
-                "broken install: no Python environment with VCO's dependencies \
+        None => crate::python_resolve::resolve_python_for_vco_lib().ok_or_else(|| {
+            // Loud-fail: a post-install surface with no vco_lib-capable
+            // Python is a broken install, never a Rust fallback.
+            "broken install: no Python environment with VCO's dependencies \
                  found (VCT_VENV / <install-root>/.venv ladder) — cannot run \
                  `python -m vco_lib.runtime_reconcile decide`, the ONE \
                  container-runtime verdict"
-                    .to_string()
-            },
-        )?,
+                .to_string()
+        })?,
     };
 
     let mut cmd = decide_child_command(
@@ -479,7 +476,9 @@ pub async fn decide_uncached(opts: VerdictOpts<'_>) -> Result<RuntimeVerdict, St
                 "runtime_reconcile decide: timed out after {}s ({} {})",
                 DECIDE_TIMEOUT.as_secs(),
                 python.display(),
-                root.as_ref().map(|r| r.display().to_string()).unwrap_or_default()
+                root.as_ref()
+                    .map(|r| r.display().to_string())
+                    .unwrap_or_default()
             )
         })?
         .map_err(|e| {
@@ -494,17 +493,15 @@ pub async fn decide_uncached(opts: VerdictOpts<'_>) -> Result<RuntimeVerdict, St
         })?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    let verdict = RuntimeVerdict::parse(
-        serde_json::from_str(stdout.trim()).map_err(|e| {
-            format!(
-                "runtime_reconcile decide produced unreadable output ({}). \
+    let verdict = RuntimeVerdict::parse(serde_json::from_str(stdout.trim()).map_err(|e| {
+        format!(
+            "runtime_reconcile decide produced unreadable output ({}). \
                  stdout: {} stderr: {}",
-                e,
-                stdout.trim(),
-                stderr
-            )
-        })?,
-    )?;
+            e,
+            stdout.trim(),
+            stderr
+        )
+    })?)?;
     match out.status.code() {
         Some(0) | Some(3) => Ok(verdict),
         code => Err(format!(
@@ -612,7 +609,11 @@ pub(crate) mod contract_support {
             "#!/bin/sh\nexit 1\n".to_string()
         } else {
             let daemon_rc = if bool_or("daemon_ok", true) { 0 } else { 1 };
-            let compose_rc = if bool_or("compose_subcommand", true) { 0 } else { 1 };
+            let compose_rc = if bool_or("compose_subcommand", true) {
+                0
+            } else {
+                1
+            };
             let version_rc = if bool_or("version_ok", true) { 0 } else { 1 };
             let vout = spec
                 .get("version_out")
@@ -731,7 +732,10 @@ mod tests {
         let base = |pin: Option<&str>| {
             let mut key = None;
             crate::test_env::with_env_vars(
-                &[("VCT_CONTAINER_RUNTIME", pin), ("VCT_TOOL_SEARCH_DIRS", Some(""))],
+                &[
+                    ("VCT_CONTAINER_RUNTIME", pin),
+                    ("VCT_TOOL_SEARCH_DIRS", Some("")),
+                ],
                 || {
                     key = cache_key(Some(root), Mode::ReadOnly, Purpose::Module);
                 },
@@ -774,14 +778,33 @@ mod tests {
     fn decide_child_env_is_the_child_env_table_plus_documented_extras() {
         // Sentinel values for every key the table may reinject (PATH is
         // handled separately, from the injectable lookup path).
-        let table_keys = ["TEMP", "TMP", "TMPDIR", "USER", "LANG", "LC_ALL", "XDG_RUNTIME_DIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "COMSPEC"];
+        let table_keys = [
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "USER",
+            "LANG",
+            "LC_ALL",
+            "XDG_RUNTIME_DIR",
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "SYSTEMROOT",
+            "COMSPEC",
+        ];
         let mut vars: Vec<(String, Option<String>)> = table_keys
             .iter()
             .map(|k| (k.to_string(), Some(format!("sentinel-{k}"))))
             .collect();
         // This site's documented extras, present in the parent.
         vars.push(("VCT_CONTAINER_RUNTIME".into(), Some("podman".into())));
-        vars.push(("VCT_TOOL_SEARCH_DIRS".into(), Some("/sentinel-search".into())));
+        vars.push((
+            "VCT_TOOL_SEARCH_DIRS".into(),
+            Some("/sentinel-search".into()),
+        ));
         // The decoy the scrub must drop.
         vars.push(("KG_COLLECTION".into(), Some("leaky-decoy".into())));
         let vars: Vec<(&str, Option<&str>)> = vars
@@ -815,12 +838,14 @@ mod tests {
 
                 // Expected: the table's present pairs for THIS OS minus
                 // PATH (pinned below) minus the unset key …
-                let mut expected: std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString> =
-                    super::super::child_env::present_pairs()
-                        .into_iter()
-                        .filter(|(k, _)| *k != "PATH" && !unset.iter().any(|u| u == k))
-                        .map(|(k, v)| (k.into(), v.into()))
-                        .collect();
+                let mut expected: std::collections::BTreeMap<
+                    std::ffi::OsString,
+                    std::ffi::OsString,
+                > = super::super::child_env::present_pairs()
+                    .into_iter()
+                    .filter(|(k, _)| *k != "PATH" && !unset.iter().any(|u| u == k))
+                    .map(|(k, v)| (k.into(), v.into()))
+                    .collect();
                 // … plus this site's documented extras …
                 expected.insert("VCT_CONTAINER_RUNTIME".into(), "podman".into());
                 expected.insert("VCT_TOOL_SEARCH_DIRS".into(), "/sentinel-search".into());
@@ -829,7 +854,10 @@ mod tests {
                 expected.insert("PATH".into(), lookup_path.clone().into_os_string());
 
                 let expected: std::collections::BTreeMap<&std::ffi::OsStr, &std::ffi::OsStr> =
-                    expected.iter().map(|(k, v)| (k.as_os_str(), v.as_os_str())).collect();
+                    expected
+                        .iter()
+                        .map(|(k, v)| (k.as_os_str(), v.as_os_str()))
+                        .collect();
 
                 assert_eq!(
                     envs, expected,
@@ -860,7 +888,10 @@ mod tests {
         .expect("parses");
         assert!(v.refused);
         assert_eq!(v.not_switched_key.as_deref(), Some("no_data"));
-        assert_eq!(v.pin_source().map(|(_, s)| s), Some(super::super::container_runtime::RuntimePinSource::RuntimeTxt));
+        assert_eq!(
+            v.pin_source().map(|(_, s)| s),
+            Some(super::super::container_runtime::RuntimePinSource::RuntimeTxt)
+        );
         assert_eq!(v.pin_source().map(|(n, _)| n), Some("docker"));
     }
 
@@ -886,7 +917,6 @@ mod tests {
         super::contract_support::fixture_json("tests/fixtures/runtime_decide_cases.json")
     }
 
-
     #[cfg(unix)]
     #[tokio::test]
     async fn decide_contract_fixture_cases_pass_through_the_client() {
@@ -899,8 +929,11 @@ mod tests {
             let root = dir.path().join("install-root");
             std::fs::create_dir_all(root.join("state/install")).unwrap();
             if let Some(record) = case.get("record").and_then(|v| v.as_str()) {
-                std::fs::write(root.join("state/install/runtime.txt"), format!("{record}\n"))
-                    .unwrap();
+                std::fs::write(
+                    root.join("state/install/runtime.txt"),
+                    format!("{record}\n"),
+                )
+                .unwrap();
             }
             if let Some(confirmed) = case.get("confirmed").and_then(|v| v.as_str()) {
                 std::fs::write(
@@ -997,16 +1030,23 @@ mod tests {
             assert_eq!(verdict.refused, !verdict.resolved, "{name}");
             assert!(!verdict.reason.is_empty(), "{name}");
             if verdict.refused {
-                assert_eq!(verdict.refusal.as_deref(), Some(verdict.reason.as_str()), "{name}");
+                assert_eq!(
+                    verdict.refusal.as_deref(),
+                    Some(verdict.reason.as_str()),
+                    "{name}"
+                );
             }
             assert_subset(&name, &verdict, &case["expect"]);
             // READ-ONLY is a promise: the record never moved.
             if mode == Mode::ReadOnly {
                 if let Some(record) = case.get("record").and_then(|v| v.as_str()) {
-                    let on_disk =
-                        std::fs::read_to_string(root.join("state/install/runtime.txt"))
-                            .unwrap_or_default();
-                    assert_eq!(on_disk.trim(), record, "{name}: read-only rewrote the record");
+                    let on_disk = std::fs::read_to_string(root.join("state/install/runtime.txt"))
+                        .unwrap_or_default();
+                    assert_eq!(
+                        on_disk.trim(),
+                        record,
+                        "{name}: read-only rewrote the record"
+                    );
                 }
             }
         }

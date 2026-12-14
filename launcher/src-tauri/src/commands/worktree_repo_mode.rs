@@ -146,7 +146,9 @@ pub async fn set_worktree_repo_mode(
         return Err("set_worktree_repo_mode: project_id required".into());
     }
     validate_mode_and_source(&mode, source.as_deref())?;
-    let trimmed_source = source.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let trimmed_source = source
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     db.set_setting(&project_id, MODULE_ID, SETTING_KEY, &Value::String(mode))?;
     match trimmed_source {
         Some(src) => db.set_setting(
@@ -802,7 +804,9 @@ async fn git_runnable(root: &Path) -> Result<(), String> {
         Ok(o) if o.status.success() => Ok(()),
         Ok(o) => Err(format!(
             "`git --version` exited with {}",
-            o.status.code().map_or("a signal".to_string(), |c| c.to_string())
+            o.status
+                .code()
+                .map_or("a signal".to_string(), |c| c.to_string())
         )),
         Err(e) => Err(e),
     }
@@ -1140,11 +1144,9 @@ mod tests {
         // flow, so no .git == no git ran).
         let tmp = tempfile::tempdir().unwrap();
         for bad in ["-t@host.example:path", "--mirror=fetch@host.example:path"] {
-            let res = attach_existing_repo_remote(
-                tmp.path().to_string_lossy().to_string(),
-                bad.into(),
-            )
-            .await;
+            let res =
+                attach_existing_repo_remote(tmp.path().to_string_lossy().to_string(), bad.into())
+                    .await;
             assert!(res.is_err(), "must refuse leading-dash candidate {bad:?}");
         }
         assert!(
@@ -1208,7 +1210,10 @@ mod tests {
         assert!(det.inside_repo, "root should now be a git repo");
         // The nested repo is ignored (not absorbed) + the guard marker present.
         let gi = std::fs::read_to_string(tmp.path().join(".gitignore")).unwrap();
-        assert!(gi.contains("VCO local-only repo guard"), "guard marker present");
+        assert!(
+            gi.contains("VCO local-only repo guard"),
+            "guard marker present"
+        );
         assert!(gi.contains("/nested_app/"), "nested repo ignored: {gi}");
         assert!(gi.contains(".claude/worktrees/"), "runtime paths ignored");
     }
@@ -1254,7 +1259,10 @@ mod tests {
         std::fs::create_dir_all(inner.join(".git")).unwrap();
 
         let found = find_nested_git_repos(tmp.path());
-        assert!(found.contains(&"outer".to_string()), "outer recorded: {found:?}");
+        assert!(
+            found.contains(&"outer".to_string()),
+            "outer recorded: {found:?}"
+        );
         assert!(
             !found.iter().any(|p| p.contains("inner")),
             "must NOT descend into a discovered repo: {found:?}"
@@ -1296,7 +1304,10 @@ mod tests {
         append_local_repo_gitignore_guard(tmp.path()).unwrap();
         let gi = std::fs::read_to_string(tmp.path().join(".gitignore")).unwrap();
         let marker_count = gi.matches("VCO local-only repo guard").count();
-        assert_eq!(marker_count, 1, "guard block must be idempotent, got {marker_count}");
+        assert_eq!(
+            marker_count, 1,
+            "guard block must be idempotent, got {marker_count}"
+        );
     }
 
     // ── v0.2.91 (#30) — connect-existing tests ──────────────────────────
@@ -1336,7 +1347,11 @@ mod tests {
         let outcome = attach_remote_at(&root, &bare.to_string_lossy())
             .await
             .unwrap();
-        assert!(outcome.fetched, "local bare remote must fetch: {}", outcome.message);
+        assert!(
+            outcome.fetched,
+            "local bare remote must fetch: {}",
+            outcome.message
+        );
         assert!(root.join(".git").exists(), "init must have created .git");
         let remote = std::process::Command::new("git")
             .args(["remote", "get-url", "origin"])
@@ -1351,7 +1366,11 @@ mod tests {
             "user file must survive byte-identical"
         );
         // Honest copy: the message must say the tree was not merged over.
-        assert!(outcome.message.contains("NOT"), "message: {}", outcome.message);
+        assert!(
+            outcome.message.contains("NOT"),
+            "message: {}",
+            outcome.message
+        );
     }
 
     #[tokio::test]
@@ -1372,7 +1391,10 @@ mod tests {
                 .await
                 .unwrap();
         assert!(!outcome.fetched, "fetch to a closed port must fail");
-        assert!(tmp.path().join(".git").exists(), "init must be KEPT on fetch failure");
+        assert!(
+            tmp.path().join(".git").exists(),
+            "init must be KEPT on fetch failure"
+        );
         let remote = std::process::Command::new("git")
             .args(["remote", "get-url", "origin"])
             .current_dir(tmp.path())
@@ -1417,11 +1439,9 @@ mod tests {
         // LEAVE-ALONE: a rejected URL must not create a .git.
         let tmp = tempfile::tempdir().unwrap();
         for bad in ["not a url", "/plain/local/path", ""] {
-            let res = attach_existing_repo_remote(
-                tmp.path().to_string_lossy().to_string(),
-                bad.into(),
-            )
-            .await;
+            let res =
+                attach_existing_repo_remote(tmp.path().to_string_lossy().to_string(), bad.into())
+                    .await;
             assert!(res.is_err(), "must refuse {bad:?}");
         }
         assert!(
@@ -1523,11 +1543,10 @@ mod tests {
             "abs_path must point at the nested repo"
         );
         // A missing root soft-fails to an empty list (dropdown just absent).
-        let gone = list_nested_repo_candidates(
-            tmp.path().join("nope").to_string_lossy().to_string(),
-        )
-        .await
-        .unwrap();
+        let gone =
+            list_nested_repo_candidates(tmp.path().join("nope").to_string_lossy().to_string())
+                .await
+                .unwrap();
         assert!(gone.is_empty());
     }
 
@@ -1558,13 +1577,11 @@ mod tests {
         );
 
         // A missing folder soft-fails to false (never overclaim).
-        assert!(
-            !detect_scaffold_only_root(
-                empty.path().join("missing").to_string_lossy().to_string()
-            )
-            .await
-            .unwrap()
-        );
+        assert!(!detect_scaffold_only_root(
+            empty.path().join("missing").to_string_lossy().to_string()
+        )
+        .await
+        .unwrap());
     }
 
     // ── v0.2.103 (plan item 17) — automatic local repo at add / update ──
@@ -1619,10 +1636,16 @@ mod tests {
         // Local-only shape: .git at the root, branch main, no remote, no commit.
         assert!(tmp.path().join(".git").is_dir());
         let head = git_out(tmp.path(), &["symbolic-ref", "HEAD"]);
-        assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), "refs/heads/main");
+        assert_eq!(
+            String::from_utf8_lossy(&head.stdout).trim(),
+            "refs/heads/main"
+        );
         let remotes = git_out(tmp.path(), &["remote"]);
         assert!(remotes.status.success());
-        assert!(String::from_utf8_lossy(&remotes.stdout).trim().is_empty(), "no remote");
+        assert!(
+            String::from_utf8_lossy(&remotes.stdout).trim().is_empty(),
+            "no remote"
+        );
         let commit = git_out(tmp.path(), &["rev-parse", "--verify", "-q", "HEAD"]);
         assert!(!commit.status.success(), "nothing may be committed");
         let gi = std::fs::read_to_string(tmp.path().join(".gitignore")).unwrap();
@@ -1636,7 +1659,9 @@ mod tests {
         let again = ensure_project_local_repo(&db, &id, tmp.path()).await;
         assert_eq!(
             again,
-            AutoLocalRepoOutcome::AlreadyDecided { mode: "local_init".into() }
+            AutoLocalRepoOutcome::AlreadyDecided {
+                mode: "local_init".into()
+            }
         );
         assert!(again.notice().is_none());
         let gi2 = std::fs::read_to_string(tmp.path().join(".gitignore")).unwrap();
@@ -1660,13 +1685,19 @@ mod tests {
             "got {out:?}"
         );
         assert!(out.notice().is_none() && out.warning().is_none());
-        assert!(!tmp.path().join(".gitignore").exists(), "no guard written into a user repo");
+        assert!(
+            !tmp.path().join(".gitignore").exists(),
+            "no guard written into a user repo"
+        );
         assert_eq!(
             std::fs::read(tmp.path().join(".git").join("config")).unwrap(),
             config_before
         );
         let head = git_out(tmp.path(), &["symbolic-ref", "HEAD"]);
-        assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), "refs/heads/trunk");
+        assert_eq!(
+            String::from_utf8_lossy(&head.stdout).trim(),
+            "refs/heads/trunk"
+        );
         assert_eq!(std::fs::read(&sentinel).unwrap(), SENTINEL_BYTES);
         assert_eq!(recorded_mode(&db, &id).as_deref(), Some("use_existing"));
     }
@@ -1712,22 +1743,38 @@ mod tests {
         let out = ensure_project_local_repo(&db, &id, tmp.path()).await;
         assert_eq!(
             out,
-            AutoLocalRepoOutcome::NeedsChoice { nested: vec!["Code/app".into()] }
+            AutoLocalRepoOutcome::NeedsChoice {
+                nested: vec!["Code/app".into()]
+            }
         );
         assert!(out.notice().is_none() && out.warning().is_none());
         assert!(!tmp.path().join(".git").exists(), "nothing initialised");
         assert!(!tmp.path().join(".gitignore").exists());
-        assert_eq!(recorded_mode(&db, &id), None, "undecided, so the modal still asks");
+        assert_eq!(
+            recorded_mode(&db, &id),
+            None,
+            "undecided, so the modal still asks"
+        );
     }
 
     #[tokio::test]
     async fn auto_repo_respects_a_recorded_opt_out() {
         let tmp = tempfile::tempdir().unwrap();
         let (db, id) = db_with_project(tmp.path());
-        db.set_setting(&id, MODULE_ID, SETTING_KEY, &Value::String("no_repo".into()))
-            .unwrap();
+        db.set_setting(
+            &id,
+            MODULE_ID,
+            SETTING_KEY,
+            &Value::String("no_repo".into()),
+        )
+        .unwrap();
         let out = ensure_project_local_repo(&db, &id, tmp.path()).await;
-        assert_eq!(out, AutoLocalRepoOutcome::AlreadyDecided { mode: "no_repo".into() });
+        assert_eq!(
+            out,
+            AutoLocalRepoOutcome::AlreadyDecided {
+                mode: "no_repo".into()
+            }
+        );
         assert!(!tmp.path().join(".git").exists());
         assert_eq!(plan_label(&db, &id, tmp.path()).await.unwrap(), "decided");
     }
@@ -1743,13 +1790,19 @@ mod tests {
             plan_label(&db, &id, empty.path()).await.unwrap(),
             "auto_init_pending"
         );
-        assert!(!empty.path().join(".git").exists(), "the probe never mutates");
+        assert!(
+            !empty.path().join(".git").exists(),
+            "the probe never mutates"
+        );
         assert_eq!(recorded_mode(&db, &id), None);
 
         let repo = tempfile::tempdir().unwrap();
         git_out(repo.path(), &["init", "--initial-branch=main"]);
         let (db2, id2) = db_with_project(repo.path());
-        assert_eq!(plan_label(&db2, &id2, repo.path()).await.unwrap(), "existing");
+        assert_eq!(
+            plan_label(&db2, &id2, repo.path()).await.unwrap(),
+            "existing"
+        );
         assert_eq!(recorded_mode(&db2, &id2).as_deref(), Some("use_existing"));
     }
 
@@ -1772,7 +1825,10 @@ mod tests {
         let no_git = tempfile::tempdir().unwrap();
         let (db, id) = db_with_project(tmp.path());
 
-        let out = with_git_path(no_git.path(), ensure_project_local_repo(&db, &id, tmp.path()));
+        let out = with_git_path(
+            no_git.path(),
+            ensure_project_local_repo(&db, &id, tmp.path()),
+        );
         assert!(
             matches!(out, AutoLocalRepoOutcome::GitUnavailable { .. }),
             "got {out:?}"
@@ -1781,7 +1837,11 @@ mod tests {
         assert!(warning.contains("Install git"), "{warning}");
         assert!(out.notice().is_none());
         assert!(!tmp.path().join(".git").exists());
-        assert_eq!(recorded_mode(&db, &id), None, "unrecorded, so the next update retries");
+        assert_eq!(
+            recorded_mode(&db, &id),
+            None,
+            "unrecorded, so the next update retries"
+        );
         let label = with_git_path(no_git.path(), plan_label(&db, &id, tmp.path())).unwrap();
         assert_eq!(label, "git_unavailable");
     }
@@ -1822,7 +1882,9 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         assert!(w(&["init"], scratch.path()).status.success());
         assert!(
-            !w(&["commit", "--allow-empty", "-m", "x"], scratch.path()).status.success(),
+            !w(&["commit", "--allow-empty", "-m", "x"], scratch.path())
+                .status
+                .success(),
             "fixture must have no git identity"
         );
 
@@ -1838,7 +1900,9 @@ mod tests {
         );
         assert!(tmp.path().join(".git").is_dir());
         assert!(
-            !w(&["rev-parse", "--verify", "-q", "HEAD"], tmp.path()).status.success(),
+            !w(&["rev-parse", "--verify", "-q", "HEAD"], tmp.path())
+                .status
+                .success(),
             "no commit"
         );
         assert_eq!(recorded_mode(&db, &id).as_deref(), Some("local_init"));
@@ -1854,7 +1918,11 @@ mod tests {
         let (mut notices, mut warnings) = (Vec::new(), vec!["earlier".to_string()]);
         collect_local_repo_outcome(&db, &id, tmp.path(), &mut notices, &mut warnings).await;
         assert_eq!(notices, vec![CREATED_LOCAL_REPO_NOTICE.to_string()]);
-        assert_eq!(warnings, vec!["earlier".to_string()], "a notice is never a warning");
+        assert_eq!(
+            warnings,
+            vec!["earlier".to_string()],
+            "a notice is never a warning"
+        );
 
         let repo = tempfile::tempdir().unwrap();
         git_out(repo.path(), &["init", "--initial-branch=main"]);

@@ -377,10 +377,12 @@ pub fn augmented_entries_for(
 /// the Windows installers), each with its `placement` (R10).
 fn augment_candidates(home: Option<&std::path::Path>) -> Vec<(PathBuf, Placement)> {
     let home = home.map(|h| h.to_string_lossy().into_owned());
-    tool_search_entries_for(current_os_key(), home.as_deref(), &|k| std::env::var(k).ok())
-        .into_iter()
-        .map(|(d, p)| (PathBuf::from(d), p))
-        .collect()
+    tool_search_entries_for(current_os_key(), home.as_deref(), &|k| {
+        std::env::var(k).ok()
+    })
+    .into_iter()
+    .map(|(d, p)| (PathBuf::from(d), p))
+    .collect()
 }
 
 /// The shared table of usual tool install locations (see
@@ -441,7 +443,12 @@ static TOOL_SEARCH_DIRS: std::sync::LazyLock<
     parsed
         .dirs
         .into_iter()
-        .map(|(os, entries)| (os, entries.into_iter().map(|e| (e.dir, e.placement)).collect()))
+        .map(|(os, entries)| {
+            (
+                os,
+                entries.into_iter().map(|e| (e.dir, e.placement)).collect(),
+            )
+        })
         .collect()
 });
 
@@ -471,13 +478,20 @@ pub fn expand_search_dir(
 ) -> Option<String> {
     if entry == "~" || entry.starts_with("~/") {
         let h = home.filter(|h| !h.is_empty())?;
-        return Some(format!("{}{}", h.trim_end_matches(['/', '\\']), &entry[1..]));
+        return Some(format!(
+            "{}{}",
+            h.trim_end_matches(['/', '\\']),
+            &entry[1..]
+        ));
     }
     if let Some(rest) = entry.strip_prefix("${") {
         if let Some(end) = rest.find('}') {
             let name = &rest[..end];
             let valid = !name.is_empty()
-                && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && name
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
                 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
             if valid {
                 let value = env(name).filter(|v| !v.is_empty())?;
@@ -527,7 +541,10 @@ pub fn tool_search_dirs_for(
     home: Option<&str>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<String> {
-    tool_search_entries_for(os, home, env).into_iter().map(|(d, _)| d).collect()
+    tool_search_entries_for(os, home, env)
+        .into_iter()
+        .map(|(d, _)| d)
+        .collect()
 }
 
 // v0.2.53 L-P0-4 (Track G3) — coverage note:
@@ -574,7 +591,6 @@ pub fn tool_search_dirs_for(
 //   resolve when the corresponding binary exists in any of the augment
 //   candidate dirs.
 
-
 /// v0.2.77 (Part 7c task 3): delegates to the shared
 /// `crate::paths::which_on_path` (one home). The prior inline copy — which
 /// this file ORIGINATED as the richest `.exe`/`.cmd`/`.bat` variant — was
@@ -586,9 +602,6 @@ fn which_on_path(name: &str) -> Option<PathBuf> {
 // ---------------------------------------------------------------------------
 // Detection
 // ---------------------------------------------------------------------------
-
-
-
 
 /// On macOS/Windows, Podman runs inside a VM ("Podman machine") that
 /// must be started before any container ops. Returns true when we
@@ -714,7 +727,10 @@ pub async fn detect_runtime_detailed() -> RuntimeDetection {
 /// `Err` carries [`RuntimeDetection::no_runtime_message`].
 pub async fn require_runtime() -> Result<RuntimeInfo, String> {
     let detection = detect_runtime_detailed().await;
-    detection.info.clone().ok_or_else(|| detection.no_runtime_message())
+    detection
+        .info
+        .clone()
+        .ok_or_else(|| detection.no_runtime_message())
 }
 
 // ---------------------------------------------------------------------------
@@ -813,7 +829,11 @@ pub(crate) fn detection_from_verdict(
         .as_deref()
         .zip(verdict.compose_form.as_deref())
         .and_then(|(name, form)| {
-            let runtime = if name == "docker" { ContainerRuntime::Docker } else { ContainerRuntime::Podman };
+            let runtime = if name == "docker" {
+                ContainerRuntime::Docker
+            } else {
+                ContainerRuntime::Podman
+            };
             let compose_form = match form {
                 "subcommand" => ComposeForm::Subcommand,
                 "standalone" => ComposeForm::Standalone,
@@ -823,7 +843,12 @@ pub(crate) fn detection_from_verdict(
                 .binary_path
                 .clone()
                 .or_else(|| which_on_path(runtime.binary()))?;
-            Some(RuntimeInfo { runtime, compose_form, needs_machine_start, binary_path })
+            Some(RuntimeInfo {
+                runtime,
+                compose_form,
+                needs_machine_start,
+                binary_path,
+            })
         });
     let nothing_to_drive = info.is_none();
     RuntimeDetection {
@@ -845,7 +870,6 @@ pub(crate) fn detection_from_verdict(
         verdict_failed: false,
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -905,7 +929,9 @@ mod tests {
     #[serial_test::serial]
     async fn parity_fixture_infra_plane_matches_every_scenario() {
         use super::super::container_runtime::parity_fixture as pf;
-        use super::super::runtime_verdict::contract_support::{isolation_env, make_executable, test_python};
+        use super::super::runtime_verdict::contract_support::{
+            isolation_env, make_executable, test_python,
+        };
         let fx = parity_fixture();
         for sc in fx["scenarios"].as_array().unwrap() {
             let name = sc["name"].as_str().unwrap();
@@ -932,20 +958,20 @@ mod tests {
             let mut unset_keys = Vec::new();
             match sc["env"].as_str() {
                 // Verbatim: "auto"/"bogus" are PYTHON's non-pins to read.
-                Some(pin) => {
-                    env_pairs.push(("VCT_CONTAINER_RUNTIME".to_string(), pin.to_string()))
-                }
+                Some(pin) => env_pairs.push(("VCT_CONTAINER_RUNTIME".to_string(), pin.to_string())),
                 None => unset_keys.push("VCT_CONTAINER_RUNTIME".to_string()),
             }
-            let verdict = super::super::runtime_verdict::decide_cached(super::super::runtime_verdict::VerdictOpts {
-                install_root: Some(root.as_path()),
-                mode: Some(super::super::runtime_verdict::Mode::ReadOnly),
-                purpose: Some(super::super::runtime_verdict::Purpose::Infra),
-                python: Some(test_python().as_path()),
-                path_env: None,
-                env_pairs,
-                unset_keys,
-            })
+            let verdict = super::super::runtime_verdict::decide_cached(
+                super::super::runtime_verdict::VerdictOpts {
+                    install_root: Some(root.as_path()),
+                    mode: Some(super::super::runtime_verdict::Mode::ReadOnly),
+                    purpose: Some(super::super::runtime_verdict::Purpose::Infra),
+                    python: Some(test_python().as_path()),
+                    path_env: None,
+                    env_pairs,
+                    unset_keys,
+                },
+            )
             .await
             .unwrap_or_else(|e| panic!("scenario {name}: decide failed: {e}"));
             let detection = detection_from_verdict(&verdict, false);
@@ -992,7 +1018,12 @@ mod tests {
     fn resolve_runtime_honours_the_install_record() {
         use super::super::runtime_verdict::contract_support::{isolation_env, test_python};
         let bins = tempfile::tempdir().unwrap();
-        write_fake_runtime(bins.path(), "docker", "Server: Docker Engine - Community", 0);
+        write_fake_runtime(
+            bins.path(),
+            "docker",
+            "Server: Docker Engine - Community",
+            0,
+        );
         write_fake_runtime(bins.path(), "podman", "", 1);
         let home = bins.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -1001,24 +1032,33 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            rt.block_on(resolve_runtime_in_with(super::super::runtime_verdict::VerdictOpts {
-                install_root: root,
-                mode: Some(super::super::runtime_verdict::Mode::ReadOnly),
-                purpose: Some(super::super::runtime_verdict::Purpose::Infra),
-                python: Some(test_python().as_path()),
-                path_env: None,
-                env_pairs: isolation_env(bins.path(), &home),
-                unset_keys: vec!["VCT_CONTAINER_RUNTIME".to_string()],
-            }))
+            rt.block_on(resolve_runtime_in_with(
+                super::super::runtime_verdict::VerdictOpts {
+                    install_root: root,
+                    mode: Some(super::super::runtime_verdict::Mode::ReadOnly),
+                    purpose: Some(super::super::runtime_verdict::Purpose::Infra),
+                    python: Some(test_python().as_path()),
+                    path_env: None,
+                    env_pairs: isolation_env(bins.path(), &home),
+                    unset_keys: vec!["VCT_CONTAINER_RUNTIME".to_string()],
+                },
+            ))
         };
         let bare_root = tempfile::tempdir().unwrap();
         let pinned_root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(pinned_root.path().join("state/install")).unwrap();
-        std::fs::write(pinned_root.path().join("state/install/runtime.txt"), "podman\n").unwrap();
+        std::fs::write(
+            pinned_root.path().join("state/install/runtime.txt"),
+            "podman\n",
+        )
+        .unwrap();
         let unpinned = ask(Some(bare_root.path())).info.map(|i| i.runtime);
         let pinned = ask(Some(pinned_root.path())).info.map(|i| i.runtime);
         assert_eq!(unpinned, Some(ContainerRuntime::Docker));
-        assert_eq!(pinned, None, "the recorded podman must pin, not fall through to docker");
+        assert_eq!(
+            pinned, None,
+            "the recorded podman must pin, not fall through to docker"
+        );
     }
 
     /// R11 L6, through the ONE client: the install's record names docker,
@@ -1046,23 +1086,32 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            rt.block_on(resolve_runtime_in_with(super::super::runtime_verdict::VerdictOpts {
-                install_root: Some(root.path()),
-                mode: Some(super::super::runtime_verdict::Mode::ReadOnly),
-                purpose: Some(super::super::runtime_verdict::Purpose::Infra),
-                python: Some(test_python().as_path()),
-                path_env: None,
-                env_pairs: isolation_env(bins.path(), &home),
-                unset_keys: vec!["VCT_CONTAINER_RUNTIME".to_string()],
-            }))
+            rt.block_on(resolve_runtime_in_with(
+                super::super::runtime_verdict::VerdictOpts {
+                    install_root: Some(root.path()),
+                    mode: Some(super::super::runtime_verdict::Mode::ReadOnly),
+                    purpose: Some(super::super::runtime_verdict::Purpose::Infra),
+                    python: Some(test_python().as_path()),
+                    path_env: None,
+                    env_pairs: isolation_env(bins.path(), &home),
+                    unset_keys: vec!["VCT_CONTAINER_RUNTIME".to_string()],
+                },
+            ))
         };
         assert!(detection.info.is_none());
-        let source = root.path().join("state/install/runtime.txt").display().to_string();
+        let source = root
+            .path()
+            .join("state/install/runtime.txt")
+            .display()
+            .to_string();
         let refusal = detection.refusal.clone().expect("a refused pin says so");
         assert!(refusal.contains("recorded docker"), "{refusal}");
         assert!(refusal.contains(&source), "{refusal}");
         assert!(refusal.contains("(not switched: "), "{refusal}");
-        assert!(refusal.contains("holds none of VCO's containers or volumes"), "{refusal}");
+        assert!(
+            refusal.contains("holds none of VCO's containers or volumes"),
+            "{refusal}"
+        );
         assert!(refusal.contains("--container podman"), "{refusal}");
         assert!(
             detection
@@ -1074,7 +1123,9 @@ mod tests {
             detection.not_switched
         );
         assert_eq!(detection.no_runtime_message(), refusal);
-        assert!(!detection.no_runtime_message().contains("No container runtime found"));
+        assert!(!detection
+            .no_runtime_message()
+            .contains("No container runtime found"));
     }
 
     /// M3 (2026-09-25 consolidation), pure over the parsed verdict so the
@@ -1119,11 +1170,23 @@ mod tests {
         let detection = detection_from_verdict(&verdict, false);
         assert_eq!(detection.refusal.as_deref(), Some(refusal));
         assert_eq!(detection.no_runtime_message(), refusal);
-        assert!(!detection.no_runtime_message().contains("No container runtime found"));
-        assert!(detection.not_switched.as_deref().unwrap().contains("pinned to docker by"));
-        assert_eq!(detection.installed.as_deref(), Some("docker"), "M4: installed travels");
+        assert!(!detection
+            .no_runtime_message()
+            .contains("No container runtime found"));
+        assert!(detection
+            .not_switched
+            .as_deref()
+            .unwrap()
+            .contains("pinned to docker by"));
+        assert_eq!(
+            detection.installed.as_deref(),
+            Some("docker"),
+            "M4: installed travels"
+        );
         let none = RuntimeDetection::default();
-        assert!(none.no_runtime_message().starts_with("No container runtime found"));
+        assert!(none
+            .no_runtime_message()
+            .starts_with("No container runtime found"));
     }
 
     /// R12-bis P3-2, pure over the parsed verdict: RESOLVED without
@@ -1162,7 +1225,9 @@ mod tests {
         assert!(detection.info.is_none(), "nothing to drive without compose");
         assert_eq!(detection.refusal.as_deref(), Some(base.reason.as_str()));
         assert!(
-            !detection.no_runtime_message().contains("No container runtime found"),
+            !detection
+                .no_runtime_message()
+                .contains("No container runtime found"),
             "an installed runtime without compose is not 'no container runtime found': {}",
             detection.no_runtime_message()
         );
@@ -1178,7 +1243,10 @@ mod tests {
         };
         let detection = detection_from_verdict(&with_compose, false);
         assert!(detection.info.is_some(), "a compose-bearing verdict drives");
-        assert!(detection.refusal.is_none(), "no refusal when resolved with compose");
+        assert!(
+            detection.refusal.is_none(),
+            "no refusal when resolved with compose"
+        );
     }
 
     #[test]
@@ -1205,8 +1273,11 @@ mod tests {
     /// The augmented PATH for `current`, or `current` itself when nothing
     /// is added — what the process PATH would be after one call.
     fn after_augment(current: &str, home: Option<&str>) -> std::ffi::OsString {
-        augmented_path(std::ffi::OsStr::new(current), home.map(std::path::Path::new))
-            .unwrap_or_else(|| std::ffi::OsString::from(current))
+        augmented_path(
+            std::ffi::OsStr::new(current),
+            home.map(std::path::Path::new),
+        )
+        .unwrap_or_else(|| std::ffi::OsString::from(current))
     }
 
     /// Augmentation is idempotent — a second call adds nothing. On Windows
@@ -1215,7 +1286,11 @@ mod tests {
     fn augment_path_is_idempotent() {
         let first = after_augment("/usr/bin:/bin", Some("/tmp/vct-augment-test-home"));
         assert!(
-            augmented_path(&first, Some(std::path::Path::new("/tmp/vct-augment-test-home"))).is_none(),
+            augmented_path(
+                &first,
+                Some(std::path::Path::new("/tmp/vct-augment-test-home"))
+            )
+            .is_none(),
             "second augment_path call must NOT modify PATH again"
         );
     }
@@ -1224,11 +1299,18 @@ mod tests {
     /// ahead of or behind it, per placement — R10) — order is not destroyed.
     #[test]
     fn augment_path_preserves_user_path_order() {
-        let after = after_augment("/zzz_marker_a:/zzz_marker_b", Some("/tmp/vct-augment-test-home"));
+        let after = after_augment(
+            "/zzz_marker_a:/zzz_marker_b",
+            Some("/tmp/vct-augment-test-home"),
+        );
         let parts: Vec<PathBuf> = std::env::split_paths(&after).collect();
 
-        let pos_a = parts.iter().position(|p| p == &PathBuf::from("/zzz_marker_a"));
-        let pos_b = parts.iter().position(|p| p == &PathBuf::from("/zzz_marker_b"));
+        let pos_a = parts
+            .iter()
+            .position(|p| p == &PathBuf::from("/zzz_marker_a"));
+        let pos_b = parts
+            .iter()
+            .position(|p| p == &PathBuf::from("/zzz_marker_b"));
         // Both markers must still be present (augment does not delete).
         assert!(pos_a.is_some(), "marker_a must still be on PATH");
         assert!(pos_b.is_some(), "marker_b must still be on PATH");
@@ -1263,7 +1345,10 @@ mod tests {
         for os in ["linux", "macos"] {
             let cands = entries_for(os, home);
             let late_graphical = PathBuf::from(format!("{home}/.local/bin"));
-            assert!(cands.contains(&(late_graphical.clone(), Placement::PrependWhenMissing)), "{os}");
+            assert!(
+                cands.contains(&(late_graphical.clone(), Placement::PrependWhenMissing)),
+                "{os}"
+            );
             let inherited = vec![
                 PathBuf::from("/zzz_first"),
                 PathBuf::from("/usr/bin"),
@@ -1286,9 +1371,17 @@ mod tests {
                 inherited.as_slice(),
                 "{os}: the inherited PATH must stay contiguous and in order: {after:?}"
             );
-            assert_eq!(&after[before.len() + inherited.len()..], behind.as_slice(), "{os}: {after:?}");
+            assert_eq!(
+                &after[before.len() + inherited.len()..],
+                behind.as_slice(),
+                "{os}: {after:?}"
+            );
             for kept in [PathBuf::from("/usr/bin"), late_graphical] {
-                assert_eq!(after.iter().filter(|p| **p == kept).count(), 1, "{os}: {kept:?} duplicated");
+                assert_eq!(
+                    after.iter().filter(|p| **p == kept).count(),
+                    1,
+                    "{os}: {kept:?} duplicated"
+                );
             }
         }
     }
@@ -1348,8 +1441,14 @@ mod tests {
             pos("/opt/homebrew/bin").unwrap() < pos("/usr/bin").unwrap(),
             "Homebrew must precede the system dir: {after:?}"
         );
-        let installed = [PathBuf::from("/usr/bin/git"), PathBuf::from("/opt/homebrew/bin/git")];
-        let git = after.iter().map(|d| d.join("git")).find(|p| installed.contains(p));
+        let installed = [
+            PathBuf::from("/usr/bin/git"),
+            PathBuf::from("/opt/homebrew/bin/git"),
+        ];
+        let git = after
+            .iter()
+            .map(|d| d.join("git"))
+            .find(|p| installed.contains(p));
         assert_eq!(git, Some(PathBuf::from("/opt/homebrew/bin/git")));
     }
 
@@ -1364,7 +1463,9 @@ mod tests {
         #[cfg(target_os = "macos")]
         {
             assert!(
-                parts.iter().any(|p| p == &PathBuf::from("/opt/homebrew/bin")),
+                parts
+                    .iter()
+                    .any(|p| p == &PathBuf::from("/opt/homebrew/bin")),
                 "macOS augment must include /opt/homebrew/bin; PATH={:?}",
                 parts
             );
@@ -1490,7 +1591,11 @@ mod tests {
         let cases = fx["order_cases"].as_array().expect("order_cases");
         assert!(cases.len() >= 3, "fixture shrank");
         let strings = |v: &serde_json::Value| -> Vec<String> {
-            v.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect()
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s.as_str().unwrap().to_string())
+                .collect()
         };
         for case in cases {
             let name = case["name"].as_str().unwrap();
@@ -1501,7 +1606,10 @@ mod tests {
                     .into_iter()
                     .map(|(d, p)| (PathBuf::from(d), p))
                     .collect();
-            let current: Vec<PathBuf> = strings(&case["path"]).into_iter().map(PathBuf::from).collect();
+            let current: Vec<PathBuf> = strings(&case["path"])
+                .into_iter()
+                .map(PathBuf::from)
+                .collect();
             let got: Vec<String> = augmented_entries_for(&current, &cands, os == "windows")
                 .into_iter()
                 .map(|p| p.to_string_lossy().into_owned())
@@ -1573,7 +1681,10 @@ mod tests {
             "/Users/u/bin",
             "/Users/u/.local/bin",
         ] {
-            assert!(dirs.iter().any(|d| d == want), "{want} missing from {dirs:?}");
+            assert!(
+                dirs.iter().any(|d| d == want),
+                "{want} missing from {dirs:?}"
+            );
         }
     }
 
@@ -1582,7 +1693,8 @@ mod tests {
     fn augment_path_without_home_drops_home_relative_candidates() {
         let after = after_augment("/usr/bin:/bin", None);
         assert!(
-            !std::env::split_paths(&after).any(|p| p.ends_with(".local/bin") || p.ends_with(".cargo/bin")),
+            !std::env::split_paths(&after)
+                .any(|p| p.ends_with(".local/bin") || p.ends_with(".cargo/bin")),
             "{:?}",
             after
         );
@@ -1593,7 +1705,12 @@ mod tests {
     /// Helper: write a fake `docker` / `podman` script that emits the
     /// given stdout + exit code. Used by the daemon-usable probe tests
     /// to simulate runtimes without requiring real docker/podman on PATH.
-    fn write_fake_runtime(dir: &std::path::Path, name: &str, stdout: &str, exit_code: i32) -> PathBuf {
+    fn write_fake_runtime(
+        dir: &std::path::Path,
+        name: &str,
+        stdout: &str,
+        exit_code: i32,
+    ) -> PathBuf {
         let script = dir.join(name);
         std::fs::write(
             &script,
@@ -1622,7 +1739,10 @@ mod tests {
         // Either Some(info) or None — both are valid, depends on the
         // host. We just want to confirm no panic and the cache fills.
         let g = CACHE.lock().unwrap();
-        assert!(g.is_some(), "cache should be populated after detect_runtime");
+        assert!(
+            g.is_some(),
+            "cache should be populated after detect_runtime"
+        );
     }
 
     /// When a container runtime IS available on PATH (which is the case
@@ -1802,8 +1922,10 @@ mod tests {
         );
         // And the cache must hold the new value.
         let g = CACHE.lock().unwrap();
-        assert!(g.is_some(),
-                "cache should be populated after the re-detect call");
+        assert!(
+            g.is_some(),
+            "cache should be populated after the re-detect call"
+        );
     }
 
     /// Property (12a) priority pin: the documented priority is
@@ -1863,9 +1985,9 @@ mod tests {
         // Compile-time witness: `detect_runtime` is reachable; if a
         // future refactor renames it (without updating the launcher's
         // callers), this test fails to compile.
-        let _fn_ptr: fn()
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<RuntimeInfo>> + Send>> =
-                || Box::pin(detect_runtime());
+        let _fn_ptr: fn() -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<RuntimeInfo>> + Send>,
+        > = || Box::pin(detect_runtime());
         // Belt-and-suspenders: invalidate_cache is also public for the
         // "Re-detect" GUI button.
         invalidate_cache();

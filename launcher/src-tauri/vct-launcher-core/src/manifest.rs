@@ -794,42 +794,174 @@ pub(crate) enum ConfigControlKnown {
 impl From<ConfigControlKnown> for ConfigControl {
     fn from(k: ConfigControlKnown) -> Self {
         match k {
-            ConfigControlKnown::Checkbox { id, label, tooltip, default, on_change } => {
-                ConfigControl::Checkbox { id, label, tooltip, default, on_change }
-            }
-            ConfigControlKnown::MultiSelect { id, label, tooltip, options_source, filter, on_change } => {
-                ConfigControl::MultiSelect { id, label, tooltip, options_source, filter, on_change }
-            }
-            ConfigControlKnown::Button { id, label, tooltip, action, variant, confirm } => {
-                ConfigControl::Button { id, label, tooltip, action, variant, confirm }
-            }
-            ConfigControlKnown::Select { id, label, tooltip, options, default, on_change } => {
-                ConfigControl::Select { id, label, tooltip, options, default, on_change }
-            }
+            ConfigControlKnown::Checkbox {
+                id,
+                label,
+                tooltip,
+                default,
+                on_change,
+            } => ConfigControl::Checkbox {
+                id,
+                label,
+                tooltip,
+                default,
+                on_change,
+            },
+            ConfigControlKnown::MultiSelect {
+                id,
+                label,
+                tooltip,
+                options_source,
+                filter,
+                on_change,
+            } => ConfigControl::MultiSelect {
+                id,
+                label,
+                tooltip,
+                options_source,
+                filter,
+                on_change,
+            },
+            ConfigControlKnown::Button {
+                id,
+                label,
+                tooltip,
+                action,
+                variant,
+                confirm,
+            } => ConfigControl::Button {
+                id,
+                label,
+                tooltip,
+                action,
+                variant,
+                confirm,
+            },
+            ConfigControlKnown::Select {
+                id,
+                label,
+                tooltip,
+                options,
+                default,
+                on_change,
+            } => ConfigControl::Select {
+                id,
+                label,
+                tooltip,
+                options,
+                default,
+                on_change,
+            },
             ConfigControlKnown::Info { id, text, variant } => {
                 ConfigControl::Info { id, text, variant }
             }
-            ConfigControlKnown::TextInput { id, label, tooltip, default, placeholder, apply_action } => {
-                ConfigControl::TextInput { id, label, tooltip, default, placeholder, apply_action }
-            }
-            ConfigControlKnown::NumberInput { id, label, tooltip, default, min, max, step, on_change } => {
-                ConfigControl::NumberInput { id, label, tooltip, default, min, max, step, on_change }
-            }
-            ConfigControlKnown::StatusDisplay { id, label, tooltip, source, render_template } => {
-                ConfigControl::StatusDisplay { id, label, tooltip, source, render_template }
-            }
-            ConfigControlKnown::FilePicker { id, label, tooltip, extensions, directory, on_change } => {
-                ConfigControl::FilePicker { id, label, tooltip, extensions, directory, on_change }
-            }
-            ConfigControlKnown::Link { id, label, tooltip, href, target } => {
-                ConfigControl::Link { id, label, tooltip, href, target }
-            }
-            ConfigControlKnown::InfoDynamic { id, label, tooltip, source, format, fallback } => {
-                ConfigControl::InfoDynamic { id, label, tooltip, source, format, fallback }
-            }
-            ConfigControlKnown::DatePicker { id, label, tooltip, default, min, max, on_change } => {
-                ConfigControl::DatePicker { id, label, tooltip, default, min, max, on_change }
-            }
+            ConfigControlKnown::TextInput {
+                id,
+                label,
+                tooltip,
+                default,
+                placeholder,
+                apply_action,
+            } => ConfigControl::TextInput {
+                id,
+                label,
+                tooltip,
+                default,
+                placeholder,
+                apply_action,
+            },
+            ConfigControlKnown::NumberInput {
+                id,
+                label,
+                tooltip,
+                default,
+                min,
+                max,
+                step,
+                on_change,
+            } => ConfigControl::NumberInput {
+                id,
+                label,
+                tooltip,
+                default,
+                min,
+                max,
+                step,
+                on_change,
+            },
+            ConfigControlKnown::StatusDisplay {
+                id,
+                label,
+                tooltip,
+                source,
+                render_template,
+            } => ConfigControl::StatusDisplay {
+                id,
+                label,
+                tooltip,
+                source,
+                render_template,
+            },
+            ConfigControlKnown::FilePicker {
+                id,
+                label,
+                tooltip,
+                extensions,
+                directory,
+                on_change,
+            } => ConfigControl::FilePicker {
+                id,
+                label,
+                tooltip,
+                extensions,
+                directory,
+                on_change,
+            },
+            ConfigControlKnown::Link {
+                id,
+                label,
+                tooltip,
+                href,
+                target,
+            } => ConfigControl::Link {
+                id,
+                label,
+                tooltip,
+                href,
+                target,
+            },
+            ConfigControlKnown::InfoDynamic {
+                id,
+                label,
+                tooltip,
+                source,
+                format,
+                fallback,
+            } => ConfigControl::InfoDynamic {
+                id,
+                label,
+                tooltip,
+                source,
+                format,
+                fallback,
+            },
+            ConfigControlKnown::DatePicker {
+                id,
+                label,
+                tooltip,
+                default,
+                min,
+                max,
+                on_change,
+            } => ConfigControl::DatePicker {
+                id,
+                label,
+                tooltip,
+                default,
+                min,
+                max,
+                on_change,
+            },
         }
     }
 }
@@ -866,7 +998,10 @@ impl<'de> Deserialize<'de> for ConfigControl {
                     "[manifest] forward-compat: control kind not recognised by this \
                      launcher version — rendering as Unsupported placeholder."
                 );
-                Ok(ConfigControl::Unsupported { kind_string, raw: value })
+                Ok(ConfigControl::Unsupported {
+                    kind_string,
+                    raw: value,
+                })
             }
         }
     }
@@ -999,7 +1134,12 @@ impl<'de> Deserialize<'de> for SelectOption {
                 badge: None,
                 meta: None,
             },
-            Raw::Full { value, label, badge, meta } => SelectOption {
+            Raw::Full {
+                value,
+                label,
+                badge,
+                meta,
+            } => SelectOption {
                 label: label.unwrap_or_else(|| value.clone()),
                 value,
                 badge,
@@ -1031,8 +1171,10 @@ impl JsonSchema for SelectOption {
         }
         .into();
         let value_schema = gen.subschema_for::<serde_json::Value>();
-        obj.properties.insert("value".to_string(), string_schema.clone());
-        obj.properties.insert("label".to_string(), string_schema.clone());
+        obj.properties
+            .insert("value".to_string(), string_schema.clone());
+        obj.properties
+            .insert("label".to_string(), string_schema.clone());
         obj.properties.insert("badge".to_string(), string_schema);
         obj.properties.insert("meta".to_string(), value_schema);
         obj.required.insert("value".to_string());
@@ -1575,7 +1717,10 @@ impl InstallMethod {
     /// to "is this a container-distributed module" for the start, resume,
     /// auto-migrate and post-install-start gates.
     pub fn runs_container_image(&self) -> bool {
-        matches!(self, InstallMethod::ContainerPull | InstallMethod::ContainerBuild)
+        matches!(
+            self,
+            InstallMethod::ContainerPull | InstallMethod::ContainerBuild
+        )
     }
 }
 
@@ -1701,7 +1846,6 @@ pub struct RuntimeBlock {
     // with other runtime types (mcp_stdio / mcp_http / service / cli) leave
     // them empty / None and the supervisor (vct-hub::module_supervisor)
     // never reads them.
-
     /// Container-name template (e.g. `"vct-rl-reranker-{project_slug}"`).
     /// `{project_slug}` is the only placeholder honoured.
     #[serde(default)]
@@ -1764,7 +1908,6 @@ pub struct RuntimeBlock {
     // image — the launcher never derives one variant's ref from
     // another's; module authors enumerate and pin every variant they
     // ship (see `gpu_image_variants` below).
-
     /// Per-module VRAM threshold (GB). When set, the launcher passes
     /// this value to `decide_gpu_mode` for this module's install/start
     /// flow instead of the 8 GB default. Lets smaller modules (e.g. the
@@ -2131,7 +2274,11 @@ impl ModuleManifest {
                 let raw = p.get("base_url")?.as_str()?;
                 Some(ProvidedHttpApi {
                     base_url: ctx.resolve(raw),
-                    description: p.get("description").and_then(|d| d.as_str()).unwrap_or("").to_string(),
+                    description: p
+                        .get("description")
+                        .and_then(|d| d.as_str())
+                        .unwrap_or("")
+                        .to_string(),
                 })
             })
             .collect()
@@ -2147,14 +2294,21 @@ impl ModuleManifest {
     /// side-effecting validations (file existence, license availability)
     /// separately — this function never touches the filesystem or network.
     pub fn from_json(raw: &str) -> Result<Self, String> {
-        let mut m: Self = serde_json::from_str(raw)
-            .map_err(|e| format!("manifest JSON parse: {}", e))?;
+        let mut m: Self =
+            serde_json::from_str(raw).map_err(|e| format!("manifest JSON parse: {}", e))?;
 
         if m.id.is_empty() {
             return Err("manifest.id is required".into());
         }
-        if !m.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
-            return Err(format!("manifest.id '{}' must be kebab-case (lowercase, digits, hyphens)", m.id));
+        if !m
+            .id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        {
+            return Err(format!(
+                "manifest.id '{}' must be kebab-case (lowercase, digits, hyphens)",
+                m.id
+            ));
         }
         if m.name.is_empty() {
             return Err("manifest.name is required".into());
@@ -2168,7 +2322,10 @@ impl ModuleManifest {
             .map_err(|e| format!("manifest.version: {} — module '{}'", e, m.id))?;
         if let Some(min) = m.compatibility.min_launcher_version.as_deref() {
             crate::version::parse(min).map_err(|e| {
-                format!("manifest.compatibility.min_launcher_version: {} — module '{}'", e, m.id)
+                format!(
+                    "manifest.compatibility.min_launcher_version: {} — module '{}'",
+                    e, m.id
+                )
             })?;
         }
 
@@ -2189,12 +2346,17 @@ impl ModuleManifest {
                 h.as_str(),
                 "base" | "mao" | "orchestrator_root" | "standalone"
             ) {
-                return Err(format!("manifest.compatibility.hosts contains invalid value '{}'", h));
+                return Err(format!(
+                    "manifest.compatibility.hosts contains invalid value '{}'",
+                    h
+                ));
             }
         }
 
-        if m.license.required && m.license.variant_ids.is_empty()
-            && m.license.min_orchestrator_tier == "free" {
+        if m.license.required
+            && m.license.variant_ids.is_empty()
+            && m.license.min_orchestrator_tier == "free"
+        {
             return Err("manifest.license.required=true but no variant_ids and min_orchestrator_tier=free — contradictory".into());
         }
         if !matches!(
@@ -2209,7 +2371,10 @@ impl ModuleManifest {
 
         for s in &m.secrets {
             if !matches!(s.scope.as_str(), "global" | "per-project" | "shared") {
-                return Err(format!("secret '{}' has invalid scope '{}'", s.key, s.scope));
+                return Err(format!(
+                    "secret '{}' has invalid scope '{}'",
+                    s.key, s.scope
+                ));
             }
         }
         for s in &m.settings {
@@ -2220,7 +2385,10 @@ impl ModuleManifest {
             m.runtime.r#type.as_str(),
             "mcp_stdio" | "mcp_http" | "service" | "cli" | "container"
         ) {
-            return Err(format!("runtime.type '{}' not recognized", m.runtime.r#type));
+            return Err(format!(
+                "runtime.type '{}' not recognized",
+                m.runtime.r#type
+            ));
         }
 
         // v0.2.27: validate `runtime.log_path_template` if present.
@@ -2237,8 +2405,7 @@ impl ModuleManifest {
         // surface mid-install with an opaque "namespace violation"
         // error against the first CREATE TABLE.
         if let Some(ref db) = m.db {
-            validate_db_block(db)
-                .map_err(|e| format!("manifest.db invalid: {}", e))?;
+            validate_db_block(db).map_err(|e| format!("manifest.db invalid: {}", e))?;
         }
 
         Ok(m)
@@ -2308,7 +2475,10 @@ impl ModuleManifest {
         }
 
         // Hard error: install.container block must be present and have a non-empty image.
-        let image_ok = self.install.container.as_ref()
+        let image_ok = self
+            .install
+            .container
+            .as_ref()
             .map(|c| !c.image.is_empty())
             .unwrap_or(false);
         if !image_ok {
@@ -2319,7 +2489,10 @@ impl ModuleManifest {
         }
         // Hard error: a container_build module must name its build context.
         if self.install.method == InstallMethod::ContainerBuild {
-            let ctx_ok = self.install.container.as_ref()
+            let ctx_ok = self
+                .install
+                .container
+                .as_ref()
                 .and_then(|c| c.build_context.as_deref())
                 .map(|s| !s.trim().is_empty())
                 .unwrap_or(false);
@@ -2352,7 +2525,11 @@ impl ModuleManifest {
         // Deprecation: raw runtime.args with no structured ports — likely -p flags
         // that the supervisor won't pick up correctly.
         if self.runtime.ports.is_empty() && !self.runtime.args.is_empty() {
-            let has_p_flag = self.runtime.args.iter().any(|a| a == "-p" || a.starts_with("-p"));
+            let has_p_flag = self
+                .runtime
+                .args
+                .iter()
+                .any(|a| a == "-p" || a.starts_with("-p"));
             if has_p_flag {
                 warnings.push(ManifestWarning::deprecation(
                     "runtime.ports",
@@ -2528,8 +2705,7 @@ pub fn validate_log_path_template(template: &str) -> Result<(), String> {
     }
     if !saw_recognised_token {
         return Err(
-            "template must contain at least one {project_slug} or {project_id} placeholder"
-                .into(),
+            "template must contain at least one {project_slug} or {project_id} placeholder".into(),
         );
     }
     Ok(())
@@ -2569,10 +2745,22 @@ pub const HUB_PORT_PLACEHOLDER: &str = "{hub_port}";
 /// pre-v0.2.111 `{ollama_port}` stays resolvable to the same port because
 /// module manifests already on disk (third-party ones included) use it.
 pub const SERVICE_PORT_PLACEHOLDERS: [(&str, crate::services::service_endpoints::CoreService); 4] = [
-    ("{weaviate_port}", crate::services::service_endpoints::CoreService::Weaviate),
-    ("{local_models_port}", crate::services::service_endpoints::CoreService::LocalModels),
-    ("{ollama_port}", crate::services::service_endpoints::CoreService::LocalModels),
-    ("{code_embed_port}", crate::services::service_endpoints::CoreService::CodeEmbed),
+    (
+        "{weaviate_port}",
+        crate::services::service_endpoints::CoreService::Weaviate,
+    ),
+    (
+        "{local_models_port}",
+        crate::services::service_endpoints::CoreService::LocalModels,
+    ),
+    (
+        "{ollama_port}",
+        crate::services::service_endpoints::CoreService::LocalModels,
+    ),
+    (
+        "{code_embed_port}",
+        crate::services::service_endpoints::CoreService::CodeEmbed,
+    ),
 ];
 
 /// v0.2.111: the ONE global embedding profile
@@ -2712,7 +2900,10 @@ pub fn validate_install_dir(candidate: &Path, allowed_root: &Path) -> Result<(),
     let abs = if candidate.is_absolute() {
         candidate.to_path_buf()
     } else {
-        return Err(format!("install_dir must be absolute: {}", candidate.display()));
+        return Err(format!(
+            "install_dir must be absolute: {}",
+            candidate.display()
+        ));
     };
 
     // v0.2.34: both sides go through `canonicalize_with_walkup` so
@@ -2741,13 +2932,12 @@ pub fn validate_install_dir(candidate: &Path, allowed_root: &Path) -> Result<(),
         )
     })?;
 
-    let canonical_root = canonicalize_with_walkup(allowed_root)
-        .ok_or_else(|| {
-            format!(
-                "allowed_root has no canonicalizable ancestor: {}",
-                allowed_root.display()
-            )
-        })?;
+    let canonical_root = canonicalize_with_walkup(allowed_root).ok_or_else(|| {
+        format!(
+            "allowed_root has no canonicalizable ancestor: {}",
+            allowed_root.display()
+        )
+    })?;
 
     if !canonical_base.starts_with(&canonical_root) {
         return Err(format!(
@@ -2880,7 +3070,10 @@ mod tests {
             .expect("install.container present for container_build method");
         assert_eq!(container.image, "localhost/vco-rl-reranker");
         assert!(container.tag_from_version);
-        assert!(container.pull_token_endpoint.is_empty(), "no pull token for a local build");
+        assert!(
+            container.pull_token_endpoint.is_empty(),
+            "no pull token for a local build"
+        );
         // Built from the checkout ROOT (it imports rl_client/rl_logger.py and
         // vco_lib/rl_training_targets.py — one copy each), with its own
         // Dockerfile; the root `.dockerignore` keeps the context small.
@@ -2890,7 +3083,10 @@ mod tests {
             Some("claude_mcp_servers/rl_reranker/Dockerfile")
         );
         assert!(
-            manifest.validate_for_container_start().iter().all(|w| w.severity != WarningSeverity::Error),
+            manifest
+                .validate_for_container_start()
+                .iter()
+                .all(|w| w.severity != WarningSeverity::Error),
             "shipped manifest must pass the container-start validation"
         );
         // The Supabase weight-rotation channel is retired for this module:
@@ -2966,14 +3162,17 @@ mod tests {
 
     #[test]
     fn gui_block_full_fixture_deserializes() {
-        let manifest = ModuleManifest::from_json(gui_block_fixture_manifest())
-            .expect("fixture must parse");
+        let manifest =
+            ModuleManifest::from_json(gui_block_fixture_manifest()).expect("fixture must parse");
         let gui = manifest.gui.expect("gui block present");
         let tab = gui.config_tab.expect("config_tab present");
         assert_eq!(tab.title, "Test Tab");
         assert_eq!(tab.icon.as_deref(), Some("sliders"));
         assert_eq!(tab.description.as_deref(), Some("test description"));
-        assert_eq!(tab.route, None, "default route resolution happens at command layer");
+        assert_eq!(
+            tab.route, None,
+            "default route resolution happens at command layer"
+        );
         assert_eq!(tab.sections.len(), 2);
         assert_eq!(tab.sections[0].title, "Section A");
         assert!(!tab.sections[0].collapsible);
@@ -3002,7 +3201,13 @@ mod tests {
         let manifest = ModuleManifest::from_json(gui_block_fixture_manifest()).unwrap();
         let controls = &manifest.gui.unwrap().config_tab.unwrap().sections[1].controls;
         match &controls[0] {
-            ConfigControl::Checkbox { id, label, tooltip, default, on_change } => {
+            ConfigControl::Checkbox {
+                id,
+                label,
+                tooltip,
+                default,
+                on_change,
+            } => {
                 assert_eq!(id, "c1");
                 assert_eq!(label, "Use feature");
                 assert_eq!(tooltip.as_deref(), Some("Hover help"));
@@ -3019,7 +3224,13 @@ mod tests {
         let manifest = ModuleManifest::from_json(gui_block_fixture_manifest()).unwrap();
         let controls = &manifest.gui.unwrap().config_tab.unwrap().sections[1].controls;
         match &controls[1] {
-            ConfigControl::MultiSelect { id, options_source, tooltip, filter, .. } => {
+            ConfigControl::MultiSelect {
+                id,
+                options_source,
+                tooltip,
+                filter,
+                ..
+            } => {
                 assert_eq!(id, "ms1");
                 assert_eq!(action_ref_as_legacy(options_source), "list_options");
                 assert!(tooltip.is_some(), "tooltip declared in fixture");
@@ -3042,7 +3253,10 @@ mod tests {
             serde_json::from_str(raw).expect("bare-string list must parse");
         assert_eq!(opts.len(), 3);
         assert_eq!(opts[0].value, "a");
-        assert_eq!(opts[0].label, "a", "label defaults to value for bare strings");
+        assert_eq!(
+            opts[0].label, "a",
+            "label defaults to value for bare strings"
+        );
         assert!(opts[0].badge.is_none());
         assert!(opts[0].meta.is_none());
         assert_eq!(opts[2].value, "qwen3");
@@ -3137,7 +3351,10 @@ mod tests {
                 assert_eq!(id, "ms_with_filter");
                 let f = filter.as_ref().expect("filter declared");
                 match f {
-                    MultiSelectFilter::Match { meta_field, equals_runtime } => {
+                    MultiSelectFilter::Match {
+                        meta_field,
+                        equals_runtime,
+                    } => {
                         assert_eq!(meta_field, "embedding_source");
                         assert_eq!(equals_runtime, "container.active_embedding");
                     }
@@ -3157,7 +3374,11 @@ mod tests {
         };
         let json = serde_json::to_string(&f).unwrap();
         // Tag-name pinning — the renderer's JS-side switch depends on this.
-        assert!(json.contains(r#""kind":"match""#), "tag must be 'match': {}", json);
+        assert!(
+            json.contains(r#""kind":"match""#),
+            "tag must be 'match': {}",
+            json
+        );
         assert!(json.contains(r#""meta_field":"embedding_source""#));
         assert!(json.contains(r#""equals_runtime":"container.active_embedding""#));
         let back: MultiSelectFilter = serde_json::from_str(&json).unwrap();
@@ -3169,7 +3390,13 @@ mod tests {
         let manifest = ModuleManifest::from_json(gui_block_fixture_manifest()).unwrap();
         let controls = &manifest.gui.unwrap().config_tab.unwrap().sections[1].controls;
         match &controls[2] {
-            ConfigControl::Button { id, action, confirm, variant, .. } => {
+            ConfigControl::Button {
+                id,
+                action,
+                confirm,
+                variant,
+                ..
+            } => {
                 assert_eq!(id, "btn1");
                 assert_eq!(action_ref_as_legacy(action), "do_reset");
                 assert_eq!(confirm.as_deref(), Some("Are you sure?"));
@@ -3184,7 +3411,12 @@ mod tests {
         let manifest = ModuleManifest::from_json(gui_block_fixture_manifest()).unwrap();
         let controls = &manifest.gui.unwrap().config_tab.unwrap().sections[1].controls;
         match &controls[3] {
-            ConfigControl::Select { id, options, default, .. } => {
+            ConfigControl::Select {
+                id,
+                options,
+                default,
+                ..
+            } => {
                 assert_eq!(id, "sel1");
                 assert_eq!(options.len(), 2);
                 assert_eq!(options[0].value, "a");
@@ -3250,10 +3482,11 @@ mod tests {
         // skipped whenever the private module checkout was absent).
         let path = repo_root.join("claude_mcp_servers/rl_reranker/vct-module.json");
         let body = std::fs::read_to_string(&path).expect("read manifest");
-        let manifest: ModuleManifest =
-            serde_json::from_str(&body).expect("deserialize manifest");
+        let manifest: ModuleManifest = serde_json::from_str(&body).expect("deserialize manifest");
 
-        let gui = manifest.gui.expect("vct-rl-reranker must declare gui block");
+        let gui = manifest
+            .gui
+            .expect("vct-rl-reranker must declare gui block");
         let tab = gui.config_tab.expect("gui.config_tab must be populated");
 
         assert_eq!(tab.title, "RL Reranker", "title pinned");
@@ -3435,7 +3668,10 @@ mod tests {
             "RL reranker pins its per-module threshold to 4 GB (model is ~5 MB)"
         );
         // RL reranker is gpu_optional=true (it runs on CPU, just slower).
-        assert!(m.runtime.gpu_optional, "RL reranker must declare gpu_optional=true");
+        assert!(
+            m.runtime.gpu_optional,
+            "RL reranker must declare gpu_optional=true"
+        );
 
         let variants = m
             .runtime
@@ -3523,9 +3759,16 @@ mod tests {
         );
         let tab = gui.config_tab.expect("must have config_tab");
 
-        assert_eq!(tab.title, "Clone integrity", "title pinned (Sidebar nav label, renamed in v0.2.24.1 A0bis)");
+        assert_eq!(
+            tab.title, "Clone integrity",
+            "title pinned (Sidebar nav label, renamed in v0.2.24.1 A0bis)"
+        );
         assert_eq!(tab.icon.as_deref(), Some("box"), "icon pinned");
-        assert_eq!(tab.sections.len(), 2, "expected 2 sections (Clone discovery / Clone manifest)");
+        assert_eq!(
+            tab.sections.len(),
+            2,
+            "expected 2 sections (Clone discovery / Clone manifest)"
+        );
 
         // Spot-check button + info structure post-A0bis (no confirm
         // prompts needed — both buttons are read-only diagnostics).
@@ -3575,8 +3818,8 @@ mod tests {
     /// manifest schema.
     #[test]
     fn config_tab_show_in_sidebar_defaults_to_true_when_unset() {
-        let manifest = ModuleManifest::from_json(gui_block_fixture_manifest())
-            .expect("fixture must parse");
+        let manifest =
+            ModuleManifest::from_json(gui_block_fixture_manifest()).expect("fixture must parse");
         let tab = manifest.gui.unwrap().config_tab.unwrap();
         assert!(
             tab.show_in_sidebar,
@@ -3708,12 +3951,21 @@ mod tests {
             panic!("outer step expected Http");
         };
         let inner = next_action.expect("level 2 present");
-        let ActionDescriptor::Http { next_action, path, .. } = *inner else {
+        let ActionDescriptor::Http {
+            next_action, path, ..
+        } = *inner
+        else {
             panic!("inner step expected Http");
         };
         assert_eq!(path, "/step2");
         let deepest = next_action.expect("level 3 present");
-        let ActionDescriptor::Http { method, path, next_action, .. } = *deepest else {
+        let ActionDescriptor::Http {
+            method,
+            path,
+            next_action,
+            ..
+        } = *deepest
+        else {
             panic!("deepest step expected Http");
         };
         assert_eq!(method, HttpMethod::Get);
@@ -3764,7 +4016,10 @@ mod tests {
         assert_eq!(p.job_id_query_param, "task");
         assert_eq!(p.interval_seconds, 10);
         assert_eq!(p.max_attempts, 30);
-        assert_eq!(p.terminal_success_values, vec!["ok".to_string(), "complete".to_string()]);
+        assert_eq!(
+            p.terminal_success_values,
+            vec!["ok".to_string(), "complete".to_string()]
+        );
         assert_eq!(p.progress_event, "rl://progress");
     }
 
@@ -3884,7 +4139,13 @@ mod tests {
         let controls = &m.gui.unwrap().config_tab.unwrap().sections[0].controls;
         match &controls[1] {
             ConfigControl::NumberInput {
-                id, default, min, max, step, on_change, ..
+                id,
+                default,
+                min,
+                max,
+                step,
+                on_change,
+                ..
             } => {
                 assert_eq!(id, "learning_rate");
                 assert_eq!(*default, Some(0.001));
@@ -3903,12 +4164,20 @@ mod tests {
         let controls = &m.gui.unwrap().config_tab.unwrap().sections[0].controls;
         match &controls[2] {
             ConfigControl::StatusDisplay {
-                id, source, render_template, ..
+                id,
+                source,
+                render_template,
+                ..
             } => {
                 assert_eq!(id, "health");
                 assert_eq!(render_template, "{{status}} — model: {{model}}");
                 match source {
-                    ActionRef::Descriptor(ActionDescriptor::Http { path, polling, method, .. }) => {
+                    ActionRef::Descriptor(ActionDescriptor::Http {
+                        path,
+                        polling,
+                        method,
+                        ..
+                    }) => {
                         assert_eq!(path, "/health");
                         assert_eq!(*method, HttpMethod::Get);
                         let p = polling.as_ref().expect("polling present");
@@ -3927,7 +4196,10 @@ mod tests {
         let controls = &m.gui.unwrap().config_tab.unwrap().sections[0].controls;
         match &controls[3] {
             ConfigControl::FilePicker {
-                id, extensions, directory, ..
+                id,
+                extensions,
+                directory,
+                ..
             } => {
                 assert_eq!(id, "weights");
                 assert_eq!(extensions, &vec!["pt".to_string(), "pth".to_string()]);
@@ -3942,7 +4214,9 @@ mod tests {
         let m = ModuleManifest::from_json(v0_2_26_controls_fixture_manifest()).unwrap();
         let controls = &m.gui.unwrap().config_tab.unwrap().sections[0].controls;
         match &controls[4] {
-            ConfigControl::Link { id, href, target, .. } => {
+            ConfigControl::Link {
+                id, href, target, ..
+            } => {
                 assert_eq!(id, "docs");
                 assert_eq!(href, "https://example.com/docs");
                 assert_eq!(target, "external");
@@ -3977,7 +4251,9 @@ mod tests {
             ConfigControl::Button { id, action, .. } => {
                 assert_eq!(id, "reset");
                 match action {
-                    ActionRef::Descriptor(ActionDescriptor::Http { path, next_action, .. }) => {
+                    ActionRef::Descriptor(ActionDescriptor::Http {
+                        path, next_action, ..
+                    }) => {
                         assert_eq!(path, "/reset");
                         let next = next_action.as_ref().expect("chain present");
                         // v0.2.32: pattern no longer irrefutable — use let-else.
@@ -4059,9 +4335,15 @@ mod tests {
     fn hub_port_placeholder_resolves_to_the_running_hubs_port() {
         let guard = crate::test_env::state_dir_guard_with(&[("VCT_HUB_PORT", Some("8802"))]);
         let ctx = PlaceholderCtx::new("vct-example");
-        assert_eq!(ctx.resolve("http://127.0.0.1:{hub_port}/x"), "http://127.0.0.1:8802/x");
+        assert_eq!(
+            ctx.resolve("http://127.0.0.1:{hub_port}/x"),
+            "http://127.0.0.1:8802/x"
+        );
         std::fs::write(guard.path().join("hub.port"), "8123\n").unwrap();
-        assert_eq!(ctx.resolve("http://127.0.0.1:{hub_port}/x"), "http://127.0.0.1:8123/x");
+        assert_eq!(
+            ctx.resolve("http://127.0.0.1:{hub_port}/x"),
+            "http://127.0.0.1:8123/x"
+        );
         assert_eq!(ctx.resolve("{MODULE_ID}:7700"), "vct-example:7700");
     }
 
@@ -4106,9 +4388,7 @@ mod tests {
 
     #[test]
     fn log_path_template_accepts_both_placeholders() {
-        assert!(
-            validate_log_path_template("/data/{project_slug}/{project_id}.jsonl").is_ok()
-        );
+        assert!(validate_log_path_template("/data/{project_slug}/{project_id}.jsonl").is_ok());
     }
 
     #[test]
@@ -4120,8 +4400,7 @@ mod tests {
     fn log_path_template_rejects_no_placeholder() {
         // No `{...}` token at all → would produce the same path for every
         // project → rejected at validation time.
-        let err = validate_log_path_template("/data/logs/events.jsonl")
-            .unwrap_err();
+        let err = validate_log_path_template("/data/logs/events.jsonl").unwrap_err();
         assert!(err.contains("at least one"), "unexpected error: {}", err);
     }
 
@@ -4129,22 +4408,23 @@ mod tests {
     fn log_path_template_rejects_double_brace() {
         // Double-brace tokens are dispatcher-level — mixing them with the
         // single-brace per-project ones in the same template is forbidden.
-        let err = validate_log_path_template("/data/logs/{{project_slug}}.jsonl")
-            .unwrap_err();
+        let err = validate_log_path_template("/data/logs/{{project_slug}}.jsonl").unwrap_err();
         assert!(err.contains("double-brace"), "unexpected error: {}", err);
     }
 
     #[test]
     fn log_path_template_rejects_unknown_placeholder() {
-        let err = validate_log_path_template("/data/logs/{module_id}/events.jsonl")
-            .unwrap_err();
-        assert!(err.contains("unknown placeholder"), "unexpected error: {}", err);
+        let err = validate_log_path_template("/data/logs/{module_id}/events.jsonl").unwrap_err();
+        assert!(
+            err.contains("unknown placeholder"),
+            "unexpected error: {}",
+            err
+        );
     }
 
     #[test]
     fn log_path_template_rejects_unclosed_brace() {
-        let err = validate_log_path_template("/data/logs/{project_slug.jsonl")
-            .unwrap_err();
+        let err = validate_log_path_template("/data/logs/{project_slug.jsonl").unwrap_err();
         assert!(err.contains("unclosed"), "unexpected error: {}", err);
     }
 
@@ -4255,14 +4535,22 @@ mod tests {
     #[test]
     fn a_suffixed_or_short_version_is_rejected_with_a_precise_error() {
         let err = ModuleManifest::from_json(&manifest_with("0.2.100-rc1", None)).unwrap_err();
-        assert!(err.contains("manifest.version") && err.contains("0.2.100-rc1") && err.contains("X.Y.Z"), "{err}");
+        assert!(
+            err.contains("manifest.version")
+                && err.contains("0.2.100-rc1")
+                && err.contains("X.Y.Z"),
+            "{err}"
+        );
         let err = ModuleManifest::from_json(&manifest_with("0.2.100", Some("1.2"))).unwrap_err();
         assert!(
             err.contains("manifest.compatibility.min_launcher_version") && err.contains("\"1.2\""),
             "{err}"
         );
         for bad in ["0.2.100.1", "0.2", "abc", "0.2.100 "] {
-            assert!(ModuleManifest::from_json(&manifest_with(bad, None)).is_err(), "{bad}");
+            assert!(
+                ModuleManifest::from_json(&manifest_with(bad, None)).is_err(),
+                "{bad}"
+            );
         }
     }
 
@@ -4453,7 +4741,9 @@ mod tests {
                 assert!(!rollback_on_step_failure, "default rollback flag");
                 // Step 1 — POST /download_default
                 match &steps[0] {
-                    ActionDescriptor::Http { method, path, body, .. } => {
+                    ActionDescriptor::Http {
+                        method, path, body, ..
+                    } => {
                         assert_eq!(*method, HttpMethod::Post);
                         assert_eq!(path, "/download_default");
                         let body = body.as_ref().expect("body present");
@@ -4463,14 +4753,13 @@ mod tests {
                 }
                 // Step 2 — POST /finetune with {{previous_step.local_path}}
                 match &steps[1] {
-                    ActionDescriptor::Http { method, path, body, .. } => {
+                    ActionDescriptor::Http {
+                        method, path, body, ..
+                    } => {
                         assert_eq!(*method, HttpMethod::Post);
                         assert_eq!(path, "/finetune");
                         let body = body.as_ref().expect("body present");
-                        assert_eq!(
-                            body["starting_checkpoint"],
-                            "{{previous_step.local_path}}",
-                        );
+                        assert_eq!(body["starting_checkpoint"], "{{previous_step.local_path}}",);
                         assert_eq!(body["mode"], "offline");
                     }
                     other => panic!("step 2 expected Http, got {:?}", other),
@@ -4495,7 +4784,8 @@ mod tests {
                 { "kind": "http", "method": "GET", "path": "/a" }
             ]
         }"#;
-        let action: ActionDescriptor = serde_json::from_str(json).expect("minimal chained_action parses");
+        let action: ActionDescriptor =
+            serde_json::from_str(json).expect("minimal chained_action parses");
         match action {
             ActionDescriptor::ChainedAction {
                 steps,
@@ -4593,7 +4883,9 @@ mod tests {
         }"#;
         let c: ConfigControl = serde_json::from_str(json).expect("info_dynamic parses");
         match c {
-            ConfigControl::InfoDynamic { format, fallback, .. } => {
+            ConfigControl::InfoDynamic {
+                format, fallback, ..
+            } => {
                 assert_eq!(format, "{value}", "default format");
                 assert!(fallback.is_none(), "no fallback declared");
             }
@@ -4634,7 +4926,10 @@ mod tests {
             } => {
                 assert_eq!(id, "earliest_date");
                 assert_eq!(label, "Earliest date");
-                assert_eq!(tooltip.as_deref(), Some("Only train on data newer than this."));
+                assert_eq!(
+                    tooltip.as_deref(),
+                    Some("Only train on data newer than this.")
+                );
                 assert_eq!(default.as_deref(), Some("30_days_ago"));
                 assert_eq!(min.as_deref(), Some("2020-01-01"));
                 assert_eq!(max.as_deref(), Some("2030-12-31"));
@@ -4693,8 +4988,12 @@ mod tests {
         // None of these controls are InfoDynamic / DatePicker.
         for control in controls {
             match control {
-                ConfigControl::InfoDynamic { .. } => panic!("v0.2.26 fixture must not have InfoDynamic"),
-                ConfigControl::DatePicker { .. } => panic!("v0.2.26 fixture must not have DatePicker"),
+                ConfigControl::InfoDynamic { .. } => {
+                    panic!("v0.2.26 fixture must not have InfoDynamic")
+                }
+                ConfigControl::DatePicker { .. } => {
+                    panic!("v0.2.26 fixture must not have DatePicker")
+                }
                 _ => {}
             }
         }
@@ -4746,8 +5045,8 @@ mod tests {
                 "embedding_source": "qwen3"
             }
         }"#;
-        let action: ActionDescriptor = serde_json::from_str(json)
-            .expect("tauri_command descriptor parses");
+        let action: ActionDescriptor =
+            serde_json::from_str(json).expect("tauri_command descriptor parses");
         match action {
             ActionDescriptor::TauriCommand { command, args } => {
                 assert_eq!(command, "module_download_default_weights");
@@ -4769,8 +5068,8 @@ mod tests {
             "kind": "tauri_command",
             "command": "some_no_arg_command"
         }"#;
-        let action: ActionDescriptor = serde_json::from_str(json)
-            .expect("tauri_command without args parses");
+        let action: ActionDescriptor =
+            serde_json::from_str(json).expect("tauri_command without args parses");
         match action {
             ActionDescriptor::TauriCommand { command, args } => {
                 assert_eq!(command, "some_no_arg_command");
@@ -4795,10 +5094,14 @@ mod tests {
                 { "kind": "http", "method": "GET", "path": "/a" }
             ]
         }"#;
-        let action: ActionDescriptor = serde_json::from_str(json)
-            .expect("stop_on_failure alias parses");
+        let action: ActionDescriptor =
+            serde_json::from_str(json).expect("stop_on_failure alias parses");
         match action {
-            ActionDescriptor::ChainedAction { rollback_on_step_failure, steps, .. } => {
+            ActionDescriptor::ChainedAction {
+                rollback_on_step_failure,
+                steps,
+                ..
+            } => {
                 assert!(
                     rollback_on_step_failure,
                     "stop_on_failure: true MUST map to rollback_on_step_failure: true",
@@ -4821,10 +5124,12 @@ mod tests {
                 { "kind": "http", "method": "GET", "path": "/a" }
             ]
         }"#;
-        let action: ActionDescriptor = serde_json::from_str(json)
-            .expect("canonical name parses");
+        let action: ActionDescriptor = serde_json::from_str(json).expect("canonical name parses");
         match action {
-            ActionDescriptor::ChainedAction { rollback_on_step_failure, .. } => {
+            ActionDescriptor::ChainedAction {
+                rollback_on_step_failure,
+                ..
+            } => {
                 assert!(rollback_on_step_failure);
             }
             other => panic!("expected ChainedAction, got {:?}", other),
@@ -4858,13 +5163,14 @@ mod tests {
         let path = repo_root.join("claude_mcp_servers/rl_reranker/vct-module.json");
         let body = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
-        let manifest = ModuleManifest::from_json(&body)
-            .unwrap_or_else(|e| panic!(
+        let manifest = ModuleManifest::from_json(&body).unwrap_or_else(|e| {
+            panic!(
                 "deserialize {} (this is the v0.2.32 regression — \
                  tauri_command step / stop_on_failure alias must parse): {}",
                 path.display(),
                 e,
-            ));
+            )
+        });
 
         // Verify at least one chained_action with at least one
         // tauri_command step exists in the gui config tab. If the RL
@@ -4884,7 +5190,8 @@ mod tests {
                                     }
                                     ActionDescriptor::ChainedAction { steps, .. } => {
                                         for step in steps {
-                                            if matches!(step, ActionDescriptor::TauriCommand { .. }) {
+                                            if matches!(step, ActionDescriptor::TauriCommand { .. })
+                                            {
                                                 found_chained_with_tauri_step = true;
                                                 break 'outer;
                                             }
@@ -5008,7 +5315,10 @@ mod tests {
         // static flag depend on lenient being the default).
         set_strict_manifest_for_test(false);
         assert!(
-            err.contains("unknown control kind") || err.contains("strict mode") || err.contains("file_drop_zone") || err.contains("unknown variant"),
+            err.contains("unknown control kind")
+                || err.contains("strict mode")
+                || err.contains("file_drop_zone")
+                || err.contains("unknown variant"),
             "error message should pinpoint the unknown kind, got: {}",
             err,
         );
@@ -5036,7 +5346,9 @@ mod tests {
             .expect_err("unknown action kind in chain step must reject");
         let msg = err.to_string();
         assert!(
-            msg.contains("unknown variant") || msg.contains("future_step_kind") || msg.contains("kind"),
+            msg.contains("unknown variant")
+                || msg.contains("future_step_kind")
+                || msg.contains("kind"),
             "error must reference the unknown step kind, got: {}",
             msg,
         );
@@ -5068,8 +5380,14 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let allowed_root = tmp.path().join("vct").join("modules");
         let candidate = allowed_root.join("vct-rl-reranker");
-        assert!(!allowed_root.exists(), "test precondition: root must not exist");
-        assert!(!candidate.exists(), "test precondition: candidate must not exist");
+        assert!(
+            !allowed_root.exists(),
+            "test precondition: root must not exist"
+        );
+        assert!(
+            !candidate.exists(),
+            "test precondition: candidate must not exist"
+        );
 
         validate_install_dir(&candidate, &allowed_root).unwrap_or_else(|e| {
             panic!(
@@ -5196,11 +5514,8 @@ mod tests {
     fn validate_install_dir_rejects_relative_candidate() {
         // The function explicitly refuses relative paths (callers
         // resolve via `PlaceholderCtx::resolve_install_dir` first).
-        let err = validate_install_dir(
-            Path::new("relative/path"),
-            Path::new("/tmp/vct/modules"),
-        )
-        .expect_err("relative candidate must be rejected");
+        let err = validate_install_dir(Path::new("relative/path"), Path::new("/tmp/vct/modules"))
+            .expect_err("relative candidate must be rejected");
         assert!(
             err.contains("must be absolute"),
             "error must say 'must be absolute'; got: {}",

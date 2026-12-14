@@ -74,13 +74,14 @@ pub fn parse_lock(text: &str) -> Result<Option<String>, String> {
     Ok(Some(w.reason))
 }
 
-static SHIPPED: LazyLock<Option<String>> = LazyLock::new(|| match parse_lock(RL_SCORING_LOCK_TOML) {
-    Ok(v) => v,
-    Err(e) => {
-        tracing::error!("[rl-scoring-lock] {e}; treating RL scoring as locked");
-        Some(UNREADABLE_REASON.to_string())
-    }
-});
+static SHIPPED: LazyLock<Option<String>> =
+    LazyLock::new(|| match parse_lock(RL_SCORING_LOCK_TOML) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("[rl-scoring-lock] {e}; treating RL scoring as locked");
+            Some(UNREADABLE_REASON.to_string())
+        }
+    });
 
 /// The reason RL scoring is locked off, or `None` when it is not locked.
 pub fn rl_scoring_lock() -> Option<&'static str> {
@@ -123,10 +124,19 @@ mod tests {
     #[test]
     fn shipped_table_parses_and_is_unlocked_with_the_owner_ruling_recorded() {
         let parsed = parse_lock(RL_SCORING_LOCK_TOML).expect("shipped table parses");
-        assert_eq!(parsed, None, "v0.2.106 ships UNLOCKED (owner 2026-11-12, opt-in)");
+        assert_eq!(
+            parsed, None,
+            "v0.2.106 ships UNLOCKED (owner 2026-11-12, opt-in)"
+        );
         assert_eq!(rl_scoring_lock(), None);
-        assert!(RL_SCORING_LOCK_TOML.contains("2026-11-12"), "the ruling is recorded inline");
-        assert!(RL_SCORING_LOCK_TOML.contains("OPT-IN"), "the ruling is recorded inline");
+        assert!(
+            RL_SCORING_LOCK_TOML.contains("2026-11-12"),
+            "the ruling is recorded inline"
+        );
+        assert!(
+            RL_SCORING_LOCK_TOML.contains("OPT-IN"),
+            "the ruling is recorded inline"
+        );
     }
 
     #[test]
@@ -137,7 +147,10 @@ mod tests {
 
     #[test]
     fn parse_accepts_unlocked_and_rejects_broken_tables() {
-        assert_eq!(parse_lock("format_version = 1\nlocked = false\nreason = \"r\"\n"), Ok(None));
+        assert_eq!(
+            parse_lock("format_version = 1\nlocked = false\nreason = \"r\"\n"),
+            Ok(None)
+        );
         assert!(parse_lock("format_version = 2\nlocked = true\nreason = \"r\"\n").is_err());
         assert!(parse_lock("format_version = 1\nlocked = true\nreason = \"\"\n").is_err());
         assert!(parse_lock("format_version = 1\nlocked = \"yes\"\nreason = \"r\"\n").is_err());

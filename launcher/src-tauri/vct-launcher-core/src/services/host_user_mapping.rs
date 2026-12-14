@@ -54,8 +54,18 @@ pub fn host_user_mapping_args(
     if image_user.is_none() {
         return Vec::new();
     }
-    let version = if engine == "docker" { None } else { podman_version(engine) };
-    host_user_mapping_args_for(engine, image_user, host_uid_gid(), cfg!(target_os = "linux"), version)
+    let version = if engine == "docker" {
+        None
+    } else {
+        podman_version(engine)
+    };
+    host_user_mapping_args_for(
+        engine,
+        image_user,
+        host_uid_gid(),
+        cfg!(target_os = "linux"),
+        version,
+    )
 }
 
 /// The mapping with host identity, OS and podman version injected (pure).
@@ -78,7 +88,10 @@ pub fn host_user_mapping_args_for(
         };
     }
     if podman_version.is_some_and(|v| v >= PODMAN_KEEP_ID_UID_MIN) {
-        return vec![format!("--userns=keep-id:uid={},gid={}", user.uid, user.gid)];
+        return vec![format!(
+            "--userns=keep-id:uid={},gid={}",
+            user.uid, user.gid
+        )];
     }
     let mut args = vec!["--userns=keep-id".to_string()];
     if let Some((uid, gid)) = host {
@@ -96,7 +109,11 @@ pub fn parse_engine_version(output: &str) -> Option<(u32, u32)> {
         .split_whitespace()
         .find(|t| t.chars().next().is_some_and(|c| c.is_ascii_digit()))?;
     let mut parts = tok.split('.').map(|p| {
-        p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u32>().ok()
+        p.chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse::<u32>()
+            .ok()
     });
     let major = parts.next()??;
     let minor = parts.next().flatten().unwrap_or(0);
@@ -198,15 +215,23 @@ fn host_uid_gid() -> Option<(u32, u32)> {
 mod tests {
     use super::*;
 
-    const U: Option<crate::manifest::ImageUser> =
-        Some(crate::manifest::ImageUser { uid: 1000, gid: 1001 });
+    const U: Option<crate::manifest::ImageUser> = Some(crate::manifest::ImageUser {
+        uid: 1000,
+        gid: 1001,
+    });
 
     #[test]
     fn parse_reads_major_minor() {
         assert_eq!(parse_engine_version("podman version 3.4.4\n"), Some((3, 4)));
         assert_eq!(parse_engine_version("podman version 4.9.3"), Some((4, 9)));
-        assert_eq!(parse_engine_version("podman.exe version 5.0.0-rc1"), Some((5, 0)));
-        assert_eq!(parse_engine_version("podman version 4.3.0-dev"), Some((4, 3)));
+        assert_eq!(
+            parse_engine_version("podman.exe version 5.0.0-rc1"),
+            Some((5, 0))
+        );
+        assert_eq!(
+            parse_engine_version("podman version 4.3.0-dev"),
+            Some((4, 3))
+        );
         assert_eq!(parse_engine_version("podman version 5"), Some((5, 0)));
         assert_eq!(parse_engine_version("podman version unknown"), None);
         assert_eq!(parse_engine_version(""), None);
@@ -235,7 +260,11 @@ mod tests {
         for v in [Some((3, 4)), Some((4, 2)), Some((2, 0)), None] {
             assert_eq!(
                 host_user_mapping_args_for("podman", U, Some((1234, 5678)), true, v),
-                vec!["--userns=keep-id".to_string(), "--user".to_string(), "1234:5678".to_string()],
+                vec![
+                    "--userns=keep-id".to_string(),
+                    "--user".to_string(),
+                    "1234:5678".to_string()
+                ],
                 "{v:?}"
             );
             // No host identity (off Unix): keep-id alone.
@@ -255,7 +284,9 @@ mod tests {
                 vec!["--user".to_string(), "1234:5678".to_string()]
             );
             assert!(host_user_mapping_args_for("docker", U, Some((501, 20)), false, v).is_empty());
-            assert!(host_user_mapping_args_for("podman", None, Some((1000, 1000)), true, v).is_empty());
+            assert!(
+                host_user_mapping_args_for("podman", None, Some((1000, 1000)), true, v).is_empty()
+            );
         }
     }
 
@@ -266,7 +297,10 @@ mod tests {
         let _v = with_podman_version_for_thread(Some((3, 4)));
         assert_eq!(host_user_mapping_args("podman", U)[0], "--userns=keep-id");
         let _v = with_podman_version_for_thread(Some((4, 3)));
-        assert_eq!(host_user_mapping_args("podman", U), vec!["--userns=keep-id:uid=1000,gid=1001"]);
+        assert_eq!(
+            host_user_mapping_args("podman", U),
+            vec!["--userns=keep-id:uid=1000,gid=1001"]
+        );
         assert!(host_user_mapping_args("podman", None).is_empty());
     }
 }

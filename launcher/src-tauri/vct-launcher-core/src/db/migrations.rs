@@ -381,12 +381,8 @@ fn record_version(conn: &Connection, m: &Migration) -> Result<(), String> {
 fn apply_one(conn: &Connection, m: &Migration) -> Result<(), String> {
     if is_self_transactional(m.version) {
         // The .sql owns its BEGIN/COMMIT (see SELF_TRANSACTIONAL_MIGRATIONS).
-        conn.execute_batch(m.sql).map_err(|e| {
-            format!(
-                "apply migration {} ({}): {}",
-                m.version, m.description, e
-            )
-        })?;
+        conn.execute_batch(m.sql)
+            .map_err(|e| format!("apply migration {} ({}): {}", m.version, m.description, e))?;
         return record_version(conn, m);
     }
 
@@ -397,12 +393,7 @@ fn apply_one(conn: &Connection, m: &Migration) -> Result<(), String> {
 
     let applied = conn
         .execute_batch(m.sql)
-        .map_err(|e| {
-            format!(
-                "apply migration {} ({}): {}",
-                m.version, m.description, e
-            )
-        })
+        .map_err(|e| format!("apply migration {} ({}): {}", m.version, m.description, e))
         .and_then(|_| record_version(conn, m));
 
     match applied {
@@ -471,11 +462,9 @@ mod tests {
 
         // Sanity: migration 13 is recorded.
         let v: u32 = conn
-            .query_row(
-                "SELECT MAX(version) FROM _schema_migrations",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT MAX(version) FROM _schema_migrations", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert!(v >= 13, "expected at least version 13, got {}", v);
 
@@ -484,7 +473,14 @@ mod tests {
         conn.execute(
             "INSERT INTO projects (id, name, folder_path, host, created_at, updated_at, slug)
              VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
-            rusqlite::params!["id-root", "VCO", "/tmp/vco", "orchestrator_root", now, "orchestrator-root"],
+            rusqlite::params![
+                "id-root",
+                "VCO",
+                "/tmp/vco",
+                "orchestrator_root",
+                now,
+                "orchestrator-root"
+            ],
         )
         .expect("insert orchestrator_root row");
 
@@ -512,9 +508,16 @@ mod tests {
              VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
             rusqlite::params!["id-bad", "Bad", "/tmp/bad", "garbage", now, "bad"],
         );
-        assert!(err.is_err(), "INSERT with host='garbage' must fail the CHECK");
+        assert!(
+            err.is_err(),
+            "INSERT with host='garbage' must fail the CHECK"
+        );
         let msg = format!("{}", err.unwrap_err());
-        assert!(msg.to_lowercase().contains("check"), "expected CHECK error, got: {}", msg);
+        assert!(
+            msg.to_lowercase().contains("check"),
+            "expected CHECK error, got: {}",
+            msg
+        );
     }
 
     /// Upgrade path: a DB stopped at version 12 (a v0.2.10 user) gets
@@ -583,7 +586,14 @@ mod tests {
         conn.execute(
             "INSERT INTO projects (id, name, folder_path, host, created_at, updated_at, slug)
              VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
-            rusqlite::params!["id-root", "VCO", "/tmp/vco", "orchestrator_root", now + 2, "orchestrator-root"],
+            rusqlite::params![
+                "id-root",
+                "VCO",
+                "/tmp/vco",
+                "orchestrator_root",
+                now + 2,
+                "orchestrator-root"
+            ],
         )
         .expect("insert orchestrator_root row after upgrade");
     }
@@ -635,7 +645,10 @@ mod tests {
         let edge_after: i64 = conn
             .query_row("SELECT COUNT(*) FROM codegraph_access", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(edge_after, 0, "FK CASCADE must remove the access edge after p1 delete");
+        assert_eq!(
+            edge_after, 0,
+            "FK CASCADE must remove the access edge after p1 delete"
+        );
     }
 
     /// Stress test: rows in EVERY FK-bearing dependent table survive the
@@ -807,7 +820,10 @@ mod tests {
              VALUES ('b', 'B', '/tmp/b', 'orchestrator_root', ?1, ?1, 'orchestrator-root')",
             rusqlite::params![now],
         );
-        assert!(dup.is_err(), "duplicate slug must be rejected by UNIQUE index");
+        assert!(
+            dup.is_err(),
+            "duplicate slug must be rejected by UNIQUE index"
+        );
     }
 
     // ─── Migration 020: drop legacy module_weights_state (v0.2.31 Agent J) ──
@@ -1097,9 +1113,7 @@ mod tests {
         apply(&conn).expect("apply migrations");
 
         // Use PRAGMA table_info to verify column shape.
-        let mut stmt = conn
-            .prepare("PRAGMA table_info(projects)")
-            .unwrap();
+        let mut stmt = conn.prepare("PRAGMA table_info(projects)").unwrap();
         let cols: Vec<(String, String, i64, Option<String>, i64)> = stmt
             .query_map([], |r| {
                 // table_info: cid, name, type, notnull, dflt_value, pk
@@ -1255,12 +1269,7 @@ mod tests {
     /// Helper: seed a project + a shared kg binding + an access row
     /// with the given access_level. Returns the (project_id,
     /// collection_name) tuple so the test can assert post-migration.
-    fn seed_shared_access(
-        conn: &Connection,
-        proj_id: &str,
-        coll_name: &str,
-        access_level: &str,
-    ) {
+    fn seed_shared_access(conn: &Connection, proj_id: &str, coll_name: &str, access_level: &str) {
         let now: i64 = 1_700_000_000_000;
         conn.execute(
             "INSERT INTO projects (id, name, folder_path, host, created_at, updated_at, slug)
@@ -1286,12 +1295,7 @@ mod tests {
 
     /// Helper: seed a project + a PRIMARY kg binding + an access row.
     /// Used to verify the migration does NOT touch non-shared roles.
-    fn seed_primary_access(
-        conn: &Connection,
-        proj_id: &str,
-        coll_name: &str,
-        access_level: &str,
-    ) {
+    fn seed_primary_access(conn: &Connection, proj_id: &str, coll_name: &str, access_level: &str) {
         let now: i64 = 1_700_000_000_000;
         conn.execute(
             "INSERT INTO projects (id, name, folder_path, host, created_at, updated_at, slug)
@@ -1365,7 +1369,8 @@ mod tests {
         assert!(
             updated_at > created_at,
             "migration must bump updated_at past created_at; got created={} updated={}",
-            created_at, updated_at,
+            created_at,
+            updated_at,
         );
     }
 
@@ -1402,7 +1407,10 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(level, "write", "write level must be preserved (no privilege change)");
+        assert_eq!(
+            level, "write",
+            "write level must be preserved (no privilege change)"
+        );
 
         // updated_at sentinel-stamped to created_at + 1.
         let (created_at, updated_at): (i64, i64) = conn
@@ -1414,7 +1422,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            updated_at, created_at + 1,
+            updated_at,
+            created_at + 1,
             "v0.2.49 Step F: surviving rows must be sentinel-stamped \
              (updated_at = created_at + 1) per user Q3 directive — \
              is_user_configured reads FALSE downstream",
@@ -1524,7 +1533,8 @@ mod tests {
         // Sleep enough that strftime returns a strictly larger value.
         std::thread::sleep(std::time::Duration::from_millis(1100));
         // Second explicit raw re-apply.
-        conn.execute_batch(MIGRATIONS[30].sql).expect("re-apply 31 again");
+        conn.execute_batch(MIGRATIONS[30].sql)
+            .expect("re-apply 31 again");
         let after_second: i64 = conn
             .query_row(
                 "SELECT updated_at FROM kg_collection_access
@@ -1588,7 +1598,8 @@ mod tests {
                     (project_id, collection_name, access_level, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?4)",
                 rusqlite::params![proj_id, coll, lvl, now],
-            ).unwrap();
+            )
+            .unwrap();
         }
     }
 
@@ -1602,8 +1613,18 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         apply_up_to(&conn, 30).expect("apply through v30");
 
-        seed_full_v0249_default_project(&conn, "p1", "Acme", "VibeCodedOrchestrator_KnowledgeGraph");
-        seed_full_v0249_default_project(&conn, "p2", "Beta", "VibeCodedOrchestrator_KnowledgeGraph");
+        seed_full_v0249_default_project(
+            &conn,
+            "p1",
+            "Acme",
+            "VibeCodedOrchestrator_KnowledgeGraph",
+        );
+        seed_full_v0249_default_project(
+            &conn,
+            "p2",
+            "Beta",
+            "VibeCodedOrchestrator_KnowledgeGraph",
+        );
 
         // p1 has a cross-project peer grant on p2's primary KG.
         let now: i64 = 1_700_000_000_000;
@@ -1612,13 +1633,17 @@ mod tests {
                 (project_id, collection_name, access_level, created_at, updated_at)
              VALUES ('p1', 'Beta_KnowledgeGraph', 'read', ?1, ?1)",
             rusqlite::params![now],
-        ).unwrap();
+        )
+        .unwrap();
 
         // Pre-flight: p1 has 4 rows (3 own + 1 cross-project peer).
-        let pre_count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM kg_collection_access WHERE project_id = 'p1'",
-            [], |r| r.get(0),
-        ).unwrap();
+        let pre_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM kg_collection_access WHERE project_id = 'p1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(pre_count, 4, "pre-migration: p1 should have 4 rows");
 
         // Apply migration 31.
@@ -1626,19 +1651,31 @@ mod tests {
 
         // Post: p1 retains its 3 own-rows (primary, dev, shared) but
         // the cross-project peer row on Beta_KnowledgeGraph is DROPPED.
-        let post_count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM kg_collection_access WHERE project_id = 'p1'",
-            [], |r| r.get(0),
-        ).unwrap();
-        assert_eq!(post_count, 3, "post-migration: p1 should have 3 rows (the cross-project peer was dropped)");
+        let post_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM kg_collection_access WHERE project_id = 'p1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            post_count, 3,
+            "post-migration: p1 should have 3 rows (the cross-project peer was dropped)"
+        );
 
         // Specific row check: the cross-project peer is gone.
-        let peer_exists: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM kg_collection_access
+        let peer_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM kg_collection_access
               WHERE project_id = 'p1' AND collection_name = 'Beta_KnowledgeGraph'",
-            [], |r| r.get(0),
-        ).unwrap();
-        assert_eq!(peer_exists, 0, "cross-project peer row must be dropped per Q4 verdict");
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            peer_exists, 0,
+            "cross-project peer row must be dropped per Q4 verdict"
+        );
     }
 
     #[test]
@@ -1649,18 +1686,34 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         apply_up_to(&conn, 30).expect("apply through v30");
 
-        seed_full_v0249_default_project(&conn, "p1", "Acme", "VibeCodedOrchestrator_KnowledgeGraph");
+        seed_full_v0249_default_project(
+            &conn,
+            "p1",
+            "Acme",
+            "VibeCodedOrchestrator_KnowledgeGraph",
+        );
 
         apply(&conn).expect("apply 31");
 
         // All 3 own rows still present.
-        for collection in &["Acme_KnowledgeGraph", "Acme_Development", "VibeCodedOrchestrator_KnowledgeGraph"] {
-            let exists: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM kg_collection_access
+        for collection in &[
+            "Acme_KnowledgeGraph",
+            "Acme_Development",
+            "VibeCodedOrchestrator_KnowledgeGraph",
+        ] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM kg_collection_access
                   WHERE project_id = 'p1' AND collection_name = ?1",
-                rusqlite::params![collection], |r| r.get(0),
-            ).unwrap();
-            assert_eq!(exists, 1, "{} must survive Pass 2 (in default keep-list)", collection);
+                    rusqlite::params![collection],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                exists, 1,
+                "{} must survive Pass 2 (in default keep-list)",
+                collection
+            );
         }
     }
 
@@ -1680,7 +1733,8 @@ mod tests {
             "INSERT INTO projects (id, name, folder_path, host, created_at, updated_at, slug)
              VALUES ('corrupt-p1', 'Corrupted', '/tmp/corrupt', 'base', ?1, ?1, 'corrupt-p1')",
             rusqlite::params![now],
-        ).unwrap();
+        )
+        .unwrap();
         // NO project_kg_bindings rows for corrupt-p1 (the corruption).
         // 2 orphan access rows that "shouldn't exist" but do.
         conn.execute(
@@ -1689,15 +1743,19 @@ mod tests {
              VALUES ('corrupt-p1', 'Orphan_A', 'read', ?1, ?1),
                     ('corrupt-p1', 'Orphan_B', 'write', ?1, ?1)",
             rusqlite::params![now],
-        ).unwrap();
+        )
+        .unwrap();
 
         apply(&conn).expect("apply 31");
 
         // Corruption carve-out: both orphan rows are PRESERVED.
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM kg_collection_access WHERE project_id = 'corrupt-p1'",
-            [], |r| r.get(0),
-        ).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM kg_collection_access WHERE project_id = 'corrupt-p1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(
             count, 2,
             "corruption carve-out: orphan project rows must be preserved \
@@ -1727,7 +1785,12 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         apply_up_to(&conn, 30).expect("apply through v30");
 
-        seed_full_v0249_default_project(&conn, "p1", "Acme", "VibeCodedOrchestrator_KnowledgeGraph");
+        seed_full_v0249_default_project(
+            &conn,
+            "p1",
+            "Acme",
+            "VibeCodedOrchestrator_KnowledgeGraph",
+        );
 
         apply(&conn).expect("apply 31");
 
@@ -1746,9 +1809,12 @@ mod tests {
             .unwrap();
         for (coll, created_at, updated_at) in rows {
             assert_eq!(
-                updated_at, created_at + 1,
+                updated_at,
+                created_at + 1,
                 "row {}: expected sentinel updated_at = created_at + 1, got created={} updated={}",
-                coll, created_at, updated_at
+                coll,
+                created_at,
+                updated_at
             );
         }
     }
@@ -1835,8 +1901,7 @@ mod tests {
             sql: "ALTER TABLE trackd_base ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0;\n\
                   ALTER TABLE trackd_base ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;",
         };
-        apply_one(&conn, &fixed)
-            .expect("corrected migration must apply cleanly after rollback");
+        apply_one(&conn, &fixed).expect("corrected migration must apply cleanly after rollback");
         let recorded: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM _schema_migrations WHERE version = 9002",
@@ -1881,11 +1946,9 @@ mod tests {
         // transaction"); a listed migration without BEGIN would lose
         // the atomicity guarantee silently.
         for m in MIGRATIONS {
-            let has_begin = m
-                .sql
-                .lines()
-                .map(str::trim)
-                .any(|l| l.eq_ignore_ascii_case("BEGIN;") || l.eq_ignore_ascii_case("BEGIN TRANSACTION;"));
+            let has_begin = m.sql.lines().map(str::trim).any(|l| {
+                l.eq_ignore_ascii_case("BEGIN;") || l.eq_ignore_ascii_case("BEGIN TRANSACTION;")
+            });
             assert_eq!(
                 has_begin,
                 is_self_transactional(m.version),
@@ -1903,9 +1966,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         apply(&conn).expect("full migration ladder must apply");
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM _schema_migrations", [], |r| {
-                r.get(0)
-            })
+            .query_row("SELECT COUNT(*) FROM _schema_migrations", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count as usize, MIGRATIONS.len());
     }
@@ -2126,7 +2187,10 @@ mod tests {
              VALUES ('p1', 'partial', 1)",
             [],
         );
-        assert!(pre.is_err(), "'partial' must be rejected before migration 038");
+        assert!(
+            pre.is_err(),
+            "'partial' must be rejected before migration 038"
+        );
 
         // Apply 038.
         apply(&conn).expect("apply remaining migrations");
@@ -2144,7 +2208,9 @@ mod tests {
         assert_eq!(pid, Some(4242), "pid column must survive the 038 rebuild");
 
         // Every post-037 column is present on the rebuilt table.
-        let mut stmt = conn.prepare("PRAGMA table_info(code_graph_builds)").unwrap();
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(code_graph_builds)")
+            .unwrap();
         let cols: Vec<String> = stmt
             .query_map([], |r| r.get::<_, String>(1))
             .unwrap()
@@ -2187,7 +2253,10 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(idx, 1, "idx_code_graph_builds_status must be recreated by 038");
+        assert_eq!(
+            idx, 1,
+            "idx_code_graph_builds_status must be recreated by 038"
+        );
     }
 
     /// Migration 038 is idempotent (runner version-gate; regression net).
@@ -2232,16 +2301,24 @@ mod tests {
         let mut stmt = conn.prepare("PRAGMA table_info(rl_events)").unwrap();
         let cols: Vec<(String, String, i64)> = stmt
             .query_map([], |r| {
-                Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))
+                Ok((
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
             })
             .unwrap()
             .map(|r| r.unwrap())
             .collect();
-        let qa = cols.iter().find(|c| c.0 == "quarantined_at")
+        let qa = cols
+            .iter()
+            .find(|c| c.0 == "quarantined_at")
             .expect("quarantined_at column must exist after 039");
         assert_eq!(qa.1.to_uppercase(), "INTEGER");
         assert_eq!(qa.2, 0, "quarantined_at must be nullable");
-        let qr = cols.iter().find(|c| c.0 == "quarantine_reason")
+        let qr = cols
+            .iter()
+            .find(|c| c.0 == "quarantine_reason")
             .expect("quarantine_reason column must exist after 039");
         assert_eq!(qr.1.to_uppercase(), "TEXT");
         assert_eq!(qr.2, 0, "quarantine_reason must be nullable");
@@ -2290,7 +2367,12 @@ mod tests {
         .expect("seed project row");
     }
 
-    fn read_setting(conn: &Connection, project_id: &str, module_id: &str, key: &str) -> Option<String> {
+    fn read_setting(
+        conn: &Connection,
+        project_id: &str,
+        module_id: &str,
+        key: &str,
+    ) -> Option<String> {
         use rusqlite::OptionalExtension as _;
         conn.query_row(
             "SELECT setting_value FROM module_settings
@@ -2454,7 +2536,8 @@ mod tests {
         .unwrap();
         apply(&conn).expect("first apply 40");
         // Re-apply the raw SQL: nothing left to move, no error.
-        conn.execute_batch(MIGRATIONS[39].sql).expect("re-apply 40 raw");
+        conn.execute_batch(MIGRATIONS[39].sql)
+            .expect("re-apply 40 raw");
         assert_eq!(
             read_setting(&conn, "p1", "orchestrator-core", "shared_kg_write_disabled"),
             Some("true".to_string())
@@ -2564,7 +2647,9 @@ mod tests {
 
     /// Column shape of `chat_model_context` after a fresh `apply()`:
     /// (name, declared type, notnull, default, pk-position).
-    fn chat_model_context_columns(conn: &Connection) -> Vec<(String, String, i64, Option<String>, i64)> {
+    fn chat_model_context_columns(
+        conn: &Connection,
+    ) -> Vec<(String, String, i64, Option<String>, i64)> {
         let mut stmt = conn
             .prepare("PRAGMA table_info(chat_model_context)")
             .unwrap();
@@ -2691,11 +2776,9 @@ mod tests {
         assert_eq!(rows, 0, "043 must not seed rows from SQL");
 
         let name: String = conn
-            .query_row(
-                "SELECT name FROM projects WHERE id='p-upgrade'",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT name FROM projects WHERE id='p-upgrade'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(name, "p-upgrade", "pre-043 project row must survive");
     }
@@ -2762,7 +2845,10 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .unwrap();
-        assert_eq!((window, max_out, note.as_str(), edited), (42000, 8000, "hand added", 1));
+        assert_eq!(
+            (window, max_out, note.as_str(), edited),
+            (42000, 8000, "hand added", 1)
+        );
     }
 
     /// Migration 043 is idempotent through the runner (version-gate).
@@ -2838,33 +2924,55 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         apply(&conn).expect("apply migrations");
 
-        let insert = |model_id: &str, window: i64, max_out: i64, w1m: i64, edited: i64, vendor: &str| {
-            conn.execute(
-                "INSERT INTO chat_model_context \
+        let insert =
+            |model_id: &str, window: i64, max_out: i64, w1m: i64, edited: i64, vendor: &str| {
+                conn.execute(
+                    "INSERT INTO chat_model_context \
                  (model_id, vendor, context_window, max_output, window_1m, \
                   source, user_edited, updated_at) \
                  VALUES (?1, ?6, ?2, ?3, ?4, 'https://example.invalid/doc', ?5, 'now')",
-                rusqlite::params![model_id, window, max_out, w1m, edited, vendor],
-            )
-        };
+                    rusqlite::params![model_id, window, max_out, w1m, edited, vendor],
+                )
+            };
 
-        assert!(insert("a", 0, 100, 0, 0, "zai").is_err(), "context_window > 0");
+        assert!(
+            insert("a", 0, 100, 0, 0, "zai").is_err(),
+            "context_window > 0"
+        );
         // Migration 046 relaxed 043's max_output CHECK from > 0 to >= 0: 0 is
         // the UNSTATED marker (the vendor publishes no figure — the shipped
         // qwen Token-Plan rows carry it), negative remains impossible. This
         // test runs after a full apply(), so it pins the LIVE (post-046)
         // schema in both directions.
-        assert!(insert("b", 100, -1, 0, 0, "zai").is_err(), "max_output >= 0");
+        assert!(
+            insert("b", 100, -1, 0, 0, "zai").is_err(),
+            "max_output >= 0"
+        );
         assert!(
             insert("b0", 100, 0, 0, 0, "zai").is_ok(),
             "max_output 0 = unstated must store (046)"
         );
-        assert!(insert("c", 100, 100, 2, 0, "zai").is_err(), "window_1m IN (0,1)");
-        assert!(insert("d", 100, 100, 0, 7, "zai").is_err(), "user_edited IN (0,1)");
-        assert!(insert("", 100, 100, 0, 0, "zai").is_err(), "model_id non-blank");
-        assert!(insert("e", 100, 100, 0, 0, "  ").is_err(), "vendor non-blank");
+        assert!(
+            insert("c", 100, 100, 2, 0, "zai").is_err(),
+            "window_1m IN (0,1)"
+        );
+        assert!(
+            insert("d", 100, 100, 0, 7, "zai").is_err(),
+            "user_edited IN (0,1)"
+        );
+        assert!(
+            insert("", 100, 100, 0, 0, "zai").is_err(),
+            "model_id non-blank"
+        );
+        assert!(
+            insert("e", 100, 100, 0, 0, "  ").is_err(),
+            "vendor non-blank"
+        );
         // Leave-alone: a fully valid row still inserts.
-        assert!(insert("f", 100, 100, 1, 1, "zai").is_ok(), "valid row accepted");
+        assert!(
+            insert("f", 100, 100, 1, 1, "zai").is_ok(),
+            "valid row accepted"
+        );
     }
 
     // ─── Migration 046 — chat_model_context.max_output >= 0 (v0.2.96) ────
@@ -2978,8 +3086,15 @@ mod tests {
                 [],
                 |r| {
                     Ok((
-                        r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
-                        r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
                     ))
                 },
             )
@@ -3154,8 +3269,10 @@ mod tests {
         // The column exists, both rows survived, every pre-048 field is
         // intact and text_only backfilled to 0 = false on both.
         let rows: Vec<(String, i64, i64)> = conn
-            .prepare("SELECT model_id, user_edited, text_only FROM chat_model_context \
-                      ORDER BY model_id")
+            .prepare(
+                "SELECT model_id, user_edited, text_only FROM chat_model_context \
+                      ORDER BY model_id",
+            )
             .expect("prepare post-048 select")
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .expect("query post-048 select")
@@ -3257,7 +3374,10 @@ mod tests {
         let names: Vec<&str> = cols.iter().map(|c| c.0.as_str()).collect();
         assert_eq!(names, vec!["model_id", "deleted_at"]);
         assert_eq!(
-            cols.iter().filter(|c| c.1 > 0).map(|c| c.0.as_str()).collect::<Vec<_>>(),
+            cols.iter()
+                .filter(|c| c.1 > 0)
+                .map(|c| c.0.as_str())
+                .collect::<Vec<_>>(),
             vec!["model_id"],
             "model_id is the primary key — one tombstone per model"
         );
@@ -3292,9 +3412,11 @@ mod tests {
             .unwrap();
         assert_eq!(kept, 1, "an existing user-edited row survives the upgrade");
         let tombstones: i64 = conn
-            .query_row("SELECT COUNT(*) FROM chat_model_context_tombstone", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT COUNT(*) FROM chat_model_context_tombstone",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(tombstones, 0, "an upgrade invents no deletions");
     }
@@ -3306,12 +3428,21 @@ mod tests {
     fn migration_045_refuses_a_blank_or_whitespace_only_tombstone() {
         let conn = Connection::open_in_memory().unwrap();
         apply(&conn).expect("apply migrations");
-        for (id, at) in [("", "2026-09-08T00:00:00Z"), ("\t", "2026-09-08T00:00:00Z"), ("glm-5.1", " ")] {
+        for (id, at) in [
+            ("", "2026-09-08T00:00:00Z"),
+            ("\t", "2026-09-08T00:00:00Z"),
+            ("glm-5.1", " "),
+        ] {
             let err = conn.execute(
                 "INSERT INTO chat_model_context_tombstone (model_id, deleted_at) VALUES (?1, ?2)",
                 rusqlite::params![id, at],
             );
-            assert!(err.is_err(), "accepted a blank tombstone: ({:?}, {:?})", id, at);
+            assert!(
+                err.is_err(),
+                "accepted a blank tombstone: ({:?}, {:?})",
+                id,
+                at
+            );
         }
     }
 
@@ -3424,7 +3555,10 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!(folder, "/w/existing", "the migration must not touch projects");
+        assert_eq!(
+            folder, "/w/existing",
+            "the migration must not touch projects"
+        );
         assert_eq!(
             file_path, "/w/existing/.claude/agents/planner.md",
             "the migration must not touch agent rows"
@@ -3474,8 +3608,10 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .expect("the seeded move row must survive");
-        assert_eq!((src.as_str(), dst.as_str(), status.as_str(), flipped),
-                   ("/w/old", "/w/new", "completed", 200));
+        assert_eq!(
+            (src.as_str(), dst.as_str(), status.as_str(), flipped),
+            ("/w/old", "/w/new", "completed", 200)
+        );
 
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM project_moves", [], |r| r.get(0))
@@ -3501,7 +3637,10 @@ mod tests {
         assert!(bad.is_err(), "an unknown status must be refused");
 
         // Leave-alone: every documented state is accepted.
-        for (i, st) in ["running", "flipped", "completed", "failed"].iter().enumerate() {
+        for (i, st) in ["running", "flipped", "completed", "failed"]
+            .iter()
+            .enumerate()
+        {
             // Terminal states can coexist; 'running'/'flipped' cannot, so give
             // each its own project to keep this test about the CHECK only.
             let pid = format!("p-{}", i);
@@ -3579,10 +3718,13 @@ mod tests {
         )
         .unwrap();
 
-        conn.execute("DELETE FROM projects WHERE id='p1'", []).unwrap();
+        conn.execute("DELETE FROM projects WHERE id='p1'", [])
+            .unwrap();
 
         let remaining: Vec<String> = {
-            let mut stmt = conn.prepare("SELECT id FROM project_moves ORDER BY id").unwrap();
+            let mut stmt = conn
+                .prepare("SELECT id FROM project_moves ORDER BY id")
+                .unwrap();
             let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
             rows.map(|r| r.unwrap()).collect()
         };
@@ -3624,15 +3766,21 @@ mod tests {
         conn.execute(
             "INSERT INTO audit_log (operation, project_id, module_id, detail, actor, created_at)
              VALUES ('module_global_enabled_changed', NULL, ?1, ?2, 'user', ?3)",
-            rusqlite::params![RL, format!("{{\"enabled\": {enabled}, \"scope\": \"global\"}}"), at],
+            rusqlite::params![
+                RL,
+                format!("{{\"enabled\": {enabled}, \"scope\": \"global\"}}"),
+                at
+            ],
         )
         .unwrap();
     }
 
     fn version_recorded(conn: &Connection, v: u32) -> bool {
-        conn.query_row("SELECT COUNT(*) FROM _schema_migrations WHERE version = ?1", [v], |r| {
-            r.get::<_, i64>(0)
-        })
+        conn.query_row(
+            "SELECT COUNT(*) FROM _schema_migrations WHERE version = ?1",
+            [v],
+            |r| r.get::<_, i64>(0),
+        )
         .unwrap()
             == 1
     }
@@ -3659,8 +3807,15 @@ mod tests {
 
         apply(&conn).expect("apply v51");
 
-        assert!(version_recorded(&conn, 51), "the once-stamp is the runner's version record");
-        assert_eq!(host_wide_rl(&conn), None, "the seeded host-wide off row is gone");
+        assert!(
+            version_recorded(&conn, 51),
+            "the once-stamp is the runner's version record"
+        );
+        assert_eq!(
+            host_wide_rl(&conn),
+            None,
+            "the seeded host-wide off row is gone"
+        );
         assert_eq!(read_setting(&conn, "p1", RL, EN).as_deref(), Some("false"));
         assert_eq!(read_setting(&conn, "p2", RL, EN).as_deref(), Some("true"));
         let other: i64 = conn
@@ -3672,14 +3827,21 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(other, 2, "other modules' rows and other RL keys are untouched");
+        assert_eq!(
+            other, 2,
+            "other modules' rows and other RL keys are untouched"
+        );
 
         // A later explicit host-wide OFF by the user survives every later
         // open: the migration never runs again.
         put_host_wide(&conn, RL, EN, "false");
         apply(&conn).expect("re-open");
         apply(&conn).expect("re-open again");
-        assert_eq!(host_wide_rl(&conn).as_deref(), Some("false"), "the user's later choice stays");
+        assert_eq!(
+            host_wide_rl(&conn).as_deref(),
+            Some("false"),
+            "the user's later choice stays"
+        );
     }
 
     /// A host-wide OFF the USER chose (the latest audited host-wide write is
@@ -3805,7 +3967,11 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         apply_up_to(&conn, 52).expect("apply through v52");
-        assert_eq!(rl_fk_to_projects(&conn), 1, "pre-053: the cascade FK exists");
+        assert_eq!(
+            rl_fk_to_projects(&conn),
+            1,
+            "pre-053: the cascade FK exists"
+        );
         conn.execute(
             "INSERT INTO projects (id, name, folder_path, host, slug, created_at, updated_at)
              VALUES ('p1', 'Alpha', '/tmp/p1', 'base', 'alpha', 0, 0)",
@@ -3821,9 +3987,18 @@ mod tests {
         apply(&conn).expect("re-apply is a no-op");
 
         assert_eq!(rl_fk_to_projects(&conn), 0, "the cascade FK is gone");
-        assert_eq!(rl_event_row(&conn, "t-unnamed"), (Some("p1".into()), Some("Alpha".into())));
-        assert_eq!(rl_event_row(&conn, "t-named"), (Some("p1".into()), Some("writer-name".into())));
-        assert_eq!(rl_event_row(&conn, "t-free"), (None, Some("free-slug".into())));
+        assert_eq!(
+            rl_event_row(&conn, "t-unnamed"),
+            (Some("p1".into()), Some("Alpha".into()))
+        );
+        assert_eq!(
+            rl_event_row(&conn, "t-named"),
+            (Some("p1".into()), Some("writer-name".into()))
+        );
+        assert_eq!(
+            rl_event_row(&conn, "t-free"),
+            (None, Some("free-slug".into()))
+        );
         assert_eq!(rl_event_row(&conn, "t-free-unnamed"), (None, None));
 
         // Every rl_events index is still there.
@@ -3846,17 +4021,30 @@ mod tests {
         );
 
         // Act: delete the project. Leave-alone: its events stay, named.
-        conn.execute("DELETE FROM projects WHERE id = 'p1'", []).unwrap();
+        conn.execute("DELETE FROM projects WHERE id = 'p1'", [])
+            .unwrap();
         let n: i64 = conn
-            .query_row("SELECT COUNT(*) FROM rl_events WHERE project_id = 'p1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM rl_events WHERE project_id = 'p1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(n, 2, "a project delete keeps its RL events");
         assert_eq!(rl_event_row(&conn, "t-unnamed").1.as_deref(), Some("Alpha"));
 
-        let ok: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        let ok: String = conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(ok, "ok");
         assert!(
-            conn.prepare("PRAGMA foreign_key_check").unwrap().query([]).unwrap().next().unwrap().is_none(),
+            conn.prepare("PRAGMA foreign_key_check")
+                .unwrap()
+                .query([])
+                .unwrap()
+                .next()
+                .unwrap()
+                .is_none(),
             "no FK violation anywhere"
         );
     }
@@ -3874,9 +4062,14 @@ mod tests {
             [],
         )
         .unwrap();
-        conn.execute("DELETE FROM projects WHERE id = 'p1'", []).unwrap();
+        conn.execute("DELETE FROM projects WHERE id = 'p1'", [])
+            .unwrap();
         let n: i64 = conn
-            .query_row("SELECT COUNT(*) FROM code_graph_builds WHERE project_id = 'p1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM code_graph_builds WHERE project_id = 'p1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(n, 0, "code_graph_builds still cascades");
         assert_eq!(rl_fk_to_projects(&conn), 0);
@@ -3900,8 +4093,12 @@ mod tests {
 
         apply(&a).expect("apply v53 on a");
 
-        b.execute("DELETE FROM projects WHERE id = 'p1'", []).unwrap();
-        assert_eq!(rl_event_row(&b, "t1"), (Some("p1".into()), Some("p1".into())));
+        b.execute("DELETE FROM projects WHERE id = 'p1'", [])
+            .unwrap();
+        assert_eq!(
+            rl_event_row(&b, "t1"),
+            (Some("p1".into()), Some("p1".into()))
+        );
         assert_eq!(rl_fk_to_projects(&b), 0);
     }
 
@@ -3952,7 +4149,10 @@ mod tests {
         put_port(&conn, "p3", "vct-rl-reranker", 11884);
         put_port(&conn, "p1", "other-module", 12001);
         apply(&conn).expect("apply v54");
-        assert_eq!(ports(&conn), vec![("p1".into(), "other-module".into(), 12001)]);
+        assert_eq!(
+            ports(&conn),
+            vec![("p1".into(), "other-module".into(), 12001)]
+        );
     }
 
     /// Leave-alone: a machine still on PER-PROJECT RL installs keeps its
@@ -3965,7 +4165,10 @@ mod tests {
         put_install(&conn, "i1", Some("p1"), "vct-rl-reranker");
         put_port(&conn, "p1", "vct-rl-reranker", 11738);
         apply(&conn).expect("apply v54");
-        assert_eq!(ports(&conn), vec![("p1".into(), "vct-rl-reranker".into(), 11738)]);
+        assert_eq!(
+            ports(&conn),
+            vec![("p1".into(), "vct-rl-reranker".into(), 11738)]
+        );
     }
 
     /// Leave-alone (v0.2.111 B5-L2): a global install row BESIDE a
@@ -4003,7 +4206,12 @@ mod tests {
     ];
 
     /// A DB at version 54 holding one `ollama` row in `mode` and the four keys.
-    fn db_at_54_with_ollama(mode: &str, host: &str, port: i64, container: Option<&str>) -> Connection {
+    fn db_at_54_with_ollama(
+        mode: &str,
+        host: &str,
+        port: i64,
+        container: Option<&str>,
+    ) -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         apply_up_to(&conn, 54).expect("apply through v54");
@@ -4014,8 +4222,11 @@ mod tests {
         )
         .unwrap();
         for (k, v) in OLD_055_STATE {
-            conn.execute("INSERT INTO app_state (key, value, updated_at) VALUES (?1, ?2, 1)", rusqlite::params![k, v])
-                .unwrap();
+            conn.execute(
+                "INSERT INTO app_state (key, value, updated_at) VALUES (?1, ?2, 1)",
+                rusqlite::params![k, v],
+            )
+            .unwrap();
         }
         conn
     }
@@ -4024,31 +4235,59 @@ mod tests {
         let mut stmt = conn
             .prepare("SELECT service, mode, host, port, container_name FROM service_endpoints ORDER BY service")
             .unwrap();
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    }
+
+    fn app_state(conn: &Connection) -> std::collections::BTreeMap<String, String> {
+        let mut stmt = conn.prepare("SELECT key, value FROM app_state").unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap()
             .map(Result::unwrap)
             .collect()
     }
 
-    fn app_state(conn: &Connection) -> std::collections::BTreeMap<String, String> {
-        let mut stmt = conn.prepare("SELECT key, value FROM app_state").unwrap();
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
-    }
-
     fn assert_055_state(conn: &Connection) {
         let state = app_state(conn);
-        assert_eq!(state.get("ollama.port_override").map(String::as_str), Some("11436"), "kept: {state:?}");
-        assert!(!state.contains_key("local_models.port_override"), "{state:?}");
+        assert_eq!(
+            state.get("ollama.port_override").map(String::as_str),
+            Some("11436"),
+            "kept: {state:?}"
+        );
+        assert!(
+            !state.contains_key("local_models.port_override"),
+            "{state:?}"
+        );
         for (old, new, value) in [
             ("ollama.idle_unload", "local_models.idle_unload", "10m"),
-            ("kg_summary_ollama_model", "kg_summary_local_model", "summary-old"),
-            ("code_embed_ollama_model", "code_embed_local_model", "embed-old"),
+            (
+                "kg_summary_ollama_model",
+                "kg_summary_local_model",
+                "summary-old",
+            ),
+            (
+                "code_embed_ollama_model",
+                "code_embed_local_model",
+                "embed-old",
+            ),
         ] {
-            assert_eq!(state.get(new).map(String::as_str), Some(value), "{new}: {state:?}");
+            assert_eq!(
+                state.get(new).map(String::as_str),
+                Some(value),
+                "{new}: {state:?}"
+            );
             assert!(!state.contains_key(old), "{old}: {state:?}");
         }
         let recorded: i64 = conn
-            .query_row("SELECT COUNT(*) FROM _schema_migrations WHERE version = 55", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM _schema_migrations WHERE version = 55",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(recorded, 1);
     }
@@ -4059,14 +4298,25 @@ mod tests {
     fn migration_055_renames_the_row_in_every_mode_through_the_runner() {
         for (mode, host, port, container) in [
             ("vco_managed", "localhost", 11435, Some("vco_ollama")),
-            ("adopted_container", "localhost", 11436, Some("their_ollama")),
+            (
+                "adopted_container",
+                "localhost",
+                11436,
+                Some("their_ollama"),
+            ),
             ("adopted_external", "gpu.lan", 11434, None),
         ] {
             let conn = db_at_54_with_ollama(mode, host, port, container);
             apply(&conn).expect("apply v55");
             assert_eq!(
                 endpoint_rows(&conn),
-                vec![("local_models".into(), mode.into(), host.into(), port, container.map(String::from))],
+                vec![(
+                    "local_models".into(),
+                    mode.into(),
+                    host.into(),
+                    port,
+                    container.map(String::from)
+                )],
                 "{mode}"
             );
             assert_055_state(&conn);
@@ -4075,8 +4325,13 @@ mod tests {
                  VALUES ('ollama', 'vco_managed', 'localhost', 11435, 'x', 1)",
                 [],
             );
-            assert!(old_key.is_err(), "the new CHECK refuses the old key ({mode})");
-            let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+            assert!(
+                old_key.is_err(),
+                "the new CHECK refuses the old key ({mode})"
+            );
+            let fk: i64 = conn
+                .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+                .unwrap();
             assert_eq!(fk, 1, "the migration turns foreign keys back on");
         }
     }
@@ -4085,8 +4340,16 @@ mod tests {
     #[test]
     fn migration_055_keeps_a_value_already_under_the_new_key() {
         let conn = db_at_54_with_ollama("vco_managed", "localhost", 11435, Some("vco_ollama"));
-        for new in ["local_models.idle_unload", "kg_summary_local_model", "code_embed_local_model"] {
-            conn.execute("INSERT INTO app_state (key, value, updated_at) VALUES (?1, 'user-new', 2)", [new]).unwrap();
+        for new in [
+            "local_models.idle_unload",
+            "kg_summary_local_model",
+            "code_embed_local_model",
+        ] {
+            conn.execute(
+                "INSERT INTO app_state (key, value, updated_at) VALUES (?1, 'user-new', 2)",
+                [new],
+            )
+            .unwrap();
         }
         apply(&conn).expect("apply v55");
         let state = app_state(&conn);
@@ -4095,10 +4358,17 @@ mod tests {
             ("kg_summary_ollama_model", "kg_summary_local_model"),
             ("code_embed_ollama_model", "code_embed_local_model"),
         ] {
-            assert_eq!(state.get(new).map(String::as_str), Some("user-new"), "{new}");
+            assert_eq!(
+                state.get(new).map(String::as_str),
+                Some("user-new"),
+                "{new}"
+            );
             assert!(!state.contains_key(old), "{old}");
         }
-        assert_eq!(state.get("ollama.port_override").map(String::as_str), Some("11436"));
+        assert_eq!(
+            state.get("ollama.port_override").map(String::as_str),
+            Some("11436")
+        );
     }
 
     /// M5 (the self-transactional crash window, as for 013/027/034): the
@@ -4107,17 +4377,33 @@ mod tests {
     #[test]
     fn migration_055_rerun_after_commit_before_version_record_converges() {
         let conn = db_at_54_with_ollama("vco_managed", "localhost", 11435, Some("vco_ollama"));
-        let m055 = MIGRATIONS.iter().find(|m| m.version == 55).expect("055 registered");
+        let m055 = MIGRATIONS
+            .iter()
+            .find(|m| m.version == 55)
+            .expect("055 registered");
         assert!(is_self_transactional(55));
         conn.execute_batch(m055.sql).expect("content commit");
         let recorded: i64 = conn
-            .query_row("SELECT COUNT(*) FROM _schema_migrations WHERE version = 55", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM _schema_migrations WHERE version = 55",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
-        assert_eq!(recorded, 0, "the crash window: content committed, version not recorded");
+        assert_eq!(
+            recorded, 0,
+            "the crash window: content committed, version not recorded"
+        );
         apply(&conn).expect("re-run converges");
         assert_eq!(
             endpoint_rows(&conn),
-            vec![("local_models".into(), "vco_managed".into(), "localhost".into(), 11435, Some("vco_ollama".into()))]
+            vec![(
+                "local_models".into(),
+                "vco_managed".into(),
+                "localhost".into(),
+                11435,
+                Some("vco_ollama".into())
+            )]
         );
         assert_055_state(&conn);
         apply(&conn).expect("a third open is a no-op");

@@ -235,7 +235,11 @@ pub(crate) fn start_model_ensure(db: &Db, app: AppHandle, project_id: Option<Str
                 outcome.deferral
             );
         }
-        let scope = if project_id.is_some() { "project" } else { "global" };
+        let scope = if project_id.is_some() {
+            "project"
+        } else {
+            "global"
+        };
         let _ = app.emit(
             MODEL_ENSURE_EVENT,
             ModelEnsureEvent {

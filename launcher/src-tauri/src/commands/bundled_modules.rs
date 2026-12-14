@@ -97,10 +97,22 @@ pub fn read_bundled_manifest(module_id: &str) -> Option<Result<(ModuleManifest, 
 }
 
 fn read_and_validate(path: &Path, module_id: &str) -> Result<ModuleManifest, String> {
-    let raw = std::fs::read_to_string(path)
-        .map_err(|e| format!("bundled module {}: read {}: {}", module_id, path.display(), e))?;
-    let manifest = ModuleManifest::from_json(&raw)
-        .map_err(|e| format!("bundled module {}: parse {}: {}", module_id, path.display(), e))?;
+    let raw = std::fs::read_to_string(path).map_err(|e| {
+        format!(
+            "bundled module {}: read {}: {}",
+            module_id,
+            path.display(),
+            e
+        )
+    })?;
+    let manifest = ModuleManifest::from_json(&raw).map_err(|e| {
+        format!(
+            "bundled module {}: parse {}: {}",
+            module_id,
+            path.display(),
+            e
+        )
+    })?;
     if manifest.id != module_id {
         return Err(format!(
             "bundled module {}: {} declares id {:?}",
@@ -182,10 +194,22 @@ pub fn materialize_install_dir(
 
     let dest_manifest = install_dir.join(MANIFEST_FILE);
     let tmp = install_dir.join(format!("{}.new", MANIFEST_FILE));
-    std::fs::copy(&src_manifest, &tmp)
-        .map_err(|e| format!("copy {} -> {}: {}", src_manifest.display(), tmp.display(), e))?;
-    std::fs::rename(&tmp, &dest_manifest)
-        .map_err(|e| format!("rename {} -> {}: {}", tmp.display(), dest_manifest.display(), e))?;
+    std::fs::copy(&src_manifest, &tmp).map_err(|e| {
+        format!(
+            "copy {} -> {}: {}",
+            src_manifest.display(),
+            tmp.display(),
+            e
+        )
+    })?;
+    std::fs::rename(&tmp, &dest_manifest).map_err(|e| {
+        format!(
+            "rename {} -> {}: {}",
+            tmp.display(),
+            dest_manifest.display(),
+            e
+        )
+    })?;
 
     let src_db = module_dir.join("db");
     let dest_db = install_dir.join("db");
@@ -196,8 +220,8 @@ pub fn materialize_install_dir(
     if src_db.is_dir() {
         std::fs::create_dir_all(&dest_db)
             .map_err(|e| format!("create {}: {}", dest_db.display(), e))?;
-        let entries = std::fs::read_dir(&src_db)
-            .map_err(|e| format!("read {}: {}", src_db.display(), e))?;
+        let entries =
+            std::fs::read_dir(&src_db).map_err(|e| format!("read {}: {}", src_db.display(), e))?;
         for entry in entries {
             let entry = entry.map_err(|e| format!("read {}: {}", src_db.display(), e))?;
             let path = entry.path();
@@ -275,7 +299,10 @@ pub fn refresh_installed_bundled_manifests() {
     let root = match checkout_root() {
         Ok(r) => r,
         Err(e) => {
-            tracing::warn!("[bundled_modules] manifest refresh skipped: no checkout ({})", e);
+            tracing::warn!(
+                "[bundled_modules] manifest refresh skipped: no checkout ({})",
+                e
+            );
             return;
         }
     };
@@ -307,7 +334,10 @@ pub async fn build_and_materialize(
     gpu_mode: GpuMode,
 ) -> Result<String, String> {
     let entry = bundled_entry(&manifest.id).ok_or_else(|| {
-        format!("module {}: container_build is only for modules bundled in the checkout", manifest.id)
+        format!(
+            "module {}: container_build is only for modules bundled in the checkout",
+            manifest.id
+        )
     })?;
     let root = checkout_root()?;
     let inputs = build_inputs(&root, manifest)?;
@@ -322,7 +352,12 @@ pub async fn build_and_materialize(
     let tag = image_ref
         .rsplit_once(':')
         .map(|(_, t)| t.to_string())
-        .ok_or_else(|| format!("module {}: image reference without a tag: {}", manifest.id, image_ref))?;
+        .ok_or_else(|| {
+            format!(
+                "module {}: image reference without a tag: {}",
+                manifest.id, image_ref
+            )
+        })?;
     let runtime = crate::installer_engine::detect_container_runtime().await?;
     container_build(&runtime, &image_ref, variant_build_arg(gpu_mode), &inputs).await?;
     materialize_install_dir(&root.join(entry.dir), install_dir, &manifest.id)?;
@@ -415,7 +450,8 @@ mod tests {
         assert_eq!(inputs.context_dir, root.path().join("."));
         assert_eq!(
             inputs.dockerfile,
-            root.path().join("claude_mcp_servers/rl_reranker/Dockerfile")
+            root.path()
+                .join("claude_mcp_servers/rl_reranker/Dockerfile")
         );
 
         for bad in ["../outside", "/abs/path", "claude_mcp_servers/../../x"] {
@@ -441,7 +477,9 @@ mod tests {
         ))
         .unwrap();
         assert!(m.install.container.as_ref().unwrap().dockerfile.is_none());
-        assert!(build_inputs(root.path(), &m).unwrap_err().contains("Dockerfile not found"));
+        assert!(build_inputs(root.path(), &m)
+            .unwrap_err()
+            .contains("Dockerfile not found"));
     }
 
     #[test]
@@ -489,7 +527,10 @@ mod tests {
             MANIFEST
         );
         assert!(install_dir.join("db/0001_a.sql").is_file());
-        assert!(!install_dir.join("db/0099_stale.sql").exists(), "stale migration must go");
+        assert!(
+            !install_dir.join("db/0099_stale.sql").exists(),
+            "stale migration must go"
+        );
     }
 
     /// v0.2.111: an installed manifest follows the checkout at the same
@@ -507,21 +548,32 @@ mod tests {
         let modules = tempfile::tempdir().unwrap();
         let installed = modules.path().join("vct-rl-reranker/vct-module.json");
 
-        let refresh = || refresh_installed_manifest_in(root.path(), modules.path(), "vct-rl-reranker");
+        let refresh =
+            || refresh_installed_manifest_in(root.path(), modules.path(), "vct-rl-reranker");
         assert_eq!(refresh().unwrap(), ManifestRefresh::NotInstalled);
-        assert!(!installed.exists(), "a module that is not installed is not installed by this");
+        assert!(
+            !installed.exists(),
+            "a module that is not installed is not installed by this"
+        );
 
         std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
         std::fs::write(&installed, MANIFEST).unwrap();
         assert_eq!(refresh().unwrap(), ManifestRefresh::Refreshed);
         assert_eq!(std::fs::read_to_string(&installed).unwrap(), fixed);
-        assert!(modules.path().join("vct-rl-reranker/db/0001_a.sql").is_file());
+        assert!(modules
+            .path()
+            .join("vct-rl-reranker/db/0001_a.sql")
+            .is_file());
         assert_eq!(refresh().unwrap(), ManifestRefresh::Current);
 
         let older = MANIFEST.replace("\"0.3.0\"", "\"0.2.9\"");
         std::fs::write(&installed, &older).unwrap();
         assert_eq!(refresh().unwrap(), ManifestRefresh::VersionDiffers);
-        assert_eq!(std::fs::read_to_string(&installed).unwrap(), older, "left to the module update");
+        assert_eq!(
+            std::fs::read_to_string(&installed).unwrap(),
+            older,
+            "left to the module update"
+        );
     }
 
     #[test]

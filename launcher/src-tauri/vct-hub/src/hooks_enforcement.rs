@@ -98,7 +98,11 @@ impl HookEnforceError {
 }
 
 fn refuse(status: StatusCode, code: &str, message: impl Into<String>) -> HookEnforceError {
-    HookEnforceError { status, code: code.to_string(), message: message.into() }
+    HookEnforceError {
+        status,
+        code: code.to_string(),
+        message: message.into(),
+    }
 }
 
 /// Resolve `(event, matcher, command)` for `hook_id`, scoped to
@@ -139,16 +143,15 @@ fn project_folder(db: &Db, project_id: &str) -> Result<PathBuf, HookEnforceError
 }
 
 fn orchestrator_root() -> Result<PathBuf, HookEnforceError> {
-    vct_launcher_core::orchestrator_manifest::orchestrator_install_root()
-        .ok_or_else(|| {
-            refuse(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "orchestrator_root_not_found",
-                "cannot locate the orchestrator clone (vct-module.json) from the \
+    vct_launcher_core::orchestrator_manifest::orchestrator_install_root().ok_or_else(|| {
+        refuse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "orchestrator_root_not_found",
+            "cannot locate the orchestrator clone (vct-module.json) from the \
                  running hub binary — hook enforcement needs it to invoke \
                  `python -m vco_lib.hooks_settings`.",
-            )
-        })
+        )
+    })
 }
 
 /// Invoke `python -m vco_lib.hooks_settings <args>` and parse its
@@ -161,15 +164,14 @@ async fn run_hooks_cli(
     args: &[&str],
 ) -> Result<JsonValue, HookEnforceError> {
     let root = orchestrator_root()?;
-    let python = vct_launcher_core::python_resolve::resolve_python_for_vco_lib().ok_or_else(
-        || {
+    let python =
+        vct_launcher_core::python_resolve::resolve_python_for_vco_lib().ok_or_else(|| {
             refuse(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "no_python",
                 "no Python interpreter found for vco_lib — hook enforcement cannot run.",
             )
-        },
-    )?;
+        })?;
 
     let mut cmd = tokio::process::Command::new(&python).silent();
     cmd.arg("-m").arg("vco_lib.hooks_settings");
@@ -218,7 +220,11 @@ async fn run_hooks_cli(
     if parsed.get("ok").and_then(JsonValue::as_bool) == Some(true) {
         return Ok(parsed);
     }
-    let code = parsed.get("code").and_then(JsonValue::as_str).unwrap_or("unknown").to_string();
+    let code = parsed
+        .get("code")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("unknown")
+        .to_string();
     let message = parsed
         .get("error")
         .and_then(JsonValue::as_str)
@@ -278,16 +284,27 @@ pub(crate) async fn enforce_hook_toggle(
     } else {
         let result = run_hooks_cli(
             &folder,
-            &["disable", "--event", &event, "--matcher", &matcher, "--command", &command],
+            &[
+                "disable",
+                "--event",
+                &event,
+                "--matcher",
+                &matcher,
+                "--command",
+                &command,
+            ],
         )
         .await?;
-        let parked_json = result.get("parked_json").and_then(JsonValue::as_str).ok_or_else(|| {
-            refuse(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "bad_output",
-                "the hooks editor removed the entry but returned no parked entry",
-            )
-        })?;
+        let parked_json = result
+            .get("parked_json")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(|| {
+                refuse(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "bad_output",
+                    "the hooks editor removed the entry but returned no parked entry",
+                )
+            })?;
         db.park_project_hook_entry(project_id, &event, &matcher, &command, parked_json)
             .map_err(|e| {
                 refuse(
@@ -374,7 +391,10 @@ pub(crate) async fn hook_unit_fold(
             Ok(v) => (Some(v), None),
             Err(e) => (None, Some(format!("{}: {}", e.code, e.message))),
         };
-    let keys = listed.as_ref().and_then(|l| l.get("keys")).and_then(JsonValue::as_object);
+    let keys = listed
+        .as_ref()
+        .and_then(|l| l.get("keys"))
+        .and_then(JsonValue::as_object);
     let key_of = |command: &str| -> String {
         keys.and_then(|k| k.get(command))
             .and_then(JsonValue::as_str)
@@ -385,11 +405,21 @@ pub(crate) async fn hook_unit_fold(
     type RegKey = (String, String, String);
     let mut active: Vec<RegKey> = Vec::new();
     let mut covered: Vec<(RegKey, RegKey)> = Vec::new();
-    if let Some(arr) = listed.as_ref().and_then(|l| l.get("hooks")).and_then(JsonValue::as_array) {
+    if let Some(arr) = listed
+        .as_ref()
+        .and_then(|l| l.get("hooks"))
+        .and_then(JsonValue::as_array)
+    {
         for entry in arr {
             let event = entry.get("event").and_then(JsonValue::as_str).unwrap_or("");
-            let matcher = entry.get("matcher").and_then(JsonValue::as_str).unwrap_or("");
-            let command = entry.get("command").and_then(JsonValue::as_str).unwrap_or("");
+            let matcher = entry
+                .get("matcher")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let command = entry
+                .get("command")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
             if event.is_empty() || command.is_empty() {
                 continue;
             }
@@ -418,13 +448,19 @@ pub(crate) async fn hook_unit_fold(
     let row_key = |r: &vct_launcher_core::db::project_state::ProjectHook| -> RegKey {
         (r.event.clone(), r.matcher.clone(), key_of(&r.command))
     };
-    let mut fold = HookUnitFold { partial, ..HookUnitFold::default() };
+    let mut fold = HookUnitFold {
+        partial,
+        ..HookUnitFold::default()
+    };
     for row in rows {
         let key = row_key(row);
         let Some((_, primary)) = covered.iter().find(|(c, _)| *c == key) else {
             continue;
         };
-        let Some(target) = rows.iter().find(|r| r.id != row.id && row_key(r) == *primary) else {
+        let Some(target) = rows
+            .iter()
+            .find(|r| r.id != row.id && row_key(r) == *primary)
+        else {
             continue;
         };
         fold.folded_into.insert(row.id, target.id);
@@ -556,7 +592,12 @@ mod tests {
                 &serde_json::json!({}),
             )
             .unwrap();
-            Self { db, pid, _td: td, settings }
+            Self {
+                db,
+                pid,
+                _td: td,
+                settings,
+            }
         }
 
         fn raw(&self) -> String {
@@ -578,7 +619,9 @@ mod tests {
                         .filter_map(|g| g.get("hooks").and_then(JsonValue::as_array))
                         .flatten()
                         .filter_map(|h| {
-                            h.get("command").and_then(JsonValue::as_str).map(str::to_string)
+                            h.get("command")
+                                .and_then(JsonValue::as_str)
+                                .map(str::to_string)
                         })
                         .collect()
                 })
@@ -614,24 +657,34 @@ mod tests {
             .await
             .expect("disable must succeed");
 
-        assert_ne!(f.raw(), before, "settings.json MUST change — this is the fix");
+        assert_ne!(
+            f.raw(),
+            before,
+            "settings.json MUST change — this is the fix"
+        );
         assert_eq!(
             f.commands_under("PostToolUse"),
             vec!["bash .claude/hooks/post-file-edit.sh".to_string()],
             "only the disabled hook is gone; its sibling stays"
         );
-        assert_eq!(f.json()["userCustomKey"], "keep me", "unrelated keys survive untouched");
+        assert_eq!(
+            f.json()["userCustomKey"],
+            "keep me",
+            "unrelated keys survive untouched"
+        );
 
-        let parked = f
-            .db
-            .get_parked_project_hook_entry(
+        let parked =
+            f.db.get_parked_project_hook_entry(
                 &f.pid,
                 "PostToolUse",
                 "Edit(*)",
                 "bash .claude/hooks/post-tool-security.sh",
             )
             .unwrap();
-        assert!(parked.is_some(), "the removed entry must be parked for an exact re-enable");
+        assert!(
+            parked.is_some(),
+            "the removed entry must be parked for an exact re-enable"
+        );
     }
 
     /// The pre-v0.2.91-parity mechanism, run verbatim, changes nothing that
@@ -647,7 +700,13 @@ mod tests {
         f.db.set_project_hook_enabled(hook_id, false).unwrap();
 
         assert!(
-            !f.db.list_project_hooks(&f.pid).unwrap().iter().find(|h| h.id == hook_id).unwrap().enabled,
+            !f.db
+                .list_project_hooks(&f.pid)
+                .unwrap()
+                .iter()
+                .find(|h| h.id == hook_id)
+                .unwrap()
+                .enabled,
             "the mirror flag flipped"
         );
         assert_eq!(
@@ -655,7 +714,10 @@ mod tests {
             before,
             "…and settings.json is untouched, so Claude Code still runs the hook — the placebo"
         );
-        assert_eq!(f.commands_under("Stop"), vec!["bash .claude/hooks/notify-stop.sh".to_string()]);
+        assert_eq!(
+            f.commands_under("Stop"),
+            vec!["bash .claude/hooks/notify-stop.sh".to_string()]
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -664,7 +726,9 @@ mod tests {
         let before = f.raw();
         let hook_id = f.hook_id("bash .claude/hooks/notify-stop.sh");
 
-        enforce_hook_toggle(&f.db, &f.pid, hook_id, false).await.unwrap();
+        enforce_hook_toggle(&f.db, &f.pid, hook_id, false)
+            .await
+            .unwrap();
         assert!(f.commands_under("Stop").is_empty());
 
         enforce_hook_toggle(&f.db, &f.pid, hook_id, true)
@@ -676,13 +740,20 @@ mod tests {
         // root (`vco_lib.hooks_settings.insert_hook`).
         assert_eq!(
             f.raw(),
-            before.replace(r#""bash .claude/hooks/notify-stop.sh""#, r#""bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/notify-stop.sh\"""#),
+            before.replace(
+                r#""bash .claude/hooks/notify-stop.sh""#,
+                r#""bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/notify-stop.sh\"""#
+            ),
             "re-enable restores the original bytes, the hook path anchored"
         );
         assert_eq!(
-            f.db
-                .get_parked_project_hook_entry(&f.pid, "Stop", "", "bash .claude/hooks/notify-stop.sh")
-                .unwrap(),
+            f.db.get_parked_project_hook_entry(
+                &f.pid,
+                "Stop",
+                "",
+                "bash .claude/hooks/notify-stop.sh"
+            )
+            .unwrap(),
             None,
             "the parked entry is cleared once it is back in the file"
         );
@@ -806,7 +877,11 @@ mod tests {
         }
 
         result.expect("disable through the fake-venv-resolved interpreter must still succeed");
-        assert_eq!(f.commands_under("Stop"), Vec::<String>::new(), "the real writer still ran");
+        assert_eq!(
+            f.commands_under("Stop"),
+            Vec::<String>::new(),
+            "the real writer still ran"
+        );
 
         let recorded = std::fs::read_to_string(&marker)
             .expect("the fake interpreter must have been invoked — no marker means the spawn never reached it");
@@ -838,14 +913,20 @@ mod tests {
         let f = Fixture::new();
         let hook_id = f.hook_id("bash .claude/hooks/notify-stop.sh");
 
-        enforce_hook_toggle(&f.db, &f.pid, hook_id, false).await.unwrap();
+        enforce_hook_toggle(&f.db, &f.pid, hook_id, false)
+            .await
+            .unwrap();
         let after_first = f.raw();
 
         let err = enforce_hook_toggle(&f.db, &f.pid, hook_id, false)
             .await
             .expect_err("already disabled -> the writer refuses, not a silent no-op");
         assert_eq!(err.code, "not_found");
-        assert_eq!(f.raw(), after_first, "the second, refused disable writes nothing further");
+        assert_eq!(
+            f.raw(),
+            after_first,
+            "the second, refused disable writes nothing further"
+        );
     }
 
     // ─── FINAL4 LOW 3: the hub folds a sibling unit like the Hooks tab ──
@@ -855,7 +936,8 @@ mod tests {
     // one hook, two mirror rows. `vct-cli hooks list` must show one row, and
     // disable/enable on EITHER id must act on the whole unit.
 
-    const HUB: &str = r#"bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/session-start-ensure-hub.sh""#;
+    const HUB: &str =
+        r#"bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/session-start-ensure-hub.sh""#;
     const RESUME: &str = "resume|clear|compact";
     const HUB_SETTINGS: &str = r#"{
   "hooks": {
@@ -885,7 +967,14 @@ mod tests {
         std::fs::write(&f.settings, HUB_SETTINGS).unwrap();
         for m in ["startup", RESUME] {
             f.db.register_project_hook(
-                &f.pid, "SessionStart", m, HUB, "bundled", None, None, &serde_json::json!({}),
+                &f.pid,
+                "SessionStart",
+                m,
+                HUB,
+                "bundled",
+                None,
+                None,
+                &serde_json::json!({}),
             )
             .unwrap();
         }
@@ -924,9 +1013,16 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_unit_parked_through_the_primary_row_still_lists_as_one_row() {
         let f = hub_fixture();
-        enforce_hook_toggle(&f.db, &f.pid, hub_row_id(&f, "startup"), false).await.unwrap();
+        enforce_hook_toggle(&f.db, &f.pid, hub_row_id(&f, "startup"), false)
+            .await
+            .unwrap();
         let rows = listed_hub_rows(&f).await;
-        assert_eq!(rows.len(), 1, "the resume row has no blob but is part of the unit: {:?}", rows);
+        assert_eq!(
+            rows.len(),
+            1,
+            "the resume row has no blob but is part of the unit: {:?}",
+            rows
+        );
         assert_eq!(rows[0]["matcher"], "startup");
         assert_eq!(rows[0]["unit_matchers"], serde_json::json!([RESUME]));
     }
@@ -935,7 +1031,9 @@ mod tests {
     async fn enable_on_the_sibling_id_restores_a_unit_parked_through_the_primary() {
         let f = hub_fixture();
         let before = f.json();
-        enforce_hook_toggle(&f.db, &f.pid, hub_row_id(&f, "startup"), false).await.unwrap();
+        enforce_hook_toggle(&f.db, &f.pid, hub_row_id(&f, "startup"), false)
+            .await
+            .unwrap();
         assert!(!f.commands_under("SessionStart").iter().any(|c| c == HUB));
 
         // Pre-fix: `nothing_parked` (the resume row holds no blob).
@@ -949,8 +1047,13 @@ mod tests {
     async fn disable_on_the_sibling_id_parks_the_unit_under_the_primary_row() {
         let f = hub_fixture();
         let before = f.json();
-        enforce_hook_toggle(&f.db, &f.pid, hub_row_id(&f, RESUME), false).await.unwrap();
-        assert!(!f.commands_under("SessionStart").iter().any(|c| c == HUB), "both registrations gone");
+        enforce_hook_toggle(&f.db, &f.pid, hub_row_id(&f, RESUME), false)
+            .await
+            .unwrap();
+        assert!(
+            !f.commands_under("SessionStart").iter().any(|c| c == HUB),
+            "both registrations gone"
+        );
         assert!(
             f.db.get_parked_project_hook_entry(&f.pid, "SessionStart", "startup", HUB)
                 .unwrap()
@@ -964,7 +1067,9 @@ mod tests {
             .expect_err("already disabled");
         assert_eq!(err.code, "not_found");
 
-        enforce_hook_toggle(&f.db, &f.pid, hub_row_id(&f, "startup"), true).await.unwrap();
+        enforce_hook_toggle(&f.db, &f.pid, hub_row_id(&f, "startup"), true)
+            .await
+            .unwrap();
         assert_eq!(f.json(), before);
     }
 
@@ -983,7 +1088,9 @@ mod tests {
         std::fs::write(&f.settings, doc).unwrap();
         let rows = listed_hub_rows(&f).await;
         assert_eq!(rows.len(), 2, "{:?}", rows);
-        assert!(rows.iter().all(|r| r["unit_matchers"] == serde_json::json!([])));
+        assert!(rows
+            .iter()
+            .all(|r| r["unit_matchers"] == serde_json::json!([])));
     }
 
     // ─── v0.2.110 (lane HOOKEXEC): hub enforcement on exec-form hooks ──
@@ -1055,34 +1162,67 @@ mod tests {
         let before = f.raw();
         for m in ["startup", RESUME] {
             f.db.register_project_hook(
-                &f.pid, "SessionStart", m, WIN_EXEC_HUB, "bundled", None, None, &serde_json::json!({}),
+                &f.pid,
+                "SessionStart",
+                m,
+                WIN_EXEC_HUB,
+                "bundled",
+                None,
+                None,
+                &serde_json::json!({}),
             )
             .unwrap();
         }
         let (rows, partial) = folded_hook_rows(&f.db, &f.pid).await.unwrap();
         assert_eq!(partial, None);
-        let hub_rows: Vec<_> = rows.into_iter().filter(|r| r["command"] == WIN_EXEC_HUB).collect();
+        let hub_rows: Vec<_> = rows
+            .into_iter()
+            .filter(|r| r["command"] == WIN_EXEC_HUB)
+            .collect();
         assert_eq!(hub_rows.len(), 1, "exec-form sibling unit folds to one row");
         assert_eq!(hub_rows[0]["unit_matchers"], serde_json::json!([RESUME]));
 
-        let startup_id = f.db.list_project_hooks(&f.pid).unwrap().into_iter()
-            .find(|h| h.command == WIN_EXEC_HUB && h.matcher == "startup")
-            .unwrap()
-            .id;
-        let resume_id = f.db.list_project_hooks(&f.pid).unwrap().into_iter()
-            .find(|h| h.command == WIN_EXEC_HUB && h.matcher == RESUME)
-            .unwrap()
-            .id;
+        let startup_id =
+            f.db.list_project_hooks(&f.pid)
+                .unwrap()
+                .into_iter()
+                .find(|h| h.command == WIN_EXEC_HUB && h.matcher == "startup")
+                .unwrap()
+                .id;
+        let resume_id =
+            f.db.list_project_hooks(&f.pid)
+                .unwrap()
+                .into_iter()
+                .find(|h| h.command == WIN_EXEC_HUB && h.matcher == RESUME)
+                .unwrap()
+                .id;
 
-        enforce_hook_toggle(&f.db, &f.pid, startup_id, false).await.unwrap();
+        enforce_hook_toggle(&f.db, &f.pid, startup_id, false)
+            .await
+            .unwrap();
         let after_disable = f.json();
-        assert_eq!(after_disable["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
         assert_eq!(
-            after_disable["hooks"]["SessionStart"][0]["hooks"].as_array().unwrap().len(),
+            after_disable["hooks"]["SessionStart"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            after_disable["hooks"]["SessionStart"][0]["hooks"]
+                .as_array()
+                .unwrap()
+                .len(),
             1
         );
 
-        enforce_hook_toggle(&f.db, &f.pid, resume_id, true).await.unwrap();
-        assert_eq!(f.raw(), before, "exec-form unit round-trip through hub must be byte-for-byte");
+        enforce_hook_toggle(&f.db, &f.pid, resume_id, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            f.raw(),
+            before,
+            "exec-form unit round-trip through hub must be byte-for-byte"
+        );
     }
 }

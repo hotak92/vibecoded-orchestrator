@@ -213,7 +213,8 @@ mod tests {
     fn empty_read_returns_none() {
         let (db, pid) = open_db_with_project();
         assert_eq!(
-            db.get_last_deprecation_state(&pid, "vct-rl-reranker").unwrap(),
+            db.get_last_deprecation_state(&pid, "vct-rl-reranker")
+                .unwrap(),
             None,
         );
     }
@@ -231,7 +232,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            db.get_last_deprecation_state(&pid, "vct-rl-reranker").unwrap(),
+            db.get_last_deprecation_state(&pid, "vct-rl-reranker")
+                .unwrap(),
             Some(true),
         );
     }
@@ -252,10 +254,15 @@ mod tests {
     #[test]
     fn last_state_reflects_most_recent_transition() {
         let (db, pid) = open_db_with_project();
-        db.insert_deprecation_event(&pid, "m1", true, None, None, None).unwrap();
+        db.insert_deprecation_event(&pid, "m1", true, None, None, None)
+            .unwrap();
         // Small spin to ensure timestamp ordering (id is the tie-breaker).
-        db.insert_deprecation_event(&pid, "m1", false, None, None, None).unwrap();
-        assert_eq!(db.get_last_deprecation_state(&pid, "m1").unwrap(), Some(false));
+        db.insert_deprecation_event(&pid, "m1", false, None, None, None)
+            .unwrap();
+        assert_eq!(
+            db.get_last_deprecation_state(&pid, "m1").unwrap(),
+            Some(false)
+        );
     }
 
     #[test]
@@ -279,17 +286,16 @@ mod tests {
     #[test]
     fn cascade_delete_removes_dep_rows_with_project() {
         let (db, pid) = open_db_with_project();
-        db.insert_deprecation_event(&pid, "m1", true, None, None, None).unwrap();
+        db.insert_deprecation_event(&pid, "m1", true, None, None, None)
+            .unwrap();
         db.mark_module_deprecation_seen(&pid, "m1").unwrap();
         // FK CASCADE: deleting the project drops dependent rows.
         {
             let g = db.lock();
-            g.execute("DELETE FROM projects WHERE id = ?1", params![&pid]).unwrap();
+            g.execute("DELETE FROM projects WHERE id = ?1", params![&pid])
+                .unwrap();
         }
-        assert_eq!(
-            db.list_deprecation_events(&pid, "m1").unwrap().len(),
-            0,
-        );
+        assert_eq!(db.list_deprecation_events(&pid, "m1").unwrap().len(), 0,);
         assert!(!db.has_module_deprecation_been_seen(&pid, "m1").unwrap());
     }
 }

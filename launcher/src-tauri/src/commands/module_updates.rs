@@ -148,7 +148,10 @@ pub enum UpdateModuleOutcome {
 /// parse error is returned, not ranked — each caller maps it to its own
 /// "unknown": [`compute_updates_available`] offers no update, and
 /// `update_module_to_latest` refuses with the offending string.
-pub fn semver_less(a: &str, b: &str) -> Result<bool, vct_launcher_core::version::VersionParseError> {
+pub fn semver_less(
+    a: &str,
+    b: &str,
+) -> Result<bool, vct_launcher_core::version::VersionParseError> {
     vct_launcher_core::version::is_older(a, b)
 }
 
@@ -173,11 +176,8 @@ pub fn compute_updates_available(
     installed: &[ModuleInstallRow],
     catalog: &L0CatalogResponse,
 ) -> Vec<ModuleUpdateAvailable> {
-    let by_id: std::collections::HashMap<&str, &L0CatalogModule> = catalog
-        .modules
-        .iter()
-        .map(|m| (m.id.as_str(), m))
-        .collect();
+    let by_id: std::collections::HashMap<&str, &L0CatalogModule> =
+        catalog.modules.iter().map(|m| (m.id.as_str(), m)).collect();
 
     let mut out: Vec<ModuleUpdateAvailable> = installed
         .iter()
@@ -204,8 +204,10 @@ pub fn compute_all_updates(
     bundled: &[(String, String)],
 ) -> Vec<ModuleUpdateAvailable> {
     let is_bundled = |id: &str| bundled.iter().any(|(b, _)| b == id);
-    let (bundled_rows, published_rows): (Vec<ModuleInstallRow>, Vec<ModuleInstallRow>) =
-        installed.iter().cloned().partition(|r| is_bundled(&r.module_id));
+    let (bundled_rows, published_rows): (Vec<ModuleInstallRow>, Vec<ModuleInstallRow>) = installed
+        .iter()
+        .cloned()
+        .partition(|r| is_bundled(&r.module_id));
 
     let mut out = match catalog {
         Some(c) => compute_updates_available(&published_rows, c),
@@ -250,7 +252,8 @@ fn row_update(row: &ModuleInstallRow, available: &str) -> Option<ModuleUpdateAva
         Err(e) => {
             tracing::warn!(
                 "[module_updates] {}: update check skipped — {}",
-                row.module_id, e
+                row.module_id,
+                e
             );
             None
         }
@@ -287,7 +290,8 @@ pub async fn check_module_updates_available(
             tracing::warn!(
                 "[module_updates] check_module_updates_available({}) catalog fetch \
                  failed (published modules skipped): {}",
-                project_id, e
+                project_id,
+                e
             );
             None
         }
@@ -328,7 +332,8 @@ pub async fn update_module_to_latest(
 
     // v0.2.106: a bundled module's target version is its checkout manifest
     // (no catalog round-trip); every other module's is the L0 catalog's.
-    let catalog_version = match crate::commands::bundled_modules::read_bundled_manifest(&module_id) {
+    let catalog_version = match crate::commands::bundled_modules::read_bundled_manifest(&module_id)
+    {
         Some(bundled) => bundled?.0.version,
         None => {
             let catalog = cached_module_catalog(db.inner())
@@ -531,7 +536,8 @@ async fn run_poll_tick<R: Runtime>(app: &AppHandle<R>, tick_db: &Db) {
                 tracing::error!(
                     "[module_updates] poll tick: list_module_installs_for_project({}) \
                      failed: {}",
-                    project.id, e
+                    project.id,
+                    e
                 );
                 continue;
             }
@@ -612,12 +618,12 @@ fn write_partial_failure_deferral(
         command_to_apply: &command_to_apply,
         severity: "warning",
     };
-    if let Err(e) =
-        crate::services::deferral::emit_deferral_entry(&repo_root, &repo_root, &fields)
+    if let Err(e) = crate::services::deferral::emit_deferral_entry(&repo_root, &repo_root, &fields)
     {
         tracing::warn!(
             "[module_updates] deferral emit failed (module_update_partial_failure {}): {}",
-            module_id, e
+            module_id,
+            e
         );
     }
 }
@@ -627,9 +633,7 @@ fn write_partial_failure_deferral(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::module_catalog_client::{
-        L0Compatibility, L0Install, L0InstallContainer,
-    };
+    use crate::commands::module_catalog_client::{L0Compatibility, L0Install, L0InstallContainer};
     use crate::db::models::{ModuleStatus, ProjectHost};
     use crate::manifest::InstallScope;
 
@@ -660,7 +664,11 @@ mod tests {
 
     #[test]
     fn semver_less_refuses_suffixes_and_short_versions() {
-        for (a, b) in [("0.2.8-dev", "0.2.8"), ("0.2.7-rc1", "0.2.8"), ("0.2", "0.2.1")] {
+        for (a, b) in [
+            ("0.2.8-dev", "0.2.8"),
+            ("0.2.7-rc1", "0.2.8"),
+            ("0.2", "0.2.1"),
+        ] {
             assert!(semver_less(a, b).is_err(), "{a} vs {b} must not be ranked");
         }
     }
@@ -753,10 +761,19 @@ mod tests {
         let bundled = vec![("vct-rl-reranker".to_string(), "0.3.0".to_string())];
 
         let out = compute_all_updates(&installed, Some(&catalog), &bundled);
-        let rl = out.iter().find(|u| u.module_id == "vct-rl-reranker").expect("rl update");
-        assert_eq!(rl.available_version, "0.3.0", "checkout version, not L0's 0.9.9");
+        let rl = out
+            .iter()
+            .find(|u| u.module_id == "vct-rl-reranker")
+            .expect("rl update");
+        assert_eq!(
+            rl.available_version, "0.3.0",
+            "checkout version, not L0's 0.9.9"
+        );
         assert_eq!(rl.project_id, "", "global row");
-        let mao = out.iter().find(|u| u.module_id == "vct-mao").expect("mao update");
+        let mao = out
+            .iter()
+            .find(|u| u.module_id == "vct-mao")
+            .expect("mao update");
         assert_eq!(mao.available_version, "0.1.1");
 
         let offline = compute_all_updates(&installed, None, &bundled);
@@ -764,10 +781,20 @@ mod tests {
         assert_eq!(offline[0].module_id, "vct-rl-reranker");
 
         // Up to date with the checkout -> nothing, whatever L0 says.
-        let current = vec![install_row("vct-rl-reranker", "0.3.0", None, ModuleStatus::Running)];
+        let current = vec![install_row(
+            "vct-rl-reranker",
+            "0.3.0",
+            None,
+            ModuleStatus::Running,
+        )];
         assert!(compute_all_updates(&current, Some(&catalog), &bundled).is_empty());
         // A broken row is never an update candidate (same filter as L0).
-        let broken = vec![install_row("vct-rl-reranker", "0.2.12", None, ModuleStatus::Broken)];
+        let broken = vec![install_row(
+            "vct-rl-reranker",
+            "0.2.12",
+            None,
+            ModuleStatus::Broken,
+        )];
         assert!(compute_all_updates(&broken, None, &bundled).is_empty());
     }
 

@@ -202,7 +202,9 @@ fn canonical_service_skeletons(db: &Db) -> Vec<ServiceRuntimeState> {
 
 /// True when a core service has no `service_endpoints` row.
 fn endpoints_missing(services: &[ServiceRuntimeState]) -> bool {
-    services.iter().any(|s| s.mode.is_some() && s.endpoint.is_none())
+    services
+        .iter()
+        .any(|s| s.mode.is_some() && s.endpoint.is_none())
 }
 
 // ─── Path-arg types ─────────────────────────────────────────────
@@ -313,11 +315,13 @@ async fn module_status(
             }))
             .into_response();
         }
-        Err(e) => return error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            format!("get_module_install: {}", e),
-        ),
+        Err(e) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                format!("get_module_install: {}", e),
+            )
+        }
     };
     let container_name = install.container_name.unwrap_or_default();
     if container_name.is_empty() {
@@ -428,7 +432,10 @@ async fn module_start(
         Err(e) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             "container_start_failed",
-            format!("start_container_after_install({}, {}): {}", p.project_id, p.module_id, e),
+            format!(
+                "start_container_after_install({}, {}): {}",
+                p.project_id, p.module_id, e
+            ),
         ),
     }
 }
@@ -477,7 +484,9 @@ async fn global_module_start(
         );
     }
 
-    match super::module_supervisor::start_global_container_supervisor(&manifest, &module_id, &h.0).await {
+    match super::module_supervisor::start_global_container_supervisor(&manifest, &module_id, &h.0)
+        .await
+    {
         Ok(container_name) => {
             Json(serde_json::json!({ "container_name": container_name })).into_response()
         }
@@ -502,11 +511,13 @@ async fn module_stop(
         Ok(None) => {
             return (StatusCode::NO_CONTENT, Json(serde_json::json!({}))).into_response();
         }
-        Err(e) => return error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            format!("get_module_install: {}", e),
-        ),
+        Err(e) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                format!("get_module_install: {}", e),
+            )
+        }
     };
     let container_name = install.container_name.unwrap_or_default();
     if container_name.is_empty() {
@@ -571,10 +582,10 @@ mod tests {
         let db = Db::open_in_memory().expect("in-memory db");
         // Every service at the unroutable sentinel; a test that is about
         // the rows seeds its own.
-        db.seed_sentinel_service_endpoints_for_tests().expect("seed sentinel rows");
+        db.seed_sentinel_service_endpoints_for_tests()
+            .expect("seed sentinel rows");
         let handle = LauncherDbHandle(Arc::new(db));
-        let app: Router =
-            Router::new().nest("/api/v1", super::router().with_state(handle.clone()));
+        let app: Router = Router::new().nest("/api/v1", super::router().with_state(handle.clone()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -634,12 +645,19 @@ mod tests {
         assert_eq!(body.get("degraded").and_then(|v| v.as_bool()), Some(true));
         assert!(body.get("runtime").map(|v| v.is_null()).unwrap_or(false));
         assert_eq!(
-            body.get("needs_podman_machine_start").and_then(|v| v.as_bool()),
+            body.get("needs_podman_machine_start")
+                .and_then(|v| v.as_bool()),
             Some(false)
         );
-        assert_eq!(body.get("endpoints_missing").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(
+            body.get("endpoints_missing").and_then(|v| v.as_bool()),
+            Some(false)
+        );
 
-        let services = body.get("services").and_then(|v| v.as_array()).expect("services array");
+        let services = body
+            .get("services")
+            .and_then(|v| v.as_array())
+            .expect("services array");
         assert_eq!(services.len(), 4, "expected 4 canonical services");
         let by_name: std::collections::HashMap<&str, &serde_json::Value> = services
             .iter()
@@ -648,27 +666,82 @@ mod tests {
 
         // (name, port, url, mode, container, externally_managed)
         for (name, port, url, mode, container, external) in [
-            ("weaviate", 18081u64, "http://localhost:18081/v1/meta", Some("adopted_container"), Some("their_weaviate"), true),
-            ("local_models", 11436, "http://localhost:11436/v1/models", Some("vco_managed"), Some("vco_local_models"), false),
-            ("code_embed", 21440, "http://127.0.0.1:21440/health", Some("vco_managed"), Some("vco_code_embed"), false),
-            ("model_gateway", 11436, "http://127.0.0.1:11436/health", None, None, false),
+            (
+                "weaviate",
+                18081u64,
+                "http://localhost:18081/v1/meta",
+                Some("adopted_container"),
+                Some("their_weaviate"),
+                true,
+            ),
+            (
+                "local_models",
+                11436,
+                "http://localhost:11436/v1/models",
+                Some("vco_managed"),
+                Some("vco_local_models"),
+                false,
+            ),
+            (
+                "code_embed",
+                21440,
+                "http://127.0.0.1:21440/health",
+                Some("vco_managed"),
+                Some("vco_code_embed"),
+                false,
+            ),
+            (
+                "model_gateway",
+                11436,
+                "http://127.0.0.1:11436/health",
+                None,
+                None,
+                false,
+            ),
         ] {
-            let s = by_name.get(name).unwrap_or_else(|| panic!("missing service {}", name));
-            assert_eq!(s.get("running").and_then(|v| v.as_bool()), Some(false), "{name}");
+            let s = by_name
+                .get(name)
+                .unwrap_or_else(|| panic!("missing service {}", name));
+            assert_eq!(
+                s.get("running").and_then(|v| v.as_bool()),
+                Some(false),
+                "{name}"
+            );
             assert_eq!(s.get("port").and_then(|v| v.as_u64()), Some(port), "{name}");
             assert_eq!(s.get("url").and_then(|v| v.as_str()), Some(url), "{name}");
             assert_eq!(s.get("mode").and_then(|v| v.as_str()), mode, "{name}");
-            assert_eq!(s.get("container_name").and_then(|v| v.as_str()), container, "{name}");
-            assert_eq!(s.get("externally_managed").and_then(|v| v.as_bool()), Some(external), "{name}");
-            assert_eq!(s.get("hand_to_vco_offered").and_then(|v| v.as_bool()), Some(false), "{name}");
-            assert_eq!(s.get("zombie").and_then(|v| v.as_bool()), Some(false), "{name}");
+            assert_eq!(
+                s.get("container_name").and_then(|v| v.as_str()),
+                container,
+                "{name}"
+            );
+            assert_eq!(
+                s.get("externally_managed").and_then(|v| v.as_bool()),
+                Some(external),
+                "{name}"
+            );
+            assert_eq!(
+                s.get("hand_to_vco_offered").and_then(|v| v.as_bool()),
+                Some(false),
+                "{name}"
+            );
+            assert_eq!(
+                s.get("zombie").and_then(|v| v.as_bool()),
+                Some(false),
+                "{name}"
+            );
         }
     }
 
     /// Three rows whose every fact differs from the compiled defaults.
     fn seed_distinct_rows(db: &Db) {
         use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
-        let mut w = ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedContainer, "localhost", 18081);
+        let mut w = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::AdoptedContainer,
+            "localhost",
+            18081,
+        );
         w.grpc_port = Some(50061);
         w.container_name = Some("their_weaviate".into());
         db.service_endpoint_seed_for_tests(&w).unwrap();
@@ -698,7 +771,10 @@ mod tests {
         seed_distinct_rows(&db);
         let rows = canonical_service_skeletons(&db);
         let port = |n: &str| rows.iter().find(|s| s.name == n).unwrap().port;
-        assert_eq!((port("weaviate"), port("local_models"), port("code_embed")), (18081, 11436, 21440));
+        assert_eq!(
+            (port("weaviate"), port("local_models"), port("code_embed")),
+            (18081, 11436, 21440)
+        );
         let s = services_status_endpoints_missing(&db);
         assert!(!s, "every core service has a row");
     }
@@ -794,7 +870,10 @@ mod tests {
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.expect("json");
         assert_eq!(body.get("running").and_then(|v| v.as_bool()), Some(false));
-        assert!(body.get("container_name").map(|v| v.is_null()).unwrap_or(false));
+        assert!(body
+            .get("container_name")
+            .map(|v| v.is_null())
+            .unwrap_or(false));
     }
 
     /// v0.2.49 Phase 3 (hub-side supervisor auth port): module_start is
@@ -818,7 +897,9 @@ mod tests {
         assert_eq!(resp.status(), 404, "empty DB → project_not_found");
         let body: serde_json::Value = resp.json().await.expect("json");
         assert_eq!(
-            body.get("error").and_then(|e| e.get("code")).and_then(|v| v.as_str()),
+            body.get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|v| v.as_str()),
             Some("project_not_found"),
             "expected project_not_found, got: {:?}",
             body
@@ -873,7 +954,9 @@ mod tests {
         assert_eq!(resp.status(), 501);
         let body: serde_json::Value = resp.json().await.expect("json");
         assert_eq!(
-            body.get("error").and_then(|e| e.get("code")).and_then(|v| v.as_str()),
+            body.get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|v| v.as_str()),
             Some("not_implemented_supervisor_restart"),
         );
         // The remedy must name the LIVE command (and never the retired one).
@@ -905,9 +988,9 @@ mod tests {
     fn the_gateway_row_follows_the_resolved_port() {
         let guard = VctStateDirGuard::new();
         std::fs::write(
-            guard.vct_root().join(
-                vct_launcher_core::services::model_gateway_port::PORT_BASENAME,
-            ),
+            guard
+                .vct_root()
+                .join(vct_launcher_core::services::model_gateway_port::PORT_BASENAME),
             "11467\n",
         )
         .expect("write port file");
@@ -928,12 +1011,15 @@ mod tests {
     fn with_no_port_evidence_the_rows_are_the_documented_defaults() {
         let _guard = VctStateDirGuard::new();
         // About the compiled default itself: nothing is requested.
-        let _allow = vct_launcher_core::services::service_endpoints::allow_compiled_default_on_this_thread();
+        let _allow =
+            vct_launcher_core::services::service_endpoints::allow_compiled_default_on_this_thread();
         let db = Db::open_in_memory().unwrap();
         let rows = canonical_service_skeletons(&db);
         assert!(endpoints_missing(&rows));
         let by_name = |n: &str| {
-            rows.iter().find(|s| s.name == n).unwrap_or_else(|| panic!("{} row", n))
+            rows.iter()
+                .find(|s| s.name == n)
+                .unwrap_or_else(|| panic!("{} row", n))
         };
         assert_eq!(
             by_name("model_gateway").port,
@@ -943,7 +1029,9 @@ mod tests {
         assert_eq!(by_name("local_models").port, 11435);
         assert_eq!(by_name("code_embed").port, 11440);
         assert!(
-            by_name("model_gateway").url.starts_with("http://127.0.0.1:"),
+            by_name("model_gateway")
+                .url
+                .starts_with("http://127.0.0.1:"),
             "the gateway is loopback-bound; localhost can resolve routably"
         );
     }
@@ -989,7 +1077,12 @@ mod tests {
             "container_name",
             "zombie",
         ] {
-            assert!(s0.contains_key(key), "missing service key {} in {:?}", key, s0);
+            assert!(
+                s0.contains_key(key),
+                "missing service key {} in {:?}",
+                key,
+                s0
+            );
         }
     }
 
@@ -1044,7 +1137,11 @@ mod tests {
     /// Write a vct-module.json with the given runtime type to
     /// `<vct_root>/bundled_manifests/<module_id>.json`. Returns the
     /// path written.
-    fn write_test_manifest(vct_root: &std::path::Path, module_id: &str, runtime_type: &str) -> PathBuf {
+    fn write_test_manifest(
+        vct_root: &std::path::Path,
+        module_id: &str,
+        runtime_type: &str,
+    ) -> PathBuf {
         let dir = vct_root.join("bundled_manifests");
         std::fs::create_dir_all(&dir).expect("mkdir bundled_manifests");
         let path = dir.join(format!("{}.json", module_id));
@@ -1115,7 +1212,9 @@ mod tests {
         assert_eq!(resp.status(), 404);
         let body: serde_json::Value = resp.json().await.expect("json");
         assert_eq!(
-            body.get("error").and_then(|e| e.get("code")).and_then(|v| v.as_str()),
+            body.get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|v| v.as_str()),
             Some("project_not_found"),
         );
     }
@@ -1133,14 +1232,19 @@ mod tests {
 
         let client = reqwest::Client::new();
         let resp = client
-            .post(format!("{}/projects/proj-1/modules/no-such-module/start", base))
+            .post(format!(
+                "{}/projects/proj-1/modules/no-such-module/start",
+                base
+            ))
             .send()
             .await
             .expect("hub reachable");
         assert_eq!(resp.status(), 404);
         let body: serde_json::Value = resp.json().await.expect("json");
         assert_eq!(
-            body.get("error").and_then(|e| e.get("code")).and_then(|v| v.as_str()),
+            body.get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|v| v.as_str()),
             Some("manifest_not_found"),
         );
     }
@@ -1163,14 +1267,19 @@ mod tests {
 
         let client = reqwest::Client::new();
         let resp = client
-            .post(format!("{}/projects/proj-1/modules/test-cli-module/start", base))
+            .post(format!(
+                "{}/projects/proj-1/modules/test-cli-module/start",
+                base
+            ))
             .send()
             .await
             .expect("hub reachable");
         assert_eq!(resp.status(), 400, "non-container runtime → 400");
         let body: serde_json::Value = resp.json().await.expect("json");
         assert_eq!(
-            body.get("error").and_then(|e| e.get("code")).and_then(|v| v.as_str()),
+            body.get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|v| v.as_str()),
             Some("not_container_module"),
             "expected not_container_module, got: {:?}",
             body
@@ -1223,7 +1332,9 @@ mod tests {
         if status == 500 {
             let body: serde_json::Value = resp.json().await.expect("json");
             assert_eq!(
-                body.get("error").and_then(|e| e.get("code")).and_then(|v| v.as_str()),
+                body.get("error")
+                    .and_then(|e| e.get("code"))
+                    .and_then(|v| v.as_str()),
                 Some("container_start_failed"),
                 "expected container_start_failed, got: {:?}",
                 body

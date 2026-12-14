@@ -160,7 +160,10 @@ mod tests {
             );
         }
         for key in CHILD_ENV_KEYS.iter().chain(CHILD_ENV_KEYS_WINDOWS.iter()) {
-            assert!(ALL_CHILD_ENV_KEYS.contains(key), "{key} missing from the union");
+            assert!(
+                ALL_CHILD_ENV_KEYS.contains(key),
+                "{key} missing from the union"
+            );
         }
         assert!(ALL_CHILD_ENV_KEYS.contains(&CHILD_ENV_KEY_POSIX_HOME));
     }

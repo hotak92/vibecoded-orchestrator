@@ -183,12 +183,7 @@ fn non_empty_lines(value: &str) -> Vec<String> {
         .filter(|ln| !ln.trim().is_empty())
         .map(|ln| {
             ln.trim_end_matches(|c: char| {
-                c == ' '
-                    || c == '\t'
-                    || c == '\n'
-                    || c == '\r'
-                    || c == '\u{0b}'
-                    || c == '\u{0c}'
+                c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u{0b}' || c == '\u{0c}'
             })
             .to_string()
         })
@@ -226,7 +221,10 @@ fn matches_pem_marker(line: &str, prefix: &str) -> bool {
     // wholly `[A-Z0-9 ]`.
     for phrase in ["PRIVATE KEY", "CERTIFICATE", "PUBLIC KEY"] {
         if let Some(head) = inner.strip_suffix(phrase) {
-            if head.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b' ') {
+            if head
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b' ')
+            {
                 return true;
             }
         }
@@ -260,7 +258,7 @@ fn matches_blob_key_eq(line: &str) -> bool {
     // Optional `export[ \t]+` at column 0.
     if line.starts_with("export") {
         let after = &bytes[6..]; // len("export") == 6
-        // Require at least one space or tab immediately after `export`.
+                                 // Require at least one space or tab immediately after `export`.
         if !after.is_empty() && (after[0] == b' ' || after[0] == b'\t') {
             i = 6;
             // Consume the run of spaces/tabs.
@@ -515,7 +513,10 @@ mod tests {
     #[test]
     fn classify_length_corruption() {
         // ghp_ prefix, wrong length, single line → length_corruption.
-        assert_eq!(classify_secret_value("ghp_tooshort", ""), "length_corruption");
+        assert_eq!(
+            classify_secret_value("ghp_tooshort", ""),
+            "length_corruption"
+        );
         // exact classic PAT → ok.
         let classic = "ghp_".to_string() + &"a".repeat(36);
         assert_eq!(classify_secret_value(&classic, ""), "ok");

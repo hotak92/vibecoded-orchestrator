@@ -30,7 +30,8 @@ impl tracing::field::Visit for Event {
         if field.name() == "message" {
             self.message = format!("{value:?}");
         } else {
-            self.fields.push_str(&format!(" {}={value:?}", field.name()));
+            self.fields
+                .push_str(&format!(" {}={value:?}", field.name()));
         }
     }
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
@@ -77,11 +78,17 @@ impl LogCapture {
     pub fn start() -> Self {
         let events: Events = Arc::new(Mutex::new(Vec::new()));
         let guard = tracing::subscriber::set_default(Collector(events.clone()));
-        Self { events, _guard: guard }
+        Self {
+            events,
+            _guard: guard,
+        }
     }
 
     fn map(&self, f: impl Fn(&(String, String)) -> String) -> Vec<String> {
-        self.events.lock().map(|e| e.iter().map(f).collect()).unwrap_or_default()
+        self.events
+            .lock()
+            .map(|e| e.iter().map(f).collect())
+            .unwrap_or_default()
     }
 
     /// Each event's message, then its other fields as ` name=value`.
@@ -110,9 +117,15 @@ mod tests {
     fn a_line_carries_the_message_then_the_fields() {
         let capture = LogCapture::start();
         tracing::error!(step = "build", error = %"exit 1: boom", "install failed for {}", "m");
-        assert_eq!(capture.lines(), vec!["install failed for m step=build error=exit 1: boom"]);
+        assert_eq!(
+            capture.lines(),
+            vec!["install failed for m step=build error=exit 1: boom"]
+        );
         assert_eq!(capture.messages(), vec!["install failed for m"]);
         drop(capture);
-        assert_eq!(capture_tracing(|| tracing::info!(k = 1, "only")), vec!["only"]);
+        assert_eq!(
+            capture_tracing(|| tracing::info!(k = 1, "only")),
+            vec!["only"]
+        );
     }
 }

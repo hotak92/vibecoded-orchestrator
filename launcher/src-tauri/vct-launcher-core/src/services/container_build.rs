@@ -39,7 +39,12 @@ pub struct BuildInputs {
 
 /// `rel` under `root`, refusing an absolute path or any `..` component — a
 /// build input must stay inside the checkout.
-fn checkout_relative(root: &Path, rel: &str, what: &str, module_id: &str) -> Result<PathBuf, String> {
+fn checkout_relative(
+    root: &Path,
+    rel: &str,
+    what: &str,
+    module_id: &str,
+) -> Result<PathBuf, String> {
     let rel_path = Path::new(rel);
     if rel_path.is_absolute()
         || rel_path
@@ -86,7 +91,10 @@ pub fn build_inputs(root: &Path, manifest: &ModuleManifest) -> Result<BuildInput
             dockerfile.display()
         ));
     }
-    Ok(BuildInputs { context_dir, dockerfile })
+    Ok(BuildInputs {
+        context_dir,
+        dockerfile,
+    })
 }
 
 /// The `VARIANT` build argument for a GPU mode — the same three-way split
@@ -173,7 +181,13 @@ pub async fn container_build(
         "[container_build] {} build failed",
         runtime
     );
-    Err(format!("{} build of {} failed (exit {}): {}", runtime, image_ref, code, tail.trim()))
+    Err(format!(
+        "{} build of {} failed (exit {}): {}",
+        runtime,
+        image_ref,
+        code,
+        tail.trim()
+    ))
 }
 
 /// True iff `image_ref` exists in the local image store. Never raises: an
@@ -224,7 +238,12 @@ pub async fn ensure_bundled_image(
         return Ok((String::new(), EnsureImageOutcome::Present));
     }
     let root = crate::services::install_root::resolve_current_exe_without_db()
-        .map_err(|e| format!("module {}: cannot locate the orchestrator checkout: {}", manifest.id, e))?
+        .map_err(|e| {
+            format!(
+                "module {}: cannot locate the orchestrator checkout: {}",
+                manifest.id, e
+            )
+        })?
         .path;
     ensure_bundled_image_in(&root, manifest, gpu_mode, runtime).await
 }
@@ -306,7 +325,9 @@ mod tests {
 
     fn checkout_with() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
-        let df = root.path().join("claude_mcp_servers/rl_reranker/Dockerfile");
+        let df = root
+            .path()
+            .join("claude_mcp_servers/rl_reranker/Dockerfile");
         std::fs::create_dir_all(df.parent().unwrap()).unwrap();
         std::fs::write(&df, "FROM scratch\n").unwrap();
         root
@@ -346,10 +367,14 @@ mod tests {
     async fn a_present_image_is_not_rebuilt() {
         let root = checkout_with();
         let bin = fake_runtime(root.path(), true);
-        let (image, outcome) =
-            ensure_bundled_image_in(root.path(), &manifest(), Some(GpuMode::Cpu), bin.to_str().unwrap())
-                .await
-                .unwrap();
+        let (image, outcome) = ensure_bundled_image_in(
+            root.path(),
+            &manifest(),
+            Some(GpuMode::Cpu),
+            bin.to_str().unwrap(),
+        )
+        .await
+        .unwrap();
         assert_eq!(outcome, EnsureImageOutcome::Present);
         assert_eq!(image, "localhost/vco-rl-reranker:0.3.0-cpu");
         // No build ran: the state file still holds only "present".
@@ -363,10 +388,14 @@ mod tests {
     async fn a_missing_image_is_rebuilt_with_the_installer_build_argv() {
         let root = checkout_with();
         let bin = fake_runtime(root.path(), false);
-        let (image, outcome) =
-            ensure_bundled_image_in(root.path(), &manifest(), Some(GpuMode::Cuda), bin.to_str().unwrap())
-                .await
-                .unwrap();
+        let (image, outcome) = ensure_bundled_image_in(
+            root.path(),
+            &manifest(),
+            Some(GpuMode::Cuda),
+            bin.to_str().unwrap(),
+        )
+        .await
+        .unwrap();
         assert_eq!(outcome, EnsureImageOutcome::Rebuilt);
         // The exact variant tag this start resolves is the one built.
         assert_eq!(image, "localhost/vco-rl-reranker:0.3.0-cuda");
@@ -384,15 +413,21 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let script = root.path().join("failing-engine");
-            std::fs::write(&script, "#!/bin/sh\ncase \"$1\" in build) echo boom >&2; exit 7;; \
-                                    image) exit 1;; *) exit 0;; esac\n")
-                .unwrap();
+            std::fs::write(
+                &script,
+                "#!/bin/sh\ncase \"$1\" in build) echo boom >&2; exit 7;; \
+                                    image) exit 1;; *) exit 0;; esac\n",
+            )
+            .unwrap();
             let mut perms = std::fs::metadata(&script).unwrap().permissions();
             perms.set_mode(0o755);
             std::fs::set_permissions(&script, perms).unwrap();
             let capture = crate::test_logs::LogCapture::start();
             let err = ensure_bundled_image_in(
-                root.path(), &manifest(), Some(GpuMode::Cpu), script.to_str().unwrap(),
+                root.path(),
+                &manifest(),
+                Some(GpuMode::Cpu),
+                script.to_str().unwrap(),
             )
             .await
             .unwrap_err();
@@ -422,7 +457,9 @@ mod tests {
         assert!(err.contains("spawn no-such-engine-v02111 build"), "{err}");
         let lines = capture.lines();
         assert!(
-            lines.iter().any(|l| l.contains("could not start") && l.contains(&err)),
+            lines
+                .iter()
+                .any(|l| l.contains("could not start") && l.contains(&err)),
             "no log line for the unstartable engine: {lines:#?}"
         );
     }

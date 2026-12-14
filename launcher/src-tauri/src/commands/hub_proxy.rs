@@ -239,12 +239,18 @@ mod tests {
     /// without `services::loopback_http`.
     #[tokio::test]
     async fn hub_get_never_goes_through_a_proxy() {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         let app = axum::Router::new().route(
             "/api/v1/apps",
             axum::routing::get(|headers: axum::http::HeaderMap| async move {
-                let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
                 axum::Json(serde_json::json!({ "auth": auth }))
             }),
         );
@@ -264,7 +270,9 @@ mod tests {
         ]);
         std::fs::write(guard.path().join("hub.port"), format!("{port}\n")).unwrap();
         std::fs::write(guard.path().join("hub.token"), "test-token\n").unwrap();
-        let got = hub_get("/apps").await.expect("direct to the hub, not through the proxy");
+        let got = hub_get("/apps")
+            .await
+            .expect("direct to the hub, not through the proxy");
         assert_eq!(got["auth"], "Bearer test-token");
     }
 }

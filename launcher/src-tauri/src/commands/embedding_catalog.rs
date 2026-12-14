@@ -221,8 +221,11 @@ async fn run_discover(
     project_root: Option<PathBuf>,
     install_root: Option<PathBuf>,
 ) -> Result<EmbeddingCatalog, String> {
-    let mut args: Vec<std::ffi::OsString> =
-        vec!["vco_lib.embedding_service".into(), "discover".into(), "--json".into()];
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "vco_lib.embedding_service".into(),
+        "discover".into(),
+        "--json".into(),
+    ];
     if let Some(root) = project_root {
         args.push("--project-root".into());
         args.push(root.into_os_string());
@@ -367,10 +370,8 @@ pub async fn set_default_embedding_models(
             app.clone(),
             "set_default_embedding_models",
             move |db| {
-                crate::commands::project_env_settings::set_text_embedding_and_profile(
-                    db, &model_id,
-                )
-                .map(|_report| ())
+                crate::commands::project_env_settings::set_text_embedding_and_profile(db, &model_id)
+                    .map(|_report| ())
             },
         )
         .await??;
@@ -413,15 +414,20 @@ pub async fn get_default_embedding_models(
 /// ladder) — this command only transports it. Errors surface to the section
 /// verbatim; nothing is guessed.
 #[command]
-pub async fn get_code_embed_model_status(
-    db: State<'_, Db>,
-) -> Result<serde_json::Value, String> {
+pub async fn get_code_embed_model_status(db: State<'_, Db>) -> Result<serde_json::Value, String> {
     let install_root = crate::commands::installer::resolve_install_root_sync(&db);
-    let args: Vec<std::ffi::OsString> =
-        vec!["vco_lib.code_embed_model".into(), "status".into(), "--json".into()];
-    let stdout =
-        run_vco_lib_cli(&args, install_root, CODE_EMBED_STATUS_TIMEOUT_SECS, "code-embed status")
-            .await?;
+    let args: Vec<std::ffi::OsString> = vec![
+        "vco_lib.code_embed_model".into(),
+        "status".into(),
+        "--json".into(),
+    ];
+    let stdout = run_vco_lib_cli(
+        &args,
+        install_root,
+        CODE_EMBED_STATUS_TIMEOUT_SECS,
+        "code-embed status",
+    )
+    .await?;
     parse_last_json_line(&stdout, "code-embed status")
 }
 
@@ -432,15 +438,20 @@ pub async fn get_code_embed_model_status(
 /// answer is computed by `python -m vco_lib.kg_embed_model status` (the ONE
 /// resolver, rung A) — this command only transports it, verbatim.
 #[command]
-pub async fn get_kg_embed_model_status(
-    db: State<'_, Db>,
-) -> Result<serde_json::Value, String> {
+pub async fn get_kg_embed_model_status(db: State<'_, Db>) -> Result<serde_json::Value, String> {
     let install_root = crate::commands::installer::resolve_install_root_sync(&db);
-    let args: Vec<std::ffi::OsString> =
-        vec!["vco_lib.kg_embed_model".into(), "status".into(), "--json".into()];
-    let stdout =
-        run_vco_lib_cli(&args, install_root, CODE_EMBED_STATUS_TIMEOUT_SECS, "kg-embed status")
-            .await?;
+    let args: Vec<std::ffi::OsString> = vec![
+        "vco_lib.kg_embed_model".into(),
+        "status".into(),
+        "--json".into(),
+    ];
+    let stdout = run_vco_lib_cli(
+        &args,
+        install_root,
+        CODE_EMBED_STATUS_TIMEOUT_SECS,
+        "kg-embed status",
+    )
+    .await?;
     parse_last_json_line(&stdout, "kg-embed status")
 }
 
@@ -501,8 +512,11 @@ mod tests {
     /// v0.2.102 W6-I: the KG status transport names ITS command in errors.
     #[test]
     fn kg_embed_status_parse_errors_name_the_kg_command() {
-        let v = parse_last_json_line("{\"target\":\"qwen3-embedding:0.6b\",\"projects\":[]}", "kg-embed status")
-            .expect("parses");
+        let v = parse_last_json_line(
+            "{\"target\":\"qwen3-embedding:0.6b\",\"projects\":[]}",
+            "kg-embed status",
+        )
+        .expect("parses");
         assert_eq!(v["target"], "qwen3-embedding:0.6b");
         let err = parse_last_json_line("", "kg-embed status").unwrap_err();
         assert!(err.contains("kg-embed status"), "{err}");
@@ -567,8 +581,7 @@ mod tests {
             "current_code_slot": null,
             "errors": []
         });
-        let catalog: EmbeddingCatalog =
-            serde_json::from_value(raw).expect("deserialize");
+        let catalog: EmbeddingCatalog = serde_json::from_value(raw).expect("deserialize");
         assert_eq!(catalog.text_models.len(), 1);
         assert_eq!(catalog.text_models[0].id, "qwen3-embedding:0.6b");
         assert!(catalog.text_models[0].available_now);
@@ -678,11 +691,9 @@ mod tests {
 
     #[test]
     fn model_kind_deserializes_from_lowercase_strings() {
-        let text: ModelKind =
-            serde_json::from_str("\"text\"").expect("text variant");
+        let text: ModelKind = serde_json::from_str("\"text\"").expect("text variant");
         assert_eq!(text, ModelKind::Text);
-        let code: ModelKind =
-            serde_json::from_str("\"code\"").expect("code variant");
+        let code: ModelKind = serde_json::from_str("\"code\"").expect("code variant");
         assert_eq!(code, ModelKind::Code);
         // Uppercase / titlecase rejected — this guards against the JS
         // side accidentally passing "Text" / "Code" / "TEXT".

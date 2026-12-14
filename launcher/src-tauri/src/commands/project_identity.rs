@@ -110,10 +110,7 @@ pub async fn get_project_identity(
 /// Inner helper without Tauri State. Used by the Tauri command and by
 /// `update_project_identity` (which calls back into the identity read at
 /// the end of its own flow).
-pub fn get_project_identity_with_db(
-    db: &Db,
-    project_id: &str,
-) -> Result<ProjectIdentity, String> {
+pub fn get_project_identity_with_db(db: &Db, project_id: &str) -> Result<ProjectIdentity, String> {
     let row = db
         .get_project(project_id)?
         .ok_or_else(|| format!("project {} not found", project_id))?;
@@ -154,8 +151,7 @@ pub fn get_project_identity_with_db(
         .flatten()
         .map(|b| b.collection_prefix)
         .unwrap_or_else(|| {
-            canonical_class_prefix(&row.name)
-                .unwrap_or_else(|_| sanitize_kg_collection(&row.name))
+            canonical_class_prefix(&row.name).unwrap_or_else(|_| sanitize_kg_collection(&row.name))
         });
 
     // Source-of-truth file:
@@ -293,7 +289,10 @@ pub fn update_project_identity_with_db(
             .ok()
             .and_then(|bindings| bindings.into_iter().find(|b| b.role == "primary"));
 
-        let embedding_dim = existing.as_ref().and_then(|b| b.embedding_dim).unwrap_or(1024);
+        let embedding_dim = existing
+            .as_ref()
+            .and_then(|b| b.embedding_dim)
+            .unwrap_or(1024);
         // v0.2.97: carry an existing value through the rename, never invent
         // one — a binding's Weaviate URL is not read (the machine row is), and
         // the literal this wrote could only drift from it.
@@ -339,23 +338,25 @@ pub fn update_project_identity_with_db(
             ));
         }
 
-        let existing = db
-            .get_project_codegraph_binding(project_id)
-            .ok()
-            .flatten();
+        let existing = db.get_project_codegraph_binding(project_id).ok().flatten();
 
         let embedding_model = existing
             .as_ref()
             .and_then(|b| b.embedding_model.clone())
             .unwrap_or_else(|| "codesage-large-v2".to_string());
-        let embedding_dim = existing.as_ref().and_then(|b| b.embedding_dim).unwrap_or(2048);
+        let embedding_dim = existing
+            .as_ref()
+            .and_then(|b| b.embedding_dim)
+            .unwrap_or(2048);
 
         if let Err(e) = db.set_project_codegraph_binding(
             project_id,
             new_cg,
             Some(&embedding_model),
             Some(embedding_dim),
-            existing.as_ref().and_then(|b| b.last_analyzed_commit.as_deref()),
+            existing
+                .as_ref()
+                .and_then(|b| b.last_analyzed_commit.as_deref()),
             existing.as_ref().and_then(|b| b.last_analyzed_at),
             existing.as_ref().map(|b| b.enabled).unwrap_or(true),
             &existing
@@ -438,7 +439,12 @@ pub async fn redetect_project_identity(
 
     let mut warnings: Vec<String> = Vec::new();
     let orchestrator_root = crate::services::vco_lib_bridge::resolve_orchestrator_root(&db);
-    let disk_env = read_on_disk_env(orchestrator_root.as_deref(), &folder, is_root, &mut warnings);
+    let disk_env = read_on_disk_env(
+        orchestrator_root.as_deref(),
+        &folder,
+        is_root,
+        &mut warnings,
+    );
 
     // Read identity-relevant keys.
     let new_kg = disk_env.get("KG_COLLECTION").cloned();
@@ -616,7 +622,10 @@ pub async fn list_legacy_codegraph_collections(
 ) -> Result<LegacyCodegraphReport, String> {
     let include_untracked = include_untracked_projects.unwrap_or(false);
     let base = resolve_weaviate_url(&db);
-    let client = match vct_launcher_core::services::loopback_http::client_for(&base, std::time::Duration::from_secs(10)) {
+    let client = match vct_launcher_core::services::loopback_http::client_for(
+        &base,
+        std::time::Duration::from_secs(10),
+    ) {
         Ok(c) => c,
         Err(e) => return Err(format!("http client: {}", e)),
     };
@@ -761,8 +770,7 @@ pub async fn list_legacy_codegraph_collections(
         .into_iter()
         .map(|(id, name, binding_prefix)| {
             let prefix = binding_prefix.unwrap_or_else(|| {
-                canonical_class_prefix(&name)
-                    .unwrap_or_else(|_| sanitize_kg_collection(&name))
+                canonical_class_prefix(&name).unwrap_or_else(|_| sanitize_kg_collection(&name))
             });
             (id, name, prefix)
         })
@@ -869,8 +877,7 @@ pub(crate) fn protected_codegraph_prefixes<'a>(
                 out.insert(b.to_string());
             }
         }
-        let derived =
-            canonical_class_prefix(name).unwrap_or_else(|_| sanitize_kg_collection(name));
+        let derived = canonical_class_prefix(name).unwrap_or_else(|_| sanitize_kg_collection(name));
         if !derived.is_empty() {
             out.insert(derived);
         }
@@ -916,11 +923,7 @@ fn build_orphan_groups(
                     // empty matched_* / current_prefix fields. The
                     // advanced page displays these as "no project
                     // currently linked".
-                    (
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                    )
+                    (String::new(), String::new(), String::new())
                 } else {
                     // Default GUI behaviour: hide untracked prefixes.
                     continue;
@@ -1036,7 +1039,10 @@ pub async fn cleanup_legacy_codegraph_collections(
     db: State<'_, Db>,
 ) -> Result<CleanupLegacyReport, String> {
     let base = resolve_weaviate_url(&db);
-    let client = vct_launcher_core::services::loopback_http::client_for(&base, std::time::Duration::from_secs(10))?;
+    let client = vct_launcher_core::services::loopback_http::client_for(
+        &base,
+        std::time::Duration::from_secs(10),
+    )?;
 
     let mut deleted: Vec<String> = Vec::new();
     let mut failed: Vec<CleanupFailure> = Vec::new();
@@ -1179,7 +1185,10 @@ pub async fn cleanup_orphan_codegraph_collections(
     db: State<'_, Db>,
 ) -> Result<CleanupLegacyReport, String> {
     let base = resolve_weaviate_url(&db);
-    let client = vct_launcher_core::services::loopback_http::client_for(&base, std::time::Duration::from_secs(10))?;
+    let client = vct_launcher_core::services::loopback_http::client_for(
+        &base,
+        std::time::Duration::from_secs(10),
+    )?;
 
     let mut deleted: Vec<String> = Vec::new();
     let mut failed: Vec<CleanupFailure> = Vec::new();
@@ -1243,7 +1252,9 @@ pub async fn cleanup_orphan_codegraph_collections(
         // prefix that matches an ACTIVE canonical (never delete a live
         // per-project collection). All three land in `failed`, never deleted.
         if let Some(reason) = orphan_cleanup_refusal_reason(
-            class, &active_canonical_prefixes, LEGACY_CODEGRAPH_PREFIX,
+            class,
+            &active_canonical_prefixes,
+            LEGACY_CODEGRAPH_PREFIX,
         ) {
             failed.push(CleanupFailure {
                 class: class.clone(),
@@ -1339,9 +1350,7 @@ const APP_STATE_KEY_LEGACY_NOTICE_DISMISSED: &str = "legacy_codegraph_notice_dis
 /// least once. UI checks this together with `list_legacy_codegraph_collections`
 /// to suppress the banner on subsequent app starts.
 #[command]
-pub async fn get_legacy_codegraph_notice_dismissed(
-    db: State<'_, Db>,
-) -> Result<bool, String> {
+pub async fn get_legacy_codegraph_notice_dismissed(db: State<'_, Db>) -> Result<bool, String> {
     Ok(db
         .app_state_get_bool(APP_STATE_KEY_LEGACY_NOTICE_DISMISSED)
         .ok()
@@ -1461,7 +1470,8 @@ pub async fn get_code_graph_build_status_for_projects(
                 tracing::warn!(
                     "[vct] get_code_graph_build_status_for_projects: \
                      db lookup failed for {}: {}",
-                    pid, e
+                    pid,
+                    e
                 );
                 out.push(CodeGraphBuildStatusForProject {
                     project_id: pid.clone(),
@@ -1523,8 +1533,7 @@ pub async fn force_recheck_legacy_codegraph(db: State<'_, Db>) -> Result<(), Str
 // unreachable the command returns Ok(empty Vec) and the IdentityTab
 // hides the picker button (no toast, no error).
 
-const ORCHESTRATOR_KG_PICKER_MARKERS: &[&str] =
-    &["title", "node_type", "tags", "typed_links"];
+const ORCHESTRATOR_KG_PICKER_MARKERS: &[&str] = &["title", "node_type", "tags", "typed_links"];
 
 /// Marker name to expected Weaviate dataType[0] for the orchestrator-
 /// shape check. Mirrors the closure in `hub::cli_api`.
@@ -1554,8 +1563,7 @@ fn extract_orchestrator_shaped_classes(schema: &serde_json::Value) -> Vec<String
             Some(a) => a,
             None => continue,
         };
-        let mut by_name: std::collections::HashMap<&str, &str> =
-            std::collections::HashMap::new();
+        let mut by_name: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
         for p in props {
             let pn = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let dt = p
@@ -1584,11 +1592,12 @@ fn extract_orchestrator_shaped_classes(schema: &serde_json::Value) -> Vec<String
 /// to an empty vec on any transport / parse failure — the IdentityTab
 /// hides its picker button on empty.
 #[command]
-pub async fn list_orchestrator_kg_collections(
-    db: State<'_, Db>,
-) -> Result<Vec<String>, String> {
+pub async fn list_orchestrator_kg_collections(db: State<'_, Db>) -> Result<Vec<String>, String> {
     let base = resolve_weaviate_url(&db);
-    let client = match vct_launcher_core::services::loopback_http::client_for(&base, std::time::Duration::from_secs(10)) {
+    let client = match vct_launcher_core::services::loopback_http::client_for(
+        &base,
+        std::time::Duration::from_secs(10),
+    ) {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!("[vct] list_orchestrator_kg_collections http client: {}", e);
@@ -1637,7 +1646,9 @@ pub struct KgPrimarySharedStatus {
 
 /// Pure: the bridge's `ok: true` reply → [`KgPrimarySharedStatus`]. A reply
 /// missing a field is an `Err` (never a silent "not bound").
-pub fn parse_kg_primary_shared_reply(reply: &serde_json::Value) -> Result<KgPrimarySharedStatus, String> {
+pub fn parse_kg_primary_shared_reply(
+    reply: &serde_json::Value,
+) -> Result<KgPrimarySharedStatus, String> {
     serde_json::from_value(reply.clone())
         .map_err(|e| format!("kg primary status: unexpected reply ({}): {}", e, reply))
 }
@@ -1652,12 +1663,13 @@ pub async fn get_kg_primary_shared_status(
     project_id: String,
     db: State<'_, Db>,
 ) -> Result<KgPrimarySharedStatus, String> {
-    let root = crate::services::vco_lib_bridge::resolve_orchestrator_root(db.inner())
-        .ok_or_else(|| {
+    let root = crate::services::vco_lib_bridge::resolve_orchestrator_root(db.inner()).ok_or_else(
+        || {
             "the orchestrator clone could not be located, so the KG binding check \
              (vco_lib.kg_primary_shared) cannot run — check the install"
                 .to_string()
-        })?;
+        },
+    )?;
     tokio::task::spawn_blocking(move || {
         let reply =
             crate::services::vco_lib_bridge::kg_primary_shared_status(&root, &project_id, None)?;
@@ -1685,7 +1697,10 @@ pub fn shared_primary_verdict(
     reply: Result<serde_json::Value, String>,
 ) -> SharedPrimaryCheck {
     match reply {
-        Ok(v) => match v.get("candidate_is_shared").and_then(serde_json::Value::as_bool) {
+        Ok(v) => match v
+            .get("candidate_is_shared")
+            .and_then(serde_json::Value::as_bool)
+        {
             Some(true) => SharedPrimaryCheck::Refused(format!(
                 "'{}' is the SHARED KG collection every project reads; a project's own \
                  primary KG must be a collection of its own (only the orchestrator root \
@@ -1717,7 +1732,11 @@ pub fn check_shared_primary(db: &Db, project_id: &str, candidate: &str) -> Share
     };
     shared_primary_verdict(
         candidate,
-        crate::services::vco_lib_bridge::kg_primary_shared_status(&root, project_id, Some(candidate)),
+        crate::services::vco_lib_bridge::kg_primary_shared_status(
+            &root,
+            project_id,
+            Some(candidate),
+        ),
     )
 }
 
@@ -1780,16 +1799,14 @@ pub fn set_shared_kg_collection_name_with_db(
     .ok();
     let report = crate::commands::projects_v2::refresh_all_projects_env_with_db(db);
     for w in &report.global_warnings {
-        tracing::warn!(
-            "[vct] warning: shared-KG name override refresh-all: {}",
-            w
-        );
+        tracing::warn!("[vct] warning: shared-KG name override refresh-all: {}", w);
     }
     for (proj_name, err) in &report.failed {
         tracing::warn!(
             "[vct] warning: shared-KG name override env refresh failed \
              for {}: {}",
-            proj_name, err
+            proj_name,
+            err
         );
     }
     Ok(report)
@@ -1977,11 +1994,19 @@ mod tests {
                 .collect();
         let offered = projects_needing_reanalysis(&ids, &with_data);
         let names: Vec<&str> = offered.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, vec!["Beta"], "Alpha has data; Old uses the legacy prefix");
+        assert_eq!(
+            names,
+            vec!["Beta"],
+            "Alpha has data; Old uses the legacy prefix"
+        );
 
         let none = std::collections::HashSet::new();
         let offered = projects_needing_reanalysis(&ids, &none);
-        assert_eq!(offered.len(), 2, "with no data anywhere both non-legacy projects need it");
+        assert_eq!(
+            offered.len(),
+            2,
+            "with no data anywhere both non-legacy projects need it"
+        );
     }
 
     /// v0.2.105: the bridge reply maps field-for-field; a reply missing a
@@ -2016,7 +2041,10 @@ mod tests {
             shared_primary_verdict("VibeCodedOrchestrator_KnowledgeGraph", Ok(shared)),
             SharedPrimaryCheck::Refused(m) if m.contains("SHARED KG collection")
         ));
-        assert_eq!(shared_primary_verdict("MyApp_KnowledgeGraph", Ok(own)), SharedPrimaryCheck::Allowed);
+        assert_eq!(
+            shared_primary_verdict("MyApp_KnowledgeGraph", Ok(own)),
+            SharedPrimaryCheck::Allowed
+        );
         assert!(matches!(
             shared_primary_verdict("X", Err("launcher.db could not be read".into())),
             SharedPrimaryCheck::Unchecked(_)
@@ -2035,7 +2063,10 @@ mod tests {
 
     #[test]
     fn orchestrator_root_detected_by_host() {
-        assert!(is_orchestrator_root_row("some-other-slug", "orchestrator_root"));
+        assert!(is_orchestrator_root_row(
+            "some-other-slug",
+            "orchestrator_root"
+        ));
     }
 
     #[test]
@@ -2379,18 +2410,15 @@ mod tests {
         )
         .expect("insert project");
 
-        let report =
-            set_shared_kg_collection_name_with_db(&db, "TeamWide_KnowledgeGraph")
-                .expect("valid name must succeed");
+        let report = set_shared_kg_collection_name_with_db(&db, "TeamWide_KnowledgeGraph")
+            .expect("valid name must succeed");
 
         // Authoritative write landed (soft-fail refresh can never roll
         // it back).
         assert_eq!(
-            db.app_state_get(
-                crate::commands::project_env_settings::APP_STATE_KEY_SHARED_KG_NAME
-            )
-            .unwrap()
-            .as_deref(),
+            db.app_state_get(crate::commands::project_env_settings::APP_STATE_KEY_SHARED_KG_NAME)
+                .unwrap()
+                .as_deref(),
             Some("TeamWide_KnowledgeGraph"),
         );
         // The machine-global refresh iterated every registered project.
@@ -2411,10 +2439,8 @@ mod tests {
             .expect_err("wrong suffix must be rejected");
         assert!(err.contains("_KnowledgeGraph"), "err was: {}", err);
         assert_eq!(
-            db.app_state_get(
-                crate::commands::project_env_settings::APP_STATE_KEY_SHARED_KG_NAME
-            )
-            .unwrap(),
+            db.app_state_get(crate::commands::project_env_settings::APP_STATE_KEY_SHARED_KG_NAME)
+                .unwrap(),
             None,
             "a rejected name must not touch app_state",
         );
@@ -2424,7 +2450,13 @@ mod tests {
 
     #[test]
     fn split_codegraph_class_name_handles_each_suffix() {
-        for suffix in &["CodeModule", "CodeClass", "CodeFunction", "CodeAPI", "CodeInteraction"] {
+        for suffix in &[
+            "CodeModule",
+            "CodeClass",
+            "CodeFunction",
+            "CodeAPI",
+            "CodeInteraction",
+        ] {
             let class = format!("MyProj_{}", suffix);
             let (prefix, got_suffix) = split_codegraph_class_name(&class)
                 .unwrap_or_else(|| panic!("expected Some for {}", class));
@@ -2450,8 +2482,8 @@ mod tests {
         // An underscored-name project's class is "Foo_Bar_CodeFunction". The
         // splitter must return the FULL underscored prefix, not just
         // "Bar" (which would be the wrong split if we used find('_')).
-        let (prefix, suffix) = split_codegraph_class_name("Foo_Bar_CodeFunction")
-            .expect("must split correctly");
+        let (prefix, suffix) =
+            split_codegraph_class_name("Foo_Bar_CodeFunction").expect("must split correctly");
         assert_eq!(prefix, "Foo_Bar");
         assert_eq!(suffix, "CodeFunction");
     }
@@ -2467,29 +2499,45 @@ mod tests {
 
         // The live 136GB collection → REFUSED.
         let r = orphan_cleanup_refusal_reason(
-            "VibeCodedOrchestrator_CodeFunction", &active, "ClaudeOrchestrator",
+            "VibeCodedOrchestrator_CodeFunction",
+            &active,
+            "ClaudeOrchestrator",
         );
         assert!(r.is_some(), "must refuse a live canonical class");
         assert!(r.unwrap().contains("ACTIVE canonical"));
 
         // Another active project's collection → REFUSED.
         assert!(orphan_cleanup_refusal_reason(
-            "OtherProject_CodeModule", &active, "ClaudeOrchestrator",
-        ).is_some());
+            "OtherProject_CodeModule",
+            &active,
+            "ClaudeOrchestrator",
+        )
+        .is_some());
 
         // The 176MB DUPLICATE variant (differs from canonical) → ALLOWED.
-        assert!(orphan_cleanup_refusal_reason(
-            "Vibecoded_orchestrator_CodeFunction", &active, "ClaudeOrchestrator",
-        ).is_none(), "a non-canonical orphan variant must be deletable");
+        assert!(
+            orphan_cleanup_refusal_reason(
+                "Vibecoded_orchestrator_CodeFunction",
+                &active,
+                "ClaudeOrchestrator",
+            )
+            .is_none(),
+            "a non-canonical orphan variant must be deletable"
+        );
 
         // Not a code-graph class → REFUSED.
         assert!(orphan_cleanup_refusal_reason(
-            "Vibecoded_orchestrator_KnowledgeGraph", &active, "ClaudeOrchestrator",
-        ).is_some());
+            "Vibecoded_orchestrator_KnowledgeGraph",
+            &active,
+            "ClaudeOrchestrator",
+        )
+        .is_some());
 
         // The legacy prefix → REFUSED (separate surface).
         let r = orphan_cleanup_refusal_reason(
-            "ClaudeOrchestrator_CodeFunction", &active, "ClaudeOrchestrator",
+            "ClaudeOrchestrator_CodeFunction",
+            &active,
+            "ClaudeOrchestrator",
         );
         assert!(r.is_some());
         assert!(r.unwrap().contains("cleanup_legacy_codegraph_collections"));
@@ -2504,12 +2552,18 @@ mod tests {
         active.insert("Client_A_Private".to_string());
         // Live underscored canonical → REFUSED.
         assert!(orphan_cleanup_refusal_reason(
-            "Client_A_Private_CodeFunction", &active, "ClaudeOrchestrator",
-        ).is_some());
+            "Client_A_Private_CodeFunction",
+            &active,
+            "ClaudeOrchestrator",
+        )
+        .is_some());
         // A DIFFERENT underscored variant (e.g. old-generation casing) → ALLOWED.
         assert!(orphan_cleanup_refusal_reason(
-            "Client_a_private_CodeFunction", &active, "ClaudeOrchestrator",
-        ).is_none());
+            "Client_a_private_CodeFunction",
+            &active,
+            "ClaudeOrchestrator",
+        )
+        .is_none());
     }
 
     // ─── v0.2.75 (C-10): never-flag-live-canonical guard ──────────────────
@@ -2529,9 +2583,15 @@ mod tests {
             ("Fresh", None),
         ]);
         assert!(set.contains("OldName"), "binding prefix must be protected");
-        assert!(set.contains("NewName"), "name-derived prefix must be protected");
+        assert!(
+            set.contains("NewName"),
+            "name-derived prefix must be protected"
+        );
         assert!(set.contains("Steady"));
-        assert!(set.contains("Fresh"), "name-derived covers binding-less projects");
+        assert!(
+            set.contains("Fresh"),
+            "name-derived covers binding-less projects"
+        );
         assert_eq!(set.len(), 4);
     }
 
@@ -2547,22 +2607,23 @@ mod tests {
         let active = protected_codegraph_prefixes(vec![("NewName", Some("OldName"))]);
 
         // The rebuild's NEW-prefix class → REFUSED (was deletable pre-fix).
-        let r = orphan_cleanup_refusal_reason(
-            "NewName_CodeFunction", &active, "ClaudeOrchestrator",
-        );
+        let r =
+            orphan_cleanup_refusal_reason("NewName_CodeFunction", &active, "ClaudeOrchestrator");
         assert!(r.is_some(), "name-derived canonical must be refused");
         assert!(r.unwrap().contains("ACTIVE canonical"));
 
         // The binding-side class → still REFUSED (pre-existing B-B).
-        assert!(orphan_cleanup_refusal_reason(
-            "OldName_CodeModule", &active, "ClaudeOrchestrator",
-        )
-        .is_some());
+        assert!(
+            orphan_cleanup_refusal_reason("OldName_CodeModule", &active, "ClaudeOrchestrator",)
+                .is_some()
+        );
 
         // A genuinely unrelated prefix → ALLOWED (leave-alone case: the
         // guard must not swallow real orphans).
         assert!(orphan_cleanup_refusal_reason(
-            "SinceDeletedProj_CodeFunction", &active, "ClaudeOrchestrator",
+            "SinceDeletedProj_CodeFunction",
+            &active,
+            "ClaudeOrchestrator",
         )
         .is_none());
     }
@@ -2578,27 +2639,16 @@ mod tests {
             suffix: "CodeFunction".to_string(),
             object_count: 42,
         };
-        let mut by_prefix: std::collections::BTreeMap<
-            String,
-            Vec<LegacyCodegraphCollection>,
-        > = std::collections::BTreeMap::new();
+        let mut by_prefix: std::collections::BTreeMap<String, Vec<LegacyCodegraphCollection>> =
+            std::collections::BTreeMap::new();
         // The rebuild's NEW name-derived classes (post-rename, binding still
         // on OldName): MUST be skipped.
-        by_prefix.insert(
-            "NewName".to_string(),
-            vec![entry("NewName_CodeFunction")],
-        );
+        by_prefix.insert("NewName".to_string(), vec![entry("NewName_CodeFunction")]);
         // The binding-side classes: MUST be skipped too.
-        by_prefix.insert(
-            "OldName".to_string(),
-            vec![entry("OldName_CodeFunction")],
-        );
+        by_prefix.insert("OldName".to_string(), vec![entry("OldName_CodeFunction")]);
         // A case-variant duplicate (the real orphan class): MUST be listed
         // and attributed to the project via the normalised-name match.
-        by_prefix.insert(
-            "Newname".to_string(),
-            vec![entry("Newname_CodeFunction")],
-        );
+        by_prefix.insert("Newname".to_string(), vec![entry("Newname_CodeFunction")]);
 
         // Post-rename identity: resolved (binding-first) prefix = OldName.
         let identities = vec![(
@@ -2635,11 +2685,26 @@ mod tests {
         // VCO releases must normalise to the same string.
         let canonical = normalise_prefix_for_match("VibeCodedOrchestrator");
         assert_eq!(canonical, "vibecodedorchestrator");
-        assert_eq!(normalise_prefix_for_match("VibeCoded Orchestrator"), canonical);
-        assert_eq!(normalise_prefix_for_match("vibecoded_orchestrator"), canonical);
-        assert_eq!(normalise_prefix_for_match("VibeCoded_Orchestrator"), canonical);
-        assert_eq!(normalise_prefix_for_match("Vibecodedorchestrator"), canonical);
-        assert_eq!(normalise_prefix_for_match("vibecoded-orchestrator"), canonical);
+        assert_eq!(
+            normalise_prefix_for_match("VibeCoded Orchestrator"),
+            canonical
+        );
+        assert_eq!(
+            normalise_prefix_for_match("vibecoded_orchestrator"),
+            canonical
+        );
+        assert_eq!(
+            normalise_prefix_for_match("VibeCoded_Orchestrator"),
+            canonical
+        );
+        assert_eq!(
+            normalise_prefix_for_match("Vibecodedorchestrator"),
+            canonical
+        );
+        assert_eq!(
+            normalise_prefix_for_match("vibecoded-orchestrator"),
+            canonical
+        );
     }
 
     #[test]

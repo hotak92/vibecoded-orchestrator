@@ -102,10 +102,7 @@ fn strip_line_comments(src: &str) -> String {
         .join("\n")
 }
 
-const BANNED: &[&str] = &[
-    "set_var(\"VCT_STATE_DIR\"",
-    "remove_var(\"VCT_STATE_DIR\")",
-];
+const BANNED: &[&str] = &["set_var(\"VCT_STATE_DIR\"", "remove_var(\"VCT_STATE_DIR\")"];
 
 /// The scan itself, over any directory. Separated from the assertion so the
 /// SAME code can be pointed at a synthetic tree that DOES contain the banned
@@ -241,13 +238,15 @@ fn scan_finds_planted_offenders_in_a_synthetic_tree() {
         "expected exactly the two planted offenders, got: {findings:?}"
     );
     assert!(
-        findings.iter().any(|f| f.contains("offender_remove.rs")
-            && f.contains("remove_var")),
+        findings
+            .iter()
+            .any(|f| f.contains("offender_remove.rs") && f.contains("remove_var")),
         "the top-level `remove_var` offender must be reported: {findings:?}"
     );
     assert!(
-        findings.iter().any(|f| f.contains("offender_set.rs")
-            && f.contains("set_var")),
+        findings
+            .iter()
+            .any(|f| f.contains("offender_set.rs") && f.contains("set_var")),
         "the `set_var` offender in a SUBDIRECTORY must be reported: {findings:?}"
     );
 }

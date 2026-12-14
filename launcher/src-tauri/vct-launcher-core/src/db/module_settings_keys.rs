@@ -94,8 +94,14 @@ mod tests {
     #[test]
     fn canonical_constants_are_stable() {
         assert_eq!(ORCHESTRATOR_CORE_MODULE_ID, "orchestrator-core");
-        assert_eq!(SETTING_KEY_SHARED_KG_WRITE_DISABLED, "shared_kg_write_disabled");
-        assert_eq!(SETTING_KEY_SHARED_KG_READ_DISABLED, "shared_kg_read_disabled");
+        assert_eq!(
+            SETTING_KEY_SHARED_KG_WRITE_DISABLED,
+            "shared_kg_write_disabled"
+        );
+        assert_eq!(
+            SETTING_KEY_SHARED_KG_READ_DISABLED,
+            "shared_kg_read_disabled"
+        );
         assert_eq!(
             SETTING_KEY_SHARED_SECRETS_READ_DISABLED,
             "shared_secrets_read_disabled"

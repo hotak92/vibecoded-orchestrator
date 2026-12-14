@@ -365,7 +365,12 @@ impl StepRunner for RealRunner {
                 String::from_utf8_lossy(&pull.stderr)
             ));
         }
-        Ok(format!("pulled {}/{} into {}", remote, branch, root.display()))
+        Ok(format!(
+            "pulled {}/{} into {}",
+            remote,
+            branch,
+            root.display()
+        ))
     }
 
     fn install(&self, plan: &UpdatePlan) -> Result<String, String> {
@@ -616,11 +621,7 @@ mod tests {
     // pull/install/migrate.
     #[test]
     fn swap_only_plan_skips_pull_install_migrate() {
-        let plan = UpdatePlan::swap_only(
-            1,
-            vec![],
-            Some(PathBuf::from("/x/vct-launcher")),
-        );
+        let plan = UpdatePlan::swap_only(1, vec![], Some(PathBuf::from("/x/vct-launcher")));
         let runner = ScriptedRunner::default();
         let result = run_plan(&plan, &runner);
         assert!(result.ok);
@@ -640,7 +641,10 @@ mod tests {
         let runner = ScriptedRunner::default();
         let result = run_plan(&plan, &runner);
         assert!(!result.ok);
-        assert!(runner.calls.borrow().is_empty(), "no step runs on a refused plan");
+        assert!(
+            runner.calls.borrow().is_empty(),
+            "no step runs on a refused plan"
+        );
     }
 
     // PER-OS SWAP DISPATCH — the load-bearing constraint. On POSIX (the test

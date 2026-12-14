@@ -154,8 +154,7 @@ pub fn running_hub_is_stale(pid: u32, recorded_identity: Option<&str>) -> bool {
         use std::os::unix::fs::MetadataExt;
         if let Ok(our_exe) = std::env::current_exe() {
             let proc_exe = format!("/proc/{}/exe", pid);
-            if let (Ok(run), Ok(ours)) =
-                (std::fs::metadata(&proc_exe), std::fs::metadata(&our_exe))
+            if let (Ok(run), Ok(ours)) = (std::fs::metadata(&proc_exe), std::fs::metadata(&our_exe))
             {
                 return run.dev() != ours.dev() || run.ino() != ours.ino();
             }
@@ -532,8 +531,7 @@ pub fn write_pid_and_identity(pid: u32, identity: &str) -> Result<(), String> {
 
     #[cfg(not(unix))]
     {
-        std::fs::write(&path, body)
-            .map_err(|e| format!("write {}: {}", path.display(), e))?;
+        std::fs::write(&path, body).map_err(|e| format!("write {}: {}", path.display(), e))?;
         // Best-effort owner-only DACL on Windows (defense-in-depth on top
         // of the user-profile default ACL). Shared helper with the token
         // writer so the lockfile and token surfaces can't drift; soft-fails
@@ -603,7 +601,11 @@ mod tests {
             write_pid(12345).expect("write");
             assert_eq!(read_pid(), Some(12345));
             let raw = std::fs::read_to_string(root.join(PID_FILE)).unwrap();
-            assert!(raw.starts_with("12345"), "first token must be pid: {:?}", raw);
+            assert!(
+                raw.starts_with("12345"),
+                "first token must be pid: {:?}",
+                raw
+            );
 
             #[cfg(unix)]
             {
@@ -700,7 +702,11 @@ mod tests {
             // Pre-v0.2.69 lockfile: pid only, no identity line.
             std::fs::write(root.join(PID_FILE), "777\n").unwrap();
             assert_eq!(read_pid(), Some(777));
-            assert_eq!(read_identity(), None, "single-line lockfile has no identity");
+            assert_eq!(
+                read_identity(),
+                None,
+                "single-line lockfile has no identity"
+            );
         });
     }
 
@@ -968,7 +974,10 @@ mod tests {
             // ownership → do nothing).
             std::fs::write(root.join(PID_FILE), "not-a-pid\n").unwrap();
             release_owned().expect("release_owned on corrupt file");
-            assert!(root.join(PID_FILE).exists(), "corrupt lockfile left in place");
+            assert!(
+                root.join(PID_FILE).exists(),
+                "corrupt lockfile left in place"
+            );
             // Absent: still Ok.
             std::fs::remove_file(root.join(PID_FILE)).unwrap();
             release_owned().expect("release_owned on absent file");

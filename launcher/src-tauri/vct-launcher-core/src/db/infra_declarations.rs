@@ -30,7 +30,11 @@ pub const KIND_EXTERNAL_COLLECTION: &str = "external_collection";
 pub const KIND_UNMANAGED_CONTAINER: &str = "unmanaged_container";
 pub const KIND_LOCAL_PORT: &str = "local_port";
 /// Must match the CHECK in migration 049 and `vco_lib.infra_declarations.KINDS`.
-pub const KINDS: [&str; 3] = [KIND_EXTERNAL_COLLECTION, KIND_UNMANAGED_CONTAINER, KIND_LOCAL_PORT];
+pub const KINDS: [&str; 3] = [
+    KIND_EXTERNAL_COLLECTION,
+    KIND_UNMANAGED_CONTAINER,
+    KIND_LOCAL_PORT,
+];
 
 /// One project's declarations, grouped by kind (each list sorted).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -56,7 +60,8 @@ impl InfraDeclarations {
     fn sort(&mut self) {
         self.external_collections.sort();
         self.unmanaged_containers.sort();
-        self.local_ports.sort_by_key(|p| p.parse::<u32>().unwrap_or(u32::MAX));
+        self.local_ports
+            .sort_by_key(|p| p.parse::<u32>().unwrap_or(u32::MAX));
     }
 }
 
@@ -77,7 +82,8 @@ fn is_container_char(c: char) -> bool {
 /// * local_port — decimal digits naming 1..=65535, stored without leading 0s.
 pub fn normalise(kind: &str, value: &str) -> Option<String> {
     // The same ASCII whitespace set the Python side trims (`_TRIM`).
-    let text = value.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c'));
+    let text =
+        value.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c'));
     if text.is_empty() || text.chars().count() > 255 {
         return None;
     }
@@ -123,7 +129,9 @@ impl Db {
             Err(e) => return Err(format!("list infra declarations: {e}")),
         };
         let rows = stmt
-            .query_map(params![project_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .query_map(params![project_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
             .map_err(|e| format!("list infra declarations: {e}"))?;
         for row in rows {
             let (kind, raw) = row.map_err(|e| format!("list infra declarations: {e}"))?;
@@ -151,7 +159,11 @@ impl Db {
         let mut stored: Vec<String> = Vec::new();
         for raw in values {
             let Some(value) = normalise(kind, raw) else {
-                return Err(format!("'{}' is not a valid {} value", raw.trim(), kind.replace('_', " ")));
+                return Err(format!(
+                    "'{}' is not a valid {} value",
+                    raw.trim(),
+                    kind.replace('_', " ")
+                ));
             };
             if !stored.contains(&value) {
                 stored.push(value);
@@ -159,7 +171,9 @@ impl Db {
         }
         let now = chrono::Utc::now().timestamp_millis();
         let mut conn = self.lock_recover();
-        let tx = conn.transaction().map_err(|e| format!("set infra declarations: {e}"))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("set infra declarations: {e}"))?;
         tx.execute(
             "DELETE FROM project_infra_declarations WHERE project_id = ?1 AND kind = ?2",
             params![project_id, kind],
@@ -173,7 +187,8 @@ impl Db {
             )
             .map_err(|e| format!("set infra declarations: {e}"))?;
         }
-        tx.commit().map_err(|e| format!("set infra declarations: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("set infra declarations: {e}"))?;
         let mut out = InfraDeclarations::default();
         for v in stored {
             out.push(kind, v);
@@ -236,17 +251,28 @@ mod tests {
     fn db_with(project_id: &str, name: &str) -> Db {
         let db = Db::open_in_memory().expect("in-memory db");
         let slug = db.generate_unique_slug(name).unwrap();
-        let folder = if cfg!(windows) { format!(r"C:\tmp\{project_id}") } else { format!("/tmp/{project_id}") };
-        db.insert_project(project_id, name, &folder, ProjectHost::Base, &slug).unwrap();
+        let folder = if cfg!(windows) {
+            format!(r"C:\tmp\{project_id}")
+        } else {
+            format!("/tmp/{project_id}")
+        };
+        db.insert_project(project_id, name, &folder, ProjectHost::Base, &slug)
+            .unwrap();
         db
     }
 
     #[test]
     fn normalise_matches_the_python_rule() {
-        assert_eq!(normalise(KIND_EXTERNAL_COLLECTION, " peerRuntime_Memory "), Some("PeerRuntime_Memory".into()));
+        assert_eq!(
+            normalise(KIND_EXTERNAL_COLLECTION, " peerRuntime_Memory "),
+            Some("PeerRuntime_Memory".into())
+        );
         assert_eq!(normalise(KIND_EXTERNAL_COLLECTION, "1Bad"), None);
         assert_eq!(normalise(KIND_EXTERNAL_COLLECTION, "has-dash"), None);
-        assert_eq!(normalise(KIND_UNMANAGED_CONTAINER, "peer-weaviate.1"), Some("peer-weaviate.1".into()));
+        assert_eq!(
+            normalise(KIND_UNMANAGED_CONTAINER, "peer-weaviate.1"),
+            Some("peer-weaviate.1".into())
+        );
         assert_eq!(normalise(KIND_UNMANAGED_CONTAINER, "-lead"), None);
         assert_eq!(normalise(KIND_UNMANAGED_CONTAINER, "a b"), None);
         assert_eq!(normalise(KIND_LOCAL_PORT, "011436"), Some("11436".into()));
@@ -261,15 +287,21 @@ mod tests {
     fn set_replaces_the_kind_and_lists_back_sorted() {
         let db = db_with("p1", "peer-project");
         let stored = db
-            .set_infra_declarations("p1", KIND_LOCAL_PORT, &["11436".into(), "8082".into(), "8082".into()])
+            .set_infra_declarations(
+                "p1",
+                KIND_LOCAL_PORT,
+                &["11436".into(), "8082".into(), "8082".into()],
+            )
             .unwrap();
         assert_eq!(stored, vec!["8082".to_string(), "11436".to_string()]);
-        db.set_infra_declarations("p1", KIND_UNMANAGED_CONTAINER, &["peer-weaviate".into()]).unwrap();
+        db.set_infra_declarations("p1", KIND_UNMANAGED_CONTAINER, &["peer-weaviate".into()])
+            .unwrap();
         let all = db.list_infra_declarations("p1").unwrap();
         assert_eq!(all.local_ports, vec!["8082", "11436"]);
         assert_eq!(all.unmanaged_containers, vec!["peer-weaviate"]);
         // Replacing one kind leaves the others alone; an empty list clears it.
-        db.set_infra_declarations("p1", KIND_LOCAL_PORT, &[]).unwrap();
+        db.set_infra_declarations("p1", KIND_LOCAL_PORT, &[])
+            .unwrap();
         let all = db.list_infra_declarations("p1").unwrap();
         assert!(all.local_ports.is_empty());
         assert_eq!(all.unmanaged_containers, vec!["peer-weaviate"]);
@@ -278,12 +310,22 @@ mod tests {
     #[test]
     fn an_invalid_value_refuses_the_whole_write() {
         let db = db_with("p1", "peer-project");
-        db.set_infra_declarations("p1", KIND_UNMANAGED_CONTAINER, &["keep-me".into()]).unwrap();
+        db.set_infra_declarations("p1", KIND_UNMANAGED_CONTAINER, &["keep-me".into()])
+            .unwrap();
         let err = db
-            .set_infra_declarations("p1", KIND_UNMANAGED_CONTAINER, &["ok".into(), "bad name".into()])
+            .set_infra_declarations(
+                "p1",
+                KIND_UNMANAGED_CONTAINER,
+                &["ok".into(), "bad name".into()],
+            )
             .unwrap_err();
         assert!(err.contains("bad name"), "{err}");
-        assert_eq!(db.list_infra_declarations("p1").unwrap().unmanaged_containers, vec!["keep-me"]);
+        assert_eq!(
+            db.list_infra_declarations("p1")
+                .unwrap()
+                .unmanaged_containers,
+            vec!["keep-me"]
+        );
         assert!(db.set_infra_declarations("p1", "bogus", &[]).is_err());
     }
 
@@ -291,15 +333,27 @@ mod tests {
     fn unmanaged_reasons_name_every_declarer_and_cascade_with_the_project() {
         let db = db_with("p1", "peer-project");
         let slug = db.generate_unique_slug("other").unwrap();
-        db.insert_project("p2", "other", "/tmp/p2", ProjectHost::Base, &slug).unwrap();
-        db.set_infra_declarations("p1", KIND_UNMANAGED_CONTAINER, &["peer-weaviate".into()]).unwrap();
-        db.set_infra_declarations("p2", KIND_UNMANAGED_CONTAINER, &["peer-weaviate".into()]).unwrap();
+        db.insert_project("p2", "other", "/tmp/p2", ProjectHost::Base, &slug)
+            .unwrap();
+        db.set_infra_declarations("p1", KIND_UNMANAGED_CONTAINER, &["peer-weaviate".into()])
+            .unwrap();
+        db.set_infra_declarations("p2", KIND_UNMANAGED_CONTAINER, &["peer-weaviate".into()])
+            .unwrap();
         let reasons = db.unmanaged_container_reasons().unwrap();
         let why = reasons.get("peer-weaviate").unwrap();
-        assert!(why.contains("'peer-project'") && why.contains("'other'"), "{why}");
+        assert!(
+            why.contains("'peer-project'") && why.contains("'other'"),
+            "{why}"
+        );
         db.lock().execute("PRAGMA foreign_keys = ON", []).unwrap();
-        db.lock().execute("DELETE FROM projects WHERE id = 'p1'", []).unwrap();
-        let why = db.unmanaged_container_reasons().unwrap().remove("peer-weaviate").unwrap();
+        db.lock()
+            .execute("DELETE FROM projects WHERE id = 'p1'", [])
+            .unwrap();
+        let why = db
+            .unmanaged_container_reasons()
+            .unwrap()
+            .remove("peer-weaviate")
+            .unwrap();
         assert!(!why.contains("peer-project"), "{why}");
     }
 }

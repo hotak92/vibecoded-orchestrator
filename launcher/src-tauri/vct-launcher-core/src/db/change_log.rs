@@ -76,11 +76,9 @@ impl Db {
     pub fn current_change_seq(&self) -> Result<i64, String> {
         let guard = self.lock();
         let seq: Option<i64> = guard
-            .query_row(
-                "SELECT MAX(seq) FROM change_log",
-                [],
-                |row| row.get::<_, Option<i64>>(0),
-            )
+            .query_row("SELECT MAX(seq) FROM change_log", [], |row| {
+                row.get::<_, Option<i64>>(0)
+            })
             .optional()
             .map_err(|e| format!("read current_change_seq: {}", e))?
             .flatten();

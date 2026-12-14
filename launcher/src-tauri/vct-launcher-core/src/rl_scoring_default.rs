@@ -69,19 +69,33 @@ impl RlScoringDefault {
     /// The answer as it stands today for every profile (no trained model
     /// ships). For tests and callers that inject the default explicitly.
     pub fn not_bundled(profile: &str) -> Self {
-        Self { profile: profile.to_string(), bundled_model: false, default_on: false, error: None }
+        Self {
+            profile: profile.to_string(),
+            bundled_model: false,
+            default_on: false,
+            error: None,
+        }
     }
 
     /// A trained model is bundled for `profile` (injected in tests).
     pub fn bundled(profile: &str) -> Self {
-        Self { profile: profile.to_string(), bundled_model: true, default_on: true, error: None }
+        Self {
+            profile: profile.to_string(),
+            bundled_model: true,
+            default_on: true,
+            error: None,
+        }
     }
 }
 
 /// Parse the CLI's `--json` line. The default is recomputed from
 /// `bundled_model` so a payload can never claim "on" without a model.
 pub fn parse_cli_output(stdout: &str) -> Result<RlScoringDefault, String> {
-    let line = stdout.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let line = stdout
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("");
     let mut parsed: RlScoringDefault = serde_json::from_str(line.trim())
         .map_err(|e| format!("unreadable `vco_lib.rl_scoring_default` output ({e}): {line:?}"))?;
     parsed.default_on = parsed.bundled_model;
@@ -93,7 +107,8 @@ struct Cached {
     at: Instant,
 }
 
-static CACHE: LazyLock<Mutex<HashMap<String, Cached>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static CACHE: LazyLock<Mutex<HashMap<String, Cached>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// One in-flight lock per profile: the first caller on a miss holds it while
 /// Python runs; concurrent callers for the same profile wait on it, then read
@@ -187,7 +202,13 @@ fn resolve_with(profile: &str, probe: impl FnOnce(&str) -> RlScoringDefault) -> 
             );
         }
         if let Ok(mut cache) = CACHE.lock() {
-            cache.insert(key.clone(), Cached { value: value.clone(), at: Instant::now() });
+            cache.insert(
+                key.clone(),
+                Cached {
+                    value: value.clone(),
+                    at: Instant::now(),
+                },
+            );
         }
         value
     })
@@ -223,7 +244,9 @@ async fn rl_scoring_default_async_with(
     let task_key = key.clone();
     match tokio::task::spawn_blocking(move || resolve_with(&task_key, probe)).await {
         Ok(v) => v,
-        Err(e) => RlScoringDefault::unconfirmed(&key, format!("the default probe task failed: {e}")),
+        Err(e) => {
+            RlScoringDefault::unconfirmed(&key, format!("the default probe task failed: {e}"))
+        }
     }
 }
 
@@ -241,10 +264,16 @@ fn query_python(profile: &str, root: Option<&std::path::Path>) -> RlScoringDefau
         );
     };
     let mut cmd = std::process::Command::new(&python).silent();
-    cmd.args(["-m", "vco_lib.rl_scoring_default", "--profile", profile, "--json"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    cmd.args([
+        "-m",
+        "vco_lib.rl_scoring_default",
+        "--profile",
+        profile,
+        "--json",
+    ])
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped());
     if let Some(root) = root {
         cmd.current_dir(root);
     }
@@ -284,7 +313,10 @@ fn query_python(profile: &str, root: Option<&std::path::Path>) -> RlScoringDefau
     if !status.success() {
         return RlScoringDefault::unconfirmed(
             profile,
-            format!("`vco_lib.rl_scoring_default` exited {status}: {}", stderr.trim()),
+            format!(
+                "`vco_lib.rl_scoring_default` exited {status}: {}",
+                stderr.trim()
+            ),
         );
     }
     match parse_cli_output(&stdout) {
@@ -333,11 +365,16 @@ mod tests {
         let threads: Vec<_> = (0..8)
             .map(|_| std::thread::spawn(move || resolve_with(profile, slow_counting_probe)))
             .collect();
-        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
         let from_async = rt.block_on(async {
             let tasks: Vec<_> = (0..4)
                 .map(|_| {
-                    tokio::spawn(rl_scoring_default_async_with(profile.to_string(), slow_counting_probe))
+                    tokio::spawn(rl_scoring_default_async_with(
+                        profile.to_string(),
+                        slow_counting_probe,
+                    ))
                 })
                 .collect();
             let mut out = Vec::new();
@@ -349,8 +386,14 @@ mod tests {
         for t in threads {
             assert_eq!(t.join().unwrap(), RlScoringDefault::bundled(profile));
         }
-        assert!(from_async.iter().all(|v| *v == RlScoringDefault::bundled(profile)));
-        assert_eq!(SINGLE_FLIGHT_SPAWNS.load(Ordering::SeqCst), 1, "one spawn for all callers");
+        assert!(from_async
+            .iter()
+            .all(|v| *v == RlScoringDefault::bundled(profile)));
+        assert_eq!(
+            SINGLE_FLIGHT_SPAWNS.load(Ordering::SeqCst),
+            1,
+            "one spawn for all callers"
+        );
     }
 
     static FAILING_SPAWNS: AtomicUsize = AtomicUsize::new(0);
@@ -380,7 +423,10 @@ mod tests {
     /// task still runs on time while the probe is in flight.
     #[test]
     fn a_slow_probe_does_not_block_other_async_work() {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
         rt.block_on(async {
             let probe = tokio::spawn(rl_scoring_default_async_with(
                 "slow-async-test-profile".to_string(),
@@ -389,7 +435,10 @@ mod tests {
             let t0 = Instant::now();
             tokio::time::sleep(Duration::from_millis(20)).await;
             let other = t0.elapsed();
-            assert!(other < Duration::from_millis(400), "other work stalled for {other:?}");
+            assert!(
+                other < Duration::from_millis(400),
+                "other work stalled for {other:?}"
+            );
             assert!(!probe.await.unwrap().default_on);
         });
     }
@@ -405,8 +454,7 @@ mod tests {
             .build()
             .unwrap();
         rt.block_on(async {
-            let probe =
-                tokio::spawn(async { resolve_with("slow-sync-test-profile", slow_probe) });
+            let probe = tokio::spawn(async { resolve_with("slow-sync-test-profile", slow_probe) });
             // Let the probe task take the only worker first.
             std::thread::sleep(Duration::from_millis(50));
             let t0 = Instant::now();
@@ -416,7 +464,10 @@ mod tests {
             })
             .await
             .unwrap();
-            assert!(other < Duration::from_millis(400), "the worker was pinned for {other:?}");
+            assert!(
+                other < Duration::from_millis(400),
+                "the worker was pinned for {other:?}"
+            );
             assert!(!probe.await.unwrap().default_on);
         });
     }

@@ -530,7 +530,10 @@ mod tests {
 
     #[test]
     fn env_valid_stored_valid_prefers_env() {
-        assert_eq!(resolve_log_level(Some("debug"), Some("error")), Level::DEBUG);
+        assert_eq!(
+            resolve_log_level(Some("debug"), Some("error")),
+            Level::DEBUG
+        );
     }
 
     #[test]
@@ -545,7 +548,10 @@ mod tests {
 
     #[test]
     fn env_invalid_stored_valid_falls_through_to_stored() {
-        assert_eq!(resolve_log_level(Some("verbose"), Some("debug")), Level::DEBUG);
+        assert_eq!(
+            resolve_log_level(Some("verbose"), Some("debug")),
+            Level::DEBUG
+        );
     }
 
     #[test]
@@ -672,7 +678,10 @@ mod tests {
             // And it composes with the pure resolver the way callers use it.
             assert_eq!(resolve_log_level(None, stored.as_deref()), Level::DEBUG);
             // Env still outranks a present stored value.
-            assert_eq!(resolve_log_level(Some("error"), stored.as_deref()), Level::ERROR);
+            assert_eq!(
+                resolve_log_level(Some("error"), stored.as_deref()),
+                Level::ERROR
+            );
         });
     }
 
@@ -780,7 +789,10 @@ mod tests {
                 .lines()
                 .find(|l| l.contains("started — diagnostics:"))
                 .unwrap_or_else(|| panic!("no banner in log:\n{body}"));
-            assert!(banner.contains("INFO"), "banner must be INFO; got:\n{banner}");
+            assert!(
+                banner.contains("INFO"),
+                "banner must be INFO; got:\n{banner}"
+            );
             assert!(
                 !banner.contains("ERROR"),
                 "banner must not be ERROR; got:\n{banner}"

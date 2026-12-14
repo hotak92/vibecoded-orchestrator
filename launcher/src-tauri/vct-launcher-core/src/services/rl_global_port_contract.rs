@@ -22,7 +22,9 @@ use crate::services::container_runtime::{
 };
 
 fn repo_file(rel: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").join(rel)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .join(rel)
 }
 
 fn read(rel: &str) -> String {
@@ -39,7 +41,14 @@ fn shipped_manifest() -> ModuleManifest {
 fn published_port_arg(manifest: &ModuleManifest) -> String {
     let ctx = PlaceholderCtx::new(&manifest.id);
     let args = build_podman_run_args_global(
-        manifest, &ctx, GLOBAL_RL_PORT, "vct-rl-reranker", "img:tag", "podman", None, &[],
+        manifest,
+        &ctx,
+        GLOBAL_RL_PORT,
+        "vct-rl-reranker",
+        "img:tag",
+        "podman",
+        None,
+        &[],
     )
     .expect("global args");
     let at = args.iter().position(|a| a == "-p").expect("a -p flag");
@@ -53,7 +62,11 @@ fn published_port_arg(manifest: &ModuleManifest) -> String {
 fn the_shipped_manifest_publishes_on_the_port_the_hub_reports() {
     let manifest = shipped_manifest();
     let arg = published_port_arg(&manifest);
-    let host_port: u16 = arg.split(':').nth(1).and_then(|p| p.parse().ok()).expect(&arg);
+    let host_port: u16 = arg
+        .split(':')
+        .nth(1)
+        .and_then(|p| p.parse().ok())
+        .expect(&arg);
     assert_eq!(
         host_port, GLOBAL_RL_PORT,
         "the global container is published on {arg}, but the hub tells clients {GLOBAL_RL_PORT}"
@@ -67,7 +80,10 @@ fn the_shipped_manifest_publishes_on_the_port_the_hub_reports() {
         .expect("a health URL");
     let ctx = PlaceholderCtx::new(&manifest.id);
     let resolved = resolve_value(&url, &ctx, &rl_placeholders_global(GLOBAL_RL_PORT));
-    assert_eq!(resolved, format!("http://localhost:{GLOBAL_RL_PORT}/health"));
+    assert_eq!(
+        resolved,
+        format!("http://localhost:{GLOBAL_RL_PORT}/health")
+    );
 }
 
 /// The port the server listens on INSIDE the image (Dockerfile `RL_PORT`,
@@ -79,7 +95,10 @@ fn the_image_listens_on_the_global_rl_port() {
     let port = GLOBAL_RL_PORT.to_string();
     let manifest = shipped_manifest();
     assert_eq!(manifest.runtime.ports.len(), 1);
-    assert_eq!(manifest.runtime.ports[0].container, GLOBAL_RL_PORT, "manifest container port");
+    assert_eq!(
+        manifest.runtime.ports[0].container, GLOBAL_RL_PORT,
+        "manifest container port"
+    );
 
     let dockerfile = read("claude_mcp_servers/rl_reranker/Dockerfile");
     for needle in [
@@ -96,7 +115,10 @@ fn the_image_listens_on_the_global_rl_port() {
         format!("RL_PORT: \"{port}\""),
         format!("http://localhost:{port}/health"),
     ] {
-        assert!(compose.contains(&needle), "compose rl_reranker lacks {needle:?}");
+        assert!(
+            compose.contains(&needle),
+            "compose rl_reranker lacks {needle:?}"
+        );
     }
 
     // v0.2.111: a bare `python -m rl_reranker.rl_server` (no RL_PORT) binds
@@ -117,16 +139,32 @@ fn the_global_spawn_carries_the_active_embedding_profile() {
     let manifest = shipped_manifest();
     let ctx = PlaceholderCtx::new(&manifest.id);
     for profile in ["qwen3", "arctic"] {
-        db.app_state_set(crate::active_embedding::APP_STATE_KEY_ACTIVE_EMBEDDING, profile)
-            .unwrap();
+        db.app_state_set(
+            crate::active_embedding::APP_STATE_KEY_ACTIVE_EMBEDDING,
+            profile,
+        )
+        .unwrap();
         let args = build_podman_run_args_global(
-            &manifest, &ctx, GLOBAL_RL_PORT, "vct-rl-reranker", "img:tag", "podman", None, &[],
+            &manifest,
+            &ctx,
+            GLOBAL_RL_PORT,
+            "vct-rl-reranker",
+            "img:tag",
+            "podman",
+            None,
+            &[],
         )
         .expect("global args");
-        let env: Vec<&str> =
-            args.windows(2).filter(|w| w[0] == "-e").map(|w| w[1].as_str()).collect();
+        let env: Vec<&str> = args
+            .windows(2)
+            .filter(|w| w[0] == "-e")
+            .map(|w| w[1].as_str())
+            .collect();
         let want = format!("ACTIVE_EMBEDDING={profile}");
-        assert!(env.contains(&want.as_str()), "{profile}: no {want} in {env:?}");
+        assert!(
+            env.contains(&want.as_str()),
+            "{profile}: no {want} in {env:?}"
+        );
         assert_eq!(
             resolved_manifest_env_global(&manifest, &ctx)
                 .iter()

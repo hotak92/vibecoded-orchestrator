@@ -366,7 +366,11 @@ async fn supports_no_write_fetch_head() -> bool {
 /// became "exit 1, no stderr". stderr is captured, never shown raw, and git
 /// prints no progress meter to a pipe, so the only cost of dropping it is the
 /// evidence we now keep.
-fn fetch_args(policy: FetchPolicy, refspec: Option<&str>, no_write_fetch_head: bool) -> Vec<String> {
+fn fetch_args(
+    policy: FetchPolicy,
+    refspec: Option<&str>,
+    no_write_fetch_head: bool,
+) -> Vec<String> {
     // v0.2.100 final review (blocker): a smart-HTTP fetch cannot resume, so a
     // TOTAL-time cap kills every attempt on a slow link (a one-release pack is
     // ~30 MB) and the update is never offered. A STALLED transfer is what must
@@ -407,11 +411,17 @@ pub(crate) struct FetchAttemptError {
 
 impl FetchAttemptError {
     fn transient(message: impl Into<String>) -> Self {
-        Self { message: message.into(), transient: true }
+        Self {
+            message: message.into(),
+            transient: true,
+        }
     }
 
     fn deterministic(message: impl Into<String>) -> Self {
-        Self { message: message.into(), transient: false }
+        Self {
+            message: message.into(),
+            transient: false,
+        }
     }
 }
 
@@ -477,7 +487,11 @@ pub(crate) fn fetch_failure_is_transient(killed_by_signal: bool, stderr: &str) -
 /// prints a `From <url>` header and per-ref lines, so "the last line" alone
 /// could be an innocuous ` * [new tag]` row.
 fn fetch_evidence_line(stderr: &str) -> &str {
-    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
     lines
         .iter()
         .rev()
@@ -525,7 +539,11 @@ fn ref_lock_path_from_stderr(repo: &Path, stderr: &str) -> Option<std::path::Pat
                 return Some(path.to_path_buf());
             }
             let from_cwd = repo.join(path);
-            return Some(if from_cwd.exists() { from_cwd } else { git_dir.join(path) });
+            return Some(if from_cwd.exists() {
+                from_cwd
+            } else {
+                git_dir.join(path)
+            });
         }
     }
     let refname = quoted_after(stderr, &low, "cannot lock ref '")?;
@@ -545,7 +563,11 @@ fn git_dir_of(repo: &Path) -> std::path::PathBuf {
     if let Ok(text) = std::fs::read_to_string(&dot_git) {
         if let Some(target) = text.lines().find_map(|l| l.strip_prefix("gitdir:")) {
             let target = Path::new(target.trim());
-            return if target.is_absolute() { target.to_path_buf() } else { repo.join(target) };
+            return if target.is_absolute() {
+                target.to_path_buf()
+            } else {
+                repo.join(target)
+            };
         }
     }
     repo.to_path_buf()
@@ -557,7 +579,11 @@ fn git_dir_of(repo: &Path) -> std::path::PathBuf {
 /// or was killed, and every retry would fail identically (git never removes
 /// another process's lock): reclassify as deterministic and name the file.
 /// A lock that cannot be stat'ed (already gone, unreadable) stays transient.
-fn reclassify_stale_ref_lock(repo: &Path, stderr: &str, err: FetchAttemptError) -> FetchAttemptError {
+fn reclassify_stale_ref_lock(
+    repo: &Path,
+    stderr: &str,
+    err: FetchAttemptError,
+) -> FetchAttemptError {
     if !err.transient {
         return err;
     }
@@ -617,11 +643,19 @@ fn ref_dir_file_conflict(stderr: &str) -> Option<String> {
 /// this repository (it deletes the stale remote-tracking ref that blocks the
 /// renamed branch; local branches are untouched). Any other failure passes
 /// through unchanged.
-fn classify_ref_dir_file_conflict(repo: &Path, stderr: &str, err: FetchAttemptError) -> FetchAttemptError {
+fn classify_ref_dir_file_conflict(
+    repo: &Path,
+    stderr: &str,
+    err: FetchAttemptError,
+) -> FetchAttemptError {
     let Some(remote) = ref_dir_file_conflict(stderr) else {
         return err;
     };
-    let remote = if remote.is_empty() { "<remote>".to_string() } else { remote };
+    let remote = if remote.is_empty() {
+        "<remote>".to_string()
+    } else {
+        remote
+    };
     FetchAttemptError::deterministic(format!(
         "{} — an upstream branch was renamed so that its new name collides with a stale \
          remote-tracking ref in this clone; retrying cannot fix it. Run `git remote prune {}` in \
@@ -644,7 +678,9 @@ async fn run_fetch_attempt(
         .current_dir(repo)
         .output()
         .await
-        .map_err(|e| FetchAttemptError::deterministic(format!("git fetch could not be started: {e}")))?;
+        .map_err(|e| {
+            FetchAttemptError::deterministic(format!("git fetch could not be started: {e}"))
+        })?;
     if out.status.success() {
         return Ok(());
     }
@@ -717,7 +753,10 @@ where
     let deadline = tokio::time::Instant::now() + bound;
     loop {
         match join_or_lead_fetch(&key, &target, caller) {
-            FetchRole::Follow { mut outcome, leader } => {
+            FetchRole::Follow {
+                mut outcome,
+                leader,
+            } => {
                 let waited = tokio::time::timeout_at(deadline, async {
                     outcome
                         .wait_for(|o| o.is_some())
@@ -768,7 +807,8 @@ where
                 };
                 *slot.holder.lock().unwrap_or_else(|p| p.into_inner()) = Some(caller.to_string());
                 let result =
-                    fetch_with_retry(repo, caller, fetch_retry_delays(policy), &mut attempt_fn).await;
+                    fetch_with_retry(repo, caller, fetch_retry_delays(policy), &mut attempt_fn)
+                        .await;
                 *slot.holder.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 drop(guard);
                 leadership.publish(&result);
@@ -825,7 +865,9 @@ const FETCH_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(400);
 /// v0.2.100 (WP-05): only transient failures climb the ladder, and
 /// `#[track_caller]` passes the REAL caller through to the log lines.
 #[track_caller]
-pub(crate) fn fetch_upstream(repo: &Path) -> impl std::future::Future<Output = Result<(), String>> + Send + '_ {
+pub(crate) fn fetch_upstream(
+    repo: &Path,
+) -> impl std::future::Future<Output = Result<(), String>> + Send + '_ {
     serialized_fetch_upstream(repo, FetchPolicy::Persistent, None)
 }
 
@@ -899,7 +941,6 @@ where
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -941,20 +982,29 @@ mod tests {
 
     /// `ExitStatus`'s Display for exit code 1 on this OS.
     fn exit_1_text() -> &'static str {
-        if cfg!(windows) { "exit code: 1" } else { "exit status: 1" }
+        if cfg!(windows) {
+            "exit code: 1"
+        } else {
+            "exit status: 1"
+        }
     }
 
     #[tokio::test]
     async fn fetch_upstream_with_retry_succeeds_first_attempt() {
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_c = calls.clone();
-        let result = fetch_with_retry(&fake_repo("r1"), "test", &FETCH_RETRY_DELAYS_MS, move || {
-            let calls_c = calls_c.clone();
-            async move {
-                calls_c.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            }
-        })
+        let result = fetch_with_retry(
+            &fake_repo("r1"),
+            "test",
+            &FETCH_RETRY_DELAYS_MS,
+            move || {
+                let calls_c = calls_c.clone();
+                async move {
+                    calls_c.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            },
+        )
         .await;
         assert!(result.is_ok(), "should succeed first attempt");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -964,17 +1014,22 @@ mod tests {
     async fn fetch_upstream_with_retry_succeeds_on_third_attempt() {
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_c = calls.clone();
-        let result = fetch_with_retry(&fake_repo("r3"), "test", &FETCH_RETRY_DELAYS_MS, move || {
-            let calls_c = calls_c.clone();
-            async move {
-                let n = calls_c.fetch_add(1, Ordering::SeqCst) + 1;
-                if n < 3 {
-                    Err(transient(&format!("fatal: early EOF {n}")))
-                } else {
-                    Ok(())
+        let result = fetch_with_retry(
+            &fake_repo("r3"),
+            "test",
+            &FETCH_RETRY_DELAYS_MS,
+            move || {
+                let calls_c = calls_c.clone();
+                async move {
+                    let n = calls_c.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n < 3 {
+                        Err(transient(&format!("fatal: early EOF {n}")))
+                    } else {
+                        Ok(())
+                    }
                 }
-            }
-        })
+            },
+        )
         .await;
         assert!(result.is_ok(), "should succeed on third attempt");
         assert_eq!(calls.load(Ordering::SeqCst), 3);
@@ -984,13 +1039,18 @@ mod tests {
     async fn transient_failures_climb_the_whole_ladder_and_report_the_last() {
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_c = calls.clone();
-        let result = fetch_with_retry(&fake_repo("r5"), "test", &FETCH_RETRY_DELAYS_MS, move || {
-            let calls_c = calls_c.clone();
-            async move {
-                let n = calls_c.fetch_add(1, Ordering::SeqCst) + 1;
-                Err(transient(&format!("transient failure {n}")))
-            }
-        })
+        let result = fetch_with_retry(
+            &fake_repo("r5"),
+            "test",
+            &FETCH_RETRY_DELAYS_MS,
+            move || {
+                let calls_c = calls_c.clone();
+                async move {
+                    let n = calls_c.fetch_add(1, Ordering::SeqCst) + 1;
+                    Err(transient(&format!("transient failure {n}")))
+                }
+            },
+        )
         .await;
         // 5 attempts total: 1 immediate + 4 delayed retries.
         assert_eq!(calls.load(Ordering::SeqCst), 5);
@@ -1006,18 +1066,33 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_c = calls.clone();
         let started = std::time::Instant::now();
-        let result = fetch_with_retry(&fake_repo("det"), "test", &FETCH_RETRY_DELAYS_MS, move || {
-            let calls_c = calls_c.clone();
-            async move {
-                calls_c.fetch_add(1, Ordering::SeqCst);
-                Err(describe_failed_fetch(&exit_status(1), ""))
-            }
-        })
+        let result = fetch_with_retry(
+            &fake_repo("det"),
+            "test",
+            &FETCH_RETRY_DELAYS_MS,
+            move || {
+                let calls_c = calls_c.clone();
+                async move {
+                    calls_c.fetch_add(1, Ordering::SeqCst);
+                    Err(describe_failed_fetch(&exit_status(1), ""))
+                }
+            },
+        )
         .await;
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "a refusal must not be retried");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "a refusal must not be retried"
+        );
         let err = result.unwrap_err();
-        assert!(err.contains(exit_1_text()), "the exit status is the evidence, got: {err}");
-        assert!(started.elapsed() < Duration::from_millis(100), "no backoff was slept");
+        assert!(
+            err.contains(exit_1_text()),
+            "the exit status is the evidence, got: {err}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "no backoff was slept"
+        );
     }
 
     /// The classification table behind the retry decision.
@@ -1030,7 +1105,10 @@ mod tests {
             false,
             " ! [rejected]        vX -> vX  (would clobber existing tag)"
         ));
-        assert!(!fetch_failure_is_transient(false, "fatal: couldn't find remote ref nope"));
+        assert!(!fetch_failure_is_transient(
+            false,
+            "fatal: couldn't find remote ref nope"
+        ));
         assert!(!fetch_failure_is_transient(
             false,
             "fatal: Authentication failed for 'https://example.invalid/r.git/'"
@@ -1049,8 +1127,14 @@ mod tests {
             false,
             "error: Unable to create '/r/.git/refs/remotes/vco_upstream/main.lock': File exists."
         ));
-        assert!(fetch_failure_is_transient(false, "The requested URL returned error: 503"));
-        assert!(fetch_failure_is_transient(true, ""), "a signal kill is retried");
+        assert!(fetch_failure_is_transient(
+            false,
+            "The requested URL returned error: 503"
+        ));
+        assert!(
+            fetch_failure_is_transient(true, ""),
+            "a signal kill is retried"
+        );
     }
 
     /// Every failed attempt's message carries the exit status — with stderr
@@ -1058,12 +1142,19 @@ mod tests {
     #[test]
     fn failed_fetch_message_always_carries_the_exit_status() {
         let silent = describe_failed_fetch(&exit_status(1), "");
-        assert_eq!(silent.message, format!("(no stderr; git {})", exit_1_text()));
+        assert_eq!(
+            silent.message,
+            format!("(no stderr; git {})", exit_1_text())
+        );
         let noisy = describe_failed_fetch(
             &exit_status(1),
             "From /tmp/remote\n ! [rejected]  vX -> vX  (would clobber existing tag)\n * [new tag] vY -> vY\n",
         );
-        assert!(noisy.message.contains("would clobber existing tag"), "{}", noisy.message);
+        assert!(
+            noisy.message.contains("would clobber existing tag"),
+            "{}",
+            noisy.message
+        );
         assert!(noisy.message.contains(exit_1_text()), "{}", noisy.message);
     }
 
@@ -1072,13 +1163,23 @@ mod tests {
     /// passed through.
     #[test]
     fn fetch_args_keep_evidence_and_the_forced_tag_refspec() {
-        for policy in [FetchPolicy::Quick, FetchPolicy::Persistent, FetchPolicy::Tags] {
+        for policy in [
+            FetchPolicy::Quick,
+            FetchPolicy::Persistent,
+            FetchPolicy::Tags,
+        ] {
             let args = fetch_args(policy, None, true);
             assert!(!args.iter().any(|a| a == "--quiet"), "{policy:?}: {args:?}");
             // Stall detection precedes the subcommand (git -c … fetch).
             assert_eq!(
                 &args[..5],
-                &["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60", "fetch"]
+                &[
+                    "-c",
+                    "http.lowSpeedLimit=1000",
+                    "-c",
+                    "http.lowSpeedTime=60",
+                    "fetch"
+                ]
             );
             assert!(args.iter().any(|a| a == "--no-write-fetch-head"));
         }
@@ -1091,8 +1192,13 @@ mod tests {
         assert_eq!(
             fetch_args(FetchPolicy::Quick, Some("main"), false),
             vec![
-                "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60",
-                "fetch", "vco_upstream", "main"
+                "-c",
+                "http.lowSpeedLimit=1000",
+                "-c",
+                "http.lowSpeedTime=60",
+                "fetch",
+                "vco_upstream",
+                "main"
             ]
         );
     }
@@ -1100,9 +1206,18 @@ mod tests {
     /// The Tags policy (non-load-bearing tag warming) rides the QUICK ladder.
     #[test]
     fn tag_warming_uses_the_quick_ladder() {
-        assert_eq!(fetch_retry_delays(FetchPolicy::Tags), &QUICK_FETCH_DELAYS_MS[..]);
-        assert_eq!(fetch_retry_delays(FetchPolicy::Quick), &QUICK_FETCH_DELAYS_MS[..]);
-        assert_eq!(fetch_retry_delays(FetchPolicy::Persistent), &FETCH_RETRY_DELAYS_MS[..]);
+        assert_eq!(
+            fetch_retry_delays(FetchPolicy::Tags),
+            &QUICK_FETCH_DELAYS_MS[..]
+        );
+        assert_eq!(
+            fetch_retry_delays(FetchPolicy::Quick),
+            &QUICK_FETCH_DELAYS_MS[..]
+        );
+        assert_eq!(
+            fetch_retry_delays(FetchPolicy::Persistent),
+            &FETCH_RETRY_DELAYS_MS[..]
+        );
     }
 
     /// v0.2.100 final review (blocker): a slow but moving fetch must be able to
@@ -1112,8 +1227,14 @@ mod tests {
     #[test]
     fn a_slow_link_can_finish_a_release_fetch() {
         const PRODUCTION_CEILING_SECS: u64 = 600;
-        assert!(PRODUCTION_CEILING_SECS >= 300, "ceiling must allow a slow pack");
-        assert!(FETCH_LOW_SPEED_TIME_SECS >= 30 && FETCH_LOW_SPEED_TIME_SECS < PRODUCTION_CEILING_SECS as u32);
+        assert!(
+            PRODUCTION_CEILING_SECS >= 300,
+            "ceiling must allow a slow pack"
+        );
+        assert!(
+            FETCH_LOW_SPEED_TIME_SECS >= 30
+                && FETCH_LOW_SPEED_TIME_SECS < PRODUCTION_CEILING_SECS as u32
+        );
         let src = include_str!("upstream_fetch.rs");
         let line = src
             .lines()
@@ -1128,12 +1249,24 @@ mod tests {
     /// D4: parse `git --version` and gate `--no-write-fetch-head` on >=2.29.
     #[test]
     fn git_version_parser_gates_no_write_fetch_head_flag() {
-        assert!(!git_version_supports_no_write_fetch_head("git version 2.28.0"));
-        assert!(!git_version_supports_no_write_fetch_head("git version 2.17.1"));
-        assert!(!git_version_supports_no_write_fetch_head("git version 1.9.5"));
-        assert!(git_version_supports_no_write_fetch_head("git version 2.29.0"));
-        assert!(git_version_supports_no_write_fetch_head("git version 2.43.5"));
-        assert!(git_version_supports_no_write_fetch_head("git version 3.0.0"));
+        assert!(!git_version_supports_no_write_fetch_head(
+            "git version 2.28.0"
+        ));
+        assert!(!git_version_supports_no_write_fetch_head(
+            "git version 2.17.1"
+        ));
+        assert!(!git_version_supports_no_write_fetch_head(
+            "git version 1.9.5"
+        ));
+        assert!(git_version_supports_no_write_fetch_head(
+            "git version 2.29.0"
+        ));
+        assert!(git_version_supports_no_write_fetch_head(
+            "git version 2.43.5"
+        ));
+        assert!(git_version_supports_no_write_fetch_head(
+            "git version 3.0.0"
+        ));
         assert!(git_version_supports_no_write_fetch_head(
             "git version 2.43.5 (Apple Git-154)"
         ));
@@ -1143,7 +1276,9 @@ mod tests {
         assert!(!git_version_supports_no_write_fetch_head("garbage"));
         assert!(!git_version_supports_no_write_fetch_head(""));
         assert!(!git_version_supports_no_write_fetch_head("git version"));
-        assert!(!git_version_supports_no_write_fetch_head("git version x.y.z"));
+        assert!(!git_version_supports_no_write_fetch_head(
+            "git version x.y.z"
+        ));
         assert!(!git_version_supports_no_write_fetch_head("2.29.0"));
     }
 
@@ -1152,13 +1287,20 @@ mod tests {
     async fn quick_policy_retries_a_transient_failure_once() {
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_c = calls.clone();
-        let result = fetch_with_retry(&fake_repo("q2"), "test", &QUICK_FETCH_DELAYS_MS, move || {
-            let calls_c = calls_c.clone();
-            async move {
-                let n = calls_c.fetch_add(1, Ordering::SeqCst) + 1;
-                Err(transient(&format!("fatal: the remote end hung up unexpectedly ({n})")))
-            }
-        })
+        let result = fetch_with_retry(
+            &fake_repo("q2"),
+            "test",
+            &QUICK_FETCH_DELAYS_MS,
+            move || {
+                let calls_c = calls_c.clone();
+                async move {
+                    let n = calls_c.fetch_add(1, Ordering::SeqCst) + 1;
+                    Err(transient(&format!(
+                        "fatal: the remote end hung up unexpectedly ({n})"
+                    )))
+                }
+            },
+        )
         .await;
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert!(result.unwrap_err().contains("(2)"));
@@ -1196,7 +1338,10 @@ mod tests {
             run(FetchTarget::Tags, FetchPolicy::Tags)
         );
         assert!(a.is_ok() && b.is_ok());
-        assert!(!overlap.load(Ordering::SeqCst), "two fetches of one repo overlapped");
+        assert!(
+            !overlap.load(Ordering::SeqCst),
+            "two fetches of one repo overlapped"
+        );
     }
 
     /// v0.2.100 WP-05: callers arriving while a covering fetch is in flight
@@ -1205,8 +1350,15 @@ mod tests {
     /// remote-wide one.
     #[tokio::test]
     async fn concurrent_callers_coalesce_on_the_in_flight_fetch() {
-        for outcome in [Ok(()), Err("fatal: early EOF (git exit status: 128)".to_string())] {
-            let repo = fake_repo(if outcome.is_ok() { "coal-ok" } else { "coal-err" });
+        for outcome in [
+            Ok(()),
+            Err("fatal: early EOF (git exit status: 128)".to_string()),
+        ] {
+            let repo = fake_repo(if outcome.is_ok() {
+                "coal-ok"
+            } else {
+                "coal-err"
+            });
             let calls = Arc::new(AtomicUsize::new(0));
             let run = |target: FetchTarget| {
                 let (calls, repo, outcome) = (calls.clone(), repo.clone(), outcome.clone());
@@ -1228,7 +1380,11 @@ mod tests {
                 run(FetchTarget::Remote),
                 run(FetchTarget::Branch("main".into()))
             );
-            assert_eq!(calls.load(Ordering::SeqCst), 1, "one fetch for three callers");
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "one fetch for three callers"
+            );
             assert_eq!(a, outcome);
             assert_eq!(b, outcome);
             assert_eq!(c, outcome);
@@ -1264,18 +1420,27 @@ mod tests {
         // FAILS with a message instead of hanging the suite.
         let result = tokio::time::timeout(
             bound * 4,
-            coalesced_fetch(&repo, FetchTarget::Remote, FetchPolicy::Quick, "test", move || {
-                let calls_c = calls_c.clone();
-                async move {
-                    calls_c.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                }
-            }),
+            coalesced_fetch(
+                &repo,
+                FetchTarget::Remote,
+                FetchPolicy::Quick,
+                "test",
+                move || {
+                    let calls_c = calls_c.clone();
+                    async move {
+                        calls_c.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    }
+                },
+            ),
         )
         .await
         .unwrap_or_else(|_| {
             *slot.holder.lock().unwrap() = None;
-            panic!("the lock wait is unbounded: still queued after {:?} (bound {bound:?})", bound * 4)
+            panic!(
+                "the lock wait is unbounded: still queued after {:?} (bound {bound:?})",
+                bound * 4
+            )
         });
         let elapsed = started.elapsed();
         let err = result.expect_err("a held slot past the bound is busy");
@@ -1283,7 +1448,10 @@ mod tests {
         assert!(err.contains("the-holder.rs:1"), "names the holder: {err}");
         assert_eq!(calls.load(Ordering::SeqCst), 0, "no attempt ran");
         assert!(elapsed >= bound, "gave up early: {elapsed:?}");
-        assert!(elapsed < bound + Duration::from_secs(2), "waited past the bound: {elapsed:?}");
+        assert!(
+            elapsed < bound + Duration::from_secs(2),
+            "waited past the bound: {elapsed:?}"
+        );
         *slot.holder.lock().unwrap() = None;
     }
 
@@ -1292,18 +1460,26 @@ mod tests {
     #[tokio::test]
     async fn never_resolving_attempt_times_out_and_releases_the_slot() {
         let repo = fake_repo("hang");
-        let hung = coalesced_fetch(&repo, FetchTarget::Remote, FetchPolicy::Quick, "test", || {
-            std::future::pending::<Result<(), FetchAttemptError>>()
-        })
+        let hung = coalesced_fetch(
+            &repo,
+            FetchTarget::Remote,
+            FetchPolicy::Quick,
+            "test",
+            || std::future::pending::<Result<(), FetchAttemptError>>(),
+        )
         .await;
         let msg = hung.expect_err("a hung attempt must time out");
         assert!(msg.contains("timed out"), "got: {msg:?}");
 
         let follow_up = tokio::time::timeout(
             Duration::from_secs(5),
-            coalesced_fetch(&repo, FetchTarget::Remote, FetchPolicy::Quick, "test", || async {
-                Ok(())
-            }),
+            coalesced_fetch(
+                &repo,
+                FetchTarget::Remote,
+                FetchPolicy::Quick,
+                "test",
+                || async { Ok(()) },
+            ),
         )
         .await;
         assert!(
@@ -1333,7 +1509,6 @@ mod tests {
         assert!(result.is_ok());
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
-
 
     /// POSIX fake `git`: a `sh` script in a fresh dir, put first on THIS
     /// thread's lookup PATH by the caller. `body` runs after the invocation
@@ -1393,13 +1568,20 @@ mod tests {
             .iter()
             .filter_map(|l| l.split_whitespace().next()?.parse().ok())
             .collect();
-        assert_eq!(pids.len(), 2, "Quick = two attempts, each spawned: {pids:?}");
+        assert_eq!(
+            pids.len(),
+            2,
+            "Quick = two attempts, each spawned: {pids:?}"
+        );
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         while pids.iter().any(|p| process_running(*p)) && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
         let orphans: Vec<&u32> = pids.iter().filter(|p| process_running(**p)).collect();
-        assert!(orphans.is_empty(), "orphaned git children still running: {orphans:?}");
+        assert!(
+            orphans.is_empty(),
+            "orphaned git children still running: {orphans:?}"
+        );
     }
 
     /// Exit-1 refusal through the REAL fetch path: ONE spawn even on the
@@ -1413,8 +1595,15 @@ mod tests {
             serialized_fetch_upstream(repo.path(), FetchPolicy::Persistent, None)
         });
         let err = fut.await.expect_err("exit 1 is a failure");
-        assert!(err.contains("(no stderr; git exit status: 1)"), "got: {err}");
-        assert_eq!(fake_git_calls(&git).len(), 1, "a refusal must not be retried");
+        assert!(
+            err.contains("(no stderr; git exit status: 1)"),
+            "got: {err}"
+        );
+        assert_eq!(
+            fake_git_calls(&git).len(),
+            1,
+            "a refusal must not be retried"
+        );
     }
 
     /// A transient failure through the REAL fetch path IS retried.
@@ -1431,7 +1620,11 @@ mod tests {
         let err = fut.await.expect_err("still failing");
         assert!(err.contains("Could not resolve host"), "got: {err}");
         assert!(err.contains("exit status: 128"), "got: {err}");
-        assert_eq!(fake_git_calls(&git).len(), 2, "Quick retries a transient failure once");
+        assert_eq!(
+            fake_git_calls(&git).len(),
+            2,
+            "Quick retries a transient failure once"
+        );
     }
 
     /// W4R-03: a temp repo (a `.git` directory — no git is spawned, so this
@@ -1441,7 +1634,12 @@ mod tests {
     /// forward slashes (`C:/Users/…/main.lock`), which is what R18-14 covers.
     fn repo_with_ref_lock(age: Duration) -> (tempfile::TempDir, std::path::PathBuf, String) {
         let repo = tempfile::tempdir().unwrap();
-        let dir = repo.path().join(".git").join("refs").join("remotes").join("vco_upstream");
+        let dir = repo
+            .path()
+            .join(".git")
+            .join("refs")
+            .join("remotes")
+            .join("vco_upstream");
         std::fs::create_dir_all(&dir).unwrap();
         let lock = dir.join("main.lock");
         plant_lock(&lock, age);
@@ -1461,11 +1659,24 @@ mod tests {
     /// Create `lock` with an mtime `age` in the past (std `File::set_modified`:
     /// every OS; the handle is opened for writing, which Windows requires).
     fn plant_lock(lock: &Path, age: Duration) {
-        let f = std::fs::OpenOptions::new().create(true).truncate(true).write(true).open(lock).unwrap();
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(lock)
+            .unwrap();
         f.set_modified(std::time::SystemTime::now() - age).unwrap();
         drop(f);
-        let got = std::fs::metadata(lock).unwrap().modified().unwrap().elapsed().unwrap_or_default();
-        assert!(got + Duration::from_secs(5) >= age, "mtime was not set back: {got:?} < {age:?}");
+        let got = std::fs::metadata(lock)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .elapsed()
+            .unwrap_or_default();
+        assert!(
+            got + Duration::from_secs(5) >= age,
+            "mtime was not set back: {got:?} < {age:?}"
+        );
     }
 
     /// `path` as git prints it in an error on this OS (forward slashes on
@@ -1486,7 +1697,10 @@ mod tests {
     #[tokio::test]
     async fn real_path_stale_ref_lock_is_not_retried_and_named() {
         let (repo, lock, msg) = repo_with_ref_lock(Duration::from_secs(3600));
-        let git = fake_git(&format!("printf '%s\\n' \"{}\" >&2; exit 1", msg.replace('"', "\\\"")));
+        let git = fake_git(&format!(
+            "printf '%s\\n' \"{}\" >&2; exit 1",
+            msg.replace('"', "\\\"")
+        ));
         let fut = vct_launcher_core::paths::with_lookup_path(Some(git.path().as_os_str()), || {
             serialized_fetch_upstream(repo.path(), FetchPolicy::Persistent, None)
         });
@@ -1494,9 +1708,19 @@ mod tests {
             .await
             .expect("a stale lock must not climb the Persistent ladder")
             .expect_err("still failing");
-        assert_eq!(fake_git_calls(&git).len(), 1, "a stale lock must not be retried: {err}");
-        assert!(err.contains(&lock.display().to_string()), "names the lock file: {err}");
-        assert!(err.contains("stale lock") && err.contains("deleted"), "{err}");
+        assert_eq!(
+            fake_git_calls(&git).len(),
+            1,
+            "a stale lock must not be retried: {err}"
+        );
+        assert!(
+            err.contains(&lock.display().to_string()),
+            "names the lock file: {err}"
+        );
+        assert!(
+            err.contains("stale lock") && err.contains("deleted"),
+            "{err}"
+        );
     }
 
     /// R18-10 through the REAL fetch path: git's directory/file ref-conflict
@@ -1508,7 +1732,10 @@ mod tests {
         let msg = "error: cannot lock ref 'refs/remotes/vco_upstream/a/b': 'refs/remotes/vco_upstream/a' exists; \
                    cannot create 'refs/remotes/vco_upstream/a/b'\n \
                    ! [new branch]      a/b        -> vco_upstream/a/b  (unable to update local ref)";
-        let git = fake_git(&format!("printf '%s\\n' \"{}\" >&2; exit 1", msg.replace('"', "\\\"")));
+        let git = fake_git(&format!(
+            "printf '%s\\n' \"{}\" >&2; exit 1",
+            msg.replace('"', "\\\"")
+        ));
         let repo = tempfile::tempdir().unwrap();
         let fut = vct_launcher_core::paths::with_lookup_path(Some(git.path().as_os_str()), || {
             serialized_fetch_upstream(repo.path(), FetchPolicy::Persistent, None)
@@ -1517,7 +1744,11 @@ mod tests {
             .await
             .expect("a D/F ref conflict must not climb the Persistent ladder")
             .expect_err("still failing");
-        assert_eq!(fake_git_calls(&git).len(), 1, "a D/F conflict must not be retried: {err}");
+        assert_eq!(
+            fake_git_calls(&git).len(),
+            1,
+            "a D/F conflict must not be retried: {err}"
+        );
         assert!(err.contains("git remote prune vco_upstream"), "{err}");
     }
 
@@ -1527,12 +1758,19 @@ mod tests {
     #[tokio::test]
     async fn real_path_fresh_ref_lock_is_retried() {
         let (repo, _lock, msg) = repo_with_ref_lock(Duration::ZERO);
-        let git = fake_git(&format!("printf '%s\\n' \"{}\" >&2; exit 1", msg.replace('"', "\\\"")));
+        let git = fake_git(&format!(
+            "printf '%s\\n' \"{}\" >&2; exit 1",
+            msg.replace('"', "\\\"")
+        ));
         let fut = vct_launcher_core::paths::with_lookup_path(Some(git.path().as_os_str()), || {
             serialized_fetch_upstream(repo.path(), FetchPolicy::Quick, None)
         });
         let err = fut.await.expect_err("still failing");
-        assert_eq!(fake_git_calls(&git).len(), 2, "a fresh lock is retried: {err}");
+        assert_eq!(
+            fake_git_calls(&git).len(),
+            2,
+            "a fresh lock is retried: {err}"
+        );
         assert!(!err.contains("stale lock"), "{err}");
     }
 
@@ -1542,17 +1780,31 @@ mod tests {
     #[test]
     fn ref_lock_path_is_resolved_from_either_message_shape() {
         let (repo, lock, msg) = repo_with_ref_lock(Duration::from_secs(3600));
-        assert_eq!(ref_lock_path_from_stderr(repo.path(), &msg), Some(lock.clone()));
-        let bare = "error: cannot lock ref 'refs/remotes/vco_upstream/main': reference already exists";
+        assert_eq!(
+            ref_lock_path_from_stderr(repo.path(), &msg),
+            Some(lock.clone())
+        );
+        let bare =
+            "error: cannot lock ref 'refs/remotes/vco_upstream/main': reference already exists";
         assert_eq!(
             ref_lock_path_from_stderr(repo.path(), bare),
-            Some(repo.path().join(".git").join("refs/remotes/vco_upstream/main.lock"))
+            Some(
+                repo.path()
+                    .join(".git")
+                    .join("refs/remotes/vco_upstream/main.lock")
+            )
         );
         let stale = reclassify_stale_ref_lock(repo.path(), bare, FetchAttemptError::transient("x"));
         assert!(!stale.transient, "the bare form finds the stale lock too");
         let gone = "error: cannot lock ref 'refs/remotes/vco_upstream/nope': x";
-        assert!(reclassify_stale_ref_lock(repo.path(), gone, FetchAttemptError::transient("x")).transient);
-        assert_eq!(ref_lock_path_from_stderr(repo.path(), "fatal: early EOF"), None);
+        assert!(
+            reclassify_stale_ref_lock(repo.path(), gone, FetchAttemptError::transient("x"))
+                .transient
+        );
+        assert_eq!(
+            ref_lock_path_from_stderr(repo.path(), "fatal: early EOF"),
+            None
+        );
     }
 
     /// W4R-03 / R18-14 (every OS): the decision the Persistent ladder acts on,
@@ -1569,13 +1821,25 @@ mod tests {
         };
         let (repo, lock, msg) = repo_with_ref_lock(Duration::from_secs(3600));
         let stale = classify(repo.path(), &msg);
-        assert!(!stale.transient, "a stale lock is deterministic: {}", stale.message);
-        assert!(stale.message.contains(&lock.display().to_string()), "{}", stale.message);
+        assert!(
+            !stale.transient,
+            "a stale lock is deterministic: {}",
+            stale.message
+        );
+        assert!(
+            stale.message.contains(&lock.display().to_string()),
+            "{}",
+            stale.message
+        );
         assert!(stale.message.contains("stale lock"), "{}", stale.message);
 
         let (repo, _lock, msg) = repo_with_ref_lock(Duration::ZERO);
         let fresh = classify(repo.path(), &msg);
-        assert!(fresh.transient, "a fresh lock is a moment's contention: {}", fresh.message);
+        assert!(
+            fresh.transient,
+            "a fresh lock is a moment's contention: {}",
+            fresh.message
+        );
     }
 
     /// R18-14 (every OS): the lock path as git prints it resolves to the file
@@ -1584,10 +1848,18 @@ mod tests {
     #[test]
     fn ref_lock_path_resolves_absolute_relative_and_worktree_forms() {
         let (repo, lock, _msg) = repo_with_ref_lock(Duration::from_secs(3600));
-        let fwd = format!("error: Unable to create '{}': File exists.", lock.display().to_string().replace('\\', "/"));
-        assert_eq!(ref_lock_path_from_stderr(repo.path(), &fwd), Some(lock.clone()), "forward-slash absolute");
+        let fwd = format!(
+            "error: Unable to create '{}': File exists.",
+            lock.display().to_string().replace('\\', "/")
+        );
+        assert_eq!(
+            ref_lock_path_from_stderr(repo.path(), &fwd),
+            Some(lock.clone()),
+            "forward-slash absolute"
+        );
 
-        let rel = "error: Unable to create '.git/refs/remotes/vco_upstream/main.lock': File exists.";
+        let rel =
+            "error: Unable to create '.git/refs/remotes/vco_upstream/main.lock': File exists.";
         let got = ref_lock_path_from_stderr(repo.path(), rel).expect("relative form");
         assert!(got.exists() && got.ends_with("main.lock"), "{got:?}");
 
@@ -1600,11 +1872,23 @@ mod tests {
         plant_lock(&wt_lock, Duration::from_secs(3600));
         let checkout = wt.path().join("checkout");
         std::fs::create_dir_all(&checkout).unwrap();
-        std::fs::write(checkout.join(".git"), format!("gitdir: {}\n", git_printed_path(&gitdir))).unwrap();
-        let bare = "error: cannot lock ref 'refs/remotes/vco_upstream/main': reference already exists";
-        assert_eq!(ref_lock_path_from_stderr(&checkout, bare), Some(gitdir.join("refs/remotes/vco_upstream/main.lock")));
+        std::fs::write(
+            checkout.join(".git"),
+            format!("gitdir: {}\n", git_printed_path(&gitdir)),
+        )
+        .unwrap();
+        let bare =
+            "error: cannot lock ref 'refs/remotes/vco_upstream/main': reference already exists";
+        assert_eq!(
+            ref_lock_path_from_stderr(&checkout, bare),
+            Some(gitdir.join("refs/remotes/vco_upstream/main.lock"))
+        );
         let stale = reclassify_stale_ref_lock(&checkout, bare, FetchAttemptError::transient("x"));
-        assert!(!stale.transient, "the worktree's stale lock is found: {}", stale.message);
+        assert!(
+            !stale.transient,
+            "the worktree's stale lock is found: {}",
+            stale.message
+        );
     }
 
     /// R18-10: git's exact directory/file ref-conflict text (git 2.43,
@@ -1628,13 +1912,29 @@ mod tests {
              'refs/remotes/vco_upstream/a/b': Not a directory\n",
         ];
         for msg in shapes {
-            assert_eq!(ref_dir_file_conflict(msg).as_deref(), Some("vco_upstream"), "{msg}");
+            assert_eq!(
+                ref_dir_file_conflict(msg).as_deref(),
+                Some("vco_upstream"),
+                "{msg}"
+            );
             let err = describe_failed_fetch(&exit_status(1), msg);
             let err = classify_ref_dir_file_conflict(repo.path(), msg, err);
             let err = reclassify_stale_ref_lock(repo.path(), msg, err);
-            assert!(!err.transient, "a D/F ref conflict must not climb the ladder: {}", err.message);
-            assert!(err.message.contains("git remote prune vco_upstream"), "{}", err.message);
-            assert!(err.message.contains(&repo.path().display().to_string()), "{}", err.message);
+            assert!(
+                !err.transient,
+                "a D/F ref conflict must not climb the ladder: {}",
+                err.message
+            );
+            assert!(
+                err.message.contains("git remote prune vco_upstream"),
+                "{}",
+                err.message
+            );
+            assert!(
+                err.message.contains(&repo.path().display().to_string()),
+                "{}",
+                err.message
+            );
         }
     }
 
@@ -1670,12 +1970,13 @@ mod tests {
     async fn real_path_concurrent_callers_spawn_one_git() {
         let git = fake_git("sleep 0.3; exit 0");
         let repo = tempfile::tempdir().unwrap();
-        let (a, b) = vct_launcher_core::paths::with_lookup_path(Some(git.path().as_os_str()), || {
-            (
-                serialized_fetch_upstream(repo.path(), FetchPolicy::Quick, None),
-                serialized_fetch_upstream(repo.path(), FetchPolicy::Quick, Some("main")),
-            )
-        });
+        let (a, b) =
+            vct_launcher_core::paths::with_lookup_path(Some(git.path().as_os_str()), || {
+                (
+                    serialized_fetch_upstream(repo.path(), FetchPolicy::Quick, None),
+                    serialized_fetch_upstream(repo.path(), FetchPolicy::Quick, Some("main")),
+                )
+            });
         let (a, b) = tokio::join!(a, b);
         assert!(a.is_ok() && b.is_ok(), "{a:?} / {b:?}");
         assert_eq!(fake_git_calls(&git).len(), 1, "the second caller coalesced");
@@ -1692,13 +1993,17 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let (fut, call_line) =
             vct_launcher_core::paths::with_lookup_path(Some(git.path().as_os_str()), || {
-                (serialized_fetch_upstream(repo.path(), FetchPolicy::Quick, None), line!())
+                (
+                    serialized_fetch_upstream(repo.path(), FetchPolicy::Quick, None),
+                    line!(),
+                )
             });
         let _ = fut.await;
         let want = format!("git fetch ({}:{call_line})", file!());
         let logs = capture.messages();
         assert!(
-            logs.iter().any(|l| l.contains(&want) && l.contains("attempt 1/2 failed")),
+            logs.iter()
+                .any(|l| l.contains(&want) && l.contains("attempt 1/2 failed")),
             "no log line names the caller {want}: {logs:#?}"
         );
         assert!(

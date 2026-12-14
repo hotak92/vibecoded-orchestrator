@@ -444,9 +444,10 @@ pub(crate) fn converge_mcp_rows(db: &Db) -> TenantOutcome {
         Err(e) => {
             // Invariant 2 at the top level: no project list, no evidence,
             // no writes.
-            outcome
-                .pending
-                .push(format!("could not list projects ({}); nothing converged", e));
+            outcome.pending.push(format!(
+                "could not list projects ({}); nothing converged",
+                e
+            ));
             return outcome;
         }
     };
@@ -491,7 +492,8 @@ pub(crate) fn converge_mcp_rows_for_project(
             tracing::warn!(
                 "[vct] convergence: mcp rows unreadable for {:?} ({}); \
                  skipping — a failed read is not evidence of absence",
-                project_name, e
+                project_name,
+                e
             );
             outcome.skipped_unreadable += 1;
             outcome.pending.push(format!(
@@ -541,7 +543,9 @@ pub(crate) fn converge_mcp_rows_for_project(
                     Err(e) => {
                         tracing::warn!(
                             "[vct] convergence: seed {}/{} failed: {}",
-                            project_id, name, e
+                            project_id,
+                            name,
+                            e
                         );
                         outcome.pending.push(format!(
                             "project {:?}: could not seed MCP row {:?} ({})",
@@ -579,13 +583,17 @@ pub(crate) fn converge_mcp_rows_for_project(
                         tracing::warn!(
                             "[vct] convergence: retired MCP row {:?} for {:?} \
                              (left the default set in {})",
-                            name, project_name, removed_in
+                            name,
+                            project_name,
+                            removed_in
                         );
                     }
                     Err(e) => {
                         tracing::warn!(
                             "[vct] convergence: retire {}/{} failed: {}",
-                            project_id, name, e
+                            project_id,
+                            name,
+                            e
                         );
                         outcome.pending.push(format!(
                             "project {:?}: could not retire deprecated MCP row \
@@ -630,7 +638,8 @@ pub(crate) fn converge_at_boot(db: &Db, repo_root: Option<&Path>) -> Convergence
                         tracing::warn!(
                             "[vct] convergence: detector for tenant {} failed \
                              ({}); reporting nothing this pass",
-                            tenant.id, e
+                            tenant.id,
+                            e
                         );
                     }
                 }
@@ -720,7 +729,9 @@ pub(crate) fn converge_project_after_bundle_update(
     if outcome.seeded > 0 || outcome.retired > 0 {
         tracing::info!(
             "[vct] convergence (post-bundle, {}): seeded {} MCP row(s), retired {}",
-            project_id, outcome.seeded, outcome.retired
+            project_id,
+            outcome.seeded,
+            outcome.retired
         );
     }
     outcome
@@ -752,13 +763,11 @@ fn settle_deferral(root: &Path, report: &ConvergenceReport) {
             condition_id: CID_CONVERGENCE_PENDING,
             title: "Launcher could not converge some project rows to the current defaults",
             detected: &detected,
-            why_deferred:
-                "The convergence pass is fully soft-fail: it never blocks boot and \
+            why_deferred: "The convergence pass is fully soft-fail: it never blocks boot and \
                  never guesses. Every item above is one the launcher declined to \
                  write because a read failed or a write errored — not because the \
                  default was wrong.",
-            command_to_apply:
-                "# Restart the launcher: the pass re-runs at every boot and clears \
+            command_to_apply: "# Restart the launcher: the pass re-runs at every boot and clears \
                  this entry\n# once it completes cleanly. If it persists, the \
                  launcher DB is likely locked or\n# read-only — check \
                  ~/.vct/launcher.db permissions.",
@@ -1039,7 +1048,10 @@ mod tests {
         let db = db_with_project("p1", "Empty Project", td.path());
 
         let first = converge_mcp_rows(&db);
-        assert_eq!(first.seeded, mcp_scan_rules::default_mcp_entry_names().len());
+        assert_eq!(
+            first.seeded,
+            mcp_scan_rules::default_mcp_entry_names().len()
+        );
         assert_eq!(first.retired, 0);
         assert!(first.pending.is_empty());
 
@@ -1086,9 +1098,10 @@ mod tests {
         assert_eq!(first.retired, 1);
 
         let rows = db.list_project_mcp_servers("p1").unwrap();
-        let ollama = rows.iter().find(|r| r.mcp_name == "ollama").expect(
-            "the row MUST still exist — retirement disables + badges, it never deletes",
-        );
+        let ollama = rows
+            .iter()
+            .find(|r| r.mcp_name == "ollama")
+            .expect("the row MUST still exist — retirement disables + badges, it never deletes");
         assert!(!ollama.enabled);
         let badge = &ollama.config[MCP_RETIRED_CONFIG_KEY];
         assert_eq!(badge["removed_in"], "v0.2.11");
@@ -1126,7 +1139,10 @@ mod tests {
 
         let rows = db.list_project_mcp_servers("p1").unwrap();
         let ollama = rows.iter().find(|r| r.mcp_name == "ollama").unwrap();
-        assert!(ollama.enabled, "a user-added row must keep its enabled state");
+        assert!(
+            ollama.enabled,
+            "a user-added row must keep its enabled state"
+        );
         assert!(
             ollama.config.get(MCP_RETIRED_CONFIG_KEY).is_none(),
             "a user-added row must never be badged"
@@ -1155,26 +1171,42 @@ mod tests {
         .unwrap();
         let db = db_with_project("p1", "Re-enabled Project", folder);
         db.register_project_mcp_server(
-            "p1", "ollama", false, "bundled", None, Some(".mcp.json"),
-            Some("ollama"), &serde_json::json!({"command": "ollama"}),
+            "p1",
+            "ollama",
+            false,
+            "bundled",
+            None,
+            Some(".mcp.json"),
+            Some("ollama"),
+            &serde_json::json!({"command": "ollama"}),
         )
         .unwrap();
 
         // 1. The engine retires it (as it would on the boot that upgraded).
         let dep = &deprecated()["ollama"];
-        assert!(db
-            .retire_project_mcp_server(
-                "p1", "ollama", &retired_badge(&dep.removed_in, &dep.reason),
+        assert!(
+            db.retire_project_mcp_server(
+                "p1",
+                "ollama",
+                &retired_badge(&dep.removed_in, &dep.reason),
             )
-            .unwrap());
+            .unwrap()
+        );
 
         // 2. The user deliberately turns it back on.
-        db.set_project_mcp_server_enabled("p1", "ollama", true).unwrap();
+        db.set_project_mcp_server_enabled("p1", "ollama", true)
+            .unwrap();
 
         // 3. A bundle update: populate re-mirrors the disk entry…
         db.register_project_mcp_server(
-            "p1", "ollama", false, "bundled", None, Some(".mcp.json"),
-            Some("ollama"), &serde_json::json!({"command": "ollama"}),
+            "p1",
+            "ollama",
+            false,
+            "bundled",
+            None,
+            Some(".mcp.json"),
+            Some("ollama"),
+            &serde_json::json!({"command": "ollama"}),
         )
         .unwrap();
         let rows = db.list_project_mcp_servers("p1").unwrap();
@@ -1188,8 +1220,7 @@ mod tests {
 
         // 4. …and the engine runs right after it.
         let mut outcome = TenantOutcome::default();
-        converge_mcp_rows_for_project(&db, "p1", "Re-enabled Project", folder,
-                                      &mut outcome);
+        converge_mcp_rows_for_project(&db, "p1", "Re-enabled Project", folder, &mut outcome);
         assert_eq!(outcome.retired, 0, "the row must NOT be retired again");
 
         let rows = db.list_project_mcp_servers("p1").unwrap();
@@ -1212,9 +1243,13 @@ mod tests {
             deprecated(),
             &ProjectAuthoredMcps::authoring(&["weaviate-kg"]),
         );
-        assert!(out.iter().any(|d| matches!(
-            d, McpRowDecision::Retire { name, .. } if name == "ollama"
-        )), "{:?}", out);
+        assert!(
+            out.iter().any(|d| matches!(
+                d, McpRowDecision::Retire { name, .. } if name == "ollama"
+            )),
+            "{:?}",
+            out
+        );
     }
 
     /// MINOR-6, LEAVE-ALONE half. RED pre-fix: `populate_mcp_servers` computes
@@ -1250,10 +1285,14 @@ mod tests {
             deprecated(),
             &ProjectAuthoredMcps::unreadable(),
         );
-        assert!(out.contains(&McpRowDecision::Leave {
-            name: "ollama".into(),
-            why: LeaveReason::ProvenanceUnknown,
-        }), "{:?}", out);
+        assert!(
+            out.contains(&McpRowDecision::Leave {
+                name: "ollama".into(),
+                why: LeaveReason::ProvenanceUnknown,
+            }),
+            "{:?}",
+            out
+        );
     }
 
     /// The disk reader itself: absent files are conclusive evidence of
@@ -1298,15 +1337,19 @@ mod tests {
         let db = db_with_project("p1", "Hand Rolled Project", folder);
         // Exactly what populate writes for this entry today.
         db.register_project_mcp_server(
-            "p1", "ollama", false, "bundled", None, Some(".mcp.json"),
+            "p1",
+            "ollama",
+            false,
+            "bundled",
+            None,
+            Some(".mcp.json"),
             Some("/opt/my-ollama"),
             &serde_json::json!({"command": "/opt/my-ollama"}),
         )
         .unwrap();
 
         let mut outcome = TenantOutcome::default();
-        converge_mcp_rows_for_project(&db, "p1", "Hand Rolled Project", folder,
-                                      &mut outcome);
+        converge_mcp_rows_for_project(&db, "p1", "Hand Rolled Project", folder, &mut outcome);
         assert_eq!(outcome.retired, 0);
         let rows = db.list_project_mcp_servers("p1").unwrap();
         let ollama = rows.iter().find(|r| r.mcp_name == "ollama").unwrap();
@@ -1372,7 +1415,10 @@ mod tests {
 
         // repo_root = None → no deferral channel, no Python spawn in tests.
         let report = converge_at_boot(&db, None);
-        assert_eq!(report.seeded, mcp_scan_rules::default_mcp_entry_names().len());
+        assert_eq!(
+            report.seeded,
+            mcp_scan_rules::default_mcp_entry_names().len()
+        );
         assert!(report.pending.is_empty());
         assert!(!report.is_quiet());
         assert_eq!(
@@ -1412,7 +1458,11 @@ mod tests {
             "Updated Project",
             td.path(),
         );
-        assert!(warnings.is_empty(), "clean run reports nothing: {:?}", warnings);
+        assert!(
+            warnings.is_empty(),
+            "clean run reports nothing: {:?}",
+            warnings
+        );
         assert_eq!(
             db.list_project_mcp_servers("p1").unwrap().len(),
             mcp_scan_rules::default_mcp_entry_names().len()
@@ -1480,7 +1530,9 @@ mod tests {
     #[test]
     fn report_only_detector_findings_become_pending_items() {
         fn drift(_db: &Db) -> Result<Vec<String>, String> {
-            Ok(vec!["module_settings row X is on a superseded default".into()])
+            Ok(vec![
+                "module_settings row X is on a superseded default".into()
+            ])
         }
         let td = tempfile::TempDir::new().unwrap();
         let db = db_with_project("p1", "Detector Project", td.path());

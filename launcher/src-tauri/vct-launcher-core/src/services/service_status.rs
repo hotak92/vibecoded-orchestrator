@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
 use crate::services::service_endpoints::{
-    awaits_choice, hand_to_vco_offered, lifecycle_container, mode_of, render_port, render_url, CoreService,
+    awaits_choice, hand_to_vco_offered, lifecycle_container, mode_of, render_port, render_url,
+    CoreService,
 };
 
 /// One service in the snapshot.
@@ -136,23 +137,43 @@ mod tests {
     /// own row and no row are not. Red if `service_state` stops computing it.
     #[test]
     fn the_hand_over_offer_is_computed_from_the_row() {
-        let mut ours = ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedContainer, "localhost", 8081);
+        let mut ours = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::AdoptedContainer,
+            "localhost",
+            8081,
+        );
         ours.container_name = Some("vco_weaviate".into());
         assert!(service_state(CoreService::Weaviate, Some(ours.clone())).hand_to_vco_offered);
         let wire = serde_json::to_value(service_state(CoreService::Weaviate, Some(ours))).unwrap();
         assert_eq!(wire["hand_to_vco_offered"], true, "the page reads this key");
 
-        let mut foreign = ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedContainer, "localhost", 8081);
+        let mut foreign = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::AdoptedContainer,
+            "localhost",
+            8081,
+        );
         foreign.container_name = Some("their_weaviate".into());
         assert!(!service_state(CoreService::Weaviate, Some(foreign)).hand_to_vco_offered);
-        let url = ServiceEndpointRow::new("local_models", EndpointMode::AdoptedExternal, "gpu.lan", 11434);
+        let url = ServiceEndpointRow::new(
+            "local_models",
+            EndpointMode::AdoptedExternal,
+            "gpu.lan",
+            11434,
+        );
         assert!(!service_state(CoreService::LocalModels, Some(url)).hand_to_vco_offered);
         assert!(!service_state(CoreService::Weaviate, None).hand_to_vco_offered);
     }
 
     #[test]
     fn a_state_carries_the_rows_host_port_and_mode() {
-        let mut row = ServiceEndpointRow::new("local_models", EndpointMode::AdoptedExternal, "gpu.lan", 11434);
+        let mut row = ServiceEndpointRow::new(
+            "local_models",
+            EndpointMode::AdoptedExternal,
+            "gpu.lan",
+            11434,
+        );
         row.confirmed_by_user = true;
         let s = service_state(CoreService::LocalModels, Some(row.clone()));
         assert_eq!(s.url, "http://gpu.lan:11434/v1/models");
@@ -179,22 +200,34 @@ mod tests {
     /// adoption are not.
     #[test]
     fn pending_choice_follows_the_confirmation_pending_row() {
-        let mut w = ServiceEndpointRow::new("weaviate", EndpointMode::VcoManaged, "localhost", 8081);
+        let mut w =
+            ServiceEndpointRow::new("weaviate", EndpointMode::VcoManaged, "localhost", 8081);
         w.grpc_port = Some(50052);
         w.enabled = false;
         assert!(service_state(CoreService::Weaviate, Some(w.clone())).pending_choice);
         w.enabled = true;
         assert!(!service_state(CoreService::Weaviate, Some(w)).pending_choice);
-        let mut c = ServiceEndpointRow::new("code_embed", EndpointMode::VcoManaged, "localhost", 11440);
+        let mut c =
+            ServiceEndpointRow::new("code_embed", EndpointMode::VcoManaged, "localhost", 11440);
         c.enabled = false;
         assert!(!service_state(CoreService::CodeEmbed, Some(c)).pending_choice);
-        let o = ServiceEndpointRow::new("local_models", EndpointMode::AdoptedExternal, "localhost", 11434);
+        let o = ServiceEndpointRow::new(
+            "local_models",
+            EndpointMode::AdoptedExternal,
+            "localhost",
+            11434,
+        );
         assert!(!service_state(CoreService::LocalModels, Some(o)).pending_choice);
     }
 
     #[test]
     fn the_wire_shape_round_trips() {
-        let mut row = ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedContainer, "localhost", 8081);
+        let mut row = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::AdoptedContainer,
+            "localhost",
+            8081,
+        );
         row.grpc_port = Some(50052);
         row.container_name = Some("their_weaviate".into());
         let snap = ServicesRuntimeSnapshot {

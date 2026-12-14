@@ -70,8 +70,8 @@ pub struct ProjectSetupRow {
     pub log_tail: Option<String>,
 }
 
-pub use super::log_tail::LOG_TAIL_MAX_BYTES;
 use super::log_tail::cap_log_tail;
+pub use super::log_tail::LOG_TAIL_MAX_BYTES;
 
 impl Db {
     /// UPSERT the setup row for a project. Used by every transition
@@ -97,18 +97,13 @@ impl Db {
         // clear error rather than a SQLite "constraint failed".
         if !matches!(
             status,
-            status::PENDING
-                | status::RUNNING
-                | status::DONE
-                | status::DEFERRED
-                | status::FAILED
+            status::PENDING | status::RUNNING | status::DONE | status::DEFERRED | status::FAILED
         ) {
             return Err(format!("invalid project-setup status: {}", status));
         }
 
-        let warnings_json: Option<String> = warnings.map(|w| {
-            serde_json::to_string(w).unwrap_or_else(|_| "[]".to_string())
-        });
+        let warnings_json: Option<String> =
+            warnings.map(|w| serde_json::to_string(w).unwrap_or_else(|_| "[]".to_string()));
         let log_tail_capped: Option<String> = log_tail.map(cap_log_tail);
 
         let guard = self.lock();
@@ -143,10 +138,7 @@ impl Db {
         Ok(())
     }
 
-    pub fn get_project_setup(
-        &self,
-        project_id: &str,
-    ) -> Result<Option<ProjectSetupRow>, String> {
+    pub fn get_project_setup(&self, project_id: &str) -> Result<Option<ProjectSetupRow>, String> {
         let guard = self.lock();
         guard
             .query_row(
@@ -328,8 +320,18 @@ mod tests {
     #[test]
     fn upsert_overwrites_on_state_transition() {
         let (db, pid) = fresh_db_with_project();
-        db.upsert_project_setup(&pid, status::PENDING, None, Some(1), None, None, None, None, None)
-            .unwrap();
+        db.upsert_project_setup(
+            &pid,
+            status::PENDING,
+            None,
+            Some(1),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         db.upsert_project_setup(
             &pid,
             status::RUNNING,
@@ -388,8 +390,18 @@ mod tests {
             let folder = fixture_path(&format!("setup-mixed-{}", idx));
             db.insert_project(&id, label, &folder, ProjectHost::Base, &slug)
                 .unwrap();
-            db.upsert_project_setup(&id, st, None, Some(idx as i64), None, None, None, None, None)
-                .unwrap();
+            db.upsert_project_setup(
+                &id,
+                st,
+                None,
+                Some(idx as i64),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
             ids.insert(*label, id);
         }
         (db, ids)
@@ -417,8 +429,8 @@ mod tests {
         db.upsert_project_setup(
             &pid,
             status::PENDING,
-            None,          // phase: none — the heavy phase never started
-            Some(1000),    // started_at
+            None,       // phase: none — the heavy phase never started
+            Some(1000), // started_at
             None,
             None,
             None,
@@ -427,7 +439,10 @@ mod tests {
         )
         .unwrap();
 
-        let row = db.get_project_setup(&pid).unwrap().expect("early claim row");
+        let row = db
+            .get_project_setup(&pid)
+            .unwrap()
+            .expect("early claim row");
         assert_eq!(row.status, "pending");
         assert_eq!(row.phase, None, "no phase should have run before the crash");
         assert_eq!(row.finished_at, None);
@@ -504,13 +519,25 @@ mod tests {
         assert!(row.finished_at.is_some());
 
         // Terminal + pending states left untouched.
-        let pending = db.get_project_setup(ids.get("pending_a").unwrap()).unwrap().unwrap();
+        let pending = db
+            .get_project_setup(ids.get("pending_a").unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(pending.status, "pending");
-        let done = db.get_project_setup(ids.get("done_a").unwrap()).unwrap().unwrap();
+        let done = db
+            .get_project_setup(ids.get("done_a").unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(done.status, "done");
-        let deferred = db.get_project_setup(ids.get("deferred_a").unwrap()).unwrap().unwrap();
+        let deferred = db
+            .get_project_setup(ids.get("deferred_a").unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(deferred.status, "deferred");
-        assert!(db.list_orphaned_running_project_setups().unwrap().is_empty());
+        assert!(db
+            .list_orphaned_running_project_setups()
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -525,8 +552,18 @@ mod tests {
     #[test]
     fn cascade_delete_removes_setup_row() {
         let (db, pid) = fresh_db_with_project();
-        db.upsert_project_setup(&pid, status::PENDING, None, None, None, None, None, None, None)
-            .unwrap();
+        db.upsert_project_setup(
+            &pid,
+            status::PENDING,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         db.delete_project(&pid).unwrap();
         let got = db.get_project_setup(&pid).unwrap();
         assert!(got.is_none(), "row should cascade-delete with project");

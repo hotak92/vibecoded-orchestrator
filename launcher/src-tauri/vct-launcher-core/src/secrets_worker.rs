@@ -116,7 +116,9 @@ pub struct TestSpacingGuard {
 #[cfg(any(test, debug_assertions))]
 impl TestSpacingGuard {
     pub fn new(spacing: std::time::Duration) -> Self {
-        let mut slot = TEST_SPACING_OVERRIDE.lock().unwrap_or_else(|p| p.into_inner());
+        let mut slot = TEST_SPACING_OVERRIDE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let prev = *slot;
         *slot = Some(spacing);
         Self { prev }
@@ -126,7 +128,9 @@ impl TestSpacingGuard {
 #[cfg(any(test, debug_assertions))]
 impl Drop for TestSpacingGuard {
     fn drop(&mut self) {
-        let mut slot = TEST_SPACING_OVERRIDE.lock().unwrap_or_else(|p| p.into_inner());
+        let mut slot = TEST_SPACING_OVERRIDE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         *slot = self.prev;
     }
 }
@@ -278,7 +282,9 @@ pub(crate) mod cross_process_pace {
         explicit_pin: Option<PathBuf>,
         baton: Option<PathBuf>,
     ) -> PathBuf {
-        explicit_pin.or(baton).unwrap_or_else(production_pace_file_path)
+        explicit_pin
+            .or(baton)
+            .unwrap_or_else(production_pace_file_path)
     }
 
     /// THE production pace/lock file: `<vct_root>/keyring.pace`, i.e.
@@ -368,8 +374,7 @@ pub(crate) mod cross_process_pace {
     /// rule forbids deadlines on WORK of unpredictable length. This bounds a
     /// WAIT FOR A LOCK, where the fallback (proceed unpaced) is a documented,
     /// correctness-preserving degrade.
-    const PACE_LOCK_ACQUIRE_DEADLINE: std::time::Duration =
-        std::time::Duration::from_secs(30);
+    const PACE_LOCK_ACQUIRE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
     /// Poll interval while waiting for the contended pace lock. `LOCK_NB` never
     /// parks, so we sleep between attempts instead of busy-spinning. The
@@ -377,8 +382,7 @@ pub(crate) mod cross_process_pace {
     /// contended holder keeps the lock ≥ `MIN_CALL_SPACING` (150ms), so a 25ms
     /// granularity adds no measurable latency while costing ≤1200 wakeups
     /// across the full 30s deadline.
-    const PACE_LOCK_ACQUIRE_POLL: std::time::Duration =
-        std::time::Duration::from_millis(25);
+    const PACE_LOCK_ACQUIRE_POLL: std::time::Duration = std::time::Duration::from_millis(25);
 
     #[cfg(any(test, debug_assertions))]
     static TEST_PACE_DEADLINE: std::sync::Mutex<Option<std::time::Duration>> =
@@ -499,7 +503,10 @@ pub(crate) mod cross_process_pace {
 
     #[cfg(any(test, debug_assertions))]
     fn test_pace_path_override() -> Option<PathBuf> {
-        TEST_PACE_PATH.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        TEST_PACE_PATH
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// Test-only: pin the pace file path (RAII via [`super::TestPacePathGuard`]).
@@ -544,7 +551,10 @@ pub(crate) mod cross_process_pace {
 
     #[cfg(any(test, debug_assertions))]
     fn test_baton_pace_path() -> Option<PathBuf> {
-        TEST_BATON_PACE_PATH.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        TEST_BATON_PACE_PATH
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// Where the keychain-test baton paces: `<temp_dir>/vct-keychain-test.pace`.
@@ -567,7 +577,9 @@ pub(crate) mod cross_process_pace {
     #[cfg(any(test, debug_assertions))]
     impl TestBatonPaceGuard {
         pub(crate) fn install() -> Self {
-            let mut slot = TEST_BATON_PACE_PATH.lock().unwrap_or_else(|p| p.into_inner());
+            let mut slot = TEST_BATON_PACE_PATH
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             let prev = slot.replace(test_baton_pace_file_path());
             Self { prev }
         }
@@ -576,7 +588,9 @@ pub(crate) mod cross_process_pace {
     #[cfg(any(test, debug_assertions))]
     impl Drop for TestBatonPaceGuard {
         fn drop(&mut self) {
-            let mut slot = TEST_BATON_PACE_PATH.lock().unwrap_or_else(|p| p.into_inner());
+            let mut slot = TEST_BATON_PACE_PATH
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             *slot = self.prev.take();
         }
     }
@@ -586,7 +600,11 @@ pub(crate) mod cross_process_pace {
     #[cfg(any(test, debug_assertions))]
     pub(crate) fn read_pace_timestamp_for_test() -> Option<u128> {
         let path = pace_file_path();
-        std::fs::read_to_string(path).ok()?.trim().parse::<u128>().ok()
+        std::fs::read_to_string(path)
+            .ok()?
+            .trim()
+            .parse::<u128>()
+            .ok()
     }
 
     /// RAII holder of the exclusive cross-process file lock. Dropping releases
@@ -849,8 +867,7 @@ pub(crate) fn with_cross_process_pace<T>(op: impl FnOnce() -> T) -> T {
 /// included), and the stuck threshold for a Background op. A healthy Secret
 /// Service answers in milliseconds and the pacing + backoff worst case is
 /// ~1.45s, so 10s leaves ample headroom.
-pub(crate) const KEYCHAIN_OP_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_secs(10);
+pub(crate) const KEYCHAIN_OP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Stuck threshold for an op that may legitimately wait on a human at an
 /// unlock prompt (Interactive set/get/delete, the canary probe). Exceeds the
@@ -920,7 +937,8 @@ struct QueuedJob {
     stuck_after: std::time::Duration,
 }
 
-type RunningSlot = std::sync::Arc<std::sync::Mutex<Option<(std::time::Instant, std::time::Duration)>>>;
+type RunningSlot =
+    std::sync::Arc<std::sync::Mutex<Option<(std::time::Instant, std::time::Duration)>>>;
 
 /// The live worker. `running` is `Some((start, stuck_after))` while a job
 /// executes; `abandoned` is set when a submission gives up on it.
@@ -969,7 +987,9 @@ fn spawn_keychain_worker() -> Option<WorkerHandle> {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .retain(|s| s.lock().unwrap_or_else(|p| p.into_inner()).is_some());
-                tracing::info!("[vct-secrets] the abandoned keychain worker's op returned; it exited");
+                tracing::info!(
+                    "[vct-secrets] the abandoned keychain worker's op returned; it exited"
+                );
             }
         });
     match spawned {
@@ -1121,7 +1141,6 @@ where
     }
 }
 
-
 #[cfg(any(test, debug_assertions))]
 static TEST_KEYCHAIN_TIMEOUT_OVERRIDE: std::sync::Mutex<Option<std::time::Duration>> =
     std::sync::Mutex::new(None);
@@ -1168,7 +1187,6 @@ impl Drop for TestKeychainTimeoutGuard {
     }
 }
 
-
 // ─── Abandoned-worker retirement (v0.2.102 R2, owner 2026-10-07) ─────────────
 //
 // Pre-R2, ONE outstanding abandoned worker made every later hang answer
@@ -1203,8 +1221,8 @@ static TEST_WORKER_RETIRE_AFTER_OVERRIDE: std::sync::Mutex<Option<std::time::Dur
 
 fn production_worker_retire_after() -> std::time::Duration {
     static LIMIT: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
-    *LIMIT.get_or_init(|| {
-        match std::env::var("VCT_KEYCHAIN_WORKER_RETIRE_AFTER_SECS") {
+    *LIMIT.get_or_init(
+        || match std::env::var("VCT_KEYCHAIN_WORKER_RETIRE_AFTER_SECS") {
             Ok(raw) => match raw.trim().parse::<u64>() {
                 Ok(secs) => std::time::Duration::from_secs(secs.max(1)),
                 Err(_) => {
@@ -1217,8 +1235,8 @@ fn production_worker_retire_after() -> std::time::Duration {
                 }
             },
             Err(_) => std::time::Duration::from_secs(WORKER_RETIRE_AFTER_DEFAULT_SECS),
-        }
-    })
+        },
+    )
 }
 
 #[cfg(any(test, debug_assertions))]
@@ -1289,7 +1307,6 @@ pub fn abandoned_keychain_worker_outstanding() -> bool {
         .is_empty()
 }
 
-
 /// `#[cfg(test)]`, not `any(test, debug_assertions)` (the TestPaceDeadlineGuard
 /// pattern): the only callers are this file's tests, so a plain debug build
 /// would report it dead. The READ side (`TEST_WORKER_RETIRE_AFTER_OVERRIDE` /
@@ -1322,7 +1339,6 @@ impl Drop for TestWorkerRetireAfterGuard {
         *slot = self.prev;
     }
 }
-
 
 // `pub(crate)`: `secrets.rs`'s staying tests (the canary-probe timeout leg
 // and the busy-worker independence leg) reuse `parked_op` /
@@ -1391,7 +1407,11 @@ pub(crate) mod tests {
     fn keychain_timeout_passes_through_fast_op() {
         let _lock = test_serialize::keychain_serialize_lock();
         let out = run_keychain_with_timeout(|| 40 + 2);
-        assert!(matches!(out, Ok(42)), "fast op must pass through: {:?}", out);
+        assert!(
+            matches!(out, Ok(42)),
+            "fast op must pass through: {:?}",
+            out
+        );
     }
 
     /// Blocking test op: parks until `release` fires (models a hung Secret
@@ -1411,8 +1431,7 @@ pub(crate) mod tests {
     /// passes — leaves the global worker clean for the next test.
     pub(crate) fn wait_worker_recovered() {
         for _ in 0..400 {
-            if !abandoned_keychain_worker_outstanding()
-                && run_keychain_with_timeout(|| ()).is_ok()
+            if !abandoned_keychain_worker_outstanding() && run_keychain_with_timeout(|| ()).is_ok()
             {
                 return;
             }
@@ -1557,7 +1576,9 @@ pub(crate) mod tests {
         let start = std::time::Instant::now();
         with_cross_process_pace(|| ());
         let elapsed = start.elapsed();
-        let t2 = guard.pace_timestamp().expect("pace file still has a timestamp");
+        let t2 = guard
+            .pace_timestamp()
+            .expect("pace file still has a timestamp");
 
         assert!(t2 >= t1, "pace timestamps must be monotonic: {t2} >= {t1}");
         assert!(
@@ -1594,7 +1615,11 @@ pub(crate) mod tests {
 
         // A second attempt must NOT warn again (one-shot).
         with_cross_process_pace(|| ());
-        assert_eq!(guard.warn_count(), 1, "the degrade warn is one-shot per latch");
+        assert_eq!(
+            guard.warn_count(),
+            1,
+            "the degrade warn is one-shot per latch"
+        );
     }
 
     // ─── P0: the pace-lock acquire must be BOUNDED ────────────────────────────
@@ -1625,10 +1650,7 @@ pub(crate) mod tests {
     fn hold_flock_for(
         path: std::path::PathBuf,
         hold: std::time::Duration,
-    ) -> (
-        std::thread::JoinHandle<()>,
-        std::sync::mpsc::Receiver<()>,
-    ) {
+    ) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Receiver<()>) {
         use std::os::unix::io::AsRawFd;
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let handle = std::thread::spawn(move || {
@@ -1900,9 +1922,8 @@ pub(crate) mod tests {
         let pace = dir.path().join("keyring.pace");
         let _guard = TestPacePathGuard::new(pace.clone());
         let _sp = TestSpacingGuard::new(std::time::Duration::from_millis(1));
-        let _dl = cross_process_pace::TestPaceDeadlineGuard::new(
-            std::time::Duration::from_millis(150),
-        );
+        let _dl =
+            cross_process_pace::TestPaceDeadlineGuard::new(std::time::Duration::from_millis(150));
 
         // The three outcomes a real keychain op can produce, exercised through
         // the real `retry_with_backoff` (so pacing, classification and the
@@ -1939,11 +1960,7 @@ pub(crate) mod tests {
                     }
                 })
             });
-            (
-                (hit, hit_calls),
-                (miss, miss_calls),
-                (blip, blip_calls),
-            )
+            ((hit, hit_calls), (miss, miss_calls), (blip, blip_calls))
         }
 
         // Column A: lock free → acquired path.
@@ -2078,7 +2095,6 @@ pub(crate) mod tests {
         );
     }
 
-
     /// v0.2.102 R2 (owner 2026-10-07) — SELF-HEAL: an abandoned worker whose
     /// hung op has outlived the retirement limit is written off. Today the
     /// SECOND abandoned hang makes every later op answer `WorkerStuck`
@@ -2138,12 +2154,18 @@ pub(crate) mod tests {
         ));
         std::thread::sleep(std::time::Duration::from_millis(150));
         let third = run_keychain_with_timeout(|| 777);
-        assert!(matches!(third, Ok(777)), "fresh worker serves the new job: {third:?}");
+        assert!(
+            matches!(third, Ok(777)),
+            "fresh worker serves the new job: {third:?}"
+        );
         // The abandoned op FINISHES now, returning 111 into its own dropped
         // channel — nothing may observe it.
         tx1.send(()).unwrap();
         let fourth = run_keychain_with_timeout(|| 888);
-        assert!(matches!(fourth, Ok(888)), "a later job gets ITS OWN result: {fourth:?}");
+        assert!(
+            matches!(fourth, Ok(888)),
+            "a later job gets ITS OWN result: {fourth:?}"
+        );
         tx2.send(()).unwrap();
         wait_worker_recovered();
     }

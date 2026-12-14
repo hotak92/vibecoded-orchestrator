@@ -37,7 +37,10 @@ fn paired_writer_target_paths_are_stable() {
     // `UPDATE_RESUME_SENTINEL_REL` for the sentinel and a literal for
     // the deferral; this test fails when either drifts, prompting an
     // update to deferral_report.py + install.py readers in lockstep.
-    assert_eq!(SENTINEL_REL, ".claude/state/orchestrator-update-resume.json");
+    assert_eq!(
+        SENTINEL_REL,
+        ".claude/state/orchestrator-update-resume.json"
+    );
     assert_eq!(DEFERRAL_REL, ".claude/context/UPDATE_DEFERRED.md");
 }
 

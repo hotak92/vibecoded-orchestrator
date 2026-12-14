@@ -38,7 +38,9 @@ pub fn health_by_module(catalog: &Value) -> BTreeMap<String, ModuleHealthView> {
         return out;
     };
     for entry in entries {
-        let Some(id) = entry.get("id").and_then(Value::as_str) else { continue };
+        let Some(id) = entry.get("id").and_then(Value::as_str) else {
+            continue;
+        };
         let health = entry.get("health").cloned().unwrap_or(Value::Null);
         let project_health: BTreeMap<String, Value> = entry
             .get("project_health")
@@ -48,7 +50,13 @@ pub fn health_by_module(catalog: &Value) -> BTreeMap<String, ModuleHealthView> {
         if health.is_null() && project_health.is_empty() {
             continue;
         }
-        out.insert(id.to_string(), ModuleHealthView { health, project_health });
+        out.insert(
+            id.to_string(),
+            ModuleHealthView {
+                health,
+                project_health,
+            },
+        );
     }
     out
 }
@@ -86,7 +94,10 @@ async fn fetch_snapshot(
     if !resp.status().is_success() {
         return Err(format!("hub returned {}", resp.status().as_u16()));
     }
-    let body: Value = resp.json().await.map_err(|e| format!("parse hub catalog: {e}"))?;
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("parse hub catalog: {e}"))?;
     Ok(health_by_module(&body))
 }
 
@@ -100,7 +111,9 @@ mod tests {
     /// — the bearer token never reaches a proxy.
     #[tokio::test]
     async fn the_snapshot_read_never_goes_through_a_proxy() {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         let app = axum::Router::new().route(
             "/api/v1/modules/catalog",
@@ -120,7 +133,9 @@ mod tests {
             ]);
             snapshot_client().unwrap()
         };
-        let got = fetch_snapshot(&client, port, "test-token").await.expect("direct to the hub");
+        let got = fetch_snapshot(&client, port, "test-token")
+            .await
+            .expect("direct to the hub");
         assert_eq!(got["m"].health, json!({ "state": "up" }));
     }
 
@@ -134,7 +149,10 @@ mod tests {
             { "name": "no id" }
         ]});
         let got = health_by_module(&body);
-        assert_eq!(got.keys().collect::<Vec<_>>(), vec!["vct-hub-api", "vct-rl-reranker"]);
+        assert_eq!(
+            got.keys().collect::<Vec<_>>(),
+            vec!["vct-hub-api", "vct-rl-reranker"]
+        );
         assert_eq!(got["vct-hub-api"].health, json!({ "state": "up" }));
         assert!(got["vct-hub-api"].project_health.is_empty());
         assert_eq!(got["vct-rl-reranker"].project_health["p1"]["state"], "down");

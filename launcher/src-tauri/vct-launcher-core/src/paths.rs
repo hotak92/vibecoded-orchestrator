@@ -66,7 +66,13 @@ pub fn vct_root_dir() -> PathBuf {
 pub fn finetune_sentinel_path(module_id: &str) -> PathBuf {
     let safe: String = module_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     vct_root_dir().join(format!("{}.finetuning", safe))
 }
@@ -202,7 +208,8 @@ pub fn with_lookup_path<T>(path: Option<&std::ffi::OsStr>, f: impl FnOnce() -> T
             INJECTED_LOOKUP_PATH.with(|cell| *cell.borrow_mut() = prior);
         }
     }
-    let prior = INJECTED_LOOKUP_PATH.with(|cell| cell.replace(Some(path.map(|p| p.to_os_string()))));
+    let prior =
+        INJECTED_LOOKUP_PATH.with(|cell| cell.replace(Some(path.map(|p| p.to_os_string()))));
     let _restore = Restore(prior);
     f()
 }
@@ -246,8 +253,7 @@ pub(crate) fn current_injected_lookup_path() -> Option<std::ffi::OsString> {
 /// `../../..` covers the shipped `launcher/dist/<target>/` layout;
 /// `../../../..` covers a cargo dev build at `launcher/src-tauri/target/<profile>/`.
 /// Order is nearest-first: a genuinely adjacent clone still wins.
-pub const ORCHESTRATOR_HOP_SUFFIXES: [&str; 5] =
-    [".", "..", "../..", "../../..", "../../../.."];
+pub const ORCHESTRATOR_HOP_SUFFIXES: [&str; 5] = [".", "..", "../..", "../../..", "../../../.."];
 
 /// Resolve a bundled `.claude/scripts/<bin>` helper via the canonical
 /// four-tier ladder, or `None` if it isn't found anywhere.
@@ -357,17 +363,29 @@ mod tests {
         std::fs::write(dir.path().join("vct-fake-code"), b"#!/bin/sh").unwrap();
         #[cfg(windows)]
         {
-            let none = with_lookup_path(Some(dir.path().as_os_str()), || which_spawnable("vct-fake-code"));
-            assert!(none.is_none(), "an extensionless file is not runnable on Windows");
+            let none = with_lookup_path(Some(dir.path().as_os_str()), || {
+                which_spawnable("vct-fake-code")
+            });
+            assert!(
+                none.is_none(),
+                "an extensionless file is not runnable on Windows"
+            );
             let shim = dir.path().join("vct-fake-code.cmd");
             std::fs::write(&shim, b"@echo off").unwrap();
-            let hit = with_lookup_path(Some(dir.path().as_os_str()), || which_spawnable("vct-fake-code"));
+            let hit = with_lookup_path(Some(dir.path().as_os_str()), || {
+                which_spawnable("vct-fake-code")
+            });
             assert_eq!(hit.as_deref(), Some(shim.as_path()));
         }
         #[cfg(not(windows))]
         {
-            let hit = with_lookup_path(Some(dir.path().as_os_str()), || which_spawnable("vct-fake-code"));
-            assert_eq!(hit.as_deref(), Some(dir.path().join("vct-fake-code").as_path()));
+            let hit = with_lookup_path(Some(dir.path().as_os_str()), || {
+                which_spawnable("vct-fake-code")
+            });
+            assert_eq!(
+                hit.as_deref(),
+                Some(dir.path().join("vct-fake-code").as_path())
+            );
         }
         assert!(with_lookup_path(None, || which_spawnable("vct-fake-code")).is_none());
     }
@@ -463,9 +481,13 @@ mod tests {
         // R31 L-6 parity with `vco_lib.paths.vct_root_dir` (`.strip()`):
         // surrounding whitespace is stripped, and a whitespace-only value
         // means "not set" (home fallback) — never a literal "  " dir.
-        with_env("VCT_STATE_DIR", Some("  /tmp/vct-test-override  \n"), || {
-            assert_eq!(vct_root_dir(), PathBuf::from("/tmp/vct-test-override"));
-        });
+        with_env(
+            "VCT_STATE_DIR",
+            Some("  /tmp/vct-test-override  \n"),
+            || {
+                assert_eq!(vct_root_dir(), PathBuf::from("/tmp/vct-test-override"));
+            },
+        );
         with_env("VCT_STATE_DIR", Some("   "), || {
             let resolved = vct_root_dir();
             assert!(
@@ -585,7 +607,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("vct-fake-git");
         std::fs::write(&fake, b"#!/bin/sh\n").unwrap();
-        let hit = with_lookup_path(Some(dir.path().as_os_str()), || spawn_program("vct-fake-git"));
+        let hit = with_lookup_path(Some(dir.path().as_os_str()), || {
+            spawn_program("vct-fake-git")
+        });
         assert_eq!(PathBuf::from(hit), fake);
         let miss = with_lookup_path(Some(dir.path().as_os_str()), || spawn_program("git"));
         let miss = PathBuf::from(miss);
@@ -594,7 +618,9 @@ mod tests {
         assert!(!PathBuf::from(unset).exists());
         // The injection is per thread: another thread sees the bare name.
         let other = with_lookup_path(Some(dir.path().as_os_str()), || {
-            std::thread::spawn(|| spawn_program("vct-fake-git")).join().unwrap()
+            std::thread::spawn(|| spawn_program("vct-fake-git"))
+                .join()
+                .unwrap()
         });
         assert_eq!(other, std::ffi::OsString::from("vct-fake-git"));
     }

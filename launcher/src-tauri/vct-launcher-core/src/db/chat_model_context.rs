@@ -376,9 +376,8 @@ impl Db {
                 params![row.model_id],
             )
             .map_err(|e| format!("upsert_chat_model_context tombstone: {}", e))?;
-            tx
-                .execute(
-                    "INSERT INTO chat_model_context
+            tx.execute(
+                "INSERT INTO chat_model_context
                         (model_id, vendor, context_window, max_output, window_1m,
                          source, source_note, user_edited, updated_at, text_only)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
@@ -392,20 +391,20 @@ impl Db {
                         source_note    = excluded.source_note,
                         user_edited    = excluded.user_edited,
                         updated_at     = excluded.updated_at",
-                    params![
-                        row.model_id,
-                        row.vendor,
-                        row.context_window,
-                        row.max_output,
-                        i64::from(row.window_1m),
-                        row.source,
-                        row.source_note,
-                        i64::from(row.user_edited),
-                        row.updated_at,
-                        i64::from(row.text_only),
-                    ],
-                )
-                .map_err(|e| format!("upsert_chat_model_context: {}", e))?;
+                params![
+                    row.model_id,
+                    row.vendor,
+                    row.context_window,
+                    row.max_output,
+                    i64::from(row.window_1m),
+                    row.source,
+                    row.source_note,
+                    i64::from(row.user_edited),
+                    row.updated_at,
+                    i64::from(row.text_only),
+                ],
+            )
+            .map_err(|e| format!("upsert_chat_model_context: {}", e))?;
             tx.commit()
                 .map_err(|e| format!("upsert_chat_model_context commit: {}", e))?;
         }
@@ -455,9 +454,7 @@ impl Db {
     pub fn list_chat_model_context_tombstones(&self) -> Result<Vec<String>, String> {
         let guard = self.lock();
         let mut stmt = guard
-            .prepare(
-                "SELECT model_id FROM chat_model_context_tombstone ORDER BY model_id ASC",
-            )
+            .prepare("SELECT model_id FROM chat_model_context_tombstone ORDER BY model_id ASC")
             .map_err(|e| format!("prepare list tombstones: {}", e))?;
         let rows = stmt
             .query_map([], |r| r.get::<_, String>(0))
@@ -1029,23 +1026,38 @@ mod tests {
     fn validation_refuses_impossible_windows_and_blank_identity() {
         let cases: Vec<(ChatModelContextInput, &str)> = vec![
             (
-                ChatModelContextInput { model_id: "  ".into(), ..input("x") },
+                ChatModelContextInput {
+                    model_id: "  ".into(),
+                    ..input("x")
+                },
                 "model id is required",
             ),
             (
-                ChatModelContextInput { vendor: "".into(), ..input("x") },
+                ChatModelContextInput {
+                    vendor: "".into(),
+                    ..input("x")
+                },
                 "vendor is required",
             ),
             (
-                ChatModelContextInput { context_window: 0, ..input("x") },
+                ChatModelContextInput {
+                    context_window: 0,
+                    ..input("x")
+                },
                 "context window",
             ),
             (
-                ChatModelContextInput { context_window: -1, ..input("x") },
+                ChatModelContextInput {
+                    context_window: -1,
+                    ..input("x")
+                },
                 "context window",
             ),
             (
-                ChatModelContextInput { max_output: -1, ..input("x") },
+                ChatModelContextInput {
+                    max_output: -1,
+                    ..input("x")
+                },
                 "max output",
             ),
         ];
@@ -1077,18 +1089,24 @@ mod tests {
     /// 0 to None so nothing downstream publishes it as a count).
     #[test]
     fn zero_max_output_validates_as_unstated_and_negative_does_not() {
-        let unstated = ChatModelContextInput { max_output: 0, ..input("qwen3.8-max") }
-            .validated()
-            .expect("0 = unstated must validate");
+        let unstated = ChatModelContextInput {
+            max_output: 0,
+            ..input("qwen3.8-max")
+        }
+        .validated()
+        .expect("0 = unstated must validate");
         assert_eq!(
             unstated.max_output, 0,
             "the unstated marker survives validation verbatim — never \
              coerced to an invented figure"
         );
 
-        let err = ChatModelContextInput { max_output: -1, ..input("qwen3.8-max") }
-            .validated()
-            .expect_err("a negative max_output must be refused");
+        let err = ChatModelContextInput {
+            max_output: -1,
+            ..input("qwen3.8-max")
+        }
+        .validated()
+        .expect_err("a negative max_output must be refused");
         assert!(err.contains("cannot be negative"), "got: {}", err);
 
         // Leave-alone: a cited positive figure still validates.
@@ -1104,7 +1122,10 @@ mod tests {
         let db = make_db();
         let created = db
             .upsert_chat_model_context(
-                ChatModelContextInput { max_output: 0, ..input("qwen3.8-max") },
+                ChatModelContextInput {
+                    max_output: 0,
+                    ..input("qwen3.8-max")
+                },
                 false,
             )
             .expect("the relaxed CHECK must accept the unstated marker");
@@ -1116,8 +1137,14 @@ mod tests {
                 // about the unstated marker, not the retire pass: a
                 // machine-written seed-absent row would (correctly, v0.2.101)
                 // be retired here and shrink the listing below.
-                ChatModelContextInput { max_output: 0, ..input("qwen3.8-max") },
-                ChatModelContextInput { max_output: 0, ..input("deepseek-v4-pro") },
+                ChatModelContextInput {
+                    max_output: 0,
+                    ..input("qwen3.8-max")
+                },
+                ChatModelContextInput {
+                    max_output: 0,
+                    ..input("deepseek-v4-pro")
+                },
             ])
             .unwrap()
             .inserted,
@@ -1135,13 +1162,19 @@ mod tests {
         // And a negative is refused — with the stored row left untouched.
         let err = db
             .upsert_chat_model_context(
-                ChatModelContextInput { max_output: -1, ..input("qwen3.8-max") },
+                ChatModelContextInput {
+                    max_output: -1,
+                    ..input("qwen3.8-max")
+                },
                 true,
             )
             .expect_err("a negative max_output must be refused");
         assert!(err.contains("cannot be negative"), "got: {}", err);
         assert_eq!(
-            db.get_chat_model_context("qwen3.8-max").unwrap().unwrap().max_output,
+            db.get_chat_model_context("qwen3.8-max")
+                .unwrap()
+                .unwrap()
+                .max_output,
             0,
             "a refused upsert leaves the stored unstated row untouched"
         );
@@ -1160,7 +1193,10 @@ mod tests {
 
         let edited = db
             .upsert_chat_model_context(
-                ChatModelContextInput { context_window: 250_000, ..input("glm-5.1") },
+                ChatModelContextInput {
+                    context_window: 250_000,
+                    ..input("glm-5.1")
+                },
                 true,
             )
             .unwrap();
@@ -1175,11 +1211,15 @@ mod tests {
     #[test]
     fn lookup_is_exact_never_a_family_prefix() {
         let db = make_db();
-        db.upsert_chat_model_context(one_m("glm-5.2"), false).unwrap();
+        db.upsert_chat_model_context(one_m("glm-5.2"), false)
+            .unwrap();
         assert!(db.get_chat_model_context("glm-5.2").unwrap().is_some());
         // The 5x-lie cases: neither a longer id nor a shorter family stem
         // resolves to the 1M row.
-        assert!(db.get_chat_model_context("glm-5.2-flash").unwrap().is_none());
+        assert!(db
+            .get_chat_model_context("glm-5.2-flash")
+            .unwrap()
+            .is_none());
         assert!(db.get_chat_model_context("glm-5").unwrap().is_none());
         assert!(db.get_chat_model_context("glm").unwrap().is_none());
     }
@@ -1202,7 +1242,8 @@ mod tests {
     #[test]
     fn delete_reports_whether_anything_matched() {
         let db = make_db();
-        db.upsert_chat_model_context(input("glm-5.1"), true).unwrap();
+        db.upsert_chat_model_context(input("glm-5.1"), true)
+            .unwrap();
         assert!(db.delete_chat_model_context("glm-5.1").unwrap());
         // Leave-alone: deleting again is not an error and changes nothing.
         assert!(!db.delete_chat_model_context("glm-5.1").unwrap());
@@ -1216,7 +1257,10 @@ mod tests {
         let db = make_db();
         let seed = vec![input("glm-5.1"), one_m("glm-5.2")];
 
-        assert_eq!(db.converge_chat_model_context_seed(&seed).unwrap().inserted, 2);
+        assert_eq!(
+            db.converge_chat_model_context_seed(&seed).unwrap().inserted,
+            2
+        );
         // Second boot: every shipped row is present and matches, so nothing
         // is written — not even a same-value UPDATE.
         let again = db.converge_chat_model_context_seed(&seed).unwrap();
@@ -1246,12 +1290,19 @@ mod tests {
         let old_seed: Vec<ChatModelContextInput> =
             (0..10).map(|i| input(&format!("glm-{}", i))).collect();
         assert_eq!(
-            db.converge_chat_model_context_seed(&old_seed).unwrap().inserted,
+            db.converge_chat_model_context_seed(&old_seed)
+                .unwrap()
+                .inserted,
             10
         );
 
         let mut new_seed = old_seed.clone();
-        for id in ["claude-opus-5", "claude-sonnet-5", "claude-fable-5", "claude-fable-5-1"] {
+        for id in [
+            "claude-opus-5",
+            "claude-sonnet-5",
+            "claude-fable-5",
+            "claude-fable-5-1",
+        ] {
             new_seed.push(one_m(id));
         }
         let outcome = db.converge_chat_model_context_seed(&new_seed).unwrap();
@@ -1261,7 +1312,12 @@ mod tests {
             "only the absent rows are inserted; the present ones already match"
         );
         assert_eq!(db.list_chat_model_context().unwrap().len(), 14);
-        assert!(db.get_chat_model_context("claude-opus-5").unwrap().unwrap().window_1m);
+        assert!(
+            db.get_chat_model_context("claude-opus-5")
+                .unwrap()
+                .unwrap()
+                .window_1m
+        );
     }
 
     #[test]
@@ -1306,13 +1362,22 @@ mod tests {
         // never been user-edited. Insert-if-absent-only could never reach
         // this row; converge must.
         let db = make_db();
-        db.upsert_chat_model_context(input("glm-5.1"), false).unwrap();
+        db.upsert_chat_model_context(input("glm-5.1"), false)
+            .unwrap();
 
-        let outcome = db.converge_chat_model_context_seed(&[one_m("glm-5.1")]).unwrap();
+        let outcome = db
+            .converge_chat_model_context_seed(&[one_m("glm-5.1")])
+            .unwrap();
         assert_eq!(
             outcome,
-            ReseedOutcome { inserted: 0, updated: 1, unchanged: 0, preserved_user_edits: 0, retired: 0,
-                written: vec![("glm-5.1".into(), "updated".into())] },
+            ReseedOutcome {
+                inserted: 0,
+                updated: 1,
+                unchanged: 0,
+                preserved_user_edits: 0,
+                retired: 0,
+                written: vec![("glm-5.1".into(), "updated".into())]
+            },
             "an untouched row with stale values is REFRESHED, not skipped"
         );
         let row = db.get_chat_model_context("glm-5.1").unwrap().unwrap();
@@ -1339,11 +1404,19 @@ mod tests {
             )
             .unwrap();
 
-        let outcome = db.converge_chat_model_context_seed(&[one_m("glm-5.1")]).unwrap();
+        let outcome = db
+            .converge_chat_model_context_seed(&[one_m("glm-5.1")])
+            .unwrap();
         assert_eq!(
             outcome,
-            ReseedOutcome { inserted: 0, updated: 0, unchanged: 0, preserved_user_edits: 1, retired: 0,
-                written: Vec::new() }
+            ReseedOutcome {
+                inserted: 0,
+                updated: 0,
+                unchanged: 0,
+                preserved_user_edits: 1,
+                retired: 0,
+                written: Vec::new()
+            }
         );
 
         // BYTE-IDENTICAL: context_window, max_output, window_1m, source,
@@ -1366,18 +1439,27 @@ mod tests {
         // `updated_at` must mean "when this row last changed", not "when the
         // launcher last booted" — the same rule the reseed path documents.
         let db = make_db();
-        db.converge_chat_model_context_seed(&[input("glm-5.1")]).unwrap();
+        db.converge_chat_model_context_seed(&[input("glm-5.1")])
+            .unwrap();
         let first = db.get_chat_model_context("glm-5.1").unwrap().unwrap();
 
         // The timestamps are second-precision: cross a second boundary so a
         // rewrite could not hide behind truncation.
         std::thread::sleep(std::time::Duration::from_secs(1));
 
-        let outcome = db.converge_chat_model_context_seed(&[input("glm-5.1")]).unwrap();
+        let outcome = db
+            .converge_chat_model_context_seed(&[input("glm-5.1")])
+            .unwrap();
         assert_eq!(
             outcome,
-            ReseedOutcome { inserted: 0, updated: 0, unchanged: 1, preserved_user_edits: 0, retired: 0,
-                written: Vec::new() },
+            ReseedOutcome {
+                inserted: 0,
+                updated: 0,
+                unchanged: 1,
+                preserved_user_edits: 0,
+                retired: 0,
+                written: Vec::new()
+            },
             "an identical row is counted, not written"
         );
         assert_eq!(
@@ -1403,7 +1485,12 @@ mod tests {
             .converge_chat_model_context_seed(&[one_m("glm-5.9"), input("glm-5.2")])
             .unwrap();
         assert_eq!(
-            (outcome.inserted, outcome.updated, outcome.unchanged, outcome.preserved_user_edits),
+            (
+                outcome.inserted,
+                outcome.updated,
+                outcome.unchanged,
+                outcome.preserved_user_edits
+            ),
             (1, 0, 0, 0),
             "only the non-tombstoned absent row is written; the tombstoned \
              id lands in NO counter"
@@ -1425,10 +1512,16 @@ mod tests {
         let seed = vec![input("glm-5.1"), one_m("glm-5.2")];
         db.converge_chat_model_context_seed(&seed).unwrap();
         db.delete_chat_model_context("glm-5.1").unwrap();
-        assert_eq!(db.list_chat_model_context_tombstones().unwrap(), vec!["glm-5.1"]);
+        assert_eq!(
+            db.list_chat_model_context_tombstones().unwrap(),
+            vec!["glm-5.1"]
+        );
 
         for _boot in 0..3 {
-            assert_eq!(db.converge_chat_model_context_seed(&seed).unwrap().inserted, 0);
+            assert_eq!(
+                db.converge_chat_model_context_seed(&seed).unwrap().inserted,
+                0
+            );
         }
         let ids: Vec<String> = db
             .list_chat_model_context()
@@ -1451,7 +1544,10 @@ mod tests {
 
         assert_eq!(db.reseed_chat_model_context(&seed).unwrap().inserted, 1);
         assert!(db.list_chat_model_context_tombstones().unwrap().is_empty());
-        assert_eq!(db.converge_chat_model_context_seed(&seed).unwrap().inserted, 0);
+        assert_eq!(
+            db.converge_chat_model_context_seed(&seed).unwrap().inserted,
+            0
+        );
         assert!(db.get_chat_model_context("glm-5.1").unwrap().is_some());
     }
 
@@ -1462,7 +1558,8 @@ mod tests {
         // state the next boot's seed silently undoes, reported to the caller
         // as a failure.
         let db = make_db();
-        db.converge_chat_model_context_seed(&[input("glm-5.1")]).unwrap();
+        db.converge_chat_model_context_seed(&[input("glm-5.1")])
+            .unwrap();
         // Make the tombstone INSERT fail: the CHECK refuses a blank id, and a
         // blank id is what an empty model_id delete would write.
         assert!(db.delete_chat_model_context("").is_err());
@@ -1491,11 +1588,16 @@ mod tests {
         // Review R2-9: otherwise the pane shows the row the user just typed
         // while the next boot's seed still reads "they do not want this id".
         let db = make_db();
-        db.converge_chat_model_context_seed(&[input("glm-5.1")]).unwrap();
+        db.converge_chat_model_context_seed(&[input("glm-5.1")])
+            .unwrap();
         db.delete_chat_model_context("glm-5.1").unwrap();
-        assert_eq!(db.list_chat_model_context_tombstones().unwrap(), vec!["glm-5.1"]);
+        assert_eq!(
+            db.list_chat_model_context_tombstones().unwrap(),
+            vec!["glm-5.1"]
+        );
 
-        db.upsert_chat_model_context(input("glm-5.1"), true).unwrap();
+        db.upsert_chat_model_context(input("glm-5.1"), true)
+            .unwrap();
         assert!(
             db.list_chat_model_context_tombstones().unwrap().is_empty(),
             "the id is wanted again — the memory of the delete goes with it"
@@ -1507,7 +1609,12 @@ mod tests {
                 .preserved_user_edits,
             1
         );
-        assert!(db.get_chat_model_context("glm-5.1").unwrap().unwrap().user_edited);
+        assert!(
+            db.get_chat_model_context("glm-5.1")
+                .unwrap()
+                .unwrap()
+                .user_edited
+        );
     }
 
     #[test]
@@ -1515,7 +1622,8 @@ mod tests {
         // LEAVE-ALONE half: deleting one row must not make the table
         // un-seedable for the rest.
         let db = make_db();
-        db.converge_chat_model_context_seed(&[input("glm-5.1")]).unwrap();
+        db.converge_chat_model_context_seed(&[input("glm-5.1")])
+            .unwrap();
         db.delete_chat_model_context("glm-5.1").unwrap();
         assert_eq!(
             db.converge_chat_model_context_seed(&[input("glm-5.1"), one_m("claude-opus-5")])
@@ -1524,7 +1632,10 @@ mod tests {
             1,
             "the new model arrives; the deleted one does not come back"
         );
-        assert!(db.get_chat_model_context("claude-opus-5").unwrap().is_some());
+        assert!(db
+            .get_chat_model_context("claude-opus-5")
+            .unwrap()
+            .is_some());
         assert!(db.get_chat_model_context("glm-5.1").unwrap().is_none());
     }
 
@@ -1533,7 +1644,10 @@ mod tests {
         let db = make_db();
         let seed = vec![
             input("glm-5.1"),
-            ChatModelContextInput { source: "".into(), ..input("glm-5.2") },
+            ChatModelContextInput {
+                source: "".into(),
+                ..input("glm-5.2")
+            },
         ];
         assert!(db.converge_chat_model_context_seed(&seed).is_err());
         assert!(
@@ -1554,8 +1668,14 @@ mod tests {
         let outcome = db.reseed_chat_model_context(&[one_m("glm-5.1")]).unwrap();
         assert_eq!(
             outcome,
-            ReseedOutcome { inserted: 0, updated: 1, unchanged: 0, preserved_user_edits: 0, retired: 0,
-                written: vec![("glm-5.1".into(), "updated".into())] }
+            ReseedOutcome {
+                inserted: 0,
+                updated: 1,
+                unchanged: 0,
+                preserved_user_edits: 0,
+                retired: 0,
+                written: vec![("glm-5.1".into(), "updated".into())]
+            }
         );
         let row = db.get_chat_model_context("glm-5.1").unwrap().unwrap();
         assert_eq!(row.context_window, 1_000_000);
@@ -1582,8 +1702,14 @@ mod tests {
         let outcome = db.reseed_chat_model_context(&[one_m("glm-5.1")]).unwrap();
         assert_eq!(
             outcome,
-            ReseedOutcome { inserted: 0, updated: 0, unchanged: 0, preserved_user_edits: 1, retired: 0,
-                written: Vec::new() }
+            ReseedOutcome {
+                inserted: 0,
+                updated: 0,
+                unchanged: 0,
+                preserved_user_edits: 1,
+                retired: 0,
+                written: Vec::new()
+            }
         );
 
         let after = db.get_chat_model_context("glm-5.1").unwrap().unwrap();
@@ -1605,8 +1731,14 @@ mod tests {
             .unwrap();
         assert_eq!(
             outcome,
-            ReseedOutcome { inserted: 1, updated: 0, unchanged: 1, preserved_user_edits: 0, retired: 0,
-                written: vec![("glm-5.3".into(), "inserted".into())] },
+            ReseedOutcome {
+                inserted: 1,
+                updated: 0,
+                unchanged: 1,
+                preserved_user_edits: 0,
+                retired: 0,
+                written: vec![("glm-5.3".into(), "inserted".into())]
+            },
             "a new vendor model arrives; the identical row is not rewritten"
         );
     }
@@ -1621,13 +1753,14 @@ mod tests {
     #[test]
     fn converge_records_exactly_the_rows_it_wrote() {
         let db = make_db();
-        db.upsert_chat_model_context(input("glm-5.1"), false).unwrap();
+        db.upsert_chat_model_context(input("glm-5.1"), false)
+            .unwrap();
 
         let outcome = db
             .converge_chat_model_context_seed(&[
-                one_m("glm-5.1"),      // present, stale → updated
-                input("glm-5.3"),      // absent → inserted
-                input("glm-5.2"),      // absent → inserted
+                one_m("glm-5.1"), // present, stale → updated
+                input("glm-5.3"), // absent → inserted
+                input("glm-5.2"), // absent → inserted
             ])
             .unwrap();
 
@@ -1651,7 +1784,10 @@ mod tests {
                 input("glm-5.2"),
             ])
             .unwrap();
-        assert!(again.written.is_empty(), "an unchanged table records nothing");
+        assert!(
+            again.written.is_empty(),
+            "an unchanged table records nothing"
+        );
     }
 
     #[test]
@@ -1693,7 +1829,8 @@ mod tests {
     fn converge_retires_a_stale_seeded_row_but_never_a_user_edited_one() {
         let db = make_db();
         // The retired row exactly as an earlier boot seeded it.
-        db.upsert_chat_model_context(one_m("glm-5.2"), false).unwrap();
+        db.upsert_chat_model_context(one_m("glm-5.2"), false)
+            .unwrap();
         // The user's OWN glm-5.2 row (they re-added it by hand): a human
         // hand wrote it, so no automatic path may remove it.
         db.upsert_chat_model_context(
@@ -1706,7 +1843,8 @@ mod tests {
         )
         .unwrap();
         // A row the current seed still ships.
-        db.upsert_chat_model_context(input("glm-5.1"), false).unwrap();
+        db.upsert_chat_model_context(input("glm-5.1"), false)
+            .unwrap();
         let seed = vec![input("glm-5.1"), one_m("glm-5.3")];
 
         let outcome = db.converge_chat_model_context_seed(&seed).unwrap();
@@ -1723,8 +1861,10 @@ mod tests {
         // The actual stale shape: a SECOND table (an install where nobody
         // touched the row) holding the machine-written glm-5.2.
         let db2 = make_db();
-        db2.upsert_chat_model_context(one_m("glm-5.2"), false).unwrap();
-        db2.upsert_chat_model_context(input("glm-5.1"), false).unwrap();
+        db2.upsert_chat_model_context(one_m("glm-5.2"), false)
+            .unwrap();
+        db2.upsert_chat_model_context(input("glm-5.1"), false)
+            .unwrap();
 
         let outcome2 = db2.converge_chat_model_context_seed(&seed).unwrap();
 
@@ -1768,15 +1908,14 @@ mod tests {
     #[test]
     fn a_retired_stale_row_leaves_no_delete_tombstone_behind() {
         let db = make_db();
-        db.upsert_chat_model_context(one_m("glm-5.2"), false).unwrap();
+        db.upsert_chat_model_context(one_m("glm-5.2"), false)
+            .unwrap();
 
         db.converge_chat_model_context_seed(&[input("glm-5.1")])
             .unwrap();
 
         assert!(
-            db.list_chat_model_context_tombstones()
-                .unwrap()
-                .is_empty(),
+            db.list_chat_model_context_tombstones().unwrap().is_empty(),
             "the retire is not the user's delete; it must not block a future \
              seed that re-ships the id"
         );
@@ -1796,7 +1935,8 @@ mod tests {
     #[test]
     fn reseed_retires_a_stale_seeded_row_too() {
         let db = make_db();
-        db.upsert_chat_model_context(one_m("glm-5.2"), false).unwrap();
+        db.upsert_chat_model_context(one_m("glm-5.2"), false)
+            .unwrap();
 
         let outcome = db.reseed_chat_model_context(&[input("glm-5.1")]).unwrap();
 
@@ -1819,7 +1959,10 @@ mod tests {
         db.delete_chat_model_context("glm-5.1").unwrap();
 
         let outcome = db.reseed_chat_model_context(&[input("glm-5.1")]).unwrap();
-        assert_eq!(outcome.inserted, 1, "\"reseed from shipped defaults\" restores it");
+        assert_eq!(
+            outcome.inserted, 1,
+            "\"reseed from shipped defaults\" restores it"
+        );
     }
 
     // ── export document ──────────────────────────────────────────────────
@@ -1842,13 +1985,19 @@ mod tests {
     #[test]
     fn export_document_matches_the_gateway_readers_contract() {
         let doc = export_document(
-            &[row("glm-5.2", true, ""), row("glm-4.5-air", false, "cited from the glm-4.5 card")],
+            &[
+                row("glm-5.2", true, ""),
+                row("glm-4.5-air", false, "cited from the glm-4.5 card"),
+            ],
             &[],
             "2026-09-02T18:04:11Z",
         );
 
         assert_eq!(doc["schema_version"], serde_json::json!(1));
-        assert_eq!(doc["generated_at"], serde_json::json!("2026-09-02T18:04:11Z"));
+        assert_eq!(
+            doc["generated_at"],
+            serde_json::json!("2026-09-02T18:04:11Z")
+        );
         assert_eq!(doc["source"], serde_json::json!("launcher.db"));
 
         let models = doc["models"].as_object().expect("models is an object");
@@ -1858,7 +2007,10 @@ mod tests {
         assert_eq!(air["context_window"], serde_json::json!(200_000));
         assert_eq!(air["max_output"], serde_json::json!(128_000));
         assert_eq!(air["window_1m"], serde_json::json!(false));
-        assert_eq!(air["source"], serde_json::json!("https://docs.z.ai/guides/llm/x"));
+        assert_eq!(
+            air["source"],
+            serde_json::json!("https://docs.z.ai/guides/llm/x")
+        );
         assert_eq!(
             air["source_note"],
             serde_json::json!("cited from the glm-4.5 card"),
@@ -1931,7 +2083,11 @@ mod tests {
         // preserve_order is on, so serialisation follows INSERTION order —
         // this test is what makes that order deterministic.
         let doc = export_document(
-            &[row("glm-5.2", true, ""), row("glm-4.5", false, ""), row("glm-5.1", false, "")],
+            &[
+                row("glm-5.2", true, ""),
+                row("glm-4.5", false, ""),
+                row("glm-5.1", false, ""),
+            ],
             &[],
             "t",
         );
@@ -1943,7 +2099,13 @@ mod tests {
         let top: Vec<&String> = doc.as_object().unwrap().keys().collect();
         assert_eq!(
             top,
-            vec!["schema_version", "generated_at", "source", "models", "tombstones"],
+            vec![
+                "schema_version",
+                "generated_at",
+                "source",
+                "models",
+                "tombstones"
+            ],
             "`tombstones` goes LAST — the gateway's reader keys off names, but \
              a stable key order is what keeps a re-export byte-identical"
         );
@@ -1961,7 +2123,10 @@ mod tests {
         let rows = vec![row("glm-5.2", true, ""), row("glm-4.5", false, "n")];
         let a = serde_json::to_string_pretty(&export_document(&rows, &[], "t")).unwrap();
         let b = serde_json::to_string_pretty(&export_document(&rows, &[], "t")).unwrap();
-        assert_eq!(a, b, "the gateway's (mtime_ns,size) detector depends on this");
+        assert_eq!(
+            a, b,
+            "the gateway's (mtime_ns,size) detector depends on this"
+        );
     }
 
     // ── parse_document (the seed loader / export inverse) ────────────────
@@ -1994,7 +2159,11 @@ mod tests {
     fn export_carries_an_unstated_max_output_as_zero_verbatim() {
         let unstated = ChatModelContextRow {
             max_output: 0,
-            ..row("qwen3.8-max", false, "vendor page states no max-output figure")
+            ..row(
+                "qwen3.8-max",
+                false,
+                "vendor page states no max-output figure",
+            )
         };
         let doc = export_document(&[unstated], &[], "t");
         let entry = &doc["models"]["qwen3.8-max"];
@@ -2031,9 +2200,17 @@ mod tests {
     fn export_carries_the_image_capability_flag_on_every_row() {
         let text_only_model = ChatModelContextRow {
             text_only: true,
-            ..row("glm-5.3", false, "text_only=true: vendor page states verbatim")
+            ..row(
+                "glm-5.3",
+                false,
+                "text_only=true: vendor page states verbatim",
+            )
         };
-        let doc = export_document(&[text_only_model, row("glm-5.3-flash", false, "")], &[], "t");
+        let doc = export_document(
+            &[text_only_model, row("glm-5.3-flash", false, "")],
+            &[],
+            "t",
+        );
         assert_eq!(
             doc["models"]["glm-5.3"]["text_only"],
             serde_json::json!(true),
@@ -2071,7 +2248,11 @@ mod tests {
         let parsed = parse_document(&doc).unwrap();
         assert_eq!(parsed.len(), 2);
         assert_eq!(
-            parsed.iter().find(|r| r.model_id == "glm-5.3").unwrap().text_only,
+            parsed
+                .iter()
+                .find(|r| r.model_id == "glm-5.3")
+                .unwrap()
+                .text_only,
             true,
             "a stated flag is READ, not dropped on the floor"
         );
@@ -2094,7 +2275,8 @@ mod tests {
         // dropped the field, so this exact converge was a silent no-op.
         let db = make_db();
         // Row 1: shipped-shaped, pre-column (text_only = false by backfill).
-        db.upsert_chat_model_context(input("glm-5.3"), false).unwrap();
+        db.upsert_chat_model_context(input("glm-5.3"), false)
+            .unwrap();
         // Row 2: a user edit — must stay untouched, flag included.
         let mut edited = input("glm-5.2");
         edited.source = "internal wiki".into();
@@ -2111,7 +2293,11 @@ mod tests {
             .converge_chat_model_context_seed(&[flagged, flagged_edit])
             .unwrap();
         assert_eq!(
-            (outcome.inserted, outcome.updated, outcome.preserved_user_edits),
+            (
+                outcome.inserted,
+                outcome.updated,
+                outcome.preserved_user_edits
+            ),
             (0, 1, 1),
             "the flagged row is an UPDATE (only the flag changed), the user \
              edit is preserved"

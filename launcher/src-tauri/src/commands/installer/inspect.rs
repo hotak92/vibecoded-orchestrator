@@ -54,16 +54,20 @@ pub fn read_bundled_version() -> Option<String> {
     let root = find_local_repo_root().ok()?;
     let raw = std::fs::read_to_string(root.join("vct-module.json")).ok()?;
     let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    v.get("version").and_then(|x| x.as_str()).map(|s| s.to_string())
+    v.get("version")
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string())
 }
-
 
 /// `"current" | "outdated" | "unknown"` for an installed vs bundled version.
 ///
 /// v0.2.100 WP-01 tri-state rule: a version that is not `X.Y.Z` is
 /// `"unknown"` — never `"current"` (the old fallthrough) and never
 /// `"outdated"`.
-pub(crate) fn classify_version_status(installed: Option<&str>, bundled: Option<&str>) -> &'static str {
+pub(crate) fn classify_version_status(
+    installed: Option<&str>,
+    bundled: Option<&str>,
+) -> &'static str {
     let (Some(i), Some(b)) = (installed, bundled) else {
         return "unknown";
     };
@@ -77,8 +81,14 @@ pub(crate) fn classify_version_status(installed: Option<&str>, bundled: Option<&
     }
 }
 
-pub(crate) fn check_file_health(path: &Path, parser: impl FnOnce(&str) -> Result<(), String>) -> ConfigHealth {
-    let label = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+pub(crate) fn check_file_health(
+    path: &Path,
+    parser: impl FnOnce(&str) -> Result<(), String>,
+) -> ConfigHealth {
+    let label = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
     if !path.exists() {
         return ConfigHealth {
             file: label,
@@ -93,8 +103,16 @@ pub(crate) fn check_file_health(path: &Path, parser: impl FnOnce(&str) -> Result
             error: Some(format!("read error: {}", e)),
         },
         Ok(content) => match parser(&content) {
-            Ok(()) => ConfigHealth { file: label, ok: true, error: None },
-            Err(e) => ConfigHealth { file: label, ok: false, error: Some(e) },
+            Ok(()) => ConfigHealth {
+                file: label,
+                ok: true,
+                error: None,
+            },
+            Err(e) => ConfigHealth {
+                file: label,
+                ok: false,
+                error: Some(e),
+            },
         },
     }
 }
@@ -125,7 +143,11 @@ pub fn inspect_orchestrator_at(path: String) -> OrchestratorState {
     let installed_version = std::fs::read_to_string(root.join("vct-module.json"))
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|v| v.get("version").and_then(|x| x.as_str()).map(|s| s.to_string()));
+        .and_then(|v| {
+            v.get("version")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string())
+        });
 
     let bundled = read_bundled_version();
     let version_status =
@@ -135,24 +157,23 @@ pub fn inspect_orchestrator_at(path: String) -> OrchestratorState {
     // want to flag malformed files, not fully validate them.
     let mut health = Vec::new();
 
-    health.push(check_file_health(
-        &claude_dir.join("settings.json"),
-        |s| serde_json::from_str::<serde_json::Value>(s).map(|_| ()).map_err(|e| e.to_string()),
-    ));
-    health.push(check_file_health(
-        &root.join("CLAUDE.md"),
-        |s| {
-            if s.trim().is_empty() {
-                Err("empty file".into())
-            } else {
-                Ok(())
-            }
-        },
-    ));
-    health.push(check_file_health(
-        &root.join("vct-module.json"),
-        |s| serde_json::from_str::<serde_json::Value>(s).map(|_| ()).map_err(|e| e.to_string()),
-    ));
+    health.push(check_file_health(&claude_dir.join("settings.json"), |s| {
+        serde_json::from_str::<serde_json::Value>(s)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }));
+    health.push(check_file_health(&root.join("CLAUDE.md"), |s| {
+        if s.trim().is_empty() {
+            Err("empty file".into())
+        } else {
+            Ok(())
+        }
+    }));
+    health.push(check_file_health(&root.join("vct-module.json"), |s| {
+        serde_json::from_str::<serde_json::Value>(s)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }));
     // Agents: count successfully-readable .md files in .claude/agents/,
     // flag if the directory exists but is unreadable. We don't parse
     // every agent here.
@@ -162,7 +183,11 @@ pub fn inspect_orchestrator_at(path: String) -> OrchestratorState {
         health.push(ConfigHealth {
             file: ".claude/agents/".into(),
             ok: agents_ok,
-            error: if agents_ok { None } else { Some("unreadable".into()) },
+            error: if agents_ok {
+                None
+            } else {
+                Some("unreadable".into())
+            },
         });
     }
 
@@ -412,7 +437,9 @@ pub fn detect_third_party_project_signals(install_path: String) -> ThirdPartyDet
     if claude_md.is_file() {
         let size = std::fs::metadata(&claude_md).map(|m| m.len()).unwrap_or(0);
         if size > 0 {
-            out.signals.push(format!("CLAUDE.md (existing project instructions, {size} bytes)"));
+            out.signals.push(format!(
+                "CLAUDE.md (existing project instructions, {size} bytes)"
+            ));
         }
     }
 
@@ -423,7 +450,8 @@ pub fn detect_third_party_project_signals(install_path: String) -> ThirdPartyDet
         if size > 0 {
             // We don't run the secrets heuristic in Rust — install.py does the
             // canonical scan. Just flag presence.
-            out.signals.push(format!(".env (with content, {size} bytes)"));
+            out.signals
+                .push(format!(".env (with content, {size} bytes)"));
         }
     }
 
@@ -451,9 +479,10 @@ pub fn detect_third_party_project_signals(install_path: String) -> ThirdPartyDet
                 // Single-level subdir scan: knowledge/concepts/*.md etc.
                 if p.is_dir() {
                     if let Ok(sub_rd) = std::fs::read_dir(&p) {
-                        if sub_rd.flatten().any(|e| {
-                            e.path().extension().is_some_and(|x| x == "md")
-                        }) {
+                        if sub_rd
+                            .flatten()
+                            .any(|e| e.path().extension().is_some_and(|x| x == "md"))
+                        {
                             found = true;
                             break;
                         }
@@ -476,7 +505,6 @@ pub fn detect_third_party_project_signals(install_path: String) -> ThirdPartyDet
     out
 }
 
-
 #[cfg(test)]
 mod v02100_version_status_tests {
     use super::*;
@@ -484,15 +512,30 @@ mod v02100_version_status_tests {
     #[test]
     fn unparseable_version_is_unknown_never_current() {
         // Before v0.2.100 `0.2.100-rc1` vs `0.2.100` fell through to "current".
-        assert_eq!(classify_version_status(Some("0.2.100-rc1"), Some("0.2.100")), "unknown");
-        assert_eq!(classify_version_status(Some("0.2.100"), Some("0.2.100.1")), "unknown");
+        assert_eq!(
+            classify_version_status(Some("0.2.100-rc1"), Some("0.2.100")),
+            "unknown"
+        );
+        assert_eq!(
+            classify_version_status(Some("0.2.100"), Some("0.2.100.1")),
+            "unknown"
+        );
         assert_eq!(classify_version_status(Some("0.2.100"), None), "unknown");
     }
 
     #[test]
     fn leave_alone_parseable_versions_are_ordered_numerically() {
-        assert_eq!(classify_version_status(Some("0.2.99"), Some("0.2.100")), "outdated");
-        assert_eq!(classify_version_status(Some("0.2.100"), Some("0.2.100")), "current");
-        assert_eq!(classify_version_status(Some("0.2.100"), Some("0.2.99")), "current");
+        assert_eq!(
+            classify_version_status(Some("0.2.99"), Some("0.2.100")),
+            "outdated"
+        );
+        assert_eq!(
+            classify_version_status(Some("0.2.100"), Some("0.2.100")),
+            "current"
+        );
+        assert_eq!(
+            classify_version_status(Some("0.2.100"), Some("0.2.99")),
+            "current"
+        );
     }
 }

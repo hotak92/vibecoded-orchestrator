@@ -94,8 +94,7 @@ pub fn manifest_id(dir: &Path) -> Option<String> {
 /// the Python statement of the rule in
 /// `tests/test_v02100_install_root_identity.py`.
 pub fn is_orchestrator_clone(dir: &Path) -> bool {
-    looks_like_orchestrator_root(dir)
-        && manifest_id(dir).as_deref() == Some(ORCHESTRATOR_MODULE_ID)
+    looks_like_orchestrator_root(dir) && manifest_id(dir).as_deref() == Some(ORCHESTRATOR_MODULE_ID)
 }
 
 /// Bounded, identity-checked walk from `exe`'s parent. Returns the NEAREST
@@ -137,8 +136,8 @@ pub fn strip_windows_verbatim_prefix(s: &str) -> String {
 pub fn containment_key(p: &str) -> String {
     let stripped = strip_windows_verbatim_prefix(p);
     let b = stripped.as_bytes();
-    let windows_shaped = (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
-        || stripped.starts_with(r"\\");
+    let windows_shaped =
+        (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':') || stripped.starts_with(r"\\");
     let mut s = stripped.replace('\\', "/");
     while s.len() > 1 && s.ends_with('/') {
         s.pop();
@@ -399,7 +398,10 @@ impl RootStore for crate::db::Db {
         ) {
             Ok(v) => Ok(Some(v)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(format!("app_state_get({}): {}", APP_STATE_KEY_INSTALL_PATH, e)),
+            Err(e) => Err(format!(
+                "app_state_get({}): {}",
+                APP_STATE_KEY_INSTALL_PATH, e
+            )),
         }
     }
 
@@ -533,7 +535,12 @@ mod tests {
             match want["kind"].as_str().unwrap() {
                 "ok" => {
                     let r = got.unwrap_or_else(|e| panic!("{}: expected ok, got {:?}", name, e));
-                    assert_eq!(r.path, rel(tmp.path(), want["root"].as_str().unwrap()), "{}", name);
+                    assert_eq!(
+                        r.path,
+                        rel(tmp.path(), want["root"].as_str().unwrap()),
+                        "{}",
+                        name
+                    );
                     let src = match r.source {
                         RootSource::DbCache => "db_cache",
                         RootSource::ExeWalk => "exe_walk",
@@ -550,18 +557,35 @@ mod tests {
                             assert!(!inside, "{}", name);
                             assert_eq!(
                                 e,
-                                RootError::ExeOutsideClone { clone: r.path.clone(), exe: exe.clone() },
+                                RootError::ExeOutsideClone {
+                                    clone: r.path.clone(),
+                                    exe: exe.clone()
+                                },
                                 "{}",
                                 name
                             );
-                            assert_eq!(e.relaunch_dir(), Some(r.path.join("launcher").join("dist")));
+                            assert_eq!(
+                                e.relaunch_dir(),
+                                Some(r.path.join("launcher").join("dist"))
+                            );
                             let msg = e.to_string();
-                            assert!(msg.contains(&r.path.join("launcher").join("dist").display().to_string()), "{}", msg);
+                            assert!(
+                                msg.contains(
+                                    &r.path.join("launcher").join("dist").display().to_string()
+                                ),
+                                "{}",
+                                msg
+                            );
                         }
                     }
                 }
                 "not_found" => {
-                    assert_eq!(got, Err(RootError::NotFound { exe: exe.clone() }), "{}", name);
+                    assert_eq!(
+                        got,
+                        Err(RootError::NotFound { exe: exe.clone() }),
+                        "{}",
+                        name
+                    );
                 }
                 k => panic!("unknown expect.kind {}", k),
             }
@@ -589,7 +613,10 @@ mod tests {
     #[test]
     fn strip_verbatim_forms() {
         assert_eq!(strip_windows_verbatim_prefix(r"\\?\C:\vco"), r"C:\vco");
-        assert_eq!(strip_windows_verbatim_prefix(r"\\?\UNC\srv\share"), r"\\srv\share");
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\srv\share"),
+            r"\\srv\share"
+        );
         assert_eq!(strip_windows_verbatim_prefix("/opt/vco"), "/opt/vco");
     }
 
@@ -605,7 +632,11 @@ mod tests {
     fn exe_under_a_symlinked_root_is_inside() {
         let tmp = tempfile::tempdir().unwrap();
         let real = tmp.path().join("clone");
-        let exe = real.join("launcher").join("dist").join("linux-x64").join("vct-launcher");
+        let exe = real
+            .join("launcher")
+            .join("dist")
+            .join("linux-x64")
+            .join("vct-launcher");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, b"#!/bin/sh\n").unwrap();
         let link = tmp.path().join("link-to-clone");
@@ -616,7 +647,11 @@ mod tests {
         );
         // The reverse shape too: the exe reached THROUGH the symlink, root
         // named directly.
-        let exe_via_link = link.join("launcher").join("dist").join("linux-x64").join("vct-launcher");
+        let exe_via_link = link
+            .join("launcher")
+            .join("dist")
+            .join("linux-x64")
+            .join("vct-launcher");
         assert!(exe_is_inside(&real, &exe_via_link));
     }
 
@@ -647,7 +682,11 @@ mod tests {
     fn exe_behind_a_junction_is_inside() {
         let tmp = tempfile::tempdir().unwrap();
         let real = tmp.path().join("clone");
-        let exe = real.join("launcher").join("dist").join("windows-x64").join("vct-launcher.exe");
+        let exe = real
+            .join("launcher")
+            .join("dist")
+            .join("windows-x64")
+            .join("vct-launcher.exe");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, b"MZ").unwrap();
         let junction = tmp.path().join("link-to-clone");
@@ -661,7 +700,10 @@ mod tests {
             ])
             .status()
             .expect("spawn cmd for mklink /J");
-        assert!(st.success(), "mklink /J failed (junction creation requires no elevation)");
+        assert!(
+            st.success(),
+            "mklink /J failed (junction creation requires no elevation)"
+        );
         assert!(
             exe_is_inside(&junction, &exe),
             "a junction root must canonicalise before the containment comparison"
@@ -701,14 +743,20 @@ mod tests {
             self.standby
         }
         fn read_cached_root(&self) -> Result<Option<String>, String> {
-            assert!(!self.forbid_io, "resolver READ launcher.db while it was closed for an update");
+            assert!(
+                !self.forbid_io,
+                "resolver READ launcher.db while it was closed for an update"
+            );
             if let Some(e) = &self.read_error {
                 return Err(e.clone());
             }
             Ok(self.cached.borrow().clone())
         }
         fn write_cached_root(&self, value: &str) -> Result<(), String> {
-            assert!(!self.forbid_io, "resolver WROTE launcher.db while it was closed for an update");
+            assert!(
+                !self.forbid_io,
+                "resolver WROTE launcher.db while it was closed for an update"
+            );
             self.writes.set(self.writes.get() + 1);
             *self.cached.borrow_mut() = Some(value.to_string());
             Ok(())
@@ -760,11 +808,15 @@ mod tests {
         let (tmp, clone) = clone_tree();
         set_process_root(&clone);
         let db = crate::db::Db::open_in_memory().unwrap();
-        assert!(!db.is_update_standby(), "a migrated in-memory test Db is live");
+        assert!(
+            !db.is_update_standby(),
+            "a migrated in-memory test Db is live"
+        );
         db.close_for_update().unwrap();
         assert!(db.is_update_standby());
         let exe = tmp.path().join("tmpbin").join("vct-launcher");
-        let r = resolve_with_store(&db, &exe, |_| true).expect("standby answers from the process cache");
+        let r = resolve_with_store(&db, &exe, |_| true)
+            .expect("standby answers from the process cache");
         assert_eq!(r.path, clone);
         // And the typed guard is what a direct write attempt now meets.
         assert!(db.lock_live().is_err());
@@ -775,11 +827,18 @@ mod tests {
         let _g = PROCESS_CACHE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let (_tmp, clone) = clone_tree();
         let store = FakeStore::new(false, None);
-        let exe = clone.join("launcher").join("dist").join("linux-x64").join("vct-launcher");
+        let exe = clone
+            .join("launcher")
+            .join("dist")
+            .join("linux-x64")
+            .join("vct-launcher");
         let r = resolve_with_store(&store, &exe, |_| true).unwrap();
         assert_eq!(r.source, RootSource::ExeWalk);
         assert_eq!(store.writes.get(), 1, "a walk hit becomes the sticky cache");
-        assert_eq!(store.cached.borrow().as_deref(), Some(clone.to_string_lossy().as_ref()));
+        assert_eq!(
+            store.cached.borrow().as_deref(),
+            Some(clone.to_string_lossy().as_ref())
+        );
         assert_eq!(process_root(), Some(clone));
     }
 
@@ -792,7 +851,11 @@ mod tests {
         let r = resolve_with_store(&store, &exe, |_| true).unwrap();
         assert_eq!(r.source, RootSource::DbCache);
         assert_eq!(store.writes.get(), 0, "a cache hit is never rewritten");
-        assert_eq!(process_root(), Some(clone), "a good DB read refreshes the process cache");
+        assert_eq!(
+            process_root(),
+            Some(clone),
+            "a good DB read refreshes the process cache"
+        );
     }
 
     #[test]
@@ -813,7 +876,11 @@ mod tests {
         let _g = PROCESS_CACHE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let (_tmp, clone) = clone_tree();
         let store = FakeStore::new(false, Some(&clone.to_string_lossy()));
-        let exe = clone.join("launcher").join("dist").join("linux-x64").join("vct-launcher");
+        let exe = clone
+            .join("launcher")
+            .join("dist")
+            .join("linux-x64")
+            .join("vct-launcher");
         let r = resolve_with_store(&store, &exe, |_| false).unwrap();
         assert_eq!(r.source, RootSource::ExeWalk);
     }
@@ -845,15 +912,33 @@ mod tests {
         std::fs::create_dir_all(proj.join("infrastructure")).unwrap();
         std::fs::write(proj.join("install.py"), "").unwrap();
         std::fs::write(proj.join("CLAUDE.md"), "").unwrap();
-        std::fs::write(proj.join("infrastructure").join("docker-compose.yml"), "services: {}\n").unwrap();
-        assert!(looks_like_orchestrator_root(&proj), "the fixture must pass the OLD structural rule");
+        std::fs::write(
+            proj.join("infrastructure").join("docker-compose.yml"),
+            "services: {}\n",
+        )
+        .unwrap();
+        assert!(
+            looks_like_orchestrator_root(&proj),
+            "the fixture must pass the OLD structural rule"
+        );
         let store = FakeStore::new(false, Some(&proj.to_string_lossy()));
-        let exe = clone.join("launcher").join("dist").join("linux-x64").join("vct-launcher");
+        let exe = clone
+            .join("launcher")
+            .join("dist")
+            .join("linux-x64")
+            .join("vct-launcher");
         let r = resolve_with_store(&store, &exe, |_| true).unwrap();
         assert_eq!(r.path, clone);
         assert_eq!(r.source, RootSource::ExeWalk);
-        assert_eq!(store.writes.get(), 1, "the identity-checked walk hit replaces the stale cache");
-        assert_eq!(store.cached.borrow().as_deref(), Some(clone.to_string_lossy().as_ref()));
+        assert_eq!(
+            store.writes.get(),
+            1,
+            "the identity-checked walk hit replaces the stale cache"
+        );
+        assert_eq!(
+            store.cached.borrow().as_deref(),
+            Some(clone.to_string_lossy().as_ref())
+        );
         assert_eq!(process_root(), Some(clone));
     }
 
@@ -913,7 +998,10 @@ mod tests {
         db.close_for_update().unwrap();
         assert!(db.is_update_standby());
         db.ensure_change_log().unwrap();
-        assert!(!db.is_update_standby(), "lazy DDL turned the stand-in into a 'live' DB");
+        assert!(
+            !db.is_update_standby(),
+            "lazy DDL turned the stand-in into a 'live' DB"
+        );
     }
 
     /// Behaviour: the public readers/writers the update window can reach
@@ -935,7 +1023,10 @@ mod tests {
         let _ = db.ensure_live();
         let _ = RootStore::read_cached_root(&db);
         let _ = RootStore::write_cached_root(&db, "/x");
-        assert!(db.is_update_standby(), "a Db method issued DDL on the update stand-in");
+        assert!(
+            db.is_update_standby(),
+            "a Db method issued DDL on the update stand-in"
+        );
     }
 
     // W1R-16 lazy-DDL census: moved in v0.2.102 (W6-Z2) to
@@ -952,7 +1043,11 @@ mod tests {
         let (_tmp2, other) = clone_tree();
         set_process_root(&other);
         // Inside `clone`: the walk wins over the process cache.
-        let inside = clone.join("launcher").join("dist").join("linux-x64").join("vct-launcher");
+        let inside = clone
+            .join("launcher")
+            .join("dist")
+            .join("linux-x64")
+            .join("vct-launcher");
         assert_eq!(resolve_without_db(&inside).unwrap().path, clone);
         // Outside any clone: the process cache answers (I-04).
         let outside = tmp.path().join("tmpbin").join("vct-launcher");

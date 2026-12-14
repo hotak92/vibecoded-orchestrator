@@ -33,9 +33,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
-use crate::commands::lifecycle::{
-    self, ServiceRuntimeState, ServicesRuntimeSnapshot,
-};
+use crate::commands::lifecycle::{self, ServiceRuntimeState, ServicesRuntimeSnapshot};
 
 /// Event name for the persistent "watcher gave up" alert. The frontend
 /// renders a non-dismissable toast / banner that the user must
@@ -87,10 +85,7 @@ pub enum WatcherTransition {
 /// start. The `None → false` arm is the v0.2.9 Bug I fix: a service that's
 /// been down since the launcher started gets a `ColdStart` transition (a
 /// one-shot restart synthesis) instead of `Stable` (forever-silent).
-pub fn classify_transition(
-    prev_running: Option<bool>,
-    now_running: bool,
-) -> WatcherTransition {
+pub fn classify_transition(prev_running: Option<bool>, now_running: bool) -> WatcherTransition {
     match (prev_running, now_running) {
         (Some(true), false) => WatcherTransition::Stopped,
         (Some(false), true) => WatcherTransition::Recovered,
@@ -533,10 +528,7 @@ mod tests {
     /// (the service is healthy; we just had no prior to compare to).
     #[test]
     fn classify_transition_first_running_is_stable() {
-        assert_eq!(
-            classify_transition(None, true),
-            WatcherTransition::Stable
-        );
+        assert_eq!(classify_transition(None, true), WatcherTransition::Stable);
     }
 
     /// Cold-start must only fire ONCE per launcher session per service.
@@ -626,18 +618,41 @@ mod tests {
         let own = service_state(CoreService::CodeEmbed, None);
         assert!(watcher_may_restart(&own), "no row = VCO's own stack");
 
-        let mut w = ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedContainer, "localhost", 8081);
+        let mut w = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::AdoptedContainer,
+            "localhost",
+            8081,
+        );
         w.grpc_port = Some(50052);
         w.container_name = Some("their_weaviate".into());
-        assert!(!watcher_may_restart(&service_state(CoreService::Weaviate, Some(w))));
+        assert!(!watcher_may_restart(&service_state(
+            CoreService::Weaviate,
+            Some(w)
+        )));
 
-        let o = ServiceEndpointRow::new("local_models", EndpointMode::AdoptedExternal, "gpu.lan", 11434);
-        assert!(!watcher_may_restart(&service_state(CoreService::LocalModels, Some(o))));
+        let o = ServiceEndpointRow::new(
+            "local_models",
+            EndpointMode::AdoptedExternal,
+            "gpu.lan",
+            11434,
+        );
+        assert!(!watcher_may_restart(&service_state(
+            CoreService::LocalModels,
+            Some(o)
+        )));
 
-        let mut c = ServiceEndpointRow::new("code_embed", EndpointMode::VcoManaged, "localhost", 11440);
-        assert!(watcher_may_restart(&service_state(CoreService::CodeEmbed, Some(c.clone()))));
+        let mut c =
+            ServiceEndpointRow::new("code_embed", EndpointMode::VcoManaged, "localhost", 11440);
+        assert!(watcher_may_restart(&service_state(
+            CoreService::CodeEmbed,
+            Some(c.clone())
+        )));
         c.enabled = false;
-        assert!(!watcher_may_restart(&service_state(CoreService::CodeEmbed, Some(c))));
+        assert!(!watcher_may_restart(&service_state(
+            CoreService::CodeEmbed,
+            Some(c)
+        )));
     }
 
     /// v0.2.106: ONE pause rule for every automatic restarter. The shared
@@ -667,6 +682,9 @@ mod tests {
             "the restart gate must not clear the pause marker"
         );
         remove_pause_marker("weaviate").expect("remove marker");
-        assert!(watcher_may_restart(&svc), "clearing the marker re-enables restarts");
+        assert!(
+            watcher_may_restart(&svc),
+            "clearing the marker re-enables restarts"
+        );
     }
 }

@@ -49,8 +49,7 @@ use serde::Deserialize;
 /// `bundled_versions.rs`'s `include_str!`. The .toml lives under `vco_lib/`
 /// so it ships in the Python wheel; the include path must follow any future
 /// move in lockstep.
-const MCP_SCAN_RULES_TOML: &str =
-    include_str!("../../../../vco_lib/mcp_scan_rules.toml");
+const MCP_SCAN_RULES_TOML: &str = include_str!("../../../../vco_lib/mcp_scan_rules.toml");
 
 /// The format version this loader knows how to read. A future schema
 /// extension bumps the .toml version and this constant in the same commit.
@@ -205,8 +204,8 @@ struct RawBundled {
 /// Exposed for direct testing and for the parity test's file-read path;
 /// production callers usually go through [`RULES`].
 pub fn parse_str(toml_text: &str) -> Result<McpScanRules, McpScanRulesError> {
-    let raw: RawTable = toml::from_str(toml_text).map_err(|e| {
-        McpScanRulesError::ParseFailed { message: e.to_string() }
+    let raw: RawTable = toml::from_str(toml_text).map_err(|e| McpScanRulesError::ParseFailed {
+        message: e.to_string(),
     })?;
     if raw.format_version != Some(SUPPORTED_FORMAT_VERSION) {
         return Err(McpScanRulesError::UnsupportedVersion {
@@ -368,14 +367,23 @@ mod tests {
         assert_eq!(
             r.secret_shaped_needles,
             vec![
-                "TOKEN", "SECRET", "PAT", "PASSWORD", "PASS", "AUTH", "PGPASSWORD", "PWD", "DSN",
-                "WEBHOOK", "CREDENTIALS", "CREDENTIAL", "PASSPHRASE", "APIKEY",
+                "TOKEN",
+                "SECRET",
+                "PAT",
+                "PASSWORD",
+                "PASS",
+                "AUTH",
+                "PGPASSWORD",
+                "PWD",
+                "DSN",
+                "WEBHOOK",
+                "CREDENTIALS",
+                "CREDENTIAL",
+                "PASSPHRASE",
+                "APIKEY",
             ],
         );
-        assert_eq!(
-            r.default_mcp_entry_names,
-            vec!["weaviate-kg", "playwright"],
-        );
+        assert_eq!(r.default_mcp_entry_names, vec!["weaviate-kg", "playwright"],);
         assert!(!r.non_secret_value_patterns.is_empty());
     }
 
@@ -432,8 +440,7 @@ mod tests {
     /// exactly the veto's.
     #[test]
     fn random_slash_first_base64_keys_are_never_paths() {
-        const ALPHABET: &[u8] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut state: u64 = 20_261_214;
         let mut next = || {
             // xorshift64: dependency-free and stable across platforms
@@ -462,7 +469,10 @@ mod tests {
             checked += 1;
             assert!(!is_non_secret_value(&v), "{v:?} was classed as a path");
         }
-        assert!(checked >= 390, "only {checked} draws carried all three classes");
+        assert!(
+            checked >= 390,
+            "only {checked} draws carried all three classes"
+        );
     }
 
     /// WP-B5: the [bundled] section drives project_mcp_servers'

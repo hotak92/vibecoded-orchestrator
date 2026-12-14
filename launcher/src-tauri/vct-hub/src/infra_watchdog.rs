@@ -153,20 +153,22 @@ use std::time::Duration;
 use tokio::process::Command;
 
 use vct_launcher_core::db::models::ProjectHost;
-use vct_launcher_core::process::CommandExt as _;
-use vct_launcher_core::db::Db;
 use vct_launcher_core::db::service_endpoints::ServiceEndpointRow;
+use vct_launcher_core::db::Db;
+use vct_launcher_core::process::CommandExt as _;
 use vct_launcher_core::services::container_ownership::{
     act_by_name, by_name_verb, first_time, guarded_up, inspect_says_missing,
     installer_compose_project, ownership, read_identity, verify_running, ContainerRunner,
     ContainerState, Ownership, RuntimeRunner, UpReply, UpRequest, VerifyPolicy,
 };
 use vct_launcher_core::services::deferral_bridge;
+use vct_launcher_core::services::install_root;
+use vct_launcher_core::services::runtime::{
+    detect_runtime_detailed, RuntimeDetection, RuntimeInfo,
+};
 use vct_launcher_core::services::service_endpoints::{
     adopted_autostart_container, is_compose_managed, lifecycle_container, machine_row, CoreService,
 };
-use vct_launcher_core::services::runtime::{detect_runtime_detailed, RuntimeDetection, RuntimeInfo};
-use vct_launcher_core::services::install_root;
 use vct_launcher_core::services::watchdog_pause;
 
 use crate::modules_api::LauncherDbHandle;
@@ -276,8 +278,7 @@ impl WatchdogConfig {
     /// [`parse_interval_secs`].
     pub fn from_env() -> Self {
         let enabled = parse_enabled(std::env::var(ENV_ENABLED).ok().as_deref());
-        let interval_secs =
-            parse_interval_secs(std::env::var(ENV_INTERVAL).ok().as_deref());
+        let interval_secs = parse_interval_secs(std::env::var(ENV_INTERVAL).ok().as_deref());
         WatchdogConfig {
             enabled,
             interval: Duration::from_secs(interval_secs),
@@ -435,36 +436,48 @@ where
     let identity = read_identity(runner, container).await;
     let action: &'static str = match &identity.state {
         ContainerState::Running => return HealOutcome::AlreadyRunning,
-        ContainerState::Unknown(why) => return HealOutcome::Skipped(format!("state unreadable: {why}")),
-        ContainerState::Transitioning(s) => {
-            return HealOutcome::Skipped(format!("the runtime reports it '{s}' — already acting on it"))
+        ContainerState::Unknown(why) => {
+            return HealOutcome::Skipped(format!("state unreadable: {why}"))
         }
-        ContainerState::StorageOnly => {
-            return HealOutcome::Skipped(
-                "only podman's storage holds this name (a leftover of a failed unmount): it can be \
+        ContainerState::Transitioning(s) => {
+            return HealOutcome::Skipped(format!(
+                "the runtime reports it '{s}' — already acting on it"
+            ))
+        }
+        ContainerState::StorageOnly => return HealOutcome::Skipped(
+            "only podman's storage holds this name (a leftover of a failed unmount): it can be \
                  neither started nor re-created — `python install.py --update` inspects it and \
                  clears it only when provably safe"
-                    .into(),
-            )
-        }
+                .into(),
+        ),
         ContainerState::Missing => {
             if let Err(e) = create().await {
                 return HealOutcome::Failed(e);
             }
-            tracing::info!(container, "[vct-hub] infra watchdog: create issued (guarded compose)");
+            tracing::info!(
+                container,
+                "[vct-hub] infra watchdog: create issued (guarded compose)"
+            );
             "create"
         }
         ContainerState::Paused | ContainerState::Stopped(_) => {
             match ownership(row, &identity, installer_project) {
                 Ownership::Owned => {}
                 Ownership::Foreign { why } => return HealOutcome::Foreign(why),
-                Ownership::Unknown { why } => return HealOutcome::Skipped(format!("ownership unknown: {why}")),
+                Ownership::Unknown { why } => {
+                    return HealOutcome::Skipped(format!("ownership unknown: {why}"))
+                }
             }
             let verb = by_name_verb(&identity.state).unwrap_or("start");
             if let Err(e) = act_by_name(runner, verb, container).await {
                 return HealOutcome::Failed(e);
             }
-            tracing::info!(container, verb, "[vct-hub] infra watchdog: {} issued by name", verb);
+            tracing::info!(
+                container,
+                verb,
+                "[vct-hub] infra watchdog: {} issued by name",
+                verb
+            );
             verb
         }
     };
@@ -496,34 +509,46 @@ pub async fn heal_adopted_by_name<R: ContainerRunner>(
     policy: VerifyPolicy,
 ) -> HealOutcome {
     let identity = read_identity(runner, container).await;
-    let verb = match &identity.state {
-        ContainerState::Running => return HealOutcome::AlreadyRunning,
-        ContainerState::Unknown(why) => return HealOutcome::Skipped(format!("state unreadable: {why}")),
-        ContainerState::Transitioning(s) => {
-            return HealOutcome::Skipped(format!("the runtime reports it '{s}' — already acting on it"))
-        }
-        ContainerState::Missing | ContainerState::StorageOnly => {
-            return HealOutcome::NotOurs(
+    let verb =
+        match &identity.state {
+            ContainerState::Running => return HealOutcome::AlreadyRunning,
+            ContainerState::Unknown(why) => {
+                return HealOutcome::Skipped(format!("state unreadable: {why}"))
+            }
+            ContainerState::Transitioning(s) => {
+                return HealOutcome::Skipped(format!(
+                    "the runtime reports it '{s}' — already acting on it"
+                ))
+            }
+            ContainerState::Missing | ContainerState::StorageOnly => return HealOutcome::NotOurs(
                 "the adopted container does not exist; an adopted container is reported, never \
                  re-created by VCO"
                     .into(),
-            )
-        }
-        ContainerState::Paused | ContainerState::Stopped(_) => {
-            match ownership(None, &identity, installer_project) {
-                Ownership::Owned => {}
-                Ownership::Foreign { why } => {
-                    return HealOutcome::NotOurs(format!("adopted, and not VCO's own stack container: it {why}"))
+            ),
+            ContainerState::Paused | ContainerState::Stopped(_) => {
+                match ownership(None, &identity, installer_project) {
+                    Ownership::Owned => {}
+                    Ownership::Foreign { why } => {
+                        return HealOutcome::NotOurs(format!(
+                            "adopted, and not VCO's own stack container: it {why}"
+                        ))
+                    }
+                    Ownership::Unknown { why } => {
+                        return HealOutcome::Skipped(format!("ownership unknown: {why}"))
+                    }
                 }
-                Ownership::Unknown { why } => return HealOutcome::Skipped(format!("ownership unknown: {why}")),
+                by_name_verb(&identity.state).unwrap_or("start")
             }
-            by_name_verb(&identity.state).unwrap_or("start")
-        }
-    };
+        };
     if let Err(e) = act_by_name(runner, verb, container).await {
         return HealOutcome::Failed(e);
     }
-    tracing::info!(container, verb, "[vct-hub] infra watchdog: {} issued by name (adopted row, VCO's own container)", verb);
+    tracing::info!(
+        container,
+        verb,
+        "[vct-hub] infra watchdog: {} issued by name (adopted row, VCO's own container)",
+        verb
+    );
     match verify_running(runner, container, policy).await {
         Ok(()) => HealOutcome::Verified { action: verb },
         Err(e) => HealOutcome::Failed(e),
@@ -751,7 +776,9 @@ async fn run_code_embed_marker_refresh(infra_dir: &Path) -> bool {
             false
         }
         Ok(Err(e)) => {
-            tracing::warn!("[vct-hub] infra watchdog: cannot run the code_embed marker refresh: {e}");
+            tracing::warn!(
+                "[vct-hub] infra watchdog: cannot run the code_embed marker refresh: {e}"
+            );
             false
         }
         Err(_) => {
@@ -765,7 +792,10 @@ async fn run_code_embed_marker_refresh(infra_dir: &Path) -> bool {
 /// `CODE_EMBED_MODEL` override (also read by the decision).
 fn code_model_inputs(db: &LauncherDbHandle) -> Option<String> {
     let fp = db.0.code_model_inputs_fingerprint().ok()?;
-    Some(format!("{fp}|env={}", std::env::var("CODE_EMBED_MODEL").unwrap_or_default()))
+    Some(format!(
+        "{fp}|env={}",
+        std::env::var("CODE_EMBED_MODEL").unwrap_or_default()
+    ))
 }
 
 /// True when `service` should be supervised on this host. Always true for
@@ -832,9 +862,9 @@ pub fn infrastructure_dir_from_candidates(candidates: Vec<PathBuf>, exe: &Path) 
     // project carrying a bundled compose copy, a stale env var) is SKIPPED so a
     // valid later candidate wins, instead of the resolver rejecting the first
     // and falling to the exe walk.
-    let cached = candidates
-        .into_iter()
-        .find(|c| install_root::is_orchestrator_clone(c) && infrastructure_dir_from_root(c).is_some());
+    let cached = candidates.into_iter().find(|c| {
+        install_root::is_orchestrator_clone(c) && infrastructure_dir_from_root(c).is_some()
+    });
     let root = install_root::resolve(cached, exe).ok()?;
     infrastructure_dir_from_root(&root.path)
 }
@@ -1044,47 +1074,84 @@ pub const ENV_COMPOSE_SERVICES: &str = "VCO_COMPOSE_SERVICES";
 /// verb before it composes; without a shipped wrapper, the guarded verb
 /// composes itself. A failed wrapper is a failed attempt — there is no
 /// second, unguarded path to fall back to.
-async fn create_missing(runtime: &RuntimeInfo, infra_dir: &Path, service: &str) -> Result<(), String> {
+async fn create_missing(
+    runtime: &RuntimeInfo,
+    infra_dir: &Path,
+    service: &str,
+) -> Result<(), String> {
     if let Some(wrapper) = find_stack_wrapper(infra_dir) {
         return run_stack_wrapper(&wrapper, infra_dir, service).await;
     }
     let core = watchdog_create_target(service)?;
-    let root = infra_dir.parent().ok_or("infrastructure dir has no parent")?;
+    let root = infra_dir
+        .parent()
+        .ok_or("infrastructure dir has no parent")?;
     let python = vct_launcher_core::services::compose_args::rule_python()?;
-    let reply = guarded_up(&python, root, &watchdog_up_request(infra_dir, core, runtime.runtime.binary())).await?;
+    let reply = guarded_up(
+        &python,
+        root,
+        &watchdog_up_request(infra_dir, core, runtime.runtime.binary()),
+    )
+    .await?;
     up_reply_result(service, &reply)
 }
 
 /// The core service the watchdog may create for `service`; any other name is
 /// refused here, before a compose request exists. Pure.
 pub fn watchdog_create_target(service: &str) -> Result<CoreService, String> {
-    CoreService::from_name(service).ok_or_else(|| format!("'{service}' is not a core service; the watchdog creates none"))
+    CoreService::from_name(service)
+        .ok_or_else(|| format!("'{service}' is not a core service; the watchdog creates none"))
 }
 
 /// The guarded-verb request for healing ONE service: exactly that service,
 /// nothing removed (the watchdog never recreates — it creates only what is
 /// missing). Pure.
-pub fn watchdog_up_request<'a>(infra_dir: &'a Path, service: CoreService, runtime: &'a str) -> UpRequest<'a> {
+pub fn watchdog_up_request<'a>(
+    infra_dir: &'a Path,
+    service: CoreService,
+    runtime: &'a str,
+) -> UpRequest<'a> {
     let services: &'static [&'static str] = match service {
         CoreService::Weaviate => &["weaviate"],
         CoreService::LocalModels => &["local_models"],
         CoreService::CodeEmbed => &["code_embed"],
     };
-    UpRequest { services, recreate: &[], guard_only: false, build: false, compose_dir: infra_dir, runtime: Some(runtime) }
+    UpRequest {
+        services,
+        recreate: &[],
+        guard_only: false,
+        build: false,
+        compose_dir: infra_dir,
+        runtime: Some(runtime),
+    }
 }
 
 /// The verb's reply as the watchdog's result: `Ok` only when the verb
 /// exited 0 AND cleared `service`; a refusal names why (never retried
 /// through another path).
 pub fn up_reply_result(service: &str, reply: &UpReply) -> Result<(), String> {
-    let tail = reply.output.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
+    let tail = reply
+        .output
+        .lines()
+        .rev()
+        .take(5)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join(" | ");
     if reply.refused.iter().any(|s| s == service) {
-        return Err(format!("the data-identity guard refused to create {service}: {tail}"));
+        return Err(format!(
+            "the data-identity guard refused to create {service}: {tail}"
+        ));
     }
     if reply.code == Some(0) && reply.cleared.iter().any(|s| s == service) {
         return Ok(());
     }
-    Err(format!("service_lifecycle up for {service} exited {:?}: {tail}", reply.code))
+    Err(format!(
+        "service_lifecycle up for {service} exited {:?}: {tail}",
+        reply.code
+    ))
 }
 
 /// The foreign-container record the watchdog keeps true: `Some(entry
@@ -1119,7 +1186,8 @@ pub fn foreign_ledger_change(
 }
 
 /// The last foreign set written to the ledger (this hub process).
-static LAST_FOREIGN: std::sync::Mutex<Option<BTreeMap<String, String>>> = std::sync::Mutex::new(None);
+static LAST_FOREIGN: std::sync::Mutex<Option<BTreeMap<String, String>>> =
+    std::sync::Mutex::new(None);
 
 /// Keep `watchdog_foreign_container` true for `root` (paired-resolution:
 /// this is the site its registry row names). Best-effort.
@@ -1150,7 +1218,10 @@ fn record_foreign(root: &Path, now: &BTreeMap<String, String>) {
     };
     match result {
         Ok(()) => *last = Some(now.clone()),
-        Err(e) => tracing::warn!("[vct-hub] infra watchdog: watchdog_foreign_container record not updated: {}", e),
+        Err(e) => tracing::warn!(
+            "[vct-hub] infra watchdog: watchdog_foreign_container record not updated: {}",
+            e
+        ),
     }
 }
 
@@ -1249,9 +1320,8 @@ pub fn gave_up_ledger_change(
         })
         .collect::<Vec<_>>()
         .join("; ");
-    let mut command = String::from(
-        "# The hub stopped retrying. Look at why the container will not stay up:\n",
-    );
+    let mut command =
+        String::from("# The hub stopped retrying. Look at why the container will not stay up:\n");
     for (svc, g) in now {
         command.push_str(&format!(
             "#   {svc}: inspect `{}` (its logs: `<docker|podman> logs {}`), fix the cause, then start it.\n",
@@ -1268,7 +1338,8 @@ pub fn gave_up_ledger_change(
 }
 
 /// The last given-up set written to the ledger (this hub process).
-static LAST_GAVE_UP: std::sync::Mutex<Option<BTreeMap<String, GaveUp>>> = std::sync::Mutex::new(None);
+static LAST_GAVE_UP: std::sync::Mutex<Option<BTreeMap<String, GaveUp>>> =
+    std::sync::Mutex::new(None);
 
 /// Keep `watchdog_gave_up` true for `root` (paired-resolution: this is the
 /// site its registry row names). Best-effort.
@@ -1277,7 +1348,9 @@ fn record_gave_up(root: &Path, now: &BTreeMap<String, GaveUp>) {
     let change = gave_up_ledger_change(last.as_ref(), now);
     let result = match &change {
         GaveUpLedger::Unchanged => return,
-        GaveUpLedger::Resolve => deferral_bridge::resolve_deferral_conditions(root, root, &["watchdog_gave_up"]),
+        GaveUpLedger::Resolve => {
+            deferral_bridge::resolve_deferral_conditions(root, root, &["watchdog_gave_up"])
+        }
         GaveUpLedger::Emit { detected, command } => deferral_bridge::emit_deferral_entry(
             root,
             root,
@@ -1297,7 +1370,10 @@ fn record_gave_up(root: &Path, now: &BTreeMap<String, GaveUp>) {
     };
     match result {
         Ok(()) => *last = Some(now.clone()),
-        Err(e) => tracing::warn!("[vct-hub] infra watchdog: watchdog_gave_up record not updated: {}", e),
+        Err(e) => tracing::warn!(
+            "[vct-hub] infra watchdog: watchdog_gave_up record not updated: {}",
+            e
+        ),
     }
 }
 
@@ -1339,7 +1415,10 @@ pub fn spawn_infra_watchdog(db: LauncherDbHandle) {
 /// toggle to `false`, BOTH the launcher watcher AND this hub watchdog stand
 /// down — one switch, both restarters.
 pub fn watcher_enabled(db: &LauncherDbHandle) -> bool {
-    match db.0.app_state_get_bool_nonpanicking(APP_STATE_KEY_WATCHER_ENABLED) {
+    match db
+        .0
+        .app_state_get_bool_nonpanicking(APP_STATE_KEY_WATCHER_ENABLED)
+    {
         Ok(Some(v)) => v,
         // Row absent → default ENABLED (matches the launcher watcher).
         Ok(None) => true,
@@ -1404,7 +1483,14 @@ async fn run_watchdog_loop(db: LauncherDbHandle, config: WatchdogConfig) {
         // `detect_runtime_detailed()` is already non-panicking. The result is that the watchdog upholds
         // its "never crashes the hub" contract: a single bad tick logs and
         // the next tick tries again.
-        run_one_tick(&db, base, &mut backoffs, &mut ticks_since_attempt, &mut gave_up).await;
+        run_one_tick(
+            &db,
+            base,
+            &mut backoffs,
+            &mut ticks_since_attempt,
+            &mut gave_up,
+        )
+        .await;
     }
 }
 
@@ -1616,7 +1702,13 @@ async fn run_one_tick(
             .await
         } else {
             // v0.2.105: an adopted+autostart row — by name, VCO's own only.
-            heal_adopted_by_name(&runner, container, installer_project.as_deref(), VerifyPolicy::default()).await
+            heal_adopted_by_name(
+                &runner,
+                container,
+                installer_project.as_deref(),
+                VerifyPolicy::default(),
+            )
+            .await
         };
         // Counter, give-up flag and the given-up set (P299-B3) — one pure fold.
         let crossed = apply_heal_outcome(service, container, &outcome, backoff, gave_up);
@@ -1726,18 +1818,35 @@ mod tests {
         let refused = RuntimeDetection {
             info: None,
             not_switched: Some("podman holds none of VCO's data".into()),
-            refusal: Some("pinned to docker (not switched: podman holds none of VCO's data)".into()),
+            refusal: Some(
+                "pinned to docker (not switched: podman holds none of VCO's data)".into(),
+            ),
             installed: None,
             verdict_failed: false,
         };
         let (news, line) = super::no_runtime_line(&refused, &last);
         assert!(news);
-        assert!(line.contains("pinned to docker (not switched: podman holds none of VCO's data)"), "{line}");
-        assert!(!super::no_runtime_line(&refused, &last).0, "the same refusal is said once");
-        let other = RuntimeDetection { refusal: Some("pinned to podman".into()), ..RuntimeDetection::default() };
-        assert!(super::no_runtime_line(&other, &last).0, "a changed refusal is news");
+        assert!(
+            line.contains("pinned to docker (not switched: podman holds none of VCO's data)"),
+            "{line}"
+        );
+        assert!(
+            !super::no_runtime_line(&refused, &last).0,
+            "the same refusal is said once"
+        );
+        let other = RuntimeDetection {
+            refusal: Some("pinned to podman".into()),
+            ..RuntimeDetection::default()
+        };
+        assert!(
+            super::no_runtime_line(&other, &last).0,
+            "a changed refusal is news"
+        );
         let (news, line) = super::no_runtime_line(&RuntimeDetection::default(), &last);
-        assert!(!news && line.contains("no container runtime reachable"), "{line}");
+        assert!(
+            !news && line.contains("no container runtime reachable"),
+            "{line}"
+        );
     }
 
     use super::*;
@@ -1776,7 +1885,10 @@ mod tests {
     #[test]
     fn parse_interval_default_when_unset_or_garbage() {
         assert_eq!(parse_interval_secs(None), DEFAULT_INTERVAL_SECS);
-        assert_eq!(parse_interval_secs(Some("not-a-number")), DEFAULT_INTERVAL_SECS);
+        assert_eq!(
+            parse_interval_secs(Some("not-a-number")),
+            DEFAULT_INTERVAL_SECS
+        );
         assert_eq!(parse_interval_secs(Some("")), DEFAULT_INTERVAL_SECS);
     }
 
@@ -1842,7 +1954,12 @@ mod tests {
         )
         .unwrap();
         let db = Db::open_in_memory().unwrap();
-        let mut w = ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedContainer, "localhost", 8081);
+        let mut w = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::AdoptedContainer,
+            "localhost",
+            8081,
+        );
         w.grpc_port = Some(50052);
         w.container_name = Some("their_weaviate".into());
         db.service_endpoint_seed_for_tests(&w).unwrap();
@@ -1853,18 +1970,30 @@ mod tests {
             11434,
         ))
         .unwrap();
-        let mut c = ServiceEndpointRow::new("code_embed", EndpointMode::VcoManaged, "localhost", 11440);
+        let mut c =
+            ServiceEndpointRow::new("code_embed", EndpointMode::VcoManaged, "localhost", 11440);
         c.container_name = Some("vco_code_embed".into());
         db.service_endpoint_seed_for_tests(&c).unwrap();
 
         let weaviate = supervision_for(&db, "weaviate", "vco_weaviate");
         let ollama = supervision_for(&db, "local_models", "vco_local_models");
         let code_embed = supervision_for(&db, "code_embed", "vco_code_embed");
-        assert!(!weaviate.compose_managed, "an adopted container is its owner's");
+        assert!(
+            !weaviate.compose_managed,
+            "an adopted container is its owner's"
+        );
         assert!(!ollama.compose_managed, "an adopted URL has no lifecycle");
         assert!(code_embed.compose_managed, "VCO's own service is healed");
-        assert!(service_eligible_for_restart(false, code_embed.compose_managed, false));
-        assert!(!service_eligible_for_restart(false, weaviate.compose_managed, false));
+        assert!(service_eligible_for_restart(
+            false,
+            code_embed.compose_managed,
+            false
+        ));
+        assert!(!service_eligible_for_restart(
+            false,
+            weaviate.compose_managed,
+            false
+        ));
 
         // A disabled vco_managed row (code_embed on a CPU host) is not healed.
         c.enabled = false;
@@ -1880,10 +2009,14 @@ mod tests {
     fn a_service_without_a_row_is_supervised_with_no_ownership_reference() {
         // About the absent row itself (no request is made): without this the
         // test harness answers a sentinel row for an empty in-memory DB.
-        let _allow = vct_launcher_core::services::service_endpoints::allow_compiled_default_on_this_thread();
+        let _allow =
+            vct_launcher_core::services::service_endpoints::allow_compiled_default_on_this_thread();
         let db = Db::open_in_memory().unwrap();
         let none = supervision_for(&db, "local_models", "vco_local_models");
-        assert!(none.compose_managed, "a missing container may still be created");
+        assert!(
+            none.compose_managed,
+            "a missing container may still be created"
+        );
         assert!(none.row.is_none());
         assert_eq!(none.container, "vco_local_models");
     }
@@ -1895,13 +2028,18 @@ mod tests {
     fn the_waiting_weaviate_row_is_never_healed() {
         use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
         let db = Db::open_in_memory().unwrap();
-        let mut w = ServiceEndpointRow::new("weaviate", EndpointMode::VcoManaged, "localhost", 8081);
+        let mut w =
+            ServiceEndpointRow::new("weaviate", EndpointMode::VcoManaged, "localhost", 8081);
         w.grpc_port = Some(50052);
         w.enabled = false;
         db.service_endpoint_seed_for_tests(&w).unwrap();
         let s = supervision_for(&db, "weaviate", "vco_weaviate");
         assert!(!s.compose_managed);
-        assert!(!service_eligible_for_restart(false, s.compose_managed, false));
+        assert!(!service_eligible_for_restart(
+            false,
+            s.compose_managed,
+            false
+        ));
     }
 
     /// The row's container name is what gets probed (a vco_managed row may
@@ -1910,13 +2048,20 @@ mod tests {
     fn supervision_probes_the_rows_container() {
         use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
         let db = Db::open_in_memory().unwrap();
-        let mut w = ServiceEndpointRow::new("weaviate", EndpointMode::VcoManaged, "localhost", 18081);
+        let mut w =
+            ServiceEndpointRow::new("weaviate", EndpointMode::VcoManaged, "localhost", 18081);
         w.grpc_port = Some(50053);
         w.container_name = Some("vco_weaviate_alt".into());
         db.service_endpoint_seed_for_tests(&w).unwrap();
-        assert_eq!(supervision_for(&db, "weaviate", "vco_weaviate").container, "vco_weaviate_alt");
+        assert_eq!(
+            supervision_for(&db, "weaviate", "vco_weaviate").container,
+            "vco_weaviate_alt"
+        );
         // No row on a harness DB: the sentinel row (vco_managed, unnamed).
-        assert_eq!(supervision_for(&db, "local_models", "vco_local_models").container, "vco_local_models");
+        assert_eq!(
+            supervision_for(&db, "local_models", "vco_local_models").container,
+            "vco_local_models"
+        );
     }
 
     // ----- backoff schedule -----
@@ -2091,13 +2236,27 @@ mod tests {
     #[test]
     fn classify_probe_running_only_on_exact_running() {
         assert_eq!(classify_probe(true, "running", ""), ContainerProbe::Running);
-        assert_eq!(classify_probe(true, "running\n", ""), ContainerProbe::Running);
-        assert_eq!(classify_probe(true, "  running \n", ""), ContainerProbe::Running);
+        assert_eq!(
+            classify_probe(true, "running\n", ""),
+            ContainerProbe::Running
+        );
+        assert_eq!(
+            classify_probe(true, "  running \n", ""),
+            ContainerProbe::Running
+        );
     }
 
     #[test]
     fn classify_probe_authoritative_not_running_states() {
-        for status in ["exited", "created", "dead", "paused", "stopped", "removing", "restarting"] {
+        for status in [
+            "exited",
+            "created",
+            "dead",
+            "paused",
+            "stopped",
+            "removing",
+            "restarting",
+        ] {
             assert_eq!(
                 classify_probe(true, status, ""),
                 ContainerProbe::NotRunning,
@@ -2116,7 +2275,11 @@ mod tests {
             ContainerProbe::NotRunning
         );
         assert_eq!(
-            classify_probe(false, "", "Error response from daemon: No such object: vco_local_models"),
+            classify_probe(
+                false,
+                "",
+                "Error response from daemon: No such object: vco_local_models"
+            ),
             ContainerProbe::NotRunning
         );
     }
@@ -2136,7 +2299,11 @@ mod tests {
         // NOT down. This is the storm guard: a transient daemon hiccup
         // must not be read as "all three containers down".
         assert_eq!(
-            classify_probe(false, "", "permission denied while connecting to the daemon socket"),
+            classify_probe(
+                false,
+                "",
+                "permission denied while connecting to the daemon socket"
+            ),
             ContainerProbe::ProbeError
         );
         assert_eq!(
@@ -2145,8 +2312,14 @@ mod tests {
         );
         // Zero exit but empty / unrecognized status token → ambiguous.
         assert_eq!(classify_probe(true, "", ""), ContainerProbe::ProbeError);
-        assert_eq!(classify_probe(true, "Running", ""), ContainerProbe::ProbeError);
-        assert_eq!(classify_probe(true, "weird-state", ""), ContainerProbe::ProbeError);
+        assert_eq!(
+            classify_probe(true, "Running", ""),
+            ContainerProbe::ProbeError
+        );
+        assert_eq!(
+            classify_probe(true, "weird-state", ""),
+            ContainerProbe::ProbeError
+        );
     }
 
     // ----- BLOCKER-2 / W6-B2: code_embed stack-membership gate -----
@@ -2159,7 +2332,11 @@ mod tests {
         // No marker (a pre-v0.2.102 install) → the env rule.
         for v in ["ollama", "OLLAMA", " Ollama "] {
             std::env::set_var(ENV_CODE_EMBED_BACKEND, v);
-            assert!(!code_embed_in_stack(None), "backend={:?} must exclude code_embed", v);
+            assert!(
+                !code_embed_in_stack(None),
+                "backend={:?} must exclude code_embed",
+                v
+            );
             assert!(!service_in_stack("code_embed", None));
             // weaviate / ollama are always in stack regardless.
             assert!(service_in_stack("weaviate", None));
@@ -2177,10 +2354,16 @@ mod tests {
         let _env_lock = vct_launcher_core::test_env::env_lock();
         let prev = std::env::var_os(ENV_CODE_EMBED_BACKEND);
         std::env::remove_var(ENV_CODE_EMBED_BACKEND);
-        assert!(code_embed_in_stack(None), "unset backend defaults to in-stack");
+        assert!(
+            code_embed_in_stack(None),
+            "unset backend defaults to in-stack"
+        );
         assert!(service_in_stack("code_embed", None));
         std::env::set_var(ENV_CODE_EMBED_BACKEND, "gpu");
-        assert!(code_embed_in_stack(None), "gpu backend keeps code_embed in stack");
+        assert!(
+            code_embed_in_stack(None),
+            "gpu backend keeps code_embed in stack"
+        );
         match prev {
             Some(p) => std::env::set_var(ENV_CODE_EMBED_BACKEND, p),
             None => std::env::remove_var(ENV_CODE_EMBED_BACKEND),
@@ -2200,7 +2383,11 @@ mod tests {
         // NVIDIA >= 12 GB, CodeSage selected → in stack (even with a stale
         // `ollama` backend in the process env).
         std::env::set_var(ENV_CODE_EMBED_BACKEND, "ollama");
-        std::fs::write(&env_file, "CODE_EMBED_BACKEND=gpu\nCODE_EMBED_IN_STACK=true\n").unwrap();
+        std::fs::write(
+            &env_file,
+            "CODE_EMBED_BACKEND=gpu\nCODE_EMBED_IN_STACK=true\n",
+        )
+        .unwrap();
         assert!(code_embed_in_stack(Some(dir.path())));
         // GPU host whose code graphs use jina / qwen3 (served by Ollama), and
         // a CPU-only host → not in stack, even with an unset / `gpu` env.
@@ -2240,8 +2427,16 @@ mod tests {
 
     fn plant_clone(root: &Path, id: &str) {
         std::fs::create_dir_all(root.join("infrastructure")).unwrap();
-        std::fs::write(root.join("infrastructure").join("docker-compose.yml"), "services: {}\n").unwrap();
-        std::fs::write(root.join("vct-module.json"), format!("{{\"id\": \"{}\"}}", id)).unwrap();
+        std::fs::write(
+            root.join("infrastructure").join("docker-compose.yml"),
+            "services: {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("vct-module.json"),
+            format!("{{\"id\": \"{}\"}}", id),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -2279,7 +2474,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let clone = dir.path().join("clone");
         plant_clone(&clone, "orchestrator");
-        let exe = clone.join("launcher").join("dist").join("linux-x64").join("vct-hub");
+        let exe = clone
+            .join("launcher")
+            .join("dist")
+            .join("linux-x64")
+            .join("vct-hub");
         assert_eq!(
             infrastructure_dir_from_candidates(vec![], &exe),
             Some(clone.join("infrastructure"))
@@ -2309,7 +2508,10 @@ mod tests {
             let req = watchdog_up_request(infra, svc, "podman");
             assert_eq!(req.services, &[svc.name()]);
             assert!(req.recreate.is_empty(), "the watchdog never removes");
-            assert!(!req.guard_only, "the verb composes when no wrapper is shipped");
+            assert!(
+                !req.guard_only,
+                "the verb composes when no wrapper is shipped"
+            );
             let argv = vct_launcher_core::services::container_ownership::guarded_up_args(&req);
             assert_eq!(&argv[..3], &["-m", "vco_lib.service_lifecycle", "up"]);
         }
@@ -2331,19 +2533,42 @@ mod tests {
 
     #[test]
     fn the_verbs_reply_is_success_only_when_it_cleared_and_composed() {
-        let ok = UpReply { code: Some(0), cleared: vec!["local_models".into()], ..UpReply::default() };
+        let ok = UpReply {
+            code: Some(0),
+            cleared: vec!["local_models".into()],
+            ..UpReply::default()
+        };
         assert!(up_reply_result("local_models", &ok).is_ok());
-        let refused = UpReply { code: Some(3), refused: vec!["local_models".into()], output: "  [ollama] recreate refused — data".into(), ..UpReply::default() };
-        assert!(up_reply_result("local_models", &refused).unwrap_err().contains("refused"));
-        let failed = UpReply { code: Some(1), cleared: vec!["local_models".into()], ..UpReply::default() };
+        let refused = UpReply {
+            code: Some(3),
+            refused: vec!["local_models".into()],
+            output: "  [ollama] recreate refused — data".into(),
+            ..UpReply::default()
+        };
+        assert!(up_reply_result("local_models", &refused)
+            .unwrap_err()
+            .contains("refused"));
+        let failed = UpReply {
+            code: Some(1),
+            cleared: vec!["local_models".into()],
+            ..UpReply::default()
+        };
         assert!(up_reply_result("local_models", &failed).is_err());
-        let nothing = UpReply { code: Some(0), ..UpReply::default() };
-        assert!(up_reply_result("local_models", &nothing).is_err(), "exit 0 with nothing cleared is not a create");
+        let nothing = UpReply {
+            code: Some(0),
+            ..UpReply::default()
+        };
+        assert!(
+            up_reply_result("local_models", &nothing).is_err(),
+            "exit 0 with nothing cleared is not a create"
+        );
     }
 
     // ----- v0.2.100 WP-06 (AD-5): heal_service over a scripted runtime -----
 
-    use vct_launcher_core::services::container_ownership::fake::{fail, inspect_line, ok, FakeRunner};
+    use vct_launcher_core::services::container_ownership::fake::{
+        fail, inspect_line, ok, FakeRunner,
+    };
 
     const QUICK: VerifyPolicy = VerifyPolicy {
         timeout: Duration::from_millis(40),
@@ -2352,8 +2577,11 @@ mod tests {
     /// Labels a podman-compose container of `project` carries (built from
     /// the ownership module's constants — no label key is spelled here).
     fn compose_labels(project: &str) -> String {
-        use vct_launcher_core::services::container_ownership::{COMPOSE_PROJECT_LABEL, PODMAN_COMPOSE_PROJECT_LABEL};
-        serde_json::json!({ COMPOSE_PROJECT_LABEL: project, PODMAN_COMPOSE_PROJECT_LABEL: project }).to_string()
+        use vct_launcher_core::services::container_ownership::{
+            COMPOSE_PROJECT_LABEL, PODMAN_COMPOSE_PROJECT_LABEL,
+        };
+        serde_json::json!({ COMPOSE_PROJECT_LABEL: project, PODMAN_COMPOSE_PROJECT_LABEL: project })
+            .to_string()
     }
 
     fn managed_row(service: &str) -> ServiceEndpointRow {
@@ -2367,15 +2595,29 @@ mod tests {
     #[tokio::test]
     async fn a_foreign_labelled_container_is_never_touched() {
         let r = FakeRunner::new("podman");
-        r.on("inspect", ok(&inspect_line("exited", &compose_labels("vibecoded"))));
+        r.on(
+            "inspect",
+            ok(&inspect_line("exited", &compose_labels("vibecoded"))),
+        );
         let row = managed_row("code_embed");
         let composed = std::cell::Cell::new(false);
-        let out = heal_service(&r, Some(&row), "vco_code_embed", Some("infrastructure"), None, || {
-            composed.set(true);
-            async { Ok(()) }
-        }, QUICK)
+        let out = heal_service(
+            &r,
+            Some(&row),
+            "vco_code_embed",
+            Some("infrastructure"),
+            None,
+            || {
+                composed.set(true);
+                async { Ok(()) }
+            },
+            QUICK,
+        )
         .await;
-        assert!(matches!(&out, HealOutcome::Foreign(why) if why.contains("vibecoded")), "{out:?}");
+        assert!(
+            matches!(&out, HealOutcome::Foreign(why) if why.contains("vibecoded")),
+            "{out:?}"
+        );
         assert!(!composed.get(), "no compose spawn for a foreign container");
         assert_eq!(r.verbs(), vec!["inspect"], "no start/rm/up: only the read");
         // … and the ledger records it (the tick's foreign set → an entry).
@@ -2384,7 +2626,9 @@ mod tests {
             now.insert("code_embed".to_string(), format!("'vco_code_embed' {why}"));
         }
         match foreign_ledger_change(None, &now) {
-            ForeignLedger::Emit { detected } => assert!(detected.contains("code_embed") && detected.contains("vibecoded")),
+            ForeignLedger::Emit { detected } => {
+                assert!(detected.contains("code_embed") && detected.contains("vibecoded"))
+            }
             other => panic!("expected an entry, got {other:?}"),
         }
     }
@@ -2398,13 +2642,28 @@ mod tests {
         r.on("inspect", fail("Error: no such container vco_code_embed"));
         r.on("ps", ok("[]"));
         let row = managed_row("code_embed");
-        let out = heal_service(&r, Some(&row), "vco_code_embed", Some("infrastructure"), None, || async { Ok(()) }, QUICK).await;
-        assert!(matches!(&out, HealOutcome::Failed(e) if e.contains("not running")), "{out:?}");
+        let out = heal_service(
+            &r,
+            Some(&row),
+            "vco_code_embed",
+            Some("infrastructure"),
+            None,
+            || async { Ok(()) },
+            QUICK,
+        )
+        .await;
+        assert!(
+            matches!(&out, HealOutcome::Failed(e) if e.contains("not running")),
+            "{out:?}"
+        );
         let mut b = Backoff::default();
         if let HealOutcome::Failed(_) = out {
             b.record_failure();
         }
-        assert_eq!(b.consecutive_failures, 1, "the failure is recorded, the budget not reset");
+        assert_eq!(
+            b.consecutive_failures, 1,
+            "the failure is recorded, the budget not reset"
+        );
     }
 
     /// An owned stopped container is STARTED by name (never composed) and
@@ -2412,13 +2671,25 @@ mod tests {
     #[tokio::test]
     async fn an_owned_stopped_container_is_started_by_name_and_verified() {
         let r = FakeRunner::new("podman");
-        r.on("inspect", ok(&inspect_line("exited", &compose_labels("infrastructure"))));
-        r.on("inspect", ok(&inspect_line("running", &compose_labels("infrastructure"))));
+        r.on(
+            "inspect",
+            ok(&inspect_line("exited", &compose_labels("infrastructure"))),
+        );
+        r.on(
+            "inspect",
+            ok(&inspect_line("running", &compose_labels("infrastructure"))),
+        );
         r.on("start", ok(""));
         let row = managed_row("local_models");
-        let out = heal_service(&r, Some(&row), "vco_local_models", Some("infrastructure"), None, || async {
-            panic!("an existing container is never composed")
-        }, QUICK)
+        let out = heal_service(
+            &r,
+            Some(&row),
+            "vco_local_models",
+            Some("infrastructure"),
+            None,
+            || async { panic!("an existing container is never composed") },
+            QUICK,
+        )
         .await;
         assert_eq!(out, HealOutcome::Verified { action: "start" });
         assert!(r.verbs().contains(&"start".to_string()));
@@ -2432,22 +2703,46 @@ mod tests {
     #[tokio::test]
     async fn with_no_row_ownership_is_the_installer_projects_label() {
         let r = FakeRunner::new("podman");
-        r.on("inspect", ok(&inspect_line("exited", &compose_labels("infrastructure"))));
-        r.on("inspect", ok(&inspect_line("running", &compose_labels("infrastructure"))));
+        r.on(
+            "inspect",
+            ok(&inspect_line("exited", &compose_labels("infrastructure"))),
+        );
+        r.on(
+            "inspect",
+            ok(&inspect_line("running", &compose_labels("infrastructure"))),
+        );
         r.on("start", ok(""));
-        let out = heal_service(&r, None, "vco_local_models", Some("infrastructure"), None, || async {
-            panic!("an existing container is never composed")
-        }, QUICK)
+        let out = heal_service(
+            &r,
+            None,
+            "vco_local_models",
+            Some("infrastructure"),
+            None,
+            || async { panic!("an existing container is never composed") },
+            QUICK,
+        )
         .await;
         assert_eq!(out, HealOutcome::Verified { action: "start" });
 
         let r = FakeRunner::new("podman");
-        r.on("inspect", ok(&inspect_line("exited", &compose_labels("vibecoded"))));
-        let out = heal_service(&r, None, "vco_local_models", Some("infrastructure"), None, || async {
-            panic!("never composed")
-        }, QUICK)
+        r.on(
+            "inspect",
+            ok(&inspect_line("exited", &compose_labels("vibecoded"))),
+        );
+        let out = heal_service(
+            &r,
+            None,
+            "vco_local_models",
+            Some("infrastructure"),
+            None,
+            || async { panic!("never composed") },
+            QUICK,
+        )
         .await;
-        assert!(matches!(&out, HealOutcome::Foreign(why) if why.contains("vibecoded")), "{out:?}");
+        assert!(
+            matches!(&out, HealOutcome::Foreign(why) if why.contains("vibecoded")),
+            "{out:?}"
+        );
         assert_eq!(r.verbs(), vec!["inspect"], "only the read");
     }
 
@@ -2455,13 +2750,25 @@ mod tests {
     #[tokio::test]
     async fn a_paused_container_is_unpaused() {
         let r = FakeRunner::new("docker");
-        r.on("inspect", ok(&inspect_line("paused", &compose_labels("infrastructure"))));
-        r.on("inspect", ok(&inspect_line("running", &compose_labels("infrastructure"))));
+        r.on(
+            "inspect",
+            ok(&inspect_line("paused", &compose_labels("infrastructure"))),
+        );
+        r.on(
+            "inspect",
+            ok(&inspect_line("running", &compose_labels("infrastructure"))),
+        );
         r.on("unpause", ok(""));
         let row = managed_row("weaviate");
-        let out = heal_service(&r, Some(&row), "vco_weaviate", Some("infrastructure"), None, || async {
-            panic!("never composed")
-        }, QUICK)
+        let out = heal_service(
+            &r,
+            Some(&row),
+            "vco_weaviate",
+            Some("infrastructure"),
+            None,
+            || async { panic!("never composed") },
+            QUICK,
+        )
         .await;
         assert_eq!(out, HealOutcome::Verified { action: "unpause" });
         assert!(!r.verbs().iter().any(|v| v == "start"));
@@ -2471,10 +2778,22 @@ mod tests {
     #[tokio::test]
     async fn a_start_that_does_not_stick_is_a_failure() {
         let r = FakeRunner::new("podman");
-        r.on("inspect", ok(&inspect_line("exited", &compose_labels("infrastructure"))));
+        r.on(
+            "inspect",
+            ok(&inspect_line("exited", &compose_labels("infrastructure"))),
+        );
         r.on("start", ok(""));
         let row = managed_row("local_models");
-        let out = heal_service(&r, Some(&row), "vco_local_models", Some("infrastructure"), None, || async { Ok(()) }, QUICK).await;
+        let out = heal_service(
+            &r,
+            Some(&row),
+            "vco_local_models",
+            Some("infrastructure"),
+            None,
+            || async { Ok(()) },
+            QUICK,
+        )
+        .await;
         assert!(matches!(out, HealOutcome::Failed(_)), "{out:?}");
     }
 
@@ -2486,14 +2805,47 @@ mod tests {
         let never = || async { panic!("never composed") };
         let r = FakeRunner::new("podman");
         r.on("inspect", fail("Error: no such container vco_code_embed"));
-        r.on("ps", ok(r#"[{"Names":["vco_code_embed"],"State":"storage"}]"#));
-        assert!(matches!(heal_service(&r, Some(&row), "vco_code_embed", Some("infrastructure"), None, never, QUICK).await, HealOutcome::Skipped(_)));
+        r.on(
+            "ps",
+            ok(r#"[{"Names":["vco_code_embed"],"State":"storage"}]"#),
+        );
+        assert!(matches!(
+            heal_service(
+                &r,
+                Some(&row),
+                "vco_code_embed",
+                Some("infrastructure"),
+                None,
+                never,
+                QUICK
+            )
+            .await,
+            HealOutcome::Skipped(_)
+        ));
         let r = FakeRunner::new("podman");
         r.on("inspect", fail("Error: cannot connect to podman socket"));
-        assert!(matches!(heal_service(&r, Some(&row), "vco_code_embed", Some("infrastructure"), None, never, QUICK).await, HealOutcome::Skipped(_)));
+        assert!(matches!(
+            heal_service(
+                &r,
+                Some(&row),
+                "vco_code_embed",
+                Some("infrastructure"),
+                None,
+                never,
+                QUICK
+            )
+            .await,
+            HealOutcome::Skipped(_)
+        ));
         let r = FakeRunner::new("podman");
-        r.on("inspect", ok(&inspect_line("exited", &compose_labels("infrastructure"))));
-        assert!(matches!(heal_service(&r, Some(&row), "vco_code_embed", None, None, never, QUICK).await, HealOutcome::Skipped(_)));
+        r.on(
+            "inspect",
+            ok(&inspect_line("exited", &compose_labels("infrastructure"))),
+        );
+        assert!(matches!(
+            heal_service(&r, Some(&row), "vco_code_embed", None, None, never, QUICK).await,
+            HealOutcome::Skipped(_)
+        ));
         assert_eq!(r.verbs(), vec!["inspect"]);
     }
 
@@ -2510,41 +2862,69 @@ mod tests {
         let last = std::sync::Mutex::new(None);
         let dir = tempfile::tempdir().unwrap();
         let env_file = dir.path().join(".env");
-        std::fs::write(&env_file, "CODE_EMBED_HOST_GPU=true\nCODE_EMBED_IN_STACK=false\n").unwrap();
-        assert!(!code_embed_in_stack(Some(dir.path())), "no container before the selection");
+        std::fs::write(
+            &env_file,
+            "CODE_EMBED_HOST_GPU=true\nCODE_EMBED_IN_STACK=false\n",
+        )
+        .unwrap();
+        assert!(
+            !code_embed_in_stack(Some(dir.path())),
+            "no container before the selection"
+        );
 
         // Select CodeSage → the inputs change → the refresh turns the marker on.
-        let ran = refresh_code_embed_marker_if_changed(&last, Some("pin=codesage".into()), || async {
-            std::fs::write(&env_file, "CODE_EMBED_HOST_GPU=true\nCODE_EMBED_IN_STACK=true\n").unwrap();
-            true
-        })
-        .await;
+        let ran =
+            refresh_code_embed_marker_if_changed(&last, Some("pin=codesage".into()), || async {
+                std::fs::write(
+                    &env_file,
+                    "CODE_EMBED_HOST_GPU=true\nCODE_EMBED_IN_STACK=true\n",
+                )
+                .unwrap();
+                true
+            })
+            .await;
         assert!(ran);
         assert!(service_in_stack("code_embed", Some(dir.path())));
         // … and the tick's heal path creates the missing container.
         let r = FakeRunner::new("podman");
         r.on("inspect", fail("Error: no such container vco_code_embed"));
         r.on("ps", ok("[]"));
-        r.on("inspect", ok(&inspect_line("running", &compose_labels("infrastructure"))));
+        r.on(
+            "inspect",
+            ok(&inspect_line("running", &compose_labels("infrastructure"))),
+        );
         let created = std::cell::Cell::new(false);
-        let out = heal_service(&r, Some(&managed_row("code_embed")), "vco_code_embed", Some("infrastructure"), None, || {
-            created.set(true);
-            async { Ok(()) }
-        }, QUICK)
+        let out = heal_service(
+            &r,
+            Some(&managed_row("code_embed")),
+            "vco_code_embed",
+            Some("infrastructure"),
+            None,
+            || {
+                created.set(true);
+                async { Ok(()) }
+            },
+            QUICK,
+        )
         .await;
         assert!(created.get(), "the missing container is composed: {out:?}");
         assert!(matches!(out, HealOutcome::Verified { .. }), "{out:?}");
 
         // Same inputs next tick → no refresh run.
-        let again = refresh_code_embed_marker_if_changed(&last, Some("pin=codesage".into()), || async {
-            panic!("unchanged inputs must not re-run the refresh")
-        })
-        .await;
+        let again =
+            refresh_code_embed_marker_if_changed(&last, Some("pin=codesage".into()), || async {
+                panic!("unchanged inputs must not re-run the refresh")
+            })
+            .await;
         assert!(!again);
 
         // Deselect → the marker drops → the stack gate excludes code_embed.
         refresh_code_embed_marker_if_changed(&last, Some("pin=jina".into()), || async {
-            std::fs::write(&env_file, "CODE_EMBED_HOST_GPU=true\nCODE_EMBED_IN_STACK=false\n").unwrap();
+            std::fs::write(
+                &env_file,
+                "CODE_EMBED_HOST_GPU=true\nCODE_EMBED_IN_STACK=false\n",
+            )
+            .unwrap();
             true
         })
         .await;
@@ -2555,9 +2935,15 @@ mod tests {
     #[tokio::test]
     async fn a_failed_marker_refresh_is_retried_next_tick() {
         let last = std::sync::Mutex::new(None);
-        assert!(refresh_code_embed_marker_if_changed(&last, Some("x".into()), || async { false }).await);
-        assert!(refresh_code_embed_marker_if_changed(&last, Some("x".into()), || async { true }).await);
-        assert!(!refresh_code_embed_marker_if_changed(&last, Some("x".into()), || async { true }).await);
+        assert!(
+            refresh_code_embed_marker_if_changed(&last, Some("x".into()), || async { false }).await
+        );
+        assert!(
+            refresh_code_embed_marker_if_changed(&last, Some("x".into()), || async { true }).await
+        );
+        assert!(
+            !refresh_code_embed_marker_if_changed(&last, Some("x".into()), || async { true }).await
+        );
         assert!(!refresh_code_embed_marker_if_changed(&last, None, || async { true }).await);
     }
 
@@ -2570,28 +2956,56 @@ mod tests {
     async fn a_declared_unmanaged_container_is_never_touched_and_an_undeclared_one_is_healed() {
         for runtime in ["podman", "docker"] {
             let mut declared = BTreeMap::new();
-            declared.insert("vco_local_models".to_string(), "declared unmanaged by project 'peer-project'".to_string());
+            declared.insert(
+                "vco_local_models".to_string(),
+                "declared unmanaged by project 'peer-project'".to_string(),
+            );
             let declared: Result<BTreeMap<String, String>, String> = Ok(declared);
             let row = managed_row("local_models");
 
             let r = FakeRunner::new(runtime);
             let why = declared_unmanaged_why(&declared, "vco_local_models");
-            let out = heal_service(&r, Some(&row), "vco_local_models", Some("infrastructure"), why.as_deref(), || async {
-                panic!("a declared container is never created")
-            }, QUICK)
+            let out = heal_service(
+                &r,
+                Some(&row),
+                "vco_local_models",
+                Some("infrastructure"),
+                why.as_deref(),
+                || async { panic!("a declared container is never created") },
+                QUICK,
+            )
             .await;
-            assert!(matches!(&out, HealOutcome::Unmanaged(w) if w.contains("peer-project")), "{runtime}: {out:?}");
-            assert!(r.verbs().is_empty(), "{runtime}: no runtime call at all, got {:?}", r.verbs());
+            assert!(
+                matches!(&out, HealOutcome::Unmanaged(w) if w.contains("peer-project")),
+                "{runtime}: {out:?}"
+            );
+            assert!(
+                r.verbs().is_empty(),
+                "{runtime}: no runtime call at all, got {:?}",
+                r.verbs()
+            );
 
             let r = FakeRunner::new(runtime);
-            r.on("inspect", ok(&inspect_line("exited", &compose_labels("infrastructure"))));
-            r.on("inspect", ok(&inspect_line("running", &compose_labels("infrastructure"))));
+            r.on(
+                "inspect",
+                ok(&inspect_line("exited", &compose_labels("infrastructure"))),
+            );
+            r.on(
+                "inspect",
+                ok(&inspect_line("running", &compose_labels("infrastructure"))),
+            );
             r.on("start", ok(""));
             let why = declared_unmanaged_why(&declared, "vco_weaviate");
             assert!(why.is_none());
-            let out = heal_service(&r, Some(&row), "vco_weaviate", Some("infrastructure"), why.as_deref(), || async {
-                panic!("an existing container is never composed")
-            }, QUICK)
+            let out = heal_service(
+                &r,
+                Some(&row),
+                "vco_weaviate",
+                Some("infrastructure"),
+                why.as_deref(),
+                || async { panic!("an existing container is never composed") },
+                QUICK,
+            )
             .await;
             assert_eq!(out, HealOutcome::Verified { action: "start" }, "{runtime}");
         }
@@ -2619,11 +3033,29 @@ mod tests {
         let mut crossings = 0;
         for _ in 0..MAX_CONSECUTIVE_FAILURES {
             let r = FakeRunner::new("podman");
-            r.on("inspect", ok(&inspect_line("exited", &compose_labels("infrastructure"))));
+            r.on(
+                "inspect",
+                ok(&inspect_line("exited", &compose_labels("infrastructure"))),
+            );
             r.on("start", ok(""));
-            let out = heal_service(&r, Some(&row), "vco_local_models", Some("infrastructure"), None, || async { Ok(()) }, QUICK).await;
+            let out = heal_service(
+                &r,
+                Some(&row),
+                "vco_local_models",
+                Some("infrastructure"),
+                None,
+                || async { Ok(()) },
+                QUICK,
+            )
+            .await;
             assert!(matches!(out, HealOutcome::Failed(_)), "{out:?}");
-            if apply_heal_outcome("local_models", "vco_local_models", &out, &mut backoff, &mut gave_up) {
+            if apply_heal_outcome(
+                "local_models",
+                "vco_local_models",
+                &out,
+                &mut backoff,
+                &mut gave_up,
+            ) {
                 crossings += 1;
             }
         }
@@ -2633,24 +3065,57 @@ mod tests {
         assert!(g.last_error.contains("not running"), "{g:?}");
         match gave_up_ledger_change(None, &gave_up) {
             GaveUpLedger::Emit { detected, command } => {
-                assert!(detected.contains("local_models") && detected.contains("vco_local_models"), "{detected}");
-                assert!(detected.contains(&format!("{} failed heal", MAX_CONSECUTIVE_FAILURES)), "{detected}");
+                assert!(
+                    detected.contains("local_models") && detected.contains("vco_local_models"),
+                    "{detected}"
+                );
+                assert!(
+                    detected.contains(&format!("{} failed heal", MAX_CONSECUTIVE_FAILURES)),
+                    "{detected}"
+                );
                 assert!(command.contains("install.py --update"), "{command}");
             }
             other => panic!("expected an entry, got {other:?}"),
         }
         let recorded = gave_up.clone();
-        assert_eq!(gave_up_ledger_change(Some(&recorded), &gave_up), GaveUpLedger::Unchanged);
+        assert_eq!(
+            gave_up_ledger_change(Some(&recorded), &gave_up),
+            GaveUpLedger::Unchanged
+        );
 
         // Leave-alone arm: the next heal verifies → the record resolves.
         let r = FakeRunner::new("docker");
-        r.on("inspect", ok(&inspect_line("exited", &compose_labels("infrastructure"))));
-        r.on("inspect", ok(&inspect_line("running", &compose_labels("infrastructure"))));
+        r.on(
+            "inspect",
+            ok(&inspect_line("exited", &compose_labels("infrastructure"))),
+        );
+        r.on(
+            "inspect",
+            ok(&inspect_line("running", &compose_labels("infrastructure"))),
+        );
         r.on("start", ok(""));
-        let out = heal_service(&r, Some(&row), "vco_local_models", Some("infrastructure"), None, || async { Ok(()) }, QUICK).await;
-        assert!(!apply_heal_outcome("local_models", "vco_local_models", &out, &mut backoff, &mut gave_up));
+        let out = heal_service(
+            &r,
+            Some(&row),
+            "vco_local_models",
+            Some("infrastructure"),
+            None,
+            || async { Ok(()) },
+            QUICK,
+        )
+        .await;
+        assert!(!apply_heal_outcome(
+            "local_models",
+            "vco_local_models",
+            &out,
+            &mut backoff,
+            &mut gave_up
+        ));
         assert!(gave_up.is_empty() && !backoff.is_given_up());
-        assert_eq!(gave_up_ledger_change(Some(&recorded), &gave_up), GaveUpLedger::Resolve);
+        assert_eq!(
+            gave_up_ledger_change(Some(&recorded), &gave_up),
+            GaveUpLedger::Resolve
+        );
     }
 
     /// Below the budget nothing is written; skips / foreign / unmanaged never
@@ -2660,9 +3125,19 @@ mod tests {
         let mut backoff = Backoff::default();
         let mut gave_up = BTreeMap::new();
         for _ in 1..MAX_CONSECUTIVE_FAILURES {
-            apply_heal_outcome("weaviate", "vco_weaviate", &HealOutcome::Failed("x".into()), &mut backoff, &mut gave_up);
+            apply_heal_outcome(
+                "weaviate",
+                "vco_weaviate",
+                &HealOutcome::Failed("x".into()),
+                &mut backoff,
+                &mut gave_up,
+            );
         }
-        for o in [HealOutcome::Skipped("s".into()), HealOutcome::Foreign("f".into()), HealOutcome::Unmanaged("u".into())] {
+        for o in [
+            HealOutcome::Skipped("s".into()),
+            HealOutcome::Foreign("f".into()),
+            HealOutcome::Unmanaged("u".into()),
+        ] {
             apply_heal_outcome("weaviate", "vco_weaviate", &o, &mut backoff, &mut gave_up);
         }
         assert!(gave_up.is_empty());
@@ -2674,10 +3149,22 @@ mod tests {
     fn the_foreign_record_is_written_on_change_and_resolved_when_gone() {
         let mut a = BTreeMap::new();
         a.insert("local_models".to_string(), "x".to_string());
-        assert!(matches!(foreign_ledger_change(None, &a), ForeignLedger::Emit { .. }));
-        assert_eq!(foreign_ledger_change(Some(&a), &a), ForeignLedger::Unchanged);
-        assert_eq!(foreign_ledger_change(Some(&a), &BTreeMap::new()), ForeignLedger::Resolve);
-        assert_eq!(foreign_ledger_change(None, &BTreeMap::new()), ForeignLedger::Resolve);
+        assert!(matches!(
+            foreign_ledger_change(None, &a),
+            ForeignLedger::Emit { .. }
+        ));
+        assert_eq!(
+            foreign_ledger_change(Some(&a), &a),
+            ForeignLedger::Unchanged
+        );
+        assert_eq!(
+            foreign_ledger_change(Some(&a), &BTreeMap::new()),
+            ForeignLedger::Resolve
+        );
+        assert_eq!(
+            foreign_ledger_change(None, &BTreeMap::new()),
+            ForeignLedger::Resolve
+        );
     }
 
     // ----- BLOCKER-2: stack-wrapper discovery relative to infra_dir -----
@@ -2735,18 +3222,30 @@ mod tests {
         assert!(!is_service_paused(key));
         std::fs::create_dir_all(watchdog_pause::pause_dir()).unwrap();
         std::fs::write(watchdog_pause::pause_dir().join("ollama"), b"").unwrap();
-        assert!(is_service_paused(key), "a marker written before the update pauses it");
+        assert!(
+            is_service_paused(key),
+            "a marker written before the update pauses it"
+        );
         watchdog_pause::remove_pause_marker(key).unwrap();
-        assert!(!watchdog_pause::pause_dir().join("ollama").exists(), "a Start clears it");
+        assert!(
+            !watchdog_pause::pause_dir().join("ollama").exists(),
+            "a Start clears it"
+        );
         watchdog_pause::create_pause_marker(key).unwrap();
         assert!(pause_marker_path(key).ends_with("watchdog-paused/ollama"));
     }
 
     // ----- v0.2.105: adopted + autostart rows, healed by name when VCO's own -----
 
-    fn adopted_row(service: &str, container: &str, project: &str, autostart: bool) -> ServiceEndpointRow {
+    fn adopted_row(
+        service: &str,
+        container: &str,
+        project: &str,
+        autostart: bool,
+    ) -> ServiceEndpointRow {
         use vct_launcher_core::db::service_endpoints::EndpointMode;
-        let mut r = ServiceEndpointRow::new(service, EndpointMode::AdoptedContainer, "localhost", 1);
+        let mut r =
+            ServiceEndpointRow::new(service, EndpointMode::AdoptedContainer, "localhost", 1);
         r.container_name = Some(container.into());
         r.compose_project = Some(project.into());
         r.autostart = autostart;
@@ -2759,12 +3258,22 @@ mod tests {
     #[tokio::test]
     async fn an_adopted_autostart_row_of_vcos_own_container_is_started_by_name() {
         let r = FakeRunner::new("podman");
-        r.on("inspect", ok(&inspect_line("exited", &compose_labels("infrastructure"))));
-        r.on("inspect", ok(&inspect_line("running", &compose_labels("infrastructure"))));
+        r.on(
+            "inspect",
+            ok(&inspect_line("exited", &compose_labels("infrastructure"))),
+        );
+        r.on(
+            "inspect",
+            ok(&inspect_line("running", &compose_labels("infrastructure"))),
+        );
         r.on("start", ok(""));
         let out = heal_adopted_by_name(&r, "vco_local_models", Some("infrastructure"), QUICK).await;
         assert_eq!(out, HealOutcome::Verified { action: "start" });
-        assert!(!r.verbs().iter().any(|v| v == "rm" || v == "up"), "{:?}", r.verbs());
+        assert!(
+            !r.verbs().iter().any(|v| v == "rm" || v == "up"),
+            "{:?}",
+            r.verbs()
+        );
     }
 
     /// Leave-alone: a container adopted from SOMEONE ELSE (another compose
@@ -2772,9 +3281,15 @@ mod tests {
     #[tokio::test]
     async fn an_adopted_container_of_another_project_is_never_started() {
         let r = FakeRunner::new("podman");
-        r.on("inspect", ok(&inspect_line("exited", &compose_labels("their_stack"))));
+        r.on(
+            "inspect",
+            ok(&inspect_line("exited", &compose_labels("their_stack"))),
+        );
         let out = heal_adopted_by_name(&r, "their_weaviate", Some("infrastructure"), QUICK).await;
-        assert!(matches!(&out, HealOutcome::NotOurs(why) if why.contains("their_stack")), "{out:?}");
+        assert!(
+            matches!(&out, HealOutcome::NotOurs(why) if why.contains("their_stack")),
+            "{out:?}"
+        );
         assert_eq!(r.verbs(), vec!["inspect"], "only the read");
 
         // No compose label at all (a `podman run` container) → not ours either.
@@ -2793,11 +3308,23 @@ mod tests {
         r.on("ps", ok("[]"));
         let out = heal_adopted_by_name(&r, "vco_weaviate", Some("infrastructure"), QUICK).await;
         assert!(matches!(out, HealOutcome::NotOurs(_)), "{out:?}");
-        assert!(!r.verbs().iter().any(|v| v == "start" || v == "up" || v == "create"), "{:?}", r.verbs());
+        assert!(
+            !r.verbs()
+                .iter()
+                .any(|v| v == "start" || v == "up" || v == "create"),
+            "{:?}",
+            r.verbs()
+        );
         // … and it costs no crash-loop budget.
         let mut b = Backoff::default();
         let mut gave_up = BTreeMap::new();
-        assert!(!apply_heal_outcome("weaviate", "vco_weaviate", &out, &mut b, &mut gave_up));
+        assert!(!apply_heal_outcome(
+            "weaviate",
+            "vco_weaviate",
+            &out,
+            &mut b,
+            &mut gave_up
+        ));
         assert_eq!(b.consecutive_failures, 0);
     }
 
@@ -2810,9 +3337,15 @@ mod tests {
         let mut w = adopted_row("weaviate", "vco_weaviate", "infrastructure", true);
         w.grpc_port = Some(50052);
         db.service_endpoint_seed_for_tests(&w).unwrap();
-        db.service_endpoint_seed_for_tests(&adopted_row("local_models", "vco_local_models", "infrastructure", false))
-            .unwrap();
-        let mut c = ServiceEndpointRow::new("code_embed", EndpointMode::VcoManaged, "localhost", 11440);
+        db.service_endpoint_seed_for_tests(&adopted_row(
+            "local_models",
+            "vco_local_models",
+            "infrastructure",
+            false,
+        ))
+        .unwrap();
+        let mut c =
+            ServiceEndpointRow::new("code_embed", EndpointMode::VcoManaged, "localhost", 11440);
         c.container_name = Some("vco_code_embed".into());
         db.service_endpoint_seed_for_tests(&c).unwrap();
 
@@ -2820,7 +3353,10 @@ mod tests {
         assert!(!weaviate.compose_managed && weaviate.by_name_only && weaviate.may_heal());
         assert_eq!(weaviate.container, "vco_weaviate");
         let ollama = supervision_for(&db, "local_models", "vco_local_models");
-        assert!(!ollama.may_heal(), "an adopted row without autostart is its owner's to start");
+        assert!(
+            !ollama.may_heal(),
+            "an adopted row without autostart is its owner's to start"
+        );
         let code_embed = supervision_for(&db, "code_embed", "vco_code_embed");
         assert!(code_embed.compose_managed && !code_embed.by_name_only);
 
@@ -2831,6 +3367,9 @@ mod tests {
             11434,
         ))
         .unwrap();
-        assert!(!supervision_for(&db, "local_models", "vco_local_models").may_heal(), "an adopted URL has no lifecycle");
+        assert!(
+            !supervision_for(&db, "local_models", "vco_local_models").may_heal(),
+            "an adopted URL has no lifecycle"
+        );
     }
 }

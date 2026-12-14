@@ -176,7 +176,10 @@ pub(crate) fn decide_binding_repair(
         if owned_by_other_project(&candidate) {
             continue;
         }
-        return RepairDecision::Repair { candidate, evidence };
+        return RepairDecision::Repair {
+            candidate,
+            evidence,
+        };
     }
 
     RepairDecision::Phantom
@@ -243,8 +246,11 @@ pub(crate) fn extract_cg_prefix_old(deferred_md: &str) -> Option<String> {
 /// Fetch `/v1/schema` once and return the LOWERCASED class-name set.
 /// `Err` = probe failed (the caller must then do nothing at all).
 async fn fetch_schema_classes_lower(weaviate_url: &str) -> Result<HashSet<String>, String> {
-    let client = vct_launcher_core::services::loopback_http::client_for(weaviate_url, std::time::Duration::from_secs(5))
-        .map_err(|e| format!("binding_reconcile: {}", e))?;
+    let client = vct_launcher_core::services::loopback_http::client_for(
+        weaviate_url,
+        std::time::Duration::from_secs(5),
+    )
+    .map_err(|e| format!("binding_reconcile: {}", e))?;
     let url = format!("{}/v1/schema", weaviate_url.trim_end_matches('/'));
     let resp = client
         .get(&url)
@@ -344,8 +350,12 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
     // Weaviate URL ever becomes a real resolver leg, this sweep (and the
     // code-graph one below, which has the same exposure) must fetch per URL
     // instead — otherwise a project on another instance would look phantom.
-    let shared = crate::commands::project_state_populate::shared_kg_binding
-        ::repair_shared_kg_bindings(db, Some(&classes_lower), repo_root.as_deref());
+    let shared =
+        crate::commands::project_state_populate::shared_kg_binding::repair_shared_kg_bindings(
+            db,
+            Some(&classes_lower),
+            repo_root.as_deref(),
+        );
     report.shared_bindings_repaired = shared.repaired;
     if shared.repaired > 0
         || shared.skipped_manual_override > 0
@@ -373,7 +383,8 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
             Err(e) => {
                 tracing::warn!(
                     "[vct] binding-reconcile: get binding for {}: {}",
-                    project.id, e
+                    project.id,
+                    e
                 );
                 None
             }
@@ -389,9 +400,7 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
         .as_deref()
         .and_then(extract_cg_prefix_old);
 
-        let kg_bindings = db
-            .list_project_kg_bindings(&project.id)
-            .unwrap_or_default();
+        let kg_bindings = db.list_project_kg_bindings(&project.id).unwrap_or_default();
         let kg_primary = kg_bindings
             .iter()
             .find(|b| b.role == "primary")
@@ -412,7 +421,10 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
 
         match decision {
             RepairDecision::NoBinding | RepairDecision::Healthy => {}
-            RepairDecision::Repair { candidate, evidence } => {
+            RepairDecision::Repair {
+                candidate,
+                evidence,
+            } => {
                 // Unwrap is safe: Repair implies a binding row (gate 1).
                 let b = binding.as_ref().expect("Repair decision requires binding");
                 let old_prefix = b.collection_prefix.clone();
@@ -428,7 +440,10 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
                 ) {
                     tracing::warn!(
                         "[vct] binding-reconcile: restore {} → {} for {} failed: {}",
-                        old_prefix, candidate, project.id, e
+                        old_prefix,
+                        candidate,
+                        project.id,
+                        e
                     );
                     continue;
                 }
@@ -506,9 +521,7 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
                 }
             }
             RepairDecision::Phantom
-                if !phantom_is_reportable(
-                    binding.as_ref().and_then(|b| b.last_analyzed_at),
-                ) =>
+                if !phantom_is_reportable(binding.as_ref().and_then(|b| b.last_analyzed_at)) =>
             {
                 tracing::debug!(
                     "[vct] binding-reconcile: project {:?} has no code-graph \
@@ -569,8 +582,7 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
                     // boot log line reports "phantom deferrals: N" as
                     // written entries, so a missing repo root or a failed
                     // emit must not inflate the counter.
-                    match crate::services::deferral::emit_deferral_entry(root, folder, &fields)
-                    {
+                    match crate::services::deferral::emit_deferral_entry(root, folder, &fields) {
                         Ok(()) => report.phantom_deferrals += 1,
                         Err(e) => tracing::warn!(
                             "[vct] binding-reconcile: phantom deferral emit failed \
@@ -589,8 +601,7 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
         let Some(kg_primary) = kg_primary else {
             continue; // no primary binding → no binding-backed target names
         };
-        let name_derived =
-            crate::commands::projects_v2::sanitize_kg_collection(&project.name);
+        let name_derived = crate::commands::projects_v2::sanitize_kg_collection(&project.name);
         let mut restored_here: Vec<(String, String)> = Vec::new();
         for suffix in ["_KnowledgeGraph", "_Development", "_Diagrams"] {
             let phantom_name = format!("{}{}", name_derived, suffix);
@@ -603,10 +614,8 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
                     &project.slug,
                 )
             };
-            let phantom_row_exists = matches!(
-                db.kg_get_access(&project.id, &phantom_name),
-                Ok(Some(_))
-            );
+            let phantom_row_exists =
+                matches!(db.kg_get_access(&project.id, &phantom_name), Ok(Some(_)));
             if should_repair_access_row(
                 &phantom_name,
                 &binding_backed,
@@ -634,7 +643,10 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
                         tracing::warn!(
                             "[vct] binding-reconcile: kg_rename_access({} → {}) \
                              for {} failed: {}",
-                            phantom_name, binding_backed, project.id, e
+                            phantom_name,
+                            binding_backed,
+                            project.id,
+                            e
                         );
                     }
                 }
@@ -845,10 +857,7 @@ mod tests {
                   initially-empty class set until a rebuild fills it. The \
                   existing code-graph rows live under the `HouseOfFire_Code*` \
                   classes.";
-        assert_eq!(
-            extract_cg_prefix_old(md).as_deref(),
-            Some("HouseOfFire")
-        );
+        assert_eq!(extract_cg_prefix_old(md).as_deref(), Some("HouseOfFire"));
     }
 
     #[test]
@@ -878,10 +887,7 @@ mod tests {
     fn extract_handles_underscore_bearing_prefixes() {
         let md = "codegraph_rename_split_pending\n\
                   rows live under the `House_Of_Fire_Code*` classes.";
-        assert_eq!(
-            extract_cg_prefix_old(md).as_deref(),
-            Some("House_Of_Fire")
-        );
+        assert_eq!(extract_cg_prefix_old(md).as_deref(), Some("House_Of_Fire"));
     }
 
     // ── should_repair_access_row ────────────────────────────────────────
@@ -969,23 +975,50 @@ mod tests {
             let db = Db::open_in_memory().unwrap();
             let pid = uuid::Uuid::new_v4().to_string();
             let td = tempfile::TempDir::new().unwrap();
-            db.insert_project(&pid, name, &td.path().to_string_lossy(), ProjectHost::Base,
-                              &name.to_lowercase())
-                .unwrap();
-            db.set_project_codegraph_binding(&pid, name, Some("jina"), Some(768), None,
-                                             last_analyzed_at, true, &serde_json::json!({}))
-                .unwrap();
+            db.insert_project(
+                &pid,
+                name,
+                &td.path().to_string_lossy(),
+                ProjectHost::Base,
+                &name.to_lowercase(),
+            )
+            .unwrap();
+            db.set_project_codegraph_binding(
+                &pid,
+                name,
+                Some("jina"),
+                Some(768),
+                None,
+                last_analyzed_at,
+                true,
+                &serde_json::json!({}),
+            )
+            .unwrap();
             let (url, _server) = spawn_fake_weaviate_schema(vec![]);
             let report = reconcile_half_renamed_bindings_at_boot(&db, &url).await;
             assert!(!report.probe_failed);
             let ledger = std::fs::read_to_string(
-                td.path().join(".claude").join("context").join("UPDATE_DEFERRED.md"),
+                td.path()
+                    .join(".claude")
+                    .join("context")
+                    .join("UPDATE_DEFERRED.md"),
             )
             .unwrap_or_default();
-            written.push((report.phantom_deferrals, ledger.contains("codegraph_binding_phantom")));
+            written.push((
+                report.phantom_deferrals,
+                ledger.contains("codegraph_binding_phantom"),
+            ));
         }
-        assert_eq!(written[0], (0, false), "never-built binding must not be a phantom");
-        assert_eq!(written[1], (1, true), "a once-built binding with no classes is reported");
+        assert_eq!(
+            written[0],
+            (0, false),
+            "never-built binding must not be a phantom"
+        );
+        assert_eq!(
+            written[1],
+            (1, true),
+            "a once-built binding with no classes is reported"
+        );
     }
 
     /// ACT (end-to-end): phantom prefix + deferral naming the old prefix +
@@ -1026,8 +1059,7 @@ mod tests {
         )
         .unwrap();
 
-        let (url, _server) =
-            spawn_fake_weaviate_schema(vec!["HouseOfFire_CodeModule".to_string()]);
+        let (url, _server) = spawn_fake_weaviate_schema(vec!["HouseOfFire_CodeModule".to_string()]);
         let report = reconcile_half_renamed_bindings_at_boot(&db, &url).await;
 
         assert!(!report.probe_failed);
@@ -1113,7 +1145,10 @@ mod tests {
 
     fn deferred_md(folder: &std::path::Path) -> String {
         std::fs::read_to_string(
-            folder.join(".claude").join("context").join("UPDATE_DEFERRED.md"),
+            folder
+                .join(".claude")
+                .join("context")
+                .join("UPDATE_DEFERRED.md"),
         )
         .unwrap_or_default()
     }
@@ -1300,13 +1335,12 @@ mod tests {
             "probe failure must never touch access rows"
         );
         // No deferral file may appear on the probe-failure path.
-        assert!(
-            !td.path()
-                .join(".claude")
-                .join("context")
-                .join("UPDATE_DEFERRED.md")
-                .exists()
-        );
+        assert!(!td
+            .path()
+            .join(".claude")
+            .join("context")
+            .join("UPDATE_DEFERRED.md")
+            .exists());
     }
 
     /// LEAVE-ALONE: a healthy binding (own classes present) is untouched
@@ -1419,8 +1453,7 @@ mod tests {
         )
         .unwrap();
 
-        let (url, _server) =
-            spawn_fake_weaviate_schema(vec!["HouseOfFire_CodeModule".to_string()]);
+        let (url, _server) = spawn_fake_weaviate_schema(vec!["HouseOfFire_CodeModule".to_string()]);
         let report = reconcile_half_renamed_bindings_at_boot(&db, &url).await;
 
         assert_eq!(report.bindings_repaired, 0, "steal must be rejected");
@@ -1458,7 +1491,8 @@ mod tests {
             &serde_json::Value::Null,
         )
         .unwrap();
-        db.kg_set_access(&pid, "Beta_KnowledgeGraph", "write").unwrap();
+        db.kg_set_access(&pid, "Beta_KnowledgeGraph", "write")
+            .unwrap();
         // Unrelated row (shared) must survive untouched.
         db.kg_set_access(&pid, "VibeCodedOrchestrator_KnowledgeGraph", "write")
             .unwrap();
@@ -1516,7 +1550,8 @@ mod tests {
             &serde_json::Value::Null,
         )
         .unwrap();
-        db.kg_set_access(&pid, "Beta_KnowledgeGraph", "read").unwrap();
+        db.kg_set_access(&pid, "Beta_KnowledgeGraph", "read")
+            .unwrap();
 
         // BOTH classes exist → the Beta row is legitimate data, not a
         // phantom (the user may genuinely use that collection).

@@ -54,7 +54,8 @@ mod tests {
                 let head = String::from_utf8_lossy(&buf[..n]);
                 let resp = if head.starts_with("GET /landed") {
                     hits.fetch_add(1, Ordering::SeqCst);
-                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        .to_string()
                 } else {
                     format!(
                         "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -79,7 +80,11 @@ mod tests {
         let resp = client.get(format!("{base}/start")).send().await.unwrap();
         assert_eq!(resp.status().as_u16(), 302);
         assert!(!answered(resp.status()));
-        assert_eq!(landed.load(Ordering::SeqCst), 0, "the redirect target was fetched");
+        assert_eq!(
+            landed.load(Ordering::SeqCst),
+            0,
+            "the redirect target was fetched"
+        );
         let ok = client.get(format!("{base}/landed")).send().await.unwrap();
         assert!(answered(ok.status()));
     }

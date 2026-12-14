@@ -76,8 +76,7 @@ pub const APP_STATE_KEY_SHARED_KG_NAME: &str = "shared_kg.collection_name";
 /// `APP_STATE_KEY_RL_ONLINE_TRAINING_DISABLED_GLOBAL`). Both keys are listed in
 /// `app_state_key_triggers_env_reprojection` below so a GUI write refreshes
 /// every registered project's env.
-pub const APP_STATE_KEY_RL_LOCAL_LOGGING_DISABLED_GLOBAL: &str =
-    "rl.local_logging_disabled_global";
+pub const APP_STATE_KEY_RL_LOCAL_LOGGING_DISABLED_GLOBAL: &str = "rl.local_logging_disabled_global";
 pub const APP_STATE_KEY_RL_ONLINE_TRAINING_DISABLED_GLOBAL: &str =
     "rl.online_training_disabled_global";
 
@@ -331,8 +330,7 @@ pub const LEGACY_SHARED_KG_COLLECTION: &str = "VibeCodedTools_KnowledgeGraph";
 /// `LEGACY_SHARED_KG_COLLECTION` — see the rationale on that constant
 /// for why the constant is retained rather than deleted.
 #[allow(dead_code)]
-pub const LEGACY_SHARED_KG_COLLECTION_LOWERCASE_C: &str =
-    "VibecodedOrchestrator_KnowledgeGraph";
+pub const LEGACY_SHARED_KG_COLLECTION_LOWERCASE_C: &str = "VibecodedOrchestrator_KnowledgeGraph";
 
 /// Returns `true` iff `name` is recognised as a shared-KG class name,
 /// accounting for legacy casing variants.
@@ -448,7 +446,6 @@ pub struct ProjectEnvSettings {
     /// `<Name>_CodeClass`, etc.). Empty by default. Emitted as
     /// `VCT_CODE_GRAPH_ACCESS_LIST=Foo,Bar,Baz`.
     pub code_graph_access_list: Vec<String>,
-
 }
 
 impl ProjectEnvSettings {
@@ -508,11 +505,7 @@ pub fn resolve_code_embed_port(db: &Db) -> u16 {
 /// default. A poisoned mutex / corrupt JSON / missing endpoint row falls
 /// through silently. The whole point is that env-file writes must not be
 /// blocked by a state-read hiccup.
-pub fn populate(
-    db: &Db,
-    project_name: &str,
-    project_id: Option<&str>,
-) -> ProjectEnvSettings {
+pub fn populate(db: &Db, project_name: &str, project_id: Option<&str>) -> ProjectEnvSettings {
     // v0.2.97: the Weaviate URL comes from the ONE resolver the hub's
     // `/config` also calls (`service_endpoints::machine_weaviate_url`: the
     // launcher.db `service_endpoints` row, else `http://localhost:8081`). The
@@ -577,9 +570,10 @@ pub fn populate(
     // priority order that MUST agree, which is precisely the drift CLAUDE.md's
     // "one concern, one home" rule exists to prevent.
     let shared_kg_collection =
-        crate::commands::project_state_populate::shared_kg_binding::
-            resolve_shared_kg_collection(db)
-            .unwrap_or_else(|| LAST_RESORT_SHARED_KG_COLLECTION.to_string());
+        crate::commands::project_state_populate::shared_kg_binding::resolve_shared_kg_collection(
+            db,
+        )
+        .unwrap_or_else(|| LAST_RESORT_SHARED_KG_COLLECTION.to_string());
 
     let use_gpu = db
         .app_state_get_bool(APP_STATE_KEY_USE_GPU)
@@ -682,10 +676,7 @@ fn resolve_kg_access_peers(
         if access_level != "read" && access_level != "write" {
             continue;
         }
-        if collection_name == own_kg
-            || collection_name == own_dev
-            || collection_name == shared_kg
-        {
+        if collection_name == own_kg || collection_name == own_dev || collection_name == shared_kg {
             continue;
         }
         if let Some(stripped) = collection_name
@@ -849,19 +840,29 @@ mod tests {
             .find(|(name, _)| *name == "vct-code-embedding.json")
             .unwrap();
         let manifest: serde_json::Value = serde_json::from_str(body).unwrap();
-        let url = manifest["runtime"]["health_check"]["url"].as_str().unwrap().to_string();
+        let url = manifest["runtime"]["health_check"]["url"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let ctx = vct_launcher_core::manifest::PlaceholderCtx::new("vct-code-embedding");
         let expect = || format!("http://localhost:{}/health", resolve_code_embed_port(&db));
         assert_eq!(ctx.resolve(&url), expect());
         assert_eq!(resolve_code_embed_port(&db), DEFAULT_CODE_EMBED_PORT);
-        db.app_state_set(endpoints::APP_STATE_KEY_CODE_EMBED_PORT, "21441").unwrap();
-        assert_eq!(resolve_code_embed_port(&db), DEFAULT_CODE_EMBED_PORT, "retired key");
-        db.service_endpoint_seed_for_tests(&vct_launcher_core::db::service_endpoints::ServiceEndpointRow::new(
-            "code_embed",
-            vct_launcher_core::db::service_endpoints::EndpointMode::VcoManaged,
-            "localhost",
-            21440,
-        ))
+        db.app_state_set(endpoints::APP_STATE_KEY_CODE_EMBED_PORT, "21441")
+            .unwrap();
+        assert_eq!(
+            resolve_code_embed_port(&db),
+            DEFAULT_CODE_EMBED_PORT,
+            "retired key"
+        );
+        db.service_endpoint_seed_for_tests(
+            &vct_launcher_core::db::service_endpoints::ServiceEndpointRow::new(
+                "code_embed",
+                vct_launcher_core::db::service_endpoints::EndpointMode::VcoManaged,
+                "localhost",
+                21440,
+            ),
+        )
         .unwrap();
         assert_eq!(ctx.resolve(&url), expect());
         assert_eq!(resolve_code_embed_port(&db), 21440);
@@ -883,7 +884,10 @@ mod tests {
         let s = ProjectEnvSettings::with_defaults("My Project");
         assert_eq!(s.kg_collection, "MyProject_KnowledgeGraph");
         assert_eq!(s.dev_collection, "MyProject_Development");
-        assert_eq!(s.shared_kg_collection, "VibeCodedOrchestrator_KnowledgeGraph");
+        assert_eq!(
+            s.shared_kg_collection,
+            "VibeCodedOrchestrator_KnowledgeGraph"
+        );
         assert_eq!(s.weaviate_url, "http://localhost:8081");
         assert_eq!(s.ollama_url, "http://localhost:11435");
         assert_eq!(s.code_embed_port, 11440);
@@ -903,8 +907,14 @@ mod tests {
         // excluded.
         use crate::db::models::ProjectHost;
         let db = Db::open_in_memory().unwrap();
-        db.insert_project("me", "My_Project", "/tmp/me", ProjectHost::Base, "my-project")
-            .unwrap();
+        db.insert_project(
+            "me",
+            "My_Project",
+            "/tmp/me",
+            ProjectHost::Base,
+            "my-project",
+        )
+        .unwrap();
         db.insert_project(
             "peer",
             "Client Alpha",
@@ -913,8 +923,14 @@ mod tests {
             "client-alpha",
         )
         .unwrap();
-        db.insert_project("none", "No Grant", "/tmp/none", ProjectHost::Base, "no-grant")
-            .unwrap();
+        db.insert_project(
+            "none",
+            "No Grant",
+            "/tmp/none",
+            ProjectHost::Base,
+            "no-grant",
+        )
+        .unwrap();
         db.codegraph_grant("peer", "me", "read").unwrap();
         db.codegraph_grant("none", "me", "none").unwrap();
 
@@ -938,13 +954,19 @@ mod tests {
     #[test]
     fn populate_weaviate_url_is_the_machine_resolvers() {
         use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
-        let _state = vct_launcher_core::test_env::state_dir_guard_with(&[
-            (endpoints::STATEMENT_ENV, Some("http://statement.invalid:1")),
-        ]);
+        let _state = vct_launcher_core::test_env::state_dir_guard_with(&[(
+            endpoints::STATEMENT_ENV,
+            Some("http://statement.invalid:1"),
+        )]);
         // About the compiled default itself (nothing is requested).
         let _allow = endpoints::allow_compiled_default_on_this_thread();
         let db = Db::open_in_memory().unwrap();
-        let mut row = ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedExternal, "weaviate.lan", 8090);
+        let mut row = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::AdoptedExternal,
+            "weaviate.lan",
+            8090,
+        );
         row.grpc_port = Some(50051);
         db.service_endpoint_seed_for_tests(&row).unwrap();
         let s = populate(&db, "Acme", None);
@@ -952,7 +974,8 @@ mod tests {
         assert_eq!(s.weaviate_url, endpoints::machine_weaviate_url(&db));
         assert_eq!(s.weaviate_port, 8090);
 
-        db.app_state_set(endpoints::APP_STATE_KEY_LOCAL_MODELS_PORT, "21436").unwrap();
+        db.app_state_set(endpoints::APP_STATE_KEY_LOCAL_MODELS_PORT, "21436")
+            .unwrap();
         assert_eq!(populate(&db, "Acme", None).ollama_port, DEFAULT_OLLAMA_PORT);
         db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
             "local_models",
@@ -975,13 +998,17 @@ mod tests {
         assert_eq!(s.ollama_port, DEFAULT_OLLAMA_PORT);
         assert_eq!(s.code_embed_port, DEFAULT_CODE_EMBED_PORT);
         assert_eq!(s.kg_collection, "Acme_KnowledgeGraph");
-        assert_eq!(s.shared_kg_collection, "VibeCodedOrchestrator_KnowledgeGraph");
+        assert_eq!(
+            s.shared_kg_collection,
+            "VibeCodedOrchestrator_KnowledgeGraph"
+        );
     }
 
     #[test]
     fn populate_honors_active_embedding_override() {
         let db = Db::open_in_memory().unwrap();
-        db.app_state_set(APP_STATE_KEY_ACTIVE_EMBEDDING, "openai").unwrap();
+        db.app_state_set(APP_STATE_KEY_ACTIVE_EMBEDDING, "openai")
+            .unwrap();
         let s = populate(&db, "Acme", None);
         assert_eq!(s.active_embedding, "openai");
     }
@@ -990,7 +1017,10 @@ mod tests {
     fn active_profile_for_model_maps_known_ids() {
         // Mirror of install.py::_TEXT_MODEL_ACTIVE_EMBEDDING — must stay in
         // lockstep with the Python map.
-        assert_eq!(active_profile_for_model("qwen3-embedding:0.6b"), Some("qwen3"));
+        assert_eq!(
+            active_profile_for_model("qwen3-embedding:0.6b"),
+            Some("qwen3")
+        );
         assert_eq!(
             active_profile_for_model("snowflake-arctic-embed2:latest"),
             Some("arctic")
@@ -1028,12 +1058,16 @@ mod tests {
 
         // The canonical key is now populated with the derived profile...
         assert_eq!(
-            db.app_state_get(APP_STATE_KEY_ACTIVE_EMBEDDING).unwrap().as_deref(),
+            db.app_state_get(APP_STATE_KEY_ACTIVE_EMBEDDING)
+                .unwrap()
+                .as_deref(),
             Some("arctic")
         );
         // ...and the model id key is written too.
         assert_eq!(
-            db.app_state_get(APP_STATE_DEFAULT_TEXT_EMBED).unwrap().as_deref(),
+            db.app_state_get(APP_STATE_DEFAULT_TEXT_EMBED)
+                .unwrap()
+                .as_deref(),
             Some("snowflake-arctic-embed2:latest")
         );
 
@@ -1060,7 +1094,8 @@ mod tests {
     #[test]
     fn populate_honors_shared_kg_name_override() {
         let db = Db::open_in_memory().unwrap();
-        db.app_state_set(APP_STATE_KEY_SHARED_KG_NAME, "WhitelabelCorp_KG").unwrap();
+        db.app_state_set(APP_STATE_KEY_SHARED_KG_NAME, "WhitelabelCorp_KG")
+            .unwrap();
         let s = populate(&db, "Acme", None);
         assert_eq!(s.shared_kg_collection, "WhitelabelCorp_KG");
     }
@@ -1090,8 +1125,11 @@ mod tests {
             .unwrap()
             .is_none());
         // ...but the hardware pick (arctic) IS present.
-        db.app_state_set(APP_STATE_DEFAULT_TEXT_EMBED, "snowflake-arctic-embed2:latest")
-            .unwrap();
+        db.app_state_set(
+            APP_STATE_DEFAULT_TEXT_EMBED,
+            "snowflake-arctic-embed2:latest",
+        )
+        .unwrap();
 
         let s = populate(&db, "Acme", None);
         assert_eq!(s.active_embedding, "arctic");
@@ -1128,13 +1166,14 @@ mod tests {
         )
         .unwrap();
 
-        let report =
-            set_text_embedding_and_profile(&db, "snowflake-arctic-embed2:latest")
-                .expect("global setter must succeed");
+        let report = set_text_embedding_and_profile(&db, "snowflake-arctic-embed2:latest")
+            .expect("global setter must succeed");
 
         // Both keys written (pre-existing contract)...
         assert_eq!(
-            db.app_state_get(APP_STATE_KEY_ACTIVE_EMBEDDING).unwrap().as_deref(),
+            db.app_state_get(APP_STATE_KEY_ACTIVE_EMBEDDING)
+                .unwrap()
+                .as_deref(),
             Some("arctic"),
         );
         // ...and the machine-global refresh iterated the projects.
@@ -1176,8 +1215,12 @@ mod tests {
         ] {
             assert!(!app_state_key_triggers_env_reprojection(key), "{key}");
         }
-        assert!(!app_state_key_triggers_env_reprojection("onboarding.complete"));
-        assert!(!app_state_key_triggers_env_reprojection(APP_STATE_KEY_USE_GPU));
+        assert!(!app_state_key_triggers_env_reprojection(
+            "onboarding.complete"
+        ));
+        assert!(!app_state_key_triggers_env_reprojection(
+            APP_STATE_KEY_USE_GPU
+        ));
     }
 
     #[test]
@@ -1185,9 +1228,13 @@ mod tests {
         // An explicit canonical pick is authoritative — the derive only
         // fires when the canonical key is empty/absent.
         let db = Db::open_in_memory().unwrap();
-        db.app_state_set(APP_STATE_KEY_ACTIVE_EMBEDDING, "openai").unwrap();
-        db.app_state_set(APP_STATE_DEFAULT_TEXT_EMBED, "snowflake-arctic-embed2:latest")
+        db.app_state_set(APP_STATE_KEY_ACTIVE_EMBEDDING, "openai")
             .unwrap();
+        db.app_state_set(
+            APP_STATE_DEFAULT_TEXT_EMBED,
+            "snowflake-arctic-embed2:latest",
+        )
+        .unwrap();
         let s = populate(&db, "Acme", None);
         assert_eq!(s.active_embedding, "openai");
     }
@@ -1198,7 +1245,8 @@ mod tests {
         // override the default — empty strings would silently break env
         // resolution downstream.
         let db = Db::open_in_memory().unwrap();
-        db.app_state_set(APP_STATE_KEY_ACTIVE_EMBEDDING, "").unwrap();
+        db.app_state_set(APP_STATE_KEY_ACTIVE_EMBEDDING, "")
+            .unwrap();
         let s = populate(&db, "Acme", None);
         assert_eq!(s.active_embedding, DEFAULT_ACTIVE_EMBEDDING);
     }
@@ -1255,12 +1303,15 @@ mod tests {
             root_id,
             "primary",
             "ShouldBeIgnored_KG",
-            None, None, None,
+            None,
+            None,
+            None,
             &serde_json::json!({}),
         )
         .unwrap();
         // User explicitly sets a different name via the GUI.
-        db.app_state_set(APP_STATE_KEY_SHARED_KG_NAME, "UserOverride_KG").unwrap();
+        db.app_state_set(APP_STATE_KEY_SHARED_KG_NAME, "UserOverride_KG")
+            .unwrap();
 
         let s = populate(&db, "Acme", None);
         assert_eq!(s.shared_kg_collection, "UserOverride_KG");
@@ -1317,8 +1368,12 @@ mod tests {
         )
         .unwrap();
         db.set_project_kg_binding(
-            root_id, "primary", "",
-            None, None, None,
+            root_id,
+            "primary",
+            "",
+            None,
+            None,
+            None,
             &serde_json::json!({}),
         )
         .unwrap();
@@ -1435,7 +1490,9 @@ mod tests {
             project_id,
             "primary",
             "VCODev_KnowledgeGraph",
-            None, None, None,
+            None,
+            None,
+            None,
             &serde_json::json!({}),
         )
         .unwrap();
@@ -1543,11 +1600,15 @@ mod tests {
     fn retired_per_project_pick_yields_to_the_global_profile() {
         let db = Db::open_in_memory().unwrap();
         let pid = seed_bare_project(&db, "Diverged");
-        db.app_state_set(APP_STATE_KEY_ACTIVE_EMBEDDING, "arctic").unwrap();
+        db.app_state_set(APP_STATE_KEY_ACTIVE_EMBEDDING, "arctic")
+            .unwrap();
         seed_retired_user_pick(&db, &pid, "openai");
 
         assert_eq!(resolve_active_embedding_cascade(&db), "arctic");
-        assert_eq!(populate(&db, "Diverged", Some(&pid)).active_embedding, "arctic");
+        assert_eq!(
+            populate(&db, "Diverged", Some(&pid)).active_embedding,
+            "arctic"
+        );
         // The retired rows survive untouched (never drop user data).
         assert_eq!(
             db.get_setting(&pid, "orchestrator-core", "active_embedding")
@@ -1566,7 +1627,8 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let p1 = seed_bare_project(&db, "One");
         let p2 = seed_bare_project(&db, "Two");
-        db.app_state_set(APP_STATE_KEY_ACTIVE_EMBEDDING, "qwen3").unwrap();
+        db.app_state_set(APP_STATE_KEY_ACTIVE_EMBEDDING, "qwen3")
+            .unwrap();
         seed_retired_user_pick(&db, &p1, "arctic");
         seed_retired_user_pick(&db, &p2, "openai");
         let a = populate(&db, "One", Some(&p1)).active_embedding;
@@ -1587,11 +1649,14 @@ mod tests {
     fn global_profile_reaches_every_project() {
         let db = Db::open_in_memory().unwrap();
         let pid = seed_bare_project(&db, "Bridge");
-        db.app_state_set(APP_STATE_KEY_ACTIVE_EMBEDDING, "openai").unwrap();
+        db.app_state_set(APP_STATE_KEY_ACTIVE_EMBEDDING, "openai")
+            .unwrap();
         assert_eq!(resolve_active_embedding_cascade(&db), "openai");
-        assert_eq!(populate(&db, "Bridge", Some(&pid)).active_embedding, "openai");
+        assert_eq!(
+            populate(&db, "Bridge", Some(&pid)).active_embedding,
+            "openai"
+        );
     }
-
 
     /// Edge: no bindings at all → false (nothing to compare against).
     #[test]
@@ -1635,7 +1700,9 @@ mod tests {
             "vco-root",
             "primary",
             "VCODev_KnowledgeGraph",
-            None, None, None,
+            None,
+            None,
+            None,
             &serde_json::json!({}),
         )
         .unwrap();
@@ -1668,7 +1735,9 @@ mod tests {
             "p-weird",
             "primary",
             "WeirdName_Custom",
-            None, None, None,
+            None,
+            None,
+            None,
             &serde_json::json!({}),
         )
         .unwrap();
@@ -1724,7 +1793,9 @@ mod tests {
             "p-secrets",
             "primary",
             "SecretsProject_KnowledgeGraph",
-            None, None, None,
+            None,
+            None,
+            None,
             &serde_json::json!({}),
         )
         .unwrap();
@@ -1761,9 +1832,7 @@ mod tests {
 
         // Arm one-shot read-failures on BOTH value slots. If populate reads
         // either, it consumes the fail inside populate.
-        secrets::for_tests::fail_next_get(
-            crate::commands::installer::GITHUB_PAT_KEY,
-        );
+        secrets::for_tests::fail_next_get(crate::commands::installer::GITHUB_PAT_KEY);
         secrets::for_tests::fail_next_get("MY_API_KEY");
 
         // v0.2.97: the settings struct no longer carries secret fields at
@@ -1792,5 +1861,4 @@ mod tests {
     }
 
     // ─── v0.2.84 WP-2 (P7 D8.1): known-keys parity across the split ─────
-
 }

@@ -117,11 +117,7 @@ pub fn resolve_project_collections(
 ///
 /// Split out so `populate()` and the hub can both reach the exact same
 /// binding-first logic (and so the name-derived arm has ONE home).
-pub fn resolve_kg_collection(
-    db: &Db,
-    project_id: Option<&str>,
-    project_name: &str,
-) -> String {
+pub fn resolve_kg_collection(db: &Db, project_id: Option<&str>, project_name: &str) -> String {
     if let Some(pid) = project_id {
         if let Ok(bindings) = db.list_project_kg_bindings(pid) {
             if let Some(primary) = bindings.iter().find(|b| b.role == "primary") {
@@ -134,7 +130,11 @@ pub fn resolve_kg_collection(
     }
     // Last resort, no binding: name-derived (underscore-DROPPING). Matches
     // populate()'s pre-D1 default + python `_sanitize_kg_collection`.
-    format!("{}{}", sanitize_kg_collection_local(project_name), KG_SUFFIX)
+    format!(
+        "{}{}",
+        sanitize_kg_collection_local(project_name),
+        KG_SUFFIX
+    )
 }
 
 /// Derive a `dev` / `diagrams` sibling name from a resolved KG name.

@@ -35,7 +35,11 @@ pub fn slugify(name: &str) -> String {
         "project".to_string()
     } else {
         // Cap at 50 chars so the URL stays readable.
-        out.chars().take(50).collect::<String>().trim_end_matches('-').to_string()
+        out.chars()
+            .take(50)
+            .collect::<String>()
+            .trim_end_matches('-')
+            .to_string()
     }
 }
 
@@ -43,7 +47,11 @@ pub fn slugify(name: &str) -> String {
 /// `is_taken` is also called for the bare base; if the bare base is free, it
 /// is returned as-is.
 pub fn unique_slug<F: FnMut(&str) -> bool>(base: &str, mut is_taken: F) -> String {
-    let cleaned = if base.is_empty() { "project".to_string() } else { base.to_string() };
+    let cleaned = if base.is_empty() {
+        "project".to_string()
+    } else {
+        base.to_string()
+    };
     if !is_taken(&cleaned) {
         return cleaned;
     }

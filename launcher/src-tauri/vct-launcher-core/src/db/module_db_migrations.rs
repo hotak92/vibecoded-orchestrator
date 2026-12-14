@@ -212,7 +212,9 @@ pub fn apply_module_db_migrations(
             )
             .map_err(|e| format!("prepare namespace-collision query: {}", e))?;
         let other_modules: Vec<String> = stmt
-            .query_map(params![&db_block.namespace, module_id], |r| r.get::<_, String>(0))
+            .query_map(params![&db_block.namespace, module_id], |r| {
+                r.get::<_, String>(0)
+            })
             .map_err(|e| format!("query namespace-collision: {}", e))?
             .filter_map(|r| r.ok())
             .collect();
@@ -320,11 +322,7 @@ pub fn apply_module_db_migrations(
 
         // ── Namespace-prefix validation ───────────────────────────────
         if let Err(msg) = validate_sql_namespace(&sql, &db_block.namespace) {
-            report.push_error(
-                &filename,
-                MigrationErrorKind::NamespaceViolation,
-                msg,
-            );
+            report.push_error(&filename, MigrationErrorKind::NamespaceViolation, msg);
             return Ok(report);
         }
 
@@ -390,11 +388,7 @@ pub fn apply_module_db_migrations(
                 report.applied.push(filename);
             }
             Err(e) => {
-                report.push_error(
-                    &filename,
-                    MigrationErrorKind::SqlExecutionFailed,
-                    e,
-                );
+                report.push_error(&filename, MigrationErrorKind::SqlExecutionFailed, e);
                 return Ok(report);
             }
         }
@@ -583,12 +577,10 @@ pub fn validate_sql_namespace(sql: &str, namespace: &str) -> Result<(), String> 
     let drop_re = Regex::new(r"(?i)\bDROP\s+TABLE\b")
         .map_err(|e| format!("compile DROP TABLE regex: {}", e))?;
     if drop_re.is_match(sql) {
-        return Err(
-            "DROP TABLE is not allowed in module migrations; \
+        return Err("DROP TABLE is not allowed in module migrations; \
              module migrations are forward-only. To remove a column or rename a table, \
              ship a new migration with CREATE/INSERT/ALTER steps."
-                .into(),
-        );
+            .into());
     }
 
     Ok(())
@@ -648,14 +640,20 @@ mod tests {
         write_migration_files(
             &migrations_dir,
             &[
-                ("0001_state.sql", "CREATE TABLE rl_state (id INTEGER PRIMARY KEY);"),
-                ("0002_runs.sql", "CREATE TABLE rl_runs (id INTEGER PRIMARY KEY);"),
+                (
+                    "0001_state.sql",
+                    "CREATE TABLE rl_state (id INTEGER PRIMARY KEY);",
+                ),
+                (
+                    "0002_runs.sql",
+                    "CREATE TABLE rl_runs (id INTEGER PRIMARY KEY);",
+                ),
             ],
         );
         let manifest = make_manifest("rl");
 
-        let report = apply_module_db_migrations(&db, "test-mod", tmp.path(), &manifest)
-            .expect("apply ok");
+        let report =
+            apply_module_db_migrations(&db, "test-mod", tmp.path(), &manifest).expect("apply ok");
         assert!(report.ok(), "first apply errors: {:?}", report.errors);
         assert_eq!(report.applied, vec!["0001_state.sql", "0002_runs.sql"]);
         assert!(report.skipped.is_empty());
@@ -672,8 +670,8 @@ mod tests {
         assert_eq!(count, 2);
 
         // Second run skips both (sha matches, no error).
-        let report2 = apply_module_db_migrations(&db, "test-mod", tmp.path(), &manifest)
-            .expect("apply ok 2");
+        let report2 =
+            apply_module_db_migrations(&db, "test-mod", tmp.path(), &manifest).expect("apply ok 2");
         assert!(report2.ok());
         assert!(report2.applied.is_empty());
         assert_eq!(report2.skipped, vec!["0001_state.sql", "0002_runs.sql"]);
@@ -712,8 +710,8 @@ mod tests {
         // Don't create the db/ subdir.
         let manifest = make_manifest("rl");
 
-        let report = apply_module_db_migrations(&db, "test-mod", tmp.path(), &manifest)
-            .expect("apply ok");
+        let report =
+            apply_module_db_migrations(&db, "test-mod", tmp.path(), &manifest).expect("apply ok");
         assert!(report.ok());
         assert!(report.applied.is_empty());
     }
@@ -729,7 +727,10 @@ mod tests {
 
         write_migration_files(
             &migrations_dir,
-            &[("0001_state.sql", "CREATE TABLE rl_state (id INTEGER PRIMARY KEY);")],
+            &[(
+                "0001_state.sql",
+                "CREATE TABLE rl_state (id INTEGER PRIMARY KEY);",
+            )],
         );
         let manifest = make_manifest("rl");
 
@@ -772,7 +773,10 @@ mod tests {
         let report = apply_module_db_migrations(&db, "test-mod", tmp.path(), &manifest)
             .expect("apply returns Ok with errors-in-report");
         assert!(!report.ok());
-        assert_eq!(report.errors[0].kind, MigrationErrorKind::NamespaceViolation);
+        assert_eq!(
+            report.errors[0].kind,
+            MigrationErrorKind::NamespaceViolation
+        );
 
         // Table was NOT created (validation happens before execution).
         let count: i64 = db
@@ -794,32 +798,29 @@ mod tests {
             "CREATE TABLE rl_state (project_id TEXT, FOREIGN KEY (project_id) REFERENCES projects(id));",
             "rl",
         );
-        assert!(result.is_ok(), "FK to projects(id) must be allowed: {:?}", result);
+        assert!(
+            result.is_ok(),
+            "FK to projects(id) must be allowed: {:?}",
+            result
+        );
     }
 
     #[test]
     fn namespace_validation_rejects_alter_outside_namespace() {
-        let result =
-            validate_sql_namespace("ALTER TABLE projects ADD COLUMN foo TEXT;", "rl");
+        let result = validate_sql_namespace("ALTER TABLE projects ADD COLUMN foo TEXT;", "rl");
         assert!(result.is_err(), "ALTER on projects must be refused");
         assert!(result.unwrap_err().contains("ALTER TABLE"));
     }
 
     #[test]
     fn namespace_validation_accepts_alter_inside_namespace() {
-        let result = validate_sql_namespace(
-            "ALTER TABLE rl_state ADD COLUMN extra TEXT;",
-            "rl",
-        );
+        let result = validate_sql_namespace("ALTER TABLE rl_state ADD COLUMN extra TEXT;", "rl");
         assert!(result.is_ok());
     }
 
     #[test]
     fn namespace_validation_rejects_index_outside_namespace() {
-        let result = validate_sql_namespace(
-            "CREATE INDEX idx_x ON other_table(foo);",
-            "rl",
-        );
+        let result = validate_sql_namespace("CREATE INDEX idx_x ON other_table(foo);", "rl");
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("CREATE INDEX"));
     }
@@ -836,16 +837,10 @@ mod tests {
     #[test]
     fn namespace_validation_handles_case_insensitive_keywords() {
         // Lowercase keywords should still be recognized.
-        let result = validate_sql_namespace(
-            "create table rl_state (id integer);",
-            "rl",
-        );
+        let result = validate_sql_namespace("create table rl_state (id integer);", "rl");
         assert!(result.is_ok());
 
-        let result_bad = validate_sql_namespace(
-            "create table other (id integer);",
-            "rl",
-        );
+        let result_bad = validate_sql_namespace("create table other (id integer);", "rl");
         assert!(result_bad.is_err());
     }
 
@@ -858,16 +853,12 @@ mod tests {
 
     #[test]
     fn namespace_validation_handles_if_not_exists() {
-        let result = validate_sql_namespace(
-            "CREATE TABLE IF NOT EXISTS rl_state (id INTEGER);",
-            "rl",
-        );
+        let result =
+            validate_sql_namespace("CREATE TABLE IF NOT EXISTS rl_state (id INTEGER);", "rl");
         assert!(result.is_ok());
 
-        let bad = validate_sql_namespace(
-            "CREATE TABLE IF NOT EXISTS other_table (id INTEGER);",
-            "rl",
-        );
+        let bad =
+            validate_sql_namespace("CREATE TABLE IF NOT EXISTS other_table (id INTEGER);", "rl");
         assert!(bad.is_err());
     }
 
@@ -881,7 +872,10 @@ mod tests {
         std::fs::create_dir(&migrations_dir).unwrap();
         write_migration_files(
             &migrations_dir,
-            &[("0001_state.sql", "CREATE TABLE rl_state (id INTEGER PRIMARY KEY);")],
+            &[(
+                "0001_state.sql",
+                "CREATE TABLE rl_state (id INTEGER PRIMARY KEY);",
+            )],
         );
         let manifest = make_manifest("rl");
 
@@ -922,7 +916,10 @@ mod tests {
         std::fs::create_dir(&migrations_dir).unwrap();
         write_migration_files(
             &migrations_dir,
-            &[("0001_state.sql", "CREATE TABLE rl_state (id INTEGER PRIMARY KEY);")],
+            &[(
+                "0001_state.sql",
+                "CREATE TABLE rl_state (id INTEGER PRIMARY KEY);",
+            )],
         );
         let manifest = make_manifest("rl");
 
@@ -951,8 +948,8 @@ mod tests {
         );
         let manifest = make_manifest("rl");
 
-        let report = apply_module_db_migrations(&db, "test-mod", tmp.path(), &manifest)
-            .expect("apply ok");
+        let report =
+            apply_module_db_migrations(&db, "test-mod", tmp.path(), &manifest).expect("apply ok");
         assert!(report.ok());
         // Only 0001_real.sql qualifies.
         assert_eq!(report.applied, vec!["0001_real.sql"]);
@@ -977,8 +974,8 @@ mod tests {
         );
         let manifest = make_manifest("rl");
 
-        let report = apply_module_db_migrations(&db, "test-mod", tmp.path(), &manifest)
-            .expect("apply ok");
+        let report =
+            apply_module_db_migrations(&db, "test-mod", tmp.path(), &manifest).expect("apply ok");
         assert!(report.ok());
         assert_eq!(
             report.applied,
@@ -1000,14 +997,20 @@ mod tests {
         // (unclosed parenthesis) so the parser actually rejects it.
         write_migration_files(
             &migrations_dir,
-            &[("0001_bad.sql", "CREATE TABLE rl_bad (id INTEGER PRIMARY KEY")],
+            &[(
+                "0001_bad.sql",
+                "CREATE TABLE rl_bad (id INTEGER PRIMARY KEY",
+            )],
         );
         let manifest = make_manifest("rl");
 
         let report = apply_module_db_migrations(&db, "test-mod", tmp.path(), &manifest)
             .expect("apply returns Ok with error-in-report");
         assert!(!report.ok());
-        assert_eq!(report.errors[0].kind, MigrationErrorKind::SqlExecutionFailed);
+        assert_eq!(
+            report.errors[0].kind,
+            MigrationErrorKind::SqlExecutionFailed
+        );
     }
 
     #[test]
@@ -1021,14 +1024,17 @@ mod tests {
             &migrations_dir,
             &[
                 ("0001_first.sql", "CREATE TABLE rl_one (id INTEGER);"),
-                ("0002_bad.sql", "CREATE TABLE other_namespace_table (id INTEGER);"),
+                (
+                    "0002_bad.sql",
+                    "CREATE TABLE other_namespace_table (id INTEGER);",
+                ),
                 ("0003_third.sql", "CREATE TABLE rl_three (id INTEGER);"),
             ],
         );
         let manifest = make_manifest("rl");
 
-        let report = apply_module_db_migrations(&db, "test-mod", tmp.path(), &manifest)
-            .expect("apply ok");
+        let report =
+            apply_module_db_migrations(&db, "test-mod", tmp.path(), &manifest).expect("apply ok");
         assert!(!report.ok());
         assert_eq!(report.applied, vec!["0001_first.sql"]);
         assert_eq!(report.errors[0].filename, "0002_bad.sql");
@@ -1097,13 +1103,7 @@ mod tests {
                     sha256     = excluded.sha256, \
                     namespace  = excluded.namespace, \
                     applied_at = excluded.applied_at",
-                params![
-                    "test-mod",
-                    "0001_state.sql",
-                    "deadbeef",
-                    "rl",
-                    now1,
-                ],
+                params!["test-mod", "0001_state.sql", "deadbeef", "rl", now1,],
             )
             .expect("first insert (clean)");
 
@@ -1165,7 +1165,10 @@ mod tests {
         std::fs::create_dir(&migrations_dir).unwrap();
         write_migration_files(
             &migrations_dir,
-            &[("0001_state.sql", "CREATE TABLE rl_state (id INTEGER PRIMARY KEY);")],
+            &[(
+                "0001_state.sql",
+                "CREATE TABLE rl_state (id INTEGER PRIMARY KEY);",
+            )],
         );
         let manifest = make_manifest("rl");
 

@@ -63,8 +63,8 @@ fn at(parts: &[&str]) -> PathBuf {
 /// the first run of this test failed on its own explanatory comment.) The
 /// assertions below are about what cargo READS, so this is what they get.
 fn read(path: &Path) -> String {
-    let raw = std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
+    let raw =
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
     raw.lines()
         .filter(|line| !line.trim_start().starts_with('#'))
         .collect::<Vec<_>>()
@@ -147,7 +147,10 @@ fn behaviour_a_parse_and_reemit_round_trip_keeps_the_authors_order() {
 #[test]
 fn behaviour_the_json_macro_emits_literal_order() {
     let v = serde_json::json!({"zebra": 1, "apple": 2});
-    assert_eq!(serde_json::to_string(&v).unwrap(), r#"{"zebra":1,"apple":2}"#);
+    assert_eq!(
+        serde_json::to_string(&v).unwrap(),
+        r#"{"zebra":1,"apple":2}"#
+    );
 }
 
 /// `Value` equality stays order-INSENSITIVE under `preserve_order`
@@ -178,8 +181,7 @@ fn behaviour_value_equality_ignores_key_order() {
 fn behaviour_shift_remove_preserves_order_where_remove_does_not() {
     let src = r#"{"a":1,"b":2,"c":3,"d":4}"#;
 
-    let mut bare: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(src).unwrap();
+    let mut bare: serde_json::Map<String, serde_json::Value> = serde_json::from_str(src).unwrap();
     bare.remove("b");
     assert_eq!(
         bare.keys().collect::<Vec<_>>(),

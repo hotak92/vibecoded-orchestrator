@@ -79,11 +79,10 @@ use super::modules_api::LauncherDbHandle;
 // ─── Routes ──────────────────────────────────────────────────────────────
 
 pub fn router() -> Router<LauncherDbHandle> {
-    Router::new()
-        .route(
-            "/projects/{project_id}/mcp-tool-grants/{mcp_name}",
-            get(get_mcp_tool_grants),
-        )
+    Router::new().route(
+        "/projects/{project_id}/mcp-tool-grants/{mcp_name}",
+        get(get_mcp_tool_grants),
+    )
 }
 
 // ─── Response shape ──────────────────────────────────────────────────────
@@ -104,11 +103,19 @@ struct McpToolGrantsResponse {
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
 fn err500(e: String) -> axum::response::Response {
-    (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response()
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({ "error": e })),
+    )
+        .into_response()
 }
 
 fn err404(e: String) -> axum::response::Response {
-    (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response()
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({ "error": e })),
+    )
+        .into_response()
 }
 
 // ─── Handler ─────────────────────────────────────────────────────────────
@@ -281,7 +288,10 @@ mod tests {
             .expect("GET");
         assert_eq!(resp.status(), 404);
         let parsed: serde_json::Value = resp.json().await.unwrap();
-        assert!(parsed["error"].as_str().unwrap().contains("project not found"));
+        assert!(parsed["error"]
+            .as_str()
+            .unwrap()
+            .contains("project not found"));
     }
 
     // ─── v0.2.34 Agent E (Phase 4 generalisation) tests ──────────────────

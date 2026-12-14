@@ -194,8 +194,11 @@ pub fn select_gpu_device(
     let pool: Vec<&GpuCandidate> = match pref.as_deref() {
         Some("nvidia") | Some("amd") => {
             let pref_str = pref.as_deref().unwrap();
-            let matches: Vec<&GpuCandidate> =
-                usable.iter().copied().filter(|c| c.vendor == pref_str).collect();
+            let matches: Vec<&GpuCandidate> = usable
+                .iter()
+                .copied()
+                .filter(|c| c.vendor == pref_str)
+                .collect();
             if matches.is_empty() {
                 usable
             } else {
@@ -322,7 +325,14 @@ mod tests {
             GpuMode::Cpu
         );
         assert_eq!(
-            decide_gpu_mode(7.99, true, false, false, None, DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                7.99,
+                true,
+                false,
+                false,
+                None,
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Cpu
         );
     }
@@ -340,11 +350,25 @@ mod tests {
     #[test]
     fn vram_well_above_threshold_enables_gpu() {
         assert_eq!(
-            decide_gpu_mode(12.0, true, false, false, None, DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                12.0,
+                true,
+                false,
+                false,
+                None,
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Cuda
         );
         assert_eq!(
-            decide_gpu_mode(24.0, true, false, false, None, DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                24.0,
+                true,
+                false,
+                false,
+                None,
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Cuda
         );
     }
@@ -353,13 +377,27 @@ mod tests {
     #[test]
     fn no_gpu_vendor_is_cpu() {
         assert_eq!(
-            decide_gpu_mode(0.0, false, false, false, None, DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                0.0,
+                false,
+                false,
+                false,
+                None,
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Cpu
         );
         // Bizarre but defensive: vram_gb set with no vendor (probe ambiguity)
         // — still CPU.
         assert_eq!(
-            decide_gpu_mode(16.0, false, false, false, None, DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                16.0,
+                false,
+                false,
+                false,
+                None,
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Cpu
         );
     }
@@ -385,14 +423,28 @@ mod tests {
     #[test]
     fn override_true_forces_gpu_below_threshold() {
         assert_eq!(
-            decide_gpu_mode(2.0, true, false, false, Some(true), DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                2.0,
+                true,
+                false,
+                false,
+                Some(true),
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Cuda
         );
         // Override is trusted even when no vendor detected (user knows
         // better — e.g. a fresh driver install the probe missed). Default
         // fallback when no vendor is CUDA (the more common path).
         assert_eq!(
-            decide_gpu_mode(0.0, false, false, false, Some(true), DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                0.0,
+                false,
+                false,
+                false,
+                Some(true),
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Cuda
         );
     }
@@ -401,7 +453,14 @@ mod tests {
     #[test]
     fn override_false_forces_cpu_with_huge_vram() {
         assert_eq!(
-            decide_gpu_mode(24.0, true, false, false, Some(false), DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                24.0,
+                true,
+                false,
+                false,
+                Some(false),
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Cpu
         );
     }
@@ -411,7 +470,14 @@ mod tests {
     #[test]
     fn override_true_on_apple_silicon_still_metal() {
         assert_eq!(
-            decide_gpu_mode(0.0, false, false, true, Some(true), DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                0.0,
+                false,
+                false,
+                true,
+                Some(true),
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Metal
         );
     }
@@ -422,7 +488,14 @@ mod tests {
     #[test]
     fn override_false_on_apple_silicon_yields_cpu() {
         assert_eq!(
-            decide_gpu_mode(0.0, false, false, true, Some(false), DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                0.0,
+                false,
+                false,
+                true,
+                Some(false),
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Cpu
         );
     }
@@ -490,7 +563,14 @@ mod tests {
             GpuMode::Rocm
         );
         assert_eq!(
-            decide_gpu_mode(16.0, false, true, false, None, DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                16.0,
+                false,
+                true,
+                false,
+                None,
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Rocm
         );
     }
@@ -526,7 +606,14 @@ mod tests {
     #[test]
     fn amd_user_override_true_returns_rocm() {
         assert_eq!(
-            decide_gpu_mode(2.0, false, true, false, Some(true), DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                2.0,
+                false,
+                true,
+                false,
+                Some(true),
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Rocm
         );
     }
@@ -535,7 +622,14 @@ mod tests {
     #[test]
     fn amd_user_override_false_returns_cpu() {
         assert_eq!(
-            decide_gpu_mode(16.0, false, true, false, Some(false), DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                16.0,
+                false,
+                true,
+                false,
+                Some(false),
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Cpu
         );
     }
@@ -552,7 +646,14 @@ mod tests {
         );
         // User-override=true path also picks NVIDIA when both detected.
         assert_eq!(
-            decide_gpu_mode(16.0, true, true, false, Some(true), DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                16.0,
+                true,
+                true,
+                false,
+                Some(true),
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Cuda
         );
     }
@@ -564,13 +665,27 @@ mod tests {
     fn apple_silicon_user_override_true_returns_metal_not_rocm() {
         // Plain Apple Silicon — no NVIDIA/AMD.
         assert_eq!(
-            decide_gpu_mode(0.0, false, false, true, Some(true), DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                0.0,
+                false,
+                false,
+                true,
+                Some(true),
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Metal
         );
         // Defensive: phantom AMD flag (shouldn't happen — Apple Silicon
         // can't drive AMD discrete cards). Apple Silicon still wins.
         assert_eq!(
-            decide_gpu_mode(0.0, false, true, true, Some(true), DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                0.0,
+                false,
+                true,
+                true,
+                Some(true),
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Metal
         );
     }
@@ -580,7 +695,14 @@ mod tests {
     #[test]
     fn amd_user_override_true_below_threshold_still_rocm() {
         assert_eq!(
-            decide_gpu_mode(2.0, false, true, false, Some(true), DEFAULT_GPU_VRAM_THRESHOLD_GB),
+            decide_gpu_mode(
+                2.0,
+                false,
+                true,
+                false,
+                Some(true),
+                DEFAULT_GPU_VRAM_THRESHOLD_GB
+            ),
             GpuMode::Rocm
         );
     }

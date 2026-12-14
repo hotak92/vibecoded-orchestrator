@@ -118,8 +118,8 @@ pub mod container_build;
 // reaper's ownership verdicts, and the guarded compose verb's Rust caller.
 pub mod container_ownership;
 // v0.2.100 (WP-06, F-W3-12): the ONE hub liveness probe.
-pub mod hub_health;
 pub mod gpu_mode;
+pub mod hub_health;
 
 // v0.2.95: the model gateway's port/file/service constants and the resolution
 // chain over them. Extracted from THREE Rust copies — the launcher's Services

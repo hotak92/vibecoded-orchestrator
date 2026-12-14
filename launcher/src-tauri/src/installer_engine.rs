@@ -126,7 +126,17 @@ pub async fn run_install(
     // via the progress channel before propagating. The inner helper carries
     // the same signature; this wrapper exists only to attach the terminal
     // Failed event to error returns.
-    match run_install_inner(app, manifest, ctx, project_id, gpu_mode, db, l0_pull_token_endpoint).await {
+    match run_install_inner(
+        app,
+        manifest,
+        ctx,
+        project_id,
+        gpu_mode,
+        db,
+        l0_pull_token_endpoint,
+    )
+    .await
+    {
         Ok(p) => Ok(p),
         Err(e) => {
             report_error(app, project_id, &manifest.id, InstallStage::Clone, &e);
@@ -156,13 +166,8 @@ async fn run_install_inner(
     // call resolves any user-level symlinks like `~/.vct → /mnt/data/.vct`).
     // `create_dir_all` is idempotent — a no-op when the directory
     // already exists — so the cost on the warm path is one stat().
-    std::fs::create_dir_all(&allowed_root).map_err(|e| {
-        format!(
-            "bootstrap allowed_root {}: {}",
-            allowed_root.display(),
-            e
-        )
-    })?;
+    std::fs::create_dir_all(&allowed_root)
+        .map_err(|e| format!("bootstrap allowed_root {}: {}", allowed_root.display(), e))?;
 
     // Security: refuse paths outside ~/.vct/modules/.
     crate::manifest::validate_install_dir(&install_dir, &allowed_root)?;
@@ -186,13 +191,25 @@ async fn run_install_inner(
     let mut step_index: u32 = 0;
 
     // ─── Step 1: fetch source ────────────────────────────────────────────
-    emit_progress(app, project_id, &manifest.id, InstallStage::Clone, step_index, total_steps, "Fetching source");
+    emit_progress(
+        app,
+        project_id,
+        &manifest.id,
+        InstallStage::Clone,
+        step_index,
+        total_steps,
+        "Fetching source",
+    );
     step_index += 1;
 
     match manifest.install.method {
         InstallMethod::GitClone => {
             git_clone(
-                manifest.install.source.as_deref().ok_or("install.source required for git_clone")?,
+                manifest
+                    .install
+                    .source
+                    .as_deref()
+                    .ok_or("install.source required for git_clone")?,
                 manifest.install.r#ref.as_deref().unwrap_or("main"),
                 &install_dir,
             )
@@ -400,7 +417,11 @@ async fn run_install_inner(
     // ─── Step 2+: post_install commands ──────────────────────────────────
     let ctx_with_dir = ctx.clone().with_install_dir(install_dir.clone());
     for (i, cmd_spec) in manifest.install.post_install.iter().enumerate() {
-        let message = format!("Running setup step {}/{}", i + 1, manifest.install.post_install.len());
+        let message = format!(
+            "Running setup step {}/{}",
+            i + 1,
+            manifest.install.post_install.len()
+        );
         emit_progress(
             app,
             project_id,
@@ -483,7 +504,8 @@ async fn run_install_inner(
                 // pending. Surface via the same event.
                 tracing::warn!(
                     "[installer_engine] run_install[{}]: apply_module_db_migrations errored: {}",
-                    module_id_for_log, e
+                    module_id_for_log,
+                    e
                 );
                 crate::commands::module_db::record_migration_failure(
                     db,
@@ -645,14 +667,11 @@ async fn container_pull(
         Ok(tok) => {
             tracing::info!(
                 "[installer_engine] container_pull[{}]: obtained pull token (expires_in={}s)",
-                module_id, tok.expires_in_s
+                module_id,
+                tok.expires_in_s
             );
             // v0.2.46 V46-E C1/C4: tag-mismatch detection & resolution.
-            let server_tag_opt = tok
-                .tag
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+            let server_tag_opt = tok.tag.as_deref().map(str::trim).filter(|s| !s.is_empty());
             let (resolved_tag, class) = match server_tag_opt {
                 Some(server_tag) => {
                     let class = classify_tag_mismatch(tag, server_tag);
@@ -677,7 +696,10 @@ async fn container_pull(
                                  client resolved {:?}, server returned {:?}, \
                                  effective (with variant) {:?}. \
                                  Honoring server tag (server is SoT for pullability).",
-                                module_id, tag, server_tag, merged
+                                module_id,
+                                tag,
+                                server_tag,
+                                merged
                             );
                             (merged, class)
                         }
@@ -701,8 +723,8 @@ async fn container_pull(
                                 tok.expires_in_s,
                                 &class,
                             );
-                            let endpoint_for_msg = l0_pull_token_endpoint
-                                .unwrap_or(&container.pull_token_endpoint);
+                            let endpoint_for_msg =
+                                l0_pull_token_endpoint.unwrap_or(&container.pull_token_endpoint);
                             if class == VersionMismatchClass::Unreadable {
                                 return Err(format!(
                                     "pull-token gateway returned tag {:?} and the launcher's \
@@ -743,7 +765,8 @@ async fn container_pull(
             tracing::warn!(
                 "[installer_engine] container_pull[{}]: pull-token gateway returned: {}. \
                  Falling back to anonymous pull — will succeed only if the image is public.",
-                module_id, e
+                module_id,
+                e
             );
             audit_pull_token_failed(db, module_id, &e);
             (None, None, Some(e), tag.to_string())
@@ -798,7 +821,12 @@ async fn container_pull(
     let authfile_guard: Option<vct_launcher_core::services::container_runtime::PerPullAuth> =
         if let Some(t) = token.as_deref() {
             let login_username = token_username.as_deref().unwrap_or("vct-paid-module");
-            Some(build_per_pull_authfile(&registry, login_username, t, &runtime)?)
+            Some(build_per_pull_authfile(
+                &registry,
+                login_username,
+                t,
+                &runtime,
+            )?)
         } else {
             None
         };
@@ -826,11 +854,14 @@ async fn container_pull(
     // (passed as `DOCKER_CONFIG=<dir>` env var on the probe Command).
     // Both alternatives are cheap `Option<PathBuf>` so the cloned
     // closure body can rebuild the same auth context per probe call.
-    let probe_authfile_path: Option<std::path::PathBuf> =
-        authfile_guard.as_ref().and_then(|g| g.path()).map(|p| p.to_path_buf());
-    let probe_docker_config_dir: Option<std::path::PathBuf> =
-        authfile_guard.as_ref().and_then(|g| g.docker_config_dir())
-            .map(|p| p.to_path_buf());
+    let probe_authfile_path: Option<std::path::PathBuf> = authfile_guard
+        .as_ref()
+        .and_then(|g| g.path())
+        .map(|p| p.to_path_buf());
+    let probe_docker_config_dir: Option<std::path::PathBuf> = authfile_guard
+        .as_ref()
+        .and_then(|g| g.docker_config_dir())
+        .map(|p| p.to_path_buf());
     // v0.2.46 V46-E C1: use `effective_tag` rather than the input `tag`
     // so a server-honored patch-level override flows through to both the
     // registry probe AND the eventual `podman pull` invocation.
@@ -1275,14 +1306,18 @@ where
             tracing::warn!(
                 "[installer_engine] container_pull[{}]: variant {}:{} not found on registry; \
                  will try fallback if available",
-                module_id, image, tag
+                module_id,
+                image,
+                tag
             );
             match fallback_tag {
                 Some(fb) if fb != tag => match probe(image.to_string(), fb.to_string()).await {
                     Ok(true) => {
                         tracing::warn!(
                             "[installer_engine] container_pull[{}]: falling back to {}:{}",
-                            module_id, image, fb
+                            module_id,
+                            image,
+                            fb
                         );
                         Ok(fb.to_string())
                     }
@@ -1315,7 +1350,10 @@ where
             tracing::warn!(
                 "[installer_engine] container_pull[{}]: probe failed for {}:{}: {}. \
                  Falling through to blind pull (legacy behaviour).",
-                module_id, image, tag, probe_err
+                module_id,
+                image,
+                tag,
+                probe_err
             );
             Ok(tag.to_string())
         }
@@ -1551,7 +1589,8 @@ fn audit_pull_token_requested(
     if let Err(e) = db.audit("pull_token_requested", None, Some(module_id), &detail) {
         tracing::warn!(
             "[installer_engine] audit_pull_token_requested[{}]: write failed: {}",
-            module_id, e
+            module_id,
+            e
         );
     }
 }
@@ -1599,17 +1638,14 @@ fn audit_pull_token_resolved(
     if let Err(e) = db.audit("pull_token_resolved", None, Some(module_id), &detail) {
         tracing::warn!(
             "[installer_engine] audit_pull_token_resolved[{}]: write failed: {}",
-            module_id, e
+            module_id,
+            e
         );
     }
 }
 
 /// v0.2.46 V46-E (C3): emit a `pull_token_failed` audit-log row on Err.
-fn audit_pull_token_failed(
-    db: Option<&crate::db::Db>,
-    module_id: &str,
-    error_msg: &str,
-) {
+fn audit_pull_token_failed(db: Option<&crate::db::Db>, module_id: &str, error_msg: &str) {
     let Some(db) = db else { return };
     let error_class = classify_pull_token_error(error_msg);
     let excerpt: String = error_msg.chars().take(200).collect();
@@ -1621,7 +1657,8 @@ fn audit_pull_token_failed(
     if let Err(e) = db.audit("pull_token_failed", None, Some(module_id), &detail) {
         tracing::warn!(
             "[installer_engine] audit_pull_token_failed[{}]: write failed: {}",
-            module_id, e
+            module_id,
+            e
         );
     }
 }
@@ -1855,7 +1892,8 @@ async fn git_clone(source: &str, git_ref: &str, dest: &Path) -> Result<(), Strin
     // Stdio::null() avoids the pipe-buffer deadlock when cloning a repo
     // that emits large amounts of progress text (e.g. a depth-1 clone of
     // a repo with many submodules or large pack files).
-    let status = Command::new("git").silent()
+    let status = Command::new("git")
+        .silent()
         .args(["clone", "--depth", "1", "--branch", git_ref, source])
         .arg(dest)
         .stdout(Stdio::null())
@@ -1908,15 +1946,11 @@ fn post_install_command(program: &str, args: &[String], cwd: &Path) -> Command {
 /// re-parsed for quotes or whitespace; quoting in the template keeps
 /// working as before.
 pub(crate) fn command_argv(raw: &str, ctx: &PlaceholderCtx) -> Result<Vec<String>, String> {
-    let tokens =
-        shlex::split(raw).ok_or_else(|| format!("cannot tokenize command: {}", raw))?;
+    let tokens = shlex::split(raw).ok_or_else(|| format!("cannot tokenize command: {}", raw))?;
     Ok(tokens.iter().map(|t| ctx.resolve(t)).collect())
 }
 
-async fn run_post_install_command(
-    spec: &CommandSpec,
-    ctx: &PlaceholderCtx,
-) -> Result<(), String> {
+async fn run_post_install_command(spec: &CommandSpec, ctx: &PlaceholderCtx) -> Result<(), String> {
     let raw = pick_platform_cmd(spec);
     // For messages only; the argv comes from `command_argv`.
     let resolved = ctx.resolve(&raw);
@@ -2114,7 +2148,18 @@ pub async fn run_upgrade(
 ) -> Result<PathBuf, String> {
     // Outer wrapper: every Err path emits InstallStage::Failed before
     // propagating (#27 contract — same as run_install).
-    match run_upgrade_inner(app, manifest, previous_install, ctx, project_id, gpu_mode, db, l0_pull_token_endpoint).await {
+    match run_upgrade_inner(
+        app,
+        manifest,
+        previous_install,
+        ctx,
+        project_id,
+        gpu_mode,
+        db,
+        l0_pull_token_endpoint,
+    )
+    .await
+    {
         Ok(p) => Ok(p),
         Err(e) => {
             report_error(app, project_id, &manifest.id, InstallStage::PostInstall, &e);
@@ -2151,13 +2196,8 @@ async fn run_upgrade_inner(
     // never-installed-before machine (rare but possible: catalog-only
     // entry whose previous install never actually completed) still
     // need the root to exist before the guard runs.
-    std::fs::create_dir_all(&allowed_root).map_err(|e| {
-        format!(
-            "bootstrap allowed_root {}: {}",
-            allowed_root.display(),
-            e
-        )
-    })?;
+    std::fs::create_dir_all(&allowed_root)
+        .map_err(|e| format!("bootstrap allowed_root {}: {}", allowed_root.display(), e))?;
     crate::manifest::validate_install_dir(&install_dir, &allowed_root)?;
 
     let upgrade_block = match manifest.upgrade.as_ref() {
@@ -2177,10 +2217,22 @@ async fn run_upgrade_inner(
             );
             // Re-fetch only. Treat as a single-step progress sequence.
             emit_progress(
-                app, project_id, &manifest.id, InstallStage::Clone, 0, 1,
+                app,
+                project_id,
+                &manifest.id,
+                InstallStage::Clone,
+                0,
+                1,
                 "Fetching updated source (legacy fallback)",
             );
-            let pulled_tag = refetch_artifact(manifest, &install_dir, gpu_mode, l0_pull_token_endpoint, Some(db)).await?;
+            let pulled_tag = refetch_artifact(
+                manifest,
+                &install_dir,
+                gpu_mode,
+                l0_pull_token_endpoint,
+                Some(db),
+            )
+            .await?;
             // v0.2.33 (Agent C, L0b): re-extract the manifest after a
             // re-pull. The upgrade flow may have brought in a new
             // image version whose manifest differs from the previous
@@ -2194,11 +2246,22 @@ async fn run_upgrade_inner(
             // pulled (matters when a cuda→cpu variant fallback happened
             // inside refetch_artifact).
             extract_manifest_after_refetch(
-                app, project_id, manifest, gpu_mode, pulled_tag.as_deref(), 0, 1,
+                app,
+                project_id,
+                manifest,
+                gpu_mode,
+                pulled_tag.as_deref(),
+                0,
+                1,
             )
             .await?;
             emit_progress(
-                app, project_id, &manifest.id, InstallStage::Done, 1, 1,
+                app,
+                project_id,
+                &manifest.id,
+                InstallStage::Done,
+                1,
+                1,
                 "Update complete (legacy fallback)",
             );
             // previous_install kept for symmetry with the upgrade-block path;
@@ -2208,7 +2271,11 @@ async fn run_upgrade_inner(
         }
     };
 
-    let migrate_steps = if upgrade_block.migration_script.is_some() { 1 } else { 0 };
+    let migrate_steps = if upgrade_block.migration_script.is_some() {
+        1
+    } else {
+        0
+    };
     let total_steps: u32 = (upgrade_block.pre_upgrade.len()
         + 1 // re-fetch artifact
         + upgrade_block.post_upgrade.len()
@@ -2221,11 +2288,17 @@ async fn run_upgrade_inner(
     for (i, spec) in upgrade_block.pre_upgrade.iter().enumerate() {
         let msg = format!(
             "Running pre-upgrade step {}/{}",
-            i + 1, upgrade_block.pre_upgrade.len(),
+            i + 1,
+            upgrade_block.pre_upgrade.len(),
         );
         emit_progress(
-            app, project_id, &manifest.id, InstallStage::PostInstall,
-            step_index, total_steps, &msg,
+            app,
+            project_id,
+            &manifest.id,
+            InstallStage::PostInstall,
+            step_index,
+            total_steps,
+            &msg,
         );
         step_index += 1;
         run_post_install_command(spec, &ctx_with_dir).await?;
@@ -2233,11 +2306,23 @@ async fn run_upgrade_inner(
 
     // ─── re-fetch artifact ───────────────────────────────────────────────
     emit_progress(
-        app, project_id, &manifest.id, InstallStage::Clone,
-        step_index, total_steps, "Fetching updated source",
+        app,
+        project_id,
+        &manifest.id,
+        InstallStage::Clone,
+        step_index,
+        total_steps,
+        "Fetching updated source",
     );
     step_index += 1;
-    let pulled_tag = refetch_artifact(manifest, &install_dir, gpu_mode, l0_pull_token_endpoint, Some(db)).await?;
+    let pulled_tag = refetch_artifact(
+        manifest,
+        &install_dir,
+        gpu_mode,
+        l0_pull_token_endpoint,
+        Some(db),
+    )
+    .await?;
 
     // v0.2.33 (Agent C, L0b): re-extract the manifest after the
     // upgrade re-pull. See the legacy-fallback comment above for
@@ -2248,8 +2333,13 @@ async fn run_upgrade_inner(
     // uses the tag that was actually pulled (matters for variant
     // fallback — see refetch_artifact's docstring).
     extract_manifest_after_refetch(
-        app, project_id, manifest, gpu_mode,
-        pulled_tag.as_deref(), step_index, total_steps,
+        app,
+        project_id,
+        manifest,
+        gpu_mode,
+        pulled_tag.as_deref(),
+        step_index,
+        total_steps,
     )
     .await?;
 
@@ -2257,11 +2347,17 @@ async fn run_upgrade_inner(
     for (i, spec) in upgrade_block.post_upgrade.iter().enumerate() {
         let msg = format!(
             "Running post-upgrade step {}/{}",
-            i + 1, upgrade_block.post_upgrade.len(),
+            i + 1,
+            upgrade_block.post_upgrade.len(),
         );
         emit_progress(
-            app, project_id, &manifest.id, InstallStage::PostInstall,
-            step_index, total_steps, &msg,
+            app,
+            project_id,
+            &manifest.id,
+            InstallStage::PostInstall,
+            step_index,
+            total_steps,
+            &msg,
         );
         step_index += 1;
         run_post_install_command(spec, &ctx_with_dir).await?;
@@ -2270,8 +2366,13 @@ async fn run_upgrade_inner(
     // ─── migration_script (optional, one-shot) ───────────────────────────
     if let Some(script_raw) = upgrade_block.migration_script.as_ref() {
         emit_progress(
-            app, project_id, &manifest.id, InstallStage::Migrate,
-            step_index, total_steps, "Running migration script",
+            app,
+            project_id,
+            &manifest.id,
+            InstallStage::Migrate,
+            step_index,
+            total_steps,
+            "Running migration script",
         );
         step_index += 1;
         // Mirror CommandSpec's shape so the same scrubbed-env executor runs it.
@@ -2294,8 +2395,13 @@ async fn run_upgrade_inner(
     // event the dashboard listens for.
     if manifest.db.is_some() {
         emit_progress(
-            app, project_id, &manifest.id, InstallStage::Migrate,
-            step_index, total_steps, "Applying module DB migrations",
+            app,
+            project_id,
+            &manifest.id,
+            InstallStage::Migrate,
+            step_index,
+            total_steps,
+            "Applying module DB migrations",
         );
         let module_id_for_log = manifest.id.clone();
         match crate::db::module_db_migrations::apply_module_db_migrations(
@@ -2308,7 +2414,8 @@ async fn run_upgrade_inner(
                 if !report.ok() {
                     tracing::error!(
                         "[installer_engine] run_upgrade[{}]: module DB migration(s) failed: {:?}",
-                        module_id_for_log, report.errors,
+                        module_id_for_log,
+                        report.errors,
                     );
                     crate::commands::module_db::record_migration_failure(
                         db,
@@ -2331,7 +2438,8 @@ async fn run_upgrade_inner(
                     if !report.applied.is_empty() {
                         tracing::info!(
                             "[installer_engine] run_upgrade[{}]: applied {} DB migration(s)",
-                            module_id_for_log, report.applied.len(),
+                            module_id_for_log,
+                            report.applied.len(),
                         );
                     }
                 }
@@ -2339,7 +2447,8 @@ async fn run_upgrade_inner(
             Err(e) => {
                 tracing::warn!(
                     "[installer_engine] run_upgrade[{}]: apply_module_db_migrations errored: {}",
-                    module_id_for_log, e
+                    module_id_for_log,
+                    e
                 );
                 crate::commands::module_db::record_migration_failure(
                     db,
@@ -2360,8 +2469,13 @@ async fn run_upgrade_inner(
     }
 
     emit_progress(
-        app, project_id, &manifest.id, InstallStage::Done,
-        step_index, total_steps, "Update complete",
+        app,
+        project_id,
+        &manifest.id,
+        InstallStage::Done,
+        step_index,
+        total_steps,
+        "Update complete",
     );
 
     // previous_install is currently advisory (we report it back via the
@@ -2411,7 +2525,8 @@ async fn refetch_artifact(
                 // Stdio::null() avoids the pipe-buffer deadlock that could
                 // occur on an unusually verbose fast-forward (large pack
                 // fetch + many ref updates).
-                let status = Command::new("git").silent()
+                let status = Command::new("git")
+                    .silent()
                     .args(["-C"])
                     .arg(install_dir)
                     .args(["pull", "--ff-only"])
@@ -2442,9 +2557,11 @@ async fn refetch_artifact(
                     })?;
                 }
                 git_clone(
-                    manifest.install.source.as_deref().ok_or(
-                        "install.source required for git_clone upgrade fallback",
-                    )?,
+                    manifest
+                        .install
+                        .source
+                        .as_deref()
+                        .ok_or("install.source required for git_clone upgrade fallback")?,
                     manifest.install.r#ref.as_deref().unwrap_or("main"),
                     install_dir,
                 )
@@ -2462,9 +2579,11 @@ async fn refetch_artifact(
             }
         }
         InstallMethod::ContainerPull => {
-            let container = manifest.install.container.as_ref().ok_or(
-                "install.method=container_pull requires install.container block",
-            )?;
+            let container = manifest
+                .install
+                .container
+                .as_ref()
+                .ok_or("install.method=container_pull requires install.container block")?;
             let base_tag = if container.tag_from_version {
                 manifest.version.clone()
             } else {
@@ -2617,26 +2736,42 @@ mod tests {
     fn command_argv_keeps_a_spaced_install_dir_in_one_token() {
         let dir = PathBuf::from("/Users/First Last/VCO Marti/modules/vct-example");
         let ctx = PlaceholderCtx::new("vct-example").with_install_dir(dir.clone());
-        let argv = command_argv("{install_dir}/venv/bin/python -m pip install -e {install_dir}", &ctx)
-            .expect("tokenizes");
+        let argv = command_argv(
+            "{install_dir}/venv/bin/python -m pip install -e {install_dir}",
+            &ctx,
+        )
+        .expect("tokenizes");
         let d = dir.display().to_string();
         assert_eq!(
             argv,
-            vec![format!("{d}/venv/bin/python"), "-m".into(), "pip".into(), "install".into(),
-                 "-e".into(), d.clone()],
+            vec![
+                format!("{d}/venv/bin/python"),
+                "-m".into(),
+                "pip".into(),
+                "install".into(),
+                "-e".into(),
+                d.clone()
+            ],
         );
     }
 
     #[test]
     fn command_argv_keeps_quoted_literals_and_quoted_placeholders() {
-        let ctx = PlaceholderCtx::new("vct-example")
-            .with_install_dir(PathBuf::from("/opt/with space/x"));
-        let argv = command_argv(r#"python -c "print('a b')" "{install_dir}/cfg file.toml""#, &ctx)
-            .expect("tokenizes");
+        let ctx =
+            PlaceholderCtx::new("vct-example").with_install_dir(PathBuf::from("/opt/with space/x"));
+        let argv = command_argv(
+            r#"python -c "print('a b')" "{install_dir}/cfg file.toml""#,
+            &ctx,
+        )
+        .expect("tokenizes");
         assert_eq!(
             argv,
-            vec!["python".to_string(), "-c".into(), "print('a b')".into(),
-                 "/opt/with space/x/cfg file.toml".into()],
+            vec![
+                "python".to_string(),
+                "-c".into(),
+                "print('a b')".into(),
+                "/opt/with space/x/cfg file.toml".into()
+            ],
         );
         assert!(command_argv("python \"unterminated", &ctx).is_err());
     }
@@ -2654,7 +2789,24 @@ mod tests {
     /// omitting revert cannot hide behind "the key was absent anyway".
     #[test]
     fn post_install_child_env_is_exactly_the_child_env_table() {
-        let table_keys = ["PATH", "TEMP", "TMP", "TMPDIR", "USER", "LANG", "LC_ALL", "XDG_RUNTIME_DIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "COMSPEC"];
+        let table_keys = [
+            "PATH",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "USER",
+            "LANG",
+            "LC_ALL",
+            "XDG_RUNTIME_DIR",
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "SYSTEMROOT",
+            "COMSPEC",
+        ];
         let vars: Vec<(String, Option<String>)> = table_keys
             .iter()
             .map(|k| (k.to_string(), Some(format!("sentinel-{k}"))))
@@ -2663,8 +2815,10 @@ mod tests {
                 Some("leaky-decoy".to_string()),
             )))
             .collect();
-        let vars: Vec<(&str, Option<&str>)> =
-            vars.iter().map(|(k, v)| (k.as_str(), v.as_deref())).collect();
+        let vars: Vec<(&str, Option<&str>)> = vars
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_deref()))
+            .collect();
 
         vct_launcher_core::test_env::with_env_vars(&vars, || {
             let cmd = post_install_command(
@@ -2734,7 +2888,10 @@ mod tests {
             cuda: "0.1.0-cuda".into(),
             rocm: "0.1.0-rocm".into(),
         }));
-        assert_eq!(resolve_variant_tag(&m, "0.1.0", GpuMode::Cuda), "0.1.0-cuda");
+        assert_eq!(
+            resolve_variant_tag(&m, "0.1.0", GpuMode::Cuda),
+            "0.1.0-cuda"
+        );
     }
 
     #[test]
@@ -2744,7 +2901,10 @@ mod tests {
             cuda: "0.1.0-cuda".into(),
             rocm: "0.1.0-rocm".into(),
         }));
-        assert_eq!(resolve_variant_tag(&m, "0.1.0", GpuMode::Rocm), "0.1.0-rocm");
+        assert_eq!(
+            resolve_variant_tag(&m, "0.1.0", GpuMode::Rocm),
+            "0.1.0-rocm"
+        );
     }
 
     #[test]
@@ -2767,7 +2927,10 @@ mod tests {
             cuda: "0.1.0-cuda".into(),
             rocm: "0.1.0-rocm".into(),
         }));
-        assert_eq!(resolve_variant_tag(&m, "0.1.0", GpuMode::Metal), "0.1.0-cpu");
+        assert_eq!(
+            resolve_variant_tag(&m, "0.1.0", GpuMode::Metal),
+            "0.1.0-cpu"
+        );
     }
 
     /// Manifests without gpu_image_variants — legacy single-tag flow.
@@ -2824,10 +2987,7 @@ mod tests {
             cuda: "{version}-cuda".into(),
             rocm: "{version}-rocm".into(),
         }));
-        assert_eq!(
-            resolve_variant_tag(&m, "0.2.7", GpuMode::Cpu),
-            "0.2.7-cpu",
-        );
+        assert_eq!(resolve_variant_tag(&m, "0.2.7", GpuMode::Cpu), "0.2.7-cpu",);
     }
 
     /// Metal still routes to the CPU variant — the template substitution
@@ -2882,14 +3042,26 @@ mod tests {
         // Old parser: "0.2.99-rc1" read as 0.2.99 ≤ 0.2.100 → silently passed.
         let err = enforce_min_launcher_version("m", Some("0.2.99-rc1"), "0.2.100", "update")
             .expect_err("an unparseable min_launcher_version must refuse, never pass");
-        assert!(err.contains("0.2.99-rc1") && err.contains("update"), "{err}");
+        assert!(
+            err.contains("0.2.99-rc1") && err.contains("update"),
+            "{err}"
+        );
     }
 
     #[test]
     fn tag_mismatch_unreadable_is_its_own_class() {
-        assert_eq!(classify_tag_mismatch("0.2.8-cuda", "0.2.8-rc1"), VersionMismatchClass::Unreadable);
-        assert_eq!(classify_tag_mismatch("latest-cuda", "0.2.5"), VersionMismatchClass::Unreadable);
-        assert_eq!(classify_tag_mismatch("0.2.99-cpu", "0.2.100"), VersionMismatchClass::PatchOnly);
+        assert_eq!(
+            classify_tag_mismatch("0.2.8-cuda", "0.2.8-rc1"),
+            VersionMismatchClass::Unreadable
+        );
+        assert_eq!(
+            classify_tag_mismatch("latest-cuda", "0.2.5"),
+            VersionMismatchClass::Unreadable
+        );
+        assert_eq!(
+            classify_tag_mismatch("0.2.99-cpu", "0.2.100"),
+            VersionMismatchClass::PatchOnly
+        );
     }
 
     // ─── v0.2.31 #20-Fix-3: refetch_artifact (Local no-op) ──────────────
@@ -2939,12 +3111,19 @@ mod tests {
             let sentinel = install_dir.join("sentinel.txt");
             tokio::fs::write(&sentinel, b"keep").await.unwrap();
 
-            let manifest =
-                manifest_for_local_install(&install_dir.display().to_string());
+            let manifest = manifest_for_local_install(&install_dir.display().to_string());
             let res = refetch_artifact(&manifest, &install_dir, GpuMode::Cpu, None, None).await;
-            assert!(res.is_ok(), "local refetch must succeed when dir exists: {:?}", res);
+            assert!(
+                res.is_ok(),
+                "local refetch must succeed when dir exists: {:?}",
+                res
+            );
             // v0.2.35 (Agent N): Local refetch returns None (no tag involved).
-            assert_eq!(res.unwrap(), None, "Local refetch must return None — no tag involved");
+            assert_eq!(
+                res.unwrap(),
+                None,
+                "Local refetch must return None — no tag involved"
+            );
             assert!(sentinel.exists(), "Local refetch must not touch user files");
             let body = tokio::fs::read(&sentinel).await.unwrap();
             assert_eq!(&body, b"keep", "Local refetch must not modify files");
@@ -2963,14 +3142,12 @@ mod tests {
         rt.block_on(async {
             let tmp = tempfile::tempdir().expect("create tempdir");
             let install_dir = tmp.path().join("never-existed");
-            let manifest =
-                manifest_for_local_install(&install_dir.display().to_string());
+            let manifest = manifest_for_local_install(&install_dir.display().to_string());
             let res = refetch_artifact(&manifest, &install_dir, GpuMode::Cpu, None, None).await;
             assert!(res.is_err(), "missing install_dir must Err");
             let msg = res.unwrap_err();
             assert!(
-                msg.contains("install_dir is missing")
-                    || msg.contains("missing"),
+                msg.contains("install_dir is missing") || msg.contains("missing"),
                 "error must mention missing dir; got: {}",
                 msg
             );
@@ -3001,7 +3178,10 @@ mod tests {
             message: "test failure".to_string(),
         };
         let json = serde_json::to_value(&payload).expect("serialize InstallProgress");
-        assert_eq!(json["stage"], "failed", "stage must serialize as snake_case 'failed'");
+        assert_eq!(
+            json["stage"], "failed",
+            "stage must serialize as snake_case 'failed'"
+        );
         assert_eq!(json["message"], "test failure");
         assert_eq!(json["percent"], 0);
         assert_eq!(json["project_id"], "p1");
@@ -3022,7 +3202,10 @@ mod tests {
             message: "Running migration script".to_string(),
         };
         let json = serde_json::to_value(&payload).expect("serialize InstallProgress");
-        assert_eq!(json["stage"], "migrate", "stage must serialize as snake_case 'migrate'");
+        assert_eq!(
+            json["stage"], "migrate",
+            "stage must serialize as snake_case 'migrate'"
+        );
         assert_eq!(json["step_index"], 3);
         assert_eq!(json["step_total"], 5);
     }
@@ -3103,16 +3286,8 @@ mod tests {
             "got": "free"
         });
         let msg = format_pull_token_error(401, &body);
-        assert!(
-            msg.contains("pro"),
-            "must name required tier; got: {}",
-            msg
-        );
-        assert!(
-            msg.contains("free"),
-            "must name actual tier; got: {}",
-            msg
-        );
+        assert!(msg.contains("pro"), "must name required tier; got: {}", msg);
+        assert!(msg.contains("free"), "must name actual tier; got: {}", msg);
         assert!(
             msg.contains("Upgrade"),
             "must suggest upgrade path; got: {}",
@@ -3400,9 +3575,7 @@ mod tests {
         // The exact form the v0.2.7 RL manifest carried — root-cause URL
         // that fell through to anonymous pull → GHCR 401.
         assert!(
-            is_pull_token_placeholder(
-                "https://placeholder.supabase.co/functions/v1/rl-pull-token"
-            ),
+            is_pull_token_placeholder("https://placeholder.supabase.co/functions/v1/rl-pull-token"),
             "placeholder.supabase.co must be detected as a placeholder"
         );
         // And via resolve_pull_token_endpoint → substitutes the default.
@@ -3504,9 +3677,7 @@ mod tests {
             "real Supabase URL must NOT be detected as a placeholder"
         );
         assert!(
-            !is_pull_token_placeholder(
-                "https://abc123def.supabase.co/functions/v1/rl-pull-token"
-            ),
+            !is_pull_token_placeholder("https://abc123def.supabase.co/functions/v1/rl-pull-token"),
             "arbitrary <project-id>.supabase.co must NOT be detected as a placeholder"
         );
         // A user-controlled subdomain that happens to start with "place"
@@ -3605,10 +3776,8 @@ mod tests {
         }
 
         // And with raw = placeholder, the substitution still fires.
-        let effective_placeholder = v0245_resolve_with_env(
-            Some(""),
-            PULL_TOKEN_ENDPOINT_PLACEHOLDER,
-        );
+        let effective_placeholder =
+            v0245_resolve_with_env(Some(""), PULL_TOKEN_ENDPOINT_PLACEHOLDER);
         assert_eq!(
             effective_placeholder, RL_ARTIFACT_URL_DEFAULT_ENDPOINT,
             "empty env value + L1 placeholder must still substitute default; got: {}",
@@ -3720,8 +3889,10 @@ mod tests {
     /// `(image, tag)`. Any tag not in the map returns `Ok(false)` (missing).
     fn canned_probe(
         answers: std::collections::HashMap<(String, String), Result<bool, String>>,
-    ) -> impl Fn(String, String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>>
-    {
+    ) -> impl Fn(
+        String,
+        String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>> {
         // Wrap in Arc so the closure can be Fn (called multiple times).
         let answers = std::sync::Arc::new(answers);
         move |image: String, tag: String| {
@@ -3744,10 +3915,7 @@ mod tests {
             .expect("build tokio runtime");
         rt.block_on(async {
             let mut answers = std::collections::HashMap::new();
-            answers.insert(
-                ("ghcr.io/test/img".into(), "0.2.7-cuda".into()),
-                Ok(true),
-            );
+            answers.insert(("ghcr.io/test/img".into(), "0.2.7-cuda".into()), Ok(true));
             let probe = canned_probe(answers);
             let res = decide_variant_to_pull(
                 "ghcr.io/test/img",
@@ -3774,14 +3942,8 @@ mod tests {
         rt.block_on(async {
             let mut answers = std::collections::HashMap::new();
             // cuda missing, cpu present — the headline fallback case.
-            answers.insert(
-                ("ghcr.io/test/img".into(), "0.2.7-cuda".into()),
-                Ok(false),
-            );
-            answers.insert(
-                ("ghcr.io/test/img".into(), "0.2.7-cpu".into()),
-                Ok(true),
-            );
+            answers.insert(("ghcr.io/test/img".into(), "0.2.7-cuda".into()), Ok(false));
+            answers.insert(("ghcr.io/test/img".into(), "0.2.7-cpu".into()), Ok(true));
             let probe = canned_probe(answers);
             let res = decide_variant_to_pull(
                 "ghcr.io/test/img",
@@ -3807,14 +3969,8 @@ mod tests {
             .expect("build tokio runtime");
         rt.block_on(async {
             let mut answers = std::collections::HashMap::new();
-            answers.insert(
-                ("ghcr.io/test/img".into(), "0.2.7-cuda".into()),
-                Ok(false),
-            );
-            answers.insert(
-                ("ghcr.io/test/img".into(), "0.2.7-cpu".into()),
-                Ok(false),
-            );
+            answers.insert(("ghcr.io/test/img".into(), "0.2.7-cuda".into()), Ok(false));
+            answers.insert(("ghcr.io/test/img".into(), "0.2.7-cpu".into()), Ok(false));
             let probe = canned_probe(answers);
             let res = decide_variant_to_pull(
                 "ghcr.io/test/img",
@@ -3851,10 +4007,7 @@ mod tests {
             .expect("build tokio runtime");
         rt.block_on(async {
             let mut answers = std::collections::HashMap::new();
-            answers.insert(
-                ("ghcr.io/test/img".into(), "0.2.7".into()),
-                Ok(false),
-            );
+            answers.insert(("ghcr.io/test/img".into(), "0.2.7".into()), Ok(false));
             let probe = canned_probe(answers);
             let res = decide_variant_to_pull(
                 "ghcr.io/test/img",
@@ -3919,10 +4072,7 @@ mod tests {
             .expect("build tokio runtime");
         rt.block_on(async {
             let mut answers = std::collections::HashMap::new();
-            answers.insert(
-                ("ghcr.io/test/img".into(), "0.2.7-cpu".into()),
-                Ok(false),
-            );
+            answers.insert(("ghcr.io/test/img".into(), "0.2.7-cpu".into()), Ok(false));
             let probe = canned_probe(answers);
             let res = decide_variant_to_pull(
                 "ghcr.io/test/img",
@@ -4038,9 +4188,10 @@ mod tests {
                     return;
                 }
             };
-            let exists = probe_image_tag_exists("docker.io/library/hello-world", "latest", &runtime)
-                .await
-                .expect("probe must not error on a public image");
+            let exists =
+                probe_image_tag_exists("docker.io/library/hello-world", "latest", &runtime)
+                    .await
+                    .expect("probe must not error on a public image");
             assert!(exists, "hello-world:latest must exist on docker.io");
         });
     }
@@ -4111,10 +4262,7 @@ mod tests {
         // Build a real per-pull authfile (same helper the probe call
         // sites use to produce the path that flows into the env var).
         let guard = vct_launcher_core::services::container_runtime::build_per_pull_authfile(
-            "ghcr.io",
-            "bot",
-            "tok",
-            "podman",
+            "ghcr.io", "bot", "tok", "podman",
         )
         .expect("build podman authfile");
         let path = guard
@@ -4493,7 +4641,9 @@ mod tests {
             "endpoint must be recorded in audit detail",
         );
         assert_eq!(
-            detail.get("effective_tag_with_variant").and_then(|v| v.as_str()),
+            detail
+                .get("effective_tag_with_variant")
+                .and_then(|v| v.as_str()),
             Some("0.1.0-cuda"),
             "effective_tag_with_variant must record the actually-pulled tag",
         );
@@ -4524,8 +4674,7 @@ mod tests {
         //   - error_class = "license_invalid" for the canonical 401 message
         //   - error_excerpt is truncated to 200 chars (not the full error)
         let db = crate::db::Db::open_in_memory().expect("in-memory db");
-        let canonical_401 =
-            "your license key is invalid or has been revoked. \
+        let canonical_401 = "your license key is invalid or has been revoked. \
              Open Settings → License → Refresh; if the problem persists, contact support.";
         audit_pull_token_failed(Some(&db), "vct-rl-reranker", canonical_401);
         let events = db
@@ -4558,8 +4707,7 @@ mod tests {
 
         // Also verify tier_insufficient + network classifications fire
         // on representative error messages.
-        let tier_msg =
-            "this module requires the pro tier; your license validates as free. \
+        let tier_msg = "this module requires the pro tier; your license validates as free. \
              Upgrade on the dashboard, then open Settings → License → Refresh.";
         assert_eq!(
             classify_pull_token_error(tier_msg),
@@ -4700,12 +4848,20 @@ mod tests {
             Some(125),
             "ghcr.io/foo:bar",
             stderr,
-            true,  // token present — no license-check-failed suffix
+            true, // token present — no license-check-failed suffix
             None,
         );
-        assert!(msg.contains("podman pull failed (exit 125)"), "got: {}", msg);
+        assert!(
+            msg.contains("podman pull failed (exit 125)"),
+            "got: {}",
+            msg
+        );
         assert!(msg.contains("ghcr.io/foo:bar"), "got: {}", msg);
-        assert!(msg.contains("unauthorized"), "stderr tail must surface the auth error: {}", msg);
+        assert!(
+            msg.contains("unauthorized"),
+            "stderr tail must surface the auth error: {}",
+            msg
+        );
     }
 
     #[test]
@@ -4726,13 +4882,25 @@ mod tests {
             None,
         );
         // The actionable error must be present.
-        assert!(msg.contains("manifest unknown"), "actionable error must be in last 2KB: {}", msg);
+        assert!(
+            msg.contains("manifest unknown"),
+            "actionable error must be in last 2KB: {}",
+            msg
+        );
         // The very first line ("noise line 0") must NOT be present — we
         // dropped the prefix.
-        assert!(!msg.contains("noise line 0"), "old lines must have been truncated: {}", msg);
+        assert!(
+            !msg.contains("noise line 0"),
+            "old lines must have been truncated: {}",
+            msg
+        );
         // Message length stays bounded (helper output should be well under
         // image_ref + runtime + 2KB + format overhead ≈ 2.2KB).
-        assert!(msg.len() < 2500, "formatted msg should be ~2KB-bounded: len={}", msg.len());
+        assert!(
+            msg.len() < 2500,
+            "formatted msg should be ~2KB-bounded: len={}",
+            msg.len()
+        );
     }
 
     #[test]
@@ -4760,9 +4928,17 @@ mod tests {
             None,
         );
         // No panic (we got here). Actionable tail still surfaces.
-        assert!(msg.contains("Error: bad auth"), "tail must surface actionable error: {}", msg);
+        assert!(
+            msg.contains("Error: bad auth"),
+            "tail must surface actionable error: {}",
+            msg
+        );
         // Bounded.
-        assert!(msg.len() < 2500, "msg should be 2KB-bounded: len={}", msg.len());
+        assert!(
+            msg.len() < 2500,
+            "msg should be 2KB-bounded: len={}",
+            msg.len()
+        );
     }
 
     // ─── Module-pull timeout (bug-class: stall-wedges-installing) ─────────

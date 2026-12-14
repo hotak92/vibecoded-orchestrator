@@ -624,7 +624,8 @@ mod tests {
             .map(|s| s.as_str())
             .collect();
         assert_eq!(
-            BUNDLED_MCP_NAMES, table.as_slice(),
+            BUNDLED_MCP_NAMES,
+            table.as_slice(),
             "BUNDLED_MCP_NAMES (compiled) drifted from mcp_scan_rules.toml \
              [bundled].all_names. Update both in one commit."
         );
@@ -637,7 +638,8 @@ mod tests {
             .map(|s| s.as_str())
             .collect();
         assert_eq!(
-            BUNDLED_MCP_DEFAULT_DISABLED, table.as_slice(),
+            BUNDLED_MCP_DEFAULT_DISABLED,
+            table.as_slice(),
             "BUNDLED_MCP_DEFAULT_DISABLED (compiled) drifted from \
              mcp_scan_rules.toml [bundled].default_disabled. Update both in \
              one commit."
@@ -745,17 +747,8 @@ mod tests {
             &cfg,
         )
         .unwrap();
-        db.register_project_mcp_server(
-            "p1",
-            "my-custom",
-            true,
-            "user",
-            None,
-            None,
-            None,
-            &cfg,
-        )
-        .unwrap();
+        db.register_project_mcp_server("p1", "my-custom", true, "user", None, None, None, &cfg)
+            .unwrap();
         db.register_project_mcp_server(
             "p1",
             "another-custom",
@@ -780,18 +773,14 @@ mod tests {
     fn upsert_preserves_enabled_flag_on_re_register() {
         let db = make_db_with_project("p1", "Acme");
         let cfg = serde_json::json!({"command": "x"});
-        db.register_project_mcp_server(
-            "p1", "my-mcp", true, "user", None, None, None, &cfg,
-        )
-        .unwrap();
+        db.register_project_mcp_server("p1", "my-mcp", true, "user", None, None, None, &cfg)
+            .unwrap();
         // User disables it via the GUI.
         db.set_project_mcp_server_enabled("p1", "my-mcp", false)
             .unwrap();
         // Re-register (mimics re-populate).
-        db.register_project_mcp_server(
-            "p1", "my-mcp", true, "user", None, None, None, &cfg,
-        )
-        .unwrap();
+        db.register_project_mcp_server("p1", "my-mcp", true, "user", None, None, None, &cfg)
+            .unwrap();
         let rows = db.list_project_mcp_servers("p1").unwrap();
         assert_eq!(rows.len(), 1);
         assert!(
@@ -862,11 +851,25 @@ mod tests {
     fn count_reflects_inserts() {
         let db = make_db_with_project("p1", "Acme");
         db.register_project_mcp_server(
-            "p1", "a", false, "bundled", None, None, None, &serde_json::json!({}),
+            "p1",
+            "a",
+            false,
+            "bundled",
+            None,
+            None,
+            None,
+            &serde_json::json!({}),
         )
         .unwrap();
         db.register_project_mcp_server(
-            "p1", "b", true, "user", None, None, None, &serde_json::json!({}),
+            "p1",
+            "b",
+            true,
+            "user",
+            None,
+            None,
+            None,
+            &serde_json::json!({}),
         )
         .unwrap();
         assert_eq!(db.count_project_mcp_servers("p1").unwrap(), 2);
@@ -876,7 +879,14 @@ mod tests {
     fn cascade_delete_on_project_removal() {
         let db = make_db_with_project("p1", "Acme");
         db.register_project_mcp_server(
-            "p1", "a", true, "user", None, None, None, &serde_json::json!({}),
+            "p1",
+            "a",
+            true,
+            "user",
+            None,
+            None,
+            None,
+            &serde_json::json!({}),
         )
         .unwrap();
         // Drop project; FK CASCADE wipes the mcp_servers row.
@@ -969,20 +979,35 @@ mod tests {
                 &cfg,
             )
             .unwrap();
-        assert!(row.enabled, "third-party MCP must register ENABLED (working)");
+        assert!(
+            row.enabled,
+            "third-party MCP must register ENABLED (working)"
+        );
         assert!(row.is_user_added);
 
         // Survives a re-populate (mimics install --update re-running populate):
         // the user's row is untouched — re-registering only bundled VCO servers
         // never drops or disables an unknown one.
         db.register_project_mcp_server(
-            "p1", "weaviate-kg", false, "bundled", None, None, None,
+            "p1",
+            "weaviate-kg",
+            false,
+            "bundled",
+            None,
+            None,
+            None,
             &serde_json::json!({"command": "x"}),
         )
         .unwrap();
         let rows = db.list_project_mcp_servers("p1").unwrap();
-        let searxng = rows.iter().find(|r| r.mcp_name == "searxng").expect("searxng row survives");
-        assert!(searxng.enabled, "user's searxng must stay enabled after a VCO re-populate");
+        let searxng = rows
+            .iter()
+            .find(|r| r.mcp_name == "searxng")
+            .expect("searxng row survives");
+        assert!(
+            searxng.enabled,
+            "user's searxng must stay enabled after a VCO re-populate"
+        );
         assert!(searxng.is_user_added);
     }
 }

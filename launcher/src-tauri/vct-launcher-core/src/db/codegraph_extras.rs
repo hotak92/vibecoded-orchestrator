@@ -99,7 +99,12 @@ impl Db {
                 || (name.starts_with("codegraph_extra_refresh_") && name.ends_with(".ts"))
                 || (name.starts_with("codegraph_extra_nongit_") && name.ends_with(".json"))
                 || (name.starts_with("codegraph_path_reconcile") && name.ends_with(".ts"));
-            if is_stamp && entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
+            if is_stamp
+                && entry
+                    .file_type()
+                    .map(|kind| kind.is_file())
+                    .unwrap_or(false)
+            {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -271,11 +276,7 @@ impl Db {
     /// Remove an extra-path row. Returns the number of rows deleted
     /// (0 = the row didn't exist; 1 = removed). The caller decides
     /// whether 0 is an error.
-    pub fn remove_codegraph_extra(
-        &self,
-        project_id: &str,
-        path: &str,
-    ) -> Result<usize, String> {
+    pub fn remove_codegraph_extra(&self, project_id: &str, path: &str) -> Result<usize, String> {
         let guard = self.lock();
         let removed = guard
             .execute(
@@ -349,12 +350,7 @@ impl Db {
                 "UPDATE project_codegraph_extra_paths
                  SET last_indexed_at = ?1, last_indexed_commit = ?2
                  WHERE project_id = ?3 AND path = ?4",
-                params![
-                    last_indexed_at,
-                    last_indexed_commit,
-                    project_id,
-                    path,
-                ],
+                params![last_indexed_at, last_indexed_commit, project_id, path,],
             )
             .map_err(|e| format!("update_codegraph_extra_last_indexed: {}", e))
     }
@@ -480,7 +476,8 @@ impl Db {
         ) {
             tracing::warn!(
                 "[vct] warning: V52-Z code_graph_builds upsert failed for project {}: {}",
-                project_id, e
+                project_id,
+                e
             );
         }
         let _ = self.audit(
@@ -662,9 +659,7 @@ mod tests {
     #[test]
     fn add_without_label_returns_none_label() {
         let db = make_db_with_project("p1", "Acme");
-        let row = db
-            .add_codegraph_extra("p1", "/opt/no-label", None)
-            .unwrap();
+        let row = db.add_codegraph_extra("p1", "/opt/no-label", None).unwrap();
         assert!(row.label.is_none());
         let listed = db.list_codegraph_extras("p1").unwrap();
         assert!(listed[0].label.is_none());
@@ -725,7 +720,8 @@ mod tests {
     #[test]
     fn get_returns_existing_row() {
         let db = make_db_with_project("p1", "Acme");
-        db.add_codegraph_extra("p1", "/opt/x", Some("xname")).unwrap();
+        db.add_codegraph_extra("p1", "/opt/x", Some("xname"))
+            .unwrap();
         let row = db
             .get_codegraph_extra("p1", "/opt/x")
             .unwrap()
@@ -747,15 +743,34 @@ mod tests {
     fn set_enabled_flips_flag() {
         let db = make_db_with_project("p1", "Acme");
         db.add_codegraph_extra("p1", "/opt/x", None).unwrap();
-        assert!(db.get_codegraph_extra("p1", "/opt/x").unwrap().unwrap().enabled);
+        assert!(
+            db.get_codegraph_extra("p1", "/opt/x")
+                .unwrap()
+                .unwrap()
+                .enabled
+        );
 
-        let n = db.set_codegraph_extra_enabled("p1", "/opt/x", false).unwrap();
+        let n = db
+            .set_codegraph_extra_enabled("p1", "/opt/x", false)
+            .unwrap();
         assert_eq!(n, 1);
-        assert!(!db.get_codegraph_extra("p1", "/opt/x").unwrap().unwrap().enabled);
+        assert!(
+            !db.get_codegraph_extra("p1", "/opt/x")
+                .unwrap()
+                .unwrap()
+                .enabled
+        );
 
-        let n = db.set_codegraph_extra_enabled("p1", "/opt/x", true).unwrap();
+        let n = db
+            .set_codegraph_extra_enabled("p1", "/opt/x", true)
+            .unwrap();
         assert_eq!(n, 1);
-        assert!(db.get_codegraph_extra("p1", "/opt/x").unwrap().unwrap().enabled);
+        assert!(
+            db.get_codegraph_extra("p1", "/opt/x")
+                .unwrap()
+                .unwrap()
+                .enabled
+        );
     }
 
     #[test]
@@ -773,7 +788,8 @@ mod tests {
         db.add_codegraph_extra("p1", "/opt/a", None).unwrap();
         db.add_codegraph_extra("p1", "/opt/b", None).unwrap();
         db.add_codegraph_extra("p1", "/opt/c", None).unwrap();
-        db.set_codegraph_extra_enabled("p1", "/opt/b", false).unwrap();
+        db.set_codegraph_extra_enabled("p1", "/opt/b", false)
+            .unwrap();
 
         let all = db.list_codegraph_extras("p1").unwrap();
         assert_eq!(all.len(), 3);
@@ -794,13 +810,15 @@ mod tests {
 
         // The timestamp is display history, but the commit cannot survive a
         // purge: re-enable must not incrementally diff from a graph that is empty.
-        db.set_codegraph_extra_enabled("p1", "/opt/x", false).unwrap();
+        db.set_codegraph_extra_enabled("p1", "/opt/x", false)
+            .unwrap();
         let row = db.get_codegraph_extra("p1", "/opt/x").unwrap().unwrap();
         assert!(!row.enabled);
         assert_eq!(row.last_indexed_at, Some(1_700_000_000_000));
         assert_eq!(row.last_indexed_commit, None);
 
-        db.set_codegraph_extra_enabled("p1", "/opt/x", true).unwrap();
+        db.set_codegraph_extra_enabled("p1", "/opt/x", true)
+            .unwrap();
         let row = db.get_codegraph_extra("p1", "/opt/x").unwrap().unwrap();
         assert!(row.enabled);
         assert_eq!(row.last_indexed_at, Some(1_700_000_000_000));
@@ -844,10 +862,12 @@ mod tests {
         db.add_codegraph_extra("p1", "/opt/x", None).unwrap();
         assert_cleared();
         plant();
-        db.set_codegraph_extra_enabled("p1", "/opt/x", false).unwrap();
+        db.set_codegraph_extra_enabled("p1", "/opt/x", false)
+            .unwrap();
         assert_cleared();
         plant();
-        db.set_codegraph_extra_enabled("p1", "/opt/x", true).unwrap();
+        db.set_codegraph_extra_enabled("p1", "/opt/x", true)
+            .unwrap();
         assert_cleared();
         plant();
         db.remove_codegraph_extra("p1", "/opt/x").unwrap();
@@ -939,7 +959,8 @@ mod tests {
         .unwrap();
 
         db.add_codegraph_extra("pA", "/opt/x", None).unwrap();
-        db.add_codegraph_extra("pA", "/opt/y", Some("ylabel")).unwrap();
+        db.add_codegraph_extra("pA", "/opt/y", Some("ylabel"))
+            .unwrap();
         db.add_codegraph_extra("pB", "/opt/z", None).unwrap();
 
         // Delete project A — its 2 extras die; B's row survives.
@@ -1056,7 +1077,8 @@ mod tests {
             .unwrap();
         db.add_codegraph_extra("pA", "/opt/enabled", None).unwrap();
         db.add_codegraph_extra("pA", "/opt/disabled", None).unwrap();
-        db.set_codegraph_extra_enabled("pA", "/opt/disabled", false).unwrap();
+        db.set_codegraph_extra_enabled("pA", "/opt/disabled", false)
+            .unwrap();
         db.add_codegraph_extra("pA", "/opt/readded", None).unwrap();
         let removed = |pid: &str, path: &str| {
             db.audit(
@@ -1082,9 +1104,13 @@ mod tests {
         db.remove_codegraph_extra("pA", "/opt/silent").unwrap();
 
         let gone = db.list_gone_codegraph_extras("pA").unwrap();
-        assert_eq!(gone, vec!["/opt/disabled".to_string(), "/opt/removed".to_string()]);
-        assert!(db.list_gone_codegraph_extras("pB").unwrap()
-            == vec!["/opt/other-project".to_string()]);
+        assert_eq!(
+            gone,
+            vec!["/opt/disabled".to_string(), "/opt/removed".to_string()]
+        );
+        assert!(
+            db.list_gone_codegraph_extras("pB").unwrap() == vec!["/opt/other-project".to_string()]
+        );
     }
 
     /// A read that cannot run is an `Err` — never an empty "nothing gone".

@@ -188,7 +188,9 @@ pub(crate) async fn ensure_upstream_remote(repo: &Path) -> Result<(), String> {
                     Err(e) => last_err = e,
                 }
                 tokio::time::sleep(Duration::from_millis(50 * round)).await;
-                if let Ok(current) = run_git(repo, &["remote", "get-url", VCO_UPSTREAM_REMOTE]).await {
+                if let Ok(current) =
+                    run_git(repo, &["remote", "get-url", VCO_UPSTREAM_REMOTE]).await
+                {
                     if current.trim() == want {
                         return Ok(());
                     }
@@ -389,13 +391,13 @@ pub fn find_launcher_repo_root() -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())
 }
 
-
 // ---------------------------------------------------------------------------
 // git availability + helpers
 // ---------------------------------------------------------------------------
 
 async fn git_available() -> bool {
-    TokioCommand::new("git").silent()
+    TokioCommand::new("git")
+        .silent()
         .arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -533,7 +535,9 @@ pub async fn check_for_launcher_update<R: Runtime>(
         tracing::warn!(
             "[vct] check_for_launcher_update: source SHAs say available={} but the dist binary \
              is stale (staged={:?}, armed={})",
-            available, freshness.staged, freshness.armed,
+            available,
+            freshness.staged,
+            freshness.armed,
         );
     }
 
@@ -669,8 +673,7 @@ async fn evaluate_against_fetched_refs(
                 (0, CheckState::unknown(e))
             }
         };
-    let available =
-        remote_check.is_known() && remote_sha != local_sha && commit_count > 0;
+    let available = remote_check.is_known() && remote_sha != local_sha && commit_count > 0;
 
     // The "latest source release" probe is separate and fails separately.
     // It is ALSO a WP-13 fix: it used to run `git describe --tags
@@ -749,7 +752,6 @@ fn persist_check_result(status: &UpdateStatus) {
     let _ = save_state(&state);
 }
 
-
 /// Expose the protected list to the UI. The frontend renders it on the
 /// updates page so the user knows what won't be touched.
 #[command]
@@ -792,7 +794,6 @@ pub(crate) fn is_non_fast_forward(err: &str) -> bool {
         || lower.contains("refusing to merge unrelated histories")
 }
 
-
 /// Minimal JSON string escape — covers the characters git stderr can
 /// realistically contain. Doesn't handle every Unicode edge case (we
 /// don't need to: stderr is mostly ASCII English error messages).
@@ -814,7 +815,6 @@ pub(crate) fn json_escape(s: &str) -> String {
     }
     out
 }
-
 
 // ---------------------------------------------------------------------------
 // Background daily check
@@ -870,7 +870,6 @@ pub fn spawn_daily_check<R: Runtime>(app: AppHandle<R>) {
 pub fn get_cached_update_status() -> UpdateStatus {
     cached_update_status_for(None)
 }
-
 
 /// Path-injectable body of [`get_cached_update_status`].
 ///
@@ -1456,9 +1455,7 @@ mod tests {
         Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
     }
 
-
     // --- v0.2.95 MINOR-A: the two parsers must spell a path identically ---
-
 
     #[tokio::test]
     async fn ensure_upstream_remote_creates_when_absent() {
@@ -1500,11 +1497,7 @@ mod tests {
         ensure_upstream_remote(&repo).await.expect("ensure ok");
 
         let url = get_remote_url_sync(&repo, VCO_UPSTREAM_REMOTE).expect("remote exists");
-        assert_eq!(
-            url,
-            default_upstream_url(),
-            "wrong URL should be corrected"
-        );
+        assert_eq!(url, default_upstream_url(), "wrong URL should be corrected");
     }
 
     #[tokio::test]
@@ -1601,7 +1594,6 @@ mod tests {
         assert!(!looks_like_remote_url("ftp://old.example.com/repo"));
     }
 
-
     // ---------------------------------------------------------------------
     // v0.2.35 Agent K — running-version display + binary-lag warning
     // ---------------------------------------------------------------------
@@ -1675,7 +1667,6 @@ mod tests {
         // against accidental hard-coding.
         assert_eq!(v, env!("CARGO_PKG_VERSION"));
     }
-
 
     // ══════════════════════════════════════════════════════════════════════
     // v0.2.92 WP-13 — the detached-HEAD blindness regression suite
@@ -1754,7 +1745,13 @@ mod tests {
 
             git(
                 &root,
-                &["init", "--bare", "--initial-branch=main", "-q", "remote.git"],
+                &[
+                    "init",
+                    "--bare",
+                    "--initial-branch=main",
+                    "-q",
+                    "remote.git",
+                ],
             );
 
             git(&seed, &["init", "--initial-branch=main", "-q"]);
@@ -1774,7 +1771,10 @@ mod tests {
                 &["remote", "add", "vco_upstream", remote.to_str().unwrap()],
             );
             git(&local, &["fetch", "-q", "vco_upstream"]);
-            git(&local, &["checkout", "-q", "-B", "main", "vco_upstream/main"]);
+            git(
+                &local,
+                &["checkout", "-q", "-B", "main", "vco_upstream/main"],
+            );
 
             std::fs::create_dir_all(seed.join("launcher/src-tauri/src")).unwrap();
             std::fs::write(seed.join("launcher/src-tauri/src/x.rs"), "// x\n").unwrap();
@@ -1822,7 +1822,13 @@ mod tests {
 
             git(
                 &root,
-                &["init", "--bare", "--initial-branch=main", "-q", "remote.git"],
+                &[
+                    "init",
+                    "--bare",
+                    "--initial-branch=main",
+                    "-q",
+                    "remote.git",
+                ],
             );
             git(&seed, &["init", "--initial-branch=main", "-q"]);
             std::fs::write(seed.join("README.md"), "c1\n").unwrap();
@@ -1977,7 +1983,11 @@ mod tests {
                 .env("GIT_CONFIG_SYSTEM", "/dev/null")
                 .output()
                 .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
-            assert!(out.status.success(), "git {args:?} failed in {}", cwd.display());
+            assert!(
+                out.status.success(),
+                "git {args:?} failed in {}",
+                cwd.display()
+            );
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         }
 
@@ -2016,7 +2026,10 @@ mod tests {
                 seed_cache(&upstream_tip, 5); // stale: recorded BEFORE the merge
 
                 let cached = cached_update_status_for(Some(&local));
-                assert_eq!(cached.commit_count, 0, "HEAD contains the cached remote tip");
+                assert_eq!(
+                    cached.commit_count, 0,
+                    "HEAD contains the cached remote tip"
+                );
                 assert!(!cached.available);
                 assert_eq!(cached.remote_check, CheckState::Ok);
                 assert_eq!(cached.current_sha.as_deref(), Some(head_short.as_str()));
@@ -2095,10 +2108,16 @@ mod tests {
             refresh_cached_state_after_pull(&local, "main").await;
 
             let after = load_state();
-            assert_eq!(after.last_known_remote_sha.as_deref(), Some(upstream_tip.as_str()));
+            assert_eq!(
+                after.last_known_remote_sha.as_deref(),
+                Some(upstream_tip.as_str())
+            );
             assert_eq!(after.last_known_commit_count, Some(0));
             assert!(after.last_check_unknown_error.is_none());
-            assert!(after.last_checked_at.is_some(), "the card's 'Last checked' moves");
+            assert!(
+                after.last_checked_at.is_some(),
+                "the card's 'Last checked' moves"
+            );
             let cached = cached_update_status_for(None);
             assert_eq!(cached.remote_check, CheckState::Ok);
             assert!(!cached.available);
@@ -2196,12 +2215,20 @@ mod tests {
             let nowhere = tmp.path().join("no-such-remote.git");
             git(
                 &local,
-                &["remote", "set-url", "vco_upstream", nowhere.to_str().unwrap()],
+                &[
+                    "remote",
+                    "set-url",
+                    "vco_upstream",
+                    nowhere.to_str().unwrap(),
+                ],
             );
 
             let status = evaluate_against_fetched_refs(&local, None).await.0;
             assert_eq!(status.remote_check, CheckState::Ok, "{:?}", status.error);
-            assert!(status.available, "two commits behind, from the fetched refs");
+            assert!(
+                status.available,
+                "two commits behind, from the fetched refs"
+            );
             assert_eq!(status.commit_count, 2);
             assert!(
                 status.latest_source_release_check.is_unknown(),
@@ -2222,10 +2249,17 @@ mod tests {
                 Some("https://127.0.0.1:9/no-such-remote.git"),
             )]);
             let status = evaluate_launcher_update(&local, None).await.0;
-            assert!(status.remote_check.is_unknown(), "got {:?}", status.remote_check);
+            assert!(
+                status.remote_check.is_unknown(),
+                "got {:?}",
+                status.remote_check
+            );
             assert!(!status.available);
             let err = status.error.unwrap_or_default();
-            assert!(err.contains("exit status"), "the fetch error keeps its evidence: {err}");
+            assert!(
+                err.contains("exit status"),
+                "the fetch error keeps its evidence: {err}"
+            );
         }
 
         /// v0.2.100 WP-05 (L2-F03): two actors pinning the remote on a fresh
@@ -2362,7 +2396,6 @@ mod tests {
             });
         }
 
-
         /// `get_latest_source_release_tag` must ask the REMOTE. Detached on
         /// `v0.0.1` with `v0.0.2` upstream, `git describe` says `v0.0.1` —
         /// which the Updates page rendered as "Latest source release", next
@@ -2373,12 +2406,13 @@ mod tests {
             skip_if_no_git!();
             let (_tmp, local, _remote) = detached_upstream_fixture();
 
-            let describe =
-                git_cmd::run_git(&local, &["describe", "--tags", "--abbrev=0"]).await
-                    .expect("describe");
+            let describe = git_cmd::run_git(&local, &["describe", "--tags", "--abbrev=0"])
+                .await
+                .expect("describe");
             assert_eq!(describe, "v0.0.1", "what the OLD implementation returned");
 
-            let tag = git_cmd::latest_remote_tag(&local, VCO_UPSTREAM_REMOTE).await
+            let tag = git_cmd::latest_remote_tag(&local, VCO_UPSTREAM_REMOTE)
+                .await
                 .expect("ls-remote")
                 .expect("remote has tags");
             assert_eq!(
@@ -2403,8 +2437,12 @@ mod tests {
             assert!(git_cmd::resolve_branch(&local).await.unwrap().detached);
 
             assert!(git_cmd::tree_is_clean(&local).await.unwrap());
-            assert!(git_cmd::is_ancestor(&local, "HEAD", "vco_upstream/main").await.unwrap());
-            git_cmd::run_git(&local, &["checkout", "main"]).await.expect("checkout");
+            assert!(git_cmd::is_ancestor(&local, "HEAD", "vco_upstream/main")
+                .await
+                .unwrap());
+            git_cmd::run_git(&local, &["checkout", "main"])
+                .await
+                .expect("checkout");
 
             let after = git_cmd::resolve_branch(&local).await.unwrap();
             assert!(!after.detached, "HEAD must be attached afterwards");
@@ -2440,20 +2478,25 @@ mod tests {
             std::fs::write(local.join("mine.txt"), "my work\n").unwrap();
             git(&local, &["add", "-A"]);
             git(&local, &["commit", "-qm", "my work"]);
-            let sha = git_cmd::run_git(&local, &["rev-parse", "HEAD"]).await.unwrap();
+            let sha = git_cmd::run_git(&local, &["rev-parse", "HEAD"])
+                .await
+                .unwrap();
             git(&local, &["checkout", "-q", "--detach", &sha]);
 
             assert!(
-                !git_cmd::is_ancestor(&local, "HEAD", "vco_upstream/main").await.unwrap(),
+                !git_cmd::is_ancestor(&local, "HEAD", "vco_upstream/main")
+                    .await
+                    .unwrap(),
                 "the ancestry guard must REFUSE here"
             );
             // Leave-alone: the commit is still reachable from HEAD.
             assert_eq!(
-                git_cmd::run_git(&local, &["rev-parse", "HEAD"]).await.unwrap(),
+                git_cmd::run_git(&local, &["rev-parse", "HEAD"])
+                    .await
+                    .unwrap(),
                 sha
             );
             assert!(local.join("mine.txt").exists());
         }
     }
-
 }

@@ -119,9 +119,7 @@ impl Db {
                 MODULE_ENABLED_FOR_PROJECT_KEY,
                 &Value::Bool(enabled),
             ),
-            None => {
-                self.delete_setting(project_id, module_id, MODULE_ENABLED_FOR_PROJECT_KEY)
-            }
+            None => self.delete_setting(project_id, module_id, MODULE_ENABLED_FOR_PROJECT_KEY),
         }
     }
 
@@ -129,10 +127,7 @@ impl Db {
     /// *every* project. Called from the uninstall path of a global-
     /// scope module so the seeded rows don't outlive the module.
     /// Returns the number of rows actually removed. Idempotent.
-    pub fn module_clear_enabled_for_project_all(
-        &self,
-        module_id: &str,
-    ) -> Result<usize, String> {
+    pub fn module_clear_enabled_for_project_all(&self, module_id: &str) -> Result<usize, String> {
         let guard = self.lock();
         let removed = guard
             .execute(
@@ -164,10 +159,7 @@ impl Db {
     /// when the row exists AND its value is the JSON literal `false`.
     /// Malformed values fail open to `Some(true)` per the same contract
     /// as the per-project reader.
-    pub fn module_global_enabled(
-        &self,
-        module_id: &str,
-    ) -> Result<Option<bool>, String> {
+    pub fn module_global_enabled(&self, module_id: &str) -> Result<Option<bool>, String> {
         let row = self
             .global_setting_raw(module_id, MODULE_ENABLED_FOR_PROJECT_KEY)
             .map_err(|e| format!("module_global_enabled read: {}", e))?;
@@ -216,7 +208,12 @@ impl Db {
     }
 
     /// Write a module's GLOBAL (host-wide) setting. Idempotent upsert.
-    pub fn set_global_setting(&self, module_id: &str, key: &str, value: &Value) -> Result<(), String> {
+    pub fn set_global_setting(
+        &self,
+        module_id: &str,
+        key: &str,
+        value: &Value,
+    ) -> Result<(), String> {
         let encoded = serde_json::to_string(value)
             .map_err(|e| format!("set global setting {module_id}/{key} encode: {e}"))?;
         let guard = self.lock();
@@ -250,13 +247,13 @@ impl Db {
     /// Write the GLOBAL (host-wide) enable flag for a module. Idempotent
     /// upsert. Always writes a JSON boolean, through
     /// [`Db::set_global_setting`] (the one global-row writer).
-    pub fn module_set_global_enabled(
-        &self,
-        module_id: &str,
-        enabled: bool,
-    ) -> Result<(), String> {
-        self.set_global_setting(module_id, MODULE_ENABLED_FOR_PROJECT_KEY, &Value::Bool(enabled))
-            .map_err(|e| format!("module_set_global_enabled: {}", e))
+    pub fn module_set_global_enabled(&self, module_id: &str, enabled: bool) -> Result<(), String> {
+        self.set_global_setting(
+            module_id,
+            MODULE_ENABLED_FOR_PROJECT_KEY,
+            &Value::Bool(enabled),
+        )
+        .map_err(|e| format!("module_set_global_enabled: {}", e))
     }
 
     /// Delete the GLOBAL (host-wide) enable row for a module, returning the
@@ -374,7 +371,9 @@ impl Db {
         module_id: &str,
     ) -> Result<bool, String> {
         let default_on = if module_id == RL_RERANKER_MODULE_ID
-            && self.get_setting(project_id, module_id, MODULE_ENABLED_FOR_PROJECT_KEY)?.is_none()
+            && self
+                .get_setting(project_id, module_id, MODULE_ENABLED_FOR_PROJECT_KEY)?
+                .is_none()
             && self.module_global_enabled(module_id)?.is_none()
         {
             self.rl_scoring_default_async().await.default_on
@@ -409,11 +408,15 @@ impl Db {
     /// [`Db::rl_scoring_enabled_for_project`] for async callers: the
     /// bundled-weights default (needed only when no row exists) is resolved
     /// off the async workers, single-flight per profile.
-    pub async fn rl_scoring_enabled_for_project_async(&self, project_id: &str) -> Result<bool, String> {
+    pub async fn rl_scoring_enabled_for_project_async(
+        &self,
+        project_id: &str,
+    ) -> Result<bool, String> {
         if crate::rl_scoring_lock::rl_scoring_lock().is_some() {
             return Ok(false);
         }
-        self.module_effective_enabled_async(project_id, RL_RERANKER_MODULE_ID).await
+        self.module_effective_enabled_async(project_id, RL_RERANKER_MODULE_ID)
+            .await
     }
 
     /// [`Db::rl_scoring_enabled_for_project`] with an explicit lock, so both
@@ -524,8 +527,7 @@ impl Db {
         project_id: &str,
         module_id: &str,
     ) -> Result<ModuleEnableState, String> {
-        let rl_default =
-            (module_id == RL_RERANKER_MODULE_ID).then(|| self.rl_scoring_default());
+        let rl_default = (module_id == RL_RERANKER_MODULE_ID).then(|| self.rl_scoring_default());
         self.resolve_module_enable_with(project_id, module_id, rl_default)
     }
 
@@ -582,7 +584,11 @@ impl Db {
             effective,
             source,
             lock_reason: crate::rl_scoring_lock::module_effect_lock(module_id),
-            rl_default: if module_id == RL_RERANKER_MODULE_ID { rl_default } else { None },
+            rl_default: if module_id == RL_RERANKER_MODULE_ID {
+                rl_default
+            } else {
+                None
+            },
         })
     }
 }
@@ -813,11 +819,7 @@ impl Db {
     /// `enabled_for_project` (where fail-open keeps a module working), these
     /// flags are opt-in cost multipliers — a corrupt row must not silently
     /// turn on extra embedding calls. Soft-fail on DB errors.
-    pub fn dual_flag_explicit(
-        &self,
-        project_id: &str,
-        flag: DualFlag,
-    ) -> Option<bool> {
+    pub fn dual_flag_explicit(&self, project_id: &str, flag: DualFlag) -> Option<bool> {
         self.get_setting(project_id, flag.module_id(), flag.setting_key())
             .ok()
             .flatten()
@@ -837,8 +839,7 @@ impl Db {
         DualFlagGlobalDefaults {
             write_all_slots: self.dual_flag_install_default(DualFlag::WriteAllSlots),
             rl_log: self.dual_flag_install_default(DualFlag::RlLog),
-            arctic_secondary: self
-                .dual_flag_install_default(DualFlag::ArcticSecondary),
+            arctic_secondary: self.dual_flag_install_default(DualFlag::ArcticSecondary),
         }
     }
 
@@ -860,7 +861,11 @@ impl Db {
         let read = |flag: DualFlag| -> (Option<bool>, bool, bool) {
             let explicit = self.dual_flag_explicit(project_id, flag);
             let install_default = self.dual_flag_install_default(flag);
-            (explicit, install_default, explicit.unwrap_or(install_default))
+            (
+                explicit,
+                install_default,
+                explicit.unwrap_or(install_default),
+            )
         };
         let write = read(DualFlag::WriteAllSlots);
         let log = read(DualFlag::RlLog);
@@ -871,19 +876,18 @@ impl Db {
         let log_effective = log.2 && write_effective;
         let arctic_effective = arctic.2;
 
-        let build =
-            |(explicit, install_default, pre_clamp): (Option<bool>, bool, bool),
-             effective: bool| DualFlagState {
-                explicit,
-                install_default,
-                effective,
-                source: match explicit {
-                    Some(_) => DualFlagSource::Project,
-                    None if install_default => DualFlagSource::InstallDefault,
-                    None => DualFlagSource::SystemDefault,
-                },
-                clamped: effective != pre_clamp,
-            };
+        let build = |(explicit, install_default, pre_clamp): (Option<bool>, bool, bool),
+                     effective: bool| DualFlagState {
+            explicit,
+            install_default,
+            effective,
+            source: match explicit {
+                Some(_) => DualFlagSource::Project,
+                None if install_default => DualFlagSource::InstallDefault,
+                None => DualFlagSource::SystemDefault,
+            },
+            clamped: effective != pre_clamp,
+        };
 
         DualFlagsState {
             write_all_slots: build(write, write_effective),
@@ -925,7 +929,10 @@ impl Db {
         // (log = true, write = false) between the two writes.
         if flag == DualFlag::RlLog
             && value == Some(true)
-            && !self.resolve_dual_flags(project_id).write_all_slots.effective
+            && !self
+                .resolve_dual_flags(project_id)
+                .write_all_slots
+                .effective
         {
             self.write_dual_flag_row(project_id, DualFlag::WriteAllSlots, Some(true))?;
         }
@@ -980,11 +987,7 @@ impl Db {
     ///
     /// Callers are responsible for re-projecting env afterwards — this
     /// function only owns the DB truth.
-    pub fn set_dual_flag_global_default(
-        &self,
-        flag: DualFlag,
-        value: bool,
-    ) -> Result<(), String> {
+    pub fn set_dual_flag_global_default(&self, flag: DualFlag, value: bool) -> Result<(), String> {
         if flag == DualFlag::RlLog && value {
             // Prerequisite first, so no observer sees the incoherent pair.
             self.app_state_set_bool(DualFlag::WriteAllSlots.app_state_key(), true)?;
@@ -1030,8 +1033,7 @@ impl Db {
         key: &str,
         value: &Value,
     ) -> Result<(), String> {
-        let encoded = serde_json::to_string(value)
-            .map_err(|e| format!("encode setting: {}", e))?;
+        let encoded = serde_json::to_string(value).map_err(|e| format!("encode setting: {}", e))?;
         let guard = self.lock();
         // v0.2.52 V52-AD — the table-level UNIQUE(project_id, module_id,
         // setting_key) was dropped by migration 034 (partial-index
@@ -1124,11 +1126,7 @@ impl Db {
         Ok(out)
     }
 
-    pub fn clear_module_settings(
-        &self,
-        project_id: &str,
-        module_id: &str,
-    ) -> Result<(), String> {
+    pub fn clear_module_settings(&self, project_id: &str, module_id: &str) -> Result<(), String> {
         let guard = self.lock();
         guard
             .execute(
@@ -1415,11 +1413,13 @@ mod enable_toggle_tests {
         // (a) Both absent → fail-open true for an ordinary module, OFF for
         // the RL reranker (owner 2026-10-01: inactive until trained).
         assert!(
-            db.module_effective_enabled(&pid, "vct-coordination").unwrap(),
+            db.module_effective_enabled(&pid, "vct-coordination")
+                .unwrap(),
             "no rows → fail-open default true"
         );
         assert!(
-            !db.module_effective_enabled(&pid, "vct-rl-reranker").unwrap(),
+            !db.module_effective_enabled(&pid, "vct-rl-reranker")
+                .unwrap(),
             "no rows → the RL reranker defaults OFF"
         );
 
@@ -1427,7 +1427,8 @@ mod enable_toggle_tests {
         db.module_set_global_enabled("vct-rl-reranker", false)
             .unwrap();
         assert!(
-            !db.module_effective_enabled(&pid, "vct-rl-reranker").unwrap(),
+            !db.module_effective_enabled(&pid, "vct-rl-reranker")
+                .unwrap(),
             "global default false must propagate when no per-project row"
         );
 
@@ -1435,7 +1436,8 @@ mod enable_toggle_tests {
         db.module_set_enabled_for_project(&pid, "vct-rl-reranker", true)
             .unwrap();
         assert!(
-            db.module_effective_enabled(&pid, "vct-rl-reranker").unwrap(),
+            db.module_effective_enabled(&pid, "vct-rl-reranker")
+                .unwrap(),
             "per-project enable must override global disable"
         );
 
@@ -1443,7 +1445,8 @@ mod enable_toggle_tests {
         db.module_set_enabled_for_project(&pid, "vct-rl-reranker", false)
             .unwrap();
         assert!(
-            !db.module_effective_enabled(&pid, "vct-rl-reranker").unwrap(),
+            !db.module_effective_enabled(&pid, "vct-rl-reranker")
+                .unwrap(),
             "both false → false"
         );
 
@@ -1451,7 +1454,8 @@ mod enable_toggle_tests {
         db.module_set_global_enabled("vct-rl-reranker", true)
             .unwrap();
         assert!(
-            !db.module_effective_enabled(&pid, "vct-rl-reranker").unwrap(),
+            !db.module_effective_enabled(&pid, "vct-rl-reranker")
+                .unwrap(),
             "per-project disable must override global enable"
         );
     }
@@ -1574,7 +1578,8 @@ mod enable_toggle_tests {
     #[test]
     fn per_project_write_then_clear_returns_to_inheriting() {
         let (db, pid) = db_with_project("tri");
-        db.module_set_global_enabled("vct-rl-reranker", true).unwrap();
+        db.module_set_global_enabled("vct-rl-reranker", true)
+            .unwrap();
 
         db.module_write_enabled_for_project(&pid, "vct-rl-reranker", Some(false))
             .unwrap();
@@ -1625,7 +1630,8 @@ mod enable_toggle_tests {
         db.module_set_global_enabled(m, false).unwrap();
         assert!(!db.module_effective_enabled(&pid, m).unwrap());
 
-        db.module_write_enabled_for_project(&pid, m, Some(true)).unwrap();
+        db.module_write_enabled_for_project(&pid, m, Some(true))
+            .unwrap();
         assert!(
             db.module_effective_enabled(&pid, m).unwrap(),
             "an explicit per-project row beats the global default"
@@ -1646,7 +1652,8 @@ mod enable_toggle_tests {
     #[test]
     fn global_clear_restores_none_and_spares_per_project_rows() {
         let (db, pid) = db_with_project("gclear");
-        db.module_set_global_enabled("vct-rl-reranker", false).unwrap();
+        db.module_set_global_enabled("vct-rl-reranker", false)
+            .unwrap();
         db.module_write_enabled_for_project(&pid, "vct-rl-reranker", Some(true))
             .unwrap();
 
@@ -1660,17 +1667,25 @@ mod enable_toggle_tests {
         assert_eq!(st.global_default, None);
 
         // Idempotent: a second clear removes nothing and does not error.
-        assert_eq!(db.module_clear_global_enabled("vct-rl-reranker").unwrap(), 0);
+        assert_eq!(
+            db.module_clear_global_enabled("vct-rl-reranker").unwrap(),
+            0
+        );
     }
 
     /// The global clear is scoped to ONE module id.
     #[test]
     fn global_clear_scopes_to_module_id() {
         let (db, _pid) = db_with_project("gscope");
-        db.module_set_global_enabled("vct-rl-reranker", false).unwrap();
-        db.module_set_global_enabled("vct-coordination", false).unwrap();
+        db.module_set_global_enabled("vct-rl-reranker", false)
+            .unwrap();
+        db.module_set_global_enabled("vct-coordination", false)
+            .unwrap();
 
-        assert_eq!(db.module_clear_global_enabled("vct-rl-reranker").unwrap(), 1);
+        assert_eq!(
+            db.module_clear_global_enabled("vct-rl-reranker").unwrap(),
+            1
+        );
         assert_eq!(
             db.module_global_enabled("vct-coordination").unwrap(),
             Some(false),
@@ -1697,7 +1712,8 @@ mod enable_toggle_tests {
             (Some(false), Some(false)),
         ];
         for (explicit, global) in cases {
-            db.module_write_enabled_for_project(&pid, m, explicit).unwrap();
+            db.module_write_enabled_for_project(&pid, m, explicit)
+                .unwrap();
             match global {
                 Some(g) => db.module_set_global_enabled(m, g).unwrap(),
                 None => {
@@ -1717,8 +1733,13 @@ mod enable_toggle_tests {
 
         // Malformed per-project row: both readers fail OPEN to true, and the
         // provenance says the project tier answered (a row IS present).
-        db.set_setting(&pid, m, MODULE_ENABLED_FOR_PROJECT_KEY, &Value::String("yes".into()))
-            .unwrap();
+        db.set_setting(
+            &pid,
+            m,
+            MODULE_ENABLED_FOR_PROJECT_KEY,
+            &Value::String("yes".into()),
+        )
+        .unwrap();
         db.module_set_global_enabled(m, false).unwrap();
         let st = db.resolve_module_enable(&pid, m).unwrap();
         assert!(st.effective, "malformed must fail OPEN, not disable");
@@ -1749,21 +1770,40 @@ mod enable_toggle_tests {
             "precondition: module is ABSENT for this project",
         );
         db.insert_rl_event(
-            "retrieval", 1, 1_000, Some(&pid), Some("Test telemetry"), "task-absent",
-            None, None, None, None, "{}",
+            "retrieval",
+            1,
+            1_000,
+            Some(&pid),
+            Some("Test telemetry"),
+            "task-absent",
+            None,
+            None,
+            None,
+            None,
+            "{}",
         )
         .expect("collection must work with the module ABSENT");
 
         // Now DISABLE it at both tiers via the mechanism this WP ships.
-        db.module_write_enabled_for_project(&pid, m, Some(false)).unwrap();
+        db.module_write_enabled_for_project(&pid, m, Some(false))
+            .unwrap();
         db.module_set_global_enabled(m, false).unwrap();
         assert!(
             !db.resolve_module_enable(&pid, m).unwrap().effective,
             "precondition: reranking is gated off",
         );
         db.insert_rl_event(
-            "retrieval", 1, 2_000, Some(&pid), Some("Test telemetry"), "task-disabled",
-            None, None, None, None, "{}",
+            "retrieval",
+            1,
+            2_000,
+            Some(&pid),
+            Some("Test telemetry"),
+            "task-disabled",
+            None,
+            None,
+            None,
+            None,
+            "{}",
         )
         .expect("collection must work with the module DISABLED");
 
@@ -1778,26 +1818,47 @@ mod enable_toggle_tests {
         // ANY state (absent, off, on).
         db.module_set_global_enabled(m, true).unwrap();
         db.insert_rl_event(
-            "retrieval", 1, 3_000, Some(&pid), None, "task-global-on",
-            None, None, None, None, "{}",
+            "retrieval",
+            1,
+            3_000,
+            Some(&pid),
+            None,
+            "task-global-on",
+            None,
+            None,
+            None,
+            None,
+            "{}",
         )
         .expect("collection must work with the switch ON (global)");
-        db.module_write_enabled_for_project(&pid, m, Some(true)).unwrap();
+        db.module_write_enabled_for_project(&pid, m, Some(true))
+            .unwrap();
         db.insert_rl_event(
-            "retrieval", 1, 4_000, Some(&pid), None, "task-project-on",
-            None, None, None, None, "{}",
+            "retrieval",
+            1,
+            4_000,
+            Some(&pid),
+            None,
+            "task-project-on",
+            None,
+            None,
+            None,
+            None,
+            "{}",
         )
         .expect("collection must work with the switch ON (per project)");
         assert_eq!(db.count_rl_events(Some(&pid), None, None, None).unwrap(), 4);
         // Put the tiers back where the rest of this test expects them.
-        db.module_write_enabled_for_project(&pid, m, Some(false)).unwrap();
+        db.module_write_enabled_for_project(&pid, m, Some(false))
+            .unwrap();
         db.module_set_global_enabled(m, false).unwrap();
 
         // The collection flag lives under the SAME module_id but a different
         // setting_key; no enable write may disturb it.
         db.set_dual_flag_for_project(&pid, DualFlag::RlLog, Some(true))
             .unwrap();
-        db.module_write_enabled_for_project(&pid, m, Some(false)).unwrap();
+        db.module_write_enabled_for_project(&pid, m, Some(false))
+            .unwrap();
         db.module_write_enabled_for_project(&pid, m, None).unwrap();
         assert!(
             db.resolve_dual_flags(&pid).rl_log.effective,
@@ -1813,29 +1874,48 @@ mod enable_toggle_tests {
     fn rl_scoring_lock_overrides_rows_without_touching_them() {
         let (db, pid) = db_with_project("lock");
         let m = RL_RERANKER_MODULE_ID;
-        db.module_write_enabled_for_project(&pid, m, Some(true)).unwrap();
+        db.module_write_enabled_for_project(&pid, m, Some(true))
+            .unwrap();
         db.module_set_global_enabled(m, true).unwrap();
 
         let lock = crate::rl_scoring_lock::rl_scoring_lock();
         assert!(lock.is_none(), "v0.2.106 ships unlocked (opt-in)");
-        assert!(db.rl_scoring_enabled_for_project(&pid).unwrap(), "unlocked => the row applies");
-        assert!(db.rl_scoring_enabled_with_lock(&pid, None).unwrap(), "unlocked => the row applies");
-        assert!(!db.rl_scoring_enabled_with_lock(&pid, Some("r")).unwrap(), "locked => off");
+        assert!(
+            db.rl_scoring_enabled_for_project(&pid).unwrap(),
+            "unlocked => the row applies"
+        );
+        assert!(
+            db.rl_scoring_enabled_with_lock(&pid, None).unwrap(),
+            "unlocked => the row applies"
+        );
+        assert!(
+            !db.rl_scoring_enabled_with_lock(&pid, Some("r")).unwrap(),
+            "locked => off"
+        );
 
         // Rows are user data: unchanged by the lock.
         assert_eq!(
-            db.get_setting(&pid, m, MODULE_ENABLED_FOR_PROJECT_KEY).unwrap(),
+            db.get_setting(&pid, m, MODULE_ENABLED_FOR_PROJECT_KEY)
+                .unwrap(),
             Some(Value::Bool(true))
         );
         assert_eq!(db.module_global_enabled(m).unwrap(), Some(true));
 
         let st = db.resolve_module_enable(&pid, m).unwrap();
         assert_eq!(st.lock_reason, lock, "the GUI state carries the lock");
-        assert!(st.effective, "`effective` keeps reporting the stored cascade");
+        assert!(
+            st.effective,
+            "`effective` keeps reporting the stored cascade"
+        );
         assert_eq!(st.explicit, Some(true));
 
         // Other modules are never locked.
-        assert_eq!(db.resolve_module_enable(&pid, "vct-coordination").unwrap().lock_reason, None);
+        assert_eq!(
+            db.resolve_module_enable(&pid, "vct-coordination")
+                .unwrap()
+                .lock_reason,
+            None
+        );
     }
 
     /// v0.2.106 (owner 2026-11-12, "for now opt-in"): with the lock lifted,
@@ -1847,13 +1927,27 @@ mod enable_toggle_tests {
         let (db, pid) = db_with_project("optin");
         let m = RL_RERANKER_MODULE_ID;
         assert!(crate::rl_scoring_lock::rl_scoring_lock().is_none());
-        assert!(!db.rl_scoring_enabled_for_project(&pid).unwrap(), "no rows => off");
+        assert!(
+            !db.rl_scoring_enabled_for_project(&pid).unwrap(),
+            "no rows => off"
+        );
         db.module_set_global_enabled(m, false).unwrap();
-        assert!(!db.rl_scoring_enabled_for_project(&pid).unwrap(), "host-wide off => off");
-        db.module_write_enabled_for_project(&pid, m, Some(true)).unwrap();
-        assert!(db.rl_scoring_enabled_for_project(&pid).unwrap(), "the user's opt-in => on");
-        db.module_write_enabled_for_project(&pid, m, Some(false)).unwrap();
-        assert!(!db.rl_scoring_enabled_for_project(&pid).unwrap(), "turned off again => off");
+        assert!(
+            !db.rl_scoring_enabled_for_project(&pid).unwrap(),
+            "host-wide off => off"
+        );
+        db.module_write_enabled_for_project(&pid, m, Some(true))
+            .unwrap();
+        assert!(
+            db.rl_scoring_enabled_for_project(&pid).unwrap(),
+            "the user's opt-in => on"
+        );
+        db.module_write_enabled_for_project(&pid, m, Some(false))
+            .unwrap();
+        assert!(
+            !db.rl_scoring_enabled_for_project(&pid).unwrap(),
+            "turned off again => off"
+        );
     }
 
     /// v0.2.106 (owner ruling 2026-11-12): with nothing chosen, RL scoring
@@ -1867,8 +1961,14 @@ mod enable_toggle_tests {
         let none = || false;
 
         // Nothing chosen: the default decides.
-        assert!(db.rl_scoring_enabled_with(&pid, None, bundled).unwrap(), "bundled => on");
-        assert!(!db.rl_scoring_enabled_with(&pid, None, none).unwrap(), "no model => off");
+        assert!(
+            db.rl_scoring_enabled_with(&pid, None, bundled).unwrap(),
+            "bundled => on"
+        );
+        assert!(
+            !db.rl_scoring_enabled_with(&pid, None, none).unwrap(),
+            "no model => off"
+        );
         assert!(db.module_effective_enabled_with(&pid, m, bundled).unwrap());
         assert!(!db.module_effective_enabled_with(&pid, m, none).unwrap());
 
@@ -1876,36 +1976,62 @@ mod enable_toggle_tests {
             .resolve_module_enable_with(
                 &pid,
                 m,
-                Some(crate::rl_scoring_default::RlScoringDefault::bundled("qwen3")),
+                Some(crate::rl_scoring_default::RlScoringDefault::bundled(
+                    "qwen3",
+                )),
             )
             .unwrap();
         assert!(st.effective, "the GUI state follows the bundled default");
         assert_eq!(st.source, ModuleEnableSource::SystemDefault);
-        assert_eq!(st.rl_default.as_ref().map(|d| d.profile.as_str()), Some("qwen3"));
+        assert_eq!(
+            st.rl_default.as_ref().map(|d| d.profile.as_str()),
+            Some("qwen3")
+        );
         let st = db.resolve_module_enable_with(&pid, m, None).unwrap();
         assert!(!st.effective, "an unconfirmed default is OFF");
 
         // The lock still wins over a bundled default.
-        assert!(!db.rl_scoring_enabled_with(&pid, Some("r"), bundled).unwrap());
+        assert!(!db
+            .rl_scoring_enabled_with(&pid, Some("r"), bundled)
+            .unwrap());
 
         // A host-wide choice wins over the default, both ways.
         db.module_set_global_enabled(m, false).unwrap();
-        assert!(!db.rl_scoring_enabled_with(&pid, None, bundled).unwrap(), "host-wide off beats bundled");
+        assert!(
+            !db.rl_scoring_enabled_with(&pid, None, bundled).unwrap(),
+            "host-wide off beats bundled"
+        );
         db.module_set_global_enabled(m, true).unwrap();
-        assert!(db.rl_scoring_enabled_with(&pid, None, none).unwrap(), "host-wide on without weights");
+        assert!(
+            db.rl_scoring_enabled_with(&pid, None, none).unwrap(),
+            "host-wide on without weights"
+        );
         db.module_clear_global_enabled(m).unwrap();
 
         // The project's own choice wins over the default, both ways.
-        db.module_write_enabled_for_project(&pid, m, Some(false)).unwrap();
-        assert!(!db.rl_scoring_enabled_with(&pid, None, bundled).unwrap(), "explicit off beats bundled");
-        db.module_write_enabled_for_project(&pid, m, Some(true)).unwrap();
-        assert!(db.rl_scoring_enabled_with(&pid, None, none).unwrap(), "explicit on without weights => on");
+        db.module_write_enabled_for_project(&pid, m, Some(false))
+            .unwrap();
+        assert!(
+            !db.rl_scoring_enabled_with(&pid, None, bundled).unwrap(),
+            "explicit off beats bundled"
+        );
+        db.module_write_enabled_for_project(&pid, m, Some(true))
+            .unwrap();
+        assert!(
+            db.rl_scoring_enabled_with(&pid, None, none).unwrap(),
+            "explicit on without weights => on"
+        );
 
         // Other modules never consult the RL default.
         assert!(db
             .module_effective_enabled_with(&pid, "vct-coordination", || panic!("not asked"))
             .unwrap());
-        assert_eq!(db.resolve_module_enable(&pid, "vct-coordination").unwrap().rl_default, None);
+        assert_eq!(
+            db.resolve_module_enable(&pid, "vct-coordination")
+                .unwrap()
+                .rl_default,
+            None
+        );
     }
 }
 
@@ -1956,7 +2082,8 @@ mod dual_flag_cascade_tests {
         // its prerequisite comes along — that IS the shipped behaviour).
         db.set_dual_flag_global_default(DualFlag::WriteAllSlots, true)
             .unwrap();
-        db.set_dual_flag_global_default(DualFlag::RlLog, true).unwrap();
+        db.set_dual_flag_global_default(DualFlag::RlLog, true)
+            .unwrap();
         db.set_dual_flag_global_default(DualFlag::ArcticSecondary, true)
             .unwrap();
 
@@ -1964,7 +2091,10 @@ mod dual_flag_cascade_tests {
         for st in [s.write_all_slots, s.rl_log, s.arctic_secondary] {
             assert_eq!(st.explicit, None, "no per-project row was written");
             assert!(st.install_default);
-            assert!(st.effective, "an inheriting project must see the host default");
+            assert!(
+                st.effective,
+                "an inheriting project must see the host default"
+            );
             assert_eq!(st.source, DualFlagSource::InstallDefault);
             assert!(!st.clamped);
         }
@@ -2022,7 +2152,10 @@ mod dual_flag_cascade_tests {
         db.set_dual_flag_for_project(&p, DualFlag::ArcticSecondary, None)
             .unwrap();
         let st = db.resolve_dual_flags(&p).arctic_secondary;
-        assert_eq!(st.explicit, None, "the row must be DELETED, not set to false");
+        assert_eq!(
+            st.explicit, None,
+            "the row must be DELETED, not set to false"
+        );
         assert!(st.effective, "back to inheriting the host-wide ON");
         assert_eq!(st.source, DualFlagSource::InstallDefault);
 
@@ -2101,7 +2234,8 @@ mod dual_flag_cascade_tests {
     #[test]
     fn case6_global_log_default_on_forces_global_write_default_on() {
         let (db, _p) = db_with_project();
-        db.set_dual_flag_global_default(DualFlag::RlLog, true).unwrap();
+        db.set_dual_flag_global_default(DualFlag::RlLog, true)
+            .unwrap();
         let g = db.dual_flag_global_defaults();
         assert!(g.rl_log);
         assert!(
@@ -2113,7 +2247,8 @@ mod dual_flag_cascade_tests {
     #[test]
     fn case7_global_write_default_off_forces_global_log_default_off() {
         let (db, _p) = db_with_project();
-        db.set_dual_flag_global_default(DualFlag::RlLog, true).unwrap();
+        db.set_dual_flag_global_default(DualFlag::RlLog, true)
+            .unwrap();
         db.set_dual_flag_global_default(DualFlag::WriteAllSlots, false)
             .unwrap();
         let g = db.dual_flag_global_defaults();
@@ -2349,20 +2484,14 @@ mod dual_flag_cascade_tests {
     /// projection mirror. Pin the strings so a rename surfaces here first.
     #[test]
     fn addressing_table_is_stable() {
-        assert_eq!(
-            DualFlag::WriteAllSlots.module_id(),
-            "orchestrator-core"
-        );
+        assert_eq!(DualFlag::WriteAllSlots.module_id(), "orchestrator-core");
         assert_eq!(
             DualFlag::WriteAllSlots.setting_key(),
             "dual_embedding_write_all_slots"
         );
         assert_eq!(DualFlag::RlLog.module_id(), "vct-rl-reranker");
         assert_eq!(DualFlag::RlLog.setting_key(), "dual_rl_log_enabled");
-        assert_eq!(
-            DualFlag::ArcticSecondary.module_id(),
-            "orchestrator-core"
-        );
+        assert_eq!(DualFlag::ArcticSecondary.module_id(), "orchestrator-core");
         assert_eq!(
             DualFlag::ArcticSecondary.setting_key(),
             "dual_embedding_arctic_secondary"

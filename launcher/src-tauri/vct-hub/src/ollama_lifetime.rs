@@ -147,7 +147,11 @@ pub fn parse_models(body: &serde_json::Value) -> Option<Vec<(String, String)>> {
                 let name = e.get("id")?.as_str()?.to_string();
                 let status = e.get("status");
                 let value = status
-                    .and_then(|s| s.get("value").and_then(|v| v.as_str()).or_else(|| s.as_str()))
+                    .and_then(|s| {
+                        s.get("value")
+                            .and_then(|v| v.as_str())
+                            .or_else(|| s.as_str())
+                    })
                     .unwrap_or("")
                     .to_string();
                 Some((name, value))
@@ -165,7 +169,9 @@ pub fn parse_slots(body: &serde_json::Value) -> Option<Vec<SlotSig>> {
                 (
                     s.get("id").and_then(|v| v.as_i64()).unwrap_or(-1),
                     s.get("id_task").and_then(|v| v.as_i64()).unwrap_or(-1),
-                    s.get("is_processing").and_then(|v| v.as_bool()).unwrap_or(false),
+                    s.get("is_processing")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
                 )
             })
             .collect(),
@@ -246,9 +252,14 @@ impl Tracker {
     /// Fold one router reading in. Only resident models are tracked; a
     /// model that stopped being resident is forgotten.
     pub fn observe(&mut self, models: &[RouterModel], now: i64) {
-        self.tracks.retain(|name, _| models.iter().any(|m| &m.name == name && m.resident()));
+        self.tracks
+            .retain(|name, _| models.iter().any(|m| &m.name == name && m.resident()));
         for m in models.iter().filter(|m| m.resident()) {
-            let processing = m.slots.as_ref().map(|s| s.iter().any(|x| x.2)).unwrap_or(false);
+            let processing = m
+                .slots
+                .as_ref()
+                .map(|s| s.iter().any(|x| x.2))
+                .unwrap_or(false);
             let busy = m.status == STATUS_LOADING || processing;
             // A loaded model whose slots could not be read: no evidence it is
             // idle, so it counts as used now (never unload what cannot be seen).
@@ -301,7 +312,9 @@ impl Tracker {
                     && t.status == STATUS_LOADED
                     && !t.unseen
                     && now - t.last_use_ms >= idle_ms
-                    && t.unload_requested_ms.map(|r| now - r >= UNLOAD_RETRY_MS).unwrap_or(true)
+                    && t.unload_requested_ms
+                        .map(|r| now - r >= UNLOAD_RETRY_MS)
+                        .unwrap_or(true)
             })
             .map(|(n, _)| n.clone())
             .collect();
@@ -326,7 +339,9 @@ impl Tracker {
                     status: t.status.clone(),
                     holder,
                     last_use: iso(t.last_use_ms),
-                    unload_at: (holder == Holder::Hub).then(|| iso(t.last_use_ms + idle_ms)).flatten(),
+                    unload_at: (holder == Holder::Hub)
+                        .then(|| iso(t.last_use_ms + idle_ms))
+                        .flatten(),
                     unload_requested: t.unload_requested_ms.is_some(),
                 }
             })
@@ -422,7 +437,11 @@ pub struct OllamaLifetimeApi {
 
 impl OllamaLifetimeApi {
     pub fn new(db: LauncherDbHandle) -> Self {
-        Self { db, life: LifetimeHandle::default(), ollama_url: None }
+        Self {
+            db,
+            life: LifetimeHandle::default(),
+            ollama_url: None,
+        }
     }
 
     fn base_url(&self) -> String {
@@ -470,15 +489,21 @@ pub fn server_gone(is_timeout: bool, is_transport: bool) -> bool {
 
 async fn get_json(base: &str, path: &str) -> Result<serde_json::Value, ReadError> {
     let url = format!("{base}{path}");
-    let answered = |message: String| ReadError { message, server_gone: false };
-    let client =
-        vct_launcher_core::services::loopback_http::client_for(&url, LIST_TIMEOUT).map_err(answered)?;
+    let answered = |message: String| ReadError {
+        message,
+        server_gone: false,
+    };
+    let client = vct_launcher_core::services::loopback_http::client_for(&url, LIST_TIMEOUT)
+        .map_err(answered)?;
     let resp = client.get(&url).send().await.map_err(|e| ReadError {
         message: format!("GET {url}: {e}"),
         server_gone: server_gone(e.is_timeout(), e.is_connect() || e.is_request()),
     })?;
     if !resp.status().is_success() {
-        return Err(answered(format!("GET {url}: HTTP {}", resp.status().as_u16())));
+        return Err(answered(format!(
+            "GET {url}: HTTP {}",
+            resp.status().as_u16()
+        )));
     }
     resp.json::<serde_json::Value>()
         .await
@@ -489,7 +514,9 @@ async fn get_json(base: &str, path: &str) -> Result<serde_json::Value, ReadError
 fn urlencoding_component(raw: &str) -> String {
     raw.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect()
@@ -510,13 +537,24 @@ pub async fn fetch_listing(base: &str) -> Result<Listing, ReadError> {
     for (name, status) in listed {
         let slots = if status == STATUS_LOADED {
             let query = format!("{SLOTS_PATH}?model={}", urlencoding_component(&name));
-            get_json(base, &query).await.ok().as_ref().and_then(parse_slots)
+            get_json(base, &query)
+                .await
+                .ok()
+                .as_ref()
+                .and_then(parse_slots)
         } else {
             None
         };
-        models.push(RouterModel { name, status, slots });
+        models.push(RouterModel {
+            name,
+            status,
+            slots,
+        });
     }
-    Ok(Listing { models, failed: parse_failed_models(&body).unwrap_or_default() })
+    Ok(Listing {
+        models,
+        failed: parse_failed_models(&body).unwrap_or_default(),
+    })
 }
 
 /// What one `GET /models` reading holds.
@@ -532,7 +570,12 @@ pub fn parse_failed_models(body: &serde_json::Value) -> Option<Vec<String>> {
     let data = body.get("data")?.as_array()?;
     Some(
         data.iter()
-            .filter(|e| e.get("status").and_then(|s| s.get("failed")).and_then(|v| v.as_bool()) == Some(true))
+            .filter(|e| {
+                e.get("status")
+                    .and_then(|s| s.get("failed"))
+                    .and_then(|v| v.as_bool())
+                    == Some(true)
+            })
             .filter_map(|e| e.get("id")?.as_str().map(str::to_string))
             .collect(),
     )
@@ -540,7 +583,10 @@ pub fn parse_failed_models(body: &serde_json::Value) -> Option<Vec<String>> {
 
 /// The router's models, each LOADED one with its slots (see [`fetch_listing`]).
 pub async fn fetch_models(base: &str) -> Result<Vec<RouterModel>, String> {
-    fetch_listing(base).await.map(|l| l.models).map_err(|e| e.message)
+    fetch_listing(base)
+        .await
+        .map(|l| l.models)
+        .map_err(|e| e.message)
 }
 
 /// Ask the router to load `model` (`POST /models/load`). The load itself is
@@ -652,11 +698,15 @@ fn spawn_ollama_health(api: &OllamaLifetimeApi) {
     }
     let _in_flight = OllamaHealthInFlight;
     let Some(python) = vct_launcher_core::python_resolve::resolve_python_for_vco_lib() else {
-        tracing::warn!("[vct-hub] ollama health: no Python for vco_lib; marker left for the next tick");
+        tracing::warn!(
+            "[vct-hub] ollama health: no Python for vco_lib; marker left for the next tick"
+        );
         return;
     };
     let Some(root) = vct_launcher_core::orchestrator_manifest::orchestrator_install_root() else {
-        tracing::warn!("[vct-hub] ollama health: no orchestrator root; marker left for the next tick");
+        tracing::warn!(
+            "[vct-hub] ollama health: no orchestrator root; marker left for the next tick"
+        );
         return;
     };
     tokio::spawn(async move {
@@ -738,7 +788,12 @@ async fn reconcile(api: &OllamaLifetimeApi, now: i64) -> u64 {
             st.keep_step.seen_gone = false;
         }
         for name in &keep_names {
-            if st.keep_step.listed.as_ref().is_some_and(|l| !l.contains(name)) {
+            if st
+                .keep_step
+                .listed
+                .as_ref()
+                .is_some_and(|l| !l.contains(name))
+            {
                 // Added to the list since the last reading: a new entry.
                 st.keep_step.requested.retain(|r| r != name);
                 st.keep_step.failed.retain(|r| r != name);
@@ -758,7 +813,10 @@ async fn reconcile(api: &OllamaLifetimeApi, now: i64) -> u64 {
         // later leaves memory (Unload now, or the router making room for
         // another model) it is not asked for again.
         for name in &keep_names {
-            if listing.models.iter().any(|m| &m.name == name && m.resident())
+            if listing
+                .models
+                .iter()
+                .any(|m| &m.name == name && m.resident())
                 && !st.keep_step.requested.contains(name)
             {
                 st.keep_step.requested.push(name.clone());
@@ -791,9 +849,10 @@ async fn reconcile(api: &OllamaLifetimeApi, now: i64) -> u64 {
         api.life.lock().record_load_failure(LoadEvent {
             model,
             at: iso(now),
-            error: "the local model server records its last start as failed (a missing or unreadable \
+            error:
+                "the local model server records its last start as failed (a missing or unreadable \
                     model file)"
-                .into(),
+                    .into(),
         });
     }
     for model in to_load {
@@ -809,7 +868,11 @@ async fn reconcile(api: &OllamaLifetimeApi, now: i64) -> u64 {
                     "[vct-hub] local model lifetime: could not ask the server to load {model} (Keep \
                      loaded list): {e}; not asked again until the server restarts"
                 );
-                api.life.lock().record_load_failure(LoadEvent { model, at: iso(now), error: e });
+                api.life.lock().record_load_failure(LoadEvent {
+                    model,
+                    at: iso(now),
+                    error: e,
+                });
             }
         }
     }
@@ -906,7 +969,8 @@ async fn get_models(State(api): State<OllamaLifetimeApi>) -> impl IntoResponse {
         keep_loaded: keep_names,
         poll_secs: poll,
         models: if reachable {
-            st.tracker.views(idle.secs.map(|s| (s * 1000) as i64).unwrap_or(0))
+            st.tracker
+                .views(idle.secs.map(|s| (s * 1000) as i64).unwrap_or(0))
         } else {
             Vec::new()
         },
@@ -926,7 +990,11 @@ async fn post_unload(
 ) -> impl IntoResponse {
     let model = req.model.trim().to_string();
     if model.is_empty() {
-        return error_response(StatusCode::BAD_REQUEST, "model_required", "name the model to unload");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "model_required",
+            "name the model to unload",
+        );
     }
     let now = now_ms();
     {
@@ -940,8 +1008,12 @@ async fn post_unload(
     }
     let result = send_unload(&api.base_url(), &model).await;
     match &result {
-        Ok(()) => tracing::info!(model = %model, "[vct-hub] local model lifetime: unloaded {model} on request (Services → Unload now)"),
-        Err(e) => tracing::warn!(model = %model, "[vct-hub] local model lifetime: Unload now failed for {model}: {e}"),
+        Ok(()) => {
+            tracing::info!(model = %model, "[vct-hub] local model lifetime: unloaded {model} on request (Services → Unload now)")
+        }
+        Err(e) => {
+            tracing::warn!(model = %model, "[vct-hub] local model lifetime: Unload now failed for {model}: {e}")
+        }
     }
     api.life.lock().record(UnloadEvent {
         model: model.clone(),
@@ -968,7 +1040,11 @@ mod tests {
     const MIN: i64 = 60_000;
 
     fn loaded(name: &str, task: i64) -> RouterModel {
-        RouterModel { name: name.into(), status: STATUS_LOADED.into(), slots: Some(vec![(0, task, false)]) }
+        RouterModel {
+            name: name.into(),
+            status: STATUS_LOADED.into(),
+            slots: Some(vec![(0, task, false)]),
+        }
     }
 
     #[test]
@@ -989,7 +1065,10 @@ mod tests {
         t.observe(&[loaded("qwen", 1)], t0); // first sight
         t.observe(&[loaded("qwen", 2)], t0 + 5 * MIN); // a task at t0+5m
         t.observe(&[loaded("qwen", 2)], t0 + 10 * MIN);
-        assert!(t.due(t0 + 14 * MIN, idle).is_empty(), "9 min idle is not 10");
+        assert!(
+            t.due(t0 + 14 * MIN, idle).is_empty(),
+            "9 min idle is not 10"
+        );
         assert_eq!(t.due(t0 + 15 * MIN, idle), vec!["qwen".to_string()]);
         let v = &t.views(idle)[0];
         assert_eq!((v.holder, v.status.as_str()), (Holder::Hub, "loaded"));
@@ -1005,7 +1084,10 @@ mod tests {
         for i in 0..20 {
             let now = t0 + i * 30_000;
             t.observe(&[loaded("qwen", i)], now);
-            assert!(t.due(now, idle).is_empty(), "a new task every 30 s, never idle (step {i})");
+            assert!(
+                t.due(now, idle).is_empty(),
+                "a new task every 30 s, never idle (step {i})"
+            );
         }
     }
 
@@ -1026,17 +1108,40 @@ mod tests {
         let mut t = Tracker::default();
         let t0 = 1_800_000_000_000;
         let models = [
-            RouterModel { name: "working".into(), status: STATUS_LOADED.into(), slots: Some(vec![(0, 1, true)]) },
-            RouterModel { name: "coming".into(), status: STATUS_LOADING.into(), slots: None },
-            RouterModel { name: "unseen".into(), status: STATUS_LOADED.into(), slots: None },
-            RouterModel { name: "asleep".into(), status: "sleeping".into(), slots: None },
+            RouterModel {
+                name: "working".into(),
+                status: STATUS_LOADED.into(),
+                slots: Some(vec![(0, 1, true)]),
+            },
+            RouterModel {
+                name: "coming".into(),
+                status: STATUS_LOADING.into(),
+                slots: None,
+            },
+            RouterModel {
+                name: "unseen".into(),
+                status: STATUS_LOADED.into(),
+                slots: None,
+            },
+            RouterModel {
+                name: "asleep".into(),
+                status: "sleeping".into(),
+                slots: None,
+            },
         ];
         for i in 0..5 {
             t.observe(&models, t0 + i * 10 * MIN);
         }
         assert!(t.due(t0 + 100 * MIN, 0).is_empty());
         let names: Vec<String> = t.views(0).into_iter().map(|v| v.name).collect();
-        assert_eq!(names, vec!["coming".to_string(), "unseen".to_string(), "working".to_string()]);
+        assert_eq!(
+            names,
+            vec![
+                "coming".to_string(),
+                "unseen".to_string(),
+                "working".to_string()
+            ]
+        );
         assert_eq!(t.views(0)[0].holder, Holder::Busy);
     }
 
@@ -1055,7 +1160,14 @@ mod tests {
         let mut t = Tracker::default();
         let t0 = 1_800_000_000_000;
         t.observe(&[loaded("m", 1)], t0);
-        t.observe(&[RouterModel { name: "m".into(), status: "unloaded".into(), slots: None }], t0 + MIN);
+        t.observe(
+            &[RouterModel {
+                name: "m".into(),
+                status: "unloaded".into(),
+                slots: None,
+            }],
+            t0 + MIN,
+        );
         assert!(t.views(0).is_empty());
     }
 
@@ -1068,10 +1180,14 @@ mod tests {
         ] });
         assert_eq!(
             parse_models(&models),
-            Some(vec![("a".to_string(), "loaded".to_string()), ("b".to_string(), "unloaded".to_string())])
+            Some(vec![
+                ("a".to_string(), "loaded".to_string()),
+                ("b".to_string(), "unloaded".to_string())
+            ])
         );
         assert_eq!(parse_models(&serde_json::json!({ "models": [] })), None);
-        let slots = serde_json::json!([{ "id": 0, "id_task": 3, "is_processing": false, "n_ctx": 2048 }]);
+        let slots =
+            serde_json::json!([{ "id": 0, "id_task": 3, "is_processing": false, "n_ctx": 2048 }]);
         assert_eq!(parse_slots(&slots), Some(vec![(0, 3, false)]));
         assert_eq!(urlencoding_component("a b/c:d"), "a%20b%2Fc%3Ad");
     }
@@ -1101,7 +1217,8 @@ mod tests {
     #[test]
     fn the_ollama_health_probe_does_not_load_a_model() {
         use vct_launcher_core::services::service_endpoints::CoreService;
-        let path = vct_launcher_core::services::service_status::health_path(CoreService::LocalModels);
+        let path =
+            vct_launcher_core::services::service_status::health_path(CoreService::LocalModels);
         assert!(
             ![
                 "/api/generate",
@@ -1120,9 +1237,18 @@ mod tests {
     #[test]
     fn functional_health_marker_honours_the_shared_gates() {
         assert!(ollama_health_should_run(true, true, false));
-        assert!(!ollama_health_should_run(false, true, false), "no marker, no subprocess");
-        assert!(!ollama_health_should_run(true, false, false), "user disabled auto-restart");
-        assert!(!ollama_health_should_run(true, true, true), "shared pause marker");
+        assert!(
+            !ollama_health_should_run(false, true, false),
+            "no marker, no subprocess"
+        );
+        assert!(
+            !ollama_health_should_run(true, false, false),
+            "user disabled auto-restart"
+        );
+        assert!(
+            !ollama_health_should_run(true, true, true),
+            "shared pause marker"
+        );
     }
 
     /// The health gate sees both a marker the launcher's Stop writes (the
@@ -1133,9 +1259,11 @@ mod tests {
         use vct_launcher_core::services::watchdog_pause;
         let _g = vct_launcher_core::test_env::state_dir_guard();
         assert!(!local_models_paused());
-        watchdog_pause::create_pause_marker(service_endpoints::CoreService::LocalModels.name()).unwrap();
+        watchdog_pause::create_pause_marker(service_endpoints::CoreService::LocalModels.name())
+            .unwrap();
         assert!(local_models_paused(), "a Stop after the update");
-        watchdog_pause::remove_pause_marker(service_endpoints::CoreService::LocalModels.name()).unwrap();
+        watchdog_pause::remove_pause_marker(service_endpoints::CoreService::LocalModels.name())
+            .unwrap();
         assert!(!local_models_paused());
         std::fs::create_dir_all(watchdog_pause::pause_dir()).unwrap();
         std::fs::write(watchdog_pause::pause_dir().join("ollama"), b"").unwrap();
@@ -1144,10 +1272,29 @@ mod tests {
 
     #[test]
     fn functional_health_uses_the_python_ssot_cli() {
-        let cmd = ollama_health_command(std::path::Path::new("/venv/python"), std::path::Path::new("/repo"));
-        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert_eq!(args, ["-m", "vco_lib.ollama_pull", "ollama-health", "--consume-marker", "--json"]);
-        assert_eq!(cmd.as_std().get_current_dir(), Some(std::path::Path::new("/repo")));
+        let cmd = ollama_health_command(
+            std::path::Path::new("/venv/python"),
+            std::path::Path::new("/repo"),
+        );
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "-m",
+                "vco_lib.ollama_pull",
+                "ollama-health",
+                "--consume-marker",
+                "--json"
+            ]
+        );
+        assert_eq!(
+            cmd.as_std().get_current_dir(),
+            Some(std::path::Path::new("/repo"))
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -1159,17 +1306,34 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("pid");
         let script = dir.path().join("sleeper.sh");
-        std::fs::write(&script, format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n", pid_file.display())).unwrap();
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut cmd = ollama_health_command(&script, dir.path());
         let timed_out = tokio::time::timeout(Duration::from_millis(1500), cmd.output()).await;
-        assert!(timed_out.is_err(), "the sleeper must outlive the short timeout");
-        let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        assert!(
+            timed_out.is_err(),
+            "the sleeper must outlive the short timeout"
+        );
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
         let mut alive = true;
         for _ in 0..50 {
             // Gone, or a zombie (killed, waiting for tokio's orphan reaper).
             let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-            let state = stat.rsplit(") ").next().and_then(|rest| rest.chars().next());
+            let state = stat
+                .rsplit(") ")
+                .next()
+                .and_then(|rest| rest.chars().next());
             if stat.is_empty() || state == Some('Z') {
                 alive = false;
                 break;
@@ -1218,11 +1382,18 @@ mod tests {
 
     impl FakeRouter {
         fn set(&self, models: &[(&str, &str, i64, bool)]) {
-            *self.models.lock().unwrap() =
-                models.iter().map(|(n, s, t, p)| (n.to_string(), s.to_string(), *t, *p)).collect();
+            *self.models.lock().unwrap() = models
+                .iter()
+                .map(|(n, s, t, p)| (n.to_string(), s.to_string(), *t, *p))
+                .collect();
         }
         fn status_of(&self, name: &str) -> Option<String> {
-            self.models.lock().unwrap().iter().find(|m| m.0 == name).map(|m| m.1.clone())
+            self.models
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|m| m.0 == name)
+                .map(|m| m.1.clone())
         }
     }
 
@@ -1349,20 +1520,38 @@ mod tests {
         let fake = FakeRouter::default();
         let base = spawn_router(fake.clone()).await;
         let api = api_for(&base);
-        api.db.0.app_state_set(lt::IDLE_APP_STATE_KEY, "2m").unwrap();
+        api.db
+            .0
+            .app_state_set(lt::IDLE_APP_STATE_KEY, "2m")
+            .unwrap();
         let t0 = now_ms();
-        fake.set(&[("idle-model", "loaded", 3, false), ("busy-model", "loaded", 3, false)]);
+        fake.set(&[
+            ("idle-model", "loaded", 3, false),
+            ("busy-model", "loaded", 3, false),
+        ]);
         assert_eq!(tick(&api, t0).await, 30, "2 min idle → 30 s poll");
-        assert!(fake.unloads.lock().unwrap().is_empty(), "first sight never unloads");
+        assert!(
+            fake.unloads.lock().unwrap().is_empty(),
+            "first sight never unloads"
+        );
         // busy-model served a request (a new task id); idle-model did not.
-        fake.set(&[("idle-model", "loaded", 3, false), ("busy-model", "loaded", 7, false)]);
+        fake.set(&[
+            ("idle-model", "loaded", 3, false),
+            ("busy-model", "loaded", 7, false),
+        ]);
         tick(&api, t0 + MIN).await;
         // 2.5 min after idle-model's last task; 1.5 min after busy-model's.
         tick(&api, t0 + 2 * MIN + 30_000).await;
-        assert_eq!(fake.unloads.lock().unwrap().clone(), vec![serde_json::json!({ "model": "idle-model" })]);
+        assert_eq!(
+            fake.unloads.lock().unwrap().clone(),
+            vec![serde_json::json!({ "model": "idle-model" })]
+        );
         assert_eq!(fake.status_of("busy-model").as_deref(), Some("loaded"));
         let ev = api.life.lock().recent_unloads[0].clone();
-        assert_eq!((ev.model.as_str(), ev.reason.as_str(), ev.ok), ("idle-model", "idle", true));
+        assert_eq!(
+            (ev.model.as_str(), ev.reason.as_str(), ev.ok),
+            ("idle-model", "idle", true)
+        );
     }
 
     /// Unset preference = 10 minutes on the router too.
@@ -1398,9 +1587,25 @@ mod tests {
         tick(&api, t0).await;
         tick(&api, t0 + 2 * MIN).await;
         assert!(fake.unloads.lock().unwrap().is_empty());
-        assert!(fake.slot_reads.lock().unwrap().iter().all(|n| n == "working"));
-        let names: Vec<String> = api.life.lock().tracker.views(0).into_iter().map(|v| v.name).collect();
-        assert_eq!(names, vec!["coming".to_string(), "working".to_string()], "only resident models are listed");
+        assert!(fake
+            .slot_reads
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|n| n == "working"));
+        let names: Vec<String> = api
+            .life
+            .lock()
+            .tracker
+            .views(0)
+            .into_iter()
+            .map(|v| v.name)
+            .collect();
+        assert_eq!(
+            names,
+            vec!["coming".to_string(), "working".to_string()],
+            "only resident models are listed"
+        );
     }
 
     /// L1-H2: the heal marker is consumed whatever the residency read says —
@@ -1431,9 +1636,17 @@ mod tests {
         let ev = api.life.lock().recent_unloads.front().cloned().unwrap();
         assert!(!ev.ok && ev.error.is_some());
         tick(&api, t0 + 10_000).await;
-        assert_eq!(api.life.lock().recent_unloads.len(), 1, "no retry within a minute");
+        assert_eq!(
+            api.life.lock().recent_unloads.len(),
+            1,
+            "no retry within a minute"
+        );
         tick(&api, t0 + 61_000).await;
-        assert_eq!(api.life.lock().recent_unloads.len(), 2, "retried after a minute");
+        assert_eq!(
+            api.life.lock().recent_unloads.len(),
+            2,
+            "retried after a minute"
+        );
     }
 
     /// Services → Unload now goes through the router; a model that already
@@ -1469,9 +1682,15 @@ mod tests {
                 .send()
                 .await
                 .unwrap();
-            assert!(resp.status().is_success(), "the second unload finds it already stopped");
+            assert!(
+                resp.status().is_success(),
+                "the second unload finds it already stopped"
+            );
         }
-        assert_eq!(fake.unloads.lock().unwrap().clone(), vec![serde_json::json!({ "model": "qwen" })]);
+        assert_eq!(
+            fake.unloads.lock().unwrap().clone(),
+            vec![serde_json::json!({ "model": "qwen" })]
+        );
         assert_eq!(api.life.lock().recent_unloads[0].reason, "manual");
     }
 
@@ -1487,16 +1706,31 @@ mod tests {
     const JINA: &str = "jina-embeddings-v2-base-code";
 
     fn keep(api: &OllamaLifetimeApi, ids: &[&str]) {
-        api.db.0.app_state_set(KEEP_KEY, &serde_json::to_string(ids).unwrap()).unwrap();
+        api.db
+            .0
+            .app_state_set(KEEP_KEY, &serde_json::to_string(ids).unwrap())
+            .unwrap();
     }
 
     fn loads(fake: &FakeRouter) -> Vec<String> {
-        fake.loads.lock().unwrap().iter().map(|b| b["model"].as_str().unwrap_or("").to_string()).collect()
+        fake.loads
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|b| b["model"].as_str().unwrap_or("").to_string())
+            .collect()
     }
 
     fn holder_of(api: &OllamaLifetimeApi, name: &str) -> serde_json::Value {
         let views = api.life.lock().tracker.views(0);
-        serde_json::to_value(&views.iter().find(|v| v.name == name).expect("tracked").holder).unwrap()
+        serde_json::to_value(
+            &views
+                .iter()
+                .find(|v| v.name == name)
+                .expect("tracked")
+                .holder,
+        )
+        .unwrap()
     }
 
     /// The promise: a listed model is never unloaded for being idle, however
@@ -1509,7 +1743,10 @@ mod tests {
         keep(&api, &[QWEN_ID]);
         api.db.0.app_state_set(lt::IDLE_APP_STATE_KEY, "0").unwrap();
         let t0 = now_ms();
-        fake.set(&[(QWEN, "loaded", 1, false), ("other-model", "loaded", 1, false)]);
+        fake.set(&[
+            (QWEN, "loaded", 1, false),
+            ("other-model", "loaded", 1, false),
+        ]);
         tick(&api, t0).await;
         assert_eq!(holder_of(&api, "other-model"), "hub");
         tick(&api, t0 + 5 * MIN).await;
@@ -1522,8 +1759,19 @@ mod tests {
         assert_eq!(fake.status_of(QWEN).as_deref(), Some("loaded"));
         assert_eq!(holder_of(&api, QWEN), "keep_loaded");
         let views = api.life.lock().tracker.views(0);
-        assert!(views.iter().find(|v| v.name == QWEN).unwrap().unload_at.is_none(), "a listed model has no unload time");
-        assert!(fake.loads.lock().unwrap().is_empty(), "a listed model that is already resident is not asked to load");
+        assert!(
+            views
+                .iter()
+                .find(|v| v.name == QWEN)
+                .unwrap()
+                .unload_at
+                .is_none(),
+            "a listed model has no unload time"
+        );
+        assert!(
+            fake.loads.lock().unwrap().is_empty(),
+            "a listed model that is already resident is not asked to load"
+        );
     }
 
     /// The idle time "never" (Preferences) is what happens: nothing is
@@ -1533,14 +1781,27 @@ mod tests {
         let fake = FakeRouter::default();
         let base = spawn_router(fake.clone()).await;
         let api = api_for(&base);
-        api.db.0.app_state_set(lt::IDLE_APP_STATE_KEY, "never").unwrap();
+        api.db
+            .0
+            .app_state_set(lt::IDLE_APP_STATE_KEY, "never")
+            .unwrap();
         let t0 = now_ms();
         fake.set(&[("m", "loaded", 1, false), ("n", "loaded", 4, false)]);
-        assert_eq!(tick(&api, t0).await, MAX_POLL_SECS, "never polls at the maximum interval");
+        assert_eq!(
+            tick(&api, t0).await,
+            MAX_POLL_SECS,
+            "never polls at the maximum interval"
+        );
         tick(&api, t0 + 30 * MIN).await;
         tick(&api, t0 + 48 * 60 * MIN).await;
         assert!(fake.unloads.lock().unwrap().is_empty());
-        assert_eq!((fake.status_of("m").as_deref(), fake.status_of("n").as_deref()), (Some("loaded"), Some("loaded")));
+        assert_eq!(
+            (
+                fake.status_of("m").as_deref(),
+                fake.status_of("n").as_deref()
+            ),
+            (Some("loaded"), Some("loaded"))
+        );
         assert!(!api.life.lock().tracker.views(0).is_empty());
     }
 
@@ -1553,17 +1814,37 @@ mod tests {
         let api = api_for(&base);
         keep(&api, &[JINA_ID, QWEN_ID]);
         let t0 = now_ms();
-        fake.set(&[(QWEN, "unloaded", 0, false), (JINA, "unloaded", 0, false), ("other-model", "unloaded", 0, false)]);
+        fake.set(&[
+            (QWEN, "unloaded", 0, false),
+            (JINA, "unloaded", 0, false),
+            ("other-model", "unloaded", 0, false),
+        ]);
         tick(&api, t0).await;
-        assert_eq!(loads(&fake), vec![JINA.to_string(), QWEN.to_string()], "only the listed models, once each");
+        assert_eq!(
+            loads(&fake),
+            vec![JINA.to_string(), QWEN.to_string()],
+            "only the listed models, once each"
+        );
         // The loads complete; the models then sit idle far past the idle time.
-        fake.set(&[(QWEN, "loaded", 0, false), (JINA, "loaded", 0, false), ("other-model", "unloaded", 0, false)]);
+        fake.set(&[
+            (QWEN, "loaded", 0, false),
+            (JINA, "loaded", 0, false),
+            ("other-model", "unloaded", 0, false),
+        ]);
         for step in [5_000, 30_000, 5 * MIN, 30 * MIN, 3 * 60 * MIN] {
             tick(&api, t0 + step).await;
         }
         assert_eq!(loads(&fake).len(), 2, "asked once, not again");
         assert!(fake.unloads.lock().unwrap().is_empty());
-        assert_eq!(fake.slot_reads.lock().unwrap().iter().filter(|n| n.as_str() == "other-model").count(), 0);
+        assert_eq!(
+            fake.slot_reads
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|n| n.as_str() == "other-model")
+                .count(),
+            0
+        );
     }
 
     /// "Unload now" is the user's own request and is honoured; the hub does
@@ -1584,7 +1865,11 @@ mod tests {
         tick(&api, t0 + 2 * MIN).await;
         tick(&api, t0 + 20 * MIN).await;
         assert_eq!(loads(&fake).len(), 1, "not loaded back");
-        assert_eq!(fake.unloads.lock().unwrap().len(), 1, "the one unload asked for");
+        assert_eq!(
+            fake.unloads.lock().unwrap().len(),
+            1,
+            "the one unload asked for"
+        );
     }
 
     /// Services -> "Unload now" through the hub's own route.
@@ -1621,7 +1906,11 @@ mod tests {
         fake.set(&[(QWEN, "unloaded", 0, false), (JINA, "unloaded", 0, false)]);
         tick(&api, t0 + MIN).await;
         tick(&api, t0 + 20 * MIN).await;
-        assert!(loads(&fake).is_empty(), "neither is loaded back: {:?}", loads(&fake));
+        assert!(
+            loads(&fake).is_empty(),
+            "neither is loaded back: {:?}",
+            loads(&fake)
+        );
     }
 
     /// Unload now before the hub's first reading: honoured too.
@@ -1634,7 +1923,11 @@ mod tests {
         fake.set(&[(QWEN, "loaded", 1, false)]);
         unload_now(&api, QWEN).await;
         tick(&api, now_ms()).await;
-        assert!(loads(&fake).is_empty(), "the user's unload is not undone: {:?}", loads(&fake));
+        assert!(
+            loads(&fake).is_empty(),
+            "the user's unload is not undone: {:?}",
+            loads(&fake)
+        );
     }
 
     /// A server that was down and answers again starts with every model
@@ -1680,7 +1973,11 @@ mod tests {
     }
 
     fn pointed_at(api: &OllamaLifetimeApi, base: &str) -> OllamaLifetimeApi {
-        OllamaLifetimeApi { db: api.db.clone(), life: api.life.clone(), ollama_url: Some(base.into()) }
+        OllamaLifetimeApi {
+            db: api.db.clone(),
+            life: api.life.clone(),
+            ollama_url: Some(base.into()),
+        }
     }
 
     /// Review round 3 (B1-L1): one failed reading that is not evidence of a
@@ -1707,14 +2004,24 @@ mod tests {
         tick(&pointed_at(&api, &silent), t0 + 2 * MIN).await;
         assert_eq!(api.life.lock().reachable, Some(false));
         tick(&api, t0 + 3 * MIN).await;
-        assert_eq!(loads(&fake).len(), 2, "a timeout is not a restart: {:?}", loads(&fake));
+        assert_eq!(
+            loads(&fake).len(),
+            2,
+            "a timeout is not a restart: {:?}",
+            loads(&fake)
+        );
         // ... and a reading the server answers with an error.
         *fake.models_error.lock().unwrap() = Some(503);
         tick(&api, t0 + 4 * MIN).await;
         assert_eq!(api.life.lock().reachable, Some(false));
         *fake.models_error.lock().unwrap() = None;
         tick(&api, t0 + 5 * MIN).await;
-        assert_eq!(loads(&fake).len(), 2, "an HTTP error is not a restart: {:?}", loads(&fake));
+        assert_eq!(
+            loads(&fake).len(),
+            2,
+            "an HTTP error is not a restart: {:?}",
+            loads(&fake)
+        );
         // A refused connection is: then each listed model is asked once more.
         tick(&pointed_at(&api, "http://127.0.0.1:9"), t0 + 6 * MIN).await;
         tick(&api, t0 + 7 * MIN).await;
@@ -1776,7 +2083,11 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(status["recent_load_failures"].as_array().map(Vec::len), Some(1), "{status}");
+        assert_eq!(
+            status["recent_load_failures"].as_array().map(Vec::len),
+            Some(1),
+            "{status}"
+        );
         assert_eq!(status["recent_load_failures"][0]["model"], "qwen3.5-9b");
     }
 
@@ -1789,7 +2100,10 @@ mod tests {
             { "id": "c", "status": "unloaded" }
         ] });
         assert_eq!(parse_failed_models(&body), Some(vec!["a".to_string()]));
-        assert_eq!(parse_failed_models(&serde_json::json!({ "data": [] })), Some(vec![]));
+        assert_eq!(
+            parse_failed_models(&serde_json::json!({ "data": [] })),
+            Some(vec![])
+        );
         assert_eq!(parse_failed_models(&serde_json::json!({})), None);
     }
 
@@ -1800,7 +2114,10 @@ mod tests {
         let base = spawn_router(fake.clone()).await;
         let api = api_for(&base);
         keep(&api, &[QWEN_ID]);
-        api.db.0.app_state_set(lt::IDLE_APP_STATE_KEY, "never").unwrap();
+        api.db
+            .0
+            .app_state_set(lt::IDLE_APP_STATE_KEY, "never")
+            .unwrap();
         fake.set(&[(QWEN, "loaded", 2, false)]);
         let app = router().with_state(api.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1814,7 +2131,10 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(status["keep_loaded"], serde_json::json!(["qwen3-embedding-0.6b"]));
+        assert_eq!(
+            status["keep_loaded"],
+            serde_json::json!(["qwen3-embedding-0.6b"])
+        );
         assert_eq!(status["models"][0]["holder"], "keep_loaded");
         assert!(status["models"][0]["unload_at"].is_null());
         assert_eq!(status["idle"], "never");
@@ -1831,7 +2151,10 @@ mod tests {
         assert_eq!(keep::registry_model(QWEN_ID).unwrap().served_as, QWEN);
         let api = api_for("http://127.0.0.1:9");
         keep(&api, &[QWEN_ID]);
-        assert_eq!(keep::from_db(&api.db.0).served_names(), vec![QWEN.to_string()]);
+        assert_eq!(
+            keep::from_db(&api.db.0).served_names(),
+            vec![QWEN.to_string()]
+        );
         assert_eq!(keep::resolve(None).served_names(), Vec::<String>::new());
     }
 }

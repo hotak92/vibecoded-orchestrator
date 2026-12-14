@@ -59,7 +59,9 @@ pub fn probe(port: u16) -> bool {
 
 /// [`probe`] from async code (on the blocking pool).
 pub async fn probe_async(port: u16) -> bool {
-    tokio::task::spawn_blocking(move || probe(port)).await.unwrap_or(false)
+    tokio::task::spawn_blocking(move || probe(port))
+        .await
+        .unwrap_or(false)
 }
 
 /// Pure: does the response head start with a 200 status line?
@@ -80,7 +82,8 @@ mod tests {
             let mut buf = [0u8; 512];
             let n = s.read(&mut buf).unwrap_or(0);
             let req = String::from_utf8_lossy(&buf[..n]).to_string();
-            let _ = s.write_all(format!("HTTP/1.1 {}\r\nContent-Length: 0\r\n\r\n", status).as_bytes());
+            let _ =
+                s.write_all(format!("HTTP/1.1 {}\r\nContent-Length: 0\r\n\r\n", status).as_bytes());
             req
         });
         (port, h)

@@ -62,7 +62,13 @@ pub async fn compose_up_args(
     cmd.stdin(std::process::Stdio::null());
     let output = match tokio::time::timeout(COMPOSE_ARGS_TIMEOUT, cmd.output()).await {
         Ok(Ok(o)) => o,
-        Ok(Err(e)) => return Err(format!("cannot run {} for the compose argv: {}", python.display(), e)),
+        Ok(Err(e)) => {
+            return Err(format!(
+                "cannot run {} for the compose argv: {}",
+                python.display(),
+                e
+            ))
+        }
         Err(_) => {
             return Err(format!(
                 "vco_lib.service_lifecycle compose-args did not answer within {} s",
@@ -88,7 +94,11 @@ pub fn parse_compose_args_reply(stdout: &str) -> Result<Vec<String>, String> {
         .and_then(|a| a.as_array())
         .ok_or_else(|| format!("compose-args reply has no `args` list: {}", stdout.trim()))?;
     args.iter()
-        .map(|a| a.as_str().map(str::to_string).ok_or_else(|| format!("non-string compose arg {}", a)))
+        .map(|a| {
+            a.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| format!("non-string compose arg {}", a))
+        })
         .collect()
 }
 
@@ -107,7 +117,10 @@ mod tests {
     #[test]
     fn the_reply_parses_and_refuses_garbage() {
         assert_eq!(
-            parse_compose_args_reply(r#"{"args": ["up", "-d", "--no-deps", "weaviate"], "dropped": []}"#).unwrap(),
+            parse_compose_args_reply(
+                r#"{"args": ["up", "-d", "--no-deps", "weaviate"], "dropped": []}"#
+            )
+            .unwrap(),
             vec!["up", "-d", "--no-deps", "weaviate"]
         );
         assert!(parse_compose_args_reply("up -d weaviate").is_err());
@@ -119,11 +132,30 @@ mod tests {
     #[tokio::test]
     async fn the_python_rule_answers() {
         let py = python();
-        let args = compose_up_args(&py, &checkout(), &["code_embed"], true).await.unwrap();
-        assert_eq!(args, vec!["--profile", "gpu", "up", "-d", "--build", "--no-deps", "code_embed"]);
-        let args = compose_up_args(&py, &checkout(), &["weaviate"], false).await.unwrap();
+        let args = compose_up_args(&py, &checkout(), &["code_embed"], true)
+            .await
+            .unwrap();
+        assert_eq!(
+            args,
+            vec![
+                "--profile",
+                "gpu",
+                "up",
+                "-d",
+                "--build",
+                "--no-deps",
+                "code_embed"
+            ]
+        );
+        let args = compose_up_args(&py, &checkout(), &["weaviate"], false)
+            .await
+            .unwrap();
         assert_eq!(args, vec!["up", "-d", "--no-deps", "weaviate"]);
         let none = compose_up_args(Path::new("/nonexistent/python"), &checkout(), &[], false).await;
-        assert_eq!(none.unwrap(), Vec::<String>::new(), "an empty list spawns nothing");
+        assert_eq!(
+            none.unwrap(),
+            Vec::<String>::new(),
+            "an empty list spawns nothing"
+        );
     }
 }

@@ -86,7 +86,12 @@ pub async fn probe_class_existence(db: &Db, weaviate_url: &str) -> Option<ProbeS
                     "archive" => "kg_archive",
                     _ => "kg_other",
                 };
-                targets.push((b.collection_name.clone(), kind, p.id.clone(), p.slug.clone()));
+                targets.push((
+                    b.collection_name.clone(),
+                    kind,
+                    p.id.clone(),
+                    p.slug.clone(),
+                ));
             }
         }
         if let Ok(Some(cg)) = db.get_project_codegraph_binding(&p.id) {
@@ -245,8 +250,8 @@ fn append_summary_sidecar(summary: &ProbeSummary) -> Result<(), String> {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("create_dir_all {}: {}", parent.display(), e))?;
     }
-    let line = serde_json::to_string(summary)
-        .map_err(|e| format!("serialize probe summary: {}", e))?;
+    let line =
+        serde_json::to_string(summary).map_err(|e| format!("serialize probe summary: {}", e))?;
 
     #[cfg(unix)]
     {

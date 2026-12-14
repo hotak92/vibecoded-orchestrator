@@ -70,9 +70,7 @@ pub(crate) fn installer_step_to_user_label(step: &str, detail: &str) -> String {
         // whose remedy names the background seed log. The label says the
         // seed continues in the background; a duration promise would
         // describe the pre-detach block this step no longer performs.
-        ("7", "c") => {
-            "Seeding Weaviate KG (continues in the background)…".to_string()
-        }
+        ("7", "c") => "Seeding Weaviate KG (continues in the background)…".to_string(),
         ("7", "d") => "Running schema migrations…".to_string(),
         ("7", "e") => "Self-healing KG bindings…".to_string(),
         ("8", "") => "Deploying vct-hub binary…".to_string(),
@@ -156,4 +154,3 @@ pub(crate) fn chrono_iso_z() -> String {
         .unwrap_or(0);
     vct_launcher_core::time::iso_z_from_unix_secs(secs)
 }
-

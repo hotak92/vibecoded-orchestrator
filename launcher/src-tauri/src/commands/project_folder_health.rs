@@ -130,14 +130,16 @@ where
                 if let Err(e) = db.set_project_folder_missing_flag(&id, true) {
                     tracing::warn!(
                         "[folder-probe] failed to mark project {} as folder-missing: {}",
-                        id, e
+                        id,
+                        e
                     );
                     report.update_errors.push(id.clone());
                     continue;
                 }
                 tracing::warn!(
                     "[folder-probe] project {}: folder is missing at {} (flagged)",
-                    id, folder_path
+                    id,
+                    folder_path
                 );
                 report.newly_missing += 1;
             }
@@ -146,14 +148,16 @@ where
                 if let Err(e) = db.set_project_folder_missing_flag(&id, false) {
                     tracing::warn!(
                         "[folder-probe] failed to clear project {}'s folder-missing flag: {}",
-                        id, e
+                        id,
+                        e
                     );
                     report.update_errors.push(id.clone());
                     continue;
                 }
                 tracing::info!(
                     "[folder-probe] project {}: folder restored at {} (cleared)",
-                    id, folder_path
+                    id,
+                    folder_path
                 );
                 report.newly_returned += 1;
             }
@@ -185,11 +189,13 @@ pub async fn read_project_folder_missing_flags(
     let rows = db.list_project_folder_paths()?;
     Ok(rows
         .into_iter()
-        .map(|(id, folder_path, folder_missing_at_last_boot)| ProjectFolderFlag {
-            id,
-            folder_path,
-            folder_missing_at_last_boot,
-        })
+        .map(
+            |(id, folder_path, folder_missing_at_last_boot)| ProjectFolderFlag {
+                id,
+                folder_path,
+                folder_missing_at_last_boot,
+            },
+        )
         .collect())
 }
 
@@ -268,10 +274,7 @@ mod tests {
         );
 
         // Second probe: folder present → flag cleared.
-        let report2 = run_folder_probe(
-            &db,
-            check_with_present(&["/tmp/folder-that-comes-back"]),
-        );
+        let report2 = run_folder_probe(&db, check_with_present(&["/tmp/folder-that-comes-back"]));
         assert_eq!(report2.newly_returned, 1);
         assert_eq!(report2.newly_missing, 0);
         assert_eq!(report2.unchanged_healthy, 0);
@@ -326,7 +329,10 @@ mod tests {
         assert_eq!(report.unchanged_missing, 1);
         assert_eq!(report.newly_returned, 0);
 
-        assert_eq!(db.get_project_folder_missing_flag("healthy").unwrap(), false);
+        assert_eq!(
+            db.get_project_folder_missing_flag("healthy").unwrap(),
+            false
+        );
         assert_eq!(db.get_project_folder_missing_flag("gone").unwrap(), true);
         assert_eq!(
             db.get_project_folder_missing_flag("still-gone").unwrap(),

@@ -67,10 +67,16 @@ pub fn router() -> Router<LauncherDbHandle> {
     Router::new()
         // Projects
         .route("/cli/projects", post(create_project))
-        .route("/cli/projects/{id_or_slug}", patch(rename_project).delete(delete_project))
+        .route(
+            "/cli/projects/{id_or_slug}",
+            patch(rename_project).delete(delete_project),
+        )
         // v0.2.106 (review L7): what a delete WOULD remove — `vct-cli project
         // delete` prints it and asks y/N before it sends the DELETE.
-        .route("/cli/projects/{id_or_slug}/removal-preview", get(removal_preview))
+        .route(
+            "/cli/projects/{id_or_slug}/removal-preview",
+            get(removal_preview),
+        )
         // v0.2.92 WP-17: the project-move state machine (begin/commit/finish/
         // abort). ONE route rather than four because the four are phases of
         // one operation and must never be reachable out of order — the state
@@ -113,12 +119,11 @@ fn resolve_project<F>(h: &LauncherDbHandle, id_or_slug: &str, then: F) -> axum::
 where
     F: FnOnce(vct_launcher_core::db::models::ProjectRow) -> axum::response::Response,
 {
-    let resolved = h
-        .0
-        .get_project(id_or_slug)
-        .ok()
-        .flatten()
-        .or_else(|| h.0.get_project_by_slug(id_or_slug).ok().flatten());
+    let resolved =
+        h.0.get_project(id_or_slug)
+            .ok()
+            .flatten()
+            .or_else(|| h.0.get_project_by_slug(id_or_slug).ok().flatten());
     match resolved {
         Some(p) => then(p),
         None => (
@@ -187,7 +192,10 @@ async fn create_project(
         Ok(s) => s,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     };
-    let row = match h.0.insert_project(&id, &req.name, &req.folder_path, host.clone(), &slug) {
+    let row = match h
+        .0
+        .insert_project(&id, &req.name, &req.folder_path, host.clone(), &slug)
+    {
         Ok(r) => r,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     };
@@ -206,7 +214,9 @@ async fn create_project(
     // which is idempotent). A failure here is logged but doesn't reject
     // the project create — matching the existing post-insert audit which
     // is also fire-and-forget.
-    if let Err(e) = h.0.populate_kg_collection_access_for_project(&row.id, &row.name) {
+    if let Err(e) =
+        h.0.populate_kg_collection_access_for_project(&row.id, &row.name)
+    {
         tracing::warn!(
             project = %row.id,
             name = %row.name,
@@ -259,14 +269,18 @@ async fn rename_project(
         // captures the pre-rename name + propagates — this surface
         // now mirrors that discipline via the lifted helper.
         let old_name = project.name.clone();
-        if let Err(e) = h.0.rename_project(&project.id, &req.new_name, Some(&new_slug)) {
+        if let Err(e) =
+            h.0.rename_project(&project.id, &req.new_name, Some(&new_slug))
+        {
             return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
         }
         // v0.2.49 Step F SB2: propagate the rename into the access
         // matrix via the lifted free fn. Warnings are best-effort
         // logged (no GUI/CLI surface here for them — the boot
         // reconcile is the backup).
-        for warn in h.0.propagate_kg_access_on_rename(&project.id, &old_name, &req.new_name) {
+        for warn in
+            h.0.propagate_kg_access_on_rename(&project.id, &old_name, &req.new_name)
+        {
             tracing::warn!(warning = %warn, "[vct-hub] rename access propagation warning");
         }
         let _ = h.0.audit(
@@ -277,9 +291,18 @@ async fn rename_project(
         );
         let row = match h.0.get_project(&project.id) {
             Ok(Some(r)) => r,
-            _ => return (StatusCode::INTERNAL_SERVER_ERROR, "post-rename fetch failed").into_response(),
+            _ => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "post-rename fetch failed",
+                )
+                    .into_response()
+            }
         };
-        let count = h.0.list_module_installs_for_project(&row.id).map(|v| v.len() as u32).unwrap_or(0);
+        let count =
+            h.0.list_module_installs_for_project(&row.id)
+                .map(|v| v.len() as u32)
+                .unwrap_or(0);
         Json(ProjectOut {
             id: row.id,
             name: row.name,
@@ -340,7 +363,11 @@ fn remove_project_argv(project_id: &str, q: &DeleteProjectQuery) -> Vec<String> 
 
 /// The argv tail of the launcher's preview of that removal (changes nothing).
 fn removal_preview_argv(project_id: &str, q: &DeleteProjectQuery) -> Vec<String> {
-    let mut argv = vec!["--remove-project".to_string(), project_id.to_string(), "--preview".to_string()];
+    let mut argv = vec![
+        "--remove-project".to_string(),
+        project_id.to_string(),
+        "--preview".to_string(),
+    ];
     if q.keep_collections {
         argv.push("--keep-collections".to_string());
     }
@@ -397,8 +424,11 @@ impl Drop for RemovalClaim {
 }
 
 fn claim_removal(project_id: &str) -> Option<RemovalClaim> {
-    let mut set = removals_in_flight().lock().unwrap_or_else(|e| e.into_inner());
-    set.insert(project_id.to_string()).then(|| RemovalClaim(project_id.to_string()))
+    let mut set = removals_in_flight()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    set.insert(project_id.to_string())
+        .then(|| RemovalClaim(project_id.to_string()))
 }
 
 /// Run the launcher's removal and translate its exit contract
@@ -415,7 +445,8 @@ fn run_remove_project(
     use vct_launcher_core::process::CommandExt as _;
     let mut cmd = std::process::Command::new(launcher).silent();
     cmd.args(argv);
-    let out = match vct_launcher_core::process::output_bounded(&mut cmd, None, REMOVE_PROJECT_LIMIT) {
+    let out = match vct_launcher_core::process::output_bounded(&mut cmd, None, REMOVE_PROJECT_LIMIT)
+    {
         Ok(o) => o,
         Err(e) => {
             return (
@@ -451,13 +482,19 @@ fn run_remove_project(
                     }),
                 );
             }
-            (StatusCode::OK, serde_json::json!({ "ok": true, "report": report, "message": stderr }))
+            (
+                StatusCode::OK,
+                serde_json::json!({ "ok": true, "report": report, "message": stderr }),
+            )
         }
         Some(2) => (
             StatusCode::CONFLICT,
             serde_json::json!({ "ok": false, "stopped": true, "error": stderr }),
         ),
-        Some(1) => (StatusCode::BAD_REQUEST, serde_json::json!({ "ok": false, "error": stderr })),
+        Some(1) => (
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "ok": false, "error": stderr }),
+        ),
         Some(3) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             serde_json::json!({ "ok": false, "error": stderr }),
@@ -493,14 +530,16 @@ async fn delete_project(
     Path(id_or_slug): Path<String>,
     Query(q): Query<DeleteProjectQuery>,
 ) -> axum::response::Response {
-    let resolved = h
-        .0
-        .get_project(&id_or_slug)
-        .ok()
-        .flatten()
-        .or_else(|| h.0.get_project_by_slug(&id_or_slug).ok().flatten());
+    let resolved =
+        h.0.get_project(&id_or_slug)
+            .ok()
+            .flatten()
+            .or_else(|| h.0.get_project_by_slug(&id_or_slug).ok().flatten());
     let Some(project) = resolved else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "project not found" })))
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "project not found" })),
+        )
             .into_response();
     };
     if project.host == ProjectHost::OrchestratorRoot {
@@ -567,7 +606,10 @@ async fn delete_project(
     let (status, body) = match tokio::task::spawn_blocking(move || {
         let _claim = claim;
         if let Err(msg) = launcher_knows_remove(&launcher) {
-            return (StatusCode::BAD_GATEWAY, serde_json::json!({ "ok": false, "error": msg }));
+            return (
+                StatusCode::BAD_GATEWAY,
+                serde_json::json!({ "ok": false, "error": msg }),
+            );
         }
         run_remove_project(&launcher, &argv, &id)
     })
@@ -604,7 +646,8 @@ fn run_removal_preview(
     use vct_launcher_core::process::CommandExt as _;
     let mut cmd = std::process::Command::new(launcher).silent();
     cmd.args(argv);
-    let out = match vct_launcher_core::process::output_bounded(&mut cmd, None, REMOVE_PREVIEW_LIMIT) {
+    let out = match vct_launcher_core::process::output_bounded(&mut cmd, None, REMOVE_PREVIEW_LIMIT)
+    {
         Ok(o) => o,
         Err(e) => {
             return (
@@ -620,7 +663,8 @@ fn run_removal_preview(
             serde_json::json!({ "ok": false, "error": format!("the preview failed: {}", stderr) }),
         );
     }
-    let preview = serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap_or(serde_json::Value::Null);
+    let preview =
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap_or(serde_json::Value::Null);
     if preview.get("project_id").and_then(|v| v.as_str()) != Some(project_id) {
         return (
             StatusCode::BAD_GATEWAY,
@@ -631,7 +675,10 @@ fn run_removal_preview(
             }),
         );
     }
-    (StatusCode::OK, serde_json::json!({ "ok": true, "preview": preview }))
+    (
+        StatusCode::OK,
+        serde_json::json!({ "ok": true, "preview": preview }),
+    )
 }
 
 /// `GET /cli/projects/{id|slug}/removal-preview[?keep_collections=true]` —
@@ -641,14 +688,16 @@ async fn removal_preview(
     Path(id_or_slug): Path<String>,
     Query(q): Query<DeleteProjectQuery>,
 ) -> axum::response::Response {
-    let resolved = h
-        .0
-        .get_project(&id_or_slug)
-        .ok()
-        .flatten()
-        .or_else(|| h.0.get_project_by_slug(&id_or_slug).ok().flatten());
+    let resolved =
+        h.0.get_project(&id_or_slug)
+            .ok()
+            .flatten()
+            .or_else(|| h.0.get_project_by_slug(&id_or_slug).ok().flatten());
     let Some(project) = resolved else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "project not found" })))
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "project not found" })),
+        )
             .into_response();
     };
     if project.host == ProjectHost::OrchestratorRoot {
@@ -674,14 +723,17 @@ async fn removal_preview(
     };
     let argv = removal_preview_argv(&project.id, &q);
     let id = project.id.clone();
-    let (status, body) =
-        match tokio::task::spawn_blocking(move || run_removal_preview(&launcher, &argv, &id)).await {
-            Ok(answer) => answer,
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                serde_json::json!({ "ok": false, "error": format!("the preview task failed: {}", e) }),
-            ),
-        };
+    let (status, body) = match tokio::task::spawn_blocking(move || {
+        run_removal_preview(&launcher, &argv, &id)
+    })
+    .await
+    {
+        Ok(answer) => answer,
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({ "ok": false, "error": format!("the preview task failed: {}", e) }),
+        ),
+    };
     (status, Json(body)).into_response()
 }
 
@@ -939,7 +991,11 @@ async fn activate_license(
         std::fs::create_dir_all(parent).ok();
     }
     if let Err(e) = std::fs::write(&key_path, &req.key) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, format!("write license.key: {}", e)).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("write license.key: {}", e),
+        )
+            .into_response();
     }
     let display = key_path.display().to_string();
     Json(serde_json::json!({
@@ -953,7 +1009,12 @@ async fn activate_license(
 async fn deactivate_license(State(h): State<LauncherDbHandle>) -> impl IntoResponse {
     let key_path = vct_launcher_core::paths::vct_root_dir().join("license.key");
     let _ = std::fs::remove_file(&key_path);
-    let _ = h.0.audit("license_deactivate", None, None, &serde_json::json!({ "via": "cli" }));
+    let _ = h.0.audit(
+        "license_deactivate",
+        None,
+        None,
+        &serde_json::json!({ "via": "cli" }),
+    );
     Json(serde_json::json!({ "ok": true })).into_response()
 }
 
@@ -1095,8 +1156,13 @@ async fn run_telemetry_switch(
 ) -> Result<serde_json::Value, String> {
     use vct_launcher_core::process::CommandExt as _;
     let mut cmd = tokio::process::Command::new(python).silent();
-    cmd.arg("-m").arg("vco_lib.telemetry_switch").args(args).arg("--root").arg(root);
-    cmd.env_remove("VCT_TELEMETRY").env_remove("VIBECODED_TELEMETRY");
+    cmd.arg("-m")
+        .arg("vco_lib.telemetry_switch")
+        .args(args)
+        .arg("--root")
+        .arg(root);
+    cmd.env_remove("VCT_TELEMETRY")
+        .env_remove("VIBECODED_TELEMETRY");
     cmd.current_dir(cwd);
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::piped());
@@ -1108,7 +1174,13 @@ async fn run_telemetry_switch(
     .await
     {
         Ok(Ok(out)) => out,
-        Ok(Err(e)) => return Err(format!("cannot run the telemetry switch ({}): {}", python.display(), e)),
+        Ok(Err(e)) => {
+            return Err(format!(
+                "cannot run the telemetry switch ({}): {}",
+                python.display(),
+                e
+            ))
+        }
         Err(_) => {
             return Err(format!(
                 "the telemetry switch did not finish within {TELEMETRY_SWITCH_TIMEOUT_SECS} s"
@@ -1129,20 +1201,29 @@ async fn run_telemetry_switch(
     }
     Err(format!(
         "{} ({})",
-        reply.get("message").and_then(serde_json::Value::as_str).unwrap_or("the telemetry switch refused"),
-        reply.get("error").and_then(serde_json::Value::as_str).unwrap_or("unknown")
+        reply
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("the telemetry switch refused"),
+        reply
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown")
     ))
 }
 
 /// The orchestrator root and its Python, or why the switch cannot be reached.
 fn telemetry_switch_home() -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
-    let root = vct_launcher_core::orchestrator_manifest::orchestrator_install_root().ok_or_else(|| {
-        "cannot locate the orchestrator clone (vct-module.json) from the running hub binary — \
+    let root =
+        vct_launcher_core::orchestrator_manifest::orchestrator_install_root().ok_or_else(|| {
+            "cannot locate the orchestrator clone (vct-module.json) from the running hub binary — \
          the telemetry switch is the VCT_TELEMETRY line of its .env"
-            .to_string()
-    })?;
-    let python = vct_launcher_core::python_resolve::resolve_python_for_vco_lib()
-        .ok_or_else(|| "no Python interpreter found for vco_lib — the telemetry switch cannot run".to_string())?;
+                .to_string()
+        })?;
+    let python =
+        vct_launcher_core::python_resolve::resolve_python_for_vco_lib().ok_or_else(|| {
+            "no Python interpreter found for vco_lib — the telemetry switch cannot run".to_string()
+        })?;
     Ok((root, python))
 }
 
@@ -1179,8 +1260,12 @@ async fn set_telemetry_consent(
     // Literal token arrays: tests/test_v0297_vco_lib_argv_contract.py parses
     // each with the module's real parser.
     let reply = match (telemetry_switch_home(), req.consent) {
-        (Ok((root, python)), true) => run_telemetry_switch(&python, &root, &root, &["set", "--on"]).await,
-        (Ok((root, python)), false) => run_telemetry_switch(&python, &root, &root, &["set", "--off"]).await,
+        (Ok((root, python)), true) => {
+            run_telemetry_switch(&python, &root, &root, &["set", "--on"]).await
+        }
+        (Ok((root, python)), false) => {
+            run_telemetry_switch(&python, &root, &root, &["set", "--off"]).await
+        }
         (Err(e), _) => Err(e),
     };
     match reply {
@@ -1306,8 +1391,7 @@ async fn detect_orchestrator_kg_collections(
             None => continue,
         };
         // Build (name -> dataType[0]) map for lookup.
-        let mut by_name: std::collections::HashMap<&str, &str> =
-            std::collections::HashMap::new();
+        let mut by_name: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
         for p in props {
             let pn = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let dt = p
@@ -1357,7 +1441,10 @@ async fn detect_codegraph_collections(
             resp.status().as_u16()
         ));
     }
-    let schema: serde_json::Value = resp.json().await.map_err(|e| format!("schema parse: {}", e))?;
+    let schema: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("schema parse: {}", e))?;
     let classes = match schema.get("classes").and_then(|c| c.as_array()) {
         Some(arr) => arr,
         None => return Ok(Vec::new()),
@@ -1369,10 +1456,10 @@ async fn detect_codegraph_collections(
             _ => continue,
         };
         // Canonical match OR namespaced suffix match.
-        if CODEGRAPH_CLASSES.iter().any(|c| {
-            name == *c
-                || name.ends_with(&format!("_{}", c))
-        }) {
+        if CODEGRAPH_CLASSES
+            .iter()
+            .any(|c| name == *c || name.ends_with(&format!("_{}", c)))
+        {
             out.push(name.to_string());
         }
     }
@@ -1437,7 +1524,7 @@ fn cached_summaries(db: &Db, names: Vec<String>) -> Vec<CollectionSummary> {
 }
 
 async fn kg_collections(state: State<LauncherDbHandle>) -> axum::response::Response {
-    let wurl = weaviate_url(&state.0.0);
+    let wurl = weaviate_url(&state.0 .0);
     let client = match weaviate_client(&wurl) {
         Ok(c) => c,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
@@ -1452,13 +1539,13 @@ async fn kg_collections(state: State<LauncherDbHandle>) -> axum::response::Respo
                 .into_response()
         }
     };
-    let out = cached_summaries(&state.0.0, names);
+    let out = cached_summaries(&state.0 .0, names);
     let count = out.len();
     Json(serde_json::json!({ "collections": out, "count": count })).into_response()
 }
 
 async fn codegraph_collections(state: State<LauncherDbHandle>) -> axum::response::Response {
-    let wurl = weaviate_url(&state.0.0);
+    let wurl = weaviate_url(&state.0 .0);
     let client = match weaviate_client(&wurl) {
         Ok(c) => c,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
@@ -1473,7 +1560,7 @@ async fn codegraph_collections(state: State<LauncherDbHandle>) -> axum::response
                 .into_response()
         }
     };
-    let out = cached_summaries(&state.0.0, names);
+    let out = cached_summaries(&state.0 .0, names);
     let count = out.len();
     Json(serde_json::json!({ "collections": out, "count": count })).into_response()
 }
@@ -1887,23 +1974,47 @@ mod cli_telemetry_tests {
     async fn on_sets_the_env_line_status_reads_it_and_a_second_on_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let env = dir.path().join(".env");
-        std::fs::write(&env, "OPENAI_API_KEY=sk-canary-not-real\nVCT_TELEMETRY=false\n").unwrap();
+        std::fs::write(
+            &env,
+            "OPENAI_API_KEY=sk-canary-not-real\nVCT_TELEMETRY=false\n",
+        )
+        .unwrap();
 
-        let v = run_telemetry_switch(&python(), &checkout(), dir.path(), &["status"]).await.unwrap();
-        assert_eq!((v["on"].as_bool(), v["source"].as_str()), (Some(false), Some("env_file")));
+        let v = run_telemetry_switch(&python(), &checkout(), dir.path(), &["status"])
+            .await
+            .unwrap();
+        assert_eq!(
+            (v["on"].as_bool(), v["source"].as_str()),
+            (Some(false), Some("env_file"))
+        );
 
-        let v = run_telemetry_switch(&python(), &checkout(), dir.path(), &["set", "--on"]).await.unwrap();
-        assert_eq!((v["on"].as_bool(), v["action"].as_str()), (Some(true), Some("set")));
+        let v = run_telemetry_switch(&python(), &checkout(), dir.path(), &["set", "--on"])
+            .await
+            .unwrap();
+        assert_eq!(
+            (v["on"].as_bool(), v["action"].as_str()),
+            (Some(true), Some("set"))
+        );
         assert_eq!(
             std::fs::read_to_string(&env).unwrap(),
             "OPENAI_API_KEY=sk-canary-not-real\nVCT_TELEMETRY=true\n"
         );
-        assert!(!v.to_string().contains("sk-canary"), "the reply never carries the file's content");
+        assert!(
+            !v.to_string().contains("sk-canary"),
+            "the reply never carries the file's content"
+        );
 
-        let v = run_telemetry_switch(&python(), &checkout(), dir.path(), &["set", "--on"]).await.unwrap();
+        let v = run_telemetry_switch(&python(), &checkout(), dir.path(), &["set", "--on"])
+            .await
+            .unwrap();
         assert_eq!(v["action"].as_str(), Some("unchanged"));
-        let v = run_telemetry_switch(&python(), &checkout(), dir.path(), &["set", "--off"]).await.unwrap();
-        assert_eq!((v["on"].as_bool(), v["action"].as_str()), (Some(false), Some("set")));
+        let v = run_telemetry_switch(&python(), &checkout(), dir.path(), &["set", "--off"])
+            .await
+            .unwrap();
+        assert_eq!(
+            (v["on"].as_bool(), v["action"].as_str()),
+            (Some(false), Some("set"))
+        );
     }
 
     #[tokio::test]
@@ -1912,7 +2023,10 @@ mod cli_telemetry_tests {
         let err = run_telemetry_switch(&python(), &checkout(), dir.path(), &["set", "--on"])
             .await
             .unwrap_err();
-        assert!(err.contains("set_failed") && err.contains("installer"), "{err}");
+        assert!(
+            err.contains("set_failed") && err.contains("installer"),
+            "{err}"
+        );
         assert!(!dir.path().join(".env").exists());
     }
 }
@@ -1929,13 +2043,21 @@ mod cli_kg_tests {
     fn weaviate_url_resolver_is_the_machine_row() {
         use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
         let _g = vct_launcher_core::test_env::state_dir_guard_with(&[
-            (vct_launcher_core::services::service_endpoints::STATEMENT_ENV, Some("http://statement.invalid:1")),
+            (
+                vct_launcher_core::services::service_endpoints::STATEMENT_ENV,
+                Some("http://statement.invalid:1"),
+            ),
             ("WEAVIATE_URL", Some("http://transport.invalid:2")),
         ]);
         let db = vct_launcher_core::db::Db::open_in_memory().unwrap();
         assert_eq!(weaviate_url(&db), "http://127.0.0.1:9");
 
-        let mut row = ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedExternal, "weaviate.lan", 8090);
+        let mut row = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::AdoptedExternal,
+            "weaviate.lan",
+            8090,
+        );
         row.grpc_port = Some(50051);
         db.service_endpoint_seed_for_tests(&row).unwrap();
         assert_eq!(weaviate_url(&db), "http://weaviate.lan:8090");
@@ -2050,10 +2172,10 @@ mod cli_kg_integration_tests {
         // reach a real local Weaviate. A test that needs a (fake) Weaviate
         // seeds its row; the `#[ignore]`d real-Weaviate tests opt in by name
         // through `spawn_real_weaviate_hub`.
-        db.seed_sentinel_service_endpoints_for_tests().expect("seed sentinel rows");
+        db.seed_sentinel_service_endpoints_for_tests()
+            .expect("seed sentinel rows");
         let handle = LauncherDbHandle(Arc::new(db));
-        let app: Router = Router::new()
-            .nest("/api/v1", super::router().with_state(handle.clone()));
+        let app: Router = Router::new().nest("/api/v1", super::router().with_state(handle.clone()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -2076,7 +2198,10 @@ mod cli_kg_integration_tests {
             port.parse().expect("port"),
         );
         row.grpc_port = Some(50051);
-        handle.0.service_endpoint_seed_for_tests(&row).expect("seed weaviate row");
+        handle
+            .0
+            .service_endpoint_seed_for_tests(&row)
+            .expect("seed weaviate row");
     }
 
     /// The `#[ignore = "requires local Weaviate at localhost:8081"]` tests
@@ -2123,8 +2248,9 @@ mod cli_kg_integration_tests {
 
         // Grant read on every detected orchestrator-shaped collection.
         let client = weaviate_client(&weaviate_url(&handle.0)).unwrap();
-        let cols =
-            detect_orchestrator_kg_collections(&client, &weaviate_url(&handle.0)).await.unwrap_or_default();
+        let cols = detect_orchestrator_kg_collections(&client, &weaviate_url(&handle.0))
+            .await
+            .unwrap_or_default();
         for c in &cols {
             handle.0.kg_set_access(&pid, c, "read").expect("grant read");
         }
@@ -2157,8 +2283,10 @@ mod cli_kg_integration_tests {
         // Aggregate-queried live.
         for c in cols {
             assert!(c.get("name").and_then(|v| v.as_str()).is_some());
-            assert!(c.get("node_count").and_then(|v| v.as_null()).is_some()
-                || c.get("node_count").and_then(|v| v.as_u64()).is_some());
+            assert!(
+                c.get("node_count").and_then(|v| v.as_null()).is_some()
+                    || c.get("node_count").and_then(|v| v.as_u64()).is_some()
+            );
             // Names should NOT include known non-KG collections.
             let name = c.get("name").and_then(|v| v.as_str()).unwrap();
             assert!(!name.starts_with("ChatMessages"));
@@ -2208,7 +2336,8 @@ mod cli_kg_integration_tests {
             "test-bad-cls",
         )
         .unwrap();
-        h.0.kg_set_access(&pid, "Foo)) malicious((", "read").unwrap();
+        h.0.kg_set_access(&pid, "Foo)) malicious((", "read")
+            .unwrap();
 
         let client = reqwest::Client::new();
         let resp = client
@@ -2246,8 +2375,13 @@ mod cli_kg_integration_tests {
 
         // Pick a real orchestrator-shaped collection but DON'T grant it.
         let wclient = weaviate_client(&weaviate_url(&h.0)).unwrap();
-        let cols = detect_orchestrator_kg_collections(&wclient, &weaviate_url(&h.0)).await.unwrap();
-        assert!(!cols.is_empty(), "no orchestrator collections found on dev Weaviate — test requires at least one");
+        let cols = detect_orchestrator_kg_collections(&wclient, &weaviate_url(&h.0))
+            .await
+            .unwrap();
+        assert!(
+            !cols.is_empty(),
+            "no orchestrator collections found on dev Weaviate — test requires at least one"
+        );
         let target = &cols[0];
 
         let client = reqwest::Client::new();
@@ -2308,8 +2442,13 @@ mod cli_kg_integration_tests {
         let pid = seed_project_with_kg_grants(&h).await;
 
         let wclient = weaviate_client(&weaviate_url(&h.0)).unwrap();
-        let cols = detect_orchestrator_kg_collections(&wclient, &weaviate_url(&h.0)).await.unwrap();
-        assert!(!cols.is_empty(), "no orchestrator collections found on dev Weaviate — test requires at least one");
+        let cols = detect_orchestrator_kg_collections(&wclient, &weaviate_url(&h.0))
+            .await
+            .unwrap();
+        assert!(
+            !cols.is_empty(),
+            "no orchestrator collections found on dev Weaviate — test requires at least one"
+        );
         let target = &cols[0];
 
         let client = reqwest::Client::new();
@@ -2328,7 +2467,9 @@ mod cli_kg_integration_tests {
         let body: serde_json::Value = resp.json().await.expect("json");
 
         // Explicit path → auto_detected_collections is null.
-        assert!(body.get("auto_detected_collections").map_or(true, |v| v.is_null()));
+        assert!(body
+            .get("auto_detected_collections")
+            .map_or(true, |v| v.is_null()));
         let searched = body
             .get("collections_searched")
             .and_then(|v| v.as_array())
@@ -2358,10 +2499,9 @@ mod cli_kg_integration_tests {
             .expect("send");
         assert!(resp.status().is_success());
 
-        let rows = h
-            .0
-            .audit_list(Some(&pid), None, None, None, Some("cli.kg.search"), 100)
-            .expect("audit_list");
+        let rows =
+            h.0.audit_list(Some(&pid), None, None, None, Some("cli.kg.search"), 100)
+                .expect("audit_list");
         assert!(!rows.is_empty(), "no audit row for cli.kg.search");
         let row = &rows[0];
         assert_eq!(row.operation, "cli.kg.search");
@@ -2461,8 +2601,9 @@ mod cli_kg_integration_tests {
         let wurl = format!("http://{}", addr);
 
         let client = weaviate_client(&wurl).unwrap();
-        let detected =
-            detect_orchestrator_kg_collections(&client, &wurl).await.unwrap();
+        let detected = detect_orchestrator_kg_collections(&client, &wurl)
+            .await
+            .unwrap();
 
         assert_eq!(detected, vec!["GoodKG".to_string()]);
     }
@@ -2476,9 +2617,7 @@ mod cli_kg_integration_tests {
         tokio::spawn(async move {
             let app = axum::Router::new().route(
                 "/v1/schema",
-                axum::routing::get(|| async {
-                    axum::Json(serde_json::json!({ "classes": [] }))
-                }),
+                axum::routing::get(|| async { axum::Json(serde_json::json!({ "classes": [] })) }),
             );
             let _ = axum::serve(listener, app).await;
         });
@@ -2486,14 +2625,12 @@ mod cli_kg_integration_tests {
         let wurl = format!("http://{}", addr);
 
         let client = weaviate_client(&wurl).unwrap();
-        let detected =
-            detect_orchestrator_kg_collections(&client, &wurl).await;
+        let detected = detect_orchestrator_kg_collections(&client, &wurl).await;
 
         // Empty-but-Ok, NOT an error.
         let detected = detected.expect("empty schema is not an error");
         assert!(detected.is_empty());
     }
-
 
     #[tokio::test]
     async fn kg_collections_returns_503_when_weaviate_unreachable() {
@@ -2524,9 +2661,14 @@ mod cli_kg_integration_tests {
     async fn kg_collections_follow_the_row_not_the_hubs_env() {
         let _env = vct_launcher_core::test_env::env_guard(&[
             ("WEAVIATE_URL", Some("http://127.0.0.1:1")),
-            (vct_launcher_core::services::service_endpoints::STATEMENT_ENV, Some("http://127.0.0.1:1")),
+            (
+                vct_launcher_core::services::service_endpoints::STATEMENT_ENV,
+                Some("http://127.0.0.1:1"),
+            ),
         ]);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let app = axum::Router::new().route(
@@ -2555,7 +2697,11 @@ mod cli_kg_integration_tests {
             .send()
             .await
             .expect("send");
-        assert_eq!(resp.status(), reqwest::StatusCode::OK, "the row's live Weaviate answers");
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::OK,
+            "the row's live Weaviate answers"
+        );
         let body: serde_json::Value = resp.json().await.expect("json");
         let names: Vec<&str> = body["collections"]
             .as_array()
@@ -2578,14 +2724,18 @@ mod cli_kg_integration_tests {
 
         let graphql_hits = std::sync::Arc::new(AtomicUsize::new(0));
         let hits = graphql_hits.clone();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let addr = listener.local_addr().unwrap();
-        let kg_props = || serde_json::json!([
-            {"name": "title", "dataType": ["text"]},
-            {"name": "node_type", "dataType": ["text"]},
-            {"name": "tags", "dataType": ["text[]"]},
-            {"name": "typed_links", "dataType": ["object[]"]},
-        ]);
+        let kg_props = || {
+            serde_json::json!([
+                {"name": "title", "dataType": ["text"]},
+                {"name": "node_type", "dataType": ["text"]},
+                {"name": "tags", "dataType": ["text[]"]},
+                {"name": "typed_links", "dataType": ["object[]"]},
+            ])
+        };
         tokio::spawn(async move {
             let app = axum::Router::new()
                 .route(
@@ -2603,13 +2753,16 @@ mod cli_kg_integration_tests {
                         }
                     }),
                 )
-                .route("/v1/graphql", axum::routing::post(move || {
-                    let hits = hits.clone();
-                    async move {
-                        hits.fetch_add(1, Ordering::Relaxed);
-                        axum::Json(serde_json::json!({ "data": {} }))
-                    }
-                }));
+                .route(
+                    "/v1/graphql",
+                    axum::routing::post(move || {
+                        let hits = hits.clone();
+                        async move {
+                            hits.fetch_add(1, Ordering::Relaxed);
+                            axum::Json(serde_json::json!({ "data": {} }))
+                        }
+                    }),
+                );
             let _ = axum::serve(listener, app).await;
         });
         let (base, h) = spawn_test_hub().await;
@@ -2816,9 +2969,15 @@ mod cli_kg_integration_tests {
             .expect("send");
         assert!(resp.status().is_success());
 
-        let rows = h
-            .0
-            .audit_list(Some(&pid), None, None, None, Some("cli.codegraph.search"), 100)
+        let rows =
+            h.0.audit_list(
+                Some(&pid),
+                None,
+                None,
+                None,
+                Some("cli.codegraph.search"),
+                100,
+            )
             .expect("audit_list");
         assert!(
             !rows.is_empty(),
@@ -2883,7 +3042,11 @@ mod hub_access_matrix_wiring_tests {
             .send()
             .await
             .expect("send");
-        assert!(resp.status().is_success(), "create failed: {}", resp.status());
+        assert!(
+            resp.status().is_success(),
+            "create failed: {}",
+            resp.status()
+        );
         let body: serde_json::Value = resp.json().await.expect("json");
         let pid = body.get("id").and_then(|v| v.as_str()).expect("id");
 
@@ -2935,7 +3098,11 @@ mod hub_access_matrix_wiring_tests {
             .expect("send");
         assert!(create.status().is_success());
         let body: serde_json::Value = create.json().await.expect("json");
-        let pid = body.get("id").and_then(|v| v.as_str()).expect("id").to_string();
+        let pid = body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .expect("id")
+            .to_string();
 
         // Seed a primary binding at the old collection name (the
         // populate flow doesn't write bindings — that's the launcher
@@ -3014,7 +3181,11 @@ mod hub_access_matrix_wiring_tests {
             .expect("send");
         assert!(create.status().is_success());
         let body: serde_json::Value = create.json().await.expect("json");
-        let pid = body.get("id").and_then(|v| v.as_str()).expect("id").to_string();
+        let pid = body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .expect("id")
+            .to_string();
 
         // KG binding: row fields still present + the R3 flag.
         let resp = client
@@ -3092,7 +3263,11 @@ mod hub_access_matrix_wiring_tests {
             .expect("send");
         assert!(create.status().is_success());
         let body: serde_json::Value = create.json().await.expect("json");
-        let pid = body.get("id").and_then(|v| v.as_str()).expect("id").to_string();
+        let pid = body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .expect("id")
+            .to_string();
 
         // Explicitly write a "read" level row.
         handle
@@ -3139,7 +3314,11 @@ mod hub_access_matrix_wiring_tests {
             .expect("send");
         assert!(create.status().is_success());
         let body: serde_json::Value = create.json().await.expect("json");
-        let pid = body.get("id").and_then(|v| v.as_str()).expect("id").to_string();
+        let pid = body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .expect("id")
+            .to_string();
 
         // Query a collection the project has NO row for.
         let resp = client
@@ -3150,7 +3329,10 @@ mod hub_access_matrix_wiring_tests {
             .send()
             .await
             .expect("send");
-        assert!(resp.status().is_success(), "expected 200 with default level");
+        assert!(
+            resp.status().is_success(),
+            "expected 200 with default level"
+        );
         let body: serde_json::Value = resp.json().await.expect("json");
         assert_eq!(
             body.get("level").and_then(|v| v.as_str()),
@@ -3209,7 +3391,11 @@ mod hub_access_matrix_wiring_tests {
             .await
             .expect("send");
         let body: serde_json::Value = create.json().await.expect("json");
-        let pid = body.get("id").and_then(|v| v.as_str()).expect("id").to_string();
+        let pid = body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .expect("id")
+            .to_string();
 
         for level in &["read", "write", "none"] {
             handle
@@ -3269,7 +3455,11 @@ mod hub_access_matrix_wiring_tests {
             .await
             .expect("send");
         let body: serde_json::Value = create.json().await.expect("json");
-        let pid = body.get("id").and_then(|v| v.as_str()).expect("id").to_string();
+        let pid = body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .expect("id")
+            .to_string();
 
         // The cli/projects POST auto-populated 3 default rows
         // (OwnPrimaryAbsent_KnowledgeGraph at write, etc.). Wipe the
@@ -3299,7 +3489,11 @@ mod hub_access_matrix_wiring_tests {
             .send()
             .await
             .expect("send");
-        assert!(resp.status().is_success(), "expected 200, got {}", resp.status());
+        assert!(
+            resp.status().is_success(),
+            "expected 200, got {}",
+            resp.status()
+        );
         let body: serde_json::Value = resp.json().await.expect("json");
         assert_eq!(
             body.get("level").and_then(|v| v.as_str()),
@@ -3345,7 +3539,11 @@ mod hub_access_matrix_wiring_tests {
             .await
             .expect("send");
         let body: serde_json::Value = create_resp.json().await.expect("json");
-        let pid = body.get("id").and_then(|v| v.as_str()).expect("id").to_string();
+        let pid = body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .expect("id")
+            .to_string();
 
         // Attempt a raw INSERT with an invalid level. The CHECK
         // constraint MUST reject it at the SQL layer — that's the
@@ -3367,12 +3565,11 @@ mod hub_access_matrix_wiring_tests {
              or dropped, and the endpoint's defensive parse round-trip \
              (`AccessLevel::from_str_strict`) is now the only line of \
              defense — verify it still fires (see the handler at \
-             vct-hub/src/project_state_api.rs::get_collection_access)."
+             vct-hub/src/project_state_api.rs::get_collection_access).",
         );
         let msg = err.to_string();
         assert!(
-            msg.contains("CHECK constraint failed")
-                && msg.contains("access_level"),
+            msg.contains("CHECK constraint failed") && msg.contains("access_level"),
             "expected CHECK constraint failure on access_level, got: {}",
             msg
         );
@@ -3404,7 +3601,11 @@ mod hub_access_matrix_wiring_tests {
             .await
             .expect("send");
         let body: serde_json::Value = create.json().await.expect("json");
-        let pid = body.get("id").and_then(|v| v.as_str()).expect("id").to_string();
+        let pid = body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .expect("id")
+            .to_string();
 
         // Note: `cli/projects` POST auto-populates the access matrix
         // via `populate_kg_collection_access_for_project` (SB2 path).
@@ -3423,7 +3624,11 @@ mod hub_access_matrix_wiring_tests {
             .send()
             .await
             .expect("send");
-        assert!(resp.status().is_success(), "expected 200, got {}", resp.status());
+        assert!(
+            resp.status().is_success(),
+            "expected 200, got {}",
+            resp.status()
+        );
         let body: serde_json::Value = resp.json().await.expect("json");
         let collections: Vec<&str> = body
             .get("collections")
@@ -3483,7 +3688,11 @@ mod hub_access_matrix_wiring_tests {
             .await
             .expect("send");
         let body: serde_json::Value = create.json().await.expect("json");
-        let pid = body.get("id").and_then(|v| v.as_str()).expect("id").to_string();
+        let pid = body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .expect("id")
+            .to_string();
 
         // As in the prior test: cli/projects auto-populates 3 default
         // Write rows: ListByLevelAll_KnowledgeGraph,
@@ -3547,7 +3756,11 @@ mod hub_access_matrix_wiring_tests {
             .await
             .expect("send");
         let body: serde_json::Value = create.json().await.expect("json");
-        let pid = body.get("id").and_then(|v| v.as_str()).expect("id").to_string();
+        let pid = body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .expect("id")
+            .to_string();
 
         for bogus in &["admin", "WRITE", "rw", "", "writes"] {
             let resp = client
@@ -3653,9 +3866,17 @@ mod hub_access_matrix_wiring_tests {
             .send()
             .await
             .expect("send");
-        assert!(resp.status().is_success(), "project create failed: {}", resp.status());
+        assert!(
+            resp.status().is_success(),
+            "project create failed: {}",
+            resp.status()
+        );
         let body: serde_json::Value = resp.json().await.expect("json");
-        let pid = body.get("id").and_then(|v| v.as_str()).expect("id").to_string();
+        let pid = body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .expect("id")
+            .to_string();
 
         let row = handle
             .0
@@ -3691,8 +3912,15 @@ mod hub_access_matrix_wiring_tests {
         assert_eq!(resp.status(), 200, "body: {:?}", resp.text().await);
 
         let after = std::fs::read_to_string(&settings_path).unwrap();
-        assert_ne!(after, before, "the CLI's disable must edit settings.json, not just the DB");
-        assert!(!after.contains("notify-stop.sh"), "entry must be gone: {}", after);
+        assert_ne!(
+            after, before,
+            "the CLI's disable must edit settings.json, not just the DB"
+        );
+        assert!(
+            !after.contains("notify-stop.sh"),
+            "entry must be gone: {}",
+            after
+        );
     }
 
     #[tokio::test]
@@ -3741,7 +3969,11 @@ mod hub_access_matrix_wiring_tests {
             .expect("send");
         assert_eq!(resp.status(), 400);
         let body: serde_json::Value = resp.json().await.expect("json");
-        assert_eq!(body["error"]["code"], "project_id_required", "body: {}", body);
+        assert_eq!(
+            body["error"]["code"], "project_id_required",
+            "body: {}",
+            body
+        );
         assert_eq!(
             std::fs::read_to_string(&settings_path).unwrap(),
             before,
@@ -3757,10 +3989,13 @@ mod hub_access_matrix_wiring_tests {
         let (base, handle) = spawn_test_hub_with_state_api().await;
         let client = reqwest::Client::new();
         let (_td, pid, _hook_id) =
-            seed_cli_project_with_real_hook(&base, &client, &handle, "CliHookListUnaffected")
-                .await;
+            seed_cli_project_with_real_hook(&base, &client, &handle, "CliHookListUnaffected").await;
 
-        let resp = client.get(format!("{}/cli/hooks/{}", base, pid)).send().await.expect("send");
+        let resp = client
+            .get(format!("{}/cli/hooks/{}", base, pid))
+            .send()
+            .await
+            .expect("send");
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.expect("json");
         assert_eq!(body["count"], 1, "body: {}", body);
@@ -3883,7 +4118,9 @@ mod remove_project_delegation_tests {
     async fn spawn(db: Arc<Db>) -> String {
         let handle = LauncherDbHandle(db);
         let app: Router = Router::new().nest("/api/v1", super::router().with_state(handle));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let addr = listener.local_addr().expect("addr");
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -3894,12 +4131,24 @@ mod remove_project_delegation_tests {
     #[test]
     fn the_flags_reach_the_launchers_argv() {
         let none = DeleteProjectQuery::default();
-        assert_eq!(remove_project_argv("p1", &none), vec!["--remove-project", "p1", "--yes"]);
-        let both =
-            DeleteProjectQuery { keep_collections: true, leave_unremovable: true, confirm: true };
+        assert_eq!(
+            remove_project_argv("p1", &none),
+            vec!["--remove-project", "p1", "--yes"]
+        );
+        let both = DeleteProjectQuery {
+            keep_collections: true,
+            leave_unremovable: true,
+            confirm: true,
+        };
         assert_eq!(
             remove_project_argv("p1", &both),
-            vec!["--remove-project", "p1", "--keep-collections", "--leave-unremovable", "--yes"]
+            vec![
+                "--remove-project",
+                "p1",
+                "--keep-collections",
+                "--leave-unremovable",
+                "--yes"
+            ]
         );
         assert_eq!(
             removal_preview_argv("p1", &both),
@@ -3912,10 +4161,16 @@ mod remove_project_delegation_tests {
     #[test]
     fn one_removal_per_project_at_a_time() {
         let first = claim_removal("m1-p").expect("free");
-        assert!(claim_removal("m1-p").is_none(), "a retry must not start a second removal");
+        assert!(
+            claim_removal("m1-p").is_none(),
+            "a retry must not start a second removal"
+        );
         let other = claim_removal("m1-q").expect("another project is free");
         drop(first);
-        assert!(claim_removal("m1-p").is_some(), "freed once the first removal ends");
+        assert!(
+            claim_removal("m1-p").is_some(),
+            "freed once the first removal ends"
+        );
         drop(other);
     }
 
@@ -3926,13 +4181,25 @@ mod remove_project_delegation_tests {
     fn an_older_launcher_is_detected_before_the_removal() {
         let tmp = tempfile::tempdir().unwrap();
         let old = fake_launcher(tmp.path(), "old", 0, "");
-        assert!(launcher_knows_remove(&old).unwrap_err().contains("older than this hub"));
-        let new = fake_launcher(tmp.path(), "new", 0, "usage: vct-launcher --remove-project <id>");
+        assert!(launcher_knows_remove(&old)
+            .unwrap_err()
+            .contains("older than this hub"));
+        let new = fake_launcher(
+            tmp.path(),
+            "new",
+            0,
+            "usage: vct-launcher --remove-project <id>",
+        );
         assert!(launcher_knows_remove(&new).is_ok());
     }
 
     #[cfg(unix)]
-    fn fake_launcher(dir: &std::path::Path, name: &str, exit: i32, stdout: &str) -> std::path::PathBuf {
+    fn fake_launcher(
+        dir: &std::path::Path,
+        name: &str,
+        exit: i32,
+        stdout: &str,
+    ) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let log = dir.join("argv.log");
         let bin = dir.join(name);
@@ -3990,7 +4257,10 @@ mod remove_project_delegation_tests {
             body["report"][vct_launcher_core::removal_report::REMOVAL_REPORT_PROJECT_ID_KEY],
             "p1"
         );
-        assert_eq!(body["report"]["collectionsDropped"][0], "Alpha_KnowledgeGraph");
+        assert_eq!(
+            body["report"]["collectionsDropped"][0],
+            "Alpha_KnowledgeGraph"
+        );
         let logged = std::fs::read_to_string(tmp.path().join("argv.log")).unwrap();
         assert_eq!(logged, "--remove-project\np1\n--yes\n");
 
@@ -4000,7 +4270,10 @@ mod remove_project_delegation_tests {
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert_eq!(body["ok"], false);
         let other = fake_launcher(tmp.path(), "other", 0, &real_report_shape("p2"));
-        assert_eq!(run_remove_project(&other, &argv, "p1").0, StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            run_remove_project(&other, &argv, "p1").0,
+            StatusCode::BAD_GATEWAY
+        );
 
         let stopped = fake_launcher(tmp.path(), "stopped", 2, "");
         let (status, body) = run_remove_project(&stopped, &argv, "p1");
@@ -4015,21 +4288,38 @@ mod remove_project_delegation_tests {
         assert!(body.get("stopped").is_none());
 
         let refused = fake_launcher(tmp.path(), "refused", 1, "");
-        assert_eq!(run_remove_project(&refused, &argv, "p1").0, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            run_remove_project(&refused, &argv, "p1").0,
+            StatusCode::BAD_REQUEST
+        );
     }
 
     #[tokio::test]
     async fn the_root_is_refused_and_an_unknown_project_is_404() {
         let db = Db::open_in_memory().expect("db");
-        db.insert_project("root", "VCO", "/w/root", ProjectHost::OrchestratorRoot, "vco-root")
-            .unwrap();
+        db.insert_project(
+            "root",
+            "VCO",
+            "/w/root",
+            ProjectHost::OrchestratorRoot,
+            "vco-root",
+        )
+        .unwrap();
         let db = Arc::new(db);
         let base = spawn(db.clone()).await;
         let client = reqwest::Client::new();
-        let r = client.delete(format!("{}/cli/projects/root", base)).send().await.unwrap();
+        let r = client
+            .delete(format!("{}/cli/projects/root", base))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(r.status(), reqwest::StatusCode::FORBIDDEN);
         assert!(db.get_project("root").unwrap().is_some());
-        let r = client.delete(format!("{}/cli/projects/nope", base)).send().await.unwrap();
+        let r = client
+            .delete(format!("{}/cli/projects/nope", base))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(r.status(), reqwest::StatusCode::NOT_FOUND);
     }
 
@@ -4042,7 +4332,8 @@ mod remove_project_delegation_tests {
             return; // a build tree that happens to carry one: nothing to prove here
         }
         let db = Db::open_in_memory().expect("db");
-        db.insert_project("p1", "Alpha", "/w/p1", ProjectHost::Base, "alpha").unwrap();
+        db.insert_project("p1", "Alpha", "/w/p1", ProjectHost::Base, "alpha")
+            .unwrap();
         let db = Arc::new(db);
         let base = spawn(db.clone()).await;
         let r = reqwest::Client::new()
@@ -4066,17 +4357,25 @@ mod remove_project_delegation_tests {
             return; // a build tree that happens to carry one: see the 503 arms below
         }
         let db = Db::open_in_memory().expect("db");
-        db.insert_project("p1", "Alpha", "/w/p1", ProjectHost::Base, "alpha").unwrap();
+        db.insert_project("p1", "Alpha", "/w/p1", ProjectHost::Base, "alpha")
+            .unwrap();
         let db = Arc::new(db);
         let base = spawn(db.clone()).await;
         let client = reqwest::Client::new();
 
-        let r = client.delete(format!("{}/cli/projects/p1", base)).send().await.unwrap();
+        let r = client
+            .delete(format!("{}/cli/projects/p1", base))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(r.status(), reqwest::StatusCode::BAD_REQUEST);
         let body: serde_json::Value = r.json().await.unwrap();
         assert_eq!(body["ok"], false);
         assert_eq!(body["confirm_required"], true);
-        assert!(db.get_project("p1").unwrap().is_some(), "nothing was removed");
+        assert!(
+            db.get_project("p1").unwrap().is_some(),
+            "nothing was removed"
+        );
 
         // keep_collections drops nothing: no confirmation needed (the request
         // passes the confirm gate and meets the no-launcher refusal).
@@ -4093,6 +4392,9 @@ mod remove_project_delegation_tests {
             .await
             .unwrap();
         assert_eq!(r.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
-        assert!(db.get_project("p1").unwrap().is_some(), "still nothing removed");
+        assert!(
+            db.get_project("p1").unwrap().is_some(),
+            "still nothing removed"
+        );
     }
 }

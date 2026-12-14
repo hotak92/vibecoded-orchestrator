@@ -391,10 +391,11 @@ impl Db {
             Ok(s) => s,
             Err(_) => return Vec::new(),
         };
-        let rows = match stmt.query_map([crate::secrets::SENTINEL_SHARED], |r| r.get::<_, String>(0)) {
-            Ok(r) => r,
-            Err(_) => return Vec::new(),
-        };
+        let rows =
+            match stmt.query_map([crate::secrets::SENTINEL_SHARED], |r| r.get::<_, String>(0)) {
+                Ok(r) => r,
+                Err(_) => return Vec::new(),
+            };
         let mut out = Vec::new();
         for row in rows.flatten() {
             out.push(row);
@@ -423,10 +424,11 @@ impl Db {
             Ok(s) => s,
             Err(_) => return Vec::new(),
         };
-        let rows = match stmt.query_map([crate::secrets::SENTINEL_GLOBAL], |r| r.get::<_, String>(0)) {
-            Ok(r) => r,
-            Err(_) => return Vec::new(),
-        };
+        let rows =
+            match stmt.query_map([crate::secrets::SENTINEL_GLOBAL], |r| r.get::<_, String>(0)) {
+                Ok(r) => r,
+                Err(_) => return Vec::new(),
+            };
         let mut out = Vec::new();
         for row in rows.flatten() {
             out.push(row);
@@ -467,9 +469,7 @@ use std::path::{Path, PathBuf};
 /// Soft-fail: returns an empty Vec on home-dir resolution errors,
 /// directory read errors, etc.
 pub fn discover_other_launcher_dbs(own_root: &Path) -> Vec<PathBuf> {
-    let Some(home) = directories::UserDirs::new()
-        .map(|d| d.home_dir().to_path_buf())
-    else {
+    let Some(home) = directories::UserDirs::new().map(|d| d.home_dir().to_path_buf()) else {
         return Vec::new();
     };
     discover_other_launcher_dbs_in(&home, own_root)
@@ -526,13 +526,11 @@ pub fn read_is_active_from_db_file(
     module_id: &str,
     key: &str,
 ) -> Option<bool> {
-    let conn = match Connection::open_with_flags(
-        db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
-        Ok(c) => c,
-        Err(_) => return None,
-    };
+    let conn =
+        match Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+            Ok(c) => c,
+            Err(_) => return None,
+        };
     // Defensive: the sibling DB might be from a launcher built before
     // migration 007 (table absent). Falling back to None rather than
     // erroring lets older launchers coexist with newer ones.
@@ -639,13 +637,11 @@ pub fn read_is_active_for_requester_from_db_file(
     key: &str,
     requester_project_id: &str,
 ) -> Option<bool> {
-    let conn = match Connection::open_with_flags(
-        db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
-        Ok(c) => c,
-        Err(_) => return None,
-    };
+    let conn =
+        match Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+            Ok(c) => c,
+            Err(_) => return None,
+        };
 
     // Probe migration-009 column. If absent, the sibling pre-dates the
     // migration; fall back to the legacy single-row query so the
@@ -969,10 +965,7 @@ pub fn resolve_active_user_secret_pairs_for_requester_with_degraded_for_key(
     // individual keys, and per_project / global buckets are untouched
     // (global is machine-wide with distinct semantics). Gating on the
     // REQUESTER (not `project_id`) matches the per-requester pause model.
-    if !crate::db::secret_scope_policy::shared_secrets_read_disabled(
-        own_db,
-        requester_project_id,
-    ) {
+    if !crate::db::secret_scope_policy::shared_secrets_read_disabled(own_db, requester_project_id) {
         resolve_one_bucket(
             own_db,
             &shared_keys,
@@ -1072,10 +1065,7 @@ pub fn user_secret_paused_for_requester(
     ) {
         return paused;
     }
-    if !crate::db::secret_scope_policy::shared_secrets_read_disabled(
-        own_db,
-        requester_project_id,
-    ) {
+    if !crate::db::secret_scope_policy::shared_secrets_read_disabled(own_db, requester_project_id) {
         if let Some(paused) = bucket_decision(
             own_db,
             &own_db.list_shared_user_secret_keys(),
@@ -1111,17 +1101,21 @@ mod tests {
     #[test]
     fn mark_inactive_then_reactivate_roundtrip() {
         let db = Db::open_in_memory().unwrap();
-        db.mark_secret_inactive("global", "_global_", "u", "K").unwrap();
+        db.mark_secret_inactive("global", "_global_", "u", "K")
+            .unwrap();
         assert!(!db.is_secret_active("global", "_global_", "u", "K").unwrap());
-        db.mark_secret_active("global", "_global_", "u", "K").unwrap();
+        db.mark_secret_active("global", "_global_", "u", "K")
+            .unwrap();
         assert!(db.is_secret_active("global", "_global_", "u", "K").unwrap());
     }
 
     #[test]
     fn forget_resets_to_default() {
         let db = Db::open_in_memory().unwrap();
-        db.mark_secret_inactive("global", "_global_", "u", "K").unwrap();
-        db.forget_secret_active_state("global", "_global_", "u", "K").unwrap();
+        db.mark_secret_inactive("global", "_global_", "u", "K")
+            .unwrap();
+        db.forget_secret_active_state("global", "_global_", "u", "K")
+            .unwrap();
         // After forget, default-active applies again.
         assert!(db.is_secret_active("global", "_global_", "u", "K").unwrap());
     }
@@ -1138,19 +1132,28 @@ mod tests {
     fn list_user_secret_keys_returns_active_and_inactive_for_user_bucket_only() {
         let db = Db::open_in_memory().unwrap();
         // Active per-project user-bucket entry.
-        db.mark_secret_active("per_project", "p1", "user", "MY_PROJECT_KEY").unwrap();
+        db.mark_secret_active("per_project", "p1", "user", "MY_PROJECT_KEY")
+            .unwrap();
         // Inactive per-project user-bucket entry — must still be enumerated.
-        db.mark_secret_inactive("per_project", "p1", "user", "PAUSED_KEY").unwrap();
+        db.mark_secret_inactive("per_project", "p1", "user", "PAUSED_KEY")
+            .unwrap();
         // Different project — must NOT bleed in.
-        db.mark_secret_active("per_project", "p2", "user", "OTHER_PROJECT_KEY").unwrap();
+        db.mark_secret_active("per_project", "p2", "user", "OTHER_PROJECT_KEY")
+            .unwrap();
         // Different module bucket on the same project — out of scope.
-        db.mark_secret_active("per_project", "p1", "licensing", "VIBECODED_LICENSE_KEY").unwrap();
+        db.mark_secret_active("per_project", "p1", "licensing", "VIBECODED_LICENSE_KEY")
+            .unwrap();
         // Shared / global scopes — filtered out (would multiply across projects).
-        db.mark_secret_active("shared", "_user_shared_", "user", "SHARED_KEY").unwrap();
-        db.mark_secret_active("global", "_global_", "user", "GLOBAL_KEY").unwrap();
+        db.mark_secret_active("shared", "_user_shared_", "user", "SHARED_KEY")
+            .unwrap();
+        db.mark_secret_active("global", "_global_", "user", "GLOBAL_KEY")
+            .unwrap();
 
         let keys = db.list_user_secret_keys_for_project("p1");
-        assert_eq!(keys, vec!["MY_PROJECT_KEY".to_string(), "PAUSED_KEY".to_string()]);
+        assert_eq!(
+            keys,
+            vec!["MY_PROJECT_KEY".to_string(), "PAUSED_KEY".to_string()]
+        );
         let other = db.list_user_secret_keys_for_project("p2");
         assert_eq!(other, vec!["OTHER_PROJECT_KEY".to_string()]);
         let none = db.list_user_secret_keys_for_project("p_nonexistent");
@@ -1167,11 +1170,22 @@ mod tests {
             .unwrap();
         assert!(user_secret_paused_for_requester(&db, "p1", "p1", "K"));
         // Never declared → not paused (genuinely absent).
-        assert!(!user_secret_paused_for_requester(&db, "p1", "p1", "NEVER_DECLARED"));
+        assert!(!user_secret_paused_for_requester(
+            &db,
+            "p1",
+            "p1",
+            "NEVER_DECLARED"
+        ));
         // Declared and ACTIVE (an empty keychain value, not a pause) → not
         // paused — the hub keeps the honest key_not_active.
-        db.mark_secret_active("per_project", "p1", "user", "ACTIVE_KEY").unwrap();
-        assert!(!user_secret_paused_for_requester(&db, "p1", "p1", "ACTIVE_KEY"));
+        db.mark_secret_active("per_project", "p1", "user", "ACTIVE_KEY")
+            .unwrap();
+        assert!(!user_secret_paused_for_requester(
+            &db,
+            "p1",
+            "p1",
+            "ACTIVE_KEY"
+        ));
     }
 
     /// v0.2.101 (Q7): a SHARED key paused for ONE requester is paused for
@@ -1179,13 +1193,16 @@ mod tests {
     #[test]
     fn user_secret_paused_for_requester_honours_per_requester_shared_pause() {
         let db = Db::open_in_memory().unwrap();
-        db.mark_secret_active("shared", "_user_shared_", "user", "SHARED_K").unwrap();
-        db.mark_secret_inactive_for_requester(
-            "shared", "_user_shared_", "user", "SHARED_K", "pB",
-        )
-        .unwrap();
-        assert!(user_secret_paused_for_requester(&db, "pB", "pB", "SHARED_K"));
-        assert!(!user_secret_paused_for_requester(&db, "pA", "pA", "SHARED_K"));
+        db.mark_secret_active("shared", "_user_shared_", "user", "SHARED_K")
+            .unwrap();
+        db.mark_secret_inactive_for_requester("shared", "_user_shared_", "user", "SHARED_K", "pB")
+            .unwrap();
+        assert!(user_secret_paused_for_requester(
+            &db, "pB", "pB", "SHARED_K"
+        ));
+        assert!(!user_secret_paused_for_requester(
+            &db, "pA", "pA", "SHARED_K"
+        ));
     }
 
     /// v0.2.101 (Q7): another project's per-project key is invisible here —
@@ -1205,14 +1222,19 @@ mod tests {
     #[test]
     fn user_secret_paused_for_requester_consults_the_global_bucket_by_default() {
         let db = Db::open_in_memory().unwrap();
-        db.mark_secret_active("global", "_global_", "user", "GLOBAL_K").unwrap();
+        db.mark_secret_active("global", "_global_", "user", "GLOBAL_K")
+            .unwrap();
         db.mark_secret_inactive_for_requester("global", "_global_", "user", "GLOBAL_K", "p1")
             .unwrap();
         // Shared reads ENABLED (the default — no policy row) and the key is
         // not declared in shared: the walk must fall through to global.
-        assert!(user_secret_paused_for_requester(&db, "p1", "p1", "GLOBAL_K"));
+        assert!(user_secret_paused_for_requester(
+            &db, "p1", "p1", "GLOBAL_K"
+        ));
         // And for a requester it was NOT paused for, global says active.
-        assert!(!user_secret_paused_for_requester(&db, "p2", "p2", "GLOBAL_K"));
+        assert!(!user_secret_paused_for_requester(
+            &db, "p2", "p2", "GLOBAL_K"
+        ));
     }
 
     /// v0.2.101 (Q7, review N1): first-bucket-wins shadowing, matching the
@@ -1224,20 +1246,40 @@ mod tests {
         // per_project declares the key (active — e.g. an empty keychain
         // value), shared ALSO declares it paused: per_project decides →
         // NOT paused (resuming the shared copy would still be shadowed).
-        db.mark_secret_active("per_project", "p1", "user", "SHADOWED_K").unwrap();
+        db.mark_secret_active("per_project", "p1", "user", "SHADOWED_K")
+            .unwrap();
         db.mark_secret_inactive_for_requester(
-            "shared", "_user_shared_", "user", "SHADOWED_K", "p1",
+            "shared",
+            "_user_shared_",
+            "user",
+            "SHADOWED_K",
+            "p1",
         )
         .unwrap();
-        assert!(!user_secret_paused_for_requester(&db, "p1", "p1", "SHADOWED_K"));
+        assert!(!user_secret_paused_for_requester(
+            &db,
+            "p1",
+            "p1",
+            "SHADOWED_K"
+        ));
         // Mirror: shared declares it ACTIVE, global declares it PAUSED —
         // shared decides → not paused.
-        db.mark_secret_active("shared", "_user_shared_", "user", "SHADOW_BY_SHARED").unwrap();
+        db.mark_secret_active("shared", "_user_shared_", "user", "SHADOW_BY_SHARED")
+            .unwrap();
         db.mark_secret_inactive_for_requester(
-            "global", "_global_", "user", "SHADOW_BY_SHARED", "p1",
+            "global",
+            "_global_",
+            "user",
+            "SHADOW_BY_SHARED",
+            "p1",
         )
         .unwrap();
-        assert!(!user_secret_paused_for_requester(&db, "p1", "p1", "SHADOW_BY_SHARED"));
+        assert!(!user_secret_paused_for_requester(
+            &db,
+            "p1",
+            "p1",
+            "SHADOW_BY_SHARED"
+        ));
     }
 
     /// Order invariant: keys come back ASCII-sorted so env-surface diffs
@@ -1246,12 +1288,17 @@ mod tests {
     fn list_user_secret_keys_is_ascii_sorted() {
         let db = Db::open_in_memory().unwrap();
         for k in ["ZED_KEY", "ALPHA_KEY", "MID_KEY"] {
-            db.mark_secret_active("per_project", "p1", "user", k).unwrap();
+            db.mark_secret_active("per_project", "p1", "user", k)
+                .unwrap();
         }
         let keys = db.list_user_secret_keys_for_project("p1");
         assert_eq!(
             keys,
-            vec!["ALPHA_KEY".to_string(), "MID_KEY".to_string(), "ZED_KEY".to_string()]
+            vec![
+                "ALPHA_KEY".to_string(),
+                "MID_KEY".to_string(),
+                "ZED_KEY".to_string()
+            ]
         );
     }
 
@@ -1265,16 +1312,22 @@ mod tests {
     fn list_shared_user_secret_keys_filters_to_user_shared_bucket_only() {
         let db = Db::open_in_memory().unwrap();
         // In-bucket: should be returned.
-        db.mark_secret_active("shared", "_user_shared_", "user", "OPENAI_API_KEY").unwrap();
-        db.mark_secret_inactive("shared", "_user_shared_", "user", "PAUSED_SHARED_KEY").unwrap();
+        db.mark_secret_active("shared", "_user_shared_", "user", "OPENAI_API_KEY")
+            .unwrap();
+        db.mark_secret_inactive("shared", "_user_shared_", "user", "PAUSED_SHARED_KEY")
+            .unwrap();
         // Out-of-bucket: per-project, must be excluded.
-        db.mark_secret_active("per_project", "p1", "user", "PER_PROJECT_KEY").unwrap();
+        db.mark_secret_active("per_project", "p1", "user", "PER_PROJECT_KEY")
+            .unwrap();
         // Out-of-bucket: legacy shared with real project_id, must be excluded.
-        db.mark_secret_active("shared", "real-uuid-1234", "user", "LEGACY_SHARED_KEY").unwrap();
+        db.mark_secret_active("shared", "real-uuid-1234", "user", "LEGACY_SHARED_KEY")
+            .unwrap();
         // Out-of-bucket: shared but module-owned, not user-bucket.
-        db.mark_secret_active("shared", "_user_shared_", "installer", "github_pat").unwrap();
+        db.mark_secret_active("shared", "_user_shared_", "installer", "github_pat")
+            .unwrap();
         // Out-of-bucket: global, returned by the sibling enumerator.
-        db.mark_secret_active("global", "_global_", "user", "GLOBAL_KEY").unwrap();
+        db.mark_secret_active("global", "_global_", "user", "GLOBAL_KEY")
+            .unwrap();
 
         let keys = db.list_shared_user_secret_keys();
         assert_eq!(
@@ -1293,21 +1346,23 @@ mod tests {
     fn list_global_user_secret_keys_filters_to_global_user_bucket_only() {
         let db = Db::open_in_memory().unwrap();
         // In-bucket: returned.
-        db.mark_secret_active("global", "_global_", "user", "MACHINE_KEY_1").unwrap();
-        db.mark_secret_inactive("global", "_global_", "user", "PAUSED_GLOBAL_KEY").unwrap();
+        db.mark_secret_active("global", "_global_", "user", "MACHINE_KEY_1")
+            .unwrap();
+        db.mark_secret_inactive("global", "_global_", "user", "PAUSED_GLOBAL_KEY")
+            .unwrap();
         // Out-of-bucket: legacy module-owned global.
-        db.mark_secret_active("global", "_global_", "licensing", "VIBECODED_LICENSE_KEY").unwrap();
+        db.mark_secret_active("global", "_global_", "licensing", "VIBECODED_LICENSE_KEY")
+            .unwrap();
         // Out-of-bucket: shared / per-project user-bucket entries.
-        db.mark_secret_active("shared", "_user_shared_", "user", "SHARED_KEY").unwrap();
-        db.mark_secret_active("per_project", "p1", "user", "PER_PROJ_KEY").unwrap();
+        db.mark_secret_active("shared", "_user_shared_", "user", "SHARED_KEY")
+            .unwrap();
+        db.mark_secret_active("per_project", "p1", "user", "PER_PROJ_KEY")
+            .unwrap();
 
         let keys = db.list_global_user_secret_keys();
         assert_eq!(
             keys,
-            vec![
-                "MACHINE_KEY_1".to_string(),
-                "PAUSED_GLOBAL_KEY".to_string(),
-            ]
+            vec!["MACHINE_KEY_1".to_string(), "PAUSED_GLOBAL_KEY".to_string(),]
         );
     }
 
@@ -1328,16 +1383,22 @@ mod tests {
     fn forget_user_secret_state_only_drops_target_project_user_bucket() {
         let db = Db::open_in_memory().unwrap();
         // Target project: 2 active + 1 inactive in user bucket.
-        db.mark_secret_active("per_project", "p1", "user", "K1").unwrap();
-        db.mark_secret_inactive("per_project", "p1", "user", "K2").unwrap();
-        db.mark_secret_active("per_project", "p1", "user", "K3").unwrap();
+        db.mark_secret_active("per_project", "p1", "user", "K1")
+            .unwrap();
+        db.mark_secret_inactive("per_project", "p1", "user", "K2")
+            .unwrap();
+        db.mark_secret_active("per_project", "p1", "user", "K3")
+            .unwrap();
         // Other project: must survive.
-        db.mark_secret_active("per_project", "p2", "user", "OTHER").unwrap();
+        db.mark_secret_active("per_project", "p2", "user", "OTHER")
+            .unwrap();
         // Same project, different module: must survive.
-        db.mark_secret_active("per_project", "p1", "licensing", "VIBECODED_LICENSE_KEY").unwrap();
+        db.mark_secret_active("per_project", "p1", "licensing", "VIBECODED_LICENSE_KEY")
+            .unwrap();
         // Different scope, same project_id slot: must survive (legacy
         // shared-with-real-project_id path).
-        db.mark_secret_active("shared", "p1", "user", "SHARED_HERE").unwrap();
+        db.mark_secret_active("shared", "p1", "user", "SHARED_HERE")
+            .unwrap();
 
         let n = db.forget_user_secret_state_for_project("p1").unwrap();
         assert_eq!(n, 3, "should have dropped K1, K2, K3");
@@ -1380,7 +1441,9 @@ mod tests {
     #[test]
     fn forget_user_secret_state_is_idempotent() {
         let db = Db::open_in_memory().unwrap();
-        let n = db.forget_user_secret_state_for_project("nonexistent").unwrap();
+        let n = db
+            .forget_user_secret_state_for_project("nonexistent")
+            .unwrap();
         assert_eq!(n, 0);
     }
 
@@ -1415,8 +1478,7 @@ mod tests {
         let db_path = dir.join("launcher.db");
         let _db = make_db_at_path(&db_path);
 
-        let active =
-            read_is_active_from_db_file(&db_path, "global", "_global_", "u", "K");
+        let active = read_is_active_from_db_file(&db_path, "global", "_global_", "u", "K");
         assert_eq!(active, Some(true), "no row should default to active");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1427,14 +1489,14 @@ mod tests {
         let db_path = dir.join("launcher.db");
         let db = make_db_at_path(&db_path);
 
-        db.mark_secret_inactive("global", "_global_", "u", "K").unwrap();
+        db.mark_secret_inactive("global", "_global_", "u", "K")
+            .unwrap();
 
         // Drop the in-process handle so the cross-launcher reader can
         // open the same file in read-only mode without lock contention.
         drop(db);
 
-        let active =
-            read_is_active_from_db_file(&db_path, "global", "_global_", "u", "K");
+        let active = read_is_active_from_db_file(&db_path, "global", "_global_", "u", "K");
         assert_eq!(active, Some(false));
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1502,7 +1564,14 @@ mod tests {
         assert_eq!(found.len(), 2);
         let names: Vec<String> = found
             .iter()
-            .map(|p| p.parent().unwrap().file_name().unwrap().to_string_lossy().to_string())
+            .map(|p| {
+                p.parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string()
+            })
             .collect();
         assert!(names.contains(&".vct-dev".to_string()));
         assert!(names.contains(&".vct-experimental".to_string()));
@@ -1535,13 +1604,8 @@ mod tests {
         drop(dev_db);
 
         // Sibling discovery + read.
-        let active = read_is_active_from_db_file(
-            &dev_path,
-            "global",
-            "_global_",
-            "u",
-            "PR3_CL_PROPAGATE",
-        );
+        let active =
+            read_is_active_from_db_file(&dev_path, "global", "_global_", "u", "PR3_CL_PROPAGATE");
         assert_eq!(
             active,
             Some(false),
@@ -1659,12 +1723,26 @@ mod tests {
         drop(db);
 
         let active_for_b = read_is_active_for_requester_from_db_file(
-            &db_path, "shared", "_user_shared_", "u", "K", "B",
+            &db_path,
+            "shared",
+            "_user_shared_",
+            "u",
+            "K",
+            "B",
         );
-        assert_eq!(active_for_b, Some(false), "literal requester row should be honoured");
+        assert_eq!(
+            active_for_b,
+            Some(false),
+            "literal requester row should be honoured"
+        );
 
         let active_for_a = read_is_active_for_requester_from_db_file(
-            &db_path, "shared", "_user_shared_", "u", "K", "A",
+            &db_path,
+            "shared",
+            "_user_shared_",
+            "u",
+            "K",
+            "A",
         );
         assert_eq!(active_for_a, Some(true), "no row for A → default-active");
 
@@ -1681,13 +1759,19 @@ mod tests {
 
         // Legacy `mark_secret_inactive` writes the canonical row, which
         // for shared scope is the `*` sentinel.
-        db.mark_secret_inactive("shared", "_user_shared_", "u", "K").unwrap();
+        db.mark_secret_inactive("shared", "_user_shared_", "u", "K")
+            .unwrap();
         drop(db);
 
         // Any requester should see the `*` row's pause.
         for r in ["A", "B", "C"] {
             let active = read_is_active_for_requester_from_db_file(
-                &db_path, "shared", "_user_shared_", "u", "K", r,
+                &db_path,
+                "shared",
+                "_user_shared_",
+                "u",
+                "K",
+                r,
             );
             assert_eq!(
                 active,
@@ -1798,8 +1882,14 @@ mod tests {
         );
 
         // Pause for this requester → gone from resolution.
-        db.mark_secret_inactive_for_requester("per_project", proj, "user", "EXAMPLE_API_TOKEN", proj)
-            .unwrap();
+        db.mark_secret_inactive_for_requester(
+            "per_project",
+            proj,
+            "user",
+            "EXAMPLE_API_TOKEN",
+            proj,
+        )
+        .unwrap();
         let pairs = resolve_active_user_secret_pairs_for_requester(&db, proj, proj);
         assert!(
             pairs.is_empty(),
@@ -1884,22 +1974,30 @@ mod tests {
     /// destructive-branch test rule.
     #[test]
     fn user_pairs_resolver_honors_bulk_shared_secrets_opt_out() {
+        use crate::db::models::ProjectHost;
         use crate::db::module_settings_keys::{
             ORCHESTRATOR_CORE_MODULE_ID, SETTING_KEY_SHARED_SECRETS_READ_DISABLED,
         };
-        use crate::db::models::ProjectHost;
         let _mock = crate::secrets::for_tests::MockGuard::new();
         let db = Db::open_in_memory().unwrap();
         let opted_out = "proj-opt-out";
         let normal = "proj-normal";
         // module_settings.project_id FKs to projects(id) — seed the row the
         // opt-out gate is stored against.
-        db.insert_project(opted_out, opted_out, "/tmp/opt-out", ProjectHost::Base, opted_out)
-            .unwrap();
+        db.insert_project(
+            opted_out,
+            opted_out,
+            "/tmp/opt-out",
+            ProjectHost::Base,
+            opted_out,
+        )
+        .unwrap();
 
         // A shared user key, active for everyone.
         crate::secrets::set(
-            crate::secrets::SecretScope::Shared { project_id: "_user_shared_" },
+            crate::secrets::SecretScope::Shared {
+                project_id: "_user_shared_",
+            },
             "user",
             "EXAMPLE_SHARED_KEY",
             "shared-val",
@@ -1910,7 +2008,9 @@ mod tests {
         // The opted-out project ALSO owns a per-project key — it must keep
         // resolving even when the shared bucket is gated.
         crate::secrets::set(
-            crate::secrets::SecretScope::PerProject { project_id: opted_out },
+            crate::secrets::SecretScope::PerProject {
+                project_id: opted_out,
+            },
             "user",
             "EXAMPLE_OWN_KEY",
             "own-val",
@@ -2051,7 +2151,11 @@ mod tests {
         );
         // The legacy single-row API delegates — same contract.
         let legacy = db.is_secret_active("global", "_global_", "u", "K");
-        assert!(legacy.is_err(), "legacy delegate must also Err, got {:?}", legacy);
+        assert!(
+            legacy.is_err(),
+            "legacy delegate must also Err, got {:?}",
+            legacy
+        );
     }
 
     /// At the serving combine site, an own-DB error must resolve to
@@ -2113,19 +2217,34 @@ mod tests {
         drop(db);
         assert_eq!(
             read_is_active_for_requester_from_db_file(
-                &db_path, "shared", "_user_shared_", "u", "K", "req-1",
+                &db_path,
+                "shared",
+                "_user_shared_",
+                "u",
+                "K",
+                "req-1",
             ),
             Some(false)
         );
         assert_eq!(
             read_is_active_for_requester_from_db_file(
-                &db_path, "shared", "_user_shared_", "u", "K_ON", "req-1",
+                &db_path,
+                "shared",
+                "_user_shared_",
+                "u",
+                "K_ON",
+                "req-1",
             ),
             Some(true)
         );
         assert_eq!(
             read_is_active_for_requester_from_db_file(
-                &db_path, "shared", "_user_shared_", "u", "ABSENT", "req-1",
+                &db_path,
+                "shared",
+                "_user_shared_",
+                "u",
+                "ABSENT",
+                "req-1",
             ),
             Some(true),
             "no-row must default-ACTIVE"
@@ -2142,7 +2261,12 @@ mod tests {
             .is_err());
         assert_eq!(
             read_is_active_for_requester_from_db_file(
-                &dir.join("nonexistent.db"), "shared", "_user_shared_", "u", "K", "req-1",
+                &dir.join("nonexistent.db"),
+                "shared",
+                "_user_shared_",
+                "u",
+                "K",
+                "req-1",
             ),
             None
         );

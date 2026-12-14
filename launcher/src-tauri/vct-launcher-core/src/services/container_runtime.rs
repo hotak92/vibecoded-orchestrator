@@ -234,7 +234,6 @@ pub async fn runtime_daemon_responsive(cmd: &str) -> bool {
     matches!(probe, Ok(Ok(s)) if s.success())
 }
 
-
 /// The vco_/vct_-prefixed subset of `vco_lib.containers.all_known_names`
 /// (canonical + historical aliases): a container with one of these names
 /// under a runtime means VCO's data lives there. MUST MATCH the Python
@@ -246,7 +245,6 @@ pub const VCO_OUR_CONTAINER_NAMES: &[&str] = &[
     "vco_code_embed",
     "vct_code_embed",
 ];
-
 
 /// Where a pin came from — names the knob the refusal message tells the
 /// user to turn.
@@ -287,9 +285,7 @@ impl RuntimePinSource {
 /// `install_root`: the orchestrator clone root (`state/install/` lives
 /// there). A missing or broken Python is a BROKEN INSTALL: the spawn
 /// error surfaces as `Err` and nothing falls back to a Rust copy.
-pub async fn detect_container_runtime(
-    install_root: Option<&Path>,
-) -> Result<String, String> {
+pub async fn detect_container_runtime(install_root: Option<&Path>) -> Result<String, String> {
     detect_container_runtime_with_pin(install_root)
         .await
         .map(|(runtime, _pin)| runtime)
@@ -369,7 +365,13 @@ pub fn wrong_runtime_owner_refusal(
     // refusal. Every remedy therefore goes through a quit and a relaunch, and
     // names WHERE the variable must be set.
     let record = crate::orchestrator_manifest::orchestrator_install_root()
-        .map(|root| root.join("state").join("install").join("runtime.txt").display().to_string())
+        .map(|root| {
+            root.join("state")
+                .join("install")
+                .join("runtime.txt")
+                .display()
+                .to_string()
+        })
         .unwrap_or_else(|| "<VCO install>/state/install/runtime.txt".to_string());
     let repin = match pin {
         Some(RuntimePinSource::EnvOverride) => format!(
@@ -527,10 +529,7 @@ pub fn resolve_container_name(template: &str, project_slug: &str) -> Result<Stri
 ///   * `"custom-{project_slug}-suffix"` → error (the `{project_slug}`
 ///     isn't trailing; can't safely strip without changing semantics).
 ///     Authors of global modules should drop the placeholder explicitly.
-pub fn resolve_global_container_name(
-    template: &str,
-    module_id: &str,
-) -> Result<String, String> {
+pub fn resolve_global_container_name(template: &str, module_id: &str) -> Result<String, String> {
     // Strip a trailing `-{project_slug}` only — anywhere else and the
     // template is ambiguous for global scope.
     let stripped = template
@@ -604,14 +603,10 @@ pub fn resolve_image_ref(
     manifest: &ModuleManifest,
     gpu_mode: Option<GpuMode>,
 ) -> Result<String, String> {
-    let container = manifest
-        .install
-        .container
-        .as_ref()
-        .ok_or_else(|| {
-            "resolve_image_ref: install.container block missing (not a container_pull module)"
-                .to_string()
-        })?;
+    let container = manifest.install.container.as_ref().ok_or_else(|| {
+        "resolve_image_ref: install.container block missing (not a container_pull module)"
+            .to_string()
+    })?;
 
     let base_tag = if container.tag_from_version {
         manifest.version.clone()
@@ -826,7 +821,10 @@ pub fn resolve_volume(
     ctx: &PlaceholderCtx,
     placeholders: &HashMap<String, String>,
 ) -> (String, String) {
-    (resolve_value(&vol.host, ctx, placeholders), resolve_value(&vol.container, ctx, placeholders))
+    (
+        resolve_value(&vol.host, ctx, placeholders),
+        resolve_value(&vol.container, ctx, placeholders),
+    )
 }
 
 /// Build a single `-v` arg value. Format: `host:container[:mode]`.
@@ -869,7 +867,16 @@ pub fn build_podman_run_args(
     gpu_mode: Option<GpuMode>,
 ) -> Result<Vec<String>, String> {
     build_podman_run_args_with_env(
-        manifest, ctx, project, rl_port, container_name, image, engine, gpu_mode, &[], &[],
+        manifest,
+        ctx,
+        project,
+        rl_port,
+        container_name,
+        image,
+        engine,
+        gpu_mode,
+        &[],
+        &[],
     )
 }
 
@@ -956,7 +963,10 @@ impl SpawnArgs {
     /// Test-only read of one injected value.
     #[cfg(any(test, debug_assertions))]
     pub fn secret_value_for_tests(&self, key: &str) -> Option<&str> {
-        self.secret_env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        self.secret_env
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -986,7 +996,15 @@ pub fn spawn_args_for_project(
     let secret_env =
         crate::module_secrets_env::resolve_env_from_secrets(manifest, Some(&project.id), db)?;
     spawn_args_with(
-        manifest, ctx, project, rl_port, container_name, image, engine, gpu_mode, &settings_env,
+        manifest,
+        ctx,
+        project,
+        rl_port,
+        container_name,
+        image,
+        engine,
+        gpu_mode,
+        &settings_env,
         secret_env,
     )
 }
@@ -1006,9 +1024,21 @@ pub fn spawn_args_with(
     secret_env: Vec<(String, String)>,
 ) -> Result<SpawnArgs, String> {
     let draft = SpawnArgs::new(Vec::new(), secret_env);
-    let keys: Vec<String> = draft.secret_keys().into_iter().map(str::to_string).collect();
+    let keys: Vec<String> = draft
+        .secret_keys()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     let args = build_podman_run_args_with_env(
-        manifest, ctx, project, rl_port, container_name, image, engine, gpu_mode, settings_env,
+        manifest,
+        ctx,
+        project,
+        rl_port,
+        container_name,
+        image,
+        engine,
+        gpu_mode,
+        settings_env,
         &keys,
     )?;
     Ok(SpawnArgs { args, ..draft })
@@ -1201,7 +1231,15 @@ pub fn build_podman_run_args_global(
     extra_env: &[(String, String)],
 ) -> Result<Vec<String>, String> {
     build_podman_run_args_global_inheriting(
-        manifest, ctx, rl_port, container_name, image, engine, gpu_mode, extra_env, &[],
+        manifest,
+        ctx,
+        rl_port,
+        container_name,
+        image,
+        engine,
+        gpu_mode,
+        extra_env,
+        &[],
     )
 }
 
@@ -1221,9 +1259,21 @@ pub fn spawn_args_global(
     secret_env: Vec<(String, String)>,
 ) -> Result<SpawnArgs, String> {
     let draft = SpawnArgs::new(Vec::new(), secret_env);
-    let keys: Vec<String> = draft.secret_keys().into_iter().map(str::to_string).collect();
+    let keys: Vec<String> = draft
+        .secret_keys()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     let args = build_podman_run_args_global_inheriting(
-        manifest, ctx, rl_port, container_name, image, engine, gpu_mode, extra_env, &keys,
+        manifest,
+        ctx,
+        rl_port,
+        container_name,
+        image,
+        engine,
+        gpu_mode,
+        extra_env,
+        &keys,
     )?;
     Ok(SpawnArgs { args, ..draft })
 }
@@ -1409,11 +1459,7 @@ pub fn build_podman_run_args_global_inheriting(
 /// The function is `pub(crate)` so the reaper (V52-D.2) can reuse the
 /// same indicator set when scanning existing containers' Config.Cmd
 /// for the same pathology.
-pub fn is_runtime_pathological(
-    command: &str,
-    args: &[String],
-    module_id: Option<&str>,
-) -> bool {
+pub fn is_runtime_pathological(command: &str, args: &[String], module_id: Option<&str>) -> bool {
     let cmd_trim = command.trim();
 
     // Indicator 1: command is a container runtime binary name.
@@ -1804,8 +1850,17 @@ pub struct RecordedMount {
 
 impl RecordedMount {
     fn describe(&self) -> String {
-        let kind = if self.volume { "named volume" } else { "bind mount" };
-        format!("{} {} at {}", kind, self.sources.first().map(String::as_str).unwrap_or(""), self.destination)
+        let kind = if self.volume {
+            "named volume"
+        } else {
+            "bind mount"
+        };
+        format!(
+            "{} {} at {}",
+            kind,
+            self.sources.first().map(String::as_str).unwrap_or(""),
+            self.destination
+        )
     }
 }
 
@@ -1822,7 +1877,10 @@ pub struct ModuleClaim {
 impl ModuleClaim {
     /// A claim with no recorded mounts (a module that declares none, and tests).
     pub fn bare(claimed: bool) -> Self {
-        Self { claimed, recorded_mounts: Vec::new() }
+        Self {
+            claimed,
+            recorded_mounts: Vec::new(),
+        }
     }
 }
 
@@ -1846,12 +1904,16 @@ fn drive_mount_prefixes() -> &'static [String] {
             return Vec::new();
         };
         let rest = &DATA_IDENTITY_PY[start + "_DRIVE_MOUNT_PREFIXES = (".len()..];
-        let Some(end) = rest.find(')') else { return Vec::new() };
+        let Some(end) = rest.find(')') else {
+            return Vec::new();
+        };
         rest[..end]
             .split(',')
             .filter_map(|s| {
                 let s = s.trim();
-                s.strip_prefix('"').and_then(|s| s.strip_suffix('"')).map(String::from)
+                s.strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .map(String::from)
             })
             .collect()
     })
@@ -1866,21 +1928,34 @@ fn drive_mount_prefixes() -> &'static [String] {
 /// The case of the path body is NOT folded: an uncertain match refuses.
 pub fn bind_identity(source: &str) -> String {
     let b = source.as_bytes();
-    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+    {
         let rest = source[3..].replace('\\', "/");
-        return format!("{}:/{}", (b[0] as char).to_ascii_lowercase(), rest.trim_end_matches('/'));
+        return format!(
+            "{}:/{}",
+            (b[0] as char).to_ascii_lowercase(),
+            rest.trim_end_matches('/')
+        );
     }
     for prefix in drive_mount_prefixes() {
         if let Some(tail) = source.strip_prefix(prefix.as_str()) {
             let t = tail.as_bytes();
             if !t.is_empty() && t[0].is_ascii_alphabetic() && (t.len() == 1 || t[1] == b'/') {
                 let rest = if t.len() > 2 { &tail[2..] } else { "" };
-                return format!("{}:/{}", (t[0] as char).to_ascii_lowercase(), rest.trim_end_matches('/'));
+                return format!(
+                    "{}:/{}",
+                    (t[0] as char).to_ascii_lowercase(),
+                    rest.trim_end_matches('/')
+                );
             }
         }
     }
     let trimmed = source.trim_end_matches('/');
-    if trimmed.is_empty() { source.to_string() } else { trimmed.to_string() }
+    if trimmed.is_empty() {
+        source.to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// Is `candidate` (a path as the runtime printed it) `root` or inside it?
@@ -1898,7 +1973,8 @@ pub fn path_is_under_root(candidate: &str, root: &Path) -> bool {
     }
     fn absolute(s: &str) -> bool {
         let b = s.as_bytes();
-        s.starts_with('/') || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/')
+        s.starts_with('/')
+            || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/')
     }
     let root = norm(&root.to_string_lossy());
     let cand = norm(candidate);
@@ -1913,7 +1989,10 @@ pub fn path_is_under_root(candidate: &str, root: &Path) -> bool {
 /// both name the volume an image `VOLUME` gets (when nothing is mounted at
 /// that path) with 64 lower-case hex characters (v0.2.102 NB-R3).
 pub fn is_anonymous_volume_name(name: &str) -> bool {
-    name.len() == 64 && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    name.len() == 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Is `name` a named volume (not a host path) in a `-v name:/dest` arg?
@@ -1955,7 +2034,11 @@ pub fn recorded_mounts(
                     }
                 }
             }
-            Some(RecordedMount { volume, sources, destination: container })
+            Some(RecordedMount {
+                volume,
+                sources,
+                destination: container,
+            })
         })
         .collect()
 }
@@ -1972,7 +2055,11 @@ pub fn module_claim_for_start(
     let claimed = db_claims_module_install(db, &project.id, &manifest.id);
     ModuleClaim {
         claimed,
-        recorded_mounts: if claimed { recorded_mounts(manifest, ctx, &project.slug, rl_port) } else { Vec::new() },
+        recorded_mounts: if claimed {
+            recorded_mounts(manifest, ctx, &project.slug, rl_port)
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -2006,10 +2093,18 @@ pub fn classify_pre_label_evidence(
     let mounts = match serde_json::from_str::<serde_json::Value>(mounts_json.trim()) {
         Ok(serde_json::Value::Array(a)) => a,
         Ok(serde_json::Value::Null) => Vec::new(),
-        _ => return PreLabelEvidence::Unreadable(format!("unreadable mounts in inspect output {:?}", line)),
+        _ => {
+            return PreLabelEvidence::Unreadable(format!(
+                "unreadable mounts in inspect output {:?}",
+                line
+            ))
+        }
     };
     let env: Vec<String> = match serde_json::from_str::<serde_json::Value>(env_json.trim()) {
-        Ok(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+        Ok(serde_json::Value::Array(a)) => a
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect(),
         _ => Vec::new(),
     };
     let under_ours = |p: &str| state_roots.iter().any(|r| path_is_under_root(p, r));
@@ -2020,13 +2115,30 @@ pub fn classify_pre_label_evidence(
     // (volume?, source as reported, destination, description)
     let mut data_mounts: Vec<(bool, String, String, String)> = Vec::new();
     for m in &mounts {
-        let kind = m.get("Type").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+        let kind = m
+            .get("Type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let source = m.get("Source").and_then(|v| v.as_str()).unwrap_or("");
-        let dest = m.get("Destination").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let dest = m
+            .get("Destination")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         match kind.as_str() {
-            "bind" => data_mounts.push((false, source.to_string(), dest, format!("bind mount {}", source))),
+            "bind" => data_mounts.push((
+                false,
+                source.to_string(),
+                dest,
+                format!("bind mount {}", source),
+            )),
             "volume" => {
-                let vol = m.get("Name").and_then(|v| v.as_str()).filter(|n| !n.is_empty()).unwrap_or(source);
+                let vol = m
+                    .get("Name")
+                    .and_then(|v| v.as_str())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(source);
                 data_mounts.push((true, vol.to_string(), dest, format!("named volume {}", vol)));
             }
             _ => {}
@@ -2039,20 +2151,30 @@ pub fn classify_pre_label_evidence(
                 if volume {
                     s == source
                 } else {
-                    bind_identity(&s.replace('\\', "/")) == bind_identity(&source.replace('\\', "/"))
+                    bind_identity(&s.replace('\\', "/"))
+                        == bind_identity(&source.replace('\\', "/"))
                 }
             })
     };
     // NB-R3: an anonymous volume at a declared data path (see step 4).
     let anon_at_declared = |volume: bool, source: &str, dest: &str| {
-        volume && is_anonymous_volume_name(source) && recorded.iter().any(|r| same_dest(&r.destination, dest))
+        volume
+            && is_anonymous_volume_name(source)
+            && recorded.iter().any(|r| same_dest(&r.destination, dest))
     };
     for (volume, source, dest, what) in &data_mounts {
         if anon_at_declared(*volume, source, dest) {
             continue; // names no source — cannot contradict a recorded one
         }
-        let at_point: Vec<&RecordedMount> = recorded.iter().filter(|r| same_dest(&r.destination, dest)).collect();
-        if !at_point.is_empty() && !at_point.iter().any(|r| matches_recorded(*volume, source, dest, r)) {
+        let at_point: Vec<&RecordedMount> = recorded
+            .iter()
+            .filter(|r| same_dest(&r.destination, dest))
+            .collect();
+        if !at_point.is_empty()
+            && !at_point
+                .iter()
+                .any(|r| matches_recorded(*volume, source, dest, r))
+        {
             return PreLabelEvidence::Contradicts {
                 found: format!("{} at {}", what, dest),
                 recorded: at_point[0].describe(),
@@ -2063,8 +2185,14 @@ pub fn classify_pre_label_evidence(
         if !*volume && under_ours(source) {
             return PreLabelEvidence::ThisInstall(what.clone());
         }
-        if recorded.iter().any(|r| matches_recorded(*volume, source, dest, r)) {
-            return PreLabelEvidence::ThisInstall(format!("{} at {} (the module's recorded mount)", what, dest));
+        if recorded
+            .iter()
+            .any(|r| matches_recorded(*volume, source, dest, r))
+        {
+            return PreLabelEvidence::ThisInstall(format!(
+                "{} at {} (the module's recorded mount)",
+                what, dest
+            ));
         }
     }
     for kv in &env {
@@ -2074,7 +2202,11 @@ pub fn classify_pre_label_evidence(
             }
         }
     }
-    if !data_mounts.is_empty() && data_mounts.iter().all(|(v, s, d, _)| anon_at_declared(*v, s, d)) {
+    if !data_mounts.is_empty()
+        && data_mounts
+            .iter()
+            .all(|(v, s, d, _)| anon_at_declared(*v, s, d))
+    {
         let points: Vec<&str> = data_mounts.iter().map(|(_, _, d, _)| d.as_str()).collect();
         return PreLabelEvidence::ThisInstall(format!(
             "anonymous volume(s) only, at the module's declared data path(s) {}",
@@ -2084,7 +2216,10 @@ pub fn classify_pre_label_evidence(
     match data_mounts.into_iter().next() {
         Some((_, _, _, what)) => PreLabelEvidence::Foreign {
             source: what,
-            state_root: state_roots.first().map(|r| r.display().to_string()).unwrap_or_default(),
+            state_root: state_roots
+                .first()
+                .map(|r| r.display().to_string())
+                .unwrap_or_default(),
         },
         None => PreLabelEvidence::Stateless,
     }
@@ -2111,13 +2246,22 @@ pub async fn read_pre_label_evidence<R: super::container_ownership::ContainerRun
 ) -> PreLabelEvidence {
     match runner
         .run(
-            &["inspect", "--type", "container", "--format", PRE_LABEL_INSPECT_FORMAT, name],
+            &[
+                "inspect",
+                "--type",
+                "container",
+                "--format",
+                PRE_LABEL_INSPECT_FORMAT,
+                name,
+            ],
             std::time::Duration::from_secs(10),
         )
         .await
     {
         Ok(o) if o.success => classify_pre_label_evidence(&o.stdout, state_roots, recorded),
-        Ok(o) => PreLabelEvidence::Unreadable(format!("inspect {} failed: {}", name, o.stderr.trim())),
+        Ok(o) => {
+            PreLabelEvidence::Unreadable(format!("inspect {} failed: {}", name, o.stderr.trim()))
+        }
         Err(e) => PreLabelEvidence::Unreadable(e),
     }
 }
@@ -2271,13 +2415,23 @@ pub async fn read_pre_start_decision_in<R: super::container_ownership::Container
     let claimed = claim.claimed;
     let needs_evidence = claimed
         && existing
-        && matches!(launcher_label_verdict(&identity.labels, owner_id), LabelVerdict::Unlabelled);
+        && matches!(
+            launcher_label_verdict(&identity.labels, owner_id),
+            LabelVerdict::Unlabelled
+        );
     let pre_label = if needs_evidence {
         read_pre_label_evidence(runner, name, state_roots, &claim.recorded_mounts).await
     } else {
         PreLabelEvidence::NotRead
     };
-    pre_start_removal_decision(name, &identity, owner_id, claimed, &pre_label, runner.runtime_name())
+    pre_start_removal_decision(
+        name,
+        &identity,
+        owner_id,
+        claimed,
+        &pre_label,
+        runner.runtime_name(),
+    )
 }
 
 /// Read `name`, apply [`pre_start_removal_decision`], and act: `rm -f` when
@@ -2318,7 +2472,10 @@ pub async fn clear_name_for_start_in<R: super::container_ownership::ContainerRun
                      recorded mounts, or no mounts at all"
                 );
             }
-            match runner.run(&["rm", "-f", name], std::time::Duration::from_secs(60)).await {
+            match runner
+                .run(&["rm", "-f", name], std::time::Duration::from_secs(60))
+                .await
+            {
                 Ok(o) if o.success => {}
                 Ok(o) => tracing::warn!(
                     container = %name,
@@ -2338,7 +2495,11 @@ pub async fn clear_name_for_start_in<R: super::container_ownership::ContainerRun
 
 /// [`clear_name_for_start`] against the real `runtime` binary and THIS
 /// install's owner id; `claim` from [`module_claim_for_start`].
-pub async fn clear_module_name_for_start(runtime: &str, name: &str, claim: &ModuleClaim) -> Result<(), String> {
+pub async fn clear_module_name_for_start(
+    runtime: &str,
+    name: &str,
+    claim: &ModuleClaim,
+) -> Result<(), String> {
     let runner = super::container_ownership::RuntimeRunner {
         binary: std::path::PathBuf::from(runtime),
         runtime: runtime.to_string(),
@@ -2350,7 +2511,11 @@ pub async fn clear_module_name_for_start(runtime: &str, name: &str, claim: &Modu
 /// Check-only form for a caller that must refuse BEFORE it stops anything
 /// (the launcher's restart): `Err` when the start would be refused, `Ok`
 /// otherwise; never removes.
-pub async fn check_module_name_for_start(runtime: &str, name: &str, claim: &ModuleClaim) -> Result<(), String> {
+pub async fn check_module_name_for_start(
+    runtime: &str,
+    name: &str,
+    claim: &ModuleClaim,
+) -> Result<(), String> {
     let runner = super::container_ownership::RuntimeRunner {
         binary: std::path::PathBuf::from(runtime),
         runtime: runtime.to_string(),
@@ -2414,7 +2579,14 @@ where
         binary: std::path::PathBuf::from(runtime),
         runtime: runtime.to_string(),
     };
-    reap_with(&runner, claimed_names, expected_image_for, name_filter, owner_id).await
+    reap_with(
+        &runner,
+        claimed_names,
+        expected_image_for,
+        name_filter,
+        owner_id,
+    )
+    .await
 }
 
 /// [`reap_pathological_containers`] over any runner (tests script a fake).
@@ -2435,7 +2607,10 @@ where
     let mut report = ReapReport::default();
 
     let ps_output = match runner
-        .run(&["ps", "-a", "--format", "json"], std::time::Duration::from_secs(30))
+        .run(
+            &["ps", "-a", "--format", "json"],
+            std::time::Duration::from_secs(30),
+        )
         .await
     {
         Ok(o) => o,
@@ -2520,7 +2695,10 @@ where
              launcher created"
         );
         match runner
-            .run(&["rm", "-f", &snap.name], std::time::Duration::from_secs(60))
+            .run(
+                &["rm", "-f", &snap.name],
+                std::time::Duration::from_secs(60),
+            )
             .await
         {
             Ok(o) if o.success => report.reaped += 1,
@@ -2600,7 +2778,11 @@ pub fn record_unlabelled_modules(unlabelled: &[String]) {
     };
     let root = root.path;
     let result = if unlabelled.is_empty() {
-        super::deferral_bridge::resolve_deferral_conditions(&root, &root, &["module_container_unlabelled"])
+        super::deferral_bridge::resolve_deferral_conditions(
+            &root,
+            &root,
+            &["module_container_unlabelled"],
+        )
     } else {
         let detected = format!(
             "Module container(s) {} match a module the launcher manages and look like leftovers \
@@ -2632,7 +2814,10 @@ pub fn record_unlabelled_modules(unlabelled: &[String]) {
         )
     };
     if let Err(e) = result {
-        tracing::warn!("[container_runtime] module_container_unlabelled record not updated: {}", e);
+        tracing::warn!(
+            "[container_runtime] module_container_unlabelled record not updated: {}",
+            e
+        );
     }
 }
 
@@ -2641,17 +2826,25 @@ pub fn record_unlabelled_modules(unlabelled: &[String]) {
 /// so it runs on the blocking pool and never pins a runtime worker of the
 /// reaper's caller (the hub's resume sweep, the launcher's module service).
 pub async fn record_unlabelled_modules_off_runtime(unlabelled: Vec<String>) {
-    if let Err(e) = tokio::task::spawn_blocking(move || record_unlabelled_modules(&unlabelled)).await {
-        tracing::warn!("[container_runtime] module_container_unlabelled record task failed: {}", e);
+    if let Err(e) =
+        tokio::task::spawn_blocking(move || record_unlabelled_modules(&unlabelled)).await
+    {
+        tracing::warn!(
+            "[container_runtime] module_container_unlabelled record task failed: {}",
+            e
+        );
     }
 }
 
 /// Is `name` a module container name for one of `module_ids`
 /// (`<id>` or `<id>-<suffix>`)?
 pub fn module_name_matches(module_ids: &std::collections::HashSet<String>, name: &str) -> bool {
-    module_ids
-        .iter()
-        .any(|p| name == p.as_str() || name.strip_prefix(p.as_str()).is_some_and(|r| r.starts_with('-')))
+    module_ids.iter().any(|p| {
+        name == p.as_str()
+            || name
+                .strip_prefix(p.as_str())
+                .is_some_and(|r| r.starts_with('-'))
+    })
 }
 
 // ─── Per-pull auth (v0.2.47 cross-runtime) ─────────────────────────────
@@ -2994,10 +3187,7 @@ pub fn format_pull_token_error(status: u16, body: &serde_json::Value) -> String 
         .get("error")
         .and_then(|v| v.as_str())
         .unwrap_or("unknown_error");
-    let detail = body
-        .get("detail")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let detail = body.get("detail").and_then(|v| v.as_str()).unwrap_or("");
 
     match (status, code) {
         (400, _) => format!(
@@ -3005,17 +3195,13 @@ pub fn format_pull_token_error(status: u16, body: &serde_json::Value) -> String 
              This is a launcher bug — please report it. detail={}",
             code, detail
         ),
-        (401, "license_invalid") => {
-            "your license key is invalid or has been revoked. \
+        (401, "license_invalid") => "your license key is invalid or has been revoked. \
              Open Settings → License → Refresh; if the problem persists, \
              contact support."
-                .to_string()
-        }
-        (401, "license_expired") => {
-            "your license has expired. Renew on the dashboard, then \
+            .to_string(),
+        (401, "license_expired") => "your license has expired. Renew on the dashboard, then \
              open Settings → License → Refresh."
-                .to_string()
-        }
+            .to_string(),
         (401, "tier_insufficient") => {
             let required = body
                 .get("required_tier")
@@ -3120,10 +3306,7 @@ pub async fn request_pull_token_http(
         return Ok(parsed);
     }
 
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .unwrap_or_else(|_| serde_json::json!({}));
+    let body: serde_json::Value = resp.json().await.unwrap_or_else(|_| serde_json::json!({}));
     Err(format_pull_token_error(status.as_u16(), &body))
 }
 
@@ -3143,7 +3326,13 @@ pub async fn request_pull_token(
                 .to_string()
         })?;
     let machine_hash = crate::licensing::machine_id_hash();
-    request_pull_token_http(container, l0_pull_token_endpoint, &license_key, &machine_hash).await
+    request_pull_token_http(
+        container,
+        l0_pull_token_endpoint,
+        &license_key,
+        &machine_hash,
+    )
+    .await
 }
 
 // ─── Bounded authed pull — the SHARED pull chokepoint (v0.2.67) ────────
@@ -3447,7 +3636,12 @@ pub async fn pre_pull_with_auth_for_start(
     let guard_opt = match token_result {
         Ok(tok) => {
             let user = tok.username.as_deref().unwrap_or("vct-paid-module");
-            Some(build_per_pull_authfile(&registry, user, &tok.pull_token, runtime)?)
+            Some(build_per_pull_authfile(
+                &registry,
+                user,
+                &tok.pull_token,
+                runtime,
+            )?)
         }
         Err(e) => {
             // No token → anonymous pull. Will 401 on private images.
@@ -3476,14 +3670,25 @@ pub async fn pre_pull_with_auth_for_start(
         // proceeds to `podman run`, which re-surfaces the cause if the
         // image truly isn't in cache; we don't double-report.
         let stderr = String::from_utf8_lossy(&outcome.stderr);
-        let tail: String = stderr.trim().chars().rev().take(500).collect::<Vec<_>>()
-            .into_iter().rev().collect();
+        let tail: String = stderr
+            .trim()
+            .chars()
+            .rev()
+            .take(500)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
         return Err(format!(
             "{} pull failed (exit {}) for {}{}",
             runtime,
             outcome.exit_code.unwrap_or(-1),
             image_ref,
-            if tail.is_empty() { String::new() } else { format!(": {}", tail) },
+            if tail.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", tail)
+            },
         ));
     }
     Ok(())
@@ -3617,8 +3822,8 @@ mod tests {
 
     #[test]
     fn resolve_container_name_uses_project_slug() {
-        let got = resolve_container_name("vct-rl-reranker-{project_slug}", "acme-corp")
-            .expect("resolve");
+        let got =
+            resolve_container_name("vct-rl-reranker-{project_slug}", "acme-corp").expect("resolve");
         assert_eq!(got, "vct-rl-reranker-acme-corp");
     }
 
@@ -3743,8 +3948,8 @@ mod tests {
     #[test]
     fn resolve_image_ref_resolves_module_image_token_cuda_variant() {
         let manifest = make_manifest_with_variants(true);
-        let got = resolve_image_ref("{module_image}", &manifest, Some(GpuMode::Cuda))
-            .expect("resolve");
+        let got =
+            resolve_image_ref("{module_image}", &manifest, Some(GpuMode::Cuda)).expect("resolve");
         assert_eq!(got, "ghcr.io/hotak92/vct-rl-reranker:0.2.8-cuda");
     }
 
@@ -3753,8 +3958,8 @@ mod tests {
     #[test]
     fn resolve_image_ref_resolves_module_image_token_cpu_variant() {
         let manifest = make_manifest_with_variants(true);
-        let got = resolve_image_ref("{module_image}", &manifest, Some(GpuMode::Cpu))
-            .expect("resolve");
+        let got =
+            resolve_image_ref("{module_image}", &manifest, Some(GpuMode::Cpu)).expect("resolve");
         assert_eq!(got, "ghcr.io/hotak92/vct-rl-reranker:0.2.8-cpu");
     }
 
@@ -3798,16 +4003,31 @@ mod tests {
     #[test]
     fn resolve_variant_tag_substitutes_version_in_template() {
         let manifest = make_manifest_with_variants(true);
-        assert_eq!(resolve_variant_tag(&manifest, "0.2.8", GpuMode::Cuda), "0.2.8-cuda");
-        assert_eq!(resolve_variant_tag(&manifest, "0.2.8", GpuMode::Rocm), "0.2.8-rocm");
-        assert_eq!(resolve_variant_tag(&manifest, "0.2.8", GpuMode::Cpu), "0.2.8-cpu");
-        assert_eq!(resolve_variant_tag(&manifest, "0.2.8", GpuMode::Metal), "0.2.8-cpu");
+        assert_eq!(
+            resolve_variant_tag(&manifest, "0.2.8", GpuMode::Cuda),
+            "0.2.8-cuda"
+        );
+        assert_eq!(
+            resolve_variant_tag(&manifest, "0.2.8", GpuMode::Rocm),
+            "0.2.8-rocm"
+        );
+        assert_eq!(
+            resolve_variant_tag(&manifest, "0.2.8", GpuMode::Cpu),
+            "0.2.8-cpu"
+        );
+        assert_eq!(
+            resolve_variant_tag(&manifest, "0.2.8", GpuMode::Metal),
+            "0.2.8-cpu"
+        );
     }
 
     #[test]
     fn resolve_variant_tag_no_variants_returns_base_tag() {
         let manifest = make_manifest(true, true);
-        assert_eq!(resolve_variant_tag(&manifest, "0.2.8", GpuMode::Cuda), "0.2.8");
+        assert_eq!(
+            resolve_variant_tag(&manifest, "0.2.8", GpuMode::Cuda),
+            "0.2.8"
+        );
     }
 
     // ─── RL-13: supervisor image-variant LIVE smoke ─────────────────────
@@ -3947,8 +4167,8 @@ mod tests {
         let image_template = manifest
             .runtime
             .resolve_image_ref(container_block, &manifest.version);
-        let resolved =
-            resolve_image_ref(&image_template, &manifest, Some(gpu_mode)).expect("RL-13 smoke: resolve_image_ref");
+        let resolved = resolve_image_ref(&image_template, &manifest, Some(gpu_mode))
+            .expect("RL-13 smoke: resolve_image_ref");
         eprintln!("[RL-13] RESOLVED image ref = {}", resolved);
 
         // (3a) The resolved ref must carry NO unresolved template braces —
@@ -4071,7 +4291,10 @@ mod tests {
             .filter(|w| w[0] == "-e")
             .map(|w| w[1].as_str())
             .collect();
-        assert!(env_flags.contains(&"RL_PROJECT_ROOT=/data"), "{env_flags:?}");
+        assert!(
+            env_flags.contains(&"RL_PROJECT_ROOT=/data"),
+            "{env_flags:?}"
+        );
         assert!(env_flags.contains(&"RL_SERVER_PORT=11438"), "{env_flags:?}");
         assert!(args.iter().any(|a| a == "127.0.0.1:11533:11438"));
     }
@@ -4087,18 +4310,24 @@ mod tests {
 
     fn manifest_with_legacy_ollama_url() -> ModuleManifest {
         let mut m = make_manifest(true, true);
-        m.runtime
-            .env_derived
-            .insert("OLLAMA_URL".to_string(), "http://host.containers.internal:{ollama_port}".to_string());
+        m.runtime.env_derived.insert(
+            "OLLAMA_URL".to_string(),
+            "http://host.containers.internal:{ollama_port}".to_string(),
+        );
         m
     }
 
     fn seed_ollama_row(mode: crate::db::service_endpoints::EndpointMode, host: &str, port: u16) {
         crate::db::Db::open()
             .unwrap()
-            .service_endpoint_seed_for_tests(&crate::db::service_endpoints::ServiceEndpointRow::new(
-                "local_models", mode, host, port,
-            ))
+            .service_endpoint_seed_for_tests(
+                &crate::db::service_endpoints::ServiceEndpointRow::new(
+                    "local_models",
+                    mode,
+                    host,
+                    port,
+                ),
+            )
             .unwrap();
     }
 
@@ -4114,7 +4343,11 @@ mod tests {
     #[test]
     fn module_container_ollama_url_keeps_the_alias_for_a_loopback_row() {
         let _g = crate::test_env::state_dir_guard();
-        seed_ollama_row(crate::db::service_endpoints::EndpointMode::VcoManaged, "localhost", 21435);
+        seed_ollama_row(
+            crate::db::service_endpoints::EndpointMode::VcoManaged,
+            "localhost",
+            21435,
+        );
         let manifest = manifest_with_legacy_ollama_url();
         let project = make_project();
         let ctx = PlaceholderCtx::new(&manifest.id);
@@ -4122,7 +4355,10 @@ mod tests {
             &manifest, &ctx, &project, 11533, "c", "img:tag", "podman", None,
         )
         .expect("build args");
-        assert_eq!(ollama_env_flag(&args), "OLLAMA_URL=http://host.containers.internal:21435");
+        assert_eq!(
+            ollama_env_flag(&args),
+            "OLLAMA_URL=http://host.containers.internal:21435"
+        );
     }
 
     #[test]
@@ -4180,13 +4416,22 @@ mod tests {
         );
         let ctx = PlaceholderCtx::new(&manifest.id);
         let args = build_podman_run_args_global(
-            &manifest, &ctx, 11443, "vct-rl-reranker", "img:tag", "podman", None, &[],
+            &manifest,
+            &ctx,
+            11443,
+            "vct-rl-reranker",
+            "img:tag",
+            "podman",
+            None,
+            &[],
         )
         .expect("build args");
         assert_eq!(ollama_env_flag(&args), "OLLAMA_URL=http://ollama.lan:31434");
         // The alias itself still maps to the host gateway for everything else
         // (the hub's VCT_HUB_BASE_URL) — only the Ollama pair was rewritten.
-        assert!(args.iter().any(|a| a == "--add-host=host.containers.internal:host-gateway"));
+        assert!(args
+            .iter()
+            .any(|a| a == "--add-host=host.containers.internal:host-gateway"));
     }
 
     /// New manifests write `OLLAMA_URL: "{ollama_url}"` — the token resolves
@@ -4194,16 +4439,26 @@ mod tests {
     #[test]
     fn ollama_url_placeholder_token_resolves_to_the_container_view_url() {
         let _g = crate::test_env::state_dir_guard();
-        seed_ollama_row(crate::db::service_endpoints::EndpointMode::VcoManaged, "127.0.0.1", 21435);
+        seed_ollama_row(
+            crate::db::service_endpoints::EndpointMode::VcoManaged,
+            "127.0.0.1",
+            21435,
+        );
         let mut manifest = make_manifest(true, true);
-        manifest.runtime.env_derived.insert("OLLAMA_URL".to_string(), "{ollama_url}".to_string());
+        manifest
+            .runtime
+            .env_derived
+            .insert("OLLAMA_URL".to_string(), "{ollama_url}".to_string());
         let project = make_project();
         let ctx = PlaceholderCtx::new(&manifest.id);
         let args = build_podman_run_args(
             &manifest, &ctx, &project, 11533, "c", "img:tag", "podman", None,
         )
         .expect("build args");
-        assert_eq!(ollama_env_flag(&args), "OLLAMA_URL=http://host.containers.internal:21435");
+        assert_eq!(
+            ollama_env_flag(&args),
+            "OLLAMA_URL=http://host.containers.internal:21435"
+        );
     }
 
     /// v0.2.111 P7: the runtime-neutral tokens resolve exactly as the kept
@@ -4212,9 +4467,19 @@ mod tests {
     #[test]
     fn local_models_placeholder_tokens_resolve_like_the_kept_ollama_pair() {
         let _g = crate::test_env::state_dir_guard();
-        seed_ollama_row(crate::db::service_endpoints::EndpointMode::VcoManaged, "127.0.0.1", 21435);
-        for m in [rl_placeholders(11533, "p"), rl_placeholders_global(GLOBAL_RL_PORT)] {
-            assert_eq!(m["{local_models_url}"], "http://host.containers.internal:21435");
+        seed_ollama_row(
+            crate::db::service_endpoints::EndpointMode::VcoManaged,
+            "127.0.0.1",
+            21435,
+        );
+        for m in [
+            rl_placeholders(11533, "p"),
+            rl_placeholders_global(GLOBAL_RL_PORT),
+        ] {
+            assert_eq!(
+                m["{local_models_url}"],
+                "http://host.containers.internal:21435"
+            );
             assert_eq!(m["{local_models_url}"], m["{ollama_url}"]);
             assert_eq!(m["{local_models_port}"], "21435");
             assert_eq!(m["{local_models_port}"], m["{ollama_port}"]);
@@ -4225,10 +4490,10 @@ mod tests {
             31434,
         );
         let mut manifest = make_manifest(true, true);
-        manifest
-            .runtime
-            .env_derived
-            .insert("LOCAL_MODELS_URL".to_string(), "{local_models_url}".to_string());
+        manifest.runtime.env_derived.insert(
+            "LOCAL_MODELS_URL".to_string(),
+            "{local_models_url}".to_string(),
+        );
         let project = make_project();
         let ctx = PlaceholderCtx::new(&manifest.id);
         let args = build_podman_run_args(
@@ -4236,7 +4501,8 @@ mod tests {
         )
         .expect("build args");
         assert!(
-            args.iter().any(|a| a == "LOCAL_MODELS_URL=http://ollama.lan:31434"),
+            args.iter()
+                .any(|a| a == "LOCAL_MODELS_URL=http://ollama.lan:31434"),
             "{args:?}"
         );
     }
@@ -4257,23 +4523,51 @@ mod tests {
             ("RL_SERVER_PORT".to_string(), "12000".to_string()),
         ];
         let args = build_podman_run_args_with_env(
-            &manifest, &ctx, &project, 11533, "c", image, "podman", None, &settings, &[],
+            &manifest,
+            &ctx,
+            &project,
+            11533,
+            "c",
+            image,
+            "podman",
+            None,
+            &settings,
+            &[],
         )
         .expect("build args");
-        let image_at = args.iter().position(|a| a == image).expect("image positional");
+        let image_at = args
+            .iter()
+            .position(|a| a == image)
+            .expect("image positional");
         let env_flags: Vec<&str> = args[..image_at]
             .windows(2)
             .filter(|w| w[0] == "-e")
             .map(|w| w[1].as_str())
             .collect();
         let n = env_flags.len();
-        assert_eq!(&env_flags[n - 2..], &["ACTIVE_EMBEDDING=qwen3", "RL_SERVER_PORT=12000"]);
-        assert!(env_flags[..n - 2].contains(&"RL_SERVER_PORT=11438"), "{env_flags:?}");
+        assert_eq!(
+            &env_flags[n - 2..],
+            &["ACTIVE_EMBEDDING=qwen3", "RL_SERVER_PORT=12000"]
+        );
+        assert!(
+            env_flags[..n - 2].contains(&"RL_SERVER_PORT=11438"),
+            "{env_flags:?}"
+        );
 
-        let plain = build_podman_run_args(&manifest, &ctx, &project, 11533, "c", image, "podman", None)
-            .expect("build args");
+        let plain =
+            build_podman_run_args(&manifest, &ctx, &project, 11533, "c", image, "podman", None)
+                .expect("build args");
         let no_extra = build_podman_run_args_with_env(
-            &manifest, &ctx, &project, 11533, "c", image, "podman", None, &[], &[],
+            &manifest,
+            &ctx,
+            &project,
+            11533,
+            "c",
+            image,
+            "podman",
+            None,
+            &[],
+            &[],
         )
         .expect("build args");
         assert_eq!(plain, no_extra);
@@ -4295,24 +4589,47 @@ mod tests {
         let project = make_project();
         let db = crate::db::Db::open_in_memory().unwrap();
         db.insert_project(
-            &project.id, &project.name, &project.folder_path, project.host.clone(), &project.slug,
+            &project.id,
+            &project.name,
+            &project.folder_path,
+            project.host.clone(),
+            &project.slug,
         )
         .unwrap();
-        db.set_setting(&project.id, &manifest.id, "ACTIVE_EMBEDDING", &serde_json::json!("arctic"))
-            .unwrap();
-        db.set_setting(&project.id, &manifest.id, "NOT_LISTED", &serde_json::json!("leak"))
-            .unwrap();
+        db.set_setting(
+            &project.id,
+            &manifest.id,
+            "ACTIVE_EMBEDDING",
+            &serde_json::json!("arctic"),
+        )
+        .unwrap();
+        db.set_setting(
+            &project.id,
+            &manifest.id,
+            "NOT_LISTED",
+            &serde_json::json!("leak"),
+        )
+        .unwrap();
         let ctx = PlaceholderCtx::new(&manifest.id);
         let args = spawn_args_for_project(
             &manifest, &ctx, &project, 11533, "c", "img:tag", "podman", None, &db,
         )
         .expect("build args")
         .args;
-        let env_flags: Vec<&str> =
-            args.windows(2).filter(|w| w[0] == "-e").map(|w| w[1].as_str()).collect();
-        assert!(env_flags.contains(&"ACTIVE_EMBEDDING=arctic"), "{env_flags:?}");
+        let env_flags: Vec<&str> = args
+            .windows(2)
+            .filter(|w| w[0] == "-e")
+            .map(|w| w[1].as_str())
+            .collect();
+        assert!(
+            env_flags.contains(&"ACTIVE_EMBEDDING=arctic"),
+            "{env_flags:?}"
+        );
         assert!(env_flags.contains(&"RL_BATCH=8"), "{env_flags:?}");
-        assert!(!env_flags.iter().any(|e| e.starts_with("NOT_LISTED=")), "{env_flags:?}");
+        assert!(
+            !env_flags.iter().any(|e| e.starts_with("NOT_LISTED=")),
+            "{env_flags:?}"
+        );
     }
 
     /// v0.2.97 (lane V round 2): a listed secret reaches the spawn as a bare
@@ -4335,14 +4652,21 @@ mod tests {
         let db = crate::db::Db::open_in_memory().unwrap();
         let value = "s3cr3t-value-7d1f";
         crate::secrets::set(
-            crate::secrets::SecretScope::PerProject { project_id: &project.id },
+            crate::secrets::SecretScope::PerProject {
+                project_id: &project.id,
+            },
             &manifest.id,
             "RL_API_TOKEN",
             value,
         )
         .unwrap();
-        crate::secrets::set(crate::secrets::SecretScope::Global, &manifest.id, "NOT_LISTED_TOKEN", "x9")
-            .unwrap();
+        crate::secrets::set(
+            crate::secrets::SecretScope::Global,
+            &manifest.id,
+            "NOT_LISTED_TOKEN",
+            "x9",
+        )
+        .unwrap();
         let ctx = PlaceholderCtx::new(&manifest.id);
         let image = "img:tag";
         let spawn = spawn_args_for_project(
@@ -4350,7 +4674,10 @@ mod tests {
         )
         .expect("spawn args");
 
-        assert!(!spawn.args.iter().any(|a| a.contains(value)), "value leaked into argv");
+        assert!(
+            !spawn.args.iter().any(|a| a.contains(value)),
+            "value leaked into argv"
+        );
         let image_at = spawn.args.iter().position(|a| a == image).unwrap();
         let bare: Vec<&str> = spawn.args[..image_at]
             .windows(2)
@@ -4360,17 +4687,27 @@ mod tests {
         assert_eq!(bare, vec!["RL_API_TOKEN"]);
         assert_eq!(spawn.secret_keys(), vec!["RL_API_TOKEN"]);
         assert_eq!(spawn.secret_value_for_tests("RL_API_TOKEN"), Some(value));
-        assert!(!format!("{spawn:?}").contains(value), "Debug leaked the value");
+        assert!(
+            !format!("{spawn:?}").contains(value),
+            "Debug leaked the value"
+        );
 
         db.mark_secret_inactive_for_requester(
-            "per_project", &project.id, &manifest.id, "RL_API_TOKEN", &project.id,
+            "per_project",
+            &project.id,
+            &manifest.id,
+            "RL_API_TOKEN",
+            &project.id,
         )
         .unwrap();
         let err = spawn_args_for_project(
             &manifest, &ctx, &project, 11533, "c", image, "podman", None, &db,
         )
         .unwrap_err();
-        assert!(err.contains("RL_API_TOKEN") && !err.contains(value), "{err}");
+        assert!(
+            err.contains("RL_API_TOKEN") && !err.contains(value),
+            "{err}"
+        );
     }
 
     /// The global builder names inherited secrets the same way, after the
@@ -4388,11 +4725,21 @@ mod tests {
             "podman",
             None,
             &[("VCT_MODULE_TOKEN".to_string(), "tok".to_string())],
-            vec![("G_TOKEN".into(), "g-val-91".into()), ("PATH".into(), "/evil".into())],
+            vec![
+                ("G_TOKEN".into(), "g-val-91".into()),
+                ("PATH".into(), "/evil".into()),
+            ],
         )
         .unwrap();
-        assert!(!spawn.args.iter().any(|a| a.contains("g-val-91") || a.contains("/evil")));
-        let token_at = spawn.args.iter().position(|a| a == "VCT_MODULE_TOKEN=tok").unwrap();
+        assert!(!spawn
+            .args
+            .iter()
+            .any(|a| a.contains("g-val-91") || a.contains("/evil")));
+        let token_at = spawn
+            .args
+            .iter()
+            .position(|a| a == "VCT_MODULE_TOKEN=tok")
+            .unwrap();
         assert_eq!(spawn.args[token_at + 1..token_at + 3], ["-e", "G_TOKEN"]);
         assert_eq!(spawn.secret_keys(), vec!["G_TOKEN"]);
     }
@@ -4718,7 +5065,6 @@ mod tests {
         serde_json::from_str(&text).expect("fixture parses")
     }
 
-
     #[test]
     fn parity_fixture_every_scenario_names_a_module_plane_expectation() {
         let fx = parity_fixture();
@@ -4795,7 +5141,9 @@ mod tests {
                     "scenario {name}: module plane must resolve {rt}"
                 );
             } else if want["no_responsive"].as_bool() == Some(true) {
-                got.expect_err(&format!("scenario {name}: nothing responsive must be refused"));
+                got.expect_err(&format!(
+                    "scenario {name}: nothing responsive must be refused"
+                ));
             } else if let Some(pinned) = want["refused"]["pinned"].as_str() {
                 let err = got.expect_err(&format!(
                     "scenario {name}: fixture expects a refusal, module plane resolved instead"
@@ -4893,21 +5241,30 @@ mod tests {
         .unwrap();
         super::super::runtime_verdict::contract_support::make_executable(&podman);
         std::fs::create_dir_all(root.join("state").join("install")).unwrap();
-        std::fs::write(root.join("state").join("install").join("runtime.txt"), "docker\n").unwrap();
+        std::fs::write(
+            root.join("state").join("install").join("runtime.txt"),
+            "docker\n",
+        )
+        .unwrap();
         let home = bins.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(detect_module_runtime_with_opts(super::super::runtime_verdict::VerdictOpts {
-            install_root: Some(root),
-            mode: Some(mode),
-            purpose: Some(super::super::runtime_verdict::Purpose::Module),
-            python: Some(
-                super::super::runtime_verdict::contract_support::test_python().as_path(),
-            ),
-            path_env: None,
-            env_pairs: isolation_env(bins.path(), &home),
-            unset_keys: vec!["VCT_CONTAINER_RUNTIME".to_string()],
-        }))
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(detect_module_runtime_with_opts(
+            super::super::runtime_verdict::VerdictOpts {
+                install_root: Some(root),
+                mode: Some(mode),
+                purpose: Some(super::super::runtime_verdict::Purpose::Module),
+                python: Some(
+                    super::super::runtime_verdict::contract_support::test_python().as_path(),
+                ),
+                path_env: None,
+                env_pairs: isolation_env(bins.path(), &home),
+                unset_keys: vec!["VCT_CONTAINER_RUNTIME".to_string()],
+            },
+        ))
     }
 
     /// R10 J2 / R11 L2 (iii), through the real client: the same stale
@@ -4934,7 +5291,10 @@ mod tests {
         );
         std::fs::write(
             root.join("infrastructure").join(".env"),
-            format!("VCT_WEAVIATE_DATA_SOURCE={}\nVCT_WEAVIATE_VOLUME_NAME=\n", folder.display()),
+            format!(
+                "VCT_WEAVIATE_DATA_SOURCE={}\nVCT_WEAVIATE_VOLUME_NAME=\n",
+                folder.display()
+            ),
         )
         .unwrap();
         let err = detect_with_fake_podman(&root, "someone_elses_ollama", "vco_weaviate_data")
@@ -4966,13 +5326,13 @@ mod tests {
         .unwrap();
         assert_eq!(
             detect_with_fake_podman_running(
-            &root,
-            "vco_weaviate",
-            "vco_weaviate",
-            "someone_elses",
-            super::super::runtime_verdict::Mode::ReadOnly,
-        )
-                .map(|(rt, _)| rt),
+                &root,
+                "vco_weaviate",
+                "vco_weaviate",
+                "someone_elses",
+                super::super::runtime_verdict::Mode::ReadOnly,
+            )
+            .map(|(rt, _)| rt),
             Ok("podman".to_string()),
             "running VCO containers are where the stack lives"
         );
@@ -4983,7 +5343,7 @@ mod tests {
             "someone_elses",
             super::super::runtime_verdict::Mode::ReadOnly,
         )
-            .expect_err("stopped VCO containers beside the folder are data under both");
+        .expect_err("stopped VCO containers beside the folder are data under both");
         assert!(err.contains("(not switched: "), "{err}");
         // The shared data-under-both wording beside a bind folder (R11 L2):
         // either runtime could serve it.
@@ -5024,13 +5384,19 @@ mod tests {
         std::fs::write(code_folder.join("blob"), "x").unwrap();
         std::fs::write(
             root.join("infrastructure").join(".env"),
-            format!("{env_text}VCT_CODE_EMBED_CACHE_SOURCE={}\n", code_folder.display()),
+            format!(
+                "{env_text}VCT_CODE_EMBED_CACHE_SOURCE={}\n",
+                code_folder.display()
+            ),
         )
         .unwrap();
         let err = detect_with_fake_podman(&root, "someone_elses", "someone_elses")
             .expect_err("read-only needs positive evidence, not 'nothing anywhere'");
         assert!(err.contains("(not switched: "), "{err}");
-        assert!(err.contains("holds none of VCO's containers or volumes"), "{err}");
+        assert!(
+            err.contains("holds none of VCO's containers or volumes"),
+            "{err}"
+        );
         // Install re-records: nothing is stranded, so the record is answered
         // with podman (R11 L3's original rule, now install-only).
         assert_eq!(
@@ -5059,12 +5425,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("clone");
         std::fs::create_dir_all(root.join("infrastructure")).unwrap();
-        std::fs::write(root.join("infrastructure").join(".env"), "VCT_OLLAMA_VOLUME_NAME=ollama\n")
-            .unwrap();
+        std::fs::write(
+            root.join("infrastructure").join(".env"),
+            "VCT_OLLAMA_VOLUME_NAME=ollama\n",
+        )
+        .unwrap();
         let err = detect_with_fake_podman(&root, "someone_elses_ollama", "ollama")
             .expect_err("an uncorroborated user-picked name is not VCO's data");
         assert!(err.contains("(not switched: "), "{err}");
-        assert!(err.contains("holds none of VCO's containers or volumes"), "{err}");
+        assert!(
+            err.contains("holds none of VCO's containers or volumes"),
+            "{err}"
+        );
     }
 
     /// R10 J6, through the real client: the decline's rendered wording rides
@@ -5075,13 +5447,17 @@ mod tests {
     #[serial_test::serial]
     fn a_declined_stale_record_says_why_in_the_refusal() {
         let root = tempfile::tempdir().unwrap();
-        let got = detect_with_fake_podman(root.path(), "someone_elses_ollama", "someone_elses_data");
+        let got =
+            detect_with_fake_podman(root.path(), "someone_elses_ollama", "someone_elses_data");
         let err = got.expect_err("a stale record with no data under podman is refused");
         assert!(
             err.contains("(not switched: "),
             "the refusal must say why it did not switch: {err}"
         );
-        assert!(err.contains("holds none of VCO's containers or volumes"), "{err}");
+        assert!(
+            err.contains("holds none of VCO's containers or volumes"),
+            "{err}"
+        );
         assert!(err.contains("VCO will NOT drive it"), "{err}");
     }
 
@@ -5112,9 +5488,15 @@ mod tests {
         // R7b F8: every remedy is one the user can follow — the pin is read
         // when the launcher STARTS, so each one goes through quit + relaunch
         // and says where the variable must be set; "set it and retry" is gone.
-        let recorded =
-            check_runtime_owns("inspect", "x", "podman", Some(RuntimePinSource::RuntimeTxt), false, true)
-                .unwrap_err();
+        let recorded = check_runtime_owns(
+            "inspect",
+            "x",
+            "podman",
+            Some(RuntimePinSource::RuntimeTxt),
+            false,
+            true,
+        )
+        .unwrap_err();
         let auto = check_runtime_owns("inspect", "x", "podman", None, false, true).unwrap_err();
         for refusal in [&env, &recorded, &auto] {
             for needle in [
@@ -5122,9 +5504,15 @@ mod tests {
                 "in the environment the launcher starts from",
                 "then relaunch it",
             ] {
-                assert!(refusal.contains(needle), "{needle:?} missing from {refusal:?}");
+                assert!(
+                    refusal.contains(needle),
+                    "{needle:?} missing from {refusal:?}"
+                );
             }
-            assert!(!refusal.contains("and retry,"), "an unfollowable remedy: {refusal}");
+            assert!(
+                !refusal.contains("and retry,"),
+                "an unfollowable remedy: {refusal}"
+            );
         }
         // The record case names the FILE to edit, as an absolute path.
         let record_file = crate::orchestrator_manifest::orchestrator_install_root()
@@ -5136,7 +5524,10 @@ mod tests {
             recorded.contains(&format!("write `docker` into {}", record_file.display())),
             "{recorded}"
         );
-        assert!(recorded.contains("set VCT_CONTAINER_RUNTIME=docker"), "{recorded}");
+        assert!(
+            recorded.contains("set VCT_CONTAINER_RUNTIME=docker"),
+            "{recorded}"
+        );
         assert!(auto.contains("auto-detected"), "{auto}");
 
         assert!(check_runtime_owns("migrate", "x", "docker", None, true, true).is_ok());
@@ -5152,9 +5543,7 @@ mod tests {
     /// usable on the CI host — the negative assertion above still ran).
     #[tokio::test]
     async fn v0254_detect_container_runtime_live_probe() {
-        assert!(
-            !runtime_daemon_responsive("definitely-not-a-container-runtime-binary").await
-        );
+        assert!(!runtime_daemon_responsive("definitely-not-a-container-runtime-binary").await);
         // Detection must never panic; an Err on runtime-less CI hosts is
         // a valid outcome and carries either the Python refusal or the
         // client's loud-fail diagnosis (missing/broken Python = broken
@@ -5345,7 +5734,10 @@ mod tests {
     /// `installer_engine::resolve_pull_token_endpoint` test.
     #[test]
     fn v0249_resolve_pull_token_endpoint_empty_string_substitutes_default() {
-        assert_eq!(resolve_pull_token_endpoint(""), RL_ARTIFACT_URL_DEFAULT_ENDPOINT);
+        assert_eq!(
+            resolve_pull_token_endpoint(""),
+            RL_ARTIFACT_URL_DEFAULT_ENDPOINT
+        );
     }
 
     /// v0.2.49: known placeholder shapes are substituted; legitimate
@@ -5487,8 +5879,8 @@ mod tests {
     /// Trailing `_{project_slug}` is also stripped (underscore variant).
     #[test]
     fn v0249_resolve_global_container_name_strips_underscore_variant() {
-        let result =
-            resolve_global_container_name("my_module_{project_slug}", "my-module").expect("resolve");
+        let result = resolve_global_container_name("my_module_{project_slug}", "my-module")
+            .expect("resolve");
         assert_eq!(result, "my_module");
     }
 
@@ -5504,10 +5896,8 @@ mod tests {
     /// resolver refuses to silently mangle the name.
     #[test]
     fn v0249_resolve_global_container_name_rejects_non_trailing_placeholder() {
-        let result = resolve_global_container_name(
-            "prefix-{project_slug}-suffix",
-            "vct-rl-reranker",
-        );
+        let result =
+            resolve_global_container_name("prefix-{project_slug}-suffix", "vct-rl-reranker");
         assert!(result.is_err());
     }
 
@@ -5566,7 +5956,10 @@ mod tests {
     #[test]
     fn v0249_rl_placeholders_global_uses_fixed_slug() {
         let placeholders = rl_placeholders_global(GLOBAL_RL_PORT);
-        assert_eq!(placeholders.get("{project_slug}").map(|s| s.as_str()), Some("global"));
+        assert_eq!(
+            placeholders.get("{project_slug}").map(|s| s.as_str()),
+            Some("global")
+        );
         assert_eq!(
             placeholders.get("{RL_SERVER_PORT}").map(|s| s.as_str()),
             Some(GLOBAL_RL_PORT.to_string().as_str())
@@ -5585,7 +5978,14 @@ mod tests {
         manifest.runtime.r#type = "cli".into();
         let ctx = crate::manifest::PlaceholderCtx::new("vct-rl-reranker");
         let result = build_podman_run_args_global(
-            &manifest, &ctx, 11443, "vct-rl-reranker", "img", "podman", None, &[],
+            &manifest,
+            &ctx,
+            11443,
+            "vct-rl-reranker",
+            "img",
+            "podman",
+            None,
+            &[],
         );
         assert!(result.is_err());
     }
@@ -5760,11 +6160,7 @@ mod tests {
             &["echo".into(), "hello".into()],
             Some("dodgy-module"),
         ));
-        assert!(is_runtime_pathological(
-            "bash",
-            &[],
-            Some("dodgy-module"),
-        ));
+        assert!(is_runtime_pathological("bash", &[], Some("dodgy-module"),));
     }
 
     #[test]
@@ -5812,7 +6208,11 @@ mod tests {
         // it separately (skip CMD override). This test pins that
         // `is_runtime_pathological` returns false so we don't double-
         // log the warning.
-        assert!(!is_runtime_pathological("", &[], Some("declarative-module")));
+        assert!(!is_runtime_pathological(
+            "",
+            &[],
+            Some("declarative-module")
+        ));
         assert!(!is_runtime_pathological("", &[], None));
     }
 
@@ -5899,7 +6299,11 @@ mod tests {
 
     #[test]
     fn v0252_d2_classify_orphan_when_not_in_claimed() {
-        let s = snap("vct-rl-reranker", "ghcr.io/hotak92/vct-rl-reranker:0.1.0", "python -m rl_server");
+        let s = snap(
+            "vct-rl-reranker",
+            "ghcr.io/hotak92/vct-rl-reranker:0.1.0",
+            "python -m rl_server",
+        );
         let claimed = claimed_set(&["vct-rl-reranker-orchestrator-root"]);
         let verdict = classify_container_for_reaper(&s, &claimed, |_| None);
         assert_eq!(verdict, ReaperVerdict::Orphan);
@@ -5960,7 +6364,10 @@ mod tests {
             "docker.io/library/alpine:3.20",
             "alpine:3.20",
         ));
-        assert!(image_refs_equivalent("alpine:3.20", "docker.io/library/alpine:3.20"));
+        assert!(image_refs_equivalent(
+            "alpine:3.20",
+            "docker.io/library/alpine:3.20"
+        ));
     }
 
     #[test]
@@ -6480,7 +6887,8 @@ mod tests {
         r.on("ps", ok(&serde_json::Value::Array(rows).to_string()));
         r.on("rm", ok(""));
         let claimed = claimed_set(&["vct-rl-reranker-proj"]);
-        let ids: std::collections::HashSet<String> = ["vct-rl-reranker".to_string()].into_iter().collect();
+        let ids: std::collections::HashSet<String> =
+            ["vct-rl-reranker".to_string()].into_iter().collect();
         let report = reap_with(
             &r,
             &claimed,
@@ -6489,16 +6897,30 @@ mod tests {
             Some("ours0123456789ab"),
         )
         .await;
-        let rms = r.calls.borrow().iter().filter(|c| c[0] == "rm").cloned().collect();
+        let rms = r
+            .calls
+            .borrow()
+            .iter()
+            .filter(|c| c[0] == "rm")
+            .cloned()
+            .collect();
         (report, rms)
     }
 
     /// ACT: an orphan this install labelled is removed.
     #[tokio::test]
     async fn v02100_reaper_removes_a_labelled_orphan() {
-        let (report, rms) = reap_rows(vec![ps_row("vct-rl-reranker", Some("ours0123456789ab"))]).await;
+        let (report, rms) =
+            reap_rows(vec![ps_row("vct-rl-reranker", Some("ours0123456789ab"))]).await;
         assert_eq!(report.reaped, 1);
-        assert_eq!(rms, vec![vec!["rm".to_string(), "-f".into(), "vct-rl-reranker".into()]]);
+        assert_eq!(
+            rms,
+            vec![vec![
+                "rm".to_string(),
+                "-f".into(),
+                "vct-rl-reranker".into()
+            ]]
+        );
     }
 
     /// LEAVE-ALONE: the same name shape, unlabelled or labelled by another
@@ -6523,10 +6945,14 @@ mod tests {
 
     /// A fake runtime whose `inspect` reports a running container carrying
     /// `launcher_label` (or none), and whose `rm` succeeds.
-    fn w4r01_runner(launcher_label: Option<&str>) -> crate::services::container_ownership::fake::FakeRunner {
+    fn w4r01_runner(
+        launcher_label: Option<&str>,
+    ) -> crate::services::container_ownership::fake::FakeRunner {
         use crate::services::container_ownership::fake::{inspect_line, ok, FakeRunner};
         let labels = match launcher_label {
-            Some(v) => serde_json::json!({ crate::services::container_ownership::LAUNCHER_LABEL: v }),
+            Some(v) => {
+                serde_json::json!({ crate::services::container_ownership::LAUNCHER_LABEL: v })
+            }
             None => serde_json::json!({}),
         };
         let r = FakeRunner::new("podman");
@@ -6536,15 +6962,25 @@ mod tests {
     }
 
     fn w4r01_rms(r: &crate::services::container_ownership::fake::FakeRunner) -> Vec<Vec<String>> {
-        r.calls.borrow().iter().filter(|c| c[0] == "rm").cloned().collect()
+        r.calls
+            .borrow()
+            .iter()
+            .filter(|c| c[0] == "rm")
+            .cloned()
+            .collect()
     }
 
     /// ACT: this install's container is removed before the run.
     #[tokio::test]
     async fn w4r01_start_removes_a_container_this_install_labelled() {
         let r = w4r01_runner(Some(W4R01_OWNER));
-        clear_name_for_start(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(false)).await.unwrap();
-        assert_eq!(w4r01_rms(&r), vec![vec!["rm".to_string(), "-f".into(), W4R01_NAME.into()]]);
+        clear_name_for_start(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(false))
+            .await
+            .unwrap();
+        assert_eq!(
+            w4r01_rms(&r),
+            vec![vec!["rm".to_string(), "-f".into(), W4R01_NAME.into()]]
+        );
     }
 
     /// ACT: an unlabelled (≤0.2.99) container is replaced when this
@@ -6553,9 +6989,23 @@ mod tests {
     #[tokio::test]
     async fn w4r01_start_replaces_an_unlabelled_container_the_db_claims() {
         let root = r18_08_root();
-        let r = r18_08_runner(&r18_08_mounts(&[("bind", &format!("{}/modules/vct-rl/data", root.display()))], &[]));
-        clear_name_for_start_in(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(true), &[root]).await.unwrap();
-        assert_eq!(w4r01_rms(&r), vec![vec!["rm".to_string(), "-f".into(), W4R01_NAME.into()]]);
+        let r = r18_08_runner(&r18_08_mounts(
+            &[("bind", &format!("{}/modules/vct-rl/data", root.display()))],
+            &[],
+        ));
+        clear_name_for_start_in(
+            &r,
+            W4R01_NAME,
+            Some(W4R01_OWNER),
+            &ModuleClaim::bare(true),
+            &[root],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            w4r01_rms(&r),
+            vec![vec!["rm".to_string(), "-f".into(), W4R01_NAME.into()]]
+        );
     }
 
     // ─── v0.2.100 R18-08: an unlabelled claimed container needs evidence ───
@@ -6576,7 +7026,11 @@ mod tests {
             .iter()
             .map(|(t, src)| serde_json::json!({"Type": t, "Source": src, "Name": if *t == "volume" { "vol1" } else { "" }, "Destination": "/data"}))
             .collect();
-        format!("{}\t{}\n", serde_json::Value::Array(m), serde_json::json!(env))
+        format!(
+            "{}\t{}\n",
+            serde_json::Value::Array(m),
+            serde_json::json!(env)
+        )
     }
 
     /// Unlabelled running container: the first `inspect` answers the label
@@ -6596,20 +7050,50 @@ mod tests {
     #[tokio::test]
     async fn r18_08_unlabelled_claimed_container_mounting_another_root_is_refused() {
         let root = r18_08_root();
-        let other = if cfg!(windows) { r"D:\other\.vct\modules\vct-rl\data" } else { "/srv/other/.vct/modules/vct-rl/data" };
+        let other = if cfg!(windows) {
+            r"D:\other\.vct\modules\vct-rl\data"
+        } else {
+            "/srv/other/.vct/modules/vct-rl/data"
+        };
         let r = r18_08_runner(&r18_08_mounts(&[("bind", other)], &["HOME=/root"]));
-        let err = clear_name_for_start_in(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(true), &[root]).await.unwrap_err();
+        let err = clear_name_for_start_in(
+            &r,
+            W4R01_NAME,
+            Some(W4R01_OWNER),
+            &ModuleClaim::bare(true),
+            &[root],
+        )
+        .await
+        .unwrap_err();
         assert!(err.contains(W4R01_NAME) && err.contains(other), "{err}");
-        assert!(err.contains(&format!("podman rm -f {W4R01_NAME}")), "names the hand removal: {err}");
-        assert!(w4r01_rms(&r).is_empty(), "no rm may be issued: {:?}", r.calls.borrow());
+        assert!(
+            err.contains(&format!("podman rm -f {W4R01_NAME}")),
+            "names the hand removal: {err}"
+        );
+        assert!(
+            w4r01_rms(&r).is_empty(),
+            "no rm may be issued: {:?}",
+            r.calls.borrow()
+        );
     }
 
     /// LEAVE-ALONE: a named volume is data this install cannot show is its
     /// own; an unreadable evidence read refuses too.
     #[tokio::test]
     async fn r18_08_named_volume_or_unreadable_evidence_is_refused() {
-        let r = r18_08_runner(&r18_08_mounts(&[("volume", "/var/lib/containers/storage/volumes/vol1/_data")], &[]));
-        let err = clear_name_for_start_in(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(true), &[r18_08_root()]).await.unwrap_err();
+        let r = r18_08_runner(&r18_08_mounts(
+            &[("volume", "/var/lib/containers/storage/volumes/vol1/_data")],
+            &[],
+        ));
+        let err = clear_name_for_start_in(
+            &r,
+            W4R01_NAME,
+            Some(W4R01_OWNER),
+            &ModuleClaim::bare(true),
+            &[r18_08_root()],
+        )
+        .await
+        .unwrap_err();
         assert!(err.contains("named volume vol1"), "{err}");
         assert!(w4r01_rms(&r).is_empty());
 
@@ -6617,7 +7101,15 @@ mod tests {
         let r = FakeRunner::new("podman");
         r.on("inspect", ok(&inspect_line("running", "{}")));
         r.on("inspect", fail("Error: cannot connect to Podman socket"));
-        assert!(clear_name_for_start_in(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(true), &[r18_08_root()]).await.is_err());
+        assert!(clear_name_for_start_in(
+            &r,
+            W4R01_NAME,
+            Some(W4R01_OWNER),
+            &ModuleClaim::bare(true),
+            &[r18_08_root()]
+        )
+        .await
+        .is_err());
         assert!(w4r01_rms(&r).is_empty());
     }
 
@@ -6629,11 +7121,27 @@ mod tests {
         let root = r18_08_root();
         let env = format!("VCT_DATA={}", root.join("data").display());
         let r = r18_08_runner(&r18_08_mounts(&[("bind", "/srv/elsewhere")], &[&env]));
-        clear_name_for_start_in(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(true), &[root.clone()]).await.unwrap();
+        clear_name_for_start_in(
+            &r,
+            W4R01_NAME,
+            Some(W4R01_OWNER),
+            &ModuleClaim::bare(true),
+            &[root.clone()],
+        )
+        .await
+        .unwrap();
         assert_eq!(w4r01_rms(&r).len(), 1);
 
         let r = r18_08_runner(&r18_08_mounts(&[("tmpfs", "")], &["PATH=/usr/bin"]));
-        clear_name_for_start_in(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(true), &[root]).await.unwrap();
+        clear_name_for_start_in(
+            &r,
+            W4R01_NAME,
+            Some(W4R01_OWNER),
+            &ModuleClaim::bare(true),
+            &[root],
+        )
+        .await
+        .unwrap();
         assert_eq!(w4r01_rms(&r).len(), 1);
     }
 
@@ -6642,8 +7150,21 @@ mod tests {
     #[tokio::test]
     async fn r18_08_evidence_is_not_read_for_a_labelled_container() {
         let r = w4r01_runner(Some(W4R01_OWNER));
-        clear_name_for_start_in(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(true), &[r18_08_root()]).await.unwrap();
-        assert_eq!(r.verbs().iter().filter(|v| *v == "inspect").count(), 1, "{:?}", r.calls.borrow());
+        clear_name_for_start_in(
+            &r,
+            W4R01_NAME,
+            Some(W4R01_OWNER),
+            &ModuleClaim::bare(true),
+            &[r18_08_root()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            r.verbs().iter().filter(|v| *v == "inspect").count(),
+            1,
+            "{:?}",
+            r.calls.borrow()
+        );
     }
 
     /// The path comparison: separator-agnostic, trailing-separator tolerant,
@@ -6655,11 +7176,20 @@ mod tests {
         assert!(path_is_under_root(&r, &root));
         assert!(path_is_under_root(&format!("{r}/data/x"), &root));
         assert!(path_is_under_root(&format!("{r}\\data"), &root));
-        assert!(!path_is_under_root(&format!("{r}2/data"), &root), "sibling prefix is not inside");
+        assert!(
+            !path_is_under_root(&format!("{r}2/data"), &root),
+            "sibling prefix is not inside"
+        );
         assert!(!path_is_under_root("/elsewhere", &root));
-        assert!(!path_is_under_root(".vct/data", Path::new(".vct")), "relative root proves nothing");
+        assert!(
+            !path_is_under_root(".vct/data", Path::new(".vct")),
+            "relative root proves nothing"
+        );
         if cfg!(windows) {
-            assert!(path_is_under_root("c:/users/U/.VCT/data", &root), "case-insensitive on Windows");
+            assert!(
+                path_is_under_root("c:/users/U/.VCT/data", &root),
+                "case-insensitive on Windows"
+            );
         }
     }
 
@@ -6678,20 +7208,35 @@ mod tests {
                 }
             })
             .collect();
-        format!("{}\t{}\n", serde_json::Value::Array(m), serde_json::json!(env))
+        format!(
+            "{}\t{}\n",
+            serde_json::Value::Array(m),
+            serde_json::json!(env)
+        )
     }
 
     fn r18f06_bind(source: &str, dest: &str) -> RecordedMount {
-        RecordedMount { volume: false, sources: vec![source.into()], destination: dest.into() }
+        RecordedMount {
+            volume: false,
+            sources: vec![source.into()],
+            destination: dest.into(),
+        }
     }
 
     fn r18f06_claim(recorded: Vec<RecordedMount>) -> ModuleClaim {
-        ModuleClaim { claimed: true, recorded_mounts: recorded }
+        ModuleClaim {
+            claimed: true,
+            recorded_mounts: recorded,
+        }
     }
 
     /// Run the start's name clear for an unlabelled, claimed container whose
     /// evidence read answers `evidence`; `Ok` iff it was replaced.
-    async fn r18f06_clear(evidence: &str, claim: &ModuleClaim, root: PathBuf) -> (Result<(), String>, usize) {
+    async fn r18f06_clear(
+        evidence: &str,
+        claim: &ModuleClaim,
+        root: PathBuf,
+    ) -> (Result<(), String>, usize) {
         let r = r18_08_runner(evidence);
         let out = clear_name_for_start_in(&r, W4R01_NAME, Some(W4R01_OWNER), claim, &[root]).await;
         let rms = w4r01_rms(&r).len();
@@ -6717,12 +7262,30 @@ mod tests {
     /// unrecorded named volume is still refused.
     #[tokio::test]
     async fn r18f06_named_volume_matching_the_recorded_mount_is_replaced() {
-        let claim = r18f06_claim(vec![RecordedMount { volume: true, sources: vec!["vct-rl-data".into()], destination: "/data".into() }]);
-        let (out, rms) = r18f06_clear(&r18f06_mounts(&[("volume", "vct-rl-data", "/data")], &[]), &claim, r18_08_root()).await;
+        let claim = r18f06_claim(vec![RecordedMount {
+            volume: true,
+            sources: vec!["vct-rl-data".into()],
+            destination: "/data".into(),
+        }]);
+        let (out, rms) = r18f06_clear(
+            &r18f06_mounts(&[("volume", "vct-rl-data", "/data")], &[]),
+            &claim,
+            r18_08_root(),
+        )
+        .await;
         assert!(out.is_ok(), "{out:?}");
         assert_eq!(rms, 1);
-        let other = r18f06_claim(vec![RecordedMount { volume: true, sources: vec!["vct-rl-data".into()], destination: "/cache".into() }]);
-        let (out, rms) = r18f06_clear(&r18f06_mounts(&[("volume", "someone-elses", "/data")], &[]), &other, r18_08_root()).await;
+        let other = r18f06_claim(vec![RecordedMount {
+            volume: true,
+            sources: vec!["vct-rl-data".into()],
+            destination: "/cache".into(),
+        }]);
+        let (out, rms) = r18f06_clear(
+            &r18f06_mounts(&[("volume", "someone-elses", "/data")], &[]),
+            &other,
+            r18_08_root(),
+        )
+        .await;
         assert!(out.unwrap_err().contains("named volume someone-elses"));
         assert_eq!(rms, 0);
     }
@@ -6732,18 +7295,29 @@ mod tests {
     /// Windows-shaped state root proves a `/mnt/c/…` source.
     #[tokio::test]
     async fn r18f06_vm_form_bind_sources_match_the_recorded_windows_path() {
-        let claim = r18f06_claim(vec![r18f06_bind(r"C:\Users\u\AppData\Roaming\vct-rl", "/data")]);
+        let claim = r18f06_claim(vec![r18f06_bind(
+            r"C:\Users\u\AppData\Roaming\vct-rl",
+            "/data",
+        )]);
         for src in [
             "/run/desktop/mnt/host/c/Users/u/AppData/Roaming/vct-rl",
             "/host_mnt/c/Users/u/AppData/Roaming/vct-rl",
             "/mnt/c/Users/u/AppData/Roaming/vct-rl/",
         ] {
-            let (out, rms) = r18f06_clear(&r18f06_mounts(&[("bind", src, "/data")], &[]), &claim, r18_08_root()).await;
+            let (out, rms) = r18f06_clear(
+                &r18f06_mounts(&[("bind", src, "/data")], &[]),
+                &claim,
+                r18_08_root(),
+            )
+            .await;
             assert!(out.is_ok(), "{src}: {out:?}");
             assert_eq!(rms, 1, "{src}");
         }
         let win_root = PathBuf::from(r"C:\Users\u\.vct");
-        let ev = r18f06_mounts(&[("bind", "/mnt/c/Users/u/.vct/modules/vct-rl/data", "/state")], &[]);
+        let ev = r18f06_mounts(
+            &[("bind", "/mnt/c/Users/u/.vct/modules/vct-rl/data", "/state")],
+            &[],
+        );
         let (out, rms) = r18f06_clear(&ev, &ModuleClaim::bare(true), win_root.clone()).await;
         assert!(out.is_ok(), "{out:?}");
         assert_eq!(rms, 1);
@@ -6764,21 +7338,42 @@ mod tests {
         let ev = r18f06_mounts(&[("bind", "/home/other/vct-rl-data", "/data")], &[&env]);
         let (out, rms) = r18f06_clear(&ev, &claim, root.clone()).await;
         let err = out.unwrap_err();
-        assert!(err.contains("/home/other/vct-rl-data") && err.contains("/home/u/vct-rl-data"), "{err}");
+        assert!(
+            err.contains("/home/other/vct-rl-data") && err.contains("/home/u/vct-rl-data"),
+            "{err}"
+        );
         assert!(err.contains(&format!("podman rm -f {W4R01_NAME}")), "{err}");
         assert_eq!(rms, 0);
 
-        let vol = r18f06_claim(vec![RecordedMount { volume: true, sources: vec!["vct-rl-data".into()], destination: "/data".into() }]);
-        let (out, rms) = r18f06_clear(&r18f06_mounts(&[("volume", "other-rl-data", "/data")], &[]), &vol, root.clone()).await;
+        let vol = r18f06_claim(vec![RecordedMount {
+            volume: true,
+            sources: vec!["vct-rl-data".into()],
+            destination: "/data".into(),
+        }]);
+        let (out, rms) = r18f06_clear(
+            &r18f06_mounts(&[("volume", "other-rl-data", "/data")], &[]),
+            &vol,
+            root.clone(),
+        )
+        .await;
         assert!(out.is_err());
         assert_eq!(rms, 0);
 
-        let win = r18f06_claim(vec![r18f06_bind(r"C:\Users\u\AppData\Roaming\vct-rl", "/data")]);
-        let ev = r18f06_mounts(&[("bind", "/mnt/c/users/u/appdata/roaming/vct-rl", "/data")], &[]);
-        assert!(matches!(
-            classify_pre_label_evidence(&ev, &[root], &win.recorded_mounts),
-            PreLabelEvidence::Contradicts { .. }
-        ), "an uncertain (case-only) match refuses");
+        let win = r18f06_claim(vec![r18f06_bind(
+            r"C:\Users\u\AppData\Roaming\vct-rl",
+            "/data",
+        )]);
+        let ev = r18f06_mounts(
+            &[("bind", "/mnt/c/users/u/appdata/roaming/vct-rl", "/data")],
+            &[],
+        );
+        assert!(
+            matches!(
+                classify_pre_label_evidence(&ev, &[root], &win.recorded_mounts),
+                PreLabelEvidence::Contradicts { .. }
+            ),
+            "an uncertain (case-only) match refuses"
+        );
     }
 
     // ─── v0.2.102 NB-R3: anonymous-volume-only legacy module containers ───
@@ -6803,7 +7398,11 @@ mod tests {
                 }
             })
             .collect();
-        format!("{}\t{}\n", serde_json::Value::Array(m), serde_json::json!(["PATH=/usr/bin"]))
+        format!(
+            "{}\t{}\n",
+            serde_json::Value::Array(m),
+            serde_json::json!(["PATH=/usr/bin"])
+        )
     }
 
     #[test]
@@ -6819,7 +7418,10 @@ mod tests {
     /// without `-v`, so the volume survives.
     #[tokio::test]
     async fn nb_r3_anonymous_volume_at_the_declared_data_path_is_accepted() {
-        let claim = r18f06_claim(vec![r18f06_bind("/home/u/.vct/modules/vct-rl/data", "/data")]);
+        let claim = r18f06_claim(vec![r18f06_bind(
+            "/home/u/.vct/modules/vct-rl/data",
+            "/data",
+        )]);
         for runtime in ["docker", "podman"] {
             let ev = nb_r3_anon_mounts(runtime, &[(NB_R3_ANON, "/data/")]);
             assert!(
@@ -6839,30 +7441,45 @@ mod tests {
     /// — all still refused, nothing removed.
     #[tokio::test]
     async fn nb_r3_anonymous_volumes_that_match_nothing_are_still_refused() {
-        let claim = r18f06_claim(vec![r18f06_bind("/home/u/.vct/modules/vct-rl/data", "/data")]);
+        let claim = r18f06_claim(vec![r18f06_bind(
+            "/home/u/.vct/modules/vct-rl/data",
+            "/data",
+        )]);
         for runtime in ["docker", "podman"] {
             let cases = [
                 nb_r3_anon_mounts(runtime, &[(NB_R3_ANON, "/cache")]),
                 nb_r3_anon_mounts(runtime, &[(NB_R3_ANON, "/data"), (NB_R3_ANON2, "/cache")]),
             ];
             for ev in &cases {
-                let verdict = classify_pre_label_evidence(ev, &[r18_08_root()], &claim.recorded_mounts);
-                assert!(matches!(verdict, PreLabelEvidence::Foreign { .. }), "{runtime}: {verdict:?}");
+                let verdict =
+                    classify_pre_label_evidence(ev, &[r18_08_root()], &claim.recorded_mounts);
+                assert!(
+                    matches!(verdict, PreLabelEvidence::Foreign { .. }),
+                    "{runtime}: {verdict:?}"
+                );
                 let (out, rms) = r18f06_clear(ev, &claim, r18_08_root()).await;
                 assert!(out.is_err(), "{runtime}");
                 assert_eq!(rms, 0, "{runtime}");
             }
             let ev = nb_r3_anon_mounts(runtime, &[(NB_R3_ANON, "/data")]);
             let (out, rms) = r18f06_clear(&ev, &ModuleClaim::bare(true), r18_08_root()).await;
-            assert!(out.is_err(), "{runtime}: no declared data path, no evidence");
+            assert!(
+                out.is_err(),
+                "{runtime}: no declared data path, no evidence"
+            );
             assert_eq!(rms, 0, "{runtime}");
         }
         // Beside an unrecorded bind outside the state root: still refused.
         let mut m: serde_json::Value = serde_json::from_str(
-            nb_r3_anon_mounts("docker", &[(NB_R3_ANON, "/data")]).split('\t').next().unwrap(),
+            nb_r3_anon_mounts("docker", &[(NB_R3_ANON, "/data")])
+                .split('\t')
+                .next()
+                .unwrap(),
         )
         .unwrap();
-        m.as_array_mut().unwrap().push(serde_json::json!({"Type": "bind", "Source": "/srv/other", "Destination": "/x"}));
+        m.as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"Type": "bind", "Source": "/srv/other", "Destination": "/x"}));
         let ev = format!("{}\t[]\n", m);
         assert!(matches!(
             classify_pre_label_evidence(&ev, &[r18_08_root()], &claim.recorded_mounts),
@@ -6883,7 +7500,15 @@ mod tests {
         let r = FakeRunner::new("podman");
         r.on("inspect", ok(&inspect_line("running", "{}")));
         r.on("inspect", fail("Error: cannot connect to Podman socket"));
-        assert!(clear_name_for_start_in(&r, W4R01_NAME, Some(W4R01_OWNER), &claim, &[r18_08_root()]).await.is_err());
+        assert!(clear_name_for_start_in(
+            &r,
+            W4R01_NAME,
+            Some(W4R01_OWNER),
+            &claim,
+            &[r18_08_root()]
+        )
+        .await
+        .is_err());
         assert!(w4r01_rms(&r).is_empty());
     }
 
@@ -6893,24 +7518,52 @@ mod tests {
     fn r18f06_recorded_mounts_follow_the_manifest_volumes() {
         let mut m = make_manifest(false, false);
         m.runtime.volumes = vec![
-            VolumeMount { host: "{HOME}/rl/{project_slug}".into(), container: "/data".into(), mode: Some("rw".into()) },
-            VolumeMount { host: "vct-rl-cache".into(), container: "/cache".into(), mode: None },
+            VolumeMount {
+                host: "{HOME}/rl/{project_slug}".into(),
+                container: "/data".into(),
+                mode: Some("rw".into()),
+            },
+            VolumeMount {
+                host: "vct-rl-cache".into(),
+                container: "/cache".into(),
+                mode: None,
+            },
         ];
         let mut ctx = PlaceholderCtx::new(&m.id);
         ctx.home = PathBuf::from("/nonexistent-r18f06/u");
         let rec = recorded_mounts(&m, &ctx, "proj", 11533);
         assert_eq!(rec.len(), 2);
-        assert_eq!((rec[0].volume, rec[0].sources[0].as_str(), rec[0].destination.as_str()), (false, "/nonexistent-r18f06/u/rl/proj", "/data"));
-        assert_eq!((rec[1].volume, rec[1].sources[0].as_str(), rec[1].destination.as_str()), (true, "vct-rl-cache", "/cache"));
+        assert_eq!(
+            (
+                rec[0].volume,
+                rec[0].sources[0].as_str(),
+                rec[0].destination.as_str()
+            ),
+            (false, "/nonexistent-r18f06/u/rl/proj", "/data")
+        );
+        assert_eq!(
+            (
+                rec[1].volume,
+                rec[1].sources[0].as_str(),
+                rec[1].destination.as_str()
+            ),
+            (true, "vct-rl-cache", "/cache")
+        );
         let args = build_volume_arg(&m.runtime.volumes[0], &ctx, &rl_placeholders(11533, "proj"));
-        assert_eq!(args, "/nonexistent-r18f06/u/rl/proj:/data:rw", "same resolution as the -v arg");
+        assert_eq!(
+            args, "/nonexistent-r18f06/u/rl/proj:/data:rw",
+            "same resolution as the -v arg"
+        );
     }
 
     /// Parity with `vco_lib/data_identity.py::_bind_identity`: the prefix
     /// table is parsed from that file, and the documented cases fold alike.
     #[test]
     fn r18f06_bind_identity_matches_the_python_rules() {
-        assert_eq!(drive_mount_prefixes(), ["/run/desktop/mnt/host/", "/host_mnt/", "/mnt/"]);
+        assert_eq!(
+            drive_mount_prefixes(),
+            ["/run/desktop/mnt/host/", "/host_mnt/", "/mnt/"]
+        );
         for (input, want) in [
             (r"C:\Users\u\x\", "c:/Users/u/x"),
             ("c:/Users/u/x", "c:/Users/u/x"),
@@ -6931,22 +7584,39 @@ mod tests {
     #[tokio::test]
     async fn w4r01_start_refuses_and_never_removes_another_installs_container() {
         let r = w4r01_runner(Some("other-install-id"));
-        let err = clear_name_for_start(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(true)).await.unwrap_err();
-        assert!(err.contains("other-install-id") && err.contains(W4R01_NAME), "{err}");
-        assert!(w4r01_rms(&r).is_empty(), "no rm may be issued: {:?}", r.calls.borrow());
+        let err = clear_name_for_start(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(true))
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("other-install-id") && err.contains(W4R01_NAME),
+            "{err}"
+        );
+        assert!(
+            w4r01_rms(&r).is_empty(),
+            "no rm may be issued: {:?}",
+            r.calls.borrow()
+        );
     }
 
     /// LEAVE-ALONE: unlabelled and unclaimed refuses; unreadable refuses.
     #[tokio::test]
     async fn w4r01_start_refuses_unclaimed_unlabelled_and_unreadable() {
         let r = w4r01_runner(None);
-        assert!(clear_name_for_start(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(false)).await.is_err());
+        assert!(
+            clear_name_for_start(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(false))
+                .await
+                .is_err()
+        );
         assert!(w4r01_rms(&r).is_empty());
 
         use crate::services::container_ownership::fake::{fail, FakeRunner};
         let r = FakeRunner::new("podman");
         r.on("inspect", fail("Error: cannot connect to Podman socket"));
-        assert!(clear_name_for_start(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(true)).await.is_err());
+        assert!(
+            clear_name_for_start(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(true))
+                .await
+                .is_err()
+        );
         assert!(w4r01_rms(&r).is_empty());
     }
 
@@ -6955,21 +7625,35 @@ mod tests {
     async fn w4r01_start_with_no_container_proceeds_without_rm() {
         use crate::services::container_ownership::fake::{fail, ok, FakeRunner};
         let r = FakeRunner::new("podman");
-        r.on("inspect", fail("Error: no such container vct-rl-reranker-proj"));
+        r.on(
+            "inspect",
+            fail("Error: no such container vct-rl-reranker-proj"),
+        );
         r.on("ps", ok("[]"));
-        clear_name_for_start(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(true)).await.unwrap();
+        clear_name_for_start(&r, W4R01_NAME, Some(W4R01_OWNER), &ModuleClaim::bare(true))
+            .await
+            .unwrap();
         assert!(w4r01_rms(&r).is_empty());
     }
 
     /// With no owner id a labelled container cannot be proven ours.
     #[test]
     fn w4r01_no_owner_id_refuses_a_labelled_container() {
-        use crate::services::container_ownership::{ContainerState, Identity, Labels, LAUNCHER_LABEL};
+        use crate::services::container_ownership::{
+            ContainerState, Identity, Labels, LAUNCHER_LABEL,
+        };
         let mut labels = Labels::new();
         labels.insert(LAUNCHER_LABEL.into(), W4R01_OWNER.into());
         let id = Identity::with_labels(ContainerState::Running, labels);
         assert!(matches!(
-            pre_start_removal_decision(W4R01_NAME, &id, None, true, &PreLabelEvidence::NotRead, "podman"),
+            pre_start_removal_decision(
+                W4R01_NAME,
+                &id,
+                None,
+                true,
+                &PreLabelEvidence::NotRead,
+                "podman"
+            ),
             PreStartRemoval::Refuse(_)
         ));
     }
@@ -6978,9 +7662,15 @@ mod tests {
     #[test]
     fn v02100_no_owner_id_reaps_nothing() {
         let mut s = snap("vct-rl-reranker", "img:1", "python");
-        s.labels.insert(crate::services::container_ownership::LAUNCHER_LABEL.into(), "x".into());
+        s.labels.insert(
+            crate::services::container_ownership::LAUNCHER_LABEL.into(),
+            "x".into(),
+        );
         let d = reap_decision(&s, &claimed_set(&[]), |_| None, None);
-        assert!(matches!(d, ReapDecision::LeaveOtherInstall(ReaperVerdict::Orphan, _)), "{d:?}");
+        assert!(
+            matches!(d, ReapDecision::LeaveOtherInstall(ReaperVerdict::Orphan, _)),
+            "{d:?}"
+        );
     }
 
     #[test]
@@ -6997,13 +7687,18 @@ mod tests {
     fn v02100_run_args_carry_the_launcher_label_when_the_root_resolves() {
         let manifest = make_manifest(true, true);
         let ctx = PlaceholderCtx::new(&manifest.id);
-        let args = build_podman_run_args_global(&manifest, &ctx, 11450, "c", "img:1", "podman", None, &[]).unwrap();
+        let args =
+            build_podman_run_args_global(&manifest, &ctx, 11450, "c", "img:1", "podman", None, &[])
+                .unwrap();
         let want = crate::services::container_ownership::launcher_label_args();
         if want.is_empty() {
             eprintln!("skipping: no install root resolves from this test binary");
             return;
         }
-        let at = args.iter().position(|a| a == "--label").expect("--label present");
+        let at = args
+            .iter()
+            .position(|a| a == "--label")
+            .expect("--label present");
         assert_eq!(args[at..at + 2].to_vec(), want);
     }
 
@@ -7026,7 +7721,10 @@ mod tests {
             .map(|d| format!("{}/vct-rl-reranker/_bundled/{}:/data/{}:Z", data, d, d))
             .collect();
         let mounts = |args: &[String]| -> Vec<String> {
-            args.windows(2).filter(|w| w[0] == "-v").map(|w| w[1].clone()).collect()
+            args.windows(2)
+                .filter(|w| w[0] == "-v")
+                .map(|w| w[1].clone())
+                .collect()
         };
 
         // podman >= 4.3 (the version injected — the live probe would make
@@ -7034,21 +7732,38 @@ mod tests {
         // image user, in BOTH builders.
         let project = make_project();
         {
-            let _v = crate::services::host_user_mapping::with_podman_version_for_thread(Some((4, 9)));
+            let _v =
+                crate::services::host_user_mapping::with_podman_version_for_thread(Some((4, 9)));
             let podman = build_podman_run_args_global(
-                &manifest, &ctx, 11450, "vct-rl-reranker", "localhost/vco-rl-reranker:0.3.1-cpu",
-                "podman", None, &[],
+                &manifest,
+                &ctx,
+                11450,
+                "vct-rl-reranker",
+                "localhost/vco-rl-reranker:0.3.1-cpu",
+                "podman",
+                None,
+                &[],
             )
             .unwrap();
             assert_eq!(mounts(&podman), want_mounts);
-            assert!(podman.iter().any(|a| a == "--userns=keep-id:uid=1000,gid=1000"), "{podman:?}");
+            assert!(
+                podman
+                    .iter()
+                    .any(|a| a == "--userns=keep-id:uid=1000,gid=1000"),
+                "{podman:?}"
+            );
 
             // The per-project builder (same manifest fields) carries them too.
-            let per =
-                build_podman_run_args(&manifest, &ctx, &project, 11533, "c", "img:1", "podman", None)
-                    .unwrap();
+            let per = build_podman_run_args(
+                &manifest, &ctx, &project, 11533, "c", "img:1", "podman", None,
+            )
+            .unwrap();
             assert_eq!(mounts(&per), want_mounts);
-            assert!(per.iter().any(|a| a == "--userns=keep-id:uid=1000,gid=1000"), "{per:?}");
+            assert!(
+                per.iter()
+                    .any(|a| a == "--userns=keep-id:uid=1000,gid=1000"),
+                "{per:?}"
+            );
         }
 
         // Review W5 M2: podman < 4.3 (Ubuntu 22.04's 3.4) and an unreadable
@@ -7057,19 +7772,35 @@ mod tests {
         for version in [Some((3, 4)), None] {
             let _v = crate::services::host_user_mapping::with_podman_version_for_thread(version);
             let global = build_podman_run_args_global(
-                &manifest, &ctx, 11450, "vct-rl-reranker", "localhost/vco-rl-reranker:0.3.1-cpu",
-                "podman", None, &[],
+                &manifest,
+                &ctx,
+                11450,
+                "vct-rl-reranker",
+                "localhost/vco-rl-reranker:0.3.1-cpu",
+                "podman",
+                None,
+                &[],
             )
             .unwrap();
-            let per =
-                build_podman_run_args(&manifest, &ctx, &project, 11533, "c", "img:1", "podman", None)
-                    .unwrap();
+            let per = build_podman_run_args(
+                &manifest, &ctx, &project, 11533, "c", "img:1", "podman", None,
+            )
+            .unwrap();
             for args in [&global, &per] {
                 assert_eq!(mounts(args), want_mounts);
-                assert!(!args.iter().any(|a| a.starts_with("--userns=keep-id:")), "{version:?} {args:?}");
-                assert!(args.iter().any(|a| a == "--userns=keep-id"), "{version:?} {args:?}");
+                assert!(
+                    !args.iter().any(|a| a.starts_with("--userns=keep-id:")),
+                    "{version:?} {args:?}"
+                );
+                assert!(
+                    args.iter().any(|a| a == "--userns=keep-id"),
+                    "{version:?} {args:?}"
+                );
                 #[cfg(unix)]
-                assert!(args.windows(2).any(|w| w[0] == "--user"), "{version:?} {args:?}");
+                assert!(
+                    args.windows(2).any(|w| w[0] == "--user"),
+                    "{version:?} {args:?}"
+                );
             }
         }
     }
@@ -7121,7 +7852,11 @@ pub(crate) mod parity_fixture {
                         .and_then(|v| v.get(rt))
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
-                    if under { "running".to_string() } else { "none".to_string() }
+                    if under {
+                        "running".to_string()
+                    } else {
+                        "none".to_string()
+                    }
                 });
             let unlistable = in_list("vco_data_unlistable");
             let listing = |out: &str| {
@@ -7136,7 +7871,11 @@ pub(crate) mod parity_fixture {
             } else {
                 "someone_elses_ollama"
             };
-            let ps_r = if kind == "running" { "vco_weaviate" } else { "" };
+            let ps_r = if kind == "running" {
+                "vco_weaviate"
+            } else {
+                ""
+            };
             let vols = if kind != "none" {
                 "vco_weaviate_data"
             } else {

@@ -195,8 +195,8 @@ pub fn restrict_file_to_owner_windows(path: &Path) {
 /// that write the file with an editor (debugging) tend to leave a
 /// trailing `\n`; trimming makes the round-trip robust.
 pub fn read_token_file(path: &Path) -> Result<String, String> {
-    let raw = std::fs::read_to_string(path)
-        .map_err(|e| format!("read {}: {}", path.display(), e))?;
+    let raw =
+        std::fs::read_to_string(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
     Ok(raw.trim().to_string())
 }
 
@@ -295,9 +295,13 @@ mod tests {
     fn read_nonempty_token_file_refuses_missing_and_empty() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hub.token");
-        assert!(read_nonempty_token_file(&path).unwrap_err().starts_with("read "));
+        assert!(read_nonempty_token_file(&path)
+            .unwrap_err()
+            .starts_with("read "));
         std::fs::write(&path, " \n").unwrap();
-        assert!(read_nonempty_token_file(&path).unwrap_err().ends_with("is empty"));
+        assert!(read_nonempty_token_file(&path)
+            .unwrap_err()
+            .ends_with("is empty"));
         std::fs::write(&path, "tok\n").unwrap();
         assert_eq!(read_nonempty_token_file(&path).unwrap(), "tok");
     }

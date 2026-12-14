@@ -194,16 +194,12 @@ pub async fn reanalyze_code_graph(
     // exactly like every other spawn surface — passing `project.name` raw
     // stamped display-name rows (spaced names → duplicate UUIDs vs the
     // hook/resync identity). See codegraph.rs::resolve_codegraph_identity.
-    let identity = crate::commands::codegraph::resolve_codegraph_identity(
-        &db, &project_id, &project.name,
-    );
+    let identity =
+        crate::commands::codegraph::resolve_codegraph_identity(&db, &project_id, &project.name);
     // v0.2.111 H4: the project's `.claude` choice, explicit (the ONE helper).
-    let dot_flag =
-        crate::commands::codegraph_settings::index_dot_claude_arg(&db, &project_id);
-    let report = run_reanalysis_with_stream(
-        &identity, &folder, lang_arg.as_deref(), dot_flag, &app,
-    )
-    .await?;
+    let dot_flag = crate::commands::codegraph_settings::index_dot_claude_arg(&db, &project_id);
+    let report =
+        run_reanalysis_with_stream(&identity, &folder, lang_arg.as_deref(), dot_flag, &app).await?;
 
     // Audit log so Settings → Audit shows when Re-analyze was clicked.
     // Soft-fail: don't block the success return on a DB hiccup.
@@ -295,11 +291,10 @@ async fn run_reanalysis_with_stream(
             .to_string()
     })?;
 
-    let mut cmd = build_reanalysis_command(&python, &script, folder, project_name, language, dot_flag);
+    let mut cmd =
+        build_reanalysis_command(&python, &script, folder, project_name, language, dot_flag);
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("spawn analyzer: {}", e))?;
+    let mut child = cmd.spawn().map_err(|e| format!("spawn analyzer: {}", e))?;
 
     let stdout = child
         .stdout
@@ -383,7 +378,11 @@ fn analyzer_failure_message(status: &std::process::ExitStatus, stderr_text: &str
     // (v0.2.100 WP-05 / I-06).
     format!(
         "analyzer {}{}",
-        vct_launcher_core::process::failure_evidence(status, stderr_text, vct_launcher_core::process::StderrKeep::Whole),
+        vct_launcher_core::process::failure_evidence(
+            status,
+            stderr_text,
+            vct_launcher_core::process::StderrKeep::Whole
+        ),
         hint
     )
 }
@@ -420,10 +419,7 @@ fn handle_stdout_line(
     }
 
     if obj.contains_key("progress") {
-        let progress = obj
-            .get("progress")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
+        let progress = obj.get("progress").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let message = obj
             .get("message")
             .and_then(|v| v.as_str())
@@ -476,10 +472,7 @@ mod tests {
             return (None, None);
         }
         if obj.contains_key("progress") {
-            let progress = obj
-                .get("progress")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
+            let progress = obj.get("progress").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let message = obj
                 .get("message")
                 .and_then(|v| v.as_str())
@@ -609,7 +602,10 @@ mod tests {
         })
         .to_string();
         let (report, prog) = parse_one_line(&line);
-        assert!(prog.is_none(), "progress should not be emitted when final=true");
+        assert!(
+            prog.is_none(),
+            "progress should not be emitted when final=true"
+        );
         let r = report.expect("final report parsed");
         assert_eq!(r.language, "go");
     }
@@ -663,7 +659,12 @@ mod tests {
         let script = std::path::Path::new("/x/.claude/scripts/analyze_code_graph.py");
         let folder = std::path::Path::new("/repo");
         let cmd = build_reanalysis_command(
-            python, script, folder, "Acme", Some("rust"), Some("--index-dot-claude"),
+            python,
+            script,
+            folder,
+            "Acme",
+            Some("rust"),
+            Some("--index-dot-claude"),
         );
         let std_cmd = cmd.as_std();
         assert_eq!(
@@ -678,10 +679,18 @@ mod tests {
         assert_eq!(args[1], "vco_lib.codegraph_walk");
         assert_eq!(args[2], script.to_string_lossy());
         for expected in [
-            "--project", "Acme", "--prune-stale", "--json-progress", "--language", "rust",
+            "--project",
+            "Acme",
+            "--prune-stale",
+            "--json-progress",
+            "--language",
+            "rust",
             "--index-dot-claude",
         ] {
-            assert!(args.iter().any(|a| a == expected), "missing {expected} in {args:?}");
+            assert!(
+                args.iter().any(|a| a == expected),
+                "missing {expected} in {args:?}"
+            );
         }
         // The repo positional follows the script (the analyzer's argv shape).
         assert_eq!(args[3], "/repo");
@@ -718,10 +727,7 @@ mod tests {
         assert!(msg.contains("already running"), "{msg}");
         assert!(!msg.contains("analyzer exit"), "{msg}");
         // Other exits keep the failure shape.
-        let failure = analyzer_failure_message(
-            &std::process::ExitStatus::from_raw(3 << 8),
-            "",
-        );
+        let failure = analyzer_failure_message(&std::process::ExitStatus::from_raw(3 << 8), "");
         assert!(failure.contains("no files indexed"), "{failure}");
     }
 
@@ -753,9 +759,8 @@ mod tests {
         };
         let drain_fut = async { String::new() };
 
-        let fut = vct_launcher_core::process::await_child_no_deadline(
-            read_fut, drain_fut, wait_fut,
-        );
+        let fut =
+            vct_launcher_core::process::await_child_no_deadline(read_fut, drain_fut, wait_fut);
         let mut fut = std::pin::pin!(fut);
 
         // Pending before anything fires...
@@ -800,25 +805,21 @@ mod tests {
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
 
-        let mut child = cmd
-            .spawn()
-            .expect("spawn fake analyzer");
+        let mut child = cmd.spawn().expect("spawn fake analyzer");
         let stdout = child.stdout.take().expect("stdout pipe");
         let stderr = child.stderr.take();
 
         let mut reader = BufReader::new(stdout).lines();
-        let read_fut = async {
-            while let Ok(Some(_line)) = reader.next_line().await {}
-        };
+        let read_fut = async { while let Ok(Some(_line)) = reader.next_line().await {} };
         let stderr_drain = async {
             match stderr {
                 Some(stream) => {
-                vct_launcher_core::process::drain_child_stderr_capped(
-                    stream,
-                    vct_launcher_core::process::STDERR_EVIDENCE_BYTES,
-                )
-                .await
-            }
+                    vct_launcher_core::process::drain_child_stderr_capped(
+                        stream,
+                        vct_launcher_core::process::STDERR_EVIDENCE_BYTES,
+                    )
+                    .await
+                }
                 None => String::new(),
             }
         };
@@ -839,7 +840,10 @@ mod tests {
 
         assert!(status.success());
         // Evidence tail is capped at STDERR_EVIDENCE_BYTES despite >2 MiB.
-        assert_eq!(tail.len(), vct_launcher_core::process::STDERR_EVIDENCE_BYTES);
+        assert_eq!(
+            tail.len(),
+            vct_launcher_core::process::STDERR_EVIDENCE_BYTES
+        );
         assert!(tail.chars().all(|c| c == 'E' || c == '\n'));
     }
 }

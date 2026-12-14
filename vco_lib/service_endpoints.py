@@ -1150,7 +1150,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_cand.set_defaults(handler=reconcile_verb("candidates"))
 
     p_adopt = sub.add_parser("adopt", help="point VCO at a running Weaviate")
-    p_adopt.add_argument("--service", required=True, choices=("weaviate",))
+    p_adopt.add_argument("--service", required=True, choices=("weaviate", "local_models", "ollama"),
+                         type=current_service_name)
     which = p_adopt.add_mutually_exclusive_group(required=True)
     which.add_argument("--container", help="a container VCO then starts/stops by name, never recreates")
     which.add_argument("--url", help="a URL (a native process or another host)")
@@ -1190,7 +1191,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_move.set_defaults(handler=reconcile_verb("move"))
 
     p_hand = sub.add_parser("hand-to-vco", help="let VCO's compose manage an adopted Weaviate container (same data mount)")
-    p_hand.add_argument("--service", required=True, choices=("weaviate",))
+    p_hand.add_argument("--service", required=True, choices=("weaviate", "local_models", "ollama"),
+                         type=current_service_name)
     db_arg(p_hand)
     root_arg(p_hand)
     p_hand.set_defaults(handler=reconcile_verb("hand-to-vco"))

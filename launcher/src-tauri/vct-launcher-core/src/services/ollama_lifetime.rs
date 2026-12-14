@@ -47,7 +47,9 @@ pub struct LifetimeTable {
 }
 
 fn parse_table(text: &str) -> Result<LifetimeTable, String> {
-    let doc: toml::Table = text.parse().map_err(|e| format!("local_model_lifetime.toml: {e}"))?;
+    let doc: toml::Table = text
+        .parse()
+        .map_err(|e| format!("local_model_lifetime.toml: {e}"))?;
     let get = |key: &str| -> Result<u64, String> {
         let raw = doc
             .get(key)
@@ -96,18 +98,19 @@ pub fn parse_duration_secs(raw: &str) -> Result<u64, String> {
             'h' => 3600,
             'm' => 60,
             's' => 1,
-            _ => {
-                return Err(format!(
-                    "'{raw}' is not a duration (use whole hours/minutes/seconds, e.g. 10m, 90s, 1m30s)"
-                ))
-            }
+            _ => return Err(format!(
+                "'{raw}' is not a duration (use whole hours/minutes/seconds, e.g. 10m, 90s, 1m30s)"
+            )),
         };
         if digits.is_empty() {
             return Err(format!("'{raw}': a unit without a number"));
         }
         let n: u64 = digits.parse().map_err(|e| format!("'{raw}': {e}"))?;
         total = total
-            .checked_add(n.checked_mul(mult).ok_or_else(|| format!("'{raw}' is too long"))?)
+            .checked_add(
+                n.checked_mul(mult)
+                    .ok_or_else(|| format!("'{raw}' is too long"))?,
+            )
             .ok_or_else(|| format!("'{raw}' is too long"))?;
         digits.clear();
         saw_unit = true;
@@ -186,10 +189,22 @@ pub struct IdleSetting {
 pub fn resolve_idle(stored: Option<String>) -> IdleSetting {
     let default = table().default_idle_secs;
     match stored.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        None => IdleSetting { secs: Some(default), stored, stored_invalid: false },
+        None => IdleSetting {
+            secs: Some(default),
+            stored,
+            stored_invalid: false,
+        },
         Some(v) => match validate_idle(v) {
-            Ok((_, secs)) => IdleSetting { secs, stored, stored_invalid: false },
-            Err(_) => IdleSetting { secs: Some(default), stored, stored_invalid: true },
+            Ok((_, secs)) => IdleSetting {
+                secs,
+                stored,
+                stored_invalid: false,
+            },
+            Err(_) => IdleSetting {
+                secs: Some(default),
+                stored,
+                stored_invalid: true,
+            },
         },
     }
 }
@@ -207,7 +222,11 @@ mod tests {
     #[test]
     fn the_shipped_table_parses_and_is_consistent() {
         let t = table();
-        assert_eq!(t.default_idle_secs, 10 * 60, "unset must equal the pre-v0.2.106 10m");
+        assert_eq!(
+            t.default_idle_secs,
+            10 * 60,
+            "unset must equal the pre-v0.2.106 10m"
+        );
         assert_eq!(t.max_idle_secs, 30 * 60);
     }
 
@@ -263,16 +282,26 @@ mod tests {
     fn validate_accepts_never_and_caps_a_duration_at_max_idle() {
         assert!(validate_idle("600").unwrap().0 == "10m");
         assert!(validate_idle("30m").is_ok());
-        assert!(validate_idle(" never ").is_ok(), "never is a valid idle time");
+        assert!(
+            validate_idle(" never ").is_ok(),
+            "never is a valid idle time"
+        );
         assert!(validate_idle("31m").is_err());
         let err = validate_idle("31m").unwrap_err();
-        assert!(err.contains("Never") && err.contains("Keep loaded"), "{err}");
+        assert!(
+            err.contains("Never") && err.contains("Keep loaded"),
+            "{err}"
+        );
         assert!(validate_idle("-1").is_err());
     }
 
     #[test]
     fn validate_normalises_and_stores_never_as_never() {
-        assert_eq!(validate_idle(" never ").unwrap(), (NEVER.to_string(), None), "stored as never");
+        assert_eq!(
+            validate_idle(" never ").unwrap(),
+            (NEVER.to_string(), None),
+            "stored as never"
+        );
         assert_eq!(validate_idle("30m").unwrap().1, Some(1800));
     }
 
@@ -292,7 +321,10 @@ mod tests {
     #[test]
     fn never_is_a_valid_stored_idle_time() {
         let st = resolve_idle(Some(NEVER.into()));
-        assert!(!st.stored_invalid, "never must not fall back to the default");
+        assert!(
+            !st.stored_invalid,
+            "never must not fall back to the default"
+        );
         assert!(st.secs.is_none());
         assert_eq!(format_idle(st.secs), NEVER);
     }

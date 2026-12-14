@@ -287,7 +287,8 @@ mod tests {
         let h = with_override("test-host-id-vct-v0.2.49", machine_id_hash);
         assert_eq!(h.len(), 64, "hash must be 64 chars, got: {}", h.len());
         assert!(
-            h.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            h.chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
             "hash must be all-lowercase hex, got: {:?}",
             h
         );
@@ -318,7 +319,10 @@ mod tests {
             hex::encode(h.finalize())
         };
         let real = with_override("", machine_id_hash);
-        assert_ne!(real, empty_sha, "empty override must not collide with sha256(\"\")");
+        assert_ne!(
+            real, empty_sha,
+            "empty override must not collide with sha256(\"\")"
+        );
     }
 
     /// On a real CI host (no override), the function still returns a
@@ -337,6 +341,8 @@ mod tests {
             None => std::env::remove_var(MACHINE_ID_OVERRIDE_ENV),
         }
         assert_eq!(h.len(), 64);
-        assert!(h.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(h
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }
 }

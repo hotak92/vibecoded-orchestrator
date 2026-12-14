@@ -110,7 +110,12 @@ pub(crate) fn parse_args(rest: &[String]) -> Result<Parsed, String> {
     let query = query
         .filter(|q| !q.trim().is_empty())
         .ok_or_else(|| USAGE.to_string())?;
-    Ok(Parsed::Run(RemoveProjectArgs { query, opts, yes, preview }))
+    Ok(Parsed::Run(RemoveProjectArgs {
+        query,
+        opts,
+        yes,
+        preview,
+    }))
 }
 
 /// Pick the ONE project `query` names: an exact id, else an exact slug, else
@@ -129,7 +134,12 @@ pub(crate) fn resolve_target(rows: &[ProjectRow], query: &str) -> Result<Project
             let by_name: Vec<&ProjectRow> = rows.iter().filter(|r| r.name == query).collect();
             match by_name.as_slice() {
                 [one] => (*one).clone(),
-                [] => return Err(format!("no registered project is called or has the id {:?}", query)),
+                [] => {
+                    return Err(format!(
+                        "no registered project is called or has the id {:?}",
+                        query
+                    ))
+                }
                 many => {
                     return Err(format!(
                         "{} projects are called {:?}; name one by its id or slug: {}",
@@ -168,7 +178,10 @@ pub(crate) fn failure(name: &str, msg: &str) -> (i32, String) {
             ),
         )
     } else {
-        (EXIT_FAILED, format!("[vct] the removal of {:?} failed: {}", name, msg))
+        (
+            EXIT_FAILED,
+            format!("[vct] the removal of {:?} failed: {}", name, msg),
+        )
     }
 }
 
@@ -212,10 +225,12 @@ mod win_console {
             GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
         };
         unsafe {
-            [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].iter().all(|which| {
-                let h = GetStdHandle(*which);
-                h.is_null() || h == INVALID_HANDLE_VALUE
-            })
+            [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
+                .iter()
+                .all(|which| {
+                    let h = GetStdHandle(*which);
+                    h.is_null() || h == INVALID_HANDLE_VALUE
+                })
         }
     }
 
@@ -321,12 +336,18 @@ pub(crate) fn run(rest: &[String]) -> i32 {
         return match tauri::async_runtime::block_on(removal_preview(&db, &row.id, &args.opts)) {
             Ok(p) => {
                 // [vct-print-contract] CLI output — see handle_cli_args() in lib.rs.
-                println!("{}", serde_json::to_string_pretty(&p).unwrap_or_else(|_| "{}".to_string()));
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&p).unwrap_or_else(|_| "{}".to_string())
+                );
                 0
             }
             Err(msg) => {
                 // [vct-print-contract] CLI output — see handle_cli_args() in lib.rs.
-                eprintln!("[vct] could not list what the removal of {:?} would do: {}", row.name, msg);
+                eprintln!(
+                    "[vct] could not list what the removal of {:?} would do: {}",
+                    row.name, msg
+                );
                 EXIT_FAILED
             }
         };
@@ -388,7 +409,8 @@ mod tests {
 
     fn row(id: &str, name: &str, slug: &str, host: ProjectHost) -> ProjectRow {
         let db = Db::open_in_memory().unwrap();
-        db.insert_project(id, name, &format!("/w/{}", id), host, slug).unwrap()
+        db.insert_project(id, name, &format!("/w/{}", id), host, slug)
+            .unwrap()
     }
 
     fn s(v: &[&str]) -> Vec<String> {
@@ -420,13 +442,18 @@ mod tests {
         // Review B-L1: one source. The JSON is what unregister-escape.ts
         // imports as REMOVE_UNREGISTER_OPTIONS; every key it names reaches
         // the CLI's options.
-        let raw: serde_json::Value = serde_json::from_str(include_str!(
-            "../../src/lib/remove-unregister-options.json"
-        ))
-        .unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_str(include_str!("../../src/lib/remove-unregister-options.json"))
+                .unwrap();
         let opts = remove_flow_options();
-        assert_eq!(raw["purgeLauncherFiles"].as_bool(), Some(opts.purge_launcher_files));
-        assert_eq!(raw["purgeCollections"].as_bool(), Some(opts.purge_collections));
+        assert_eq!(
+            raw["purgeLauncherFiles"].as_bool(),
+            Some(opts.purge_launcher_files)
+        );
+        assert_eq!(
+            raw["purgeCollections"].as_bool(),
+            Some(opts.purge_collections)
+        );
         assert!(!opts.leave_unremovable);
     }
 
@@ -464,10 +491,16 @@ mod tests {
     /// exits 3 with its own message.
     #[test]
     fn only_the_stop_names_leave_unremovable() {
-        let (code, text) = failure("Alpha", &format!("{} — values left", UNREGISTER_STOPPED_PREFIX));
+        let (code, text) = failure(
+            "Alpha",
+            &format!("{} — values left", UNREGISTER_STOPPED_PREFIX),
+        );
         assert_eq!(code, EXIT_STOPPED);
         assert!(text.contains("--leave-unremovable"));
-        let (code, text) = failure("Alpha", "the launcher database is held by install.py --update");
+        let (code, text) = failure(
+            "Alpha",
+            "the launcher database is held by install.py --update",
+        );
         assert_eq!(code, EXIT_FAILED);
         assert!(!text.contains("--leave-unremovable") && text.contains("held by install.py"));
     }
@@ -485,7 +518,12 @@ mod tests {
             row("id-1", "Alpha", "alpha", ProjectHost::Base),
             row("id-2", "Twin", "twin", ProjectHost::Base),
             row("id-3", "Twin", "twin-2", ProjectHost::Base),
-            row("id-r", "VCO", "orchestrator-root", ProjectHost::OrchestratorRoot),
+            row(
+                "id-r",
+                "VCO",
+                "orchestrator-root",
+                ProjectHost::OrchestratorRoot,
+            ),
         ];
         assert_eq!(resolve_target(&rows, "id-1").unwrap().id, "id-1");
         assert_eq!(resolve_target(&rows, "alpha").unwrap().id, "id-1");

@@ -63,7 +63,11 @@ pub fn parse_hub_port(raw: &str) -> Option<u16> {
     if value.is_empty() || value.len() > 5 || !value.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    value.parse::<u32>().ok().filter(|p| (1..=65535).contains(p)).map(|p| p as u16)
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|p| (1..=65535).contains(p))
+        .map(|p| p as u16)
 }
 
 /// STRICT: the port in `<vct_root_dir>/hub.port`, or an error naming why
@@ -122,7 +126,11 @@ mod tests {
         assert_eq!(resolve_hub_port(), 8800, "env used when no port file");
         // The guard holds GLOBAL_ENV_MUTEX and restores the prior value on drop.
         unsafe { std::env::remove_var(HUB_PORT_ENV) };
-        assert_eq!(resolve_hub_port(), DEFAULT_HUB_PORT, "default when neither is present");
+        assert_eq!(
+            resolve_hub_port(),
+            DEFAULT_HUB_PORT,
+            "default when neither is present"
+        );
     }
 
     /// The strict read never guesses: no file (even with the env set) or a
@@ -133,7 +141,9 @@ mod tests {
         let missing = read_hub_port_file().unwrap_err();
         assert!(missing.starts_with("read hub.port:"), "{missing}");
         std::fs::write(guard.path().join(HUB_PORT_FILE), "junk").unwrap();
-        assert!(read_hub_port_file().unwrap_err().starts_with("parse hub.port:"));
+        assert!(read_hub_port_file()
+            .unwrap_err()
+            .starts_with("parse hub.port:"));
         std::fs::write(guard.path().join(HUB_PORT_FILE), " 7712\n").unwrap();
         assert_eq!(read_hub_port_file(), Ok(7712));
         assert_eq!(read_hub_port_file_in(guard.path()), Ok(7712));
@@ -165,7 +175,11 @@ mod tests {
                 }
             }
             let running = case["expect_running"].as_u64().unwrap() as u16;
-            assert_eq!(resolve_hub_port(), running, "case `{name}`: resolve_hub_port");
+            assert_eq!(
+                resolve_hub_port(),
+                running,
+                "case `{name}`: resolve_hub_port"
+            );
             let strict = read_hub_port_file_in(guard.path()).ok();
             let want = case["expect_file"].as_u64().map(|p| p as u16);
             assert_eq!(strict, want, "case `{name}`: read_hub_port_file_in");

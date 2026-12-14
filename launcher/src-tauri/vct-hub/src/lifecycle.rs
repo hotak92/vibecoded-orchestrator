@@ -150,7 +150,10 @@ pub fn start_if_not_running() -> LifecycleResult {
 
     match cmd.spawn() {
         Ok(child) => {
-            tracing::info!(pid = child.id(), "[vct-hub] spawned detached background hub");
+            tracing::info!(
+                pid = child.id(),
+                "[vct-hub] spawned detached background hub"
+            );
             LifecycleResult::Ok
         }
         Err(e) => LifecycleResult::Err(format!("failed to spawn vct-hub --foreground: {}", e)),
@@ -199,7 +202,9 @@ pub fn stop() -> LifecycleResult {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, TerminateProcess, PROCESS_TERMINATE,
+        };
         // Safety: thin FFI calls. We close every handle we open. The
         // pid was validated alive via pid_is_alive above; race with a
         // newly-recycled pid is acceptable (we'd terminate an unrelated
@@ -280,13 +285,11 @@ pub fn status() -> LifecycleResult {
 pub fn try_acquire_or_exit() -> Result<(), LifecycleResult> {
     match lockfile::acquire() {
         Ok(AcquireOutcome::Claimed) => Ok(()),
-        Ok(AcquireOutcome::AlreadyRunning { pid }) => {
-            Err(LifecycleResult::Err(format!(
-                "another vct-hub is already running (pid {}); refusing to start. \
+        Ok(AcquireOutcome::AlreadyRunning { pid }) => Err(LifecycleResult::Err(format!(
+            "another vct-hub is already running (pid {}); refusing to start. \
                  Use `vct-hub --stop` to shut it down first.",
-                pid
-            )))
-        }
+            pid
+        ))),
         // v0.2.69: the foreground daemon does NOT auto-kill a stale hub —
         // that is the `--start-if-not-running` wrapper's job (it stops the
         // stale hub then spawns a fresh foreground child). A bare
@@ -333,11 +336,9 @@ mod tests {
 
     #[test]
     fn status_reports_not_running_when_no_lockfile() {
-        with_state_dir(|_root| {
-            match status() {
-                LifecycleResult::OkExit(1) => {}
-                other => panic!("expected OkExit(1), got {:?}", other),
-            }
+        with_state_dir(|_root| match status() {
+            LifecycleResult::OkExit(1) => {}
+            other => panic!("expected OkExit(1), got {:?}", other),
         });
     }
 
@@ -382,21 +383,16 @@ mod tests {
                         msg
                     );
                 }
-                other => panic!(
-                    "foreground must refuse over a live hub; got {:?}",
-                    other
-                ),
+                other => panic!("foreground must refuse over a live hub; got {:?}", other),
             }
         });
     }
 
     #[test]
     fn try_acquire_or_exit_claims_when_no_hub() {
-        with_state_dir(|_root| {
-            match try_acquire_or_exit() {
-                Ok(()) => {}
-                other => panic!("expected Ok(()) on a clean state dir; got {:?}", other),
-            }
+        with_state_dir(|_root| match try_acquire_or_exit() {
+            Ok(()) => {}
+            other => panic!("expected Ok(()) on a clean state dir; got {:?}", other),
         });
     }
 

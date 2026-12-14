@@ -70,14 +70,9 @@ pub enum BootError {
     SidLookupFailed,
     /// Required external tool not on PATH (e.g. `systemctl` on a
     /// non-systemd Linux, `launchctl` on macOS, `schtasks` on Windows).
-    ToolNotFound {
-        tool: &'static str,
-    },
+    ToolNotFound { tool: &'static str },
     /// External tool ran but exited non-zero.
-    ToolFailed {
-        tool: &'static str,
-        stderr: String,
-    },
+    ToolFailed { tool: &'static str, stderr: String },
     /// Filesystem I/O error.
     Io(std::io::Error),
     /// Unit file present but its embedded binary path no longer
@@ -178,9 +173,9 @@ pub fn run_boot_status() -> LifecycleResult {
         }
         Err(e) => {
             println!("error: {}", e); // [vct-print-contract]
-            // Inspection error is distinct from "disabled" — exit 3 lets
-            // the launcher render an "OS not supported / cannot inspect"
-            // state rather than misreading as plain disabled.
+                                      // Inspection error is distinct from "disabled" — exit 3 lets
+                                      // the launcher render an "OS not supported / cannot inspect"
+                                      // state rather than misreading as plain disabled.
             LifecycleResult::OkExit(3)
         }
     }
@@ -292,10 +287,7 @@ fn current_exe_canonical() -> Result<PathBuf, BootError> {
 /// we crash mid-write.
 fn atomic_write(path: &Path, body: &[u8]) -> std::io::Result<()> {
     let mut tmp = path.to_path_buf();
-    let prev_ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
+    let prev_ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     tmp.set_extension(format!("{}.tmp", prev_ext));
     std::fs::write(&tmp, body)?;
     std::fs::rename(&tmp, path)?;
@@ -497,7 +489,8 @@ mod linux {
         // `systemctl --user is-enabled vct-hub.service` exits 0 if
         // enabled, non-zero with stdout "disabled" / "linked" / "masked"
         // otherwise.
-        let out = Command::new("systemctl").silent()
+        let out = Command::new("systemctl")
+            .silent()
             .args(["--user", "is-enabled", "vct-hub.service"])
             .output()
             .map_err(|_| BootError::ToolNotFound { tool: "systemctl" })?;
@@ -525,7 +518,8 @@ mod linux {
         // exit code AND missing stdout. The "is-system-running"
         // command on a session bus returns text like "running" even
         // when degraded, so a zero-byte stdout is the smoke signal.
-        let user_probe = Command::new("systemctl").silent()
+        let user_probe = Command::new("systemctl")
+            .silent()
             .args(["--user", "is-system-running"])
             .output();
         if let Ok(o) = user_probe {
@@ -542,7 +536,8 @@ mod linux {
     }
 
     fn run_systemctl(args: &[&str]) -> Result<(), BootError> {
-        let out = Command::new("systemctl").silent()
+        let out = Command::new("systemctl")
+            .silent()
             .args(args)
             .output()
             .map_err(|_| BootError::ToolNotFound { tool: "systemctl" })?;
@@ -608,11 +603,13 @@ mod macos {
 
         // If the agent is already loaded, bootstrap fails. Bootout
         // first to make re-registration idempotent.
-        let _ = Command::new("launchctl").silent()
+        let _ = Command::new("launchctl")
+            .silent()
             .args(["bootout", &label_target])
             .output();
 
-        let out = Command::new("launchctl").silent()
+        let out = Command::new("launchctl")
+            .silent()
             .args([
                 "bootstrap",
                 &target,
@@ -627,7 +624,8 @@ mod macos {
             });
         }
         // Kickstart so the agent runs NOW, not only at next login.
-        let _ = Command::new("launchctl").silent()
+        let _ = Command::new("launchctl")
+            .silent()
             .args(["kickstart", "-k", &label_target])
             .output();
         Ok(plist_path)
@@ -638,7 +636,8 @@ mod macos {
         let uid = unsafe { libc::getuid() };
         let label_target = format!("gui/{}/{}", uid, LABEL);
         // Tolerate failure here; "Boot-out failed: not loaded" is fine.
-        let _ = Command::new("launchctl").silent()
+        let _ = Command::new("launchctl")
+            .silent()
             .args(["bootout", &label_target])
             .output();
         if plist_path.exists() {
@@ -657,7 +656,8 @@ mod macos {
         // `launchctl print <target>` exits 0 if loaded, non-zero
         // otherwise. We only care about the exit code; output is
         // verbose.
-        let out = Command::new("launchctl").silent()
+        let out = Command::new("launchctl")
+            .silent()
             .args(["print", &label_target])
             .output()
             .map_err(|_| BootError::ToolNotFound { tool: "launchctl" })?;
@@ -679,7 +679,8 @@ mod macos {
     /// doc and the Step 7 codesign-pipeline followup gated for
     /// v0.2.21.1.
     fn warn_if_unsigned(bin: &Path) {
-        let out = Command::new("codesign").silent()
+        let out = Command::new("codesign")
+            .silent()
             .args(["-dv", "--verbose=2"])
             .arg(bin)
             .output();
@@ -737,7 +738,8 @@ mod windows {
 
         // /Create /F overwrites any existing task with the same name
         // (idempotency).
-        let out = Command::new("schtasks").silent()
+        let out = Command::new("schtasks")
+            .silent()
             .args(["/Create", "/TN", TASK_NAME, "/XML"])
             .arg(&xml_path)
             .arg("/F")
@@ -754,7 +756,8 @@ mod windows {
         // user sees the hub running. /I = run interactively as current
         // user. Failure tolerated (hub may already be running, started
         // by the launcher).
-        let _ = Command::new("schtasks").silent()
+        let _ = Command::new("schtasks")
+            .silent()
             .args(["/Run", "/TN", TASK_NAME, "/I"])
             .output();
         Ok(xml_path)
@@ -762,7 +765,8 @@ mod windows {
 
     pub(super) fn unregister() -> Result<(), BootError> {
         // /F suppresses confirmation prompt.
-        let _ = Command::new("schtasks").silent()
+        let _ = Command::new("schtasks")
+            .silent()
             .args(["/Delete", "/TN", TASK_NAME, "/F"])
             .output();
         // Best-effort: remove the shim + xml too.
@@ -777,7 +781,8 @@ mod windows {
 
     pub(super) fn status() -> Result<BootStatus, BootError> {
         // /Query exits 0 if the task exists, 1 otherwise.
-        let out = Command::new("schtasks").silent()
+        let out = Command::new("schtasks")
+            .silent()
             .args(["/Query", "/TN", TASK_NAME])
             .output()
             .map_err(|_| BootError::ToolNotFound { tool: "schtasks" })?;
@@ -785,7 +790,8 @@ mod windows {
             return Ok(BootStatus::NotInstalled);
         }
         // Task exists. Use /V /FO LIST for parseable output.
-        let detail = Command::new("schtasks").silent()
+        let detail = Command::new("schtasks")
+            .silent()
             .args(["/Query", "/TN", TASK_NAME, "/V", "/FO", "LIST"])
             .output()
             .map_err(|_| BootError::ToolNotFound { tool: "schtasks" })?;
@@ -803,7 +809,8 @@ mod windows {
         // PowerShell for a robust read. Get-ScheduledTask returns an
         // enum value that's locale-invariant (the
         // Microsoft.Management.Infrastructure CIM class).
-        if let Ok(ps) = Command::new("powershell").silent()
+        if let Ok(ps) = Command::new("powershell")
+            .silent()
             .args([
                 "-NoProfile",
                 "-Command",
@@ -847,7 +854,8 @@ mod windows {
     /// username changes. We use whoami instead of the windows-rs FFI
     /// to keep vct-hub's dep surface lean.
     fn current_user_sid() -> Result<String, BootError> {
-        let out = Command::new("whoami").silent()
+        let out = Command::new("whoami")
+            .silent()
             .args(["/user", "/fo", "list"])
             .output()
             .map_err(|_| BootError::ToolNotFound { tool: "whoami" })?;
@@ -862,7 +870,11 @@ mod windows {
             // Localised Windows: some locales print "SID" in their own
             // language but the value still starts with "S-1-5-".
             if let Some(idx) = trimmed.find("S-1-5-") {
-                return Ok(trimmed[idx..].split_whitespace().next().unwrap_or("").to_string());
+                return Ok(trimmed[idx..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_string());
             }
         }
         Err(BootError::SidLookupFailed)
@@ -906,7 +918,10 @@ mod tests {
 
     #[test]
     fn xml_escape_passes_safe_chars() {
-        assert_eq!(xml_escape("/usr/local/bin/vct-hub"), "/usr/local/bin/vct-hub");
+        assert_eq!(
+            xml_escape("/usr/local/bin/vct-hub"),
+            "/usr/local/bin/vct-hub"
+        );
     }
 
     #[test]
@@ -966,7 +981,8 @@ mod tests {
         // Line-anchored: a mention inside the comment above them must not
         // satisfy this.
         assert!(
-            body.lines().any(|l| l.trim_end() == "StartLimitIntervalSec=600"),
+            body.lines()
+                .any(|l| l.trim_end() == "StartLimitIntervalSec=600"),
             "no StartLimitIntervalSec — the restart loop is unbounded:\n{}",
             body
         );
@@ -1024,9 +1040,12 @@ mod tests {
         let mut out = Vec::new();
         let mut i = 0;
         while i + 1 < b.len() {
-            if b[i] == b'_' && b[i + 1] == b'_' && i + 2 < b.len() && b[i + 2].is_ascii_uppercase() {
+            if b[i] == b'_' && b[i + 1] == b'_' && i + 2 < b.len() && b[i + 2].is_ascii_uppercase()
+            {
                 let mut j = i + 3;
-                while j < b.len() && (b[j].is_ascii_uppercase() || b[j].is_ascii_digit() || b[j] == b'_') {
+                while j < b.len()
+                    && (b[j].is_ascii_uppercase() || b[j].is_ascii_digit() || b[j] == b'_')
+                {
                     j += 1;
                 }
                 // Backtrack to the last `__` inside [i+2, j) that closes the token
@@ -1062,18 +1081,34 @@ mod tests {
         let text = std::fs::read_to_string(root.join("tests/fixtures/hub_unit_placeholders.json"))
             .expect("read hub_unit_placeholders.json");
         let table: serde_json::Value = serde_json::from_str(&text).expect("table parses");
-        assert_eq!(table["token_regex"], "__[A-Z][A-Z0-9_]*__", "scanner below implements this");
+        assert_eq!(
+            table["token_regex"], "__[A-Z][A-Z0-9_]*__",
+            "scanner below implements this"
+        );
         let bodies: [(&str, &str); 4] = [
-            ("vct-hub.service.template", include_str!("../templates/vct-hub.service.template")),
+            (
+                "vct-hub.service.template",
+                include_str!("../templates/vct-hub.service.template"),
+            ),
             (
                 "com.vibecodedtools.vct-hub.plist.template",
                 include_str!("../templates/com.vibecodedtools.vct-hub.plist.template"),
             ),
-            ("vct-hub-task.xml.template", include_str!("../templates/vct-hub-task.xml.template")),
-            ("vct-hub-boot.cmd.template", include_str!("../templates/vct-hub-boot.cmd.template")),
+            (
+                "vct-hub-task.xml.template",
+                include_str!("../templates/vct-hub-task.xml.template"),
+            ),
+            (
+                "vct-hub-boot.cmd.template",
+                include_str!("../templates/vct-hub-boot.cmd.template"),
+            ),
         ];
         let rows = table["templates"].as_object().unwrap();
-        assert_eq!(rows.len(), bodies.len(), "table rows vs include_str! templates");
+        assert_eq!(
+            rows.len(),
+            bodies.len(),
+            "table rows vs include_str! templates"
+        );
         for (name, body) in bodies {
             let mut found = hub_placeholder_tokens(body);
             found.sort();
@@ -1092,7 +1127,11 @@ mod tests {
         let rendered = [
             render_systemd_unit(&bin, &state),
             render_launchd_plist(&bin, &state),
-            render_win_task_xml("S-1-5-21-1", &PathBuf::from("C:/vct/boot.cmd"), &PathBuf::from("C:/vct")),
+            render_win_task_xml(
+                "S-1-5-21-1",
+                &PathBuf::from("C:/vct/boot.cmd"),
+                &PathBuf::from("C:/vct"),
+            ),
             render_win_shim(&state),
         ];
         for body in rendered {
@@ -1244,7 +1283,10 @@ Status: Ready\r\n\
         // Anchor them in the test so an accidental rename breaks here
         // before it breaks the launcher.
         assert_eq!(error_kind(&BootError::HomeNotSet), "home_not_set");
-        assert_eq!(error_kind(&BootError::PathResolveFailed), "path_resolve_failed");
+        assert_eq!(
+            error_kind(&BootError::PathResolveFailed),
+            "path_resolve_failed"
+        );
         assert_eq!(error_kind(&BootError::SidLookupFailed), "sid_lookup_failed");
         assert_eq!(
             error_kind(&BootError::ToolNotFound { tool: "x" }),

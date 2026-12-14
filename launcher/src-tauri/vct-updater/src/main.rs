@@ -137,8 +137,8 @@ struct UpdateOutcome {
 /// failure is recorded in the log buffer by the caller.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn write_outcome(path: &Path, outcome: &UpdateOutcome) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(outcome)
-        .map_err(|e| format!("serialize outcome: {}", e))?;
+    let json =
+        serde_json::to_string_pretty(outcome).map_err(|e| format!("serialize outcome: {}", e))?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, &json).map_err(|e| format!("write {}: {}", tmp.display(), e))?;
     fs::rename(&tmp, path).map_err(|e| format!("rename {}: {}", path.display(), e))
@@ -156,14 +156,22 @@ fn main() -> ExitCode {
     let lock = match read_lock(&lock_path) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("vct-updater: failed to read lock {}: {}", lock_path.display(), e);
+            eprintln!(
+                "vct-updater: failed to read lock {}: {}",
+                lock_path.display(),
+                e
+            );
             return ExitCode::from(3);
         }
     };
 
     let log_path = lock_path.with_file_name("update.log");
     let mut log = String::new();
-    log.push_str(&format!("vct-updater started: pid={}, lock={}\n", std::process::id(), lock_path.display()));
+    log.push_str(&format!(
+        "vct-updater started: pid={}, lock={}\n",
+        std::process::id(),
+        lock_path.display()
+    ));
     log.push_str(&format!("parent_pid={}\n", lock.parent_pid));
     log.push_str(&format!("swaps={}\n", lock.swaps.len()));
 
@@ -180,7 +188,10 @@ fn main() -> ExitCode {
     {
         match wait_for_parent_exit(lock.parent_pid) {
             Ok(elapsed) => {
-                log.push_str(&format!("parent {} exited after {:?}\n", lock.parent_pid, elapsed));
+                log.push_str(&format!(
+                    "parent {} exited after {:?}\n",
+                    lock.parent_pid, elapsed
+                ));
             }
             Err(WaitError::Timeout) => {
                 log.push_str(&format!(
@@ -201,7 +212,10 @@ fn main() -> ExitCode {
                 return ExitCode::from(4);
             }
             Err(WaitError::AlreadyGone) => {
-                log.push_str(&format!("parent {} already gone (handle invalid)\n", lock.parent_pid));
+                log.push_str(&format!(
+                    "parent {} already gone (handle invalid)\n",
+                    lock.parent_pid
+                ));
             }
         }
 
@@ -222,8 +236,7 @@ fn main() -> ExitCode {
                 Err(e) => {
                     log.push_str(&format!("swap FAILED {}: {}\n", entry.target.display(), e));
                     if first_failure_detail.is_none() {
-                        first_failure_detail =
-                            Some(format!("{}: {}", entry.target.display(), e));
+                        first_failure_detail = Some(format!("{}: {}", entry.target.display(), e));
                     }
                     swap_failures += 1;
                 }
@@ -359,8 +372,12 @@ mod tests {
         let lock = UpdateLock {
             parent_pid: 9999,
             swaps: vec![
-                SwapEntry { target: PathBuf::from("/tmp/a.exe") },
-                SwapEntry { target: PathBuf::from("/tmp/b.exe") },
+                SwapEntry {
+                    target: PathBuf::from("/tmp/a.exe"),
+                },
+                SwapEntry {
+                    target: PathBuf::from("/tmp/b.exe"),
+                },
             ],
             relaunch: Some(PathBuf::from("/tmp/a.exe")),
             started_at: Some("2026-06-09T18:30:00Z".to_string()),

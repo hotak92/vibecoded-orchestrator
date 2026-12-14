@@ -120,8 +120,16 @@ mod tests {
             let want = ordering(row["cmp"].as_i64().unwrap());
             assert_eq!(cmp(a, b), Ok(want), "cmp({a}, {b})");
             assert_eq!(cmp(b, a), Ok(want.reverse()), "cmp({b}, {a})");
-            assert_eq!(is_older(a, b), Ok(want == Ordering::Less), "is_older({a}, {b})");
-            assert_eq!(is_newer(a, b), Ok(want == Ordering::Greater), "is_newer({a}, {b})");
+            assert_eq!(
+                is_older(a, b),
+                Ok(want == Ordering::Less),
+                "is_older({a}, {b})"
+            );
+            assert_eq!(
+                is_newer(a, b),
+                Ok(want == Ordering::Greater),
+                "is_newer({a}, {b})"
+            );
         }
     }
 
@@ -135,8 +143,14 @@ mod tests {
             let e = parse(bad).expect_err(bad);
             assert_eq!(e.text, bad, "the error carries the offending string");
             assert!(!is_strict(bad));
-            assert!(cmp(bad, "0.2.100").is_err(), "cmp({bad:?}, _) must not rank");
-            assert!(cmp("0.2.100", bad).is_err(), "cmp(_, {bad:?}) must not rank");
+            assert!(
+                cmp(bad, "0.2.100").is_err(),
+                "cmp({bad:?}, _) must not rank"
+            );
+            assert!(
+                cmp("0.2.100", bad).is_err(),
+                "cmp(_, {bad:?}) must not rank"
+            );
             assert!(is_older(bad, "0.2.100").is_err());
             assert!(is_newer("0.2.100", bad).is_err());
         }

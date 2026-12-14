@@ -96,7 +96,11 @@ pub struct ModuleHealth {
 
 impl ModuleHealth {
     fn unknown(reason: Option<String>) -> Self {
-        Self { state: HealthState::Unknown, last_checked: None, last_error: reason }
+        Self {
+            state: HealthState::Unknown,
+            last_checked: None,
+            last_error: reason,
+        }
     }
 }
 
@@ -132,7 +136,11 @@ pub enum Instance<'a> {
     /// A global install (one container for every project).
     Global,
     /// One project's install; `rl_port` is the project's allocated port.
-    Project { id: &'a str, slug: &'a str, rl_port: Option<u16> },
+    Project {
+        id: &'a str,
+        slug: &'a str,
+        rl_port: Option<u16>,
+    },
 }
 
 fn clamp(d: Duration, lo: Duration, hi: Duration) -> Duration {
@@ -145,7 +153,9 @@ use vct_launcher_core::services::service_endpoints::is_loopback_host;
 
 /// The core service whose port a health-check URL names through its §15
 /// placeholder (`{code_embed_port}` …), if any.
-fn core_service_named_in(raw_url: &str) -> Option<vct_launcher_core::services::service_endpoints::CoreService> {
+fn core_service_named_in(
+    raw_url: &str,
+) -> Option<vct_launcher_core::services::service_endpoints::CoreService> {
     vct_launcher_core::manifest::SERVICE_PORT_PLACEHOLDERS
         .iter()
         .find(|(token, _)| raw_url.contains(token))
@@ -182,7 +192,9 @@ fn bind_reaches_loopback(bind: Option<&str>) -> bool {
             let b = b.trim();
             b.is_empty()
                 || is_loopback_host(b)
-                || b.parse::<IpAddr>().map(|ip| ip.is_unspecified()).unwrap_or(false)
+                || b.parse::<IpAddr>()
+                    .map(|ip| ip.is_unspecified())
+                    .unwrap_or(false)
         }
     }
 }
@@ -197,7 +209,10 @@ pub fn checked_probe_url(
     let mut url = reqwest::Url::parse(resolved)
         .map_err(|e| format!("health_check url is not a URL ({e})"))?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err(format!("health_check url scheme '{}' is not http(s)", url.scheme()));
+        return Err(format!(
+            "health_check url scheme '{}' is not http(s)",
+            url.scheme()
+        ));
     }
     let host = url.host_str().unwrap_or("").to_string();
     if is_loopback_host(&host) {
@@ -205,9 +220,10 @@ pub fn checked_probe_url(
     }
     let is_container = matches!(runtime.r#type.as_str(), "container" | "service");
     let port = url.port_or_known_default();
-    let mapped = runtime.ports.iter().find(|p| {
-        Some(p.container) == port && bind_reaches_loopback(p.bind.as_deref())
-    });
+    let mapped = runtime
+        .ports
+        .iter()
+        .find(|p| Some(p.container) == port && bind_reaches_loopback(p.bind.as_deref()));
     match (is_container, mapped) {
         (true, Some(mapping)) => {
             let mut host_port = mapping.host.clone();
@@ -215,7 +231,10 @@ pub fn checked_probe_url(
                 host_port = host_port.replace(token, value);
             }
             let host_port: u16 = host_port.parse().map_err(|_| {
-                format!("port mapping host '{}' does not resolve to a port", mapping.host)
+                format!(
+                    "port mapping host '{}' does not resolve to a port",
+                    mapping.host
+                )
             })?;
             url.set_host(Some("127.0.0.1"))
                 .map_err(|e| format!("cannot rewrite health_check host ({e})"))?;
@@ -241,7 +260,11 @@ pub fn target_for(manifest: &ModuleManifest, instance: Instance<'_>) -> Option<P
             _ => None,
         },
     };
-    let interval = clamp(Duration::from_secs(hc.interval_s), MIN_INTERVAL, MAX_INTERVAL);
+    let interval = clamp(
+        Duration::from_secs(hc.interval_s),
+        MIN_INTERVAL,
+        MAX_INTERVAL,
+    );
     let unprobed = |reason: String| ProbeTarget {
         key: key.clone(),
         probe: Probe::Unprobed { reason },
@@ -265,8 +288,16 @@ pub fn target_for(manifest: &ModuleManifest, instance: Instance<'_>) -> Option<P
     let placeholders = match instance {
         Instance::Bundled => HashMap::new(),
         Instance::Global => rl_placeholders_global(GLOBAL_RL_PORT),
-        Instance::Project { slug, rl_port: Some(port), .. } => rl_placeholders(port, slug),
-        Instance::Project { slug, rl_port: None, .. } => {
+        Instance::Project {
+            slug,
+            rl_port: Some(port),
+            ..
+        } => rl_placeholders(port, slug),
+        Instance::Project {
+            slug,
+            rl_port: None,
+            ..
+        } => {
             let mut m = HashMap::new();
             m.insert("{project_slug}".to_string(), slug.to_string());
             m
@@ -279,17 +310,19 @@ pub fn target_for(manifest: &ModuleManifest, instance: Instance<'_>) -> Option<P
             "health_check url has an unresolved placeholder: {resolved}"
         )));
     }
-    Some(match checked_probe_url(&resolved, &manifest.runtime, &placeholders) {
-        Ok(url) => ProbeTarget {
-            key,
-            probe: Probe::Http {
-                url,
-                timeout: clamp(Duration::from_secs(hc.timeout_s), MIN_TIMEOUT, MAX_TIMEOUT),
+    Some(
+        match checked_probe_url(&resolved, &manifest.runtime, &placeholders) {
+            Ok(url) => ProbeTarget {
+                key,
+                probe: Probe::Http {
+                    url,
+                    timeout: clamp(Duration::from_secs(hc.timeout_s), MIN_TIMEOUT, MAX_TIMEOUT),
+                },
+                interval,
             },
-            interval,
+            Err(reason) => unprobed(reason),
         },
-        Err(reason) => unprobed(reason),
-    })
+    )
 }
 
 /// Every probe target on this machine: bundled manifests, enabled global
@@ -343,7 +376,11 @@ pub fn build_targets(
                     if let Some(m) = by_id(&row.module_id) {
                         push(target_for(
                             m,
-                            Instance::Project { id: &project.id, slug: &project.slug, rl_port },
+                            Instance::Project {
+                                id: &project.id,
+                                slug: &project.slug,
+                                rl_port,
+                            },
                         ));
                     }
                 }
@@ -394,7 +431,12 @@ impl HealthRegistry {
             };
             entries.insert(
                 target.key.clone(),
-                Entry { target, health: ModuleHealth::unknown(reason), next_due: now, in_flight: false },
+                Entry {
+                    target,
+                    health: ModuleHealth::unknown(reason),
+                    next_due: now,
+                    in_flight: false,
+                },
             );
         }
         newly_unprobed
@@ -427,14 +469,20 @@ impl HealthRegistry {
         checked_at: String,
     ) {
         let mut entries = self.lock();
-        let Some(entry) = entries.get_mut(key) else { return };
+        let Some(entry) = entries.get_mut(key) else {
+            return;
+        };
         if !matches!(&entry.target.probe, Probe::Http { url: u, .. } if u == url) {
             return;
         }
         entry.in_flight = false;
         entry.next_due = now + entry.target.interval;
         entry.health = match result {
-            Ok(()) => ModuleHealth { state: HealthState::Up, last_checked: Some(checked_at), last_error: None },
+            Ok(()) => ModuleHealth {
+                state: HealthState::Up,
+                last_checked: Some(checked_at),
+                last_error: None,
+            },
             Err(e) => ModuleHealth {
                 state: HealthState::Down,
                 last_checked: Some(checked_at),
@@ -486,7 +534,11 @@ pub fn probe_client() -> Result<reqwest::Client, String> {
 }
 
 /// One `GET`: `Ok` on 2xx, `Err` naming the failure otherwise.
-pub async fn probe_http(client: &reqwest::Client, url: &str, timeout: Duration) -> Result<(), String> {
+pub async fn probe_http(
+    client: &reqwest::Client,
+    url: &str,
+    timeout: Duration,
+) -> Result<(), String> {
     match client.get(url).timeout(timeout).send().await {
         Ok(resp) if resp.status().is_success() => Ok(()),
         Ok(resp) => Err(format!("HTTP {}", resp.status().as_u16())),
@@ -512,8 +564,16 @@ pub fn dispatch_due(
             tokio::spawn(async move {
                 // The URL is part of a failure: it says WHERE nothing answered
                 // (e.g. a service moved off the port its manifest names).
-                let result = probe_http(&client, &url, timeout).await.map_err(|e| format!("{url}: {e}"));
-                registry.record(&key, &url, result, Instant::now(), chrono::Utc::now().to_rfc3339());
+                let result = probe_http(&client, &url, timeout)
+                    .await
+                    .map_err(|e| format!("{url}: {e}"));
+                registry.record(
+                    &key,
+                    &url,
+                    result,
+                    Instant::now(),
+                    chrono::Utc::now().to_rfc3339(),
+                );
             })
         })
         .collect()
@@ -566,7 +626,9 @@ pub fn spawn_module_health_poller_with(db: LauncherDbHandle, switch: Option<&str
                 next_refresh = now + REFRESH_EVERY;
             }
             drop(dispatch_due(&registry, &client, now));
-            let wake = registry.next_due().map_or(next_refresh, |d| d.min(next_refresh));
+            let wake = registry
+                .next_due()
+                .map_or(next_refresh, |d| d.min(next_refresh));
             let sleep = wake
                 .saturating_duration_since(Instant::now())
                 .clamp(Duration::from_millis(200), REFRESH_EVERY);
@@ -586,7 +648,10 @@ mod tests {
     async fn the_health_switch_accepts_every_opt_out_spelling() {
         let db = || LauncherDbHandle(Arc::new(Db::open_in_memory().unwrap()));
         for off in ["0", "false", "FALSE", "no", " off "] {
-            assert!(!spawn_module_health_poller_with(db(), Some(off)), "{off:?} must disable it");
+            assert!(
+                !spawn_module_health_poller_with(db(), Some(off)),
+                "{off:?} must disable it"
+            );
         }
     }
     use axum::{http::StatusCode, routing::get, Router};
@@ -619,16 +684,21 @@ mod tests {
     fn a_core_service_on_another_host_is_unknown_not_down() {
         use vct_launcher_core::services::service_endpoints::CoreService;
         let url = "http://localhost:{ollama_port}/api/tags";
-        let on = |host: &'static str| move |svc: CoreService| {
-            assert_eq!(svc, CoreService::LocalModels);
-            Some(host.to_string())
+        let on = |host: &'static str| {
+            move |svc: CoreService| {
+                assert_eq!(svc, CoreService::LocalModels);
+                Some(host.to_string())
+            }
         };
         let reason = core_service_on_another_host(url, on("192.168.7.9")).expect("unknown");
         assert!(reason.contains("another host (192.168.7.9)"), "{reason}");
         assert_eq!(core_service_on_another_host(url, on("localhost")), None);
         assert_eq!(core_service_on_another_host(url, on("127.0.0.1")), None);
         assert_eq!(core_service_on_another_host(url, |_| None), None);
-        assert_eq!(core_service_on_another_host("http://localhost:8080/h", on("192.168.7.9")), None);
+        assert_eq!(
+            core_service_on_another_host("http://localhost:8080/h", on("192.168.7.9")),
+            None
+        );
     }
 
     /// The same through `target_for` and the real row reader: an
@@ -647,7 +717,11 @@ mod tests {
                 11434,
             ))
             .unwrap();
-        let m = manifest("service", &http("http://localhost:{ollama_port}/api/tags"), "[]");
+        let m = manifest(
+            "service",
+            &http("http://localhost:{ollama_port}/api/tags"),
+            "[]",
+        );
         let t = target_for(&m, Instance::Bundled).expect("a target");
         match t.probe {
             Probe::Unprobed { reason } => assert!(reason.contains("192.168.7.9"), "{reason}"),
@@ -660,7 +734,10 @@ mod tests {
     async fn server() -> u16 {
         let app = Router::new()
             .route("/ok", get(|| async { "ok" }))
-            .route("/fail", get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "no") }))
+            .route(
+                "/fail",
+                get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "no") }),
+            )
             .route(
                 "/slow",
                 get(|| async {
@@ -681,13 +758,19 @@ mod tests {
     }
 
     fn key(module: &str) -> TargetKey {
-        TargetKey { module_id: module.into(), project_id: None }
+        TargetKey {
+            module_id: module.into(),
+            project_id: None,
+        }
     }
 
     fn http_target(module: &str, url: String, timeout_s: u64) -> ProbeTarget {
         ProbeTarget {
             key: key(module),
-            probe: Probe::Http { url, timeout: Duration::from_secs(timeout_s) },
+            probe: Probe::Http {
+                url,
+                timeout: Duration::from_secs(timeout_s),
+            },
             interval: Duration::from_secs(30),
         }
     }
@@ -697,7 +780,10 @@ mod tests {
         let port = server().await;
         let client = probe_client().unwrap();
         let base = format!("http://127.0.0.1:{port}");
-        assert_eq!(probe_http(&client, &format!("{base}/ok"), Duration::from_secs(2)).await, Ok(()));
+        assert_eq!(
+            probe_http(&client, &format!("{base}/ok"), Duration::from_secs(2)).await,
+            Ok(())
+        );
         assert_eq!(
             probe_http(&client, &format!("{base}/fail"), Duration::from_secs(2)).await,
             Err("HTTP 503".into())
@@ -730,14 +816,20 @@ mod tests {
 
         let due = reg.take_due(t0);
         assert_eq!(due.len(), 2);
-        assert!(reg.take_due(t0).is_empty(), "in-flight targets are not taken again");
+        assert!(
+            reg.take_due(t0).is_empty(),
+            "in-flight targets are not taken again"
+        );
         let client = probe_client().unwrap();
         for (k, url, timeout) in due {
             let r = probe_http(&client, &url, timeout).await;
             reg.record(&k, &url, r, t0, "t".into());
         }
         let up = reg.get("up", None).unwrap();
-        assert_eq!((up.state, up.last_checked.as_deref()), (HealthState::Up, Some("t")));
+        assert_eq!(
+            (up.state, up.last_checked.as_deref()),
+            (HealthState::Up, Some("t"))
+        );
         let down = reg.get("down", None).unwrap();
         assert_eq!(down.state, HealthState::Down);
         assert_eq!(down.last_error.as_deref(), Some("HTTP 503"));
@@ -766,7 +858,10 @@ mod tests {
         assert_eq!(handles.len(), 2);
         let started = Instant::now();
         while reg.get("fast", None).unwrap().state == HealthState::Unknown {
-            assert!(started.elapsed() < Duration::from_secs(2), "fast probe stalled");
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "fast probe stalled"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(reg.get("fast", None).unwrap().state, HealthState::Up);
@@ -787,16 +882,24 @@ mod tests {
         let a = http_target("a", "http://127.0.0.1:1/x".into(), 2);
         let refused = ProbeTarget {
             key: key("r"),
-            probe: Probe::Unprobed { reason: "refused".into() },
+            probe: Probe::Unprobed {
+                reason: "refused".into(),
+            },
             interval: Duration::from_secs(30),
         };
         assert_eq!(reg.sync(vec![a.clone(), refused.clone()], t0).len(), 1);
         reg.take_due(t0);
         reg.record(&a.key, "http://127.0.0.1:1/x", Ok(()), t0, "t".into());
-        assert!(reg.sync(vec![a.clone(), refused.clone()], t0).is_empty(), "no repeat log");
+        assert!(
+            reg.sync(vec![a.clone(), refused.clone()], t0).is_empty(),
+            "no repeat log"
+        );
         assert_eq!(reg.get("a", None).unwrap().state, HealthState::Up);
         let r = reg.get("r", None).unwrap();
-        assert_eq!((r.state, r.last_error.as_deref()), (HealthState::Unknown, Some("refused")));
+        assert_eq!(
+            (r.state, r.last_error.as_deref()),
+            (HealthState::Unknown, Some("refused"))
+        );
 
         let moved = http_target("a", "http://127.0.0.1:2/x".into(), 2);
         reg.sync(vec![moved], t0);
@@ -812,12 +915,24 @@ mod tests {
     fn the_url_guard_allows_loopback_and_mapped_container_ports_only() {
         let none = HashMap::new();
         let svc = manifest("service", "null", "[]").runtime;
-        for ok in ["http://localhost:1/h", "http://127.0.0.1:1/h", "http://[::1]:1/h", "http://127.9.9.9/h"] {
+        for ok in [
+            "http://localhost:1/h",
+            "http://127.0.0.1:1/h",
+            "http://[::1]:1/h",
+            "http://127.9.9.9/h",
+        ] {
             assert!(checked_probe_url(ok, &svc, &none).is_ok(), "{ok}");
         }
-        for bad in ["http://example.com/h", "http://10.0.0.5:11440/h", "http://169.254.169.254/latest"] {
+        for bad in [
+            "http://example.com/h",
+            "http://10.0.0.5:11440/h",
+            "http://169.254.169.254/latest",
+        ] {
             let e = checked_probe_url(bad, &svc, &none).unwrap_err();
-            assert!(e.starts_with("refused to probe non-loopback host"), "{bad}: {e}");
+            assert!(
+                e.starts_with("refused to probe non-loopback host"),
+                "{bad}: {e}"
+            );
         }
         assert!(checked_probe_url("file:///etc/passwd", &svc, &none).is_err());
 
@@ -825,10 +940,19 @@ mod tests {
         let container = manifest("container", "null", ports).runtime;
         let placeholders = rl_placeholders(11533, "acme");
         assert_eq!(
-            checked_probe_url("http://vct-probe-acme:11438/health", &container, &placeholders),
+            checked_probe_url(
+                "http://vct-probe-acme:11438/health",
+                &container,
+                &placeholders
+            ),
             Ok("http://127.0.0.1:11533/health".into())
         );
-        assert!(checked_probe_url("http://vct-probe-acme:9999/health", &container, &placeholders).is_err());
+        assert!(checked_probe_url(
+            "http://vct-probe-acme:9999/health",
+            &container,
+            &placeholders
+        )
+        .is_err());
         let lan = r#"[{ "host": "11533", "container": 11438, "bind": "192.168.1.4" }]"#;
         let lan_bound = manifest("container", "null", lan).runtime;
         assert!(checked_probe_url("http://vct-probe:11438/h", &lan_bound, &none).is_err());
@@ -853,18 +977,42 @@ mod tests {
         let t = target_for(&manifest("service", no_url, "[]"), Instance::Bundled).unwrap();
         assert!(matches!(&t.probe, Probe::Unprobed { reason } if reason.contains("no url")));
 
-        let rl = manifest("container", &http("http://localhost:{RL_SERVER_PORT}/health"), "[]");
-        let t = target_for(&rl, Instance::Project { id: "p1", slug: "acme", rl_port: Some(11533) })
-            .unwrap();
+        let rl = manifest(
+            "container",
+            &http("http://localhost:{RL_SERVER_PORT}/health"),
+            "[]",
+        );
+        let t = target_for(
+            &rl,
+            Instance::Project {
+                id: "p1",
+                slug: "acme",
+                rl_port: Some(11533),
+            },
+        )
+        .unwrap();
         assert_eq!(t.key.project_id.as_deref(), Some("p1"));
         assert_eq!(
             t.probe,
-            Probe::Http { url: "http://localhost:11533/health".into(), timeout: Duration::from_secs(2) }
+            Probe::Http {
+                url: "http://localhost:11533/health".into(),
+                timeout: Duration::from_secs(2)
+            }
         );
-        let t = target_for(&rl, Instance::Project { id: "p2", slug: "b", rl_port: None }).unwrap();
+        let t = target_for(
+            &rl,
+            Instance::Project {
+                id: "p2",
+                slug: "b",
+                rl_port: None,
+            },
+        )
+        .unwrap();
         assert!(matches!(&t.probe, Probe::Unprobed { reason } if reason.contains("unresolved")));
         let t = target_for(&rl, Instance::Global).unwrap();
-        assert!(matches!(&t.probe, Probe::Http { url, .. } if url.contains(&GLOBAL_RL_PORT.to_string())));
+        assert!(
+            matches!(&t.probe, Probe::Http { url, .. } if url.contains(&GLOBAL_RL_PORT.to_string()))
+        );
 
         let lan = manifest("service", &http("http://example.com/health"), "[]");
         let t = target_for(&lan, Instance::Bundled).unwrap();
@@ -887,16 +1035,29 @@ mod tests {
         let root = guard.path().to_path_buf();
         vct_launcher_core::bundled_manifests::sync_bundled_manifests(&root);
         let dir = vct_launcher_core::bundled_manifests::bundled_manifests_dir(&root);
-        let mut manifests: Vec<(PathBuf, ModuleManifest)> = vct_launcher_core::bundled_manifests::BUNDLED_MANIFESTS
-            .iter()
-            .map(|(name, body)| (dir.join(name), ModuleManifest::from_json(body).unwrap()))
-            .collect();
-        let paid = manifest("container", &http("http://localhost:{RL_SERVER_PORT}/health"), "[]");
-        manifests.push((root.join("modules").join("vct-probe").join("vct-module.json"), paid));
+        let mut manifests: Vec<(PathBuf, ModuleManifest)> =
+            vct_launcher_core::bundled_manifests::BUNDLED_MANIFESTS
+                .iter()
+                .map(|(name, body)| (dir.join(name), ModuleManifest::from_json(body).unwrap()))
+                .collect();
+        let paid = manifest(
+            "container",
+            &http("http://localhost:{RL_SERVER_PORT}/health"),
+            "[]",
+        );
+        manifests.push((
+            root.join("modules")
+                .join("vct-probe")
+                .join("vct-module.json"),
+            paid,
+        ));
 
         let db = Db::open_in_memory().unwrap();
         let targets = build_targets(&manifests, &root, &db);
-        let hub = targets.iter().find(|t| t.key.module_id == "vct-hub-api").expect("hub target");
+        let hub = targets
+            .iter()
+            .find(|t| t.key.module_id == "vct-hub-api")
+            .expect("hub target");
         assert_eq!(
             hub.probe,
             Probe::Http {
@@ -904,25 +1065,43 @@ mod tests {
                 timeout: Duration::from_secs(3)
             }
         );
-        let embed = targets.iter().find(|t| t.key.module_id == "vct-code-embedding").unwrap();
+        let embed = targets
+            .iter()
+            .find(|t| t.key.module_id == "vct-code-embedding")
+            .unwrap();
         // `{code_embed_port}` is the machine resolver's; this harness has no
         // row, so its guard answers the unroutable sentinel port — never the
         // real code-embed service's 11440.
-        assert!(matches!(&embed.probe, Probe::Http { url, .. } if url == "http://localhost:9/health"));
-        assert!(!targets.iter().any(|t| t.key.module_id == "vct-probe"), "not installed yet");
+        assert!(
+            matches!(&embed.probe, Probe::Http { url, .. } if url == "http://localhost:9/health")
+        );
+        assert!(
+            !targets.iter().any(|t| t.key.module_id == "vct-probe"),
+            "not installed yet"
+        );
 
         use vct_launcher_core::db::models::ProjectHost;
         for (id, slug, port) in [("p-on", "on", 11533u16), ("p-off", "off", 11534)] {
-            db.insert_project(id, slug, &format!("/tmp/{slug}"), ProjectHost::Base, slug).unwrap();
+            db.insert_project(id, slug, &format!("/tmp/{slug}"), ProjectHost::Base, slug)
+                .unwrap();
             db.set_project_rl_port(id, port).unwrap();
-            db.insert_module_install(&format!("i-{id}"), id, "vct-probe", "1.0.0", "/x").unwrap();
+            db.insert_module_install(&format!("i-{id}"), id, "vct-probe", "1.0.0", "/x")
+                .unwrap();
         }
         db.set_module_enabled("p-off", "vct-probe", false).unwrap();
         let targets = build_targets(&manifests, &root, &db);
-        let probes: Vec<&ProbeTarget> =
-            targets.iter().filter(|t| t.key.module_id == "vct-probe").collect();
+        let probes: Vec<&ProbeTarget> = targets
+            .iter()
+            .filter(|t| t.key.module_id == "vct-probe")
+            .collect();
         assert_eq!(probes.len(), 1, "only the enabled install: {probes:?}");
         assert_eq!(probes[0].key.project_id.as_deref(), Some("p-on"));
-        assert_eq!(probes[0].probe, Probe::Http { url: "http://localhost:11533/health".into(), timeout: Duration::from_secs(2) });
+        assert_eq!(
+            probes[0].probe,
+            Probe::Http {
+                url: "http://localhost:11533/health".into(),
+                timeout: Duration::from_secs(2)
+            }
+        );
     }
 }

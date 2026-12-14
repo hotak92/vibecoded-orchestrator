@@ -17,8 +17,7 @@ pub fn load_service_registry() -> HashMap<String, ServiceEntry> {
     }
 
     let data = std::fs::read_to_string(&path).unwrap_or_default();
-    let entries: HashMap<String, ServiceEntry> =
-        serde_json::from_str(&data).unwrap_or_default();
+    let entries: HashMap<String, ServiceEntry> = serde_json::from_str(&data).unwrap_or_default();
 
     // Reset transient states
     entries
@@ -58,8 +57,8 @@ pub async fn persist_service_registry(state: &AppManager) -> Result<(), String> 
         tokio::fs::create_dir_all(parent).await.ok();
     }
 
-    let json = serde_json::to_string_pretty(&entries)
-        .map_err(|e| format!("Serialize registry: {}", e))?;
+    let json =
+        serde_json::to_string_pretty(&entries).map_err(|e| format!("Serialize registry: {}", e))?;
     tokio::fs::write(&path, json)
         .await
         .map_err(|e| format!("Write registry: {}", e))?;

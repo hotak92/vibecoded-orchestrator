@@ -38,7 +38,8 @@ use crate::db::Db;
 pub const APP_STATE_KEY: &str = "local_models.keep_loaded";
 
 /// MUST be the file `vco_lib/local_model_server/registry.py` reads (`REGISTRY_PATH`).
-const REGISTRY_TOML: &str = include_str!("../../../../../vco_lib/local_model_server/model_registry.toml");
+const REGISTRY_TOML: &str =
+    include_str!("../../../../../vco_lib/local_model_server/model_registry.toml");
 
 /// One row of VCO's model table, as the keep-loaded list needs it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -66,18 +67,26 @@ fn row_string(row: &toml::Table, key: &str, id: &str) -> Result<String, String> 
 }
 
 fn parse_registry(text: &str) -> Result<Vec<RegistryModel>, String> {
-    let doc: toml::Table = text.parse().map_err(|e| format!("model_registry.toml: {e}"))?;
+    let doc: toml::Table = text
+        .parse()
+        .map_err(|e| format!("model_registry.toml: {e}"))?;
     let rows = doc
         .get("model")
         .and_then(|v| v.as_array())
         .ok_or_else(|| "model_registry.toml: no [[model]] rows".to_string())?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        let table = row.as_table().ok_or_else(|| "model_registry.toml: a [[model]] row is not a table".to_string())?;
+        let table = row
+            .as_table()
+            .ok_or_else(|| "model_registry.toml: a [[model]] row is not a table".to_string())?;
         let id = row_string(table, "id", "?")?;
         let loads = match table.get("loads_on_pinned_build") {
             None => true,
-            Some(v) => v.as_bool().ok_or_else(|| format!("model_registry.toml: row {id:?}: loads_on_pinned_build must be true or false"))?,
+            Some(v) => v.as_bool().ok_or_else(|| {
+                format!(
+                    "model_registry.toml: row {id:?}: loads_on_pinned_build must be true or false"
+                )
+            })?,
         };
         let size_bytes = table
             .get("sources")
@@ -103,11 +112,18 @@ fn parse_registry(text: &str) -> Result<Vec<RegistryModel>, String> {
 
 /// Two rows may not claim one id, nor one router name (the Python reader
 /// refuses both).
-fn no_duplicates(models: &[RegistryModel], what: &str, pick: impl Fn(&RegistryModel) -> &str) -> Result<(), String> {
+fn no_duplicates(
+    models: &[RegistryModel],
+    what: &str,
+    pick: impl Fn(&RegistryModel) -> &str,
+) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     for m in models {
         if !seen.insert(pick(m)) {
-            return Err(format!("model_registry.toml: {what} {:?} is claimed by two rows", pick(m)));
+            return Err(format!(
+                "model_registry.toml: {what} {:?} is claimed by two rows",
+                pick(m)
+            ));
         }
     }
     Ok(())
@@ -118,7 +134,9 @@ fn no_duplicates(models: &[RegistryModel], what: &str, pick: impl Fn(&RegistryMo
 /// condition.
 pub fn registry() -> &'static [RegistryModel] {
     static ROWS: OnceLock<Vec<RegistryModel>> = OnceLock::new();
-    ROWS.get_or_init(|| parse_registry(REGISTRY_TOML).expect("vco_lib/local_model_server/model_registry.toml"))
+    ROWS.get_or_init(|| {
+        parse_registry(REGISTRY_TOML).expect("vco_lib/local_model_server/model_registry.toml")
+    })
 }
 
 /// The table's row for a VCO model id.
@@ -162,14 +180,17 @@ fn sorted_unique(ids: impl IntoIterator<Item = String>) -> Vec<String> {
 
 /// The JSON array the list is stored as.
 pub fn encode(ids: &[String]) -> String {
-    serde_json::to_string(&sorted_unique(ids.iter().cloned())).expect("a list of strings serialises")
+    serde_json::to_string(&sorted_unique(ids.iter().cloned()))
+        .expect("a list of strings serialises")
 }
 
 /// The ids in a stored value (sorted, without repeats).
 pub fn parse(raw: &str) -> Result<Vec<String>, String> {
     let value: serde_json::Value =
         serde_json::from_str(raw).map_err(|e| format!("not a JSON list of model ids ({e})"))?;
-    let items = value.as_array().ok_or_else(|| "not a JSON list of model ids".to_string())?;
+    let items = value
+        .as_array()
+        .ok_or_else(|| "not a JSON list of model ids".to_string())?;
     let mut ids = Vec::with_capacity(items.len());
     for item in items {
         let id = item
@@ -188,11 +209,18 @@ pub fn resolve(stored: Option<&str>) -> KeepLoadedSetting {
         return KeepLoadedSetting::default();
     };
     let Ok(ids) = parse(raw) else {
-        return KeepLoadedSetting { stored_invalid: true, ..Default::default() };
+        return KeepLoadedSetting {
+            stored_invalid: true,
+            ..Default::default()
+        };
     };
     let (models, unknown): (Vec<String>, Vec<String>) =
         ids.into_iter().partition(|id| registry_model(id).is_some());
-    KeepLoadedSetting { models, unknown, stored_invalid: false }
+    KeepLoadedSetting {
+        models,
+        unknown,
+        stored_invalid: false,
+    }
 }
 
 /// [`resolve`] reading launcher.db. Poison-tolerant (the hub's task calls it
@@ -215,7 +243,9 @@ pub fn validate_with(rows: &[RegistryModel], ids: &[String]) -> Result<Vec<Strin
     for id in ids {
         let id = id.trim();
         let Some(row) = rows.iter().find(|m| m.id == id) else {
-            return Err(format!("{id:?} is not a model VCO's local model server serves"));
+            return Err(format!(
+                "{id:?} is not a model VCO's local model server serves"
+            ));
         };
         if !row.loads_on_pinned_build {
             return Err(format!(
@@ -261,7 +291,10 @@ mod tests {
         sections.sort();
         let mut served: Vec<String> = registry().iter().map(|m| m.served_as.clone()).collect();
         served.sort();
-        assert_eq!(served, sections, "the Rust table reader and the Python preset renderer disagree");
+        assert_eq!(
+            served, sections,
+            "the Rust table reader and the Python preset renderer disagree"
+        );
     }
 
     #[test]
@@ -272,16 +305,32 @@ mod tests {
         assert!(qwen.loads_on_pinned_build);
         assert_eq!(qwen.size_bytes, 639_150_592);
         let chat = registry_model("qwen3.5:9b").expect("the summary model");
-        assert_eq!((chat.served_as.as_str(), chat.role.as_str()), ("qwen3.5-9b", "chat"));
+        assert_eq!(
+            (chat.served_as.as_str(), chat.role.as_str()),
+            ("qwen3.5-9b", "chat")
+        );
         // arctic used to be the row the pinned build could not load (the Ollama
         // blob); its Hugging Face GGUF loads (P3, 2026-12-14), so the flag is gone.
         let arctic = registry_model(ARCTIC).expect("the arctic row");
         assert!(arctic.loads_on_pinned_build);
-        assert_eq!((arctic.served_as.as_str(), arctic.role.as_str()), ("snowflake-arctic-embed2", "embed"));
+        assert_eq!(
+            (arctic.served_as.as_str(), arctic.role.as_str()),
+            ("snowflake-arctic-embed2", "embed")
+        );
         assert_eq!(arctic.size_bytes, 1_157_672_160);
-        let unloadable: Vec<&str> = registry().iter().filter(|m| !m.loads_on_pinned_build).map(|m| m.id.as_str()).collect();
-        assert!(unloadable.is_empty(), "every shipped row loads on the pinned build: {unloadable:?}");
-        assert!(registry_model("qwen3-embedding-0.6b").is_none(), "a served name is not a VCO id");
+        let unloadable: Vec<&str> = registry()
+            .iter()
+            .filter(|m| !m.loads_on_pinned_build)
+            .map(|m| m.id.as_str())
+            .collect();
+        assert!(
+            unloadable.is_empty(),
+            "every shipped row loads on the pinned build: {unloadable:?}"
+        );
+        assert!(
+            registry_model("qwen3-embedding-0.6b").is_none(),
+            "a served name is not a VCO id"
+        );
     }
 
     /// A row the pinned build cannot load — the shipped table has none, so the
@@ -299,7 +348,10 @@ mod tests {
     #[test]
     fn a_malformed_table_is_refused() {
         assert!(parse_registry("").is_err());
-        assert!(parse_registry("[[model]]\nrole = \"embed\"\n").is_err(), "no id, no served_as");
+        assert!(
+            parse_registry("[[model]]\nrole = \"embed\"\n").is_err(),
+            "no id, no served_as"
+        );
         assert!(parse_registry(&format!("[[model]]\nid = \"a\"\nserved_as = \"s\"\nrole = \"embed\"\nloads_on_pinned_build = \"no\"\n")).is_err());
         let twice = "[[model]]\nid = \"a\"\nserved_as = \"s\"\nrole = \"embed\"\n[[model]]\nid = \"b\"\nserved_as = \"s\"\nrole = \"embed\"\n";
         assert!(parse_registry(twice).is_err(), "one served_as for two rows");
@@ -307,8 +359,14 @@ mod tests {
 
     #[test]
     fn the_list_round_trips_sorted_and_without_repeats() {
-        assert_eq!(encode(&[JINA.into(), QWEN.into(), JINA.into()]), format!("[\"{QWEN}\",\"{JINA}\"]"));
-        assert_eq!(parse(&format!("[\"{QWEN}\", \" {JINA} \",\"{QWEN}\"]")).unwrap(), vec![QWEN.to_string(), JINA.to_string()]);
+        assert_eq!(
+            encode(&[JINA.into(), QWEN.into(), JINA.into()]),
+            format!("[\"{QWEN}\",\"{JINA}\"]")
+        );
+        assert_eq!(
+            parse(&format!("[\"{QWEN}\", \" {JINA} \",\"{QWEN}\"]")).unwrap(),
+            vec![QWEN.to_string(), JINA.to_string()]
+        );
         for bad in ["", "not json", "{\"a\":1}", "[1]", "[\"\"]"] {
             assert!(parse(bad).is_err(), "{bad:?} must be refused");
         }
@@ -337,17 +395,27 @@ mod tests {
 
     #[test]
     fn validate_refuses_what_the_hub_could_not_honour() {
-        assert_eq!(validate(&[JINA.into(), QWEN.into()]).unwrap(), vec![QWEN.to_string(), JINA.to_string()]);
+        assert_eq!(
+            validate(&[JINA.into(), QWEN.into()]).unwrap(),
+            vec![QWEN.to_string(), JINA.to_string()]
+        );
         let unknown = validate(&["no-such-model".into()]).unwrap_err();
         assert!(unknown.contains("not a model"), "{unknown}");
-        assert_eq!(validate(&[ARCTIC.into()]).unwrap(), vec![ARCTIC.to_string()], "arctic loads now");
+        assert_eq!(
+            validate(&[ARCTIC.into()]).unwrap(),
+            vec![ARCTIC.to_string()],
+            "arctic loads now"
+        );
         assert!(validate(&[]).unwrap().is_empty());
         // The unloadable refusal, against a table that records such a row.
         let mut rows = registry().to_vec();
         rows.push(unloadable_row());
         let refused = validate_with(&rows, &[QWEN.into(), unloadable_row().id]).unwrap_err();
         assert!(refused.contains("cannot be loaded"), "{refused}");
-        assert_eq!(validate_with(&rows, &[QWEN.into()]).unwrap(), vec![QWEN.to_string()]);
+        assert_eq!(
+            validate_with(&rows, &[QWEN.into()]).unwrap(),
+            vec![QWEN.to_string()]
+        );
         let unknown = validate_with(&rows, &["no-such-model".into()]).unwrap_err();
         assert!(unknown.contains("not a model"), "{unknown}");
     }
@@ -359,16 +427,33 @@ mod tests {
         assert_eq!(from_db(&db), KeepLoadedSetting::default());
         set(&db, Some(&[QWEN.into(), JINA.into()])).unwrap();
         let st = from_db(&db);
-        assert_eq!(st.models, vec![QWEN.to_string(), JINA.to_string()], "stored sorted");
-        assert_eq!(st.served_names(), vec!["jina-embeddings-v2-base-code".to_string(), "qwen3-embedding-0.6b".to_string()]);
+        assert_eq!(
+            st.models,
+            vec![QWEN.to_string(), JINA.to_string()],
+            "stored sorted"
+        );
+        assert_eq!(
+            st.served_names(),
+            vec![
+                "jina-embeddings-v2-base-code".to_string(),
+                "qwen3-embedding-0.6b".to_string()
+            ]
+        );
         set(&db, None).unwrap();
         assert_eq!(from_db(&db), KeepLoadedSetting::default(), "cleared");
         set(&db, Some(&[QWEN.into()])).unwrap();
         set(&db, Some(&[])).unwrap();
-        assert!(db.app_state_get(APP_STATE_KEY).unwrap().is_none(), "an empty list removes the row");
+        assert!(
+            db.app_state_get(APP_STATE_KEY).unwrap().is_none(),
+            "an empty list removes the row"
+        );
         set(&db, Some(&[QWEN.into()])).unwrap();
         assert!(set(&db, Some(&["no-such-model".into()])).is_err());
-        assert_eq!(from_db(&db).models, vec![QWEN.to_string()], "a refused change leaves the row alone");
+        assert_eq!(
+            from_db(&db).models,
+            vec![QWEN.to_string()],
+            "a refused change leaves the row alone"
+        );
     }
 
     /// The key the hub and the launcher share is the documented one.

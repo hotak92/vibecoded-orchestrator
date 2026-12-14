@@ -208,9 +208,10 @@ pub fn apply_deprecation_state_impl(
     let folder = match db.get_project(project_id) {
         Ok(Some(row)) => Some(row.folder_path),
         Ok(None) => {
-            result
-                .warnings
-                .push(format!("project {} not found (env write skipped)", project_id));
+            result.warnings.push(format!(
+                "project {} not found (env write skipped)",
+                project_id
+            ));
             None
         }
         Err(e) => {
@@ -251,9 +252,7 @@ pub fn apply_deprecation_state_impl(
                 result.env_written = true;
             }
             Err(e) => {
-                result
-                    .warnings
-                    .push(format!("env-var write failed: {}", e));
+                result.warnings.push(format!("env-var write failed: {}", e));
             }
         }
     }
@@ -424,10 +423,8 @@ pub async fn poll_deprecations_once(app: &AppHandle) {
             tracing::warn!("[deprecation_poll] open DB: {}", e);
             // Record error but don't update last_at (preserves "last success" semantics).
             if let Some(db) = app.try_state::<Db>() {
-                let _ = db.app_state_set(
-                    APP_STATE_POLL_LAST_STATUS,
-                    &format!("error:open_db:{}", e),
-                );
+                let _ =
+                    db.app_state_set(APP_STATE_POLL_LAST_STATUS, &format!("error:open_db:{}", e));
             }
             return;
         }
@@ -469,8 +466,10 @@ pub async fn poll_deprecations_once(app: &AppHandle) {
     };
 
     // Build a fast lookup: module_id → catalog entry.
-    let catalog_map: std::collections::HashMap<&str, &crate::commands::module_catalog_client::L0CatalogModule> =
-        catalog.modules.iter().map(|m| (m.id.as_str(), m)).collect();
+    let catalog_map: std::collections::HashMap<
+        &str,
+        &crate::commands::module_catalog_client::L0CatalogModule,
+    > = catalog.modules.iter().map(|m| (m.id.as_str(), m)).collect();
 
     let mut errors: Vec<String> = Vec::new();
 
@@ -549,7 +548,9 @@ pub async fn poll_deprecations_once(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::module_catalog_client::{L0CatalogModule, L0CatalogResponse, L0Compatibility, L0Install, L0InstallContainer};
+    use crate::commands::module_catalog_client::{
+        L0CatalogModule, L0CatalogResponse, L0Compatibility, L0Install, L0InstallContainer,
+    };
     use crate::db::models::ProjectHost;
     use tempfile::TempDir;
 
@@ -598,15 +599,18 @@ mod tests {
             Some("1"),
         );
         assert_eq!(
-            env.get("VCT_RL_MODULE_DEPRECATION_MESSAGE").and_then(|v| v.as_str()),
+            env.get("VCT_RL_MODULE_DEPRECATION_MESSAGE")
+                .and_then(|v| v.as_str()),
             Some("RL Reranker is deprecated"),
         );
         assert_eq!(
-            env.get("VCT_RL_MODULE_DEPRECATION_DATE").and_then(|v| v.as_str()),
+            env.get("VCT_RL_MODULE_DEPRECATION_DATE")
+                .and_then(|v| v.as_str()),
             Some("2026-12-01"),
         );
         assert_eq!(
-            env.get("VCT_RL_MODULE_DEPRECATION_URL").and_then(|v| v.as_str()),
+            env.get("VCT_RL_MODULE_DEPRECATION_URL")
+                .and_then(|v| v.as_str()),
             Some("https://example.com/migrate"),
         );
 
@@ -616,33 +620,26 @@ mod tests {
         assert!(events[0].deprecated);
 
         // Seen mark landed.
-        assert!(db.has_module_deprecation_been_seen(&pid, "vct-rl-reranker").unwrap());
+        assert!(db
+            .has_module_deprecation_been_seen(&pid, "vct-rl-reranker")
+            .unwrap());
     }
 
     #[test]
     fn second_apply_with_same_true_state_does_not_re_insert_seen_or_event() {
         let (db, pid, _tmp) = open_db_with_project();
-        let first = apply_deprecation_state_impl(
-            &db,
-            &pid,
-            "vct-rl-reranker",
-            true,
-            Some("m"),
-            None,
-            None,
-        );
+        let first =
+            apply_deprecation_state_impl(&db, &pid, "vct-rl-reranker", true, Some("m"), None, None);
         assert!(first.was_first_seen);
-        assert_eq!(db.list_deprecation_events(&pid, "vct-rl-reranker").unwrap().len(), 1);
-
-        let second = apply_deprecation_state_impl(
-            &db,
-            &pid,
-            "vct-rl-reranker",
-            true,
-            Some("m"),
-            None,
-            None,
+        assert_eq!(
+            db.list_deprecation_events(&pid, "vct-rl-reranker")
+                .unwrap()
+                .len(),
+            1
         );
+
+        let second =
+            apply_deprecation_state_impl(&db, &pid, "vct-rl-reranker", true, Some("m"), None, None);
         // Second call with the SAME state: no transition, no new event.
         assert!(!second.transition_occurred);
         assert!(!second.was_first_seen);
@@ -650,7 +647,12 @@ mod tests {
         // Env write still runs (it's idempotent — the second write produces
         // identical bytes).
         assert!(second.env_written);
-        assert_eq!(db.list_deprecation_events(&pid, "vct-rl-reranker").unwrap().len(), 1);
+        assert_eq!(
+            db.list_deprecation_events(&pid, "vct-rl-reranker")
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -667,15 +669,8 @@ mod tests {
             Some("https://example.com"),
         );
         // Then flip back to false.
-        let res = apply_deprecation_state_impl(
-            &db,
-            &pid,
-            "vct-rl-reranker",
-            false,
-            None,
-            None,
-            None,
-        );
+        let res =
+            apply_deprecation_state_impl(&db, &pid, "vct-rl-reranker", false, None, None, None);
         assert!(res.transition_occurred, "true → false is a transition");
         assert!(!res.was_first_seen);
         assert!(res.event_logged);
@@ -707,24 +702,24 @@ mod tests {
         let (db, pid, _tmp) = open_db_with_project();
         // Prior state is implicitly false (no events) → applying false
         // again is a no-op for the audit layer.
-        let res = apply_deprecation_state_impl(
-            &db,
-            &pid,
-            "vct-rl-reranker",
-            false,
-            None,
-            None,
-            None,
-        );
+        let res =
+            apply_deprecation_state_impl(&db, &pid, "vct-rl-reranker", false, None, None, None);
         assert!(!res.transition_occurred);
         assert!(!res.event_logged);
         // Env layer still runs (writes an empty settings.json that strips
         // any stale deprecation keys — safe + idempotent).
         assert!(res.env_written);
         // No audit events.
-        assert_eq!(db.list_deprecation_events(&pid, "vct-rl-reranker").unwrap().len(), 0);
+        assert_eq!(
+            db.list_deprecation_events(&pid, "vct-rl-reranker")
+                .unwrap()
+                .len(),
+            0
+        );
         // No seen mark.
-        assert!(!db.has_module_deprecation_been_seen(&pid, "vct-rl-reranker").unwrap());
+        assert!(!db
+            .has_module_deprecation_been_seen(&pid, "vct-rl-reranker")
+            .unwrap());
     }
 
     #[test]
@@ -756,8 +751,10 @@ mod tests {
             None,
         );
 
-        let parsed: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(claude_dir.join("settings.json")).unwrap()).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(claude_dir.join("settings.json")).unwrap(),
+        )
+        .unwrap();
         let env = parsed.get("env").and_then(|v| v.as_object()).unwrap();
         // User-added key untouched.
         assert_eq!(
@@ -770,7 +767,8 @@ mod tests {
             Some("1"),
         );
         assert_eq!(
-            env.get("VCT_RL_MODULE_DEPRECATION_MESSAGE").and_then(|v| v.as_str()),
+            env.get("VCT_RL_MODULE_DEPRECATION_MESSAGE")
+                .and_then(|v| v.as_str()),
             Some("new message"),
         );
         // Non-env top-level keys untouched.
@@ -791,15 +789,8 @@ mod tests {
         let original = r#"{"hooks": {"SessionStart": []},, "permissions": {"allow": ["Bash"]}}"#;
         std::fs::write(claude_dir.join("settings.json"), original).unwrap();
 
-        let res = apply_deprecation_state_impl(
-            &db,
-            &pid,
-            "vct-rl-reranker",
-            true,
-            Some("m"),
-            None,
-            None,
-        );
+        let res =
+            apply_deprecation_state_impl(&db, &pid, "vct-rl-reranker", true, Some("m"), None, None);
 
         assert!(!res.env_written, "a refused write is not a written env");
         assert!(
@@ -812,8 +803,9 @@ mod tests {
             original,
             "byte-identical"
         );
-        let ledger = std::fs::read_to_string(tmp.path().join(".claude/context/UPDATE_DEFERRED.json"))
-            .expect("the refusal is recorded in the project's deferral ledger");
+        let ledger =
+            std::fs::read_to_string(tmp.path().join(".claude/context/UPDATE_DEFERRED.json"))
+                .expect("the refusal is recorded in the project's deferral ledger");
         assert!(ledger.contains("settings_write_refused_claude_settings_json"));
     }
 
@@ -910,16 +902,35 @@ mod tests {
             &pid,
             &entry.id,
             entry.deprecated,
-            if entry.deprecation_message.is_empty() { None } else { Some(entry.deprecation_message.as_str()) },
-            if entry.deprecation_eol_date.is_empty() { None } else { Some(entry.deprecation_eol_date.as_str()) },
-            if entry.deprecation_migration_url.is_empty() { None } else { Some(entry.deprecation_migration_url.as_str()) },
+            if entry.deprecation_message.is_empty() {
+                None
+            } else {
+                Some(entry.deprecation_message.as_str())
+            },
+            if entry.deprecation_eol_date.is_empty() {
+                None
+            } else {
+                Some(entry.deprecation_eol_date.as_str())
+            },
+            if entry.deprecation_migration_url.is_empty() {
+                None
+            } else {
+                Some(entry.deprecation_migration_url.as_str())
+            },
         );
 
-        assert!(res.transition_occurred, "first deprecated=true is a transition");
+        assert!(
+            res.transition_occurred,
+            "first deprecated=true is a transition"
+        );
         assert!(res.was_first_seen);
         assert!(res.env_written);
         assert!(res.event_logged);
-        assert!(res.warnings.is_empty(), "unexpected warnings: {:?}", res.warnings);
+        assert!(
+            res.warnings.is_empty(),
+            "unexpected warnings: {:?}",
+            res.warnings
+        );
     }
 
     /// A module absent from the catalog should not be polled — the sweep
@@ -930,7 +941,10 @@ mod tests {
 
         // Pre-seed the module as deprecated=true.
         module_update_poll(&db, &pid, "vct-rl-reranker", true, Some("old"), None, None);
-        let events_before = db.list_deprecation_events(&pid, "vct-rl-reranker").unwrap().len();
+        let events_before = db
+            .list_deprecation_events(&pid, "vct-rl-reranker")
+            .unwrap()
+            .len();
 
         // A catalog with NO entry for our module — should be a no-op.
         let catalog = L0CatalogResponse {
@@ -946,8 +960,14 @@ mod tests {
             panic!("test setup error: module should not be in catalog");
         }
         // No call to module_update_poll → event count unchanged.
-        let events_after = db.list_deprecation_events(&pid, "vct-rl-reranker").unwrap().len();
-        assert_eq!(events_before, events_after, "catalog-absent module must not generate new events");
+        let events_after = db
+            .list_deprecation_events(&pid, "vct-rl-reranker")
+            .unwrap()
+            .len();
+        assert_eq!(
+            events_before, events_after,
+            "catalog-absent module must not generate new events"
+        );
     }
 
     /// Verifies the timer boot-delay and loop constants have sensible test vs
@@ -995,5 +1015,4 @@ mod standby_tests {
         let err = write_or_strip_deprecation_env(&db, tmp.path(), &[]).unwrap_err();
         assert_typed_standby(&err);
     }
-
 }

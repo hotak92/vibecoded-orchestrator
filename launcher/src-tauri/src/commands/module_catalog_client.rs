@@ -126,8 +126,7 @@ const L0_RETRY_DELAYS_MS: [u64; 4] = [1, 5, 30, 120];
 const L0_HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Default production endpoint. Override via env `VCT_MODULE_CATALOG_URL`.
-const L0_DEFAULT_URL: &str =
-    "https://ovpdtijpdchzlxbojhsg.supabase.co/functions/v1/module-catalog";
+const L0_DEFAULT_URL: &str = "https://ovpdtijpdchzlxbojhsg.supabase.co/functions/v1/module-catalog";
 
 // ─── Response types ───────────────────────────────────────────────────────
 //
@@ -349,9 +348,7 @@ pub async fn cached_module_catalog(db: &Db) -> Result<L0CatalogResponse, String>
 /// Tauri command exposed to the renderer. Bypasses the 15min TTL — used by
 /// the Modules-tab `↻` refresh button.
 #[command]
-pub async fn refresh_module_catalog(
-    db: tauri::State<'_, Db>,
-) -> Result<L0CatalogResponse, String> {
+pub async fn refresh_module_catalog(db: tauri::State<'_, Db>) -> Result<L0CatalogResponse, String> {
     let envelope = fetch_module_catalog().await?;
     if let Err(e) = write_cache(&db, &envelope) {
         // Surface to the renderer so the UI can decide whether to retry;
@@ -407,7 +404,8 @@ pub(crate) fn parse_response_text(text: &str) -> Result<L0CatalogResponse, Strin
         tracing::warn!(
             "[module-catalog] schema_version mismatch: server={}, launcher knows={}. \
              Rendering best-effort; consider updating the launcher.",
-            envelope.schema_version, CURRENT_SCHEMA_VERSION
+            envelope.schema_version,
+            CURRENT_SCHEMA_VERSION
         );
     }
     Ok(envelope)
@@ -440,10 +438,7 @@ where
         match attempt_fn().await {
             AttemptOutcome::Ok(envelope) => {
                 if attempt > 0 {
-                    tracing::info!(
-                        "[module-catalog] fetch succeeded after {} retries",
-                        attempt
-                    );
+                    tracing::info!("[module-catalog] fetch succeeded after {} retries", attempt);
                 }
                 return Ok(envelope);
             }
@@ -609,10 +604,7 @@ fn bust_cache_if_version_changed_inner(db: &Db, running_version: &str) -> Versio
             // here is non-fatal — next boot just goes through the same
             // FirstBoot branch.
             if let Err(e) = db.app_state_set(APP_STATE_KEY_LAUNCHER_VERSION, running_version) {
-                tracing::error!(
-                    "[module-catalog] version-change seed failed: {}",
-                    e
-                );
+                tracing::error!("[module-catalog] version-change seed failed: {}", e);
             }
             VersionBustOutcome::FirstBoot
         }
@@ -626,7 +618,9 @@ fn bust_cache_if_version_changed_inner(db: &Db, running_version: &str) -> Versio
                 Err(e) => {
                     tracing::error!(
                         "[module-catalog] version-change cache wipe failed ({} → {}): {}",
-                        prev, running_version, e
+                        prev,
+                        running_version,
+                        e
                     );
                     0
                 }
@@ -641,7 +635,9 @@ fn bust_cache_if_version_changed_inner(db: &Db, running_version: &str) -> Versio
                 tracing::info!(
                     "[module-catalog] launcher version changed {} → {}; \
                      wiped {} stale cache row(s)",
-                    prev, running_version, rows_deleted
+                    prev,
+                    running_version,
+                    rows_deleted
                 );
             }
             VersionBustOutcome::VersionChanged {
@@ -782,7 +778,10 @@ mod tests {
         assert!(m.license_required);
         assert_eq!(m.min_orchestrator_tier, "pro");
         assert_eq!(m.trial_days, Some(7));
-        assert_eq!(m.compatibility.hosts, vec!["base", "mao", "orchestrator_root"]);
+        assert_eq!(
+            m.compatibility.hosts,
+            vec!["base", "mao", "orchestrator_root"]
+        );
         assert_eq!(
             m.compatibility.min_launcher_version.as_deref(),
             Some("0.2.33")
@@ -796,14 +795,16 @@ mod tests {
         assert_eq!(reqs.memory_mb, Some(2048));
         assert!(!reqs.gpu);
         let hints = m.runtime_hints.as_ref().expect("runtime_hints present");
-        assert_eq!(hints.gpu_image_variants.get("cpu").map(String::as_str), Some("{version}-cpu"));
+        assert_eq!(
+            hints.gpu_image_variants.get("cpu").map(String::as_str),
+            Some("{version}-cpu")
+        );
         assert!(!m.deprecated);
     }
 
     #[test]
     fn l0_response_parses_minimal_module() {
-        let envelope =
-            parse_response_text(minimal_fixture()).expect("minimal fixture must parse");
+        let envelope = parse_response_text(minimal_fixture()).expect("minimal fixture must parse");
         let m = &envelope.modules[0];
         assert_eq!(m.id, "minimal-mod");
         // All optional fields should hit their defaults.
@@ -1034,8 +1035,10 @@ mod tests {
         let sixty_one_s_ago = now_epoch_seconds().saturating_sub(L0_TTL_EMPTY_SECONDS + 1);
         db.app_state_set(APP_STATE_KEY_CATALOG_AT, &sixty_one_s_ago.to_string())
             .unwrap();
-        assert!(read_cache_if_fresh(&db).is_none(),
-            "empty cache must expire at 60s, not 15min");
+        assert!(
+            read_cache_if_fresh(&db).is_none(),
+            "empty cache must expire at 60s, not 15min"
+        );
         // Raw still finds the empty value for the stale-fallback path:
         assert!(read_cache_raw(&db).is_some());
     }
@@ -1051,8 +1054,10 @@ mod tests {
         let thirty_s_ago = now_epoch_seconds().saturating_sub(30);
         db.app_state_set(APP_STATE_KEY_CATALOG_AT, &thirty_s_ago.to_string())
             .unwrap();
-        assert!(read_cache_if_fresh(&db).is_some(),
-            "empty cache at 30s old must still be served");
+        assert!(
+            read_cache_if_fresh(&db).is_some(),
+            "empty cache at 30s old must still be served"
+        );
     }
 
     #[test]
@@ -1066,8 +1071,10 @@ mod tests {
         let five_min_ago = now_epoch_seconds().saturating_sub(5 * 60);
         db.app_state_set(APP_STATE_KEY_CATALOG_AT, &five_min_ago.to_string())
             .unwrap();
-        assert!(read_cache_if_fresh(&db).is_some(),
-            "populated cache at 5min old must still be served (long TTL)");
+        assert!(
+            read_cache_if_fresh(&db).is_some(),
+            "populated cache at 5min old must still be served (long TTL)"
+        );
     }
 
     #[test]
@@ -1191,11 +1198,7 @@ mod tests {
         let db = open_db();
         db.app_state_set(APP_STATE_KEY_LAUNCHER_VERSION, "0.2.33")
             .unwrap();
-        write_cache(
-            &db,
-            &parse_response_text(canonical_fixture()).unwrap(),
-        )
-        .unwrap();
+        write_cache(&db, &parse_response_text(canonical_fixture()).unwrap()).unwrap();
         // Plant a few unrelated keys that share a common prefix or
         // similar structure — they MUST survive.
         db.app_state_set("onboarding.complete", "true").unwrap();
@@ -1450,7 +1453,8 @@ mod tests {
              no-op for warm caches (otherwise every update path would HTTP-fetch)"
         );
         assert_eq!(
-            fresh.unwrap().fetched_at, envelope.fetched_at,
+            fresh.unwrap().fetched_at,
+            envelope.fetched_at,
             "the freshly-cached envelope is returned unchanged"
         );
     }

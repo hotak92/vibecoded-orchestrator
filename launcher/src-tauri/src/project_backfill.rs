@@ -57,9 +57,7 @@ pub fn backfill_all_projects(db: &Db) -> BackfillReport {
     for p in projects {
         match backfill_one_project(db, &p) {
             Ok(touched) => report.touched_projects += touched as usize,
-            Err(e) => report
-                .errors
-                .push(format!("project {}: {}", p.id, e)),
+            Err(e) => report.errors.push(format!("project {}: {}", p.id, e)),
         }
     }
 
@@ -110,8 +108,8 @@ fn backfill_one_project(
             "primary",
             &collection_name,
             Some(1024),
-            None,            // kg_dir_path — resolved from project_path at read time
-            None,            // weaviate_url — falls through to global default
+            None,             // kg_dir_path — resolved from project_path at read time
+            None,             // weaviate_url — falls through to global default
             &JsonValue::Null, // config_json — no per-binding overrides
         )?;
         touched = true;
@@ -274,16 +272,20 @@ mod tests {
         assert!(r.errors.is_empty(), "errors: {:?}", r.errors);
         for key in ["active_embedding", "active_embedding_source"] {
             assert!(
-                db.get_setting(&fresh, "orchestrator-core", key).unwrap().is_none(),
+                db.get_setting(&fresh, "orchestrator-core", key)
+                    .unwrap()
+                    .is_none(),
                 "{key} must not be seeded for a fresh project",
             );
         }
         assert_eq!(
-            db.get_setting(&old, "orchestrator-core", "active_embedding").unwrap(),
+            db.get_setting(&old, "orchestrator-core", "active_embedding")
+                .unwrap(),
             Some(JsonValue::String("openai".to_string())),
         );
         assert_eq!(
-            db.get_setting(&old, "orchestrator-core", "active_embedding_source").unwrap(),
+            db.get_setting(&old, "orchestrator-core", "active_embedding_source")
+                .unwrap(),
             Some(JsonValue::String("user".to_string())),
         );
     }

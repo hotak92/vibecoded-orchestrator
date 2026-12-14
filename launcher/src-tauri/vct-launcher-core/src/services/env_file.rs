@@ -137,7 +137,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("env");
         fs::write(&p, text).unwrap();
-        assert_eq!(read_key(&p, "ACTIVE_EMBEDDING").unwrap().as_deref(), Some("arctic"));
+        assert_eq!(
+            read_key(&p, "ACTIVE_EMBEDDING").unwrap().as_deref(),
+            Some("arctic")
+        );
         assert_eq!(
             read_key(&p, "KG_COLLECTION").unwrap().as_deref(),
             Some("Alpha_KnowledgeGraph")
@@ -147,8 +150,8 @@ mod tests {
     fn table() -> serde_json::Value {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../tests/fixtures/env_line_grammar_parity.json");
-        let text = fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
+        let text =
+            fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
         serde_json::from_str(&text).expect("parity table parses")
     }
 
@@ -161,7 +164,9 @@ mod tests {
             let line = case["line"].as_str().unwrap();
             let got = parse_env_line(line).map(|(k, v)| vec![k.to_string(), v.to_string()]);
             let want = case["expect"].as_array().map(|a| {
-                a.iter().map(|x| x.as_str().unwrap().to_string()).collect::<Vec<_>>()
+                a.iter()
+                    .map(|x| x.as_str().unwrap().to_string())
+                    .collect::<Vec<_>>()
             });
             assert_eq!(got, want, "line {line:?}");
         }
@@ -174,7 +179,11 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let p = dir.path().join("env");
             fs::write(&p, text).unwrap();
-            assert_eq!(read_key(&p, key).unwrap().as_deref(), want, "read_key {name}");
+            assert_eq!(
+                read_key(&p, key).unwrap().as_deref(),
+                want,
+                "read_key {name}"
+            );
         }
     }
 }

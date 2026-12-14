@@ -215,8 +215,14 @@ fn classify(e: rusqlite::Error) -> RowReadError {
 }
 
 /// The row for `service` on `conn`, or `Ok(None)` when there is none.
-pub fn read_row(conn: &Connection, service: &str) -> Result<Option<ServiceEndpointRow>, RowReadError> {
-    let sql = format!("SELECT {} FROM service_endpoints WHERE service = ?1", SELECT_COLUMNS);
+pub fn read_row(
+    conn: &Connection,
+    service: &str,
+) -> Result<Option<ServiceEndpointRow>, RowReadError> {
+    let sql = format!(
+        "SELECT {} FROM service_endpoints WHERE service = ?1",
+        SELECT_COLUMNS
+    );
     let raw = conn
         .query_row(&sql, params![service], raw_from)
         .optional()
@@ -226,7 +232,10 @@ pub fn read_row(conn: &Connection, service: &str) -> Result<Option<ServiceEndpoi
 
 /// Every row on `conn`, ordered by service name.
 pub fn read_all(conn: &Connection) -> Result<Vec<ServiceEndpointRow>, RowReadError> {
-    let sql = format!("SELECT {} FROM service_endpoints ORDER BY service", SELECT_COLUMNS);
+    let sql = format!(
+        "SELECT {} FROM service_endpoints ORDER BY service",
+        SELECT_COLUMNS
+    );
     let mut stmt = conn.prepare(&sql).map_err(classify)?;
     let raws = stmt
         .query_map([], raw_from)
@@ -280,7 +289,8 @@ impl Db {
     #[cfg(any(test, debug_assertions))]
     pub fn seed_sentinel_service_endpoints_for_tests(&self) -> Result<(), String> {
         for service in ["weaviate", "local_models", "code_embed"] {
-            let mut row = ServiceEndpointRow::new(service, EndpointMode::VcoManaged, "127.0.0.1", 9);
+            let mut row =
+                ServiceEndpointRow::new(service, EndpointMode::VcoManaged, "127.0.0.1", 9);
             if service == "weaviate" {
                 row.grpc_port = Some(9);
             }
@@ -344,10 +354,16 @@ mod tests {
     use super::*;
 
     fn weaviate_row() -> ServiceEndpointRow {
-        let mut row = ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedContainer, "localhost", 18081);
+        let mut row = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::AdoptedContainer,
+            "localhost",
+            18081,
+        );
         row.grpc_port = Some(50055);
         row.container_name = Some("their_weaviate".into());
-        row.data_mount_json = Some(r#"{"kind":"volume","source":"w","destination":"/var/lib/weaviate"}"#.into());
+        row.data_mount_json =
+            Some(r#"{"kind":"volume","source":"w","destination":"/var/lib/weaviate"}"#.into());
         row.confirmed_by_user = true;
         row.verified_at = Some(1_700_000_000_000);
         row.updated_at = 1_700_000_000_001;
@@ -360,7 +376,10 @@ mod tests {
         assert_eq!(db.service_endpoint_get("weaviate").unwrap(), None);
         let row = weaviate_row();
         db.service_endpoint_seed_for_tests(&row).unwrap();
-        assert_eq!(db.service_endpoint_get("weaviate").unwrap(), Some(row.clone()));
+        assert_eq!(
+            db.service_endpoint_get("weaviate").unwrap(),
+            Some(row.clone())
+        );
         assert_eq!(db.service_endpoints_all().unwrap(), vec![row]);
     }
 
@@ -371,15 +390,34 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let mut no_grpc = weaviate_row();
         no_grpc.grpc_port = None;
-        assert!(db.service_endpoint_seed_for_tests(&no_grpc).is_err(), "weaviate needs grpc_port");
-        let mut remote_managed = ServiceEndpointRow::new("local_models", EndpointMode::VcoManaged, "gpu.lan", 11435);
-        assert!(db.service_endpoint_seed_for_tests(&remote_managed).is_err(), "vco_managed is local");
+        assert!(
+            db.service_endpoint_seed_for_tests(&no_grpc).is_err(),
+            "weaviate needs grpc_port"
+        );
+        let mut remote_managed =
+            ServiceEndpointRow::new("local_models", EndpointMode::VcoManaged, "gpu.lan", 11435);
+        assert!(
+            db.service_endpoint_seed_for_tests(&remote_managed).is_err(),
+            "vco_managed is local"
+        );
         remote_managed.host = "127.0.0.1".into();
         assert!(db.service_endpoint_seed_for_tests(&remote_managed).is_ok());
-        let adopted_embed = ServiceEndpointRow::new("code_embed", EndpointMode::AdoptedExternal, "x", 1);
-        assert!(db.service_endpoint_seed_for_tests(&adopted_embed).is_err(), "code_embed is vco_managed");
-        let nameless = ServiceEndpointRow::new("local_models", EndpointMode::AdoptedContainer, "localhost", 11434);
-        assert!(db.service_endpoint_seed_for_tests(&nameless).is_err(), "adopted_container is named");
+        let adopted_embed =
+            ServiceEndpointRow::new("code_embed", EndpointMode::AdoptedExternal, "x", 1);
+        assert!(
+            db.service_endpoint_seed_for_tests(&adopted_embed).is_err(),
+            "code_embed is vco_managed"
+        );
+        let nameless = ServiceEndpointRow::new(
+            "local_models",
+            EndpointMode::AdoptedContainer,
+            "localhost",
+            11434,
+        );
+        assert!(
+            db.service_endpoint_seed_for_tests(&nameless).is_err(),
+            "adopted_container is named"
+        );
     }
 
     /// v0.2.100 (AD-4): the never-NULL mount rule, from the shared table.
@@ -390,7 +428,9 @@ mod tests {
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
         let table: serde_json::Value = serde_json::from_str(&text).expect("parity table parses");
-        let cases = table["mount_write_cases"].as_array().expect("mount_write_cases");
+        let cases = table["mount_write_cases"]
+            .as_array()
+            .expect("mount_write_cases");
         assert!(!cases.is_empty());
         let mount = |v: &serde_json::Value| -> Option<String> {
             if v.is_null() {
@@ -402,7 +442,12 @@ mod tests {
         for case in cases {
             let name = case["name"].as_str().unwrap();
             let db = Db::open_in_memory().unwrap();
-            let mut row = ServiceEndpointRow::new("local_models", EndpointMode::VcoManaged, "localhost", 11435);
+            let mut row = ServiceEndpointRow::new(
+                "local_models",
+                EndpointMode::VcoManaged,
+                "localhost",
+                11435,
+            );
             if let Some(prior) = case.get("prior") {
                 if !prior.is_null() {
                     row.data_mount_json = mount(&prior["data_mount"]);
@@ -412,10 +457,18 @@ mod tests {
             row.data_mount_json = mount(&case["write"]);
             row.source = "live_reconcile".into();
             db.service_endpoint_seed_for_tests(&row).unwrap();
-            let stored = db.service_endpoint_get("local_models").unwrap().unwrap().data_mount_json;
+            let stored = db
+                .service_endpoint_get("local_models")
+                .unwrap()
+                .unwrap()
+                .data_mount_json;
             let stored: Option<serde_json::Value> =
                 stored.map(|s| serde_json::from_str(&s).unwrap());
-            let expect = if case["expect"].is_null() { None } else { Some(case["expect"].clone()) };
+            let expect = if case["expect"].is_null() {
+                None
+            } else {
+                Some(case["expect"].clone())
+            };
             assert_eq!(stored, expect, "{name}");
         }
     }

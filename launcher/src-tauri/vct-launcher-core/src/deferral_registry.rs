@@ -50,8 +50,7 @@ use serde::Deserialize;
 /// `src-tauri` → `launcher` → repo root), then down into `vco_lib/` — the same
 /// shape as `mcp_scan_rules.rs`'s `include_str!`. The include path must follow
 /// any future move of the table in lockstep.
-const DEFERRAL_CONDITIONS_TOML: &str =
-    include_str!("../../../../vco_lib/deferral_conditions.toml");
+const DEFERRAL_CONDITIONS_TOML: &str = include_str!("../../../../vco_lib/deferral_conditions.toml");
 
 /// The format version this loader knows how to read. A schema extension bumps
 /// the .toml, this constant AND the Python loader in the same commit.
@@ -185,8 +184,12 @@ impl DeferralRegistry {
 
     /// Every table key, sorted — for parity tests and tooling.
     pub fn patterns(&self) -> Vec<String> {
-        let mut out: Vec<String> =
-            self.exact.keys().cloned().chain(self.globs.iter().map(|s| s.pattern.clone())).collect();
+        let mut out: Vec<String> = self
+            .exact
+            .keys()
+            .cloned()
+            .chain(self.globs.iter().map(|s| s.pattern.clone()))
+            .collect();
         out.sort();
         out
     }
@@ -317,8 +320,10 @@ fn default_status() -> String {
 /// the tier-(B) shared-config split exists to avoid. Add a check here only when
 /// this loader itself needs the guarantee to stay sound.
 pub fn parse_str(toml_text: &str) -> Result<DeferralRegistry, DeferralRegistryError> {
-    let raw: RawTable = toml::from_str(toml_text)
-        .map_err(|e| DeferralRegistryError::ParseFailed { message: e.to_string() })?;
+    let raw: RawTable =
+        toml::from_str(toml_text).map_err(|e| DeferralRegistryError::ParseFailed {
+            message: e.to_string(),
+        })?;
     if raw.format_version != Some(SUPPORTED_FORMAT_VERSION) {
         return Err(DeferralRegistryError::UnsupportedVersion {
             found: raw.format_version,
@@ -422,7 +427,10 @@ mod tests {
     #[test]
     fn embedded_registry_classifies_launcher_emitted_conditions() {
         let r = &*REGISTRY;
-        assert_eq!(r.disposition_for("launcher_binary_stale"), "action_required");
+        assert_eq!(
+            r.disposition_for("launcher_binary_stale"),
+            "action_required"
+        );
         assert_eq!(
             r.disposition_for("launcher_binary_handoff_skipped_dirty"),
             "action_required"

@@ -23,8 +23,8 @@ use tauri::{command, State};
 
 use crate::db::project_mcp_servers::ProjectMcpServer;
 use crate::db::project_state::{
-    ProjectAgent, ProjectCodegraphBinding, ProjectKgBinding, ProjectPermission,
-    ProjectSecretRef, ProjectSkill, ProjectStateSnapshot,
+    ProjectAgent, ProjectCodegraphBinding, ProjectKgBinding, ProjectPermission, ProjectSecretRef,
+    ProjectSkill, ProjectStateSnapshot,
 };
 use crate::db::Db;
 
@@ -628,9 +628,7 @@ pub async fn list_project_mcp_permissions(
     let mut out: Vec<ProjectMcpPermission> = Vec::with_capacity(server_ids.len());
     for server_id in &server_ids {
         let row = rows.iter().find(|r| {
-            r.kind == "mcp_server"
-                && r.subject == MCP_PERMISSION_SUBJECT
-                && r.value == *server_id
+            r.kind == "mcp_server" && r.subject == MCP_PERMISSION_SUBJECT && r.value == *server_id
         });
         let (enabled, explicit) = match row {
             Some(r) => {
@@ -899,7 +897,9 @@ pub async fn set_project_kg_binding(
         if let Err(e) = ensure_kg_collection(weaviate_url, &collection_for_ensure).await {
             tracing::warn!(
                 "[vct] warning: ensure_kg_collection({}) on {}: {}",
-                collection_for_ensure, weaviate_url, e
+                collection_for_ensure,
+                weaviate_url,
+                e
             );
         }
     }
@@ -945,11 +945,9 @@ pub fn reproject_after_kg_binding_change(
     project_slug: &str,
     role: &str,
 ) -> KgBindingReprojection {
-    let is_root =
-        project_slug == crate::commands::orchestrator_root::ORCHESTRATOR_ROOT_SLUG;
+    let is_root = project_slug == crate::commands::orchestrator_root::ORCHESTRATOR_ROOT_SLUG;
     if is_root && matches!(role, "primary" | "shared") {
-        let report =
-            crate::commands::projects_v2::refresh_all_projects_env_with_db(db);
+        let report = crate::commands::projects_v2::refresh_all_projects_env_with_db(db);
         for w in &report.global_warnings {
             tracing::warn!(
                 "[vct] warning: orchestrator-root KG rebind refresh-all: {}",
@@ -960,14 +958,15 @@ pub fn reproject_after_kg_binding_change(
             tracing::warn!(
                 "[vct] warning: orchestrator-root KG rebind env refresh \
                  failed for {}: {}",
-                name, err
+                name,
+                err
             );
         }
         KgBindingReprojection::AllProjects(report)
     } else {
-        KgBindingReprojection::SingleProject(
-            crate::commands::projects_v2::reproject_env_soft(db, project_id),
-        )
+        KgBindingReprojection::SingleProject(crate::commands::projects_v2::reproject_env_soft(
+            db, project_id,
+        ))
     }
 }
 
@@ -1102,7 +1101,12 @@ pub fn delete_project_kg_binding_with_db(
         .flatten()
         .map(|p| p.slug)
         .unwrap_or_default();
-    Ok(reproject_after_kg_binding_change(db, project_id, &project_slug, role))
+    Ok(reproject_after_kg_binding_change(
+        db,
+        project_id,
+        &project_slug,
+        role,
+    ))
 }
 
 /// Remove a project's KG binding for a given role. Used by the launcher
@@ -1137,7 +1141,8 @@ pub async fn delete_project_kg_binding(
 /// (tier B of A>B>C), so the cache cap a launcher-created KG collection gets
 /// is the one Python's class definitions and update step use. Path: 4 levels
 /// up (`commands` -> `src` -> `src-tauri` -> `launcher` -> repo root).
-const WEAVIATE_VECTOR_INDEX_TOML: &str = include_str!("../../../../vco_lib/weaviate_vector_index.toml");
+const WEAVIATE_VECTOR_INDEX_TOML: &str =
+    include_str!("../../../../vco_lib/weaviate_vector_index.toml");
 
 /// Table format this loader understands — MUST MATCH `FORMAT_VERSION` in
 /// `vco_lib/weaviate_vector_index.py`.
@@ -1210,11 +1215,18 @@ fn ensure_target_url(db: &Db, requested: Option<&str>) -> String {
 }
 
 async fn ensure_kg_collection(weaviate_url: &str, collection_name: &str) -> Result<(), String> {
-    let client = vct_launcher_core::services::loopback_http::client_for(weaviate_url, std::time::Duration::from_secs(10))?;
+    let client = vct_launcher_core::services::loopback_http::client_for(
+        weaviate_url,
+        std::time::Duration::from_secs(10),
+    )?;
 
     // Probe first — if the schema endpoint already lists this class,
     // skip the POST. Cheaper than relying on the 422 path.
-    let probe_url = format!("{}/v1/schema/{}", weaviate_url.trim_end_matches('/'), collection_name);
+    let probe_url = format!(
+        "{}/v1/schema/{}",
+        weaviate_url.trim_end_matches('/'),
+        collection_name
+    );
     if let Ok(resp) = client.get(&probe_url).send().await {
         if resp.status().is_success() {
             return Ok(()); // already exists
@@ -1339,7 +1351,12 @@ pub(crate) fn codegraph_model_to_validate(
         let t = s.trim();
         (!t.is_empty()).then(|| t.to_string())
     };
-    if let Some(target) = req.config.get("code_model_target").and_then(|v| v.as_str()).and_then(non_empty) {
+    if let Some(target) = req
+        .config
+        .get("code_model_target")
+        .and_then(|v| v.as_str())
+        .and_then(non_empty)
+    {
         return Some(target);
     }
     let model = req.embedding_model.as_deref().and_then(non_empty)?;
@@ -1425,13 +1442,21 @@ mod ensure_target_tests {
     fn ensure_kg_collection_falls_back_to_the_row() {
         use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
         let db = Db::open_in_memory().unwrap();
-        let mut row = ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedContainer, "localhost", 18081);
+        let mut row = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::AdoptedContainer,
+            "localhost",
+            18081,
+        );
         row.grpc_port = Some(50061);
         row.container_name = Some("their_weaviate".into());
         db.service_endpoint_seed_for_tests(&row).unwrap();
         assert_eq!(ensure_target_url(&db, None), "http://localhost:18081");
         assert_eq!(ensure_target_url(&db, Some("  ")), "http://localhost:18081");
-        assert_eq!(ensure_target_url(&db, Some("http://explicit:1")), "http://explicit:1");
+        assert_eq!(
+            ensure_target_url(&db, Some("http://explicit:1")),
+            "http://explicit:1"
+        );
     }
 }
 
@@ -1447,14 +1472,22 @@ mod vector_index_policy_tests {
     #[test]
     fn every_kg_slot_carries_the_tables_cache_cap() {
         let table: toml::Table = WEAVIATE_VECTOR_INDEX_TOML.parse().unwrap();
-        let want = table["vector_cache_max_objects"]["kg"].as_integer().unwrap();
+        let want = table["vector_cache_max_objects"]["kg"]
+            .as_integer()
+            .unwrap();
         let cfg = kg_vector_config();
         let slots = cfg.as_object().unwrap();
         assert_eq!(slots.len(), 3);
         for (name, slot) in slots {
             assert_eq!(slot["vectorIndexType"], "hnsw", "{name}");
-            assert_eq!(slot["vectorIndexConfig"]["vectorCacheMaxObjects"], want, "{name}");
-            assert!(slot["vectorIndexConfig"].get("rq").is_none(), "{name}: RQ comes from the server default");
+            assert_eq!(
+                slot["vectorIndexConfig"]["vectorCacheMaxObjects"], want,
+                "{name}"
+            );
+            assert!(
+                slot["vectorIndexConfig"].get("rq").is_none(),
+                "{name}: RQ comes from the server default"
+            );
         }
     }
 }
@@ -1471,8 +1504,14 @@ mod tests {
 
     fn seed_project(db: &Db, id: &str, name: &str) {
         // folder_path must be unique per project (UNIQUE constraint).
-        db.insert_project(id, name, &format!("/tmp/mcp-perm-test/{}", id), ProjectHost::Base, id)
-            .unwrap();
+        db.insert_project(
+            id,
+            name,
+            &format!("/tmp/mcp-perm-test/{}", id),
+            ProjectHost::Base,
+            id,
+        )
+        .unwrap();
     }
 
     // ─── v0.2.73 is_set footgun (Tauri sibling of the hub fix) ─────────
@@ -1543,7 +1582,10 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert!(row.is_set, "redeclare with None must preserve the stored flag");
+        assert!(
+            row.is_set,
+            "redeclare with None must preserve the stored flag"
+        );
         let row = db
             .set_project_secret_ref(
                 "p-sr-1",
@@ -1618,8 +1660,7 @@ mod tests {
         // Both come back from the list the tab renders, so the column really
         // does have to answer for them.
         let listed = db.list_project_secret_refs("p-sr-elsewhere").unwrap();
-        let mut resolutions: Vec<&str> =
-            listed.iter().map(|r| r.resolution.as_str()).collect();
+        let mut resolutions: Vec<&str> = listed.iter().map(|r| r.resolution.as_str()).collect();
         resolutions.sort();
         assert_eq!(resolutions, vec!["env", "file"]);
 
@@ -1916,9 +1957,12 @@ mod tests {
         let db = make_db();
         seed_project(&db, "p-r2-bind", "R2Bind");
 
-        let row =
-            set_project_codegraph_binding_row_with_db(&db, "p-r2-bind", &codegraph_req("Custom_Prefix"))
-                .expect("binding write must succeed");
+        let row = set_project_codegraph_binding_row_with_db(
+            &db,
+            "p-r2-bind",
+            &codegraph_req("Custom_Prefix"),
+        )
+        .expect("binding write must succeed");
         assert_eq!(row.collection_prefix, "Custom_Prefix");
 
         // The authoritative row is in the DB (projection soft-fail can
@@ -1940,7 +1984,10 @@ mod tests {
         let mut req = codegraph_req("Sel");
         req.embedding_model = Some("codesage-large-v2".into());
         // No stored row yet → a (new) record is validated.
-        assert_eq!(codegraph_model_to_validate(&db, "p-sel", &req).as_deref(), Some("codesage-large-v2"));
+        assert_eq!(
+            codegraph_model_to_validate(&db, "p-sel", &req).as_deref(),
+            Some("codesage-large-v2")
+        );
         set_project_codegraph_binding_row_with_db(&db, "p-sel", &req).unwrap();
         // Same record sent back unchanged → nothing to validate.
         assert_eq!(codegraph_model_to_validate(&db, "p-sel", &req), None);
@@ -1969,8 +2016,7 @@ mod tests {
 
         db.delete_project_codegraph_binding("p-r2-unbind")
             .expect("unbind must succeed");
-        let result =
-            crate::commands::projects_v2::reproject_env_soft(&db, "p-r2-unbind");
+        let result = crate::commands::projects_v2::reproject_env_soft(&db, "p-r2-unbind");
 
         assert!(
             db.get_project_codegraph_binding("p-r2-unbind")
@@ -2114,9 +2160,7 @@ mod tests {
             .iter()
             .map(|sid| {
                 let row = rows.iter().find(|r| {
-                    r.kind == "mcp_server"
-                        && r.subject == MCP_PERMISSION_SUBJECT
-                        && r.value == *sid
+                    r.kind == "mcp_server" && r.subject == MCP_PERMISSION_SUBJECT && r.value == *sid
                 });
                 let (enabled, explicit) = match row {
                     Some(r) => {
@@ -2203,7 +2247,9 @@ mod tests {
         .unwrap();
         // Row exists post-disable.
         let rows = db.list_project_permissions("pflip").unwrap();
-        assert!(rows.iter().any(|r| r.kind == "mcp_server" && r.value == "playwright"));
+        assert!(rows
+            .iter()
+            .any(|r| r.kind == "mcp_server" && r.value == "playwright"));
 
         // Now re-enable using the same DELETE-by-key path the command takes.
         db.delete_project_permission_by_key(
@@ -2216,7 +2262,9 @@ mod tests {
 
         // Row gone — explicit=false again.
         let rows = db.list_project_permissions("pflip").unwrap();
-        assert!(!rows.iter().any(|r| r.kind == "mcp_server" && r.value == "playwright"));
+        assert!(!rows
+            .iter()
+            .any(|r| r.kind == "mcp_server" && r.value == "playwright"));
         let perms = list_mcp_perms(&db, "pflip", &["playwright"]);
         assert!(perms[0].enabled);
         assert!(!perms[0].explicit, "row must be gone, not just flipped");
@@ -2304,15 +2352,18 @@ mod tests {
             &serde_json::json!({"command": "x"}),
         )
         .unwrap();
-        let tmp =
-            std::env::temp_dir().join(format!("vct-mcptab-{}", Uuid::new_v4().simple()));
+        let tmp = std::env::temp_dir().join(format!("vct-mcptab-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp).unwrap();
         let claude_json = tmp.join(".claude.json");
         let key = crate::mcp_registration::project_key_for_claude_json(&project_dir);
 
         // Toggle OFF: registry row flips AND the name lands in the mirror.
         set_project_mcp_server_enabled_with_claude_json(
-            &db, "pmt1", "my-custom", false, &claude_json,
+            &db,
+            "pmt1",
+            "my-custom",
+            false,
+            &claude_json,
         )
         .unwrap();
         let rows = db.list_project_mcp_servers("pmt1").unwrap();
@@ -2327,7 +2378,11 @@ mod tests {
 
         // Toggle ON: registry row restored AND the mirrored name removed.
         set_project_mcp_server_enabled_with_claude_json(
-            &db, "pmt1", "my-custom", true, &claude_json,
+            &db,
+            "pmt1",
+            "my-custom",
+            true,
+            &claude_json,
         )
         .unwrap();
         let rows = db.list_project_mcp_servers("pmt1").unwrap();
@@ -2355,10 +2410,8 @@ mod tests {
         seed_project(&db, "pU2", "U2");
         let cfg = serde_json::json!({"command": "x"});
         for pid in ["pU1", "pU2"] {
-            db.register_project_mcp_server(
-                pid, "searxng", true, "user", None, None, None, &cfg,
-            )
-            .unwrap();
+            db.register_project_mcp_server(pid, "searxng", true, "user", None, None, None, &cfg)
+                .unwrap();
         }
 
         // Same DB writes the command performs.
@@ -2456,8 +2509,13 @@ mod tests {
                 project.folder_path
             ));
         }
-        let report = crate::commands::project_state_populate::
-            populate_project_state_from_filesystem(project_id, &project.name, folder, db);
+        let report =
+            crate::commands::project_state_populate::populate_project_state_from_filesystem(
+                project_id,
+                &project.name,
+                folder,
+                db,
+            );
         Ok(RescanReport {
             agents_inserted: report.agents_inserted,
             skills_inserted: report.skills_inserted,
@@ -2480,10 +2538,7 @@ mod tests {
         let db = make_db();
 
         // Stage a folder with .claude/agents + .claude/skills.
-        let tmp = std::env::temp_dir().join(format!(
-            "rescan-test-{}",
-            Uuid::new_v4().simple()
-        ));
+        let tmp = std::env::temp_dir().join(format!("rescan-test-{}", Uuid::new_v4().simple()));
         let agents_dir = tmp.join(".claude/agents");
         let skills_dir = tmp.join(".claude/skills");
         fs::create_dir_all(&agents_dir).unwrap();
@@ -2493,11 +2548,7 @@ mod tests {
             "---\nname: planner\nmodel: sonnet\n---\n",
         )
         .unwrap();
-        fs::write(
-            agents_dir.join("README.md"),
-            "# docs (must be skipped)",
-        )
-        .unwrap();
+        fs::write(agents_dir.join("README.md"), "# docs (must be skipped)").unwrap();
         // Skill: directory with SKILL.md.
         let sk = skills_dir.join("architect");
         fs::create_dir_all(&sk).unwrap();
@@ -2562,10 +2613,8 @@ mod tests {
         use uuid::Uuid;
         let db = make_db();
         let pid = Uuid::new_v4().to_string();
-        let missing = std::env::temp_dir().join(format!(
-            "rescan-MISSING-{}",
-            Uuid::new_v4().simple()
-        ));
+        let missing =
+            std::env::temp_dir().join(format!("rescan-MISSING-{}", Uuid::new_v4().simple()));
         db.insert_project(
             &pid,
             "GhostProject",
@@ -2593,8 +2642,7 @@ mod tests {
     use uuid::Uuid;
 
     fn scratch_project_dir() -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("fs-disable-test-{}", Uuid::new_v4().simple()));
+        let dir = std::env::temp_dir().join(format!("fs-disable-test-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -2651,9 +2699,7 @@ mod tests {
         apply_fs_disable_agent(&folder, "ghost", true).unwrap();
         // No-op — neither side should have been created.
         assert!(!folder.join(".claude/agents/ghost.md").exists());
-        assert!(!folder
-            .join(".claude/agents.disabled/ghost.md")
-            .exists());
+        assert!(!folder.join(".claude/agents.disabled/ghost.md").exists());
 
         std::fs::remove_dir_all(&folder).ok();
     }
@@ -2719,10 +2765,8 @@ mod tests {
     // ──────────────────────────────────────────────────────────────────
 
     fn seed_project_with_folder(db: &Db, id: &str, folder: &Path) {
-        db.insert_project(
-            id, id, folder.to_str().unwrap(), ProjectHost::Base, id,
-        )
-        .unwrap();
+        db.insert_project(id, id, folder.to_str().unwrap(), ProjectHost::Base, id)
+            .unwrap();
     }
 
     #[test]
@@ -2730,26 +2774,27 @@ mod tests {
         let folder = scratch_project_dir();
         let agents = folder.join(".claude/agents");
         std::fs::create_dir_all(&agents).unwrap();
-        std::fs::write(
-            agents.join("coder.md"),
-            "name: coder\nmodel: sonnet\n",
-        )
-        .unwrap();
+        std::fs::write(agents.join("coder.md"), "name: coder\nmodel: sonnet\n").unwrap();
 
         let db = make_db();
         let project_id = "proj-fs-db-sync-1";
         seed_project_with_folder(&db, project_id, &folder);
         db.register_project_agent(
-            project_id, "coder", "bundled", None, None, None,
+            project_id,
+            "coder",
+            "bundled",
+            None,
+            None,
+            None,
             &serde_json::json!({}),
         )
         .unwrap();
 
         // ---- Disable: FS move first, then DB flip ----
         let project = db.get_project(project_id).unwrap().unwrap();
-        apply_fs_disable_agent(Path::new(&project.folder_path), "coder", false)
+        apply_fs_disable_agent(Path::new(&project.folder_path), "coder", false).unwrap();
+        db.set_project_agent_enabled(project_id, "coder", false)
             .unwrap();
-        db.set_project_agent_enabled(project_id, "coder", false).unwrap();
 
         // Verify both signals report disabled.
         assert!(
@@ -2768,9 +2813,9 @@ mod tests {
         assert!(!coder_row.enabled, "DB flag must be false after disable");
 
         // ---- Re-enable: FS move back, then DB flip back ----
-        apply_fs_disable_agent(Path::new(&project.folder_path), "coder", true)
+        apply_fs_disable_agent(Path::new(&project.folder_path), "coder", true).unwrap();
+        db.set_project_agent_enabled(project_id, "coder", true)
             .unwrap();
-        db.set_project_agent_enabled(project_id, "coder", true).unwrap();
 
         assert!(folder.join(".claude/agents/coder.md").exists());
         assert!(!folder.join(".claude/agents.disabled/coder.md").exists());
@@ -2795,15 +2840,20 @@ mod tests {
         let project_id = "proj-fs-db-sync-2";
         seed_project_with_folder(&db, project_id, &folder);
         db.register_project_skill(
-            project_id, "tdd", "bundled", None, None, None,
+            project_id,
+            "tdd",
+            "bundled",
+            None,
+            None,
+            None,
             &serde_json::json!({}),
         )
         .unwrap();
 
         let project = db.get_project(project_id).unwrap().unwrap();
-        apply_fs_disable_skill(Path::new(&project.folder_path), "tdd", false)
+        apply_fs_disable_skill(Path::new(&project.folder_path), "tdd", false).unwrap();
+        db.set_project_skill_enabled(project_id, "tdd", false)
             .unwrap();
-        db.set_project_skill_enabled(project_id, "tdd", false).unwrap();
 
         assert!(!skill_dir.exists());
         assert!(folder.join(".claude/skills.disabled/tdd").exists());
@@ -2814,9 +2864,9 @@ mod tests {
             .expect("skill row must exist");
         assert!(!tdd_row.enabled);
 
-        apply_fs_disable_skill(Path::new(&project.folder_path), "tdd", true)
+        apply_fs_disable_skill(Path::new(&project.folder_path), "tdd", true).unwrap();
+        db.set_project_skill_enabled(project_id, "tdd", true)
             .unwrap();
-        db.set_project_skill_enabled(project_id, "tdd", true).unwrap();
 
         assert!(skill_dir.exists());
         assert!(!folder.join(".claude/skills.disabled/tdd").exists());
@@ -2843,29 +2893,34 @@ mod tests {
         std::fs::create_dir_all(&agents).unwrap();
         std::fs::create_dir_all(&disabled).unwrap();
         std::fs::write(agents.join("coder.md"), "enabled side\n").unwrap();
-        std::fs::write(disabled.join("coder.md"), "disabled side stale\n")
-            .unwrap();
+        std::fs::write(disabled.join("coder.md"), "disabled side stale\n").unwrap();
 
         let db = make_db();
         let project_id = "proj-fs-corrupt";
         seed_project_with_folder(&db, project_id, &folder);
         db.register_project_agent(
-            project_id, "coder", "bundled", None, None, None,
+            project_id,
+            "coder",
+            "bundled",
+            None,
+            None,
+            None,
             &serde_json::json!({}),
         )
         .unwrap();
         // Sanity: DB has the row as enabled by default.
         let rows = db.list_project_agents(project_id).unwrap();
-        assert!(rows.iter().find(|r| r.agent_name == "coder").unwrap().enabled);
+        assert!(
+            rows.iter()
+                .find(|r| r.agent_name == "coder")
+                .unwrap()
+                .enabled
+        );
 
         // Try to disable: FS move should refuse → Tauri command would
         // bubble up the error and NOT flip the DB.
         let project = db.get_project(project_id).unwrap().unwrap();
-        let fs_result = apply_fs_disable_agent(
-            Path::new(&project.folder_path),
-            "coder",
-            false,
-        );
+        let fs_result = apply_fs_disable_agent(Path::new(&project.folder_path), "coder", false);
         assert!(
             fs_result.is_err(),
             "apply_fs_disable_agent must refuse to clobber existing destination"
@@ -2904,17 +2959,22 @@ mod tests {
         let project_id = "proj-fs-ghost";
         seed_project_with_folder(&db, project_id, &folder);
         db.register_project_agent(
-            project_id, "ghost", "bundled", None, None, None,
+            project_id,
+            "ghost",
+            "bundled",
+            None,
+            None,
+            None,
             &serde_json::json!({}),
         )
         .unwrap();
 
         let project = db.get_project(project_id).unwrap().unwrap();
         // FS no-op:
-        apply_fs_disable_agent(Path::new(&project.folder_path), "ghost", false)
-            .unwrap();
+        apply_fs_disable_agent(Path::new(&project.folder_path), "ghost", false).unwrap();
         // DB still flips:
-        db.set_project_agent_enabled(project_id, "ghost", false).unwrap();
+        db.set_project_agent_enabled(project_id, "ghost", false)
+            .unwrap();
 
         let rows = db.list_project_agents(project_id).unwrap();
         let ghost_row = rows

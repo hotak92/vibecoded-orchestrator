@@ -59,17 +59,24 @@ pub fn record_spawn(module_id: &str, env: Env) {
 
 /// The env recorded at the last global spawn of `module_id`, if any.
 pub fn recorded(module_id: &str) -> Option<Env> {
-    spawned().lock().ok().and_then(|m| m.get(module_id).cloned())
+    spawned()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(module_id).cloned())
 }
 
 /// The keys whose value differs between the recorded and the current env
 /// (present on one side only counts). Empty when nothing was recorded — a
 /// container this hub did not spawn is never judged.
-pub fn drifted_keys(recorded: Option<&[(String, String)]>, current: &[(String, String)]) -> Vec<String> {
-    let Some(recorded) = recorded else { return Vec::new() };
-    let as_map = |pairs: &[(String, String)]| -> HashMap<String, String> {
-        pairs.iter().cloned().collect()
+pub fn drifted_keys(
+    recorded: Option<&[(String, String)]>,
+    current: &[(String, String)],
+) -> Vec<String> {
+    let Some(recorded) = recorded else {
+        return Vec::new();
     };
+    let as_map =
+        |pairs: &[(String, String)]| -> HashMap<String, String> { pairs.iter().cloned().collect() };
     let (old, new) = (as_map(recorded), as_map(current));
     let mut keys: Vec<String> = old
         .keys()
@@ -109,11 +116,16 @@ pub fn respawn_plan(
         {
             continue;
         }
-        let Some(manifest) = resolve_manifest(&row.module_id) else { continue };
+        let Some(manifest) = resolve_manifest(&row.module_id) else {
+            continue;
+        };
         if !matches!(manifest.runtime.r#type.as_str(), "container" | "service") {
             continue;
         }
-        let keys = drifted_keys(recorded_env(&row.module_id).as_deref(), &current_env(&manifest));
+        let keys = drifted_keys(
+            recorded_env(&row.module_id).as_deref(),
+            &current_env(&manifest),
+        );
         if !keys.is_empty() {
             plan.push((manifest, keys));
         }
@@ -137,7 +149,13 @@ pub async fn follow_once(
             return Vec::new();
         }
     };
-    let plan = respawn_plan(&rows, resolve_manifest, is_registered, &recorded, &current_env);
+    let plan = respawn_plan(
+        &rows,
+        resolve_manifest,
+        is_registered,
+        &recorded,
+        &current_env,
+    );
     let mut done = Vec::new();
     for (manifest, keys) in plan {
         let module_id = manifest.id.clone();
@@ -186,7 +204,9 @@ mod tests {
     use std::sync::Arc;
 
     fn pairs(v: &[(&str, &str)]) -> Env {
-        v.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        v.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     fn manifest(id: &str, runtime_type: &str) -> ModuleManifest {
@@ -203,7 +223,12 @@ mod tests {
         m
     }
 
-    fn row(module_id: &str, status: ModuleStatus, enabled: bool, project: Option<&str>) -> ModuleInstallRow {
+    fn row(
+        module_id: &str,
+        status: ModuleStatus,
+        enabled: bool,
+        project: Option<&str>,
+    ) -> ModuleInstallRow {
         ModuleInstallRow {
             id: format!("row-{module_id}"),
             project_id: project.map(str::to_string),
@@ -223,8 +248,14 @@ mod tests {
     #[test]
     fn drift_is_judged_only_against_a_recorded_spawn() {
         let now = pairs(&[("ACTIVE_EMBEDDING", "arctic")]);
-        assert!(drifted_keys(None, &now).is_empty(), "nothing recorded: never judged");
-        assert!(drifted_keys(Some(&now), &now).is_empty(), "same env: no drift");
+        assert!(
+            drifted_keys(None, &now).is_empty(),
+            "nothing recorded: never judged"
+        );
+        assert!(
+            drifted_keys(Some(&now), &now).is_empty(),
+            "same env: no drift"
+        );
         assert_eq!(
             drifted_keys(Some(&pairs(&[("ACTIVE_EMBEDDING", "qwen3")])), &now),
             vec!["ACTIVE_EMBEDDING".to_string()]
@@ -246,7 +277,10 @@ mod tests {
         let old = |_: &str| Some(pairs(&[("ACTIVE_EMBEDDING", "qwen3")]));
         let same = |_: &str| Some(pairs(&[("ACTIVE_EMBEDDING", "arctic")]));
         let resolve = |id: &str| {
-            Some(manifest(id, if id == "cli-mod" { "cli" } else { "service" }))
+            Some(manifest(
+                id,
+                if id == "cli-mod" { "cli" } else { "service" },
+            ))
         };
         let yes = |_: &str| true;
         let no = |_: &str| false;
@@ -257,8 +291,14 @@ mod tests {
         assert_eq!(plan[0].0.id, "rl");
         assert_eq!(plan[0].1, vec!["ACTIVE_EMBEDDING".to_string()]);
 
-        assert!(respawn_plan(&rows, &resolve, &yes, &same, &current).is_empty(), "same env");
-        assert!(respawn_plan(&rows, &resolve, &no, &old, &current).is_empty(), "not ours");
+        assert!(
+            respawn_plan(&rows, &resolve, &yes, &same, &current).is_empty(),
+            "same env"
+        );
+        assert!(
+            respawn_plan(&rows, &resolve, &no, &old, &current).is_empty(),
+            "not ours"
+        );
         for leave in [
             row("rl", ModuleStatus::Stopped, true, None),
             row("rl", ModuleStatus::Running, false, None),
@@ -279,8 +319,10 @@ mod tests {
     async fn a_profile_change_respawns_the_container_through_the_global_start() {
         let _state = vct_launcher_core::test_env::state_dir_guard_with(&[]);
         let db = Db::open().unwrap();
-        db.insert_global_module_install("row-rl", "rl-follow-test", "1", "").unwrap();
-        db.set_global_module_status("rl-follow-test", ModuleStatus::Running, None).unwrap();
+        db.insert_global_module_install("row-rl", "rl-follow-test", "1", "")
+            .unwrap();
+        db.set_global_module_status("rl-follow-test", ModuleStatus::Running, None)
+            .unwrap();
         let m = manifest("rl-follow-test", "service");
         let resolve = move |id: &str| (id == "rl-follow-test").then(|| m.clone());
         let registered = |_: &str| true;
@@ -302,14 +344,36 @@ mod tests {
 
         let key = vct_launcher_core::active_embedding::APP_STATE_KEY_ACTIVE_EMBEDDING;
         db.app_state_set(key, "qwen3").unwrap();
-        record_spawn("rl-follow-test", current_env(&resolve("rl-follow-test").unwrap()));
-        assert!(follow_once(&db, &resolve, &registered, &start).await.is_empty(), "no change yet");
+        record_spawn(
+            "rl-follow-test",
+            current_env(&resolve("rl-follow-test").unwrap()),
+        );
+        assert!(
+            follow_once(&db, &resolve, &registered, &start)
+                .await
+                .is_empty(),
+            "no change yet"
+        );
 
         db.app_state_set(key, "arctic").unwrap();
-        assert_eq!(follow_once(&db, &resolve, &registered, &start).await, vec!["rl-follow-test"]);
+        assert_eq!(
+            follow_once(&db, &resolve, &registered, &start).await,
+            vec!["rl-follow-test"]
+        );
         db.app_state_set(key, "qwen3").unwrap();
-        assert_eq!(follow_once(&db, &resolve, &registered, &start).await, vec!["rl-follow-test"]);
-        assert!(follow_once(&db, &resolve, &registered, &start).await.is_empty(), "settled");
-        assert_eq!(*calls.lock().unwrap(), vec!["arctic".to_string(), "qwen3".to_string()]);
+        assert_eq!(
+            follow_once(&db, &resolve, &registered, &start).await,
+            vec!["rl-follow-test"]
+        );
+        assert!(
+            follow_once(&db, &resolve, &registered, &start)
+                .await
+                .is_empty(),
+            "settled"
+        );
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec!["arctic".to_string(), "qwen3".to_string()]
+        );
     }
 }

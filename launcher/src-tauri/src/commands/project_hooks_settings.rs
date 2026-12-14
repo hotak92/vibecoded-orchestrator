@@ -166,7 +166,10 @@ impl From<HooksCliError> for String {
 }
 
 fn cli_error(code: &str, message: impl Into<String>) -> HooksCliError {
-    HooksCliError { code: code.to_string(), message: message.into() }
+    HooksCliError {
+        code: code.to_string(),
+        message: message.into(),
+    }
 }
 
 /// Resolve a project's folder path, failing loudly when the row is gone.
@@ -200,11 +203,17 @@ async fn run_hooks_cli(
     project_folder: &std::path::Path,
     args: &[&str],
 ) -> Result<JsonValue, HooksCliError> {
-    let mut argv: Vec<&std::ffi::OsStr> =
-        args.iter().map(|a| std::ffi::OsStr::new(*a)).collect();
+    let mut argv: Vec<&std::ffi::OsStr> = args.iter().map(|a| std::ffi::OsStr::new(*a)).collect();
     argv.push(std::ffi::OsStr::new("--project-folder"));
     argv.push(project_folder.as_os_str());
-    run_vco_lib_json(db, "vco_lib.hooks_settings", &argv, None, "the hooks editor").await
+    run_vco_lib_json(
+        db,
+        "vco_lib.hooks_settings",
+        &argv,
+        None,
+        "the hooks editor",
+    )
+    .await
 }
 
 /// Invoke `python -m <module> <args>` and parse its single-JSON stdout object.
@@ -240,8 +249,8 @@ pub(crate) async fn run_vco_lib_json(
     stdin_body: Option<&str>,
     what: &str,
 ) -> Result<JsonValue, HooksCliError> {
-    let python = vct_launcher_core::python_resolve::resolve_python_for_vco_lib().ok_or_else(
-        || {
+    let python =
+        vct_launcher_core::python_resolve::resolve_python_for_vco_lib().ok_or_else(|| {
             cli_error(
                 "no_python",
                 format!(
@@ -250,8 +259,7 @@ pub(crate) async fn run_vco_lib_json(
                     what
                 ),
             )
-        },
-    )?;
+        })?;
 
     let mut cmd = tokio::process::Command::new(&python).silent();
     cmd.arg("-m").arg(module);
@@ -401,10 +409,7 @@ pub async fn list_project_hooks_effective(
 /// Testable core of [`list_project_hooks_effective`] (takes `&Db` instead of
 /// `State<Db>`) — the pattern the (v0.2.102-deleted)
 /// `create_starter_diagram_file_with_db` set.
-pub async fn effective_hooks_view(
-    db: &Db,
-    project_id: &str,
-) -> Result<EffectiveHooksView, String> {
+pub async fn effective_hooks_view(db: &Db, project_id: &str) -> Result<EffectiveHooksView, String> {
     let folder = project_folder(db, project_id)?;
     let settings_path = settings_json_path(&folder).to_string_lossy().to_string();
 
@@ -463,7 +468,11 @@ pub async fn effective_hooks_view(
             .to_string()
     };
     let meta = |event: &str, matcher: &str, command: &str| {
-        let slot = || mirror.iter().filter(|h| h.event == event && h.matcher == matcher);
+        let slot = || {
+            mirror
+                .iter()
+                .filter(|h| h.event == event && h.matcher == matcher)
+        };
         slot()
             .find(|h| h.command == command)
             .or_else(|| {
@@ -485,15 +494,26 @@ pub async fn effective_hooks_view(
     if let Some(arr) = listed.get("hooks").and_then(JsonValue::as_array) {
         for entry in arr {
             let event = entry.get("event").and_then(JsonValue::as_str).unwrap_or("");
-            let matcher = entry.get("matcher").and_then(JsonValue::as_str).unwrap_or("");
-            let command = entry.get("command").and_then(JsonValue::as_str).unwrap_or("");
+            let matcher = entry
+                .get("matcher")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let command = entry
+                .get("command")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
             if event.is_empty() || command.is_empty() {
                 continue;
             }
             if let Some(primary) = listed_unit_primary(entry) {
                 let key = key_of(command);
                 covered_keys.push((event.to_string(), matcher.to_string(), key.clone()));
-                folded.push((event.to_string(), primary.to_string(), key, matcher.to_string()));
+                folded.push((
+                    event.to_string(),
+                    primary.to_string(),
+                    key,
+                    matcher.to_string(),
+                ));
                 continue;
             }
             let if_rule = entry
@@ -552,7 +572,9 @@ pub async fn effective_hooks_view(
             // would simply be missing from the view — never shown wrongly.
             None => tracing::warn!(
                 "[vct] hooks view: no `{}` row under {} to fold `{}` into",
-                primary, event, sibling
+                primary,
+                event,
+                sibling
             ),
         }
     }
@@ -680,7 +702,9 @@ fn audit_soft(action: &str, db: &Db, project_id: &str, detail: &serde_json::Valu
     if let Err(e) = db.audit(action, Some(project_id), None, detail) {
         tracing::warn!(
             "[vct] {} audit write failed for project {}: {}",
-            action, project_id, e
+            action,
+            project_id,
+            e
         );
     }
 }
@@ -701,7 +725,15 @@ pub async fn disable_hook(
     let result = run_hooks_cli(
         db,
         &folder,
-        &["disable", "--event", event, "--matcher", matcher, "--command", command],
+        &[
+            "disable",
+            "--event",
+            event,
+            "--matcher",
+            matcher,
+            "--command",
+            command,
+        ],
     )
     .await?;
 
@@ -868,7 +900,10 @@ pub fn parked_rows_to_prune(
         if event.is_empty() || command.is_empty() {
             continue;
         }
-        for p in parked.iter().filter(|p| p.event == event && p.command == command) {
+        for p in parked
+            .iter()
+            .filter(|p| p.event == event && p.command == command)
+        {
             out.push(PrunedParkedRow {
                 event: p.event.clone(),
                 matcher: p.matcher.clone(),
@@ -1002,7 +1037,9 @@ pub async fn prune_retired_parked_rows(
             tracing::warn!(
                 "[vct] could not release the parked entry for the retired hook \
                  `{}` under {}: {}",
-                row.command, row.event, e
+                row.command,
+                row.event,
+                e
             );
             continue;
         }
@@ -1122,7 +1159,9 @@ pub fn carried_rows_to_park(
         if event.is_empty() || command.is_empty() || blob.is_empty() {
             continue;
         }
-        let Some(source_row) = parked.iter().find(|p| p.event == from && p.command == from_cmd)
+        let Some(source_row) = parked
+            .iter()
+            .find(|p| p.event == from && p.command == from_cmd)
         else {
             continue;
         };
@@ -1264,7 +1303,9 @@ async fn park_carried_registrations_from(
             Ok(false) => {}
             Err(e) => tracing::warn!(
                 "[vct] could not park the carried registration `{}` under {}: {}",
-                row.command, row.event, e
+                row.command,
+                row.event,
+                e
             ),
         }
     }
@@ -1315,7 +1356,9 @@ pub async fn enable_hook(
                 tracing::warn!(
                     "[vct] could not drop the parked entry for a retired hook `{}` \
                      under {}: {}",
-                    command, event, e
+                    command,
+                    event,
+                    e
                 );
             }
             audit_soft(
@@ -1424,7 +1467,10 @@ pub async fn register_hook_entry(
     }
     let result = run_hooks_cli(&db, &folder, &args).await?;
 
-    let changed = result.get("changed").and_then(JsonValue::as_bool).unwrap_or(false);
+    let changed = result
+        .get("changed")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false);
     let starter = result.get("starter");
     let starter_path = starter
         .and_then(|s| s.get("path"))
@@ -1463,7 +1509,11 @@ pub async fn register_hook_entry(
         }),
     );
 
-    Ok(RegisterHookOutcome { changed, starter_path, starter_created })
+    Ok(RegisterHookOutcome {
+        changed,
+        starter_path,
+        starter_created,
+    })
 }
 
 /// Unregister a hook: remove its settings.json entry and its mirror row.
@@ -1499,7 +1549,15 @@ pub async fn unregister_hook_entry(
     match run_hooks_cli(
         &db,
         &folder,
-        &["unregister", "--event", &event, "--matcher", &matcher, "--command", &command],
+        &[
+            "unregister",
+            "--event",
+            &event,
+            "--matcher",
+            &matcher,
+            "--command",
+            &command,
+        ],
     )
     .await
     {
@@ -1616,7 +1674,12 @@ mod tests {
             // depending on where cargo happens to run the test from.
             db.app_state_set("install_path", &repo_root().to_string_lossy())
                 .unwrap();
-            Fixture { db, pid, _td: td, settings }
+            Fixture {
+                db,
+                pid,
+                _td: td,
+                settings,
+            }
         }
 
         fn raw(&self) -> String {
@@ -1638,7 +1701,9 @@ mod tests {
                         .filter_map(|g| g.get("hooks").and_then(JsonValue::as_array))
                         .flatten()
                         .filter_map(|h| {
-                            h.get("command").and_then(JsonValue::as_str).map(str::to_string)
+                            h.get("command")
+                                .and_then(JsonValue::as_str)
+                                .map(str::to_string)
                         })
                         .collect()
                 })
@@ -1668,7 +1733,11 @@ mod tests {
         .await
         .expect("disable must succeed");
 
-        assert_ne!(f.raw(), before, "settings.json MUST change — this is the fix");
+        assert_ne!(
+            f.raw(),
+            before,
+            "settings.json MUST change — this is the fix"
+        );
         assert_eq!(
             f.commands_under("PostToolUse"),
             vec!["bash .claude/hooks/post-file-edit.sh".to_string()],
@@ -1680,9 +1749,8 @@ mod tests {
         assert_eq!(after["env"]["KG_COLLECTION"], "Fixture_KnowledgeGraph");
         // The removed entry is parked, so re-enable has something exact to
         // restore.
-        let parked = f
-            .db
-            .get_parked_project_hook_entry(
+        let parked =
+            f.db.get_parked_project_hook_entry(
                 &f.pid,
                 "PostToolUse",
                 "Edit(*)",
@@ -1705,9 +1773,8 @@ mod tests {
     async fn the_pre_v0291_db_only_toggle_is_provably_inert() {
         let f = Fixture::new();
         let before = f.raw();
-        let row = f
-            .db
-            .register_project_hook(
+        let row =
+            f.db.register_project_hook(
                 &f.pid,
                 "Stop",
                 "",
@@ -1721,7 +1788,10 @@ mod tests {
 
         f.db.set_project_hook_enabled(row.id, false).unwrap();
 
-        assert!(!f.db.list_project_hooks(&f.pid).unwrap()[0].enabled, "the flag flipped");
+        assert!(
+            !f.db.list_project_hooks(&f.pid).unwrap()[0].enabled,
+            "the flag flipped"
+        );
         assert_eq!(
             f.raw(),
             before,
@@ -1739,14 +1809,26 @@ mod tests {
         let f = Fixture::new();
         let before = f.raw();
 
-        disable_hook(&f.db, &f.pid, "Stop", "", "bash .claude/hooks/notify-stop.sh")
-            .await
-            .unwrap();
+        disable_hook(
+            &f.db,
+            &f.pid,
+            "Stop",
+            "",
+            "bash .claude/hooks/notify-stop.sh",
+        )
+        .await
+        .unwrap();
         assert!(f.commands_under("Stop").is_empty());
 
-        enable_hook(&f.db, &f.pid, "Stop", "", "bash .claude/hooks/notify-stop.sh")
-            .await
-            .expect("enable must succeed");
+        enable_hook(
+            &f.db,
+            &f.pid,
+            "Stop",
+            "",
+            "bash .claude/hooks/notify-stop.sh",
+        )
+        .await
+        .expect("enable must succeed");
 
         // Byte-for-byte, except the one deliberate change: a VCO-shipped hook
         // parked in the pre-v0.2.97 RELATIVE form is restored anchored at the
@@ -1794,9 +1876,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_hooks_tab_matches_an_old_spelling_row_to_the_anchored_entry() {
         let f = Fixture::with_settings(&anchored_settings());
-        let row = f
-            .db
-            .register_project_hook(
+        let row =
+            f.db.register_project_hook(
                 &f.pid,
                 "Stop",
                 "",
@@ -1813,7 +1894,11 @@ mod tests {
         assert_eq!(stop.len(), 1, "one hook, one row: {stop:?}");
         assert_eq!(stop[0].state, HookState::Active);
         assert_eq!(stop[0].command, ANCHORED_STOP);
-        assert_eq!(stop[0].id, Some(row.id), "the old row's metadata is this hook's");
+        assert_eq!(
+            stop[0].id,
+            Some(row.id),
+            "the old row's metadata is this hook's"
+        );
         assert_eq!(stop[0].source, "bundled");
     }
 
@@ -1825,17 +1910,30 @@ mod tests {
     async fn an_old_spelling_disables_and_restores_the_anchored_entry() {
         let f = Fixture::with_settings(&anchored_settings());
         let old = "bash .claude/hooks/notify-stop.sh";
-        f.db.register_project_hook(&f.pid, "Stop", "", old, "bundled", None, None, &serde_json::json!({}))
-            .unwrap();
+        f.db.register_project_hook(
+            &f.pid,
+            "Stop",
+            "",
+            old,
+            "bundled",
+            None,
+            None,
+            &serde_json::json!({}),
+        )
+        .unwrap();
 
-        disable_hook(&f.db, &f.pid, "Stop", "", old).await.expect("disable by the old spelling");
+        disable_hook(&f.db, &f.pid, "Stop", "", old)
+            .await
+            .expect("disable by the old spelling");
         assert!(f.commands_under("Stop").is_empty());
         let view = effective_hooks_view(&f.db, &f.pid).await.unwrap();
         let stop: Vec<&EffectiveHook> = view.hooks.iter().filter(|h| h.event == "Stop").collect();
         assert_eq!(stop.len(), 1, "{stop:?}");
         assert_eq!(stop[0].state, HookState::Disabled);
 
-        enable_hook(&f.db, &f.pid, "Stop", "", old).await.expect("enable");
+        enable_hook(&f.db, &f.pid, "Stop", "", old)
+            .await
+            .expect("enable");
         assert_eq!(f.commands_under("Stop"), vec![ANCHORED_STOP.to_string()]);
     }
 
@@ -1846,9 +1944,15 @@ mod tests {
         let f = Fixture::new();
         let before = f.raw();
 
-        let err = enable_hook(&f.db, &f.pid, "Stop", "", "bash .claude/hooks/notify-stop.sh")
-            .await
-            .expect_err("nothing parked → refuse");
+        let err = enable_hook(
+            &f.db,
+            &f.pid,
+            "Stop",
+            "",
+            "bash .claude/hooks/notify-stop.sh",
+        )
+        .await
+        .expect_err("nothing parked → refuse");
         assert_eq!(err.code, "nothing_parked");
         assert_eq!(f.raw(), before, "a refused enable writes nothing");
     }
@@ -1901,7 +2005,13 @@ mod tests {
         );
         // The leave-alone: every other refusal keeps the user's only copy of
         // those bytes. A transient failure must never consume them.
-        for code in ["unparseable", "db_error", "timeout", "no_python", "bad_output"] {
+        for code in [
+            "unparseable",
+            "db_error",
+            "timeout",
+            "no_python",
+            "bad_output",
+        ] {
             assert_eq!(
                 parked_row_disposition(code),
                 ParkedRowDisposition::Keep,
@@ -2040,7 +2150,12 @@ mod tests {
 
     #[test]
     fn a_parked_row_the_classifier_calls_retired_is_named_for_release() {
-        let parked = vec![parked_row(1, "Stop", "", "bash .claude/hooks/cost-tracker.sh")];
+        let parked = vec![parked_row(
+            1,
+            "Stop",
+            "",
+            "bash .claude/hooks/cost-tracker.sh",
+        )];
         let matches = serde_json::json!([verdict("Stop", "", false)]);
         // Sanity: the fixture above is a DIFFERENT command, so nothing matches.
         assert!(parked_rows_to_prune(&parked, &matches).is_empty());
@@ -2061,7 +2176,12 @@ mod tests {
     fn a_parked_row_that_is_not_retired_is_left_alone() {
         // The leave-alone half of the eager prune. Those bytes are the user's
         // only copy of a hook they intend to re-enable.
-        let parked = vec![parked_row(1, "Stop", "", "bash .claude/hooks/notify-stop.sh")];
+        let parked = vec![parked_row(
+            1,
+            "Stop",
+            "",
+            "bash .claude/hooks/notify-stop.sh",
+        )];
         let matches =
             serde_json::json!([verdict("Stop", "bash .claude/hooks/notify-stop.sh", false)]);
         assert!(parked_rows_to_prune(&parked, &matches).is_empty());
@@ -2072,7 +2192,12 @@ mod tests {
         // Classifier down / unreadable / a shape we do not recognise: the
         // conservative default is to keep every row. The refusal half still
         // catches a retired one at click time.
-        let parked = vec![parked_row(1, "Stop", "", "bash .claude/hooks/cost-tracker.sh")];
+        let parked = vec![parked_row(
+            1,
+            "Stop",
+            "",
+            "bash .claude/hooks/cost-tracker.sh",
+        )];
         for answer in [
             JsonValue::Null,
             serde_json::json!({}),
@@ -2152,10 +2277,9 @@ mod tests {
 
     fn verdict_pending(event: &str, command: &str, carry_pending: JsonValue) -> JsonValue {
         let mut v = verdict(event, command, true);
-        v.as_object_mut().unwrap().insert(
-            "carry_pending".to_string(),
-            carry_pending,
-        );
+        v.as_object_mut()
+            .unwrap()
+            .insert("carry_pending".to_string(), carry_pending);
         v
     }
 
@@ -2182,9 +2306,11 @@ mod tests {
         assert_eq!(parked_rows_to_prune(&parked, &matches).len(), 1);
         // A malformed flag is an anomaly, and the conservative answer to an
         // anomaly on a release-the-user's-bytes path is: do not release.
-        let matches = serde_json::json!([
-            verdict_pending("PostToolUse", cmd, JsonValue::String("yes".into()))
-        ]);
+        let matches = serde_json::json!([verdict_pending(
+            "PostToolUse",
+            cmd,
+            JsonValue::String("yes".into())
+        )]);
         assert!(parked_rows_to_prune(&parked, &matches).is_empty());
     }
 
@@ -2273,7 +2399,11 @@ mod tests {
             .await
             .expect_err("unparseable → refuse");
         assert_eq!(err.code, "unparseable");
-        assert_eq!(f.raw(), broken, "the user's broken file is left exactly as-is");
+        assert_eq!(
+            f.raw(),
+            broken,
+            "the user's broken file is left exactly as-is"
+        );
         assert!(
             f.db.list_parked_project_hooks(&f.pid).unwrap().is_empty(),
             "a failed file edit must NOT leave a row claiming a removal happened"
@@ -2398,9 +2528,15 @@ mod tests {
         .unwrap();
         let before = f.raw();
 
-        unregister_hook_entry(&f.db, &f.pid, "PreToolUse", "*", "bash .claude/hooks/ghost.sh")
-            .await
-            .expect("a row with no file entry still clears cleanly");
+        unregister_hook_entry(
+            &f.db,
+            &f.pid,
+            "PreToolUse",
+            "*",
+            "bash .claude/hooks/ghost.sh",
+        )
+        .await
+        .expect("a row with no file entry still clears cleanly");
 
         assert!(f.db.list_project_hooks(&f.pid).unwrap().is_empty());
         assert_eq!(f.raw(), before, "and settings.json is untouched");
@@ -2413,14 +2549,26 @@ mod tests {
         // exact habit this work package exists to break.
         let f = Fixture::new();
         let before = f.raw();
-        disable_hook(&f.db, &f.pid, "Stop", "", "bash .claude/hooks/notify-stop.sh")
-            .await
-            .unwrap();
+        disable_hook(
+            &f.db,
+            &f.pid,
+            "Stop",
+            "",
+            "bash .claude/hooks/notify-stop.sh",
+        )
+        .await
+        .unwrap();
         std::fs::write(&f.settings, &before).unwrap();
 
-        unregister_hook_entry(&f.db, &f.pid, "Stop", "", "bash .claude/hooks/notify-stop.sh")
-            .await
-            .unwrap();
+        unregister_hook_entry(
+            &f.db,
+            &f.pid,
+            "Stop",
+            "",
+            "bash .claude/hooks/notify-stop.sh",
+        )
+        .await
+        .unwrap();
 
         assert!(
             f.commands_under("Stop").is_empty(),
@@ -2432,9 +2580,15 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn re_registering_a_parked_hook_clears_the_stale_parked_entry() {
         let f = Fixture::new();
-        disable_hook(&f.db, &f.pid, "Stop", "", "bash .claude/hooks/notify-stop.sh")
-            .await
-            .unwrap();
+        disable_hook(
+            &f.db,
+            &f.pid,
+            "Stop",
+            "",
+            "bash .claude/hooks/notify-stop.sh",
+        )
+        .await
+        .unwrap();
         assert_eq!(f.db.list_parked_project_hooks(&f.pid).unwrap().len(), 1);
 
         register_hook_entry(
@@ -2513,9 +2667,15 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_disabled_hook_shows_as_disabled_not_missing() {
         let f = Fixture::new();
-        disable_hook(&f.db, &f.pid, "Stop", "", "bash .claude/hooks/notify-stop.sh")
-            .await
-            .unwrap();
+        disable_hook(
+            &f.db,
+            &f.pid,
+            "Stop",
+            "",
+            "bash .claude/hooks/notify-stop.sh",
+        )
+        .await
+        .unwrap();
 
         let view = effective_hooks_view(&f.db, &f.pid).await.unwrap();
         let row = view
@@ -2555,9 +2715,15 @@ mod tests {
     async fn a_hook_restored_by_hand_is_not_listed_twice() {
         let f = Fixture::new();
         let before = f.raw();
-        disable_hook(&f.db, &f.pid, "Stop", "", "bash .claude/hooks/notify-stop.sh")
-            .await
-            .unwrap();
+        disable_hook(
+            &f.db,
+            &f.pid,
+            "Stop",
+            "",
+            "bash .claude/hooks/notify-stop.sh",
+        )
+        .await
+        .unwrap();
         // The user puts the line back themselves; the parked row survives.
         std::fs::write(&f.settings, &before).unwrap();
 
@@ -2698,7 +2864,8 @@ mod tests {
             "event_index": null, "hooks_key_index": null
         })
         .to_string();
-        f.db.park_project_hook_entry(&f.pid, "Stop", "", DRAIN, &blob).unwrap();
+        f.db.park_project_hook_entry(&f.pid, "Stop", "", DRAIN, &blob)
+            .unwrap();
     }
 
     fn disabled_events(view: &EffectiveHooksView, command: &str) -> Vec<String> {
@@ -2727,15 +2894,27 @@ mod tests {
             "each (hook, event) is its own Disabled row"
         );
         for ev in ["SessionEnd", "SubagentStop"] {
-            let blob = f.db.get_parked_project_hook_entry(&f.pid, ev, "", DRAIN).unwrap();
+            let blob =
+                f.db.get_parked_project_hook_entry(&f.pid, ev, "", DRAIN)
+                    .unwrap();
             assert!(blob.is_some(), "{ev} has its own parked row");
         }
-        assert_eq!(f.raw(), before, "the load writes the DB only — settings.json untouched");
-        assert!(view.hooks.iter().all(|h| !(h.command == DRAIN && h.state == HookState::Active)));
+        assert_eq!(
+            f.raw(),
+            before,
+            "the load writes the DB only — settings.json untouched"
+        );
+        assert!(view
+            .hooks
+            .iter()
+            .all(|h| !(h.command == DRAIN && h.state == HookState::Active)));
 
         // Idempotent: a second load adds nothing.
         let again = effective_hooks_view(&f.db, &f.pid).await.unwrap();
-        assert_eq!(disabled_events(&again, DRAIN), disabled_events(&view, DRAIN));
+        assert_eq!(
+            disabled_events(&again, DRAIN),
+            disabled_events(&view, DRAIN)
+        );
         assert_eq!(f.db.list_parked_project_hooks(&f.pid).unwrap().len(), 3);
     }
 
@@ -2747,20 +2926,24 @@ mod tests {
         park_drain_on_stop(&f);
         effective_hooks_view(&f.db, &f.pid).await.unwrap();
 
-        enable_hook(&f.db, &f.pid, "SessionEnd", "", DRAIN).await.expect("enable");
+        enable_hook(&f.db, &f.pid, "SessionEnd", "", DRAIN)
+            .await
+            .expect("enable");
 
         assert_eq!(f.commands_under("SessionEnd"), vec![DRAIN.to_string()]);
         let entry = &f.json()["hooks"]["SessionEnd"][0]["hooks"][0];
         assert_eq!(entry["timeout"], 5, "the shipped registration, verbatim");
-        assert!(!f.commands_under("Stop").iter().any(|c| c.contains("stop-drain-citations")));
+        assert!(!f
+            .commands_under("Stop")
+            .iter()
+            .any(|c| c.contains("stop-drain-citations")));
         assert!(f.commands_under("SubagentStop").is_empty());
 
         let view = effective_hooks_view(&f.db, &f.pid).await.unwrap();
         assert_eq!(disabled_events(&view, DRAIN), vec!["Stop", "SubagentStop"]);
-        assert!(view
-            .hooks
-            .iter()
-            .any(|h| h.event == "SessionEnd" && h.command == DRAIN && h.state == HookState::Active));
+        assert!(view.hooks.iter().any(|h| h.event == "SessionEnd"
+            && h.command == DRAIN
+            && h.state == HookState::Active));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2796,8 +2979,16 @@ mod tests {
         let back = park_carried_registrations_from(&f.db, &f.pid, parked, None).await;
 
         assert_eq!(back.len(), 1, "the parked rows come back unchanged");
-        assert_eq!(f.db.list_parked_project_hooks(&f.pid).unwrap().len(), 1, "no row added");
-        assert!(f.db.get_parked_project_hook_entry(&f.pid, "SessionEnd", "", DRAIN).unwrap().is_none());
+        assert_eq!(
+            f.db.list_parked_project_hooks(&f.pid).unwrap().len(),
+            1,
+            "no row added"
+        );
+        assert!(f
+            .db
+            .get_parked_project_hook_entry(&f.pid, "SessionEnd", "", DRAIN)
+            .unwrap()
+            .is_none());
         assert_eq!(f.raw(), before);
     }
 
@@ -2806,12 +2997,17 @@ mod tests {
         // LEAVE-ALONE. No parked rows → the carry step returns before any
         // spawn and the DB stays empty.
         let f = Fixture::with_settings(DRAIN_OFF_SETTINGS);
-        assert!(park_carried_registrations(&f.db, &f.pid, Vec::new()).await.is_empty());
+        assert!(park_carried_registrations(&f.db, &f.pid, Vec::new())
+            .await
+            .is_empty());
         effective_hooks_view(&f.db, &f.pid).await.unwrap();
         assert!(f.db.list_parked_project_hooks(&f.pid).unwrap().is_empty());
     }
 
-    fn carry_parked_row(event: &str, command: &str) -> vct_launcher_core::db::project_hooks_settings::ParkedHook {
+    fn carry_parked_row(
+        event: &str,
+        command: &str,
+    ) -> vct_launcher_core::db::project_hooks_settings::ParkedHook {
         vct_launcher_core::db::project_hooks_settings::ParkedHook {
             id: 1,
             event: event.to_string(),
@@ -2834,11 +3030,16 @@ mod tests {
 
     #[test]
     fn a_carried_record_naming_a_sent_row_is_parked_with_its_label() {
-        let parked = vec![carry_parked_row("Stop", "bash .claude/hooks/stop-drain-citations.sh")];
+        let parked = vec![carry_parked_row(
+            "Stop",
+            "bash .claude/hooks/stop-drain-citations.sh",
+        )];
         let rows = carried_rows_to_park(
             &parked,
             &serde_json::json!([carried_record(
-                "SessionEnd", "Stop", "bash .claude/hooks/stop-drain-citations.sh"
+                "SessionEnd",
+                "Stop",
+                "bash .claude/hooks/stop-drain-citations.sh"
             )]),
         );
         assert_eq!(rows.len(), 1);
@@ -2860,7 +3061,10 @@ mod tests {
 
     #[test]
     fn an_already_parked_key_or_a_malformed_answer_parks_nothing() {
-        let parked = vec![carry_parked_row("Stop", DRAIN), carry_parked_row("SessionEnd", DRAIN)];
+        let parked = vec![
+            carry_parked_row("Stop", DRAIN),
+            carry_parked_row("SessionEnd", DRAIN),
+        ];
         let dup = serde_json::json!([carried_record("SessionEnd", "Stop", DRAIN)]);
         assert!(carried_rows_to_park(&parked, &dup).is_empty());
         assert!(carried_rows_to_park(&parked, &JsonValue::Null).is_empty());
@@ -2891,7 +3095,8 @@ mod tests {
     /// The shipped hub ensure: its own `startup` registration beside another
     /// hook, plus the `resume|clear|compact` twin v0.2.104 added
     /// (`vco_lib.hook_retirements.MATCHER_SIBLINGS`).
-    const HUB: &str = r#"bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/session-start-ensure-hub.sh""#;
+    const HUB: &str =
+        r#"bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/session-start-ensure-hub.sh""#;
     const HUB_SETTINGS: &str = r#"{
   "hooks": {
     "SessionStart": [
@@ -2919,7 +3124,14 @@ mod tests {
     fn mirror_both_hub_rows(f: &Fixture) {
         for m in ["startup", RESUME] {
             f.db.register_project_hook(
-                &f.pid, "SessionStart", m, HUB, "bundled", None, None, &serde_json::json!({}),
+                &f.pid,
+                "SessionStart",
+                m,
+                HUB,
+                "bundled",
+                None,
+                None,
+                &serde_json::json!({}),
             )
             .unwrap();
         }
@@ -2954,13 +3166,17 @@ mod tests {
         mirror_both_hub_rows(&f);
         let before = f.json();
 
-        disable_hook(&f.db, &f.pid, "SessionStart", "startup", HUB).await.unwrap();
+        disable_hook(&f.db, &f.pid, "SessionStart", "startup", HUB)
+            .await
+            .unwrap();
         assert!(
             !f.commands_under("SessionStart").iter().any(|c| c == HUB),
             "the hook must run on NO session source once disabled"
         );
         assert!(
-            f.commands_under("SessionStart").iter().any(|c| c.contains("context-size-check")),
+            f.commands_under("SessionStart")
+                .iter()
+                .any(|c| c.contains("context-size-check")),
             "the other hook in the startup group stays"
         );
         let view = effective_hooks_view(&f.db, &f.pid).await.unwrap();
@@ -2969,7 +3185,9 @@ mod tests {
         assert_eq!(rows[0].state, HookState::Disabled);
         assert_eq!(rows[0].unit_matchers, vec![RESUME.to_string()]);
 
-        enable_hook(&f.db, &f.pid, "SessionStart", "startup", HUB).await.unwrap();
+        enable_hook(&f.db, &f.pid, "SessionStart", "startup", HUB)
+            .await
+            .unwrap();
         assert_eq!(f.json(), before, "both registrations restored, in place");
         let view = effective_hooks_view(&f.db, &f.pid).await.unwrap();
         assert_eq!(hub_rows(&view).len(), 1);
@@ -2983,14 +3201,18 @@ mod tests {
         let f = Fixture::with_settings(HUB_SETTINGS);
         mirror_both_hub_rows(&f);
         let before = f.json();
-        disable_hook(&f.db, &f.pid, "SessionStart", RESUME, HUB).await.unwrap();
+        disable_hook(&f.db, &f.pid, "SessionStart", RESUME, HUB)
+            .await
+            .unwrap();
         assert!(!f.commands_under("SessionStart").iter().any(|c| c == HUB));
         let view = effective_hooks_view(&f.db, &f.pid).await.unwrap();
         let rows = hub_rows(&view);
         assert_eq!(rows.len(), 1, "{:?}", rows);
         assert_eq!(rows[0].state, HookState::Disabled);
         assert_eq!(rows[0].unit_matchers, vec!["startup".to_string()]);
-        enable_hook(&f.db, &f.pid, "SessionStart", RESUME, HUB).await.unwrap();
+        enable_hook(&f.db, &f.pid, "SessionStart", RESUME, HUB)
+            .await
+            .unwrap();
         assert_eq!(f.json(), before);
     }
 
@@ -3066,8 +3288,17 @@ mod tests {
         let view = effective_hooks_view(&f.db, &f.pid).await.unwrap();
         assert!(view.settings_readable);
         assert!(view.skipped.is_empty(), "skipped: {:?}", view.skipped);
-        assert_eq!(view.hooks.len(), 2, "two distinct hooks (hub unit folded): {:?}", view.hooks);
-        let ctx_row = view.hooks.iter().find(|h| h.command == WIN_CTX_CMD).expect("context-size-check");
+        assert_eq!(
+            view.hooks.len(),
+            2,
+            "two distinct hooks (hub unit folded): {:?}",
+            view.hooks
+        );
+        let ctx_row = view
+            .hooks
+            .iter()
+            .find(|h| h.command == WIN_CTX_CMD)
+            .expect("context-size-check");
         assert_eq!(ctx_row.state, HookState::Active);
 
         // Disabling one exec-form hook leaves its same-group sibling untouched.
@@ -3075,7 +3306,9 @@ mod tests {
             .await
             .expect("disable exec-form hook");
         let after_disable = f.json();
-        let startup_hooks = after_disable["hooks"]["SessionStart"][0]["hooks"].as_array().unwrap();
+        let startup_hooks = after_disable["hooks"]["SessionStart"][0]["hooks"]
+            .as_array()
+            .unwrap();
         assert_eq!(startup_hooks.len(), 1, "sibling hook must stay");
         assert_eq!(
             startup_hooks[0]["args"].as_array().unwrap().last().unwrap(),
@@ -3086,7 +3319,11 @@ mod tests {
         enable_hook(&f.db, &f.pid, "SessionStart", "startup", WIN_CTX_CMD)
             .await
             .expect("enable exec-form hook");
-        assert_eq!(f.raw(), before, "exec-form disable/enable round-trip must be byte-for-byte");
+        assert_eq!(
+            f.raw(),
+            before,
+            "exec-form disable/enable round-trip must be byte-for-byte"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3097,7 +3334,14 @@ mod tests {
         // match it to the active exec-form entry via hook_command_key (no orphan!).
         let legacy_ctx = r#"powershell -NoProfile -ExecutionPolicy Bypass -File "${CLAUDE_PROJECT_DIR}/.claude/hooks/context-size-check.ps1""#;
         f.db.register_project_hook(
-            &f.pid, "SessionStart", "startup", legacy_ctx, "bundled", None, Some(2000), &serde_json::json!({}),
+            &f.pid,
+            "SessionStart",
+            "startup",
+            legacy_ctx,
+            "bundled",
+            None,
+            Some(2000),
+            &serde_json::json!({}),
         )
         .unwrap();
 
@@ -3107,16 +3351,32 @@ mod tests {
             "legacy shell-form mirror row must match active exec-form hook, not render as orphan: {:?}",
             view.hooks
         );
-        let hub_row = view.hooks.iter().find(|h| h.command == WIN_HUB_CMD).expect("hub row");
+        let hub_row = view
+            .hooks
+            .iter()
+            .find(|h| h.command == WIN_HUB_CMD)
+            .expect("hub row");
         assert_eq!(hub_row.unit_matchers, vec![RESUME.to_string()]);
 
-        disable_hook(&f.db, &f.pid, "SessionStart", "startup", WIN_HUB_CMD).await.unwrap();
+        disable_hook(&f.db, &f.pid, "SessionStart", "startup", WIN_HUB_CMD)
+            .await
+            .unwrap();
         let view = effective_hooks_view(&f.db, &f.pid).await.unwrap();
-        let hub_row = view.hooks.iter().find(|h| h.command == WIN_HUB_CMD).expect("disabled hub row");
+        let hub_row = view
+            .hooks
+            .iter()
+            .find(|h| h.command == WIN_HUB_CMD)
+            .expect("disabled hub row");
         assert_eq!(hub_row.state, HookState::Disabled);
         assert_eq!(hub_row.unit_matchers, vec![RESUME.to_string()]);
 
-        enable_hook(&f.db, &f.pid, "SessionStart", "startup", WIN_HUB_CMD).await.unwrap();
-        assert_eq!(f.raw(), before, "sibling exec-form round-trip must be byte-for-byte");
+        enable_hook(&f.db, &f.pid, "SessionStart", "startup", WIN_HUB_CMD)
+            .await
+            .unwrap();
+        assert_eq!(
+            f.raw(),
+            before,
+            "sibling exec-form round-trip must be byte-for-byte"
+        );
     }
 }

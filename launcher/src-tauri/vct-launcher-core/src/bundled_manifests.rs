@@ -25,11 +25,26 @@ use std::path::{Path, PathBuf};
 /// this list against the directory, so a manifest added there cannot be
 /// forgotten here.
 pub const BUNDLED_MANIFESTS: &[(&str, &str)] = &[
-    ("vct-code-embedding.json", include_str!("../../../bundled_manifests/vct-code-embedding.json")),
-    ("vct-codegraph.json", include_str!("../../../bundled_manifests/vct-codegraph.json")),
-    ("vct-hub-api.json", include_str!("../../../bundled_manifests/vct-hub-api.json")),
-    ("vct-kg.json", include_str!("../../../bundled_manifests/vct-kg.json")),
-    ("vct-session-state.json", include_str!("../../../bundled_manifests/vct-session-state.json")),
+    (
+        "vct-code-embedding.json",
+        include_str!("../../../bundled_manifests/vct-code-embedding.json"),
+    ),
+    (
+        "vct-codegraph.json",
+        include_str!("../../../bundled_manifests/vct-codegraph.json"),
+    ),
+    (
+        "vct-hub-api.json",
+        include_str!("../../../bundled_manifests/vct-hub-api.json"),
+    ),
+    (
+        "vct-kg.json",
+        include_str!("../../../bundled_manifests/vct-kg.json"),
+    ),
+    (
+        "vct-session-state.json",
+        include_str!("../../../bundled_manifests/vct-session-state.json"),
+    ),
 ];
 
 /// `<vct_root>/bundled_manifests` — where every reader looks.
@@ -134,7 +149,9 @@ pub fn sync_bundled_manifests(vct_root: &Path) -> BundledSyncReport {
     let mut report = BundledSyncReport::default();
     let dir = bundled_manifests_dir(vct_root);
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        report.errors.push(format!("create {}: {}", dir.display(), e));
+        report
+            .errors
+            .push(format!("create {}: {}", dir.display(), e));
         return report;
     }
     report.reaped = reap_orphaned_tmp_files(&dir, &mut report.errors);
@@ -147,12 +164,16 @@ pub fn sync_bundled_manifests(vct_root: &Path) -> BundledSyncReport {
         if let Err(e) = std::fs::write(&tmp, body) {
             // A failed write can leave a partial temp file behind.
             let _ = std::fs::remove_file(&tmp);
-            report.errors.push(format!("write {}: {}", tmp.display(), e));
+            report
+                .errors
+                .push(format!("write {}: {}", tmp.display(), e));
             continue;
         }
         if let Err(e) = std::fs::rename(&tmp, &target) {
             let _ = std::fs::remove_file(&tmp);
-            report.errors.push(format!("rename into {}: {}", target.display(), e));
+            report
+                .errors
+                .push(format!("rename into {}: {}", target.display(), e));
             continue;
         }
         report.written.push((*name).to_string());
@@ -175,7 +196,10 @@ mod tests {
     use super::*;
 
     fn source_dir() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("bundled_manifests")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("bundled_manifests")
     }
 
     /// The embedded list IS the directory — no manifest added there is left
@@ -189,7 +213,10 @@ mod tests {
             .filter(|n| n.ends_with(".json"))
             .collect();
         on_disk.sort();
-        let embedded: Vec<String> = BUNDLED_MANIFESTS.iter().map(|(n, _)| n.to_string()).collect();
+        let embedded: Vec<String> = BUNDLED_MANIFESTS
+            .iter()
+            .map(|(n, _)| n.to_string())
+            .collect();
         assert_eq!(on_disk, embedded);
     }
 
@@ -226,7 +253,11 @@ mod tests {
         let manifest = crate::manifest::ModuleManifest::from_json(body).unwrap();
         let ctx = crate::manifest::PlaceholderCtx::new(&manifest.id);
 
-        let health = manifest.runtime.health_check.as_ref().and_then(|h| h.url.as_deref());
+        let health = manifest
+            .runtime
+            .health_check
+            .as_ref()
+            .and_then(|h| h.url.as_deref());
         assert_eq!(
             health.map(|u| ctx.resolve(u)).as_deref(),
             Some("http://127.0.0.1:8123/api/v1/health")
@@ -236,7 +267,10 @@ mod tests {
             .iter()
             .find(|p| p["kind"] == "http_api")
             .and_then(|p| p["base_url"].as_str());
-        assert_eq!(base.map(|u| ctx.resolve(u)).as_deref(), Some("http://127.0.0.1:8123/api/v1"));
+        assert_eq!(
+            base.map(|u| ctx.resolve(u)).as_deref(),
+            Some("http://127.0.0.1:8123/api/v1")
+        );
     }
 
     /// v0.2.97 (lane T): the code-embedding manifest's health URL and its
@@ -249,7 +283,9 @@ mod tests {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let default_after = |file: &str, marker: &str, end: char| -> String {
             let text = std::fs::read_to_string(repo.join(file)).unwrap();
-            let at = text.find(marker).unwrap_or_else(|| panic!("{marker:?} not in {file}"));
+            let at = text
+                .find(marker)
+                .unwrap_or_else(|| panic!("{marker:?} not in {file}"));
             let rest = &text[at + marker.len()..];
             rest[..rest.find(end).unwrap()].to_string()
         };
@@ -258,8 +294,15 @@ mod tests {
             "os.getenv(\"CODE_EMBED_PORT\", \"",
             '"',
         );
-        let compose = default_after("infrastructure/docker-compose.yml", "${CODE_EMBED_PORT:-", '}');
-        assert_eq!(service, compose, "server.py and compose disagree on the default");
+        let compose = default_after(
+            "infrastructure/docker-compose.yml",
+            "${CODE_EMBED_PORT:-",
+            '}',
+        );
+        assert_eq!(
+            service, compose,
+            "server.py and compose disagree on the default"
+        );
 
         let (_, body) = BUNDLED_MANIFESTS
             .iter()
@@ -277,12 +320,18 @@ mod tests {
         // resolves to that default on a machine with no `service_endpoints`
         // row and to the row's port when there is one.
         let url = manifest["runtime"]["health_check"]["url"].as_str().unwrap();
-        assert_eq!(url, "http://localhost:{code_embed_port}/health", "health_check.url");
+        assert_eq!(
+            url, "http://localhost:{code_embed_port}/health",
+            "health_check.url"
+        );
         let _g = crate::test_env::state_dir_guard();
         // About the compiled default itself (nothing is requested).
         let _allow = crate::services::service_endpoints::allow_compiled_default_on_this_thread();
         let ctx = crate::manifest::PlaceholderCtx::new("vct-code-embedding");
-        assert_eq!(ctx.resolve(url), format!("http://localhost:{service}/health"));
+        assert_eq!(
+            ctx.resolve(url),
+            format!("http://localhost:{service}/health")
+        );
         let db = crate::db::Db::open().unwrap();
         db.service_endpoint_seed_for_tests(&crate::db::service_endpoints::ServiceEndpointRow::new(
             "code_embed",
@@ -304,13 +353,20 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&p).unwrap(), *body);
             assert!(is_bundled_manifest_path(tmp.path(), &p));
         }
-        assert_eq!(sync_bundled_manifests(tmp.path()), BundledSyncReport::default(), "nothing rewritten");
+        assert_eq!(
+            sync_bundled_manifests(tmp.path()),
+            BundledSyncReport::default(),
+            "nothing rewritten"
+        );
         // A stale copy is refreshed; a foreign file is left alone.
         let stale = bundled_manifests_dir(tmp.path()).join("vct-kg.json");
         std::fs::write(&stale, "{}").unwrap();
         let foreign = bundled_manifests_dir(tmp.path()).join("user-extra.json");
         std::fs::write(&foreign, "{}").unwrap();
-        assert_eq!(sync_bundled_manifests(tmp.path()).written, vec!["vct-kg.json".to_string()]);
+        assert_eq!(
+            sync_bundled_manifests(tmp.path()).written,
+            vec!["vct-kg.json".to_string()]
+        );
         assert_eq!(std::fs::read_to_string(&foreign).unwrap(), "{}");
         assert!(!is_bundled_manifest_path(tmp.path(), &foreign));
     }
@@ -340,10 +396,20 @@ mod tests {
             .collect();
         assert_eq!(report.written, expected);
         assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
-        assert!(report.errors[0].contains("vct-kg.json"), "{:?}", report.errors);
+        assert!(
+            report.errors[0].contains("vct-kg.json"),
+            "{:?}",
+            report.errors
+        );
         let warning = report.warning().expect("one aggregated warning");
-        assert!(warning.contains("vct-kg.json") && warning.starts_with("1 bundled manifest step(s) failed"));
-        for (name, body) in BUNDLED_MANIFESTS.iter().filter(|(n, _)| *n != "vct-kg.json") {
+        assert!(
+            warning.contains("vct-kg.json")
+                && warning.starts_with("1 bundled manifest step(s) failed")
+        );
+        for (name, body) in BUNDLED_MANIFESTS
+            .iter()
+            .filter(|(n, _)| *n != "vct-kg.json")
+        {
             assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), *body);
         }
         let leftovers: Vec<String> = std::fs::read_dir(&dir)
@@ -371,7 +437,11 @@ mod tests {
         let old = format!(".vct-session-state.json.tmp.{}", me);
         let old_file = std::fs::File::create(dir.join(&old)).unwrap();
         old_file
-            .set_modified(std::time::SystemTime::now() - ORPHAN_TMP_MAX_AGE - std::time::Duration::from_secs(60))
+            .set_modified(
+                std::time::SystemTime::now()
+                    - ORPHAN_TMP_MAX_AGE
+                    - std::time::Duration::from_secs(60),
+            )
             .unwrap();
         drop(old_file);
         let fresh = format!(".vct-codegraph.json.tmp.{}", me);
@@ -384,9 +454,16 @@ mod tests {
         let mut expected = vec![dead.clone(), old.clone()];
         expected.sort();
         assert_eq!(reaped, expected);
-        assert!(report.errors.is_empty() && report.written.is_empty(), "{:?}", report);
+        assert!(
+            report.errors.is_empty() && report.written.is_empty(),
+            "{:?}",
+            report
+        );
         assert!(!dir.join(&dead).exists() && !dir.join(&old).exists());
-        assert_eq!(std::fs::read_to_string(dir.join(&fresh)).unwrap(), "in flight");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(&fresh)).unwrap(),
+            "in flight"
+        );
     }
 
     /// Leave-alone half: the reaper touches ONLY its own exact temp shape.
@@ -397,11 +474,11 @@ mod tests {
         let dir = bundled_manifests_dir(tmp.path());
         let foreign_files = [
             format!(".user-extra.json.tmp.{}", DEAD_PID), // not a bundled name
-            format!("vct-kg.json.tmp.{}", DEAD_PID),       // no leading dot
-            ".vct-kg.json.tmp.abc".to_string(),            // not a pid
-            ".vct-kg.json.tmp.".to_string(),               // empty pid
-            format!(".vct-kg.json.tmp.{}.bak", DEAD_PID),  // extra suffix
-            format!(".vct-kg.json.swp.{}", DEAD_PID),      // another tool's temp
+            format!("vct-kg.json.tmp.{}", DEAD_PID),      // no leading dot
+            ".vct-kg.json.tmp.abc".to_string(),           // not a pid
+            ".vct-kg.json.tmp.".to_string(),              // empty pid
+            format!(".vct-kg.json.tmp.{}.bak", DEAD_PID), // extra suffix
+            format!(".vct-kg.json.swp.{}", DEAD_PID),     // another tool's temp
             "user-extra.json".to_string(),
         ];
         for name in &foreign_files {
@@ -415,7 +492,12 @@ mod tests {
         assert!(report.reaped.is_empty(), "{:?}", report.reaped);
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         for name in &foreign_files {
-            assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), "mine", "{}", name);
+            assert_eq!(
+                std::fs::read_to_string(dir.join(name)).unwrap(),
+                "mine",
+                "{}",
+                name
+            );
         }
         assert!(a_dir.is_dir());
     }
@@ -455,14 +537,24 @@ mod tests {
         let mut ids = Vec::new();
         for (name, body) in BUNDLED_MANIFESTS {
             let v: serde_json::Value = serde_json::from_str(body).unwrap();
-            let id = v["id"].as_str().unwrap_or_else(|| panic!("{} has no id", name)).to_string();
-            assert_eq!(format!("{}.json", id), *name, "a bundled manifest's id is its file stem");
+            let id = v["id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{} has no id", name))
+                .to_string();
+            assert_eq!(
+                format!("{}.json", id),
+                *name,
+                "a bundled manifest's id is its file stem"
+            );
             ids.push(id);
         }
         let mut dangling = Vec::new();
         for (name, body) in BUNDLED_MANIFESTS {
             let v: serde_json::Value = serde_json::from_str(body).unwrap();
-            let deps = v["requirements"]["depends_on"].as_array().cloned().unwrap_or_default();
+            let deps = v["requirements"]["depends_on"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
             for dep in deps {
                 let dep = dep.as_str().unwrap_or_default().to_string();
                 if !ids.contains(&dep) {
@@ -478,10 +570,17 @@ mod tests {
                 .strip_prefix("launcher/bundled_manifests/")
                 .is_some_and(|file| BUNDLED_MANIFESTS.iter().any(|(n, _)| *n == file));
             if !resolves {
-                dangling.push(format!("mcp_scan_rules [deprecated.{}] opt_in_manifest -> {:?}", mcp, path));
+                dangling.push(format!(
+                    "mcp_scan_rules [deprecated.{}] opt_in_manifest -> {:?}",
+                    mcp, path
+                ));
             }
         }
-        assert!(dangling.is_empty(), "references to manifests that are not embedded: {:#?}", dangling);
+        assert!(
+            dangling.is_empty(),
+            "references to manifests that are not embedded: {:#?}",
+            dangling
+        );
     }
 
     /// v0.2.97 review R6: every MCP claim an embedded manifest makes names
@@ -498,7 +597,10 @@ mod tests {
             .map(|(name, body)| (*name, serde_json::from_str(body).unwrap()))
             .collect();
         let runs_mcp = |v: &serde_json::Value| {
-            v["runtime"]["type"].as_str().unwrap_or_default().starts_with("mcp")
+            v["runtime"]["type"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("mcp")
         };
         let served: Vec<String> = parsed
             .iter()
@@ -515,7 +617,9 @@ mod tests {
                     problems.push(format!("{name}: registers {mcp:?} but runs no MCP server"));
                 }
                 if !registered.iter().any(|r| r == mcp) {
-                    problems.push(format!("{name}: registers {mcp:?}, which VCO never registers"));
+                    problems.push(format!(
+                        "{name}: registers {mcp:?}, which VCO never registers"
+                    ));
                 }
             }
             if v["uninstall"]["deregister_mcp"].as_bool() == Some(true) && reg.is_none() {
@@ -530,6 +634,10 @@ mod tests {
                 }
             }
         }
-        assert!(problems.is_empty(), "false MCP claims in embedded manifests: {:#?}", problems);
+        assert!(
+            problems.is_empty(),
+            "false MCP claims in embedded manifests: {:#?}",
+            problems
+        );
     }
 }

@@ -260,7 +260,11 @@ pub(crate) fn census_from_stdout(stdout: &str) -> BundleStalenessCensus {
         // population, and must never render as one.
         return BundleStalenessCensus::undetermined(format!(
             "the project registry was not readable (registry: {})",
-            if registry.is_empty() { "missing" } else { &registry }
+            if registry.is_empty() {
+                "missing"
+            } else {
+                &registry
+            }
         ));
     }
 
@@ -348,10 +352,7 @@ pub(crate) fn build_census_args(
 /// (`stale`, `unknown`, unrecognised) yields `false` — the conservative
 /// direction for a skip gate: a caller that could not prove currentness
 /// must update exactly as it did before the gate existed.
-pub(crate) fn census_reports_folder_current(
-    census: &BundleStalenessCensus,
-    folder: &str,
-) -> bool {
+pub(crate) fn census_reports_folder_current(census: &BundleStalenessCensus, folder: &str) -> bool {
     census.determined
         && census
             .projects
@@ -390,7 +391,8 @@ pub(crate) async fn run_census(
              <root>/.venv / <root>/claude_mcp_servers/.venv / system python3)",
         );
     };
-    let Some(root): Option<PathBuf> = crate::services::vco_lib_bridge::resolve_orchestrator_root(db)
+    let Some(root): Option<PathBuf> =
+        crate::services::vco_lib_bridge::resolve_orchestrator_root(db)
     else {
         return BundleStalenessCensus::undetermined(
             "orchestrator root unresolvable — cannot locate the vco_lib package",
@@ -429,7 +431,11 @@ pub(crate) async fn run_census(
     if !out.status.success() {
         return BundleStalenessCensus::undetermined(format!(
             "bundle census failed: {}",
-            vct_launcher_core::process::failure_evidence(&out.status, &String::from_utf8_lossy(&out.stderr), vct_launcher_core::process::StderrKeep::FirstLine)
+            vct_launcher_core::process::failure_evidence(
+                &out.status,
+                &String::from_utf8_lossy(&out.stderr),
+                vct_launcher_core::process::StderrKeep::FirstLine
+            )
         ));
     }
     census_from_stdout(&String::from_utf8_lossy(&out.stdout))
@@ -474,9 +480,19 @@ mod tests {
         assert_eq!(c.projects[2].reason, "folder_missing");
         assert_eq!(c.projects[1].changed_files.len(), 2);
         let s = c.summary.expect("determined census carries a summary");
-        assert_eq!(s, BundleStalenessSummary { current: 1, stale: 1, unknown: 1 });
+        assert_eq!(
+            s,
+            BundleStalenessSummary {
+                current: 1,
+                stale: 1,
+                unknown: 1
+            }
+        );
         assert_eq!(c.running_version.as_deref(), Some("0.2.92"));
-        assert_eq!(c.remedy_gui.as_deref(), Some("Projects → Update all bundles"));
+        assert_eq!(
+            c.remedy_gui.as_deref(),
+            Some("Projects → Update all bundles")
+        );
     }
 
     #[test]
@@ -485,11 +501,17 @@ mod tests {
         // Assert on the ROWS, not just the tally: a parser that folds
         // `unknown` into `stale` while echoing Python's counts would pass a
         // summary-only assertion and still render the wrong chip.
-        let unknown_rows: Vec<_> =
-            c.projects.iter().filter(|p| p.verdict == "unknown").collect();
+        let unknown_rows: Vec<_> = c
+            .projects
+            .iter()
+            .filter(|p| p.verdict == "unknown")
+            .collect();
         assert_eq!(unknown_rows.len(), 1, "rows: {:?}", c.projects);
         assert_eq!(unknown_rows[0].id, "c");
-        assert!(!c.projects.iter().any(|p| p.id == "c" && p.verdict != "unknown"));
+        assert!(!c
+            .projects
+            .iter()
+            .any(|p| p.id == "c" && p.verdict != "unknown"));
         let s = c.summary.unwrap();
         assert_eq!(s.unknown, 1);
         assert_eq!(s.current, 1);
@@ -539,7 +561,10 @@ mod tests {
             !c.determined,
             "a polluted stdout must never yield a confident census"
         );
-        assert!(c.summary.is_none(), "no summary may be claimed from a bad probe");
+        assert!(
+            c.summary.is_none(),
+            "no summary may be claimed from a bad probe"
+        );
         let err = c.error.expect("undetermined census carries a reason");
         assert!(
             err.contains("some-lib: relayed a child's progress here"),
@@ -819,7 +844,6 @@ mod standby_tests {
         assert!(!c.determined);
         assert_typed_standby(c.error.as_deref().unwrap_or(""));
     }
-
 }
 
 /// v0.2.100 WP-05 (I-06): a failed census spawn names its exit status —

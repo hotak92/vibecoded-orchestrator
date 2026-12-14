@@ -65,7 +65,11 @@ impl Db {
                  ON CONFLICT(collection) DO UPDATE SET
                      count = excluded.count,
                      counted_at = excluded.counted_at",
-                params![collection, count as i64, chrono::Utc::now().timestamp_millis()],
+                params![
+                    collection,
+                    count as i64,
+                    chrono::Utc::now().timestamp_millis()
+                ],
             )
             .map_err(|e| format!("collection_count_set {}: {}", collection, e))?;
         Ok(())
@@ -88,10 +92,7 @@ impl Db {
     /// Drop the cached counts for every class in `classes`. The batch form
     /// of [`Db::collection_count_invalidate`] — one lock acquisition for a
     /// whole code-graph prefix (five classes) or a project's KG bindings.
-    pub fn collection_count_invalidate_many(
-        &self,
-        classes: &[String],
-    ) -> Result<(), String> {
+    pub fn collection_count_invalidate_many(&self, classes: &[String]) -> Result<(), String> {
         if classes.is_empty() {
             return Ok(());
         }
@@ -145,7 +146,8 @@ mod tests {
     fn set_upserts_and_invalidate_removes() {
         let db = Db::open_in_memory().expect("in-memory db");
         db.collection_count_set("C", 1).expect("first set");
-        db.collection_count_set("C", 2).expect("second set (upsert)");
+        db.collection_count_set("C", 2)
+            .expect("second set (upsert)");
         assert_eq!(
             db.collection_count_get("C").expect("get").unwrap().count,
             2,
@@ -169,11 +171,15 @@ mod tests {
         ])
         .expect("invalidate many with absent entries");
         assert_eq!(
-            db.collection_count_get("Sibling").expect("get sibling").unwrap().count,
+            db.collection_count_get("Sibling")
+                .expect("get sibling")
+                .unwrap()
+                .count,
             7,
             "invalidate_many must not touch classes outside its list"
         );
         // Empty list is a no-op (no lock churn).
-        db.collection_count_invalidate_many(&[]).expect("empty list");
+        db.collection_count_invalidate_many(&[])
+            .expect("empty list");
     }
 }

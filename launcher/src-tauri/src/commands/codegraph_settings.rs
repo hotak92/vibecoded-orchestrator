@@ -110,13 +110,13 @@ pub async fn set_codegraph_floors(
         app,
         "set_codegraph_floors env re-projection",
         |db| {
-            let refresh =
-                crate::commands::projects_v2::refresh_all_projects_env_with_db(db);
+            let refresh = crate::commands::projects_v2::refresh_all_projects_env_with_db(db);
             if !refresh.global_warnings.is_empty() || !refresh.failed.is_empty() {
                 tracing::warn!(
                     "[vct] set_codegraph_floors: env re-projection warnings: \
                      global={:?} failed={:?}",
-                    refresh.global_warnings, refresh.failed
+                    refresh.global_warnings,
+                    refresh.failed
                 );
             }
         },
@@ -145,10 +145,7 @@ fn default_index_dot_claude(host: &ProjectHost) -> bool {
 ///
 /// Exposed as a plain fn (not just the command) so T-SCOPE / other Rust
 /// call-sites can resolve the value without a Tauri `State` wrapper.
-pub fn resolve_codegraph_index_dot_claude(
-    db: &Db,
-    project_id: &str,
-) -> Result<bool, String> {
+pub fn resolve_codegraph_index_dot_claude(db: &Db, project_id: &str) -> Result<bool, String> {
     if let Some(v) = db.get_setting(
         project_id,
         ORCHESTRATOR_CORE_MODULE_ID,
@@ -207,9 +204,7 @@ pub async fn get_project_codegraph_index_dot_claude(
     db: State<'_, Db>,
 ) -> Result<bool, String> {
     if project_id.is_empty() {
-        return Err(
-            "get_project_codegraph_index_dot_claude: project_id required".into(),
-        );
+        return Err("get_project_codegraph_index_dot_claude: project_id required".into());
     }
     resolve_codegraph_index_dot_claude(&db, &project_id)
 }
@@ -224,9 +219,7 @@ pub async fn set_project_codegraph_index_dot_claude(
     db: State<'_, Db>,
 ) -> Result<(), String> {
     if project_id.is_empty() {
-        return Err(
-            "set_project_codegraph_index_dot_claude: project_id required".into(),
-        );
+        return Err("set_project_codegraph_index_dot_claude: project_id required".into());
     }
     db.set_setting(
         &project_id,
@@ -384,8 +377,14 @@ mod tests {
             &serde_json::Value::Bool(true),
         )
         .unwrap();
-        assert_eq!(index_dot_claude_arg(&db, "opted"), Some("--index-dot-claude"));
-        assert_eq!(index_dot_claude_arg(&db, "app"), Some("--no-index-dot-claude"));
+        assert_eq!(
+            index_dot_claude_arg(&db, "opted"),
+            Some("--index-dot-claude")
+        );
+        assert_eq!(
+            index_dot_claude_arg(&db, "app"),
+            Some("--no-index-dot-claude")
+        );
     }
 
     #[test]

@@ -262,9 +262,22 @@ mod tests {
         let servers = default_mcp_servers();
         for entry in &servers {
             assert!(entry.enabled, "{} should be default-enabled", entry.id);
-            assert_eq!(entry.min_tier, OrchestratorTier::Free, "{} should be free-tier", entry.id);
-            assert!(entry.port.is_none(), "{} is stdio MCP, port must be None", entry.id);
-            assert!(!entry.command.is_empty(), "{} command should be set", entry.id);
+            assert_eq!(
+                entry.min_tier,
+                OrchestratorTier::Free,
+                "{} should be free-tier",
+                entry.id
+            );
+            assert!(
+                entry.port.is_none(),
+                "{} is stdio MCP, port must be None",
+                entry.id
+            );
+            assert!(
+                !entry.command.is_empty(),
+                "{} command should be set",
+                entry.id
+            );
         }
     }
 
@@ -274,12 +287,25 @@ mod tests {
     #[test]
     fn playwright_catalog_args_are_the_pinned_launch() {
         let servers = default_mcp_servers();
-        let pw = servers.iter().find(|s| s.id == "playwright").expect("playwright");
+        let pw = servers
+            .iter()
+            .find(|s| s.id == "playwright")
+            .expect("playwright");
         let pin = crate::bundled_versions::playwright_mcp_pin(None);
         assert_eq!(pw.command, "npx");
-        assert_eq!(pw.args, crate::bundled_versions::playwright_mcp_launch_args(&pin));
-        assert!(!pw.args.iter().any(|a| a.ends_with("@latest")), "{:?}", pw.args);
-        assert!(pw.args.windows(2).any(|w| w[0] == "--browser" && w[1] == "chromium"));
+        assert_eq!(
+            pw.args,
+            crate::bundled_versions::playwright_mcp_launch_args(&pin)
+        );
+        assert!(
+            !pw.args.iter().any(|a| a.ends_with("@latest")),
+            "{:?}",
+            pw.args
+        );
+        assert!(pw
+            .args
+            .windows(2)
+            .any(|w| w[0] == "--browser" && w[1] == "chromium"));
     }
 }
 
@@ -296,4 +322,3 @@ pub struct Project {
     pub updated_at: String,
     pub synced_to_cloud: bool,
 }
-

@@ -775,9 +775,8 @@ async fn project_config(
     // `module_settings_keys` — the 2026-07-14 split-brain (writer used
     // "__project__", readers "orchestrator-core", toggle silently
     // ineffective) is prevented by every surface importing ONE constant.
-    let shared_kg_write_disabled = h
-        .0
-        .get_setting(
+    let shared_kg_write_disabled =
+        h.0.get_setting(
             &project.id,
             vct_launcher_core::db::module_settings_keys::ORCHESTRATOR_CORE_MODULE_ID,
             vct_launcher_core::db::module_settings_keys::SETTING_KEY_SHARED_KG_WRITE_DISABLED,
@@ -792,9 +791,8 @@ async fn project_config(
     // Default false (reads allowed). Pre-v0.2.46 the read path was
     // unconditional, so no historical rows exist under any prior key —
     // migration 040 canonicalizes any legacy "__project__" rows.
-    let shared_kg_read_disabled = h
-        .0
-        .get_setting(
+    let shared_kg_read_disabled =
+        h.0.get_setting(
             &project.id,
             vct_launcher_core::db::module_settings_keys::ORCHESTRATOR_CORE_MODULE_ID,
             vct_launcher_core::db::module_settings_keys::SETTING_KEY_SHARED_KG_READ_DISABLED,
@@ -844,23 +842,28 @@ async fn project_config(
     // paid module that may not be installed on every project, reading
     // the absent rows simply returns the `false` default, which is the
     // correct semantic: "RL is not in special-mode for this project".
-    let rl_use_global = h
-        .0
-        .get_setting(&project.id, "vct-rl-reranker", "rl_use_global")
+    let rl_use_global =
+        h.0.get_setting(&project.id, "vct-rl-reranker", "rl_use_global")
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+    let rl_online_training_disabled =
+        h.0.get_setting(
+            &project.id,
+            "vct-rl-reranker",
+            "rl_online_training_disabled",
+        )
         .ok()
         .flatten()
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let rl_online_training_disabled = h
-        .0
-        .get_setting(&project.id, "vct-rl-reranker", "rl_online_training_disabled")
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let rl_global_training_source_flag = h
-        .0
-        .get_setting(&project.id, "vct-rl-reranker", "rl_global_training_source_flag")
+    let rl_global_training_source_flag =
+        h.0.get_setting(
+            &project.id,
+            "vct-rl-reranker",
+            "rl_global_training_source_flag",
+        )
         .ok()
         .flatten()
         .and_then(|v| v.as_bool())
@@ -896,11 +899,10 @@ async fn project_config(
     // The async resolver: a cold bundled-weights default (a Python spawn, up
     // to 30 s) runs on the blocking pool, single-flight per profile — never
     // on this async worker (review W5 M1).
-    let rl_reranker_enabled_for_project = h
-        .0
-        .rl_scoring_enabled_for_project_async(&project.id)
-        .await
-        .unwrap_or(false);
+    let rl_reranker_enabled_for_project =
+        h.0.rl_scoring_enabled_for_project_async(&project.id)
+            .await
+            .unwrap_or(false);
 
     // V52-AA (v0.2.52) — RL Reranker container port.
     // Reads `module_ports(project_id, "vct-rl-reranker", port)`, the
@@ -986,21 +988,20 @@ async fn project_config(
     //     fan-out simply has no collection to read. Resolving the real name
     //     here keeps the answer honest, and when the leg cannot resolve
     //     either, the field stays empty (never a guessed constant).
-    let shared_kg_collection_raw = h
-        .0
-        .app_state_get("shared_kg.collection_name")
-        .ok()
-        .flatten()
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            kg_bindings
-                .iter()
-                .find(|b| b.role == "shared")
-                .map(|b| b.collection_name.clone())
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| resolve_shared_kg_from_orchestrator_root(&h.0))
-        .unwrap_or_default();
+    let shared_kg_collection_raw =
+        h.0.app_state_get("shared_kg.collection_name")
+            .ok()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                kg_bindings
+                    .iter()
+                    .find(|b| b.role == "shared")
+                    .map(|b| b.collection_name.clone())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| resolve_shared_kg_from_orchestrator_root(&h.0))
+            .unwrap_or_default();
     // v0.2.46 Decision C — `development_collection` derives from the
     // primary KG collection via suffix-swap `_KnowledgeGraph` →
     // `_Development`, NOT from a `role='archive'` binding row.
@@ -1080,8 +1081,10 @@ async fn project_config(
     // and development names keep the legacy casing rebind (an existing
     // install may depend on it). Must match
     // `vco_lib/root_kg_identity.py` (decide / the no-adoption rule).
-    let is_orchestrator_root =
-        matches!(project.host, vct_launcher_core::db::models::ProjectHost::OrchestratorRoot);
+    let is_orchestrator_root = matches!(
+        project.host,
+        vct_launcher_core::db::models::ProjectHost::OrchestratorRoot
+    );
     let kg_collection = if is_orchestrator_root {
         kg_collection_raw.clone()
     } else {
@@ -1257,8 +1260,7 @@ async fn project_config(
     // the row, else the compiled default) — what the projection serves too.
     // No endpoint env var is read (see the header).
     let weaviate_url = probe_weaviate_url.clone();
-    let ollama_url =
-        vct_launcher_core::services::service_endpoints::machine_local_models_url(&h.0);
+    let ollama_url = vct_launcher_core::services::service_endpoints::machine_local_models_url(&h.0);
     let code_embed_url =
         vct_launcher_core::services::service_endpoints::machine_code_embed_url(&h.0);
     let grpc_port = vct_launcher_core::services::service_endpoints::machine_grpc_port(&h.0);
@@ -1293,8 +1295,7 @@ async fn project_config(
 
     // 12. Project-extra codegraph paths (v0.2.47) + the positively-gone
     // ones (v0.2.105) — see `extras_and_gone`.
-    let (code_graph_extra_paths, code_graph_extra_paths_gone) =
-        extras_and_gone(&h.0, &project.id);
+    let (code_graph_extra_paths, code_graph_extra_paths_gone) = extras_and_gone(&h.0, &project.id);
 
     // v0.2.102 W5-A (M3): this project's infrastructure declarations.
     let infra = match h.0.list_infra_declarations(&project.id) {
@@ -1308,8 +1309,11 @@ async fn project_config(
             Default::default()
         }
     };
-    let ssrf_extra_local_ports: Vec<u16> =
-        infra.local_ports.iter().filter_map(|p| p.parse::<u16>().ok()).collect();
+    let ssrf_extra_local_ports: Vec<u16> = infra
+        .local_ports
+        .iter()
+        .filter_map(|p| p.parse::<u16>().ok())
+        .collect();
 
     let response = ProjectConfigResponse {
         schema_version: RESOLVER_PROTOCOL_VERSION,
@@ -1357,8 +1361,7 @@ async fn project_config(
         // v0.2.105 fix round: the roots this project POSITIVELY moved away
         // from (a `flipped`/`completed` move's `src`). Read failure → null
         // ("unknown"), which the purge reads as "keep every row".
-        code_graph_moved_from_sources: match h.0.list_moved_from_codegraph_sources(&project.id)
-        {
+        code_graph_moved_from_sources: match h.0.list_moved_from_codegraph_sources(&project.id) {
             Ok(v) => Some(v),
             Err(e) => {
                 tracing::warn!(
@@ -1407,10 +1410,7 @@ fn single_field_response(
     let value = match serde_json::to_value(response) {
         Ok(v) => v,
         Err(e) => {
-            return db_error_response(
-                "serialize project config response",
-                format!("serde: {}", e),
-            );
+            return db_error_response("serialize project config response", format!("serde: {}", e));
         }
     };
     let obj = match value.as_object() {
@@ -1924,7 +1924,8 @@ mod tests {
             port.parse().expect("port"),
         );
         row.grpc_port = Some(50051);
-        db.service_endpoint_seed_for_tests(&row).expect("seed weaviate row");
+        db.service_endpoint_seed_for_tests(&row)
+            .expect("seed weaviate row");
     }
 
     /// Spawn the config_api router on a random local port; return
@@ -1938,10 +1939,10 @@ mod tests {
         // the unroutable sentinel; a test that needs a fake Weaviate re-seeds
         // the row. (The resolver's harness guard would answer the sentinel
         // for an absent row anyway; the harness states it.)
-        db.seed_sentinel_service_endpoints_for_tests().expect("seed sentinel rows");
+        db.seed_sentinel_service_endpoints_for_tests()
+            .expect("seed sentinel rows");
         let handle = LauncherDbHandle(Arc::new(db));
-        let app: Router =
-            Router::new().nest("/api/v1", super::router().with_state(handle.clone()));
+        let app: Router = Router::new().nest("/api/v1", super::router().with_state(handle.clone()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -2030,12 +2031,7 @@ mod tests {
     /// grantor whose NAME differs from its SLUG (a two-token / spaced
     /// name) — `seed_full_project` alone hardcodes name="Test Display
     /// Name", which can't exercise the slug≠name divergence.
-    fn seed_full_project_named(
-        handle: &LauncherDbHandle,
-        id: &str,
-        name: &str,
-        slug: &str,
-    ) {
+    fn seed_full_project_named(handle: &LauncherDbHandle, id: &str, name: &str, slug: &str) {
         // Seed with the slug as the binding key (matches seed_full_project's
         // capitalise(slug) convention), then override name + slug.
         seed_full_project(handle, id, slug);
@@ -2231,8 +2227,14 @@ mod tests {
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.expect("json body");
 
-        assert_eq!(body.get("project_id").and_then(|v| v.as_str()), Some("p-happy"));
-        assert_eq!(body.get("project_slug").and_then(|v| v.as_str()), Some("myproject"));
+        assert_eq!(
+            body.get("project_id").and_then(|v| v.as_str()),
+            Some("p-happy")
+        );
+        assert_eq!(
+            body.get("project_slug").and_then(|v| v.as_str()),
+            Some("myproject")
+        );
         // code_graph_project is the legacy alias of project_slug.
         assert_eq!(
             body.get("code_graph_project").and_then(|v| v.as_str()),
@@ -2258,7 +2260,8 @@ mod tests {
             Some("Myproject_Diagrams")
         );
         assert_eq!(
-            body.get("code_graph_collection_prefix").and_then(|v| v.as_str()),
+            body.get("code_graph_collection_prefix")
+                .and_then(|v| v.as_str()),
             Some("Myproject")
         );
         // active_embedding defaults to 'qwen3' when module_settings is empty.
@@ -2267,20 +2270,28 @@ mod tests {
             Some("qwen3")
         );
         assert_eq!(
-            body.get("shared_kg_write_disabled").and_then(|v| v.as_bool()),
+            body.get("shared_kg_write_disabled")
+                .and_then(|v| v.as_bool()),
             Some(false)
         );
         // v0.2.46 Decision B — symmetric READ gate. Default false on
         // a freshly-seeded project (no module_settings rows).
         assert_eq!(
-            body.get("shared_kg_read_disabled").and_then(|v| v.as_bool()),
+            body.get("shared_kg_read_disabled")
+                .and_then(|v| v.as_bool()),
             Some(false)
         );
 
         // Embedding nested object.
         let em = body.get("embedding_models").expect("embedding_models");
-        assert_eq!(em.get("text").and_then(|v| v.as_str()), Some("qwen3-embedding:0.6b"));
-        assert_eq!(em.get("code").and_then(|v| v.as_str()), Some("CodeSage-Large-v2"));
+        assert_eq!(
+            em.get("text").and_then(|v| v.as_str()),
+            Some("qwen3-embedding:0.6b")
+        );
+        assert_eq!(
+            em.get("code").and_then(|v| v.as_str()),
+            Some("CodeSage-Large-v2")
+        );
 
         // kg_access_list: with no kg_collection_access rows, the project's own
         // primary collection is still added implicitly (project always has full
@@ -2333,42 +2344,39 @@ mod tests {
         let slug = "myproject";
         let folder = format!("/tmp/test-config-project-{}", project_id);
         seed_project(&h.0, project_id, "Test Display Name", &folder, slug);
-        h.0
-            .set_project_kg_binding(
-                project_id,
-                "primary",
-                "MyCustomKG_KnowledgeGraph",
-                Some(1024),
-                None,
-                None,
-                &empty_json_obj(),
-            )
-            .unwrap();
-        h.0
-            .set_project_kg_binding(
-                project_id,
-                "shared",
-                "VibeCodedOrchestrator_KnowledgeGraph",
-                Some(1024),
-                None,
-                None,
-                &empty_json_obj(),
-            )
-            .unwrap();
+        h.0.set_project_kg_binding(
+            project_id,
+            "primary",
+            "MyCustomKG_KnowledgeGraph",
+            Some(1024),
+            None,
+            None,
+            &empty_json_obj(),
+        )
+        .unwrap();
+        h.0.set_project_kg_binding(
+            project_id,
+            "shared",
+            "VibeCodedOrchestrator_KnowledgeGraph",
+            Some(1024),
+            None,
+            None,
+            &empty_json_obj(),
+        )
+        .unwrap();
         // Codegraph binding required (avoids the test hitting an
         // unrelated 503 from missing codegraph data).
-        h.0
-            .set_project_codegraph_binding(
-                project_id,
-                "MyCustomKG",
-                Some("codesage-large-v2"),
-                Some(2048),
-                None,
-                None,
-                true,
-                &empty_json_obj(),
-            )
-            .unwrap();
+        h.0.set_project_codegraph_binding(
+            project_id,
+            "MyCustomKG",
+            Some("codesage-large-v2"),
+            Some(2048),
+            None,
+            None,
+            true,
+            &empty_json_obj(),
+        )
+        .unwrap();
 
         let resp = reqwest::get(format!("{}/projects/{}/config", base, project_id))
             .await
@@ -2398,29 +2406,27 @@ mod tests {
         let folder = format!("/tmp/test-config-project-{}", project_id);
         seed_project(&h.0, project_id, "Weird Project", &folder, slug);
         // Primary name doesn't end with _KnowledgeGraph — non-canonical.
-        h.0
-            .set_project_kg_binding(
-                project_id,
-                "primary",
-                "WeirdName_Custom",
-                None,
-                None,
-                None,
-                &empty_json_obj(),
-            )
-            .unwrap();
-        h.0
-            .set_project_codegraph_binding(
-                project_id,
-                "Weirdproject",
-                Some("codesage-large-v2"),
-                Some(2048),
-                None,
-                None,
-                true,
-                &empty_json_obj(),
-            )
-            .unwrap();
+        h.0.set_project_kg_binding(
+            project_id,
+            "primary",
+            "WeirdName_Custom",
+            None,
+            None,
+            None,
+            &empty_json_obj(),
+        )
+        .unwrap();
+        h.0.set_project_codegraph_binding(
+            project_id,
+            "Weirdproject",
+            Some("codesage-large-v2"),
+            Some(2048),
+            None,
+            None,
+            true,
+            &empty_json_obj(),
+        )
+        .unwrap();
 
         let resp = reqwest::get(format!("{}/projects/{}/config", base, project_id))
             .await
@@ -2558,9 +2564,7 @@ mod tests {
         // row + a primary KG binding (so /config resolves 200 not 503)
         // but NO codegraph binding, so the fallback path fires.
         let (base, h) = spawn_config_api_hub().await;
-        seed_project_kg_only_no_codegraph_binding(
-            &h, "p-nobind", "Client Alpha", "client-alpha",
-        );
+        seed_project_kg_only_no_codegraph_binding(&h, "p-nobind", "Client Alpha", "client-alpha");
 
         let resp = reqwest::get(format!("{}/projects/p-nobind/config", base))
             .await
@@ -2589,9 +2593,7 @@ mod tests {
         // slug-sanitised placeholder (last resort) rather than 500-ing.
         // The slug "sym-proj" sanitises to "Sym_proj".
         let (base, h) = spawn_config_api_hub().await;
-        seed_project_kg_only_no_codegraph_binding(
-            &h, "p-patho", "!!!", "sym-proj",
-        );
+        seed_project_kg_only_no_codegraph_binding(&h, "p-patho", "!!!", "sym-proj");
 
         let resp = reqwest::get(format!("{}/projects/p-patho/config", base))
             .await
@@ -2612,12 +2614,9 @@ mod tests {
         let (base, h) = spawn_config_api_hub().await;
         seed_full_project(&h, "p-key", "myproject");
 
-        let resp = reqwest::get(format!(
-            "{}/projects/p-key/config?key=kg_collection",
-            base
-        ))
-        .await
-        .expect("hub reachable");
+        let resp = reqwest::get(format!("{}/projects/p-key/config?key=kg_collection", base))
+            .await
+            .expect("hub reachable");
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.expect("json body");
         // Single-field envelope shape: {"kg_collection": "..."} with NO other keys.
@@ -2643,8 +2642,14 @@ mod tests {
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.expect("json body");
         let inner = body.get("embedding_models").expect("nested");
-        assert_eq!(inner.get("text").and_then(|v| v.as_str()), Some("qwen3-embedding:0.6b"));
-        assert_eq!(inner.get("code").and_then(|v| v.as_str()), Some("CodeSage-Large-v2"));
+        assert_eq!(
+            inner.get("text").and_then(|v| v.as_str()),
+            Some("qwen3-embedding:0.6b")
+        );
+        assert_eq!(
+            inner.get("code").and_then(|v| v.as_str()),
+            Some("CodeSage-Large-v2")
+        );
     }
 
     #[tokio::test]
@@ -2703,12 +2708,9 @@ mod tests {
         let (base, h) = spawn_config_api_hub().await;
         seed_full_project(&h, "p-tuning-default", "myproject");
 
-        let resp = reqwest::get(format!(
-            "{}/projects/p-tuning-default/config",
-            base
-        ))
-        .await
-        .expect("hub reachable");
+        let resp = reqwest::get(format!("{}/projects/p-tuning-default/config", base))
+            .await
+            .expect("hub reachable");
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.expect("json body");
         let rt = body
@@ -2717,23 +2719,31 @@ mod tests {
 
         // Defaults from score-driven-retrieval-tiers.md.
         assert!(
-            (rt.get("code_graph_score_floor").and_then(|v| v.as_f64()).unwrap() - 0.35).abs()
+            (rt.get("code_graph_score_floor")
+                .and_then(|v| v.as_f64())
+                .unwrap()
+                - 0.35)
+                .abs()
+                < 1e-9
+        );
+        assert!((rt.get("kg_tier_min").and_then(|v| v.as_f64()).unwrap() - 0.42).abs() < 1e-9);
+        assert!(
+            (rt.get("kg_tier_single_chunk")
+                .and_then(|v| v.as_f64())
+                .unwrap()
+                - 0.55)
+                .abs()
                 < 1e-9
         );
         assert!(
-            (rt.get("kg_tier_min").and_then(|v| v.as_f64()).unwrap() - 0.42).abs() < 1e-9
-        );
-        assert!(
-            (rt.get("kg_tier_single_chunk").and_then(|v| v.as_f64()).unwrap() - 0.55).abs()
+            (rt.get("kg_tier_three_chunks")
+                .and_then(|v| v.as_f64())
+                .unwrap()
+                - 0.65)
+                .abs()
                 < 1e-9
         );
-        assert!(
-            (rt.get("kg_tier_three_chunks").and_then(|v| v.as_f64()).unwrap() - 0.65).abs()
-                < 1e-9
-        );
-        assert!(
-            (rt.get("kg_tier_full").and_then(|v| v.as_f64()).unwrap() - 0.75).abs() < 1e-9
-        );
+        assert!((rt.get("kg_tier_full").and_then(|v| v.as_f64()).unwrap() - 0.75).abs() < 1e-9);
     }
 
     #[tokio::test]
@@ -2757,12 +2767,9 @@ kg_tier_full = 0.8
         let (base, h) = spawn_config_api_hub().await;
         seed_full_project(&h, "p-tuning-custom", "myproject");
 
-        let resp = reqwest::get(format!(
-            "{}/projects/p-tuning-custom/config",
-            base
-        ))
-        .await
-        .expect("hub reachable");
+        let resp = reqwest::get(format!("{}/projects/p-tuning-custom/config", base))
+            .await
+            .expect("hub reachable");
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.expect("json body");
         let rt = body
@@ -2770,15 +2777,15 @@ kg_tier_full = 0.8
             .expect("retrieval_tuning present");
 
         assert!(
-            (rt.get("code_graph_score_floor").and_then(|v| v.as_f64()).unwrap() - 0.4).abs()
+            (rt.get("code_graph_score_floor")
+                .and_then(|v| v.as_f64())
+                .unwrap()
+                - 0.4)
+                .abs()
                 < 1e-9
         );
-        assert!(
-            (rt.get("kg_tier_min").and_then(|v| v.as_f64()).unwrap() - 0.5).abs() < 1e-9
-        );
-        assert!(
-            (rt.get("kg_tier_full").and_then(|v| v.as_f64()).unwrap() - 0.8).abs() < 1e-9
-        );
+        assert!((rt.get("kg_tier_min").and_then(|v| v.as_f64()).unwrap() - 0.5).abs() < 1e-9);
+        assert!((rt.get("kg_tier_full").and_then(|v| v.as_f64()).unwrap() - 0.8).abs() < 1e-9);
     }
 
     #[tokio::test]
@@ -2802,9 +2809,7 @@ kg_tier_full = 0.8
         let obj = body.as_object().expect("object");
         assert_eq!(obj.len(), 1);
         let nested = obj.get("retrieval_tuning").expect("nested");
-        assert!(
-            (nested.get("kg_tier_min").and_then(|v| v.as_f64()).unwrap() - 0.42).abs() < 1e-9
-        );
+        assert!((nested.get("kg_tier_min").and_then(|v| v.as_f64()).unwrap() - 0.42).abs() < 1e-9);
     }
 
     #[tokio::test]
@@ -2885,10 +2890,16 @@ kg_tier_full = 0.8
         assert_eq!(sanitize_diagrams_class_prefix("Foo Bar"), "FooBar");
         assert_eq!(sanitize_diagrams_class_prefix("foo-bar"), "FooBar");
         assert_eq!(sanitize_diagrams_class_prefix("My_Project"), "MyProject");
-        assert_eq!(sanitize_diagrams_class_prefix("my-project_v2"), "MyProjectV2");
+        assert_eq!(
+            sanitize_diagrams_class_prefix("my-project_v2"),
+            "MyProjectV2"
+        );
         assert_eq!(sanitize_diagrams_class_prefix("Foo.Bar"), "FooBar");
         assert_eq!(sanitize_diagrams_class_prefix("Foo--Bar"), "FooBar");
-        assert_eq!(sanitize_diagrams_class_prefix("  spaced  out  "), "SpacedOut");
+        assert_eq!(
+            sanitize_diagrams_class_prefix("  spaced  out  "),
+            "SpacedOut"
+        );
         assert_eq!(
             sanitize_diagrams_class_prefix("Foo Bar 2026-05-25"),
             "FooBar20260525"
@@ -3057,7 +3068,8 @@ kg_tier_full = 0.8
             "one global profile — the retired per-project pick is not read"
         );
         assert_eq!(
-            body.get("shared_kg_write_disabled").and_then(|v| v.as_bool()),
+            body.get("shared_kg_write_disabled")
+                .and_then(|v| v.as_bool()),
             Some(true)
         );
     }
@@ -3071,7 +3083,8 @@ kg_tier_full = 0.8
         let (base, h) = spawn_config_api_hub().await;
         seed_full_project(&h, "p-bridge", "bridgeproj");
         // GUI Identity-tab style global write.
-        h.0.app_state_set("embedding.active_profile", "arctic").unwrap();
+        h.0.app_state_set("embedding.active_profile", "arctic")
+            .unwrap();
         // No per-project active_embedding row at all → inherit global.
 
         let resp = reqwest::get(format!("{}/projects/p-bridge/config", base))
@@ -3214,13 +3227,12 @@ kg_tier_full = 0.8
         let (base, h) = spawn_config_api_hub().await;
         seed_full_project(&h, "p-probe", "probeproj");
 
-        let body: serde_json::Value =
-            reqwest::get(format!("{}/projects/p-probe/config", base))
-                .await
-                .expect("hub reachable")
-                .json()
-                .await
-                .expect("json body");
+        let body: serde_json::Value = reqwest::get(format!("{}/projects/p-probe/config", base))
+            .await
+            .expect("hub reachable")
+            .json()
+            .await
+            .expect("json body");
 
         let st = body
             .get("probe_state")
@@ -3432,7 +3444,8 @@ kg_tier_full = 0.8
     async fn config_active_embedding_source_auto_inherits_global() {
         let (base, h) = spawn_config_api_hub().await;
         seed_full_project(&h, "p-auto", "autoproj");
-        h.0.app_state_set("embedding.active_profile", "openai").unwrap();
+        h.0.app_state_set("embedding.active_profile", "openai")
+            .unwrap();
         h.0.set_setting(
             "p-auto",
             "orchestrator-core",
@@ -3488,13 +3501,15 @@ kg_tier_full = 0.8
             body,
         );
         assert_eq!(
-            body.get("rl_online_training_disabled").and_then(|v| v.as_bool()),
+            body.get("rl_online_training_disabled")
+                .and_then(|v| v.as_bool()),
             Some(false),
             "rl_online_training_disabled default must be false; body={}",
             body,
         );
         assert_eq!(
-            body.get("rl_global_training_source_flag").and_then(|v| v.as_bool()),
+            body.get("rl_global_training_source_flag")
+                .and_then(|v| v.as_bool()),
             Some(false),
             "rl_global_training_source_flag default must be false; body={}",
             body,
@@ -3553,11 +3568,13 @@ kg_tier_full = 0.8
             Some(true),
         );
         assert_eq!(
-            body.get("rl_online_training_disabled").and_then(|v| v.as_bool()),
+            body.get("rl_online_training_disabled")
+                .and_then(|v| v.as_bool()),
             Some(false),
         );
         assert_eq!(
-            body.get("rl_global_training_source_flag").and_then(|v| v.as_bool()),
+            body.get("rl_global_training_source_flag")
+                .and_then(|v| v.as_bool()),
             Some(true),
         );
     }
@@ -3609,12 +3626,9 @@ kg_tier_full = 0.8
         let (base, h) = spawn_config_api_hub().await;
         seed_full_project(&h, "p-rl-enable-default", "myproject");
 
-        let resp = reqwest::get(format!(
-            "{}/projects/p-rl-enable-default/config",
-            base
-        ))
-        .await
-        .expect("hub reachable");
+        let resp = reqwest::get(format!("{}/projects/p-rl-enable-default/config", base))
+            .await
+            .expect("hub reachable");
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.expect("json body");
         assert_eq!(
@@ -3637,19 +3651,12 @@ kg_tier_full = 0.8
         seed_full_project(&h, "p-rl-enable-set", "myproject");
 
         // Disable the RL reranker for this project.
-        h.0.module_set_enabled_for_project(
-            "p-rl-enable-set",
-            "vct-rl-reranker",
-            false,
-        )
-        .unwrap();
+        h.0.module_set_enabled_for_project("p-rl-enable-set", "vct-rl-reranker", false)
+            .unwrap();
 
-        let resp = reqwest::get(format!(
-            "{}/projects/p-rl-enable-set/config",
-            base
-        ))
-        .await
-        .expect("hub reachable");
+        let resp = reqwest::get(format!("{}/projects/p-rl-enable-set/config", base))
+            .await
+            .expect("hub reachable");
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.expect("json body");
         assert_eq!(
@@ -3664,21 +3671,18 @@ kg_tier_full = 0.8
         // scoring lock is lifted, so the SERVED field follows the user's
         // explicit per-project `true`; a set lock would still force it off
         // (`rl_scoring_enabled_with_lock`).
-        h.0.module_set_enabled_for_project(
-            "p-rl-enable-set",
-            "vct-rl-reranker",
-            true,
-        )
-        .unwrap();
-        h.0.module_set_global_enabled("vct-rl-reranker", true).unwrap();
-        let resp = reqwest::get(format!(
-            "{}/projects/p-rl-enable-set/config",
-            base
-        ))
-        .await
-        .expect("hub reachable");
+        h.0.module_set_enabled_for_project("p-rl-enable-set", "vct-rl-reranker", true)
+            .unwrap();
+        h.0.module_set_global_enabled("vct-rl-reranker", true)
+            .unwrap();
+        let resp = reqwest::get(format!("{}/projects/p-rl-enable-set/config", base))
+            .await
+            .expect("hub reachable");
         let body: serde_json::Value = resp.json().await.expect("json body");
-        assert!(vct_launcher_core::rl_scoring_lock::rl_scoring_lock().is_none(), "ships unlocked");
+        assert!(
+            vct_launcher_core::rl_scoring_lock::rl_scoring_lock().is_none(),
+            "ships unlocked"
+        );
         assert_eq!(
             body.get("rl_reranker_enabled_for_project")
                 .and_then(|v| v.as_bool()),
@@ -3687,7 +3691,8 @@ kg_tier_full = 0.8
             body,
         );
         assert!(
-            !h.0.rl_scoring_enabled_with_lock("p-rl-enable-set", Some("locked")).unwrap(),
+            !h.0.rl_scoring_enabled_with_lock("p-rl-enable-set", Some("locked"))
+                .unwrap(),
             "a set lock still wins over the row",
         );
     }
@@ -3709,20 +3714,30 @@ kg_tier_full = 0.8
                     .json()
                     .await
                     .expect("json body");
-            body.get("rl_reranker_enabled_for_project").and_then(|v| v.as_bool())
+            body.get("rl_reranker_enabled_for_project")
+                .and_then(|v| v.as_bool())
         };
         {
             let _g = vct_launcher_core::rl_scoring_default::override_bundled_model_for_thread(true);
-            assert_eq!(get().await, Some(true), "trained model bundled => default on");
+            assert_eq!(
+                get().await,
+                Some(true),
+                "trained model bundled => default on"
+            );
         }
         {
-            let _g = vct_launcher_core::rl_scoring_default::override_bundled_model_for_thread(false);
+            let _g =
+                vct_launcher_core::rl_scoring_default::override_bundled_model_for_thread(false);
             assert_eq!(get().await, Some(false), "no trained model => default off");
         }
         h.0.module_set_enabled_for_project("p-rl-bundled", "vct-rl-reranker", false)
             .unwrap();
         let _g = vct_launcher_core::rl_scoring_default::override_bundled_model_for_thread(true);
-        assert_eq!(get().await, Some(false), "explicit off beats the bundled default");
+        assert_eq!(
+            get().await,
+            Some(false),
+            "explicit off beats the bundled default"
+        );
     }
 
     /// v0.2.52 V52-AD — global-default cascade. When NO per-project row
@@ -3768,12 +3783,8 @@ kg_tier_full = 0.8
         // Step 3: per-project=true overrides global=false IN THE CASCADE,
         // and the served field follows it: the RL scoring lock is lifted
         // (v0.2.106 owner ruling, rl_scoring_lock.toml locked=false).
-        h.0.module_set_enabled_for_project(
-            "p-rl-global",
-            "vct-rl-reranker",
-            true,
-        )
-        .unwrap();
+        h.0.module_set_enabled_for_project("p-rl-global", "vct-rl-reranker", true)
+            .unwrap();
         let resp = reqwest::get(format!("{}/projects/p-rl-global/config", base))
             .await
             .expect("hub reachable");
@@ -3786,7 +3797,8 @@ kg_tier_full = 0.8
             body,
         );
         assert!(
-            h.0.rl_scoring_enabled_with_lock("p-rl-global", None).unwrap(),
+            h.0.rl_scoring_enabled_with_lock("p-rl-global", None)
+                .unwrap(),
             "per-project=true must override global=false once unlocked",
         );
     }
@@ -3809,7 +3821,8 @@ kg_tier_full = 0.8
         let body: serde_json::Value = resp.json().await.expect("json body");
 
         assert_eq!(
-            body.get("shared_kg_read_disabled").and_then(|v| v.as_bool()),
+            body.get("shared_kg_read_disabled")
+                .and_then(|v| v.as_bool()),
             Some(false),
             "shared_kg_read_disabled default must be false; body={}",
             body,
@@ -3844,7 +3857,8 @@ kg_tier_full = 0.8
         let body: serde_json::Value = resp.json().await.expect("json body");
 
         assert_eq!(
-            body.get("shared_kg_read_disabled").and_then(|v| v.as_bool()),
+            body.get("shared_kg_read_disabled")
+                .and_then(|v| v.as_bool()),
             Some(true),
             "shared_kg_read_disabled set→fetch round-trip; body={}",
             body,
@@ -3853,7 +3867,8 @@ kg_tier_full = 0.8
         // Write gate stays at default false — confirms the two flags
         // are independent rows, not aliased to each other.
         assert_eq!(
-            body.get("shared_kg_write_disabled").and_then(|v| v.as_bool()),
+            body.get("shared_kg_write_disabled")
+                .and_then(|v| v.as_bool()),
             Some(false),
             "write gate must NOT be flipped by setting the read gate",
         );
@@ -3876,7 +3891,8 @@ kg_tier_full = 0.8
         let body: serde_json::Value = resp.json().await.expect("json body");
 
         assert_eq!(
-            body.get("dual_embedding_write_all_slots").and_then(|v| v.as_bool()),
+            body.get("dual_embedding_write_all_slots")
+                .and_then(|v| v.as_bool()),
             Some(false),
             "dual_embedding_write_all_slots default must be false; body={}",
             body,
@@ -3912,7 +3928,8 @@ kg_tier_full = 0.8
             .expect("hub reachable");
         let body: serde_json::Value = resp.json().await.expect("json body");
         assert_eq!(
-            body.get("dual_embedding_write_all_slots").and_then(|v| v.as_bool()),
+            body.get("dual_embedding_write_all_slots")
+                .and_then(|v| v.as_bool()),
             Some(true),
             "dual_embedding_write_all_slots set→fetch round-trip; body={}",
             body,
@@ -3963,7 +3980,8 @@ kg_tier_full = 0.8
             body,
         );
         assert_eq!(
-            body.get("dual_embedding_write_all_slots").and_then(|v| v.as_bool()),
+            body.get("dual_embedding_write_all_slots")
+                .and_then(|v| v.as_bool()),
             Some(true),
             "dependency: dual-log on requires dual-write on; body={}",
             body,
@@ -3981,11 +3999,8 @@ kg_tier_full = 0.8
         seed_full_project(&h, "p-dual-global", "myproject");
 
         // Mirror the global panel's setter (log ⟹ write cascade included).
-        h.0.set_dual_flag_global_default(
-            vct_launcher_core::db::settings::DualFlag::RlLog,
-            true,
-        )
-        .unwrap();
+        h.0.set_dual_flag_global_default(vct_launcher_core::db::settings::DualFlag::RlLog, true)
+            .unwrap();
         h.0.set_dual_flag_global_default(
             vct_launcher_core::db::settings::DualFlag::ArcticSecondary,
             true,
@@ -4035,7 +4050,8 @@ kg_tier_full = 0.8
             .expect("hub reachable");
         let body: serde_json::Value = resp.json().await.expect("json body");
         assert_eq!(
-            body.get("dual_embedding_arctic_secondary").and_then(|v| v.as_bool()),
+            body.get("dual_embedding_arctic_secondary")
+                .and_then(|v| v.as_bool()),
             Some(false),
             "an explicit per-project opt-out must survive a host-wide ON; body={body}",
         );
@@ -4049,11 +4065,8 @@ kg_tier_full = 0.8
         let (base, h) = spawn_config_api_hub().await;
         seed_full_project(&h, "p-dual-clamp", "myproject");
 
-        h.0.set_dual_flag_global_default(
-            vct_launcher_core::db::settings::DualFlag::RlLog,
-            true,
-        )
-        .unwrap();
+        h.0.set_dual_flag_global_default(vct_launcher_core::db::settings::DualFlag::RlLog, true)
+            .unwrap();
         // Raw row write (not the cascading setter) so the project tier really
         // holds an explicit write=false under a host-wide log=true.
         h.0.set_setting(
@@ -4069,7 +4082,8 @@ kg_tier_full = 0.8
             .expect("hub reachable");
         let body: serde_json::Value = resp.json().await.expect("json body");
         assert_eq!(
-            body.get("dual_embedding_write_all_slots").and_then(|v| v.as_bool()),
+            body.get("dual_embedding_write_all_slots")
+                .and_then(|v| v.as_bool()),
             Some(false),
         );
         assert_eq!(
@@ -4091,18 +4105,44 @@ kg_tier_full = 0.8
         seed_full_project(&h, "p-other", "other-project");
         let url = format!("{}/projects/p-infra/config", base);
         let body: serde_json::Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
-        for key in ["external_collections", "unmanaged_containers", "ssrf_extra_local_ports"] {
+        for key in [
+            "external_collections",
+            "unmanaged_containers",
+            "ssrf_extra_local_ports",
+        ] {
             assert_eq!(body[key], serde_json::json!([]), "{key} empty by default");
         }
         use vct_launcher_core::db::infra_declarations as infra;
-        h.0.set_infra_declarations("p-infra", infra::KIND_EXTERNAL_COLLECTION, &["PeerRuntime_Memory".into()]).unwrap();
-        h.0.set_infra_declarations("p-infra", infra::KIND_UNMANAGED_CONTAINER, &["peer-weaviate".into()]).unwrap();
-        h.0.set_infra_declarations("p-infra", infra::KIND_LOCAL_PORT, &["11436".into()]).unwrap();
-        h.0.set_infra_declarations("p-other", infra::KIND_LOCAL_PORT, &["9999".into()]).unwrap();
+        h.0.set_infra_declarations(
+            "p-infra",
+            infra::KIND_EXTERNAL_COLLECTION,
+            &["PeerRuntime_Memory".into()],
+        )
+        .unwrap();
+        h.0.set_infra_declarations(
+            "p-infra",
+            infra::KIND_UNMANAGED_CONTAINER,
+            &["peer-weaviate".into()],
+        )
+        .unwrap();
+        h.0.set_infra_declarations("p-infra", infra::KIND_LOCAL_PORT, &["11436".into()])
+            .unwrap();
+        h.0.set_infra_declarations("p-other", infra::KIND_LOCAL_PORT, &["9999".into()])
+            .unwrap();
         let body: serde_json::Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
-        assert_eq!(body["external_collections"], serde_json::json!(["PeerRuntime_Memory"]));
-        assert_eq!(body["unmanaged_containers"], serde_json::json!(["peer-weaviate"]));
-        assert_eq!(body["ssrf_extra_local_ports"], serde_json::json!([11436]), "only this project's ports");
+        assert_eq!(
+            body["external_collections"],
+            serde_json::json!(["PeerRuntime_Memory"])
+        );
+        assert_eq!(
+            body["unmanaged_containers"],
+            serde_json::json!(["peer-weaviate"])
+        );
+        assert_eq!(
+            body["ssrf_extra_local_ports"],
+            serde_json::json!([11436]),
+            "only this project's ports"
+        );
     }
 
     // ─── v0.2.47: code_graph_extra_paths field ──────────────────────────
@@ -4126,7 +4166,11 @@ kg_tier_full = 0.8
             .get("code_graph_extra_paths")
             .and_then(|v| v.as_array())
             .expect("code_graph_extra_paths present and is array");
-        assert!(arr.is_empty(), "empty array on a project with no extras; got {:?}", arr);
+        assert!(
+            arr.is_empty(),
+            "empty array on a project with no extras; got {:?}",
+            arr
+        );
     }
 
     /// Enabled extras appear in the response in `added_at DESC` order
@@ -4139,20 +4183,17 @@ kg_tier_full = 0.8
         seed_full_project(&h, "p-with-extras", "myproject");
 
         // Seed three extras: newest first when listed.
-        h.0
-            .add_codegraph_extra("p-with-extras", "/opt/sibling-a", Some("Sibling A"))
+        h.0.add_codegraph_extra("p-with-extras", "/opt/sibling-a", Some("Sibling A"))
             .unwrap();
-        h.0
-            .add_codegraph_extra("p-with-extras", "/opt/sibling-b", None)
+        h.0.add_codegraph_extra("p-with-extras", "/opt/sibling-b", None)
             .unwrap();
-        h.0
-            .update_codegraph_extra_last_indexed(
-                "p-with-extras",
-                "/opt/sibling-b",
-                1_700_000_000_000,
-                Some("cafebabe"),
-            )
-            .unwrap();
+        h.0.update_codegraph_extra_last_indexed(
+            "p-with-extras",
+            "/opt/sibling-b",
+            1_700_000_000_000,
+            Some("cafebabe"),
+        )
+        .unwrap();
 
         let resp = reqwest::get(format!("{}/projects/p-with-extras/config", base))
             .await
@@ -4234,16 +4275,23 @@ kg_tier_full = 0.8
             .expect("hub reachable");
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.expect("json body");
-        assert!(body.get("code_graph_last_analyzed_commit").is_some(),
-                "the field is always present; body={}", body);
+        assert!(
+            body.get("code_graph_last_analyzed_commit").is_some(),
+            "the field is always present; body={}",
+            body
+        );
         assert!(body["code_graph_last_analyzed_commit"].is_null());
 
         // After a successful catch-up stamps a commit, it is served verbatim.
         h.0.set_project_codegraph_binding(
-            "p-catchup", "Catchupproj",
-            Some("CodeSage-Large-v2"), Some(2048),
-            Some("0123456789abcdef"), Some(1_700_000_000_000),
-            true, &empty_json_obj(),
+            "p-catchup",
+            "Catchupproj",
+            Some("CodeSage-Large-v2"),
+            Some(2048),
+            Some("0123456789abcdef"),
+            Some(1_700_000_000_000),
+            true,
+            &empty_json_obj(),
         )
         .unwrap();
         let resp = reqwest::get(format!("{}/projects/p-catchup/config", base))
@@ -4251,19 +4299,24 @@ kg_tier_full = 0.8
             .expect("hub reachable");
         let body: serde_json::Value = resp.json().await.expect("json body");
         assert_eq!(
-            body.get("code_graph_last_analyzed_commit").and_then(|v| v.as_str()),
+            body.get("code_graph_last_analyzed_commit")
+                .and_then(|v| v.as_str()),
             Some("0123456789abcdef"),
         );
         // The ?key= single-field filter reaches it too.
         let resp = reqwest::get(format!(
-            "{}/projects/p-catchup/config?key=code_graph_last_analyzed_commit", base
+            "{}/projects/p-catchup/config?key=code_graph_last_analyzed_commit",
+            base
         ))
         .await
         .expect("hub reachable");
         assert_eq!(resp.status(), 200);
         let one: serde_json::Value = resp.json().await.expect("json body");
-        assert_eq!(one.get("code_graph_last_analyzed_commit").and_then(|v| v.as_str()),
-                   Some("0123456789abcdef"));
+        assert_eq!(
+            one.get("code_graph_last_analyzed_commit")
+                .and_then(|v| v.as_str()),
+            Some("0123456789abcdef")
+        );
     }
 
     /// v0.2.105 fix round (M3): `/config` serves `code_graph_bound` — TRUE
@@ -4284,16 +4337,24 @@ kg_tier_full = 0.8
             .json()
             .await
             .expect("json body");
-        assert!(body.get("code_graph_bound").is_some(),
-                "the field is always present; body={}", body);
+        assert!(
+            body.get("code_graph_bound").is_some(),
+            "the field is always present; body={}",
+            body
+        );
         assert_eq!(body["code_graph_bound"], serde_json::json!(true));
 
         // Bound but DISABLED → false (the catch-up respects the binding's
         // enabled flag).
         h.0.set_project_codegraph_binding(
-            "p-bound", "Boundproj",
-            None, None, None, None,
-            false, &empty_json_obj(),
+            "p-bound",
+            "Boundproj",
+            None,
+            None,
+            None,
+            None,
+            false,
+            &empty_json_obj(),
         )
         .unwrap();
         let body: serde_json::Value = reqwest::get(format!("{}/projects/p-bound/config", base))
@@ -4315,8 +4376,12 @@ kg_tier_full = 0.8
             .await
             .expect("json body");
         assert_eq!(body["code_graph_bound"], serde_json::json!(false));
-        assert!(body["code_graph_collection_prefix"].as_str().is_some_and(|p| !p.is_empty()),
-                "the fallback prefix is served even for an unbound project");
+        assert!(
+            body["code_graph_collection_prefix"]
+                .as_str()
+                .is_some_and(|p| !p.is_empty()),
+            "the fallback prefix is served even for an unbound project"
+        );
     }
 
     /// Disabled rows are filtered OUT of the resolver response. They
@@ -4328,14 +4393,11 @@ kg_tier_full = 0.8
         let (base, h) = spawn_config_api_hub().await;
         seed_full_project(&h, "p-mixed", "myproject");
 
-        h.0
-            .add_codegraph_extra("p-mixed", "/opt/active", None)
+        h.0.add_codegraph_extra("p-mixed", "/opt/active", None)
             .unwrap();
-        h.0
-            .add_codegraph_extra("p-mixed", "/opt/paused", None)
+        h.0.add_codegraph_extra("p-mixed", "/opt/paused", None)
             .unwrap();
-        h.0
-            .set_codegraph_extra_enabled("p-mixed", "/opt/paused", false)
+        h.0.set_codegraph_extra_enabled("p-mixed", "/opt/paused", false)
             .unwrap();
 
         let resp = reqwest::get(format!("{}/projects/p-mixed/config", base))
@@ -4366,9 +4428,12 @@ kg_tier_full = 0.8
     async fn config_serves_positively_gone_code_graph_extra_paths() {
         let (base, h) = spawn_config_api_hub().await;
         seed_full_project(&h, "p-gone", "myproject");
-        h.0.add_codegraph_extra("p-gone", "/opt/active", None).unwrap();
-        h.0.add_codegraph_extra("p-gone", "/opt/paused", None).unwrap();
-        h.0.set_codegraph_extra_enabled("p-gone", "/opt/paused", false).unwrap();
+        h.0.add_codegraph_extra("p-gone", "/opt/active", None)
+            .unwrap();
+        h.0.add_codegraph_extra("p-gone", "/opt/paused", None)
+            .unwrap();
+        h.0.set_codegraph_extra_enabled("p-gone", "/opt/paused", false)
+            .unwrap();
         h.0.audit(
             "codegraph_extra_path_removed",
             Some("p-gone"),
@@ -4451,14 +4516,18 @@ kg_tier_full = 0.8
     async fn config_moved_from_read_failure_serves_null() {
         let (base, h) = spawn_config_api_hub().await;
         seed_full_project(&h, "p-mvbroken", "myproject");
-        h.0.lock().execute_batch("DROP TABLE project_moves").unwrap();
+        h.0.lock()
+            .execute_batch("DROP TABLE project_moves")
+            .unwrap();
         let resp = reqwest::get(format!("{}/projects/p-mvbroken/config", base))
             .await
             .expect("hub reachable");
         assert_eq!(resp.status(), 200, "the resolver still answers");
         let body: serde_json::Value = resp.json().await.expect("json body");
         assert!(
-            body.get("code_graph_moved_from_sources").map(|v| v.is_null()) == Some(true),
+            body.get("code_graph_moved_from_sources")
+                .map(|v| v.is_null())
+                == Some(true),
             "a failed read is unknown, not an empty list; body={}",
             body
         );
@@ -4471,7 +4540,8 @@ kg_tier_full = 0.8
     async fn config_extras_read_failure_serves_gone_as_null() {
         let (base, h) = spawn_config_api_hub().await;
         seed_full_project(&h, "p-broken", "myproject");
-        h.0.add_codegraph_extra("p-broken", "/opt/active", None).unwrap();
+        h.0.add_codegraph_extra("p-broken", "/opt/active", None)
+            .unwrap();
         h.0.lock()
             .execute_batch("DROP TABLE project_codegraph_extra_paths")
             .unwrap();
@@ -4481,7 +4551,10 @@ kg_tier_full = 0.8
             .expect("hub reachable");
         assert_eq!(resp.status(), 200, "the resolver still answers");
         let body: serde_json::Value = resp.json().await.expect("json body");
-        assert_eq!(body.get("code_graph_extra_paths"), Some(&serde_json::json!([])));
+        assert_eq!(
+            body.get("code_graph_extra_paths"),
+            Some(&serde_json::json!([]))
+        );
         assert!(
             body.get("code_graph_extra_paths_gone").map(|v| v.is_null()) == Some(true),
             "a failed read is unknown, not an empty list; body={}",
@@ -4496,9 +4569,7 @@ kg_tier_full = 0.8
     async fn config_single_field_key_for_code_graph_extra_paths() {
         let (base, h) = spawn_config_api_hub().await;
         seed_full_project(&h, "p-key", "myproject");
-        h.0
-            .add_codegraph_extra("p-key", "/opt/x", None)
-            .unwrap();
+        h.0.add_codegraph_extra("p-key", "/opt/x", None).unwrap();
 
         let resp = reqwest::get(format!(
             "{}/projects/p-key/config?key=code_graph_extra_paths",
@@ -4517,10 +4588,7 @@ kg_tier_full = 0.8
             .and_then(|v| v.as_array())
             .expect("the requested field");
         assert_eq!(arr.len(), 1);
-        assert_eq!(
-            arr[0].get("path").and_then(|v| v.as_str()),
-            Some("/opt/x")
-        );
+        assert_eq!(arr[0].get("path").and_then(|v| v.as_str()), Some("/opt/x"));
     }
 
     // ─── V52-AA (v0.2.52): rl_server_port field ──────────────────────
@@ -4638,9 +4706,7 @@ kg_tier_full = 0.8
     /// Spin up a fake Weaviate that responds to GET /v1/schema with a
     /// `{"classes":[{"class":<name>}, ...]}` body for the given list.
     /// Returns the bound URL.
-    async fn spawn_fake_weaviate(
-        classes: Vec<String>,
-    ) -> (String, tokio::task::JoinHandle<()>) {
+    async fn spawn_fake_weaviate(classes: Vec<String>) -> (String, tokio::task::JoinHandle<()>) {
         use axum::{routing::get, Json, Router as InnerRouter};
         let classes_payload: Vec<serde_json::Value> = classes
             .iter()
@@ -4765,7 +4831,13 @@ kg_tier_full = 0.8
         seed_weaviate_row(&h.0, &weaviate_url);
         let project_id = "p-root-no-rebind";
         let folder = format!("/tmp/test-config-project-{}", project_id);
-        seed_project(&h.0, project_id, "VibeCoded Orchestrator", &folder, "orchestrator-root");
+        seed_project(
+            &h.0,
+            project_id,
+            "VibeCoded Orchestrator",
+            &folder,
+            "orchestrator-root",
+        );
         {
             let guard = h.0.lock();
             guard
@@ -4826,13 +4898,17 @@ kg_tier_full = 0.8
         // Unroutable on purpose: the case-rebind probe calls this URL.
         seed_weaviate_row(&h.0, "http://127.0.0.1:9");
         seed_full_project(&h, "p-weaviate-url", "myproject");
-        let body: serde_json::Value = reqwest::get(format!("{}/projects/p-weaviate-url/config", base))
-            .await
-            .expect("hub reachable")
-            .json()
-            .await
-            .expect("json body");
-        let served = body.get("weaviate_url").and_then(|v| v.as_str()).map(String::from);
+        let body: serde_json::Value =
+            reqwest::get(format!("{}/projects/p-weaviate-url/config", base))
+                .await
+                .expect("hub reachable")
+                .json()
+                .await
+                .expect("json body");
+        let served = body
+            .get("weaviate_url")
+            .and_then(|v| v.as_str())
+            .map(String::from);
         assert_eq!(served.as_deref(), Some("http://127.0.0.1:9"));
         assert_eq!(
             served.unwrap(),
@@ -4850,7 +4926,10 @@ kg_tier_full = 0.8
     async fn config_ollama_url_is_the_machine_resolvers() {
         use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
         let _guard = vct_launcher_core::test_env::state_dir_guard_with(&[
-            (vct_launcher_core::services::service_endpoints::OLLAMA_STATEMENT_ENV, Some("http://127.0.0.1:7")),
+            (
+                vct_launcher_core::services::service_endpoints::OLLAMA_STATEMENT_ENV,
+                Some("http://127.0.0.1:7"),
+            ),
             ("LOCAL_MODELS_URL", Some("http://127.0.0.1:6")),
             ("OLLAMA_URL", Some("http://127.0.0.1:8")),
         ]);
@@ -4867,12 +4946,13 @@ kg_tier_full = 0.8
         .unwrap();
         h.0.app_state_set("ollama.port_override", "21435").unwrap();
         seed_full_project(&h, "p-ollama-url", "myproject");
-        let body: serde_json::Value = reqwest::get(format!("{}/projects/p-ollama-url/config", base))
-            .await
-            .expect("hub reachable")
-            .json()
-            .await
-            .expect("json body");
+        let body: serde_json::Value =
+            reqwest::get(format!("{}/projects/p-ollama-url/config", base))
+                .await
+                .expect("hub reachable")
+                .json()
+                .await
+                .expect("json body");
         assert_eq!(
             body.get("ollama_url").and_then(|v| v.as_str()),
             Some("http://ollama.lan:11439"),
@@ -4905,7 +4985,8 @@ kg_tier_full = 0.8
         crate::weaviate_schema_probe::_reset_cache_for_test();
 
         let (base, h) = spawn_config_api_hub().await;
-        let mut row = ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedContainer, "127.0.0.1", 9);
+        let mut row =
+            ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedContainer, "127.0.0.1", 9);
         row.grpc_port = Some(50061);
         row.container_name = Some("their_weaviate".into());
         h.0.service_endpoint_seed_for_tests(&row).unwrap();
@@ -4940,12 +5021,13 @@ kg_tier_full = 0.8
         ))
         .unwrap();
         seed_full_project(&h, "p-code-embed", "myproject");
-        let body: serde_json::Value = reqwest::get(format!("{}/projects/p-code-embed/config", base))
-            .await
-            .expect("hub reachable")
-            .json()
-            .await
-            .expect("json body");
+        let body: serde_json::Value =
+            reqwest::get(format!("{}/projects/p-code-embed/config", base))
+                .await
+                .expect("hub reachable")
+                .json()
+                .await
+                .expect("json body");
         assert_eq!(
             body.get("code_embed_url").and_then(|v| v.as_str()),
             Some("http://127.0.0.1:21440")
@@ -4967,9 +5049,10 @@ kg_tier_full = 0.8
         crate::weaviate_schema_probe::_reset_cache_for_test();
         let db = Db::open_in_memory().expect("in-memory db");
         let handle = LauncherDbHandle(Arc::new(db));
-        let app: Router =
-            Router::new().nest("/api/v1", super::router().with_state(handle.clone()));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let app: Router = Router::new().nest("/api/v1", super::router().with_state(handle.clone()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let addr = listener.local_addr().expect("local_addr");
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -4982,8 +5065,17 @@ kg_tier_full = 0.8
                 .json()
                 .await
                 .expect("json body");
-        for key in ["weaviate_url", "local_models_url", "ollama_url", "code_embed_url"] {
-            assert_eq!(body.get(key).and_then(|v| v.as_str()), Some("http://127.0.0.1:9"), "{key}");
+        for key in [
+            "weaviate_url",
+            "local_models_url",
+            "ollama_url",
+            "code_embed_url",
+        ] {
+            assert_eq!(
+                body.get(key).and_then(|v| v.as_str()),
+                Some("http://127.0.0.1:9"),
+                "{key}"
+            );
         }
         assert_eq!(body.get("grpc_port").and_then(|v| v.as_u64()), Some(9));
     }
@@ -5337,7 +5429,11 @@ kg_tier_full = 0.8
         crate::weaviate_schema_probe::_reset_cache_for_test();
 
         // Fake Weaviate serving a fixed /v1/schema class list.
-        let classes = ["Existing_KnowledgeGraph", "Existing_Development", "Existing_CodeModule"];
+        let classes = [
+            "Existing_KnowledgeGraph",
+            "Existing_Development",
+            "Existing_CodeModule",
+        ];
         let body_json = serde_json::json!({
             "classes": classes
                 .iter()

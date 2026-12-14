@@ -405,7 +405,9 @@ const MCP_RELEVANT_ENV_KEYS: &[&str] = &[
 /// the Python JSONC reader returns instead — see [`jsonc_hashes`].
 fn hash_mcp_env(settings_json: &str) -> Option<u64> {
     let parsed: serde_json::Value = serde_json::from_str(settings_json).ok()?;
-    Some(hash_env_subset(parsed.get("env").and_then(|e| e.as_object())))
+    Some(hash_env_subset(
+        parsed.get("env").and_then(|e| e.as_object()),
+    ))
 }
 
 /// The order-independent hash of the MCP-relevant subset of an `env`
@@ -450,10 +452,7 @@ fn hash_env_subset(env: Option<&serde_json::Map<String, serde_json::Value>>) -> 
 /// A path the bridge cannot read is simply absent from the map, which keeps
 /// the existing fail-OPEN reload for it — and a reload writes no
 /// settings.json, so a failing bridge cannot start a reload loop.
-fn jsonc_hashes(
-    root: Option<&Path>,
-    bodies: &HashMap<PathBuf, String>,
-) -> HashMap<PathBuf, u64> {
+fn jsonc_hashes(root: Option<&Path>, bodies: &HashMap<PathBuf, String>) -> HashMap<PathBuf, u64> {
     let jsonc: Vec<(&PathBuf, PathBuf, &'static str)> = bodies
         .iter()
         .filter(|(_, body)| !body.trim().is_empty() && hash_mcp_env(body).is_none())
@@ -630,7 +629,10 @@ pub fn spawn<R: Runtime + 'static>(
             }
         }
         if let Err(e) = run_loop(app).await {
-            tracing::warn!("[settings_json_watcher] loop exited: {} (manual reload still available)", e);
+            tracing::warn!(
+                "[settings_json_watcher] loop exited: {} (manual reload still available)",
+                e
+            );
         }
     });
 }
@@ -656,7 +658,10 @@ async fn run_loop<R: Runtime + 'static>(app: AppHandle<R>) -> Result<(), String>
     // Initial project list sync. Failure here is non-fatal — we'll
     // retry on the next 30 s tick.
     if let Err(e) = sync_watches(&app, &mut watcher, &state).await {
-        tracing::warn!("[settings_json_watcher] initial sync failed: {} (will retry)", e);
+        tracing::warn!(
+            "[settings_json_watcher] initial sync failed: {} (will retry)",
+            e
+        );
     }
 
     // Bridge: a blocking-thread receiver that pumps events into a
@@ -741,7 +746,9 @@ async fn sync_watches<R: Runtime + 'static>(
             return Ok(());
         }
     };
-    let projects = live.list_projects().map_err(|e| format!("list_projects: {}", e))?;
+    let projects = live
+        .list_projects()
+        .map_err(|e| format!("list_projects: {}", e))?;
 
     let desired: HashSet<PathBuf> = projects
         .iter()
@@ -1177,7 +1184,8 @@ async fn fire_reload<R: Runtime + 'static>(app: AppHandle<R>, state: Arc<WatchSt
     if report.signaled_count > 0 {
         tracing::info!(
             "[settings_json_watcher] auto-reload: signaled {} MCP process(es) [{:?}]",
-            report.signaled_count, report.pids
+            report.signaled_count,
+            report.pids
         );
     }
 
@@ -1315,7 +1323,10 @@ mod tests {
             settings_surface_of(Path::new("/p/.claude/settings.json")),
             Some("claude_settings_json")
         );
-        assert_eq!(settings_surface_of(Path::new("/p/.claude/settings.json.tmp")), None);
+        assert_eq!(
+            settings_surface_of(Path::new("/p/.claude/settings.json.tmp")),
+            None
+        );
     }
 
     /// v0.2.104 L5 red-proof: a WEAVIATE_URL change written to
@@ -1327,11 +1338,19 @@ mod tests {
         let before = settings_with_env(&[("WEAVIATE_URL", "http://localhost:8081")], "s");
         let after = settings_with_env(&[("WEAVIATE_URL", "http://localhost:9091")], "s");
         let mut cache: HashMap<PathBuf, u64> = HashMap::new();
-        seed_baselines(&[(path.clone(), before.clone())].into(), &HashMap::new(), &mut cache);
-        let same = evaluate_drained_paths(&[path.clone()], &mut cache, |_| before.clone(), |_| None);
+        seed_baselines(
+            &[(path.clone(), before.clone())].into(),
+            &HashMap::new(),
+            &mut cache,
+        );
+        let same =
+            evaluate_drained_paths(&[path.clone()], &mut cache, |_| before.clone(), |_| None);
         assert!(!same.reload, "an idempotent rewrite must be skipped");
         let moved = evaluate_drained_paths(&[path], &mut cache, |_| after.clone(), |_| None);
-        assert!(moved.reload, "a port change in settings.local.json must reload the MCPs");
+        assert!(
+            moved.reload,
+            "a port change in settings.local.json must reload the MCPs"
+        );
     }
 
     // ─── v0.2.72 (C-P8) diff-guard decision tests ───────────────────────
@@ -1521,7 +1540,10 @@ mod tests {
             |_| jsonc.to_string(),
             |p| hashes.get(p).copied(),
         );
-        assert!(!decision.reload, "an idempotent JSONC write must not SIGHUP");
+        assert!(
+            !decision.reload,
+            "an idempotent JSONC write must not SIGHUP"
+        );
 
         // A real change in the JSONC file → reload.
         let changed = jsonc.replace("MyKG", "OtherKG");
@@ -1534,7 +1556,10 @@ mod tests {
             |_| changed.clone(),
             |p| hashes2.get(p).copied(),
         );
-        assert!(decision.reload, "a changed MCP-relevant key in a JSONC file must reload");
+        assert!(
+            decision.reload,
+            "a changed MCP-relevant key in a JSONC file must reload"
+        );
     }
 
     /// Leave-alone twin: a body that is neither JSON nor JSONC is absent from
@@ -1554,14 +1579,28 @@ mod tests {
         ]
         .into();
         let hashes = jsonc_hashes(None, &bodies);
-        assert!(hashes.get(&bad).is_none(), "unreadable → no hash → fail open");
-        assert!(hashes.get(&strict_path).is_none(), "strict JSON is hashed in Rust, not sent");
+        assert!(
+            hashes.get(&bad).is_none(),
+            "unreadable → no hash → fail open"
+        );
+        assert!(
+            hashes.get(&strict_path).is_none(),
+            "strict JSON is hashed in Rust, not sent"
+        );
         let mut cache: HashMap<PathBuf, u64> = HashMap::new();
         cache.insert(bad.clone(), 42);
-        let decision =
-            evaluate_drained_paths(&[bad.clone()], &mut cache, |_| "{ broken".into(), |p| hashes.get(p).copied());
+        let decision = evaluate_drained_paths(
+            &[bad.clone()],
+            &mut cache,
+            |_| "{ broken".into(),
+            |p| hashes.get(p).copied(),
+        );
         assert!(decision.reload);
-        assert_eq!(cache.get(&bad), Some(&42), "an unreadable body keeps the old baseline");
+        assert_eq!(
+            cache.get(&bad),
+            Some(&42),
+            "an unreadable body keeps the old baseline"
+        );
     }
 
     #[test]
@@ -1582,9 +1621,7 @@ mod tests {
     /// path → body map served through the injected reader closure. Unknown
     /// paths read as empty (→ unparseable → fail-open), matching the real
     /// `read_to_string(..).unwrap_or_default()` behaviour.
-    fn body_reader(
-        bodies: Vec<(PathBuf, String)>,
-    ) -> impl Fn(&Path) -> String {
+    fn body_reader(bodies: Vec<(PathBuf, String)>) -> impl Fn(&Path) -> String {
         move |p: &Path| {
             bodies
                 .iter()
@@ -1732,8 +1769,7 @@ mod tests {
     #[test]
     fn drained_paths_empty_is_noop() {
         let mut cache = HashMap::new();
-        let decision =
-            evaluate_drained_paths(&[], &mut cache, body_reader(vec![]), |_| None);
+        let decision = evaluate_drained_paths(&[], &mut cache, body_reader(vec![]), |_| None);
         assert!(!decision.reload);
         assert!(decision.changed.is_empty());
         assert!(decision.skipped.is_empty());
@@ -1758,11 +1794,11 @@ mod tests {
             (gone_local.clone(), 3u64),
             (kept_settings.clone(), 2u64),
         ]);
-        state
-            .pending
-            .lock()
-            .await
-            .extend([gone_settings.clone(), gone_local.clone(), kept_settings.clone()]);
+        state.pending.lock().await.extend([
+            gone_settings.clone(),
+            gone_local.clone(),
+            kept_settings.clone(),
+        ]);
 
         state.prune_removed_dirs(&[gone_dir]).await;
 
@@ -2153,7 +2189,14 @@ mod tests {
             Duration::from_secs(7),
             "surrounding whitespace is tolerated",
         );
-        for raw in [None, Some(""), Some("abc"), Some("0"), Some("-1"), Some("1.5")] {
+        for raw in [
+            None,
+            Some(""),
+            Some("abc"),
+            Some("0"),
+            Some("-1"),
+            Some("1.5"),
+        ] {
             assert_eq!(
                 refresh_gate_wait_from(raw),
                 DEFAULT_REFRESH_GATE_WAIT,

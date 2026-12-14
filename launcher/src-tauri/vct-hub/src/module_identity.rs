@@ -95,7 +95,10 @@ pub fn resolve_registered(module_id: &str) -> bool {
     MODULE_IDENTITY_TOKENS
         .lock()
         .ok()
-        .and_then(|g| g.as_ref().map(|m| m.values().any(|owner| owner == module_id)))
+        .and_then(|g| {
+            g.as_ref()
+                .map(|m| m.values().any(|owner| owner == module_id))
+        })
         .unwrap_or(false)
 }
 

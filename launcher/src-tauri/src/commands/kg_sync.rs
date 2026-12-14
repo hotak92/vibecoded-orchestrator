@@ -164,7 +164,9 @@ pub(crate) fn spawn_heartbeat_ticker(
                 if let Err(e) = touch(&db, &project_id) {
                     tracing::warn!(
                         "[vct] warning: {} heartbeat tick failed for {}: {}",
-                        label, project_id, e
+                        label,
+                        project_id,
+                        e
                     );
                 }
             }
@@ -211,19 +213,17 @@ pub(crate) fn heartbeat_sweep_once(db: &Db) -> HeartbeatSweepOutcome {
     match db.mark_stale_running_kg_syncs_failed(stale_secs, KG_SYNC_STALE_ERROR, None) {
         Ok(n) if n > 0 => tracing::error!(
             "[vct] kg-sync heartbeat sweep: {} row(s) stale > {}s; flipped to failed",
-            n, stale_secs
+            n,
+            stale_secs
         ),
         Err(e) => tracing::warn!("[vct] warning: kg-sync heartbeat sweep failed: {}", e),
         _ => {}
     }
-    match db.mark_stale_running_code_graph_builds_failed(
-        stale_secs,
-        CODE_GRAPH_STALE_ERROR,
-        None,
-    ) {
+    match db.mark_stale_running_code_graph_builds_failed(stale_secs, CODE_GRAPH_STALE_ERROR, None) {
         Ok(n) if n > 0 => tracing::error!(
             "[vct] code-graph heartbeat sweep: {} row(s) stale > {}s; flipped to failed",
-            n, stale_secs
+            n,
+            stale_secs
         ),
         Err(e) => tracing::warn!("[vct] warning: code-graph heartbeat sweep failed: {}", e),
         _ => {}
@@ -443,8 +443,12 @@ pub async fn retry_kg_sync(
         Some(chrono::Utc::now().timestamp_millis()),
         None,
         None,
-        0, 0, 0,
-        0, 0, 0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
         None,
         None,
     )?;
@@ -504,9 +508,9 @@ pub fn resume_pending_syncs(
     spawn_stale_heartbeat_sweeper(app.clone());
 
     // Phase 1: stale-running sweep.
-    let swept = match db.mark_orphaned_running_kg_syncs_failed(
-        "launcher crashed mid-run; click Retry to re-run",
-    ) {
+    let swept = match db
+        .mark_orphaned_running_kg_syncs_failed("launcher crashed mid-run; click Retry to re-run")
+    {
         Ok(n) => n,
         Err(e) => {
             tracing::warn!(
@@ -552,17 +556,13 @@ pub fn resume_pending_syncs(
             Err(e) => {
                 tracing::warn!(
                     "[vct] warning: lookup for pending kg-sync {}: {}; skipping",
-                    pid, e
+                    pid,
+                    e
                 );
                 continue;
             }
         };
-        spawn_initial_sync(
-            app.clone(),
-            project.id,
-            project.name,
-            project.folder_path,
-        );
+        spawn_initial_sync(app.clone(), project.id, project.name, project.folder_path);
         respawned += 1;
     }
     (swept, respawned)
@@ -605,8 +605,12 @@ async fn run_sync_task(
         Some(started_at),
         None,
         None,
-        0, 0, 0,
-        0, 0, 0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
         None,
         None,
     );
@@ -651,8 +655,12 @@ async fn run_sync_task(
             Some(started_at),
             Some(finished_at),
             Some(finished_at - started_at),
-            0, 0, 0,
-            0, 0, 0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
             Some("no knowledge/**/*.md or docs/**/*.md files to sync"),
             None,
         );
@@ -921,7 +929,8 @@ fn resolve_stall_timeout() -> Option<std::time::Duration> {
                 tracing::warn!(
                     "[vct] warning: KG_SYNC_STALL_TIMEOUT_SECS={:?} is not a non-negative \
                      integer; falling back to default {}s",
-                    v, DEFAULT_STALL_TIMEOUT_SECS
+                    v,
+                    DEFAULT_STALL_TIMEOUT_SECS
                 );
                 DEFAULT_STALL_TIMEOUT_SECS
             }
@@ -983,7 +992,10 @@ fn build_kg_sync_env(
         // no argv change: a NEW launcher driving an OLD project-local
         // script must keep working (an unknown env var is ignored; an
         // unknown argv flag would be mis-parsed as a file path).
-        ("KG_SYNC_PROJECT_ROOT", project_folder.as_os_str().to_owned()),
+        (
+            "KG_SYNC_PROJECT_ROOT",
+            project_folder.as_os_str().to_owned(),
+        ),
         (
             "PROJECT_NAME",
             std::ffi::OsString::from(&env_settings.project_name),
@@ -1364,11 +1376,7 @@ async fn run_subprocess(
     // rather than mid-flight intent.
     if stalled {
         let secs = stall_timeout.map(|d| d.as_secs()).unwrap_or(0);
-        reconcile_optimistic_counts_on_crash(
-            &mut counts,
-            kg_summary_seen,
-            docs_summary_seen,
-        );
+        reconcile_optimistic_counts_on_crash(&mut counts, kg_summary_seen, docs_summary_seen);
         return SubprocessOutcome {
             status: sync_status::FAILED.to_string(),
             counts,
@@ -1395,11 +1403,7 @@ async fn run_subprocess(
     // managed to print before dying.
     let crashed = matches!(exit_status, Ok(ref s) if !s.success()) || exit_status.is_err();
     if crashed {
-        reconcile_optimistic_counts_on_crash(
-            &mut counts,
-            kg_summary_seen,
-            docs_summary_seen,
-        );
+        reconcile_optimistic_counts_on_crash(&mut counts, kg_summary_seen, docs_summary_seen);
     }
 
     match exit_status {
@@ -1444,7 +1448,11 @@ async fn run_subprocess(
                     "kg-sync exited {}: {}{}",
                     exit_code,
                     crash_hint,
-                    if snippet.is_empty() { "see log tail" } else { &snippet },
+                    if snippet.is_empty() {
+                        "see log tail"
+                    } else {
+                        &snippet
+                    },
                 )),
                 log_tail: Some(tail),
             }
@@ -1533,7 +1541,8 @@ fn upsert_quiet(
     ) {
         tracing::warn!(
             "[vct] warning: kg_syncs upsert failed for {}: {}",
-            project_id, e
+            project_id,
+            e
         );
     }
 }
@@ -1553,8 +1562,12 @@ fn finalize_failed(
         Some(started_at),
         Some(finished_at),
         Some(finished_at - started_at),
-        0, 0, 0,
-        0, 0, 0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
         Some(&error),
         log_tail.as_deref(),
     );
@@ -1783,7 +1796,8 @@ fn parse_summary_line(line: &str, prefix: &str) -> Option<(u32, u32, u32)> {
 /// templates/scripts/sync_knowledge_graph.py (the prefix match is
 /// deliberately on the stable leading fragment, not the trailing "…").
 fn is_finalize_line(line: &str) -> bool {
-    line.trim_start().starts_with("📝 Refreshing .node_formats.json summaries")
+    line.trim_start()
+        .starts_with("📝 Refreshing .node_formats.json summaries")
 }
 
 /// Parse the integer that immediately precedes `marker` in `s`. Tolerant
@@ -1836,8 +1850,13 @@ pub(crate) const KG_DRIFT_SENTINEL: &str = "KG_DRIFT_JSON ";
 /// `--all` is content-hash gated, so a drift of N nodes embeds exactly N; each
 /// flag below would defeat that gate and turn a drift repair into a full
 /// re-embed of an already-converged collection.
-pub(crate) const DRIFT_SPAWN_FORBIDDEN_FLAGS: [&str; 5] =
-    ["--rechunk", "--force", "--force-rebuild", "--recreate", "--drop"];
+pub(crate) const DRIFT_SPAWN_FORBIDDEN_FLAGS: [&str; 5] = [
+    "--rechunk",
+    "--force",
+    "--force-rebuild",
+    "--recreate",
+    "--drop",
+];
 
 /// `Some(message)` when `args` carries a flag the automatic path must never
 /// use; `None` when the argv is clean. Pure — no panic, no logging — so both
@@ -1875,7 +1894,11 @@ const KG_DRIFT_PROBE_TIMEOUT_SECS: u64 = 120;
 /// Pure parser for the probe's stdout. Never panics; anything it cannot read
 /// as a verdict becomes `Unavailable`.
 pub(crate) fn parse_drift_output(stdout: &str) -> DriftVerdict {
-    let line = match stdout.lines().rev().find(|l| l.trim_start().starts_with(KG_DRIFT_SENTINEL)) {
+    let line = match stdout
+        .lines()
+        .rev()
+        .find(|l| l.trim_start().starts_with(KG_DRIFT_SENTINEL))
+    {
         Some(l) => l.trim_start().trim_start_matches(KG_DRIFT_SENTINEL),
         None => {
             return DriftVerdict::Unavailable {
@@ -1896,9 +1919,15 @@ pub(crate) fn parse_drift_output(stdout: &str) -> DriftVerdict {
     // ⇒ false — an older wrapper (a project whose bundle still lags) simply
     // does not emit it, and that must read as "nothing extra owed", never as
     // owed-on-every-update.
-    let repair_owed = v.get("repair_owed").and_then(|x| x.as_bool()).unwrap_or(false);
+    let repair_owed = v
+        .get("repair_owed")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
     // v0.2.106: the chunker re-chunk, read the same way (absent ⇒ false).
-    let rechunk_owed = v.get("rechunk_owed").and_then(|x| x.as_bool()).unwrap_or(false);
+    let rechunk_owed = v
+        .get("rechunk_owed")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
     let status = v.get("status").and_then(|x| x.as_str()).unwrap_or("");
     let binding = v.get("binding").and_then(|x| x.as_str()).unwrap_or("");
     let detail = v.get("detail").and_then(|x| x.as_str()).unwrap_or("");
@@ -1923,7 +1952,10 @@ pub(crate) fn parse_drift_output(stdout: &str) -> DriftVerdict {
         // could have been checked (`kg_sync_drift.check_kg_binding`'s own
         // distinction, preserved rather than flattened here).
         return DriftVerdict::Unavailable {
-            detail: format!("no KG binding resolved ({})", if detail.is_empty() { binding } else { detail }),
+            detail: format!(
+                "no KG binding resolved ({})",
+                if detail.is_empty() { binding } else { detail }
+            ),
         };
     }
     match status {
@@ -1936,16 +1968,24 @@ pub(crate) fn parse_drift_output(stdout: &str) -> DriftVerdict {
         // every node anyway, repairing and stamping on the way past. A
         // re-chunk ranks next — its `--all` performs the metadata repair on
         // the way past too, so the more specific reason is the one logged.
-        "ok" if rechunk_owed => DriftVerdict::RechunkOwed { scanned: field("scanned") },
-        "ok" if repair_owed => {
-            DriftVerdict::MetadataRepairOwed { scanned: field("scanned") }
-        }
-        "ok" => DriftVerdict::Ok { scanned: field("scanned") },
+        "ok" if rechunk_owed => DriftVerdict::RechunkOwed {
+            scanned: field("scanned"),
+        },
+        "ok" if repair_owed => DriftVerdict::MetadataRepairOwed {
+            scanned: field("scanned"),
+        },
+        "ok" => DriftVerdict::Ok {
+            scanned: field("scanned"),
+        },
         other => DriftVerdict::Unavailable {
             detail: format!(
                 "drift check returned '{}'{}",
                 if other.is_empty() { "no status" } else { other },
-                if detail.is_empty() { String::new() } else { format!(" — {}", detail) }
+                if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {}", detail)
+                }
             ),
         },
     }
@@ -2042,17 +2082,23 @@ mod v0294_drift_probe_tests {
     use super::*;
 
     fn sentinel(body: &str) -> String {
-        format!("chatter before\n{}{}\nchatter after\n", KG_DRIFT_SENTINEL, body)
+        format!(
+            "chatter before\n{}{}\nchatter after\n",
+            KG_DRIFT_SENTINEL, body
+        )
     }
 
     #[test]
     fn parses_a_drift_verdict() {
-        let out = sentinel(
-            r#"{"binding":"bound","status":"drift","scanned":78,"missing":67,"stale":5}"#,
-        );
+        let out =
+            sentinel(r#"{"binding":"bound","status":"drift","scanned":78,"missing":67,"stale":5}"#);
         assert_eq!(
             parse_drift_output(&out),
-            DriftVerdict::Drift { missing: 67, stale: 5, scanned: 78 }
+            DriftVerdict::Drift {
+                missing: 67,
+                stale: 5,
+                scanned: 78
+            }
         );
     }
 
@@ -2119,9 +2165,7 @@ mod v0294_drift_probe_tests {
     /// `tags` forever — every count in the verdict honestly zero.
     #[test]
     fn a_clean_store_that_still_owes_the_metadata_repair_is_not_ok() {
-        let out = sentinel(
-            r#"{"binding":"bound","status":"ok","scanned":78,"repair_owed":true}"#,
-        );
+        let out = sentinel(r#"{"binding":"bound","status":"ok","scanned":78,"repair_owed":true}"#);
         assert_eq!(
             parse_drift_output(&out),
             DriftVerdict::MetadataRepairOwed { scanned: 78 }
@@ -2131,9 +2175,7 @@ mod v0294_drift_probe_tests {
     /// RED-PROOF (b), consumer half: once, then silence.
     #[test]
     fn a_stamped_project_parses_as_plain_ok() {
-        let out = sentinel(
-            r#"{"binding":"bound","status":"ok","scanned":78,"repair_owed":false}"#,
-        );
+        let out = sentinel(r#"{"binding":"bound","status":"ok","scanned":78,"repair_owed":false}"#);
         assert_eq!(parse_drift_output(&out), DriftVerdict::Ok { scanned: 78 });
     }
 
@@ -2155,7 +2197,11 @@ mod v0294_drift_probe_tests {
         );
         assert_eq!(
             parse_drift_output(&out),
-            DriftVerdict::Drift { missing: 2, stale: 1, scanned: 9 }
+            DriftVerdict::Drift {
+                missing: 2,
+                stale: 1,
+                scanned: 9
+            }
         );
     }
 
@@ -2168,16 +2214,21 @@ mod v0294_drift_probe_tests {
         let out = sentinel(
             r#"{"binding":"bound","status":"ok","scanned":78,"repair_owed":false,"rechunk_owed":true}"#,
         );
-        assert_eq!(parse_drift_output(&out), DriftVerdict::RechunkOwed { scanned: 78 });
+        assert_eq!(
+            parse_drift_output(&out),
+            DriftVerdict::RechunkOwed { scanned: 78 }
+        );
         // Both owed: the re-chunk names the run (its `--all` repairs too).
         let both = sentinel(
             r#"{"binding":"bound","status":"ok","scanned":5,"repair_owed":true,"rechunk_owed":true}"#,
         );
-        assert_eq!(parse_drift_output(&both), DriftVerdict::RechunkOwed { scanned: 5 });
-        // Once stamped (or an older wrapper without the field): plain ok.
-        let done = sentinel(
-            r#"{"binding":"bound","status":"ok","scanned":78,"rechunk_owed":false}"#,
+        assert_eq!(
+            parse_drift_output(&both),
+            DriftVerdict::RechunkOwed { scanned: 5 }
         );
+        // Once stamped (or an older wrapper without the field): plain ok.
+        let done =
+            sentinel(r#"{"binding":"bound","status":"ok","scanned":78,"rechunk_owed":false}"#);
         assert_eq!(parse_drift_output(&done), DriftVerdict::Ok { scanned: 78 });
         // Real drift still wins.
         let drift = sentinel(
@@ -2185,7 +2236,11 @@ mod v0294_drift_probe_tests {
         );
         assert_eq!(
             parse_drift_output(&drift),
-            DriftVerdict::Drift { missing: 1, stale: 0, scanned: 9 }
+            DriftVerdict::Drift {
+                missing: 1,
+                stale: 0,
+                scanned: 9
+            }
         );
     }
 
@@ -2199,7 +2254,10 @@ mod v0294_drift_probe_tests {
             r#"{"binding":"bound","status":"unknown","detail":"weaviate unreachable","rechunk_owed":true}"#,
         ] {
             assert!(
-                matches!(parse_drift_output(&sentinel(body)), DriftVerdict::Unavailable { .. }),
+                matches!(
+                    parse_drift_output(&sentinel(body)),
+                    DriftVerdict::Unavailable { .. }
+                ),
                 "must stay Unavailable: {}",
                 body
             );
@@ -2297,7 +2355,10 @@ mod v0294_drift_probe_tests {
             .find("if let Some(msg) = forbidden_spawn_flag_message(&base_args)")
             .expect("the refusal moved out of run_subprocess — re-pin it");
         let window = &src[anchor..anchor + 500];
-        assert!(window.contains("tracing::error!"), "it must be an ERROR, not a warn");
+        assert!(
+            window.contains("tracing::error!"),
+            "it must be an ERROR, not a warn"
+        );
         assert!(
             window.contains("sync_status::FAILED"),
             "the row must be marked failed so the refusal is visible in the GUI"
@@ -2537,11 +2598,17 @@ mod tests {
         assert!(is_finalize_line(line));
         // Leading whitespace tolerated (the script never indents it today,
         // but tolerance is free and the prefix match must not be exact-full-line).
-        assert!(is_finalize_line("   📝 Refreshing .node_formats.json summaries"));
+        assert!(is_finalize_line(
+            "   📝 Refreshing .node_formats.json summaries"
+        ));
         // Not the marker / not a summary line:
         assert!(!is_finalize_line("🔄 Syncing node: Foo"));
-        assert!(!is_finalize_line("📊 KG:   5 succeeded, 0 failed, 0 skipped"));
-        assert!(!is_finalize_line("   (node-format refresh timed out; summaries left as-is — non-fatal)"));
+        assert!(!is_finalize_line(
+            "📊 KG:   5 succeeded, 0 failed, 0 skipped"
+        ));
+        assert!(!is_finalize_line(
+            "   (node-format refresh timed out; summaries left as-is — non-fatal)"
+        ));
         assert!(parse_summary_line(line, "📊 KG:").is_none());
     }
 
@@ -2553,7 +2620,10 @@ mod tests {
 
     #[test]
     fn extract_number_before_with_padding() {
-        assert_eq!(extract_number_before("foo 42 succeeded, 0 failed", "succeeded"), Some(42));
+        assert_eq!(
+            extract_number_before("foo 42 succeeded, 0 failed", "succeeded"),
+            Some(42)
+        );
         assert_eq!(extract_number_before("nothing here", "succeeded"), None);
     }
 
@@ -2576,7 +2646,11 @@ mod tests {
     fn write_kg_sync_wrapper(d: &std::path::Path, body: &[u8]) -> std::path::PathBuf {
         let scripts = d.join(".claude").join("scripts");
         fs::create_dir_all(&scripts).unwrap();
-        let bin = if cfg!(windows) { "kg-sync.ps1" } else { "kg-sync" };
+        let bin = if cfg!(windows) {
+            "kg-sync.ps1"
+        } else {
+            "kg-sync"
+        };
         let p = scripts.join(bin);
         fs::write(&p, body).unwrap();
         #[cfg(unix)]
@@ -2681,7 +2755,10 @@ mod tests {
         reconcile_optimistic_counts_on_crash(&mut counts, false, false);
         assert_eq!(counts.kg_succeeded, 0);
         assert_eq!(counts.kg_failed, 58);
-        assert_eq!(counts.kg_skipped, 0, "unseen summary → no trustworthy skips");
+        assert_eq!(
+            counts.kg_skipped, 0,
+            "unseen summary → no trustworthy skips"
+        );
         assert_eq!(counts.docs_succeeded, 0);
         assert_eq!(counts.docs_failed, 0);
     }
@@ -2755,8 +2832,7 @@ mod tests {
     // ignore poisoning so one assert-failure doesn't cascade across
     // sibling tests).
     fn env_test_lock() -> &'static std::sync::Mutex<()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> =
-            std::sync::OnceLock::new();
+        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
         LOCK.get_or_init(|| std::sync::Mutex::new(()))
     }
 
@@ -2770,7 +2846,9 @@ mod tests {
         }
         let t = resolve_stall_timeout();
         if let Some(v) = saved {
-            unsafe { std::env::set_var("KG_SYNC_STALL_TIMEOUT_SECS", v); }
+            unsafe {
+                std::env::set_var("KG_SYNC_STALL_TIMEOUT_SECS", v);
+            }
         }
         // v0.2.69 FIX 3: raised default = max(900, 4 × 180 s per-embed
         // guard) = 900 s.
@@ -2859,9 +2937,7 @@ mod tests {
         let folder = std::path::Path::new("/tmp/proj-root-pin");
         let env = build_kg_sync_env(&settings, folder, None);
 
-        let find = |key: &str| {
-            env.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())
-        };
+        let find = |key: &str| env.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone());
         assert_eq!(
             find("KG_BASE_DIR"),
             Some(folder.as_os_str().to_owned()),
@@ -2888,21 +2964,29 @@ mod tests {
         let saved = std::env::var_os("KG_SYNC_STALL_TIMEOUT_SECS");
 
         // Default stall (900 s): max(1800, 2 × 900) = 1800 (the floor).
-        unsafe { std::env::remove_var("KG_SYNC_STALL_TIMEOUT_SECS"); }
+        unsafe {
+            std::env::remove_var("KG_SYNC_STALL_TIMEOUT_SECS");
+        }
         assert_eq!(heartbeat_stale_secs(), 1800);
 
         // Small stall override: floor still wins.
-        unsafe { std::env::set_var("KG_SYNC_STALL_TIMEOUT_SECS", "42"); }
+        unsafe {
+            std::env::set_var("KG_SYNC_STALL_TIMEOUT_SECS", "42");
+        }
         assert_eq!(heartbeat_stale_secs(), 1800);
 
         // Large stall override: window widens to 2× so the liveness net
         // can never fire before the silence watchdog.
-        unsafe { std::env::set_var("KG_SYNC_STALL_TIMEOUT_SECS", "3600"); }
+        unsafe {
+            std::env::set_var("KG_SYNC_STALL_TIMEOUT_SECS", "3600");
+        }
         assert_eq!(heartbeat_stale_secs(), 7200);
 
         // Watchdog disabled (0): the heartbeat window still applies —
         // task liveness is orthogonal to subprocess silence.
-        unsafe { std::env::set_var("KG_SYNC_STALL_TIMEOUT_SECS", "0"); }
+        unsafe {
+            std::env::set_var("KG_SYNC_STALL_TIMEOUT_SECS", "0");
+        }
         assert_eq!(heartbeat_stale_secs(), 1800);
 
         match saved {
@@ -2947,9 +3031,7 @@ mod tests {
     // gated behind `--ignored`; we have no such constraint here).
 
     #[cfg(unix)]
-    async fn spawn_sh_with_retry(
-        script: &str,
-    ) -> tokio::process::Child {
+    async fn spawn_sh_with_retry(script: &str) -> tokio::process::Child {
         // POSIX guarantees `/bin/sh` exists on every Unix host. Using
         // an absolute path bypasses `$PATH` traversal in `execvp`,
         // which is the most common source of the ENOENT flake under
@@ -2970,10 +3052,8 @@ mod tests {
                     // gives the kernel a chance to drain any in-flight
                     // exec-related state, then retry.
                     last_err = Some(e);
-                    tokio::time::sleep(std::time::Duration::from_millis(
-                        50 * (attempt + 1) as u64,
-                    ))
-                    .await;
+                    tokio::time::sleep(std::time::Duration::from_millis(50 * (attempt + 1) as u64))
+                        .await;
                 }
                 Err(e) => panic!("spawn {}: {}", SH_PATH, e),
             }
@@ -3027,14 +3107,18 @@ mod tests {
         let h_out = tokio::spawn(async move {
             let mut r = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = r.next_line().await {
-                if tx_out.send((true, line)).await.is_err() { break; }
+                if tx_out.send((true, line)).await.is_err() {
+                    break;
+                }
             }
         });
         let tx_err = tx.clone();
         let h_err = tokio::spawn(async move {
             let mut r = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = r.next_line().await {
-                if tx_err.send((false, line)).await.is_err() { break; }
+                if tx_err.send((false, line)).await.is_err() {
+                    break;
+                }
             }
         });
         drop(tx);
@@ -3046,16 +3130,18 @@ mod tests {
         // loudly (rather than hanging forever).
         let drain = async {
             while let Some((is_stdout, _line)) = rx.recv().await {
-                if is_stdout { stdout_count += 1; } else { stderr_count += 1; }
+                if is_stdout {
+                    stdout_count += 1;
+                } else {
+                    stderr_count += 1;
+                }
             }
         };
-        timeout(Duration::from_secs(15), drain)
-            .await
-            .expect(
-                "concurrent drain deadlocked: stderr buffer fills before stdout \
+        timeout(Duration::from_secs(15), drain).await.expect(
+            "concurrent drain deadlocked: stderr buffer fills before stdout \
                  drains and one reader never makes progress (regression of \
                  the Bug-3 2026-05-12 fix)",
-            );
+        );
 
         let _ = h_out.await;
         let _ = h_err.await;
@@ -3097,14 +3183,18 @@ mod tests {
         let h_out = tokio::spawn(async move {
             let mut r = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = r.next_line().await {
-                if tx_out.send(PipeLine::Stdout(line)).await.is_err() { break; }
+                if tx_out.send(PipeLine::Stdout(line)).await.is_err() {
+                    break;
+                }
             }
         });
         let tx_err = tx.clone();
         let h_err = tokio::spawn(async move {
             let mut r = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = r.next_line().await {
-                if tx_err.send(PipeLine::Stderr(line)).await.is_err() { break; }
+                if tx_err.send(PipeLine::Stderr(line)).await.is_err() {
+                    break;
+                }
             }
         });
         drop(tx);
@@ -3125,7 +3215,10 @@ mod tests {
         }
         let elapsed = started.elapsed();
 
-        assert!(stalled, "watchdog must trip on a subprocess that emits nothing");
+        assert!(
+            stalled,
+            "watchdog must trip on a subprocess that emits nothing"
+        );
         assert!(
             elapsed < Duration::from_secs(5),
             "watchdog should trip quickly; took {:?}",
@@ -3173,14 +3266,18 @@ mod tests {
         let h_out = tokio::spawn(async move {
             let mut r = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = r.next_line().await {
-                if tx_out.send(PipeLine::Stdout(line)).await.is_err() { break; }
+                if tx_out.send(PipeLine::Stdout(line)).await.is_err() {
+                    break;
+                }
             }
         });
         let tx_err = tx.clone();
         let h_err = tokio::spawn(async move {
             let mut r = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = r.next_line().await {
-                if tx_err.send(PipeLine::Stderr(line)).await.is_err() { break; }
+                if tx_err.send(PipeLine::Stderr(line)).await.is_err() {
+                    break;
+                }
             }
         });
         drop(tx);
@@ -3357,7 +3454,8 @@ mod tests {
         }
 
         for h in handles {
-            h.await.expect("task must not panic (would mean the cap was exceeded)");
+            h.await
+                .expect("task must not panic (would mean the cap was exceeded)");
         }
 
         assert_eq!(

@@ -269,7 +269,13 @@ pub struct Identity {
 impl Identity {
     fn bare(state: ContainerState) -> Self {
         let storage_only = state == ContainerState::StorageOnly;
-        Identity { state, project: None, provider: Provider::None, storage_only, labels: Labels::new() }
+        Identity {
+            state,
+            project: None,
+            provider: Provider::None,
+            storage_only,
+            labels: Labels::new(),
+        }
     }
 
     /// Identity of an existing container whose labels were read.
@@ -305,7 +311,9 @@ pub fn state_of_status(status: &str) -> ContainerState {
         s @ ("exited" | "created" | "dead" | "stopped" | "configured" | "initialized") => {
             ContainerState::Stopped(s.to_string())
         }
-        s @ ("restarting" | "removing" | "stopping") => ContainerState::Transitioning(s.to_string()),
+        s @ ("restarting" | "removing" | "stopping") => {
+            ContainerState::Transitioning(s.to_string())
+        }
         other => ContainerState::Unknown(format!("unrecognised container status {:?}", other)),
     }
 }
@@ -316,7 +324,12 @@ pub fn parse_inspect_output(stdout: &str) -> Identity {
     let (status_json, labels_json) = line.split_once('\t').unwrap_or((line, "null"));
     let status = match serde_json::from_str::<serde_json::Value>(status_json.trim()) {
         Ok(serde_json::Value::String(s)) => s,
-        _ => return Identity::bare(ContainerState::Unknown(format!("unreadable inspect output {:?}", line))),
+        _ => {
+            return Identity::bare(ContainerState::Unknown(format!(
+                "unreadable inspect output {:?}",
+                line
+            )))
+        }
     };
     let labels = serde_json::from_str::<serde_json::Value>(labels_json.trim())
         .map(|v| labels_from_json(&v))
@@ -336,9 +349,11 @@ pub fn external_lists_name(json: &str, name: &str) -> Option<bool> {
     Some(rows.iter().any(|row| {
         let names = row.get("Names");
         let listed: Vec<String> = match names {
-            Some(serde_json::Value::Array(a)) => {
-                a.iter().filter_map(|v| v.as_str()).map(|s| s.trim_start_matches('/').to_string()).collect()
-            }
+            Some(serde_json::Value::Array(a)) => a
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| s.trim_start_matches('/').to_string())
+                .collect(),
             Some(serde_json::Value::String(s)) => vec![s.trim_start_matches('/').to_string()],
             _ => Vec::new(),
         };
@@ -352,7 +367,17 @@ pub fn external_lists_name(json: &str, name: &str) -> Option<bool> {
 /// final). Anything unreadable is `Unknown`, never `Missing`.
 pub async fn read_identity<R: ContainerRunner>(runner: &R, name: &str) -> Identity {
     let out = match runner
-        .run(&["inspect", "--type", "container", "--format", INSPECT_FORMAT, name], INSPECT_TIMEOUT)
+        .run(
+            &[
+                "inspect",
+                "--type",
+                "container",
+                "--format",
+                INSPECT_FORMAT,
+                name,
+            ],
+            INSPECT_TIMEOUT,
+        )
         .await
     {
         Ok(o) => o,
@@ -371,13 +396,24 @@ pub async fn read_identity<R: ContainerRunner>(runner: &R, name: &str) -> Identi
     if runner.runtime_name() != "podman" {
         return Identity::bare(ContainerState::Missing);
     }
-    match runner.run(&["ps", "-a", "--external", "--format", "json"], EXTERNAL_TIMEOUT).await {
+    match runner
+        .run(
+            &["ps", "-a", "--external", "--format", "json"],
+            EXTERNAL_TIMEOUT,
+        )
+        .await
+    {
         Ok(o) if o.success => match external_lists_name(&o.stdout, name) {
             Some(true) => Identity::bare(ContainerState::StorageOnly),
             Some(false) => Identity::bare(ContainerState::Missing),
-            None => Identity::bare(ContainerState::Unknown("unreadable `ps -a --external` output".into())),
+            None => Identity::bare(ContainerState::Unknown(
+                "unreadable `ps -a --external` output".into(),
+            )),
         },
-        Ok(o) => Identity::bare(ContainerState::Unknown(format!("ps -a --external failed: {}", o.stderr.trim()))),
+        Ok(o) => Identity::bare(ContainerState::Unknown(format!(
+            "ps -a --external failed: {}",
+            o.stderr.trim()
+        ))),
         Err(e) => Identity::bare(ContainerState::Unknown(e)),
     }
 }
@@ -405,7 +441,10 @@ impl Ownership {
 
 /// The project a container must carry to be VCO's: the row's recorded
 /// `compose_project`, else the installer's own.
-pub fn expected_project<'a>(row: Option<&'a ServiceEndpointRow>, installer_project: Option<&'a str>) -> Option<&'a str> {
+pub fn expected_project<'a>(
+    row: Option<&'a ServiceEndpointRow>,
+    installer_project: Option<&'a str>,
+) -> Option<&'a str> {
     row.and_then(|r| r.compose_project.as_deref())
         .map(str::trim)
         .filter(|p| !p.is_empty())
@@ -418,11 +457,17 @@ pub fn expected_project<'a>(row: Option<&'a ServiceEndpointRow>, installer_proje
 /// by compose — `Foreign`, as `vco_lib.containers.foreign_compose_identity`
 /// says. `Unknown` when the container could not be read or the expected
 /// project is not known.
-pub fn ownership(row: Option<&ServiceEndpointRow>, identity: &Identity, installer_project: Option<&str>) -> Ownership {
+pub fn ownership(
+    row: Option<&ServiceEndpointRow>,
+    identity: &Identity,
+    installer_project: Option<&str>,
+) -> Ownership {
     match &identity.state {
         ContainerState::Unknown(why) => return Ownership::Unknown { why: why.clone() },
         ContainerState::Missing | ContainerState::StorageOnly => {
-            return Ownership::Unknown { why: "no container to read labels from".into() }
+            return Ownership::Unknown {
+                why: "no container to read labels from".into(),
+            }
         }
         _ => {}
     }
@@ -432,7 +477,9 @@ pub fn ownership(row: Option<&ServiceEndpointRow>, identity: &Identity, installe
         };
     };
     match identity.project.as_deref() {
-        None => Ownership::Foreign { why: "carries no compose project label — it was not created by compose".into() },
+        None => Ownership::Foreign {
+            why: "carries no compose project label — it was not created by compose".into(),
+        },
         Some(p) if p != expected => Ownership::Foreign {
             why: format!(
                 "was created by compose project '{}'{}, not by project '{}'",
@@ -464,13 +511,20 @@ pub struct VerifyPolicy {
 
 impl Default for VerifyPolicy {
     fn default() -> Self {
-        VerifyPolicy { timeout: VERIFY_TIMEOUT, interval: VERIFY_INTERVAL }
+        VerifyPolicy {
+            timeout: VERIFY_TIMEOUT,
+            interval: VERIFY_INTERVAL,
+        }
     }
 }
 
 /// `Ok` only once the runtime reports `name` running; `Err` names the last
 /// state seen when the bound elapses. "Issued" is never success.
-pub async fn verify_running<R: ContainerRunner>(runner: &R, name: &str, policy: VerifyPolicy) -> Result<(), String> {
+pub async fn verify_running<R: ContainerRunner>(
+    runner: &R,
+    name: &str,
+    policy: VerifyPolicy,
+) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + policy.timeout;
     loop {
         let id = read_identity(runner, name).await;
@@ -500,26 +554,48 @@ pub fn by_name_verb(state: &ContainerState) -> Option<&'static str> {
 }
 
 /// Run `<runtime> <verb> <name>`; `Err` carries the runtime's stderr.
-pub async fn act_by_name<R: ContainerRunner>(runner: &R, verb: &str, name: &str) -> Result<(), String> {
+pub async fn act_by_name<R: ContainerRunner>(
+    runner: &R,
+    verb: &str,
+    name: &str,
+) -> Result<(), String> {
     let out = runner.run(&[verb, name], ACTION_TIMEOUT).await?;
     if out.success {
         Ok(())
     } else {
-        Err(format!("{} {} {} failed: {}", runner.runtime_name(), verb, name, out.stderr.trim()))
+        Err(format!(
+            "{} {} {} failed: {}",
+            runner.runtime_name(),
+            verb,
+            name,
+            out.stderr.trim()
+        ))
     }
 }
 
 /// Stop `name` with a bounded grace period (`stop --time <secs>`); the
 /// command itself is bounded too, so a hung stop cannot hang the caller.
-pub async fn stop_by_name<R: ContainerRunner>(runner: &R, name: &str, grace_secs: u32) -> Result<(), String> {
+pub async fn stop_by_name<R: ContainerRunner>(
+    runner: &R,
+    name: &str,
+    grace_secs: u32,
+) -> Result<(), String> {
     let grace = grace_secs.to_string();
     let out = runner
-        .run(&["stop", "--time", &grace, name], Duration::from_secs(u64::from(grace_secs) + 30))
+        .run(
+            &["stop", "--time", &grace, name],
+            Duration::from_secs(u64::from(grace_secs) + 30),
+        )
         .await?;
     if out.success {
         Ok(())
     } else {
-        Err(format!("{} stop {} failed: {}", runner.runtime_name(), name, out.stderr.trim()))
+        Err(format!(
+            "{} stop {} failed: {}",
+            runner.runtime_name(),
+            name,
+            out.stderr.trim()
+        ))
     }
 }
 
@@ -531,7 +607,8 @@ pub async fn stop_by_name<R: ContainerRunner>(runner: &R, name: &str, grace_secs
 pub fn owner_id_for_root(root: &Path) -> String {
     use sha2::{Digest, Sha256};
     let canonical = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let normalized = super::install_root::strip_windows_verbatim_prefix(&canonical.to_string_lossy());
+    let normalized =
+        super::install_root::strip_windows_verbatim_prefix(&canonical.to_string_lossy());
     let mut h = Sha256::new();
     h.update(normalized.as_bytes());
     hex::encode(h.finalize())[..16].to_string()
@@ -621,7 +698,10 @@ pub fn launcher_label_verdict(labels: &Labels, owner_id: Option<&str>) -> LabelV
 /// lines that would otherwise repeat every pass/tick.
 pub fn first_time(key: &str) -> bool {
     static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    let mut g = SEEN.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap_or_else(|p| p.into_inner());
+    let mut g = SEEN
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     g.insert(key.to_string())
 }
 
@@ -645,7 +725,10 @@ pub struct UpReply {
 
 /// Parse the verb's `--shell` output (`vco_up_cleared='a b'` …).
 pub fn parse_up_reply(stdout: &str, code: Option<i32>) -> UpReply {
-    let mut reply = UpReply { code, ..UpReply::default() };
+    let mut reply = UpReply {
+        code,
+        ..UpReply::default()
+    };
     let mut human = Vec::new();
     for line in stdout.lines() {
         let Some(rest) = line.strip_prefix("vco_up_") else {
@@ -654,7 +737,9 @@ pub fn parse_up_reply(stdout: &str, code: Option<i32>) -> UpReply {
             }
             continue;
         };
-        let Some((key, value)) = rest.split_once('=') else { continue };
+        let Some((key, value)) = rest.split_once('=') else {
+            continue;
+        };
         let words: Vec<String> = shlex::split(value)
             .unwrap_or_default()
             .join(" ")
@@ -718,9 +803,16 @@ pub fn guarded_up_args(req: &UpRequest<'_>) -> Vec<String> {
 
 /// Run the guarded compose verb for `req` from the install `root`. `Err`
 /// only when the verb could not run at all; its verdict is in the reply.
-pub async fn guarded_up(python: &Path, root: &Path, req: &UpRequest<'_>) -> Result<UpReply, String> {
+pub async fn guarded_up(
+    python: &Path,
+    root: &Path,
+    req: &UpRequest<'_>,
+) -> Result<UpReply, String> {
     if req.services.is_empty() {
-        return Ok(UpReply { code: Some(0), ..UpReply::default() });
+        return Ok(UpReply {
+            code: Some(0),
+            ..UpReply::default()
+        });
     }
     let mut cmd = tokio::process::Command::new(python).silent();
     cmd.args(guarded_up_args(req))
@@ -731,7 +823,13 @@ pub async fn guarded_up(python: &Path, root: &Path, req: &UpRequest<'_>) -> Resu
         .kill_on_drop(true);
     let out = match tokio::time::timeout(GUARDED_UP_TIMEOUT, cmd.output()).await {
         Ok(Ok(o)) => o,
-        Ok(Err(e)) => return Err(format!("cannot run {} for service_lifecycle up: {}", python.display(), e)),
+        Ok(Err(e)) => {
+            return Err(format!(
+                "cannot run {} for service_lifecycle up: {}",
+                python.display(),
+                e
+            ))
+        }
         Err(_) => {
             return Err(format!(
                 "vco_lib.service_lifecycle up did not finish within {} s",
@@ -742,7 +840,9 @@ pub async fn guarded_up(python: &Path, root: &Path, req: &UpRequest<'_>) -> Resu
     let mut reply = parse_up_reply(&String::from_utf8_lossy(&out.stdout), out.status.code());
     let stderr = String::from_utf8_lossy(&out.stderr);
     if !stderr.trim().is_empty() {
-        reply.output = format!("{}\n{}", reply.output, stderr.trim()).trim().to_string();
+        reply.output = format!("{}\n{}", reply.output, stderr.trim())
+            .trim()
+            .to_string();
     }
     Ok(reply)
 }
@@ -769,10 +869,18 @@ pub mod fake {
 
     impl FakeRunner {
         pub fn new(runtime: &str) -> Self {
-            FakeRunner { runtime: runtime.into(), replies: RefCell::default(), calls: RefCell::default() }
+            FakeRunner {
+                runtime: runtime.into(),
+                replies: RefCell::default(),
+                calls: RefCell::default(),
+            }
         }
         pub fn on(&self, verb: &str, reply: Result<CmdOutput, String>) -> &Self {
-            self.replies.borrow_mut().entry(verb.into()).or_default().push_back(reply);
+            self.replies
+                .borrow_mut()
+                .entry(verb.into())
+                .or_default()
+                .push_back(reply);
             self
         }
         pub fn verbs(&self) -> Vec<String> {
@@ -785,23 +893,37 @@ pub mod fake {
             &self.runtime
         }
         async fn run(&self, args: &[&str], _t: Duration) -> Result<CmdOutput, String> {
-            self.calls.borrow_mut().push(args.iter().map(|s| s.to_string()).collect());
+            self.calls
+                .borrow_mut()
+                .push(args.iter().map(|s| s.to_string()).collect());
             let mut r = self.replies.borrow_mut();
-            let q = r.get_mut(args[0]).unwrap_or_else(|| panic!("unscripted runtime call: {:?}", args));
+            let q = r
+                .get_mut(args[0])
+                .unwrap_or_else(|| panic!("unscripted runtime call: {:?}", args));
             // The last scripted reply repeats (a poll keeps seeing it).
             if q.len() > 1 {
                 q.pop_front().unwrap()
             } else {
-                q.front().cloned().unwrap_or_else(|| panic!("no reply left for {:?}", args))
+                q.front()
+                    .cloned()
+                    .unwrap_or_else(|| panic!("no reply left for {:?}", args))
             }
         }
     }
 
     pub fn ok(stdout: &str) -> Result<CmdOutput, String> {
-        Ok(CmdOutput { success: true, stdout: stdout.into(), stderr: String::new() })
+        Ok(CmdOutput {
+            success: true,
+            stdout: stdout.into(),
+            stderr: String::new(),
+        })
     }
     pub fn fail(stderr: &str) -> Result<CmdOutput, String> {
-        Ok(CmdOutput { success: false, stdout: String::new(), stderr: stderr.into() })
+        Ok(CmdOutput {
+            success: false,
+            stdout: String::new(),
+            stderr: stderr.into(),
+        })
     }
     pub fn inspect_line(status: &str, labels: &str) -> String {
         format!("\"{}\"\t{}\n", status, labels)
@@ -817,8 +939,10 @@ mod tests {
     use crate::db::service_endpoints::EndpointMode;
 
     fn fixture() -> serde_json::Value {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/container_ownership_parity.json");
-        serde_json::from_str(&std::fs::read_to_string(&p).expect("parity fixture")).expect("parity fixture parses")
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/container_ownership_parity.json");
+        serde_json::from_str(&std::fs::read_to_string(&p).expect("parity fixture"))
+            .expect("parity fixture parses")
     }
 
     fn labels_of(v: &serde_json::Value) -> Labels {
@@ -835,8 +959,14 @@ mod tests {
             _ => EndpointMode::AdoptedExternal,
         };
         let mut r = ServiceEndpointRow::new(service, mode, "localhost", 1);
-        r.compose_project = v.get("compose_project").and_then(|p| p.as_str()).map(str::to_string);
-        r.container_name = v.get("container_name").and_then(|p| p.as_str()).map(str::to_string);
+        r.compose_project = v
+            .get("compose_project")
+            .and_then(|p| p.as_str())
+            .map(str::to_string);
+        r.container_name = v
+            .get("container_name")
+            .and_then(|p| p.as_str())
+            .map(str::to_string);
         if let Some(e) = v.get("enabled").and_then(|e| e.as_bool()) {
             r.enabled = e;
         }
@@ -850,8 +980,14 @@ mod tests {
     fn label_constants_match_the_parity_table() {
         let t = fixture();
         assert_eq!(t["labels"]["compose_project"], COMPOSE_PROJECT_LABEL);
-        assert_eq!(t["labels"]["podman_compose_project"], PODMAN_COMPOSE_PROJECT_LABEL);
-        assert_eq!(t["labels"]["docker_config_hash"], DOCKER_COMPOSE_CONFIG_HASH_LABEL);
+        assert_eq!(
+            t["labels"]["podman_compose_project"],
+            PODMAN_COMPOSE_PROJECT_LABEL
+        );
+        assert_eq!(
+            t["labels"]["docker_config_hash"],
+            DOCKER_COMPOSE_CONFIG_HASH_LABEL
+        );
         assert_eq!(t["labels"]["launcher"], LAUNCHER_LABEL);
     }
 
@@ -859,9 +995,20 @@ mod tests {
     fn identity_cases_match_the_parity_table() {
         for case in fixture()["identity_cases"].as_array().unwrap() {
             let name = case["name"].as_str().unwrap();
-            let id = Identity::with_labels(ContainerState::Stopped("exited".into()), labels_of(&case["labels"]));
-            assert_eq!(id.provider.as_str(), case["expect_provider"].as_str().unwrap(), "{name}");
-            assert_eq!(id.project.as_deref(), case["expect_project"].as_str(), "{name}");
+            let id = Identity::with_labels(
+                ContainerState::Stopped("exited".into()),
+                labels_of(&case["labels"]),
+            );
+            assert_eq!(
+                id.provider.as_str(),
+                case["expect_provider"].as_str().unwrap(),
+                "{name}"
+            );
+            assert_eq!(
+                id.project.as_deref(),
+                case["expect_project"].as_str(),
+                "{name}"
+            );
         }
     }
 
@@ -869,8 +1016,15 @@ mod tests {
     fn project_name_cases_match_the_parity_table() {
         for case in fixture()["project_name_cases"].as_array().unwrap() {
             let name = case["name"].as_str().unwrap();
-            let got = compose_project_name(Path::new(case["dir"].as_str().unwrap()), case["compose_text"].as_str().unwrap());
-            assert_eq!(got.unwrap_or_default(), case["expect"].as_str().unwrap(), "{name}");
+            let got = compose_project_name(
+                Path::new(case["dir"].as_str().unwrap()),
+                case["compose_text"].as_str().unwrap(),
+            );
+            assert_eq!(
+                got.unwrap_or_default(),
+                case["expect"].as_str().unwrap(),
+                "{name}"
+            );
         }
     }
 
@@ -882,23 +1036,45 @@ mod tests {
             let name = case["name"].as_str().unwrap();
             let svc = case["service"].as_str().unwrap();
             let row = row_of(&case["row"], svc);
-            let id = Identity::with_labels(ContainerState::Stopped("exited".into()), labels_of(&case["labels"]));
+            let id = Identity::with_labels(
+                ContainerState::Stopped("exited".into()),
+                labels_of(&case["labels"]),
+            );
             let own = ownership(row.as_ref(), &id, case["installer_project"].as_str());
-            assert_eq!(own.as_str(), case["expect_ownership"].as_str().unwrap(), "{name}: {own:?}");
+            assert_eq!(
+                own.as_str(),
+                case["expect_ownership"].as_str().unwrap(),
+                "{name}: {own:?}"
+            );
             let zombie = super::super::service_endpoints::zombie_action_given(row.as_ref(), &own);
-            assert_eq!(zombie.as_str(), case["expect_on_zombie"].as_str().unwrap(), "{name} zombie");
+            assert_eq!(
+                zombie.as_str(),
+                case["expect_on_zombie"].as_str().unwrap(),
+                "{name} zombie"
+            );
         }
     }
 
     #[test]
     fn unreadable_or_absent_containers_are_never_owned() {
         let row = ServiceEndpointRow::new("local_models", EndpointMode::VcoManaged, "localhost", 1);
-        for state in [ContainerState::Unknown("daemon down".into()), ContainerState::Missing, ContainerState::StorageOnly] {
-            let own = ownership(Some(&row), &Identity::bare(state.clone()), Some("infrastructure"));
+        for state in [
+            ContainerState::Unknown("daemon down".into()),
+            ContainerState::Missing,
+            ContainerState::StorageOnly,
+        ] {
+            let own = ownership(
+                Some(&row),
+                &Identity::bare(state.clone()),
+                Some("infrastructure"),
+            );
             assert_eq!(own.as_str(), "unknown", "{state:?}");
         }
         // No expected project at all → Unknown, not Owned.
-        let id = Identity::with_labels(ContainerState::Stopped("exited".into()), labels_from_json(&serde_json::json!({COMPOSE_PROJECT_LABEL: "infrastructure"})));
+        let id = Identity::with_labels(
+            ContainerState::Stopped("exited".into()),
+            labels_from_json(&serde_json::json!({COMPOSE_PROJECT_LABEL: "infrastructure"})),
+        );
         assert_eq!(ownership(None, &id, None).as_str(), "unknown");
     }
 
@@ -906,16 +1082,24 @@ mod tests {
     fn labels_parse_from_every_runtime_shape() {
         let obj = labels_from_json(&serde_json::json!({"a": "1", "b": "two"}));
         assert_eq!(obj.get("b").map(String::as_str), Some("two"));
-        let s = labels_from_json(&serde_json::json!("com.docker.compose.project=infrastructure,x=y"));
+        let s = labels_from_json(&serde_json::json!(
+            "com.docker.compose.project=infrastructure,x=y"
+        ));
         assert_eq!(compose_project_of(&s).as_deref(), Some("infrastructure"));
         assert!(labels_from_json(&serde_json::Value::Null).is_empty());
     }
 
     #[test]
     fn missing_is_only_the_runtimes_exact_phrasing() {
-        assert!(inspect_says_missing("Error: no such container vco_local_models"));
-        assert!(inspect_says_missing("Error response from daemon: No such object: vco_local_models"));
-        assert!(!inspect_says_missing("crun: executable file `x` not found in $PATH"));
+        assert!(inspect_says_missing(
+            "Error: no such container vco_local_models"
+        ));
+        assert!(inspect_says_missing(
+            "Error response from daemon: No such object: vco_local_models"
+        ));
+        assert!(!inspect_says_missing(
+            "crun: executable file `x` not found in $PATH"
+        ));
         assert!(!inspect_says_missing("Error: image not found"));
         assert!(!inspect_says_missing("Cannot connect to the Docker daemon"));
     }
@@ -933,39 +1117,69 @@ mod tests {
         // podman: inspect says missing, --external still lists it → StorageOnly.
         let r = FakeRunner::new("podman");
         r.on("inspect", fail("Error: no such container vco_code_embed"));
-        r.on("ps", ok(r#"[{"Names":["vco_code_embed"],"State":"storage"}]"#));
-        assert_eq!(read_identity(&r, "vco_code_embed").await.state, ContainerState::StorageOnly);
+        r.on(
+            "ps",
+            ok(r#"[{"Names":["vco_code_embed"],"State":"storage"}]"#),
+        );
+        assert_eq!(
+            read_identity(&r, "vco_code_embed").await.state,
+            ContainerState::StorageOnly
+        );
 
         // podman: nowhere → Missing.
         let r = FakeRunner::new("podman");
         r.on("inspect", fail("Error: no such container vco_code_embed"));
         r.on("ps", ok("[]"));
-        assert_eq!(read_identity(&r, "vco_code_embed").await.state, ContainerState::Missing);
+        assert_eq!(
+            read_identity(&r, "vco_code_embed").await.state,
+            ContainerState::Missing
+        );
 
         // podman: --external could not be read → Unknown, never Missing.
         let r = FakeRunner::new("podman");
         r.on("inspect", fail("Error: no such container vco_code_embed"));
         r.on("ps", fail("Error: database is locked"));
-        assert!(matches!(read_identity(&r, "vco_code_embed").await.state, ContainerState::Unknown(_)));
+        assert!(matches!(
+            read_identity(&r, "vco_code_embed").await.state,
+            ContainerState::Unknown(_)
+        ));
 
         // docker: missing is final (no --external call).
         let r = FakeRunner::new("docker");
-        r.on("inspect", fail("Error: No such container: vco_local_models"));
-        assert_eq!(read_identity(&r, "vco_local_models").await.state, ContainerState::Missing);
+        r.on(
+            "inspect",
+            fail("Error: No such container: vco_local_models"),
+        );
+        assert_eq!(
+            read_identity(&r, "vco_local_models").await.state,
+            ContainerState::Missing
+        );
         assert_eq!(r.verbs(), vec!["inspect"]);
 
         // Any other failure → Unknown.
         let r = FakeRunner::new("docker");
-        r.on("inspect", fail("permission denied while trying to connect to the Docker daemon socket"));
-        assert!(matches!(read_identity(&r, "vco_local_models").await.state, ContainerState::Unknown(_)));
+        r.on(
+            "inspect",
+            fail("permission denied while trying to connect to the Docker daemon socket"),
+        );
+        assert!(matches!(
+            read_identity(&r, "vco_local_models").await.state,
+            ContainerState::Unknown(_)
+        ));
         let r = FakeRunner::new("docker");
         r.on("inspect", Err("timed out".into()));
-        assert!(matches!(read_identity(&r, "vco_local_models").await.state, ContainerState::Unknown(_)));
+        assert!(matches!(
+            read_identity(&r, "vco_local_models").await.state,
+            ContainerState::Unknown(_)
+        ));
     }
 
     #[tokio::test]
     async fn verify_running_needs_the_runtime_to_say_running() {
-        let quick = VerifyPolicy { timeout: Duration::from_millis(30), interval: Duration::from_millis(5) };
+        let quick = VerifyPolicy {
+            timeout: Duration::from_millis(30),
+            interval: Duration::from_millis(5),
+        };
         let r = FakeRunner::new("docker");
         r.on("inspect", ok(&inspect_line("created", "null")));
         r.on("inspect", ok(&inspect_line("running", "null")));
@@ -980,7 +1194,10 @@ mod tests {
     #[test]
     fn by_name_verbs_follow_the_state() {
         assert_eq!(by_name_verb(&ContainerState::Paused), Some("unpause"));
-        assert_eq!(by_name_verb(&ContainerState::Stopped("exited".into())), Some("start"));
+        assert_eq!(
+            by_name_verb(&ContainerState::Stopped("exited".into())),
+            Some("start")
+        );
         assert_eq!(by_name_verb(&ContainerState::Running), None);
         assert_eq!(by_name_verb(&ContainerState::Missing), None);
         assert_eq!(by_name_verb(&ContainerState::StorageOnly), None);
@@ -989,15 +1206,37 @@ mod tests {
     #[test]
     fn launcher_label_is_ours_only_with_both_ids_equal() {
         let ours = labels_from_json(&serde_json::json!({LAUNCHER_LABEL: "abc"}));
-        assert_eq!(launcher_label_verdict(&ours, Some("abc")), LabelVerdict::Ours);
-        assert_eq!(launcher_label_verdict(&ours, Some("def")), LabelVerdict::OtherInstall("abc".into()));
-        assert_eq!(launcher_label_verdict(&ours, None), LabelVerdict::OtherInstall("abc".into()));
-        assert_eq!(launcher_label_verdict(&Labels::new(), Some("abc")), LabelVerdict::Unlabelled);
+        assert_eq!(
+            launcher_label_verdict(&ours, Some("abc")),
+            LabelVerdict::Ours
+        );
+        assert_eq!(
+            launcher_label_verdict(&ours, Some("def")),
+            LabelVerdict::OtherInstall("abc".into())
+        );
+        assert_eq!(
+            launcher_label_verdict(&ours, None),
+            LabelVerdict::OtherInstall("abc".into())
+        );
+        assert_eq!(
+            launcher_label_verdict(&Labels::new(), Some("abc")),
+            LabelVerdict::Unlabelled
+        );
         // W4R-09: an unresolved root is a NAMED cause, a resolved one none.
-        let cause = label_omitted_cause_for(&Err("no vct-module.json above /tmp/x".into())).expect("cause");
-        assert!(cause.contains("did not resolve") && cause.contains("/tmp/x"), "{cause}");
-        assert_eq!(label_omitted_cause_for(&Ok("0123456789abcdef".into())), None);
-        assert_eq!(launcher_label_args_for(Some("abc")), vec!["--label", "io.vibecoded.vct.launcher=abc"]);
+        let cause =
+            label_omitted_cause_for(&Err("no vct-module.json above /tmp/x".into())).expect("cause");
+        assert!(
+            cause.contains("did not resolve") && cause.contains("/tmp/x"),
+            "{cause}"
+        );
+        assert_eq!(
+            label_omitted_cause_for(&Ok("0123456789abcdef".into())),
+            None
+        );
+        assert_eq!(
+            launcher_label_args_for(Some("abc")),
+            vec!["--label", "io.vibecoded.vct.launcher=abc"]
+        );
         assert!(launcher_label_args_for(None).is_empty());
     }
 
@@ -1024,8 +1263,16 @@ mod tests {
         assert_eq!(
             args,
             vec![
-                "-m", "vco_lib.service_lifecycle", "up", "--shell", "--services", "code_embed",
-                "--compose-dir", "/opt/vco/infrastructure", "--runtime", "podman"
+                "-m",
+                "vco_lib.service_lifecycle",
+                "up",
+                "--shell",
+                "--services",
+                "code_embed",
+                "--compose-dir",
+                "/opt/vco/infrastructure",
+                "--runtime",
+                "podman"
             ]
         );
         let reply = parse_up_reply(

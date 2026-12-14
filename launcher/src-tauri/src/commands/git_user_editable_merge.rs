@@ -301,7 +301,10 @@ pub(crate) enum MergeOutcomeKind {
     /// Recorded in the SAME `orchestrator_user_modified_preserved` entry as
     /// every other pre-merge outcome, so a skipped conflict is never an
     /// unexplained dialog and never an untraceable non-event.
-    RenderedConflictKeptLocal { ours_sha: String, theirs_sha: String },
+    RenderedConflictKeptLocal {
+        ours_sha: String,
+        theirs_sha: String,
+    },
 }
 
 impl MergeOutcome {
@@ -327,7 +330,9 @@ impl MergeOutcome {
 /// and should pre-emptively route to the rebase path instead of
 /// surfacing the B4 modal for the common user-editable-edit case.
 pub(crate) fn any_outcome_produced_synthetic_commit(outcomes: &[MergeOutcome]) -> bool {
-    outcomes.iter().any(|o| matches!(o.kind, MergeOutcomeKind::Merged { .. }))
+    outcomes
+        .iter()
+        .any(|o| matches!(o.kind, MergeOutcomeKind::Merged { .. }))
 }
 
 /// Best-effort: compute the merge base (common ancestor SHA) between
@@ -343,7 +348,8 @@ pub(crate) async fn compute_base_sha(
         crate::commands::self_update::VCO_UPSTREAM_REMOTE,
         upstream_branch,
     );
-    let out = tokio::process::Command::new("git").silent()
+    let out = tokio::process::Command::new("git")
+        .silent()
         .args(["merge-base", "HEAD", &remote_ref])
         .current_dir(install_path)
         .output()
@@ -377,7 +383,8 @@ pub(crate) async fn compute_theirs_sha(
         crate::commands::self_update::VCO_UPSTREAM_REMOTE,
         upstream_branch,
     );
-    let out = tokio::process::Command::new("git").silent()
+    let out = tokio::process::Command::new("git")
+        .silent()
         .args(["rev-parse", &remote_ref])
         .current_dir(install_path)
         .output()
@@ -404,7 +411,8 @@ async fn list_diff_files(
     theirs: &str,
 ) -> Result<Vec<String>, String> {
     let spec = format!("{}...{}", base, theirs);
-    let out = tokio::process::Command::new("git").silent()
+    let out = tokio::process::Command::new("git")
+        .silent()
         .args(["diff", "--name-only", &spec])
         .current_dir(install_path)
         .output()
@@ -438,7 +446,8 @@ async fn list_diff_files(
 /// SKIP the immediately-following `<old>` record (it's metadata, not
 /// a standalone status line). The same logic applies to copies (`C`).
 async fn list_locally_modified(install_path: &Path) -> Result<Vec<String>, String> {
-    let out = tokio::process::Command::new("git").silent()
+    let out = tokio::process::Command::new("git")
+        .silent()
         .args(["status", "--porcelain", "-z"])
         .current_dir(install_path)
         .output()
@@ -487,11 +496,7 @@ async fn list_locally_modified(install_path: &Path) -> Result<Vec<String>, Strin
         // Rename/copy: skip the immediately-following `<old>` record.
         // Both `R` and `C` use the two-record format whether they appear
         // in the staged (X) or unstaged (Y) position.
-        if record[0] == b'R'
-            || record[0] == b'C'
-            || record[1] == b'R'
-            || record[1] == b'C'
-        {
+        if record[0] == b'R' || record[0] == b'C' || record[1] == b'R' || record[1] == b'C' {
             i += 2;
         } else {
             i += 1;
@@ -509,7 +514,8 @@ async fn read_blob_at_rev(
     path: &str,
 ) -> Result<Option<Vec<u8>>, String> {
     let spec = format!("{}:{}", sha, path);
-    let out = tokio::process::Command::new("git").silent()
+    let out = tokio::process::Command::new("git")
+        .silent()
         .args(["show", &spec])
         .current_dir(install_path)
         .output()
@@ -656,11 +662,10 @@ pub(crate) async fn classify_untracked_collisions(
     base: &str,
     theirs: &str,
 ) -> UntrackedCollisions {
-    let added: std::collections::HashSet<String> =
-        upstream_added_paths(install_path, base, theirs)
-            .await
-            .into_iter()
-            .collect();
+    let added: std::collections::HashSet<String> = upstream_added_paths(install_path, base, theirs)
+        .await
+        .into_iter()
+        .collect();
     let untracked = list_untracked_files(install_path).await;
     let mut identical = Vec::new();
     let mut divergent = Vec::new();
@@ -757,7 +762,8 @@ pub(crate) async fn auto_restore_byte_identical_tracked_mods(
             Err(e) => tracing::warn!(
                 "[vct] auto_restore_byte_identical_tracked_mods: git checkout -- {} \
                  spawn failed ({}); leaving it in the risk set",
-                path, e
+                path,
+                e
             ),
         }
     }
@@ -817,14 +823,15 @@ pub(crate) fn build_generated_release_controlled_globset() -> Result<GlobSet, St
             .case_insensitive(true)
             .literal_separator(false)
             .build()
-            .map_err(|e| {
-                format!("malformed generated-allowlist pattern {:?}: {}", pattern, e)
-            })?;
+            .map_err(|e| format!("malformed generated-allowlist pattern {:?}: {}", pattern, e))?;
         builder.add(glob);
     }
-    builder
-        .build()
-        .map_err(|e| format!("failed to build generated-release-controlled globset: {}", e))
+    builder.build().map_err(|e| {
+        format!(
+            "failed to build generated-release-controlled globset: {}",
+            e
+        )
+    })
 }
 
 /// v0.2.89 — true when `rel_path` (relative to the orchestrator clone root)
@@ -920,8 +927,7 @@ pub(crate) fn is_generated_release_controlled(rel_path: &str, globset: &GlobSet)
 /// `vct-launcher-core`'s `mcp_scan_rules.rs` uses. The table lives under
 /// `vco_lib/` so it ships in the Python wheel; this include path must follow
 /// any future move in lockstep.
-const RENDERED_ROOT_FILES_TOML: &str =
-    include_str!("../../../../vco_lib/rendered_root_files.toml");
+const RENDERED_ROOT_FILES_TOML: &str = include_str!("../../../../vco_lib/rendered_root_files.toml");
 
 /// Table format version this loader understands. A schema change bumps the
 /// .toml, this constant and `vco_lib/rendered_root_files.py` in one commit.
@@ -1235,9 +1241,7 @@ pub(crate) async fn resolve_rendered_files_keep_local_at(
     // pathspec commit records the WORKING-TREE content of those paths, which is
     // why the bytes go back AFTER this, not before.
     let ts = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
-    let any_untracked = held
-        .iter()
-        .any(|h| h.action == RenderedAction::Untracked);
+    let any_untracked = held.iter().any(|h| h.action == RenderedAction::Untracked);
     let msg = if any_untracked {
         format!(
             "vco: reconcile rendered file(s) to upstream (take-upstream / drop the tracked \
@@ -1563,11 +1567,7 @@ enum ThreeWayResult {
 /// Invoke `git merge-file --stdout -p OURS BASE THEIRS` against
 /// three on-disk temp files (one per side). Returns `Clean(merged)` on
 /// exit 0, `Conflict` on exit 1, `Err` on any subprocess/IO failure.
-async fn do_3way_merge(
-    ours: &[u8],
-    base: &[u8],
-    theirs: &[u8],
-) -> Result<ThreeWayResult, String> {
+async fn do_3way_merge(ours: &[u8], base: &[u8], theirs: &[u8]) -> Result<ThreeWayResult, String> {
     // git merge-file takes three FILE arguments. We allocate them in a
     // fresh tempdir so concurrent calls don't collide.
     let dir = tempfile::Builder::new()
@@ -1577,17 +1577,16 @@ async fn do_3way_merge(
     let ours_path = dir.path().join("ours");
     let base_path = dir.path().join("base");
     let theirs_path = dir.path().join("theirs");
-    std::fs::write(&ours_path, ours)
-        .map_err(|e| format!("write ours tempfile failed: {}", e))?;
-    std::fs::write(&base_path, base)
-        .map_err(|e| format!("write base tempfile failed: {}", e))?;
+    std::fs::write(&ours_path, ours).map_err(|e| format!("write ours tempfile failed: {}", e))?;
+    std::fs::write(&base_path, base).map_err(|e| format!("write base tempfile failed: {}", e))?;
     std::fs::write(&theirs_path, theirs)
         .map_err(|e| format!("write theirs tempfile failed: {}", e))?;
     // `-p` prints to stdout (don't modify ours in place); `--stdout` is
     // the long alias for the same flag and we pass both for clarity.
     // The labels (`-L`) make conflict markers more readable should the
     // caller ever write them to disk (we don't, but it helps debugging).
-    let out = tokio::process::Command::new("git").silent()
+    let out = tokio::process::Command::new("git")
+        .silent()
         .args([
             "merge-file",
             "-p",
@@ -1830,7 +1829,8 @@ pub(crate) async fn pre_merge_user_editable(
             Err(e) => {
                 tracing::warn!(
                     "[vct] pre_merge: skipping {} — read OURS failed: {}",
-                    rel_path_str, e
+                    rel_path_str,
+                    e
                 );
                 continue;
             }
@@ -1842,7 +1842,8 @@ pub(crate) async fn pre_merge_user_editable(
             Err(e) => {
                 tracing::warn!(
                     "[vct] pre_merge: skipping {} — read BASE failed: {}",
-                    rel_path_str, e
+                    rel_path_str,
+                    e
                 );
                 continue;
             }
@@ -1854,7 +1855,8 @@ pub(crate) async fn pre_merge_user_editable(
             Err(e) => {
                 tracing::warn!(
                     "[vct] pre_merge: skipping {} — read THEIRS failed: {}",
-                    rel_path_str, e
+                    rel_path_str,
+                    e
                 );
                 continue;
             }
@@ -1892,7 +1894,8 @@ pub(crate) async fn pre_merge_user_editable(
                 if let Err(e) = atomic_write(&absolute, &merged) {
                     tracing::warn!(
                         "[vct] pre_merge: clean-merge write failed for {}: {} — skipping",
-                        rel_path_str, e
+                        rel_path_str,
+                        e
                     );
                     continue;
                 }
@@ -2137,7 +2140,10 @@ pub(crate) fn build_deferral_text(
     let sidecars: Vec<String> = actionable
         .iter()
         .filter_map(|o| match &o.kind {
-            MergeOutcomeKind::PreservedWithUpstreamSidecar { upstream_sidecar_path, .. } => Some(
+            MergeOutcomeKind::PreservedWithUpstreamSidecar {
+                upstream_sidecar_path,
+                ..
+            } => Some(
                 upstream_sidecar_path
                     .strip_prefix(install_path)
                     .unwrap_or(upstream_sidecar_path)
@@ -2214,7 +2220,10 @@ pub(crate) fn build_deferral_text(
                 .display()
                 .to_string();
             cmd_lines.push(format!("#   rm {}      # POSIX", shell_quote(&sidecar_rel)));
-            cmd_lines.push(format!("#   del {}     # Windows cmd.exe", win_quote(&sidecar_rel)));
+            cmd_lines.push(format!(
+                "#   del {}     # Windows cmd.exe",
+                win_quote(&sidecar_rel)
+            ));
         }
     }
     let rendered_kept: Vec<String> = actionable
@@ -2249,9 +2258,7 @@ pub(crate) fn build_deferral_text(
     // holds only while the preserved set is unchanged: a LATER update that
     // preserves different files re-raises it rather than being swallowed.
     cmd_lines.push("#".to_string());
-    cmd_lines.push(
-        "# Or silence this entry (holds until the preserved set changes):".to_string(),
-    );
+    cmd_lines.push("# Or silence this entry (holds until the preserved set changes):".to_string());
     // `--folder .` (not a `<install>` placeholder): every other command line in
     // this block — the `mv`/`rm` pairs above — is repo-relative and assumes the
     // user is standing in the install root, so a placeholder here is the one
@@ -2285,9 +2292,9 @@ pub(crate) fn render_sidecar_list_line(paths: &[String]) -> String {
 /// POSIX shell-safe quoting (single-quote escape). Shared with the
 /// printed `.env` remediation in `projects_v2::dotenv_kg_drift_warning`.
 pub(crate) fn shell_quote(s: &str) -> String {
-    if s.chars().all(|c| {
-        c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':')
-    }) {
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'))
+    {
         s.to_string()
     } else {
         // Wrap in single quotes, escape any embedded single quote.
@@ -2297,9 +2304,9 @@ pub(crate) fn shell_quote(s: &str) -> String {
 
 /// Windows cmd.exe-safe quoting.
 fn win_quote(s: &str) -> String {
-    if s.chars().all(|c| {
-        c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '\\' | ':')
-    }) {
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '\\' | ':'))
+    {
         s.to_string()
     } else {
         format!("\"{}\"", s.replace('"', "\\\""))
@@ -2400,7 +2407,8 @@ pub(crate) async fn committed_divergence_merged_tree_oid(
     install_path: &Path,
     theirs: &str,
 ) -> Result<Option<String>, String> {
-    let out = tokio::process::Command::new("git").silent()
+    let out = tokio::process::Command::new("git")
+        .silent()
         .args(["merge-tree", "--write-tree", "HEAD", theirs])
         .current_dir(install_path)
         .output()
@@ -2526,7 +2534,8 @@ pub(crate) async fn tracked_modified_overlapping_upstream(
     //     other `-z` (literal, rename's old path in its own record), a
     //     staged rename or quoted path could never match and silently
     //     escaped the narrowed refusal into an opaque autostash abort.
-    let status = tokio::process::Command::new("git").silent()
+    let status = tokio::process::Command::new("git")
+        .silent()
         .args(["status", "--porcelain", "-z"])
         .current_dir(install_path)
         .output()
@@ -2538,7 +2547,9 @@ pub(crate) async fn tracked_modified_overlapping_upstream(
         return Ok(vec!["<status-read-failed>".to_string()]);
     }
     let tracked_modified: std::collections::HashSet<String> =
-        parse_tracked_modified_z(&status.stdout).into_iter().collect();
+        parse_tracked_modified_z(&status.stdout)
+            .into_iter()
+            .collect();
     if tracked_modified.is_empty() {
         return Ok(Vec::new()); // nothing tracked-modified → no risk at all.
     }
@@ -2553,7 +2564,8 @@ pub(crate) async fn tracked_modified_overlapping_upstream(
     // pop-conflict risk as safe (the dangerous direction). `-z` makes both
     // sides literal so the intersection is correct for any filename.
     let spec = format!("{}...{}", base, theirs);
-    let diff = tokio::process::Command::new("git").silent()
+    let diff = tokio::process::Command::new("git")
+        .silent()
         .args(["diff", "--name-only", "-z", &spec])
         .current_dir(install_path)
         .output()
@@ -2564,12 +2576,11 @@ pub(crate) async fn tracked_modified_overlapping_upstream(
         // tracked-modified as risky.
         return Ok(tracked_modified.into_iter().collect());
     }
-    let upstream_changed: std::collections::HashSet<String> =
-        String::from_utf8_lossy(&diff.stdout)
-            .split('\0')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
+    let upstream_changed: std::collections::HashSet<String> = String::from_utf8_lossy(&diff.stdout)
+        .split('\0')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
 
     // (3) the ONLY pop-conflict-risk set: tracked-modified ∩ upstream-changed.
     Ok(tracked_modified
@@ -2699,7 +2710,8 @@ async fn pop_probe_file(
             tracing::warn!(
                 "[vct] pop_probe_file: read merged-tree blob for {} failed ({}) — \
                  conservative Conflict.",
-                file, e
+                file,
+                e
             );
             return PopProbe::Conflict;
         }
@@ -2720,7 +2732,8 @@ async fn pop_probe_file(
         Err(e) => {
             tracing::warn!(
                 "[vct] pop_probe_file: read HEAD blob for {} failed ({}) — conservative Conflict.",
-                file, e
+                file,
+                e
             );
             return PopProbe::Conflict;
         }
@@ -2732,7 +2745,8 @@ async fn pop_probe_file(
             tracing::warn!(
                 "[vct] pop_probe_file: read working-tree bytes for {} failed ({}) — \
                  conservative Conflict.",
-                file, e
+                file,
+                e
             );
             return PopProbe::Conflict;
         }
@@ -2754,7 +2768,8 @@ async fn pop_probe_file(
             tracing::warn!(
                 "[vct] pop_probe_file: 3-way pop-probe errored for {} ({}) — conservative \
                  Conflict.",
-                file, e
+                file,
+                e
             );
             PopProbe::Conflict
         }
@@ -3474,7 +3489,8 @@ async fn revert_taken_checkouts_to_head(install_path: &Path, taken: &[String]) -
             Err(e) => tracing::warn!(
                 "[vct] revert_taken_checkouts_to_head: git checkout HEAD -- {} spawn failed ({}) \
                  (best-effort revert)",
-                path, e
+                path,
+                e
             ),
         }
     }
@@ -3547,8 +3563,14 @@ pub(crate) async fn resolve_generated_files_to_upstream(
         // to the same content (HEAD:path byte-identical to theirs:path). Taking
         // upstream for it is a genuine no-op — it contributes nothing to the
         // synthetic commit and would only add noise to took_upstream. Skip it.
-        let head_blob = read_blob_at_rev(install_path, "HEAD", path).await.ok().flatten();
-        let theirs_blob = read_blob_at_rev(install_path, &theirs, path).await.ok().flatten();
+        let head_blob = read_blob_at_rev(install_path, "HEAD", path)
+            .await
+            .ok()
+            .flatten();
+        let theirs_blob = read_blob_at_rev(install_path, &theirs, path)
+            .await
+            .ok()
+            .flatten();
         if let (Some(h), Some(t)) = (&head_blob, &theirs_blob) {
             if h == t {
                 tracing::warn!(
@@ -3586,7 +3608,9 @@ pub(crate) async fn resolve_generated_files_to_upstream(
             Err(e) => tracing::warn!(
                 "[vct] resolve_generated_files_to_upstream: git checkout {} -- {} spawn \
                  failed ({}); leaving it divergent (stays modal-forcing)",
-                theirs, path, e
+                theirs,
+                path,
+                e
             ),
         }
     }
@@ -3736,7 +3760,8 @@ pub(crate) async fn resolve_generated_files_to_upstream(
             Err(e) => tracing::warn!(
                 "[vct] resolve_generated_files_to_upstream: could not read {} to sidecar before \
                  restore ({}) — proceeding (best-effort)",
-                path, e
+                path,
+                e
             ),
         }
         let out = tokio::process::Command::new("git")
@@ -3763,7 +3788,8 @@ pub(crate) async fn resolve_generated_files_to_upstream(
             Err(e) => tracing::warn!(
                 "[vct] resolve_generated_files_to_upstream: git checkout HEAD -- {} spawn \
                  failed ({}); leaving it in the risk set",
-                path, e
+                path,
+                e
             ),
         }
     }
@@ -3964,9 +3990,12 @@ pub(crate) fn build_generated_reconcile_deferral_text(
             "# Dropped local regenerations are re-derived by the tools that produce them:"
                 .to_string(),
         );
-        cmd_lines.push("#   npm install        # regenerates launcher/package-lock.json".to_string());
-        cmd_lines.push("#   cargo build        # regenerates launcher/src-tauri/Cargo.lock".to_string());
-        cmd_lines.push("#   python install.py --update   # re-deploys launcher/dist/**".to_string());
+        cmd_lines
+            .push("#   npm install        # regenerates launcher/package-lock.json".to_string());
+        cmd_lines
+            .push("#   cargo build        # regenerates launcher/src-tauri/Cargo.lock".to_string());
+        cmd_lines
+            .push("#   python install.py --update   # re-deploys launcher/dist/**".to_string());
     }
     let command_to_apply = cmd_lines.join("\n");
 
@@ -4033,9 +4062,7 @@ pub(crate) enum LauncherUpdateDivergedKind {
     /// nor a non-FF divergence (broken local git, detached HEAD, missing
     /// upstream remote, etc.). PRE-v0.2.55 these returned a GUI-only error
     /// string with no durable trace.
-    GitPullFailed {
-        detail: String,
-    },
+    GitPullFailed { detail: String },
 }
 
 /// v0.2.55 (durable-logging fix): write a `launcher_update_diverged`
@@ -4095,8 +4122,7 @@ pub(crate) fn write_launcher_update_diverged_deferral(
     // design (install.py did NOT complete → Python cannot be assumed), so we
     // take the flock directly in Rust rather than route through Python.
     // Best-effort (real flock on POSIX, no-lock on Windows). Held until return.
-    let _deferral_lock =
-        vct_launcher_core::services::deferral_lock::lock_folder(install_path);
+    let _deferral_lock = vct_launcher_core::services::deferral_lock::lock_folder(install_path);
     let now = chrono::Utc::now().to_rfc3339();
     let install_root_display = install_path.display();
 
@@ -4184,7 +4210,11 @@ pub(crate) fn write_launcher_update_diverged_deferral(
             on_disk,
             detail,
         } => {
-            let od = if on_disk.is_empty() { "<unknown>" } else { on_disk };
+            let od = if on_disk.is_empty() {
+                "<unknown>"
+            } else {
+                on_disk
+            };
             (
                 "Orchestrator update did not deliver a new launcher binary".to_string(),
                 format!(
@@ -4202,7 +4232,7 @@ pub(crate) fn write_launcher_update_diverged_deferral(
                  resolve it (see the non-FF guidance). If the binary-refresh commit simply \
                  hasn't shipped yet, waiting a few minutes and clicking Update again resolves \
                  it."
-                    .to_string(),
+                .to_string(),
                 format!(
                     "The user's orchestrator update failed to deliver a new launcher binary — \
                      it's still on v{running}. Recommended: surface at session start. Check (1) \
@@ -4504,8 +4534,7 @@ pub(crate) fn write_launcher_update_post_pull_unverified_deferral(
         );
         return;
     }
-    let _deferral_lock =
-        vct_launcher_core::services::deferral_lock::lock_folder(install_path);
+    let _deferral_lock = vct_launcher_core::services::deferral_lock::lock_folder(install_path);
     let now = chrono::Utc::now().to_rfc3339();
     let root = install_path.display();
     let remote = crate::commands::self_update::VCO_UPSTREAM_REMOTE;
@@ -4766,12 +4795,18 @@ pub(crate) mod tests {
         let gs = build_user_editable_globset().expect("build globset");
 
         // New declarative entries are NOW user-editable (auto-merge / sidecar).
-        assert!(is_user_editable(".gitignore", &gs), ".gitignore must be editable");
+        assert!(
+            is_user_editable(".gitignore", &gs),
+            ".gitignore must be editable"
+        );
         assert!(
             is_user_editable(".gitattributes", &gs),
             ".gitattributes must be editable"
         );
-        assert!(is_user_editable("README.md", &gs), "README.md must be editable");
+        assert!(
+            is_user_editable("README.md", &gs),
+            "README.md must be editable"
+        );
         assert!(
             is_user_editable("docs/anything.md", &gs),
             "docs/*.md must be editable"
@@ -4839,19 +4874,37 @@ pub(crate) mod tests {
         // the FULL rel-path so two same-basename worktree-divergent dist files
         // never map to the same backup (later would clobber earlier).
         let install = Path::new("/tmp/install");
-        let a = pre_reconcile_sidecar_path(install, "launcher/dist/linux-x64/metadata.json", "7b255dd1");
-        let b = pre_reconcile_sidecar_path(install, "launcher/dist/windows-x64/metadata.json", "7b255dd1");
+        let a = pre_reconcile_sidecar_path(
+            install,
+            "launcher/dist/linux-x64/metadata.json",
+            "7b255dd1",
+        );
+        let b = pre_reconcile_sidecar_path(
+            install,
+            "launcher/dist/windows-x64/metadata.json",
+            "7b255dd1",
+        );
         assert_ne!(a, b, "same-basename dist files must get DISTINCT sidecars");
         assert_eq!(
             a,
             Path::new("/tmp/install/.claude/context/launcher__dist__linux-x64__metadata.json.pre-reconcile-7b255dd")
         );
         // Windows separators normalise identically (no escape, single segment).
-        let w = pre_reconcile_sidecar_path(install, "launcher\\dist\\windows-x64\\metadata.json", "7b255dd1");
-        assert_eq!(w, b, "backslash rel-paths must flatten the same as forward-slash");
+        let w = pre_reconcile_sidecar_path(
+            install,
+            "launcher\\dist\\windows-x64\\metadata.json",
+            "7b255dd1",
+        );
+        assert_eq!(
+            w, b,
+            "backslash rel-paths must flatten the same as forward-slash"
+        );
         // Contained under .claude/context/ — no separator survives in the final
         // path component, so it cannot escape the directory.
-        assert_eq!(a.parent().unwrap(), Path::new("/tmp/install/.claude/context"));
+        assert_eq!(
+            a.parent().unwrap(),
+            Path::new("/tmp/install/.claude/context")
+        );
     }
 
     #[test]
@@ -4874,8 +4927,7 @@ pub(crate) mod tests {
             },
         };
         let actionable = vec![&outcome_merged, &outcome_preserved];
-        let (title, detected, why, cmd) =
-            build_deferral_text(install, &actionable, "main");
+        let (title, detected, why, cmd) = build_deferral_text(install, &actionable, "main");
         assert!(title.contains("2"), "title: {}", title);
         assert!(title.contains("preserved/merged"), "title: {}", title);
         // The file list must appear in `detected`.
@@ -4926,7 +4978,12 @@ pub(crate) mod tests {
         let fx: Fixture = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(fx.marker, SIDECAR_LIST_MARKER);
         for c in &fx.cases {
-            assert_eq!(render_sidecar_list_line(&c.sidecars), c.line, "case {}", c.name);
+            assert_eq!(
+                render_sidecar_list_line(&c.sidecars),
+                c.line,
+                "case {}",
+                c.name
+            );
         }
 
         let install = Path::new("/tmp/install");
@@ -4934,7 +4991,8 @@ pub(crate) mod tests {
             .map(|i| MergeOutcome {
                 path: PathBuf::from(format!("knowledge/n{i}.md")),
                 kind: MergeOutcomeKind::PreservedWithUpstreamSidecar {
-                    upstream_sidecar_path: install.join(format!("knowledge/n{i}.md.from-upstream-7b255dd")),
+                    upstream_sidecar_path: install
+                        .join(format!("knowledge/n{i}.md.from-upstream-7b255dd")),
                     ours_sha: "a".to_string(),
                     theirs_sha: "7b255dd".to_string(),
                 },
@@ -4942,9 +5000,18 @@ pub(crate) mod tests {
             .collect();
         let actionable: Vec<&MergeOutcome> = outcomes.iter().collect();
         let (_, detected, _, _) = build_deferral_text(install, &actionable, "main");
-        assert!(detected.contains("... and 5 more"), "display list stays capped");
-        let line = detected.lines().find(|l| l.contains(SIDECAR_LIST_MARKER)).expect("sidecar line");
-        assert!(line.contains("knowledge/n104.md.from-upstream-7b255dd"), "{line}");
+        assert!(
+            detected.contains("... and 5 more"),
+            "display list stays capped"
+        );
+        let line = detected
+            .lines()
+            .find(|l| l.contains(SIDECAR_LIST_MARKER))
+            .expect("sidecar line");
+        assert!(
+            line.contains("knowledge/n104.md.from-upstream-7b255dd"),
+            "{line}"
+        );
     }
 
     /// v0.2.91 WP-B: the THIRD exit. `orchestrator_user_modified_preserved`
@@ -5018,7 +5085,9 @@ pub(crate) mod tests {
 
         let base = compute_base_sha(&local, "main").await.unwrap().unwrap();
         let theirs = compute_theirs_sha(&local, "main").await.unwrap().unwrap();
-        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main").await.unwrap();
+        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main")
+            .await
+            .unwrap();
 
         // vco_lib/foo.py is not in the allowlist → no outcome emitted.
         let vco_lib_foo: &Path = Path::new("vco_lib/foo.py");
@@ -5055,7 +5124,9 @@ pub(crate) mod tests {
 
         let base = compute_base_sha(&local, "main").await.unwrap().unwrap();
         let theirs = compute_theirs_sha(&local, "main").await.unwrap().unwrap();
-        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main").await.unwrap();
+        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main")
+            .await
+            .unwrap();
 
         // Should produce one `Merged` outcome for README.md.
         let claude = outcomes
@@ -5103,7 +5174,9 @@ pub(crate) mod tests {
 
         let base = compute_base_sha(&local, "main").await.unwrap().unwrap();
         let theirs = compute_theirs_sha(&local, "main").await.unwrap().unwrap();
-        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main").await.unwrap();
+        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main")
+            .await
+            .unwrap();
 
         let claude = outcomes
             .iter()
@@ -5154,7 +5227,9 @@ pub(crate) mod tests {
         let theirs = compute_theirs_sha(&local, "main").await.unwrap().unwrap();
         // Must NOT panic and must NOT emit a Merged outcome (we skip
         // binary files; git pull handles them the legacy way).
-        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main").await.unwrap();
+        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main")
+            .await
+            .unwrap();
         assert!(
             outcomes.iter().all(|o| !matches!(
                 o.kind,
@@ -5165,10 +5240,9 @@ pub(crate) mod tests {
             outcomes
         );
         // Local content must remain untouched.
-        let local_now = std::fs::read_to_string(
-            local.join("knowledge").join("concepts").join("foo.md"),
-        )
-        .unwrap();
+        let local_now =
+            std::fs::read_to_string(local.join("knowledge").join("concepts").join("foo.md"))
+                .unwrap();
         assert_eq!(local_now, "# foo (local edit)\n");
     }
 
@@ -5215,7 +5289,11 @@ pub(crate) mod tests {
             .and_then(|p| p.parent())
             .map(|p| p.to_path_buf())
             .expect("locate workspace root");
-        if !workspace_root.join("vco_lib").join("deferral_report.py").is_file() {
+        if !workspace_root
+            .join("vco_lib")
+            .join("deferral_report.py")
+            .is_file()
+        {
             eprintln!("skipping: vco_lib/deferral_report.py not findable from manifest dir");
             return;
         }
@@ -5261,8 +5339,7 @@ pub(crate) mod tests {
         let outcomes = vec![MergeOutcome {
             path: PathBuf::from("CLAUDE.md"),
             kind: MergeOutcomeKind::PreservedWithUpstreamSidecar {
-                upstream_sidecar_path: fake_install
-                    .join("CLAUDE.md.from-upstream-7b255dd"),
+                upstream_sidecar_path: fake_install.join("CLAUDE.md.from-upstream-7b255dd"),
                 ours_sha: "abc1234".to_string(),
                 theirs_sha: "7b255dd".to_string(),
             },
@@ -5308,7 +5385,8 @@ pub(crate) mod tests {
         // We can't drive `list_locally_modified` directly (it spawns
         // git), so we replicate its inner parse here. If the parser ever
         // moves to a private helper, swap this test to call it.
-        let raw: Vec<u8> = b"R  knowledge/concepts/new.md\0knowledge/concepts/old.md\0 M CLAUDE.md\0".to_vec();
+        let raw: Vec<u8> =
+            b"R  knowledge/concepts/new.md\0knowledge/concepts/old.md\0 M CLAUDE.md\0".to_vec();
         let records: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
         let mut paths = Vec::new();
         let mut i = 0;
@@ -5328,11 +5406,7 @@ pub(crate) mod tests {
                     paths.push(s.to_string());
                 }
             }
-            if record[0] == b'R'
-                || record[0] == b'C'
-                || record[1] == b'R'
-                || record[1] == b'C'
-            {
+            if record[0] == b'R' || record[0] == b'C' || record[1] == b'R' || record[1] == b'C' {
                 i += 2;
             } else {
                 i += 1;
@@ -5378,11 +5452,14 @@ pub(crate) mod tests {
         base: &str,
         theirs: &str,
     ) -> Vec<MergeOutcome> {
-        let outcomes = pre_merge_user_editable(local, base, theirs, "main").await.unwrap();
+        let outcomes = pre_merge_user_editable(local, base, theirs, "main")
+            .await
+            .unwrap();
         let mut merged_any = false;
         for outcome in &outcomes {
             if matches!(outcome.kind, MergeOutcomeKind::Merged { .. }) {
-                let s = tokio::process::Command::new("git").silent()
+                let s = tokio::process::Command::new("git")
+                    .silent()
                     .args(["add", "--"])
                     .arg(&outcome.path)
                     .current_dir(local)
@@ -5396,7 +5473,8 @@ pub(crate) mod tests {
         if merged_any {
             // Match installer.rs' commit invocation: -c user.name, -c
             // user.email, --no-verify, fixed message.
-            let s = tokio::process::Command::new("git").silent()
+            let s = tokio::process::Command::new("git")
+                .silent()
                 .args([
                     "-c",
                     "user.name=VCO Orchestrator",
@@ -5500,7 +5578,8 @@ pub(crate) mod tests {
 
         // git status must be clean (BLOCKER assertion: staged content
         // was committed, no pending dirty edits).
-        let status = StdCommand::new("git").silent()
+        let status = StdCommand::new("git")
+            .silent()
             .args(["status", "--porcelain"])
             .current_dir(&local)
             .output()
@@ -5513,7 +5592,8 @@ pub(crate) mod tests {
 
         // The pre-merge commit must appear in the log with the
         // synthetic author + subject.
-        let log = StdCommand::new("git").silent()
+        let log = StdCommand::new("git")
+            .silent()
             .args(["log", "--format=%an <%ae>%n%s", "-n", "5"])
             .current_dir(&local)
             .output()
@@ -5536,7 +5616,8 @@ pub(crate) mod tests {
         // "dirty working tree" (the original BLOCKER). The B4 modal
         // in installer.rs:3423 catches the non-FF case and offers
         // Merge/Rebase; that path is exercised below.
-        let ff_pull = StdCommand::new("git").silent()
+        let ff_pull = StdCommand::new("git")
+            .silent()
             .args(["pull", "--ff-only", "vco_upstream", "main"])
             .current_dir(&local)
             .output()
@@ -5567,14 +5648,9 @@ pub(crate) mod tests {
         // Follow-up merge pull (the production fallback via the B4
         // modal → `update_pipeline::merge_upstream`) must succeed and
         // land both edits.
-        let merge_pull = StdCommand::new("git").silent()
-            .args([
-                "pull",
-                "--no-rebase",
-                "--no-edit",
-                "vco_upstream",
-                "main",
-            ])
+        let merge_pull = StdCommand::new("git")
+            .silent()
+            .args(["pull", "--no-rebase", "--no-edit", "vco_upstream", "main"])
             .current_dir(&local)
             .output()
             .expect("git pull --no-rebase");
@@ -5597,7 +5673,8 @@ pub(crate) mod tests {
         );
 
         // Working tree clean after merge.
-        let status = StdCommand::new("git").silent()
+        let status = StdCommand::new("git")
+            .silent()
             .args(["status", "--porcelain"])
             .current_dir(&local)
             .output()
@@ -5664,14 +5741,9 @@ pub(crate) mod tests {
 
         // Non-FF merge pull (matches `update_pipeline::merge_upstream`'s
         // invocation: --no-rebase --no-edit).
-        let pull = StdCommand::new("git").silent()
-            .args([
-                "pull",
-                "--no-rebase",
-                "--no-edit",
-                "vco_upstream",
-                "main",
-            ])
+        let pull = StdCommand::new("git")
+            .silent()
+            .args(["pull", "--no-rebase", "--no-edit", "vco_upstream", "main"])
             .current_dir(&local)
             .output()
             .expect("git pull");
@@ -5696,7 +5768,8 @@ pub(crate) mod tests {
         );
 
         // git status must be clean.
-        let status = StdCommand::new("git").silent()
+        let status = StdCommand::new("git")
+            .silent()
             .args(["status", "--porcelain"])
             .current_dir(&local)
             .output()
@@ -5760,7 +5833,8 @@ pub(crate) mod tests {
         // No synthetic commit should land — sidecar paths are not
         // staged. The git log head must still be the original seed
         // commit (only one commit; clone seed = HEAD).
-        let log_count = StdCommand::new("git").silent()
+        let log_count = StdCommand::new("git")
+            .silent()
             .args(["rev-list", "--count", "HEAD"])
             .current_dir(&local)
             .output()
@@ -5777,7 +5851,8 @@ pub(crate) mod tests {
         // This is the expected behaviour; the B4 modal then surfaces
         // the conflict + the deferral entry (already on disk) tells
         // the user about the sidecar.
-        let pull = StdCommand::new("git").silent()
+        let pull = StdCommand::new("git")
+            .silent()
             .args(["pull", "--ff-only", "vco_upstream", "main"])
             .current_dir(&local)
             .output()
@@ -5930,10 +6005,7 @@ pub(crate) mod tests {
             vec!["vco_lib/new_mod.py".to_string()],
             "byte-identical untracked collision must classify as `identical`",
         );
-        assert!(
-            c.divergent.is_empty(),
-            "no divergent collisions expected",
-        );
+        assert!(c.divergent.is_empty(), "no divergent collisions expected",);
     }
 
     /// F2: an UNTRACKED local file that DIFFERS from the incoming upstream
@@ -5972,10 +6044,7 @@ pub(crate) mod tests {
             vec!["vco_lib/new_mod.py".to_string()],
             "divergent untracked collision must classify as `divergent`",
         );
-        assert!(
-            c.identical.is_empty(),
-            "no identical collisions expected",
-        );
+        assert!(c.identical.is_empty(), "no identical collisions expected",);
     }
 
     /// A file that is untracked locally but is NOT part of the upstream-added
@@ -6043,7 +6112,10 @@ pub(crate) mod tests {
 
         // ACT.
         let restored = auto_restore_byte_identical_tracked_mods(&local, "main").await;
-        assert_eq!(restored, 1, "the byte-identical tracked mod must be restored");
+        assert_eq!(
+            restored, 1,
+            "the byte-identical tracked mod must be restored"
+        );
 
         // The tree is now clean for CLAUDE.md → risk set no longer contains it.
         let risk_after = tracked_modified_overlapping_upstream(&local, &base, &theirs)
@@ -6165,7 +6237,11 @@ pub(crate) mod tests {
 
         // Both sides APPEND a different line to the SAME existing KG file
         // (seed shipped knowledge/concepts/foo.md = "# foo\nstart\n").
-        write_local_mod(&local, "knowledge/concepts/foo.md", "# foo\nstart\nLOCAL-NODE\n");
+        write_local_mod(
+            &local,
+            "knowledge/concepts/foo.md",
+            "# foo\nstart\nLOCAL-NODE\n",
+        );
         run_git(&local, &["add", "knowledge/concepts/foo.md"]);
         run_git(&local, &["commit", "-m", "local kg append"]);
         push_upstream_change(
@@ -6223,15 +6299,26 @@ pub(crate) mod tests {
         run_git(&local, &["commit", "-m", "docs(kg): node"]);
         // Pile of UNTRACKED files (like 468 user KG nodes + scratch).
         for i in 0..20 {
-            write_local_mod(&local, &format!("knowledge/concepts/untracked_{i}.md"), "# u\n");
+            write_local_mod(
+                &local,
+                &format!("knowledge/concepts/untracked_{i}.md"),
+                "# u\n",
+            );
         }
         write_local_mod(&local, "scratch_output.txt", "junk\n");
         // Upstream changes an UNRELATED tracked file.
-        push_upstream_change(&seed, &local, "vco_lib/foo.py", "def base(): pass\ndef up(): pass\n");
+        push_upstream_change(
+            &seed,
+            &local,
+            "vco_lib/foo.py",
+            "def base(): pass\ndef up(): pass\n",
+        );
 
         let base = compute_base_sha(&local, "main").await.unwrap().unwrap();
         let theirs = compute_theirs_sha(&local, "main").await.unwrap().unwrap();
-        let risk = tracked_modified_overlapping_upstream(&local, &base, &theirs).await.unwrap();
+        let risk = tracked_modified_overlapping_upstream(&local, &base, &theirs)
+            .await
+            .unwrap();
         assert!(
             risk.is_empty(),
             "untracked files + a committed KG node must carry NO pop-conflict \
@@ -6250,13 +6337,24 @@ pub(crate) mod tests {
         let seed = tmp.path().join("seed");
 
         // Upstream changes vco_lib/foo.py (it exists in the seed).
-        push_upstream_change(&seed, &local, "vco_lib/foo.py", "def base(): pass\ndef upstream(): pass\n");
+        push_upstream_change(
+            &seed,
+            &local,
+            "vco_lib/foo.py",
+            "def base(): pass\ndef upstream(): pass\n",
+        );
         // Locally leave an UNCOMMITTED (tracked) edit to the SAME file.
-        write_local_mod(&local, "vco_lib/foo.py", "def base(): pass\ndef local_wip(): pass\n");
+        write_local_mod(
+            &local,
+            "vco_lib/foo.py",
+            "def base(): pass\ndef local_wip(): pass\n",
+        );
 
         let base = compute_base_sha(&local, "main").await.unwrap().unwrap();
         let theirs = compute_theirs_sha(&local, "main").await.unwrap().unwrap();
-        let risk = tracked_modified_overlapping_upstream(&local, &base, &theirs).await.unwrap();
+        let risk = tracked_modified_overlapping_upstream(&local, &base, &theirs)
+            .await
+            .unwrap();
         assert!(
             risk.iter().any(|p| p == "vco_lib/foo.py"),
             "a tracked file edited locally AND changed upstream MUST be flagged \
@@ -6274,13 +6372,20 @@ pub(crate) mod tests {
         let seed = tmp.path().join("seed");
 
         // Upstream changes ONE file.
-        push_upstream_change(&seed, &local, "vco_lib/foo.py", "def base(): pass\ndef up(): pass\n");
+        push_upstream_change(
+            &seed,
+            &local,
+            "vco_lib/foo.py",
+            "def base(): pass\ndef up(): pass\n",
+        );
         // Locally edit a DIFFERENT tracked file (CLAUDE.md exists in seed).
         write_local_mod(&local, "CLAUDE.md", "# base\nLine A\nLine B\nlocal edit\n");
 
         let base = compute_base_sha(&local, "main").await.unwrap().unwrap();
         let theirs = compute_theirs_sha(&local, "main").await.unwrap().unwrap();
-        let risk = tracked_modified_overlapping_upstream(&local, &base, &theirs).await.unwrap();
+        let risk = tracked_modified_overlapping_upstream(&local, &base, &theirs)
+            .await
+            .unwrap();
         assert!(
             risk.is_empty(),
             "a tracked file edited locally but NOT changed upstream is safe \
@@ -6300,14 +6405,25 @@ pub(crate) mod tests {
         let (tmp, _remote, local) = init_repo_pair();
         let seed = tmp.path().join("seed");
 
-        push_upstream_change(&seed, &local, "vco_lib/foo.py", "def base(): pass\ndef up(): pass\n");
+        push_upstream_change(
+            &seed,
+            &local,
+            "vco_lib/foo.py",
+            "def base(): pass\ndef up(): pass\n",
+        );
         // Edit vco_lib/foo.py locally and STAGE it (git add) without committing.
-        write_local_mod(&local, "vco_lib/foo.py", "def base(): pass\ndef staged_wip(): pass\n");
+        write_local_mod(
+            &local,
+            "vco_lib/foo.py",
+            "def base(): pass\ndef staged_wip(): pass\n",
+        );
         run_git(&local, &["add", "vco_lib/foo.py"]);
 
         let base = compute_base_sha(&local, "main").await.unwrap().unwrap();
         let theirs = compute_theirs_sha(&local, "main").await.unwrap().unwrap();
-        let risk = tracked_modified_overlapping_upstream(&local, &base, &theirs).await.unwrap();
+        let risk = tracked_modified_overlapping_upstream(&local, &base, &theirs)
+            .await
+            .unwrap();
         assert!(
             risk.iter().any(|p| p == "vco_lib/foo.py"),
             "a STAGED-only tracked file changed upstream must be flagged (it \
@@ -6357,7 +6473,9 @@ pub(crate) mod tests {
 
         let base = compute_base_sha(&local, "main").await.unwrap().unwrap();
         let theirs = compute_theirs_sha(&local, "main").await.unwrap().unwrap();
-        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main").await.unwrap();
+        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main")
+            .await
+            .unwrap();
 
         let gitignore = outcomes
             .iter()
@@ -6424,7 +6542,9 @@ pub(crate) mod tests {
 
         let base = compute_base_sha(&local, "main").await.unwrap().unwrap();
         let theirs = compute_theirs_sha(&local, "main").await.unwrap().unwrap();
-        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main").await.unwrap();
+        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main")
+            .await
+            .unwrap();
 
         let gitignore = outcomes
             .iter()
@@ -6476,11 +6596,15 @@ pub(crate) mod tests {
     fn is_pull_conflict_detects_merge_and_rebase_conflicts() {
         // git 2.34+ samples — these land on STDOUT, which is exactly why the
         // callers must feed combined stdout+stderr.
-        assert!(is_pull_conflict("CONFLICT (content): Merge conflict in .gitignore"));
+        assert!(is_pull_conflict(
+            "CONFLICT (content): Merge conflict in .gitignore"
+        ));
         assert!(is_pull_conflict(
             "Automatic merge failed; fix conflicts and then commit the result."
         ));
-        assert!(is_pull_conflict("error: could not apply abc123... Update README"));
+        assert!(is_pull_conflict(
+            "error: could not apply abc123... Update README"
+        ));
         assert!(is_pull_conflict(
             "Resolve all conflicts manually, mark them as resolved with"
         ));
@@ -6491,14 +6615,18 @@ pub(crate) mod tests {
         assert!(is_pull_conflict(
             "error: Your local changes to the following files would be overwritten by merge:\n\t.gitignore\nPlease commit your changes or stash them before you merge."
         ));
-        assert!(is_pull_conflict("error: cannot rebase: You have unstaged changes."));
+        assert!(is_pull_conflict(
+            "error: cannot rebase: You have unstaged changes."
+        ));
         assert!(is_pull_conflict(
             "error: cannot pull with rebase: You have unstaged changes."
         ));
         assert!(is_pull_conflict(
             "error: Cannot merge with local modifications; please commit or stash them."
         ));
-        assert!(is_pull_conflict("Applying autostash resulted in conflicts."));
+        assert!(is_pull_conflict(
+            "Applying autostash resulted in conflicts."
+        ));
         assert!(is_pull_conflict(
             "error: could not apply autostash, the stash entry is kept"
         ));
@@ -6570,7 +6698,9 @@ pub(crate) mod tests {
         ));
         // NIT-6: `git status` wording is NOT a refusal — a hook echoing status
         // into the pull output must not trip the classifier.
-        assert!(!is_merge_in_progress_refusal("rebase in progress; onto 1234abc"));
+        assert!(!is_merge_in_progress_refusal(
+            "rebase in progress; onto 1234abc"
+        ));
         assert!(!is_merge_in_progress_refusal(
             "interactive rebase in progress; onto 1234abc\nLast command done (1 command done):"
         ));
@@ -6602,7 +6732,9 @@ pub(crate) mod tests {
             "fatal: There is no merge in progress (MERGE_HEAD missing)."
         ));
         assert!(!is_merge_in_progress_refusal("fatal: not a git repository"));
-        assert!(!is_merge_in_progress_refusal("Could not resolve host: github.com"));
+        assert!(!is_merge_in_progress_refusal(
+            "Could not resolve host: github.com"
+        ));
         assert!(!is_merge_in_progress_refusal("Already up to date."));
         assert!(!is_merge_in_progress_refusal(""));
     }
@@ -6716,11 +6848,25 @@ pub(crate) mod tests {
         );
         assert_eq!(
             PullPlan::RealMerge.pull_args(remote, branch),
-            vec!["pull", "--no-rebase", "--no-edit", "--autostash", "vco_upstream", "main"],
+            vec![
+                "pull",
+                "--no-rebase",
+                "--no-edit",
+                "--autostash",
+                "vco_upstream",
+                "main"
+            ],
         );
         assert_eq!(
             PullPlan::RebaseAutostash.pull_args(remote, branch),
-            vec!["pull", "--rebase", "--autostash", "--no-edit", "vco_upstream", "main"],
+            vec![
+                "pull",
+                "--rebase",
+                "--autostash",
+                "--no-edit",
+                "vco_upstream",
+                "main"
+            ],
         );
     }
 
@@ -6807,7 +6953,12 @@ pub(crate) mod tests {
         let seed = _tmp.path().join("seed");
 
         // Upstream rewrites CLAUDE.md line.
-        push_upstream_change(&seed, &local, "CLAUDE.md", "# base\nUPSTREAM EDIT\nLine B\n");
+        push_upstream_change(
+            &seed,
+            &local,
+            "CLAUDE.md",
+            "# base\nUPSTREAM EDIT\nLine B\n",
+        );
         // Local COMMITS a conflicting edit to the SAME line (clean tree, but
         // committed divergence that merge-tree will flag as conflicting).
         commit_local_change(&local, "CLAUDE.md", "# base\nLOCAL EDIT\nLine B\n");
@@ -6905,7 +7056,12 @@ pub(crate) mod tests {
         let seed = _tmp.path().join("seed");
 
         // Upstream edits the FIRST line of CLAUDE.md (base is "# base\nLine A\nLine B\n").
-        push_upstream_change(&seed, &local, "CLAUDE.md", "# base UPSTREAM\nLine A\nLine B\n");
+        push_upstream_change(
+            &seed,
+            &local,
+            "CLAUDE.md",
+            "# base UPSTREAM\nLine A\nLine B\n",
+        );
         // Local edits a DIFFERENT, non-overlapping line (Line B) — uncommitted.
         // Same file → tracked-modified ∩ upstream-changed → NON-EMPTY risk set,
         // but the 3-way POP folds cleanly (disjoint regions).
@@ -6930,7 +7086,12 @@ pub(crate) mod tests {
         let seed = _tmp.path().join("seed");
 
         // Upstream rewrites Line A.
-        push_upstream_change(&seed, &local, "CLAUDE.md", "# base\nLine A UPSTREAM\nLine B\n");
+        push_upstream_change(
+            &seed,
+            &local,
+            "CLAUDE.md",
+            "# base\nLine A UPSTREAM\nLine B\n",
+        );
         // Local rewrites the SAME line differently (uncommitted) → real POP conflict.
         write_local_mod(&local, "CLAUDE.md", "# base\nLine A LOCAL\nLine B\n");
 
@@ -6965,7 +7126,10 @@ pub(crate) mod tests {
 
         // Run F1 exactly as both update surfaces do, BEFORE the plan.
         let restored = auto_restore_byte_identical_tracked_mods(&local, "main").await;
-        assert_eq!(restored, 1, "F1 must restore the byte-identical tracked mod");
+        assert_eq!(
+            restored, 1,
+            "F1 must restore the byte-identical tracked mod"
+        );
 
         let plan = resolve_divergence_pull_plan(&local, "main", false, false).await;
         assert_eq!(
@@ -6987,7 +7151,12 @@ pub(crate) mod tests {
         let seed = _tmp.path().join("seed");
 
         // Upstream advances an unrelated tracked file (non-FF for local).
-        push_upstream_change(&seed, &local, "vco_lib/foo.py", "def base(): pass\ndef up(): pass\n");
+        push_upstream_change(
+            &seed,
+            &local,
+            "vco_lib/foo.py",
+            "def base(): pass\ndef up(): pass\n",
+        );
         // Local COMMITS a brand-new KG node upstream never touched (clean tree).
         commit_local_change(&local, "knowledge/concepts/kguser.md", "# kg\nnode\n");
         refetch_upstream(&local);
@@ -7019,7 +7188,11 @@ pub(crate) mod tests {
         run_git(&local, &["fetch", "vco_upstream"]);
         // Local MODIFIES the same file (uncommitted) → tracked-modified ∩
         // upstream-changed (delete counts as a change) → risk set.
-        write_local_mod(&local, "vco_lib/foo.py", "def base(): pass\ndef local_wip(): pass\n");
+        write_local_mod(
+            &local,
+            "vco_lib/foo.py",
+            "def base(): pass\ndef local_wip(): pass\n",
+        );
 
         let plan = resolve_divergence_pull_plan(&local, "main", false, false).await;
         assert_eq!(
@@ -7101,8 +7274,7 @@ pub(crate) mod tests {
         let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let code_only = crate::commands::update_run::tests::code_only;
         let pipeline_src = code_only(
-            &std::fs::read_to_string(manifest_dir.join("src/commands/update_pipeline.rs"))
-                .unwrap(),
+            &std::fs::read_to_string(manifest_dir.join("src/commands/update_pipeline.rs")).unwrap(),
         );
         let installer_src = code_only(
             &std::fs::read_to_string(manifest_dir.join("src/commands/installer.rs")).unwrap(),
@@ -7190,9 +7362,11 @@ pub(crate) mod tests {
         assert!(is_dist_binary_excluded("launcher/dist/vct-launcher"));
         assert!(is_dist_binary_excluded("launcher/dist/nested/vct-hub"));
         assert!(is_dist_binary_excluded("launcher\\dist\\vct-updater")); // Windows sep
-        // NOT excluded — tight scope (not a broad *bin* / *.wasm glob).
+                                                                         // NOT excluded — tight scope (not a broad *bin* / *.wasm glob).
         assert!(!is_dist_binary_excluded("assets/blob.bin"));
-        assert!(!is_dist_binary_excluded("launcher/src-tauri/target/release/x"));
+        assert!(!is_dist_binary_excluded(
+            "launcher/src-tauri/target/release/x"
+        ));
         assert!(!is_dist_binary_excluded("dist/foo")); // top-level dist, not launcher/dist
         assert!(!is_dist_binary_excluded("CLAUDE.md"));
     }
@@ -7270,10 +7444,17 @@ pub(crate) mod tests {
             },
         );
         let body = std::fs::read_to_string(&target).expect("read");
-        assert!(body.contains("## schema_drift_rebuild_required (warning)"), "{body}");
+        assert!(
+            body.contains("## schema_drift_rebuild_required (warning)"),
+            "{body}"
+        );
         assert!(body.contains("keep me"), "{body}");
         assert!(!body.contains("OLD diverged entry"), "{body}");
-        assert_eq!(body.matches("## launcher_update_diverged (").count(), 1, "{body}");
+        assert_eq!(
+            body.matches("## launcher_update_diverged (").count(),
+            1,
+            "{body}"
+        );
         assert!(body.contains("aaaa111"), "{body}");
     }
 
@@ -7303,7 +7484,10 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         );
         assert!(merged.contains("severity_max: warning\n"), "{merged}");
         assert!(merged.contains("## old_cid (info)\n\nold body"), "{merged}");
-        assert!(merged.contains("## new_cid (warning)\n\nnew body"), "{merged}");
+        assert!(
+            merged.contains("## new_cid (warning)\n\nnew body"),
+            "{merged}"
+        );
         // Untouched frontmatter lines survive byte-for-byte.
         assert!(merged.contains("generated_at: t0\n"), "{merged}");
 
@@ -7349,8 +7533,7 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         let folder = install.clone();
         let (ready_tx, ready_rx) = mpsc::channel::<()>();
         let holder = std::thread::spawn(move || {
-            let guard =
-                vct_launcher_core::services::deferral_lock::lock_folder(&folder);
+            let guard = vct_launcher_core::services::deferral_lock::lock_folder(&folder);
             ready_tx.send(()).expect("signal ready");
             std::thread::sleep(HOLD);
             drop(guard);
@@ -7497,7 +7680,10 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         );
         assert!(body.contains("deadbeef"), "local sha must appear");
         assert!(body.contains("cafef00d"), "remote sha must appear");
-        assert!(body.contains("python install.py --update"), "CLI recovery present");
+        assert!(
+            body.contains("python install.py --update"),
+            "CLI recovery present"
+        );
     }
 
     // ═════════════════════════════════════════════════════════════════════
@@ -7528,14 +7714,20 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         .unwrap();
         std::fs::create_dir_all(seed_root.join("launcher").join("src-tauri")).unwrap();
         std::fs::write(
-            seed_root.join("launcher").join("src-tauri").join("Cargo.lock"),
+            seed_root
+                .join("launcher")
+                .join("src-tauri")
+                .join("Cargo.lock"),
             "# generated\n[[package]]\nname = \"vct\"\nversion = \"0.0.1\"\n",
         )
         .unwrap();
-        std::fs::create_dir_all(seed_root.join("launcher").join("dist").join("linux-x64"))
-            .unwrap();
+        std::fs::create_dir_all(seed_root.join("launcher").join("dist").join("linux-x64")).unwrap();
         std::fs::write(
-            seed_root.join("launcher").join("dist").join("linux-x64").join("vct-hub"),
+            seed_root
+                .join("launcher")
+                .join("dist")
+                .join("linux-x64")
+                .join("vct-hub"),
             "BASE-BINARY-BYTES\n",
         )
         .unwrap();
@@ -7581,7 +7773,8 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         let (base, theirs) = base_theirs(&local).await;
         let d = classify_generated_divergence(&local, &base, &theirs).await;
         assert!(
-            d.committed.contains(&"launcher/package-lock.json".to_string()),
+            d.committed
+                .contains(&"launcher/package-lock.json".to_string()),
             "committed set must contain the diverged lockfile; got {:?}",
             d.committed
         );
@@ -7603,12 +7796,17 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
             "{\n  \"upstream\": true\n}\n",
         );
         // Local, UNCOMMITTED regeneration of the same file.
-        write_local_mod(&local, "launcher/package-lock.json", "{\n  \"local_wip\": true\n}\n");
+        write_local_mod(
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"local_wip\": true\n}\n",
+        );
 
         let (base, theirs) = base_theirs(&local).await;
         let d = classify_generated_divergence(&local, &base, &theirs).await;
         assert!(
-            d.worktree.contains(&"launcher/package-lock.json".to_string()),
+            d.worktree
+                .contains(&"launcher/package-lock.json".to_string()),
             "worktree set must contain the uncommitted lockfile mod; got {:?}",
             d.worktree
         );
@@ -7700,10 +7898,19 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
             is_generated_release_controlled("launcher\\package-lock.json", &gs),
             "backslash lockfile must match"
         );
-        assert!(is_generated_release_controlled("launcher/package.json", &gs));
-        assert!(is_generated_release_controlled("launcher/src-tauri/Cargo.lock", &gs));
+        assert!(is_generated_release_controlled(
+            "launcher/package.json",
+            &gs
+        ));
+        assert!(is_generated_release_controlled(
+            "launcher/src-tauri/Cargo.lock",
+            &gs
+        ));
         // dist glob, both separators + nested.
-        assert!(is_generated_release_controlled("launcher/dist/linux-x64/vct-hub", &gs));
+        assert!(is_generated_release_controlled(
+            "launcher/dist/linux-x64/vct-hub",
+            &gs
+        ));
         assert!(is_generated_release_controlled(
             "launcher\\dist\\windows-x64\\vct-hub.exe",
             &gs
@@ -7822,9 +8029,14 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         };
 
         let outcome = resolve_generated_files_to_upstream(&local, "main").await;
-        assert!(outcome.reconcile_committed, "a synthetic commit must have been created");
         assert!(
-            outcome.took_upstream.contains(&"launcher/package-lock.json".to_string()),
+            outcome.reconcile_committed,
+            "a synthetic commit must have been created"
+        );
+        assert!(
+            outcome
+                .took_upstream
+                .contains(&"launcher/package-lock.json".to_string()),
             "the lockfile must be in took_upstream; got {:?}",
             outcome.took_upstream
         );
@@ -7867,9 +8079,18 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         seed_generated_files(&seed, &local);
 
         // Upstream advances the lockfile (FF-able for local: no local commits).
-        push_upstream_change(&seed, &local, "launcher/package-lock.json", "{\n  \"up\": true\n}\n");
+        push_upstream_change(
+            &seed,
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"up\": true\n}\n",
+        );
         // Local UNCOMMITTED regeneration of the same file.
-        write_local_mod(&local, "launcher/package-lock.json", "{\n  \"wip\": true\n}\n");
+        write_local_mod(
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"wip\": true\n}\n",
+        );
 
         let head_before = {
             let out = StdCommand::new("git")
@@ -7881,9 +8102,14 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         };
 
         let outcome = resolve_generated_files_to_upstream(&local, "main").await;
-        assert!(!outcome.reconcile_committed, "no commit must be created for worktree-only");
         assert!(
-            outcome.restored_worktree.contains(&"launcher/package-lock.json".to_string()),
+            !outcome.reconcile_committed,
+            "no commit must be created for worktree-only"
+        );
+        assert!(
+            outcome
+                .restored_worktree
+                .contains(&"launcher/package-lock.json".to_string()),
             "the lockfile must be restored; got {:?}",
             outcome.restored_worktree
         );
@@ -7950,13 +8176,16 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         );
         // Local UNCOMMITTED HAND edit to package.json (a deliberate local pin —
         // NOT a regeneration).
-        let hand_edit = "{\n  \"name\": \"vct\",\n  \"version\": \"0.0.1\",\n  \"myPin\": true\n}\n";
+        let hand_edit =
+            "{\n  \"name\": \"vct\",\n  \"version\": \"0.0.1\",\n  \"myPin\": true\n}\n";
         write_local_mod(&local, "launcher/package.json", hand_edit);
 
         let theirs = compute_theirs_sha(&local, "main").await.unwrap().unwrap();
         let outcome = resolve_generated_files_to_upstream(&local, "main").await;
         assert!(
-            outcome.restored_worktree.contains(&"launcher/package.json".to_string()),
+            outcome
+                .restored_worktree
+                .contains(&"launcher/package.json".to_string()),
             "package.json must be restored to HEAD; got {:?}",
             outcome.restored_worktree
         );
@@ -8005,15 +8234,31 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         let seed = _tmp.path().join("seed");
         seed_generated_files(&seed, &local);
 
-        push_upstream_change(&seed, &local, "launcher/package-lock.json", "{\n  \"up\": true\n}\n");
+        push_upstream_change(
+            &seed,
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"up\": true\n}\n",
+        );
         // Fork COMMITS a bump...
-        commit_local_change(&local, "launcher/package-lock.json", "{\n  \"forkcommit\": true\n}\n");
+        commit_local_change(
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"forkcommit\": true\n}\n",
+        );
         // ...AND has an additional UNCOMMITTED mod on the same path.
-        write_local_mod(&local, "launcher/package-lock.json", "{\n  \"forkwip\": true\n}\n");
+        write_local_mod(
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"forkwip\": true\n}\n",
+        );
         refetch_upstream(&local);
 
         let outcome = resolve_generated_files_to_upstream(&local, "main").await;
-        assert!(outcome.reconcile_committed, "the committed divergence must reconcile-commit");
+        assert!(
+            outcome.reconcile_committed,
+            "the committed divergence must reconcile-commit"
+        );
 
         let theirs = compute_theirs_sha(&local, "main").await.unwrap().unwrap();
         let theirs_blob = blob_at(&local, &theirs, "launcher/package-lock.json");
@@ -8024,8 +8269,7 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
             "HEAD blob must equal theirs"
         );
         // Working tree == theirs (checkout <theirs> updated both index+worktree).
-        let on_disk =
-            std::fs::read_to_string(local.join("launcher/package-lock.json")).unwrap();
+        let on_disk = std::fs::read_to_string(local.join("launcher/package-lock.json")).unwrap();
         assert_eq!(on_disk, theirs_blob, "working tree must equal theirs");
         // Index == theirs (nothing staged that differs → clean tree).
         let status = StdCommand::new("git")
@@ -8082,7 +8326,10 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
                 .unwrap();
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
-        assert_eq!(head_before, head_after, "HEAD must not move for a source-only divergence");
+        assert_eq!(
+            head_before, head_after,
+            "HEAD must not move for a source-only divergence"
+        );
     }
 
     /// Seed both lockfiles diverged (committed) between upstream and fork.
@@ -8090,7 +8337,11 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
     fn seed_two_committed_lockfile_divergence(seed: &Path, local: &Path) {
         seed_generated_files(seed, local);
         // Upstream changes BOTH package-lock.json and Cargo.lock.
-        std::fs::write(seed.join("launcher/package-lock.json"), "{\n  \"up\": true\n}\n").unwrap();
+        std::fs::write(
+            seed.join("launcher/package-lock.json"),
+            "{\n  \"up\": true\n}\n",
+        )
+        .unwrap();
         std::fs::write(
             seed.join("launcher/src-tauri/Cargo.lock"),
             "# up\n[[package]]\nname = \"vct\"\nversion = \"9.9.9\"\n",
@@ -8102,7 +8353,11 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         run_git(local, &["fetch", "vco_upstream"]);
 
         // Fork commits divergent bumps to BOTH.
-        write_local_mod(local, "launcher/package-lock.json", "{\n  \"fork\": true\n}\n");
+        write_local_mod(
+            local,
+            "launcher/package-lock.json",
+            "{\n  \"fork\": true\n}\n",
+        );
         write_local_mod(
             local,
             "launcher/src-tauri/Cargo.lock",
@@ -8145,7 +8400,9 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
             "the writable path must still reconcile-commit despite the other failing"
         );
         assert!(
-            outcome.took_upstream.contains(&"launcher/package-lock.json".to_string()),
+            outcome
+                .took_upstream
+                .contains(&"launcher/package-lock.json".to_string()),
             "package-lock.json (writable parent) must reconcile; got {:?}",
             outcome.took_upstream
         );
@@ -8178,7 +8435,12 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         let seed = _tmp.path().join("seed");
         seed_generated_files(&seed, &local);
 
-        push_upstream_change(&seed, &local, "launcher/package-lock.json", "{\n  \"up\": true\n}\n");
+        push_upstream_change(
+            &seed,
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"up\": true\n}\n",
+        );
         let fork_lock = "{\n  \"fork\": true\n}\n";
         commit_local_change(&local, "launcher/package-lock.json", fork_lock);
         refetch_upstream(&local);
@@ -8211,7 +8473,8 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
 
         // Now the commit "fails" — invoke the revert seam directly.
         let reverted =
-            revert_taken_checkouts_to_head(&local, &["launcher/package-lock.json".to_string()]).await;
+            revert_taken_checkouts_to_head(&local, &["launcher/package-lock.json".to_string()])
+                .await;
         assert_eq!(
             reverted,
             vec!["launcher/package-lock.json".to_string()],
@@ -8244,7 +8507,10 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
                 .unwrap();
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
-        assert_eq!(head_before, head_after, "the revert must not create a commit");
+        assert_eq!(
+            head_before, head_after,
+            "the revert must not create a commit"
+        );
     }
 
     /// (13) commit identity works WITHOUT any user.name/user.email git config
@@ -8256,8 +8522,17 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         let seed = _tmp.path().join("seed");
         seed_generated_files(&seed, &local);
 
-        push_upstream_change(&seed, &local, "launcher/package-lock.json", "{\n  \"up\": true\n}\n");
-        commit_local_change(&local, "launcher/package-lock.json", "{\n  \"fork\": true\n}\n");
+        push_upstream_change(
+            &seed,
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"up\": true\n}\n",
+        );
+        commit_local_change(
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"fork\": true\n}\n",
+        );
         refetch_upstream(&local);
 
         // Strip the repo-local identity so ONLY the `-c` flags supply it.
@@ -8297,8 +8572,17 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         seed_generated_files(&seed, &local);
 
         // Upstream + fork diverge on the lockfile (the take-upstream class).
-        push_upstream_change(&seed, &local, "launcher/package-lock.json", "{\n  \"up\": true\n}\n");
-        commit_local_change(&local, "launcher/package-lock.json", "{\n  \"fork\": true\n}\n");
+        push_upstream_change(
+            &seed,
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"up\": true\n}\n",
+        );
+        commit_local_change(
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"fork\": true\n}\n",
+        );
         refetch_upstream(&local);
 
         // The user STAGES an unrelated, non-allowlisted change BEFORE the
@@ -8307,7 +8591,10 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         run_git(&local, &["add", "vco_lib/foo.py"]);
 
         let outcome = resolve_generated_files_to_upstream(&local, "main").await;
-        assert!(outcome.reconcile_committed, "the lockfile divergence must reconcile-commit");
+        assert!(
+            outcome.reconcile_committed,
+            "the lockfile divergence must reconcile-commit"
+        );
 
         // (a) the reconcile commit must NOT include the unrelated file.
         let files_in_commit = {
@@ -8354,8 +8641,17 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         let seed = _tmp.path().join("seed");
         seed_generated_files(&seed, &local);
 
-        push_upstream_change(&seed, &local, "launcher/package-lock.json", "{\n  \"up\": true\n}\n");
-        commit_local_change(&local, "launcher/package-lock.json", "{\n  \"fork\": true\n}\n");
+        push_upstream_change(
+            &seed,
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"up\": true\n}\n",
+        );
+        commit_local_change(
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"fork\": true\n}\n",
+        );
         refetch_upstream(&local);
 
         // First reconcile takes upstream + commits.
@@ -8432,14 +8728,27 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         // A committed lockfile divergence exists (the class the reconcile WOULD
         // otherwise take) — proving the bail is about the merge state, not an
         // empty classification.
-        push_upstream_change(&seed, &local, "launcher/package-lock.json", "{\n  \"up\": true\n}\n");
-        commit_local_change(&local, "launcher/package-lock.json", "{\n  \"fork\": true\n}\n");
+        push_upstream_change(
+            &seed,
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"up\": true\n}\n",
+        );
+        commit_local_change(
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"fork\": true\n}\n",
+        );
         refetch_upstream(&local);
 
         // Simulate a leftover in-progress merge by writing a MERGE_HEAD sentinel
         // (the only thing the bail probe checks). Point it at the fetched tip.
         let their_sha = compute_theirs_sha(&local, "main").await.unwrap().unwrap();
-        std::fs::write(local.join(".git").join("MERGE_HEAD"), format!("{}\n", their_sha)).unwrap();
+        std::fs::write(
+            local.join(".git").join("MERGE_HEAD"),
+            format!("{}\n", their_sha),
+        )
+        .unwrap();
 
         let head_before = {
             let out = StdCommand::new("git")
@@ -8536,12 +8845,19 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
 
         // Run the reconcile (incident shape: no A0 commit).
         let outcome = resolve_generated_files_to_upstream(&local, "main").await;
-        assert!(outcome.reconcile_committed, "reconcile must commit for the incident shape");
+        assert!(
+            outcome.reconcile_committed,
+            "reconcile must commit for the incident shape"
+        );
 
         // Plan now flips to RealMerge.
         let plan =
             resolve_divergence_pull_plan(&local, "main", false, outcome.reconcile_committed).await;
-        assert_eq!(plan, PullPlan::RealMerge, "after reconcile the plan must RealMerge");
+        assert_eq!(
+            plan,
+            PullPlan::RealMerge,
+            "after reconcile the plan must RealMerge"
+        );
 
         // Execute the pull_args → exit 0.
         let args = plan.pull_args(crate::commands::self_update::VCO_UPSTREAM_REMOTE, "main");
@@ -8558,8 +8874,7 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         );
 
         // lockfile now == upstream's shipped copy (carries the immutable pin).
-        let on_disk =
-            std::fs::read_to_string(local.join("launcher/package-lock.json")).unwrap();
+        let on_disk = std::fs::read_to_string(local.join("launcher/package-lock.json")).unwrap();
         assert!(
             on_disk.contains("immutable") && on_disk.contains("4.3.9"),
             "the merged lockfile must be upstream's (security pin present); got {on_disk}"
@@ -8572,7 +8887,10 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
             .current_dir(&local)
             .status()
             .unwrap();
-        assert!(anc.success(), "the fork's original commit must remain an ancestor of HEAD");
+        assert!(
+            anc.success(),
+            "the fork's original commit must remain an ancestor of HEAD"
+        );
     }
 
     /// (16) A0 commit + generated reconcile commit → plan ≠ RebaseAutostash; a
@@ -8612,19 +8930,29 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         // to the SAME KG node (keeps line 1 + "start", appends a new tail line)
         // — the disjoint-region case A0 folds cleanly (upstream touched line 1,
         // fork touched the tail; git 3-way merges both).
-        write_local_mod(&local, "launcher/package-lock.json", "{\n  \"fork\": true\n}\n");
+        write_local_mod(
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"fork\": true\n}\n",
+        );
         write_local_mod(
             &local,
             "knowledge/concepts/foo.md",
             "# foo\nstart\nFORK APPEND\n",
         );
         run_git(&local, &["add", "."]);
-        run_git(&local, &["commit", "-m", "fork: lockfile bump + A0-style kg edit"]);
+        run_git(
+            &local,
+            &["commit", "-m", "fork: lockfile bump + A0-style kg edit"],
+        );
         refetch_upstream(&local);
 
         // Reconcile the generated lockfile (creates the take-upstream commit).
         let outcome = resolve_generated_files_to_upstream(&local, "main").await;
-        assert!(outcome.reconcile_committed, "the generated reconcile must commit");
+        assert!(
+            outcome.reconcile_committed,
+            "the generated reconcile must commit"
+        );
 
         // pre_merge_committed=true (A0 committed) + reconcile_committed=true →
         // must NOT short-circuit to RebaseAutostash; the end-trees are clean
@@ -8669,22 +8997,39 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
 
         // Upstream: new lockfile + a same-line CLAUDE.md rewrite (a real source
         // conflict against the fork).
-        std::fs::write(seed.join("launcher/package-lock.json"), "{\n  \"up\": true\n}\n").unwrap();
+        std::fs::write(
+            seed.join("launcher/package-lock.json"),
+            "{\n  \"up\": true\n}\n",
+        )
+        .unwrap();
         std::fs::write(seed.join("CLAUDE.md"), "# base\nUPSTREAM LINE\nLine B\n").unwrap();
         run_git(&seed, &["add", "."]);
-        run_git(&seed, &["commit", "-m", "upstream: lockfile + conflicting source"]);
+        run_git(
+            &seed,
+            &["commit", "-m", "upstream: lockfile + conflicting source"],
+        );
         run_git(&seed, &["push", "origin", "main"]);
         run_git(&local, &["fetch", "vco_upstream"]);
 
         // Fork COMMITS: a lockfile bump AND a conflicting same-line CLAUDE.md edit.
-        write_local_mod(&local, "launcher/package-lock.json", "{\n  \"fork\": true\n}\n");
+        write_local_mod(
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"fork\": true\n}\n",
+        );
         write_local_mod(&local, "CLAUDE.md", "# base\nFORK LINE\nLine B\n");
         run_git(&local, &["add", "."]);
-        run_git(&local, &["commit", "-m", "fork: lockfile + conflicting source"]);
+        run_git(
+            &local,
+            &["commit", "-m", "fork: lockfile + conflicting source"],
+        );
         refetch_upstream(&local);
 
         let outcome = resolve_generated_files_to_upstream(&local, "main").await;
-        assert!(outcome.reconcile_committed, "the lockfile must reconcile-commit");
+        assert!(
+            outcome.reconcile_committed,
+            "the lockfile must reconcile-commit"
+        );
 
         // Even after reconciling the lockfile, the source conflict keeps FfOnly.
         let plan =
@@ -8758,10 +9103,21 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
 
         // Upstream ships a NEW lockfile (the take-upstream class) AND rewrites
         // the FIRST line of CLAUDE.md — the exact incident's top-region churn.
-        std::fs::write(seed.join("launcher/package-lock.json"), "{\n  \"up\": true\n}\n").unwrap();
-        std::fs::write(seed.join("CLAUDE.md"), "# UPSTREAM HEADER\nLine A\nLine B\n").unwrap();
+        std::fs::write(
+            seed.join("launcher/package-lock.json"),
+            "{\n  \"up\": true\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            seed.join("CLAUDE.md"),
+            "# UPSTREAM HEADER\nLine A\nLine B\n",
+        )
+        .unwrap();
         run_git(&seed, &["add", "."]);
-        run_git(&seed, &["commit", "-m", "upstream: lockfile + CLAUDE.md header"]);
+        run_git(
+            &seed,
+            &["commit", "-m", "upstream: lockfile + CLAUDE.md header"],
+        );
         run_git(&seed, &["push", "origin", "main"]);
         run_git(&local, &["fetch", "vco_upstream"]);
 
@@ -8770,18 +9126,29 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         // hazard: if the reconcile emitted a deferral pre-pull it would inject a
         // reminder block into CLAUDE.md, making the otherwise-clean CLAUDE.md
         // tracked-modified and contaminating the pop-conflict-risk set.
-        commit_local_change(&local, "launcher/package-lock.json", "{\n  \"fork\": true\n}\n");
+        commit_local_change(
+            &local,
+            "launcher/package-lock.json",
+            "{\n  \"fork\": true\n}\n",
+        );
         refetch_upstream(&local);
 
         // Baseline: WITHOUT the reconcile the committed lockfile divergence is
         // FfOnly (today's modal).
         let baseline = resolve_divergence_pull_plan(&local, "main", false, false).await;
-        assert_eq!(baseline, PullPlan::FfOnly, "baseline must be FfOnly (the modal)");
+        assert_eq!(
+            baseline,
+            PullPlan::FfOnly,
+            "baseline must be FfOnly (the modal)"
+        );
 
         // Run the reconcile. It must NOT dirty CLAUDE.md (the emit is deferred to
         // the call-site).
         let outcome = resolve_generated_files_to_upstream(&local, "main").await;
-        assert!(outcome.reconcile_committed, "the lockfile must reconcile-commit");
+        assert!(
+            outcome.reconcile_committed,
+            "the lockfile must reconcile-commit"
+        );
 
         // (b) CLAUDE.md must be un-dirtied by the reconcile fn — no self-inflicted
         // pop-conflict-risk contribution.
@@ -8791,7 +9158,9 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
             .output()
             .unwrap();
         assert!(
-            String::from_utf8_lossy(&claude_status.stdout).trim().is_empty(),
+            String::from_utf8_lossy(&claude_status.stdout)
+                .trim()
+                .is_empty(),
             "the reconcile must NOT dirty CLAUDE.md (self-inflicted modal risk); got {}",
             String::from_utf8_lossy(&claude_status.stdout)
         );
@@ -8809,7 +9178,11 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         // The real pull the plan produces must exit 0 (upstream's CLAUDE.md
         // fast-forwards onto the fork's unchanged CLAUDE.md — no conflict).
         let args = plan.pull_args(crate::commands::self_update::VCO_UPSTREAM_REMOTE, "main");
-        let pull = StdCommand::new("git").args(&args).current_dir(&local).output().unwrap();
+        let pull = StdCommand::new("git")
+            .args(&args)
+            .current_dir(&local)
+            .output()
+            .unwrap();
         assert!(
             pull.status.success(),
             "the RealMerge pull must exit 0; stdout={} stderr={}",
@@ -8840,12 +9213,24 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
             build_generated_reconcile_deferral_text(&outcome, "7b255dd1234567890");
 
         assert!(title.contains("2"), "title must count both paths: {title}");
-        assert!(title.contains("take-upstream"), "title names the bias: {title}");
+        assert!(
+            title.contains("take-upstream"),
+            "title names the bias: {title}"
+        );
         // Each path appears.
-        assert!(detected.contains("launcher/package-lock.json"), "committed path in detected");
-        assert!(detected.contains("launcher/src-tauri/Cargo.lock"), "worktree path in detected");
+        assert!(
+            detected.contains("launcher/package-lock.json"),
+            "committed path in detected"
+        );
+        assert!(
+            detected.contains("launcher/src-tauri/Cargo.lock"),
+            "worktree path in detected"
+        );
         // Action labels.
-        assert!(detected.contains("took-upstream @ 7b255dd"), "took-upstream action + short sha");
+        assert!(
+            detected.contains("took-upstream @ 7b255dd"),
+            "took-upstream action + short sha"
+        );
         assert!(
             detected.contains("dropped-local-regeneration"),
             "dropped-local-regeneration action label"
@@ -8878,7 +9263,11 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
             .and_then(|p| p.parent())
             .map(|p| p.to_path_buf())
             .expect("locate workspace root");
-        if !workspace_root.join("vco_lib").join("deferral_report.py").is_file() {
+        if !workspace_root
+            .join("vco_lib")
+            .join("deferral_report.py")
+            .is_file()
+        {
             eprintln!("skipping: vco_lib/deferral_report.py not findable from manifest dir");
             return;
         }
@@ -8913,7 +9302,11 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
             .join(".claude")
             .join("context")
             .join("UPDATE_DEFERRED.md");
-        assert!(deferred.exists(), "expected UPDATE_DEFERRED.md at {}", deferred.display());
+        assert!(
+            deferred.exists(),
+            "expected UPDATE_DEFERRED.md at {}",
+            deferred.display()
+        );
         let body = std::fs::read_to_string(&deferred).unwrap();
         assert!(
             body.contains("## generated_files_reconciled"),
@@ -8931,7 +9324,10 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
             body.contains("launcher/dist/linux-x64/vct-hub"),
             "worktree path must appear in {body}"
         );
-        assert!(body.contains("took-upstream @ 7b255dd"), "action + short sha in {body}");
+        assert!(
+            body.contains("took-upstream @ 7b255dd"),
+            "action + short sha in {body}"
+        );
     }
 
     // ───── Integration (Phase 3): end-to-end incident repro ─────
@@ -9032,7 +9428,14 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         )
         .unwrap();
         run_git(&seed, &["add", "."]);
-        run_git(&seed, &["commit", "-m", "upstream v0.2.88: lockfile + package.json + dist refresh"]);
+        run_git(
+            &seed,
+            &[
+                "commit",
+                "-m",
+                "upstream v0.2.88: lockfile + package.json + dist refresh",
+            ],
+        );
         run_git(&seed, &["push", "origin", "main"]);
         run_git(&local, &["fetch", "vco_upstream"]);
 
@@ -9053,7 +9456,14 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         )
         .unwrap();
         run_git(&local, &["add", "."]);
-        run_git(&local, &["commit", "-m", "fork: local dep bumps (mermaid/supabase/marked)"]);
+        run_git(
+            &local,
+            &[
+                "commit",
+                "-m",
+                "fork: local dep bumps (mermaid/supabase/marked)",
+            ],
+        );
         refetch_upstream(&local);
 
         // Capture the fork's ORIGINAL divergence commit (the data-safety anchor)
@@ -9202,7 +9612,10 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         // ASSERT (e): a `generated_files_reconciled` deferral entry was written
         //             naming the reconciled paths (skipped if Python absent).
         if deferral_checkable {
-            let deferred = local.join(".claude").join("context").join("UPDATE_DEFERRED.md");
+            let deferred = local
+                .join(".claude")
+                .join("context")
+                .join("UPDATE_DEFERRED.md");
             assert!(
                 deferred.exists(),
                 "the reconcile must write UPDATE_DEFERRED.md at {}",
@@ -9244,7 +9657,12 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         let seed = _tmp.path().join("seed");
 
         // Upstream + fork both change the SAME line of a protected source file.
-        push_upstream_change(&seed, &local, "vco_lib/foo.py", "def upstream(): return 1\n");
+        push_upstream_change(
+            &seed,
+            &local,
+            "vco_lib/foo.py",
+            "def upstream(): return 1\n",
+        );
         commit_local_change(&local, "vco_lib/foo.py", "def fork(): return 2\n");
         refetch_upstream(&local);
 
@@ -9311,7 +9729,10 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         // source defect — which is precisely why it must fail in `cargo test`
         // rather than at a user's update.
         let files = rendered_root_files();
-        assert!(!files.is_empty(), "the table must declare at least one entry");
+        assert!(
+            !files.is_empty(),
+            "the table must declare at least one entry"
+        );
         assert!(
             files.iter().any(|e| e.path == "CLAUDE.md"),
             "CLAUDE.md is the canonical rendered root file; table: {:?}",
@@ -9371,7 +9792,10 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
             vec!["CLAUDE.md".to_string()],
             "the rendered file must be reconciled"
         );
-        assert!(outcome.committed, "the take-upstream blob must be committed");
+        assert!(
+            outcome.committed,
+            "the take-upstream blob must be committed"
+        );
 
         // The user's rendered copy is untouched on disk...
         assert_eq!(
@@ -9435,7 +9859,10 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
             !std::fs::read_dir(&local)
                 .unwrap()
                 .filter_map(|e| e.ok())
-                .any(|e| e.file_name().to_string_lossy().starts_with("CLAUDE.md.from-upstream-")),
+                .any(|e| e
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("CLAUDE.md.from-upstream-")),
             "a rendered file must not collect .from-upstream- sidecars any more"
         );
     }
@@ -9760,10 +10187,14 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
 
         let base = compute_base_sha(&local, "main").await.unwrap().unwrap();
         let theirs = compute_theirs_sha(&local, "main").await.unwrap().unwrap();
-        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main").await.unwrap();
+        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main")
+            .await
+            .unwrap();
 
         assert!(
-            !outcomes.iter().any(|o| o.path == PathBuf::from("CLAUDE.md")),
+            !outcomes
+                .iter()
+                .any(|o| o.path == PathBuf::from("CLAUDE.md")),
             "the rendered file is handled by the reconcile, not by the 3-way leg"
         );
         let foo = outcomes
@@ -9863,24 +10294,35 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
             rendered_reconcile_declines(&tmp, &local, "# stub v2\nPointer only.\n", &rendered)
                 .await;
 
-        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main").await.unwrap();
+        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main")
+            .await
+            .unwrap();
 
         let claude = outcomes
             .iter()
             .find(|o| o.path == Path::new("CLAUDE.md"))
             .expect("a rendered conflict must be RECORDED as an outcome (F12)");
         assert!(
-            matches!(claude.kind, MergeOutcomeKind::RenderedConflictKeptLocal { .. }),
+            matches!(
+                claude.kind,
+                MergeOutcomeKind::RenderedConflictKeptLocal { .. }
+            ),
             "expected RenderedConflictKeptLocal, got {:?}",
             claude.kind
         );
-        assert!(claude.is_actionable_for_deferral(), "it must reach the deferral entry");
+        assert!(
+            claude.is_actionable_for_deferral(),
+            "it must reach the deferral entry"
+        );
         assert_eq!(
             root_entries_starting_with(&local, "CLAUDE.md.from-upstream-"),
             vec!["CLAUDE.md.from-upstream-89a5530".to_string()],
             "no fresh sidecar for the rendered file; the pre-existing one is install.py's to reap"
         );
-        assert_eq!(std::fs::read_to_string(local.join("CLAUDE.md")).unwrap(), rendered);
+        assert_eq!(
+            std::fs::read_to_string(local.join("CLAUDE.md")).unwrap(),
+            rendered
+        );
 
         let foo = outcomes
             .iter()
@@ -9924,27 +10366,48 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
             rendered_reconcile_declines(&tmp, &local, "# stub v2\nPointer only.\n", &rendered)
                 .await;
 
-        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main").await.unwrap();
-        assert_eq!(outcomes.len(), 1, "exactly the rendered file: {:?}", outcomes);
+        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main")
+            .await
+            .unwrap();
+        assert_eq!(
+            outcomes.len(),
+            1,
+            "exactly the rendered file: {:?}",
+            outcomes
+        );
         assert!(matches!(
             outcomes[0].kind,
             MergeOutcomeKind::RenderedConflictKeptLocal { .. }
         ));
-        assert_eq!(std::fs::read_to_string(local.join("CLAUDE.md")).unwrap(), rendered);
+        assert_eq!(
+            std::fs::read_to_string(local.join("CLAUDE.md")).unwrap(),
+            rendered
+        );
         assert!(root_entries_starting_with(&local, "CLAUDE.md.from-upstream-").is_empty());
 
         // (b) the audit line.
-        let actionable: Vec<&MergeOutcome> =
-            outcomes.iter().filter(|o| o.is_actionable_for_deferral()).collect();
-        assert_eq!(actionable.len(), 1, "the kept rendered copy must reach the entry");
+        let actionable: Vec<&MergeOutcome> = outcomes
+            .iter()
+            .filter(|o| o.is_actionable_for_deferral())
+            .collect();
+        assert_eq!(
+            actionable.len(),
+            1,
+            "the kept rendered copy must reach the entry"
+        );
         let (title, detected, _why, command) = build_deferral_text(&local, &actionable, "main");
         assert!(title.starts_with("1 orchestrator-root file "), "{}", title);
         assert!(
-            detected.contains("`CLAUDE.md` — conflict on a RENDERED file; your local copy was kept"),
+            detected
+                .contains("`CLAUDE.md` — conflict on a RENDERED file; your local copy was kept"),
             "detected must name the kept rendered copy: {}",
             detected
         );
-        assert!(command.contains("Rendered file(s) kept as they are: CLAUDE.md"), "{}", command);
+        assert!(
+            command.contains("Rendered file(s) kept as they are: CLAUDE.md"),
+            "{}",
+            command
+        );
         for text in [&detected, &command] {
             for token in text.split('`').skip(1).step_by(2) {
                 assert!(
@@ -9954,7 +10417,11 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
                     text
                 );
             }
-            assert!(!text.contains("mv "), "nothing to adopt, so no mv line: {}", text);
+            assert!(
+                !text.contains("mv "),
+                "nothing to adopt, so no mv line: {}",
+                text
+            );
         }
 
         // (c) the routing, executed. Nothing was staged or committed.
@@ -10005,7 +10472,9 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
         let (base, theirs) =
             rendered_reconcile_declines(&tmp, &local, "# base\nLine A2\nLine B\n", worktree).await;
 
-        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main").await.unwrap();
+        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main")
+            .await
+            .unwrap();
         let claude = outcomes
             .iter()
             .find(|o| o.path == Path::new("CLAUDE.md"))

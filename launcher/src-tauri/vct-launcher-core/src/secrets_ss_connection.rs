@@ -468,7 +468,11 @@ fn item_attributes<'a>(service: &'a str, key: &'a str) -> HashMap<&'a str, &'a s
 /// Search attributes: the subset we match on. When `omit_target` is true we
 /// drop the `target` key (the legacy default-collection fallback that finds
 /// v1-style items written without a `target` attribute).
-fn search_attributes<'a>(service: &'a str, key: &'a str, omit_target: bool) -> HashMap<&'a str, &'a str> {
+fn search_attributes<'a>(
+    service: &'a str,
+    key: &'a str,
+    omit_target: bool,
+) -> HashMap<&'a str, &'a str> {
     let mut attrs = HashMap::new();
     if !omit_target {
         attrs.insert("target", "default");
@@ -560,9 +564,8 @@ pub(crate) fn read_secret(service: &str, key: &str) -> Result<String, SsOpError>
     with_connection(|ss| {
         with_matching_item(ss, service, key, |item| {
             let bytes = item.get_secret().map_err(classify)?;
-            String::from_utf8(bytes).map_err(|_| {
-                SsOpError::Permanent("keychain value is not valid UTF-8".to_string())
-            })
+            String::from_utf8(bytes)
+                .map_err(|_| SsOpError::Permanent("keychain value is not valid UTF-8".to_string()))
         })
     })
 }
@@ -1094,11 +1097,21 @@ mod tests {
 
         // Uncontended: the shared slot is used and retains the connection.
         let v = with_slot_or_private(&slot, wait, |s| {
-            run_reusing_connection(s, &factory, false, || Ok(1u32), |c| Ok::<u32, SsOpError>(*c))
+            run_reusing_connection(
+                s,
+                &factory,
+                false,
+                || Ok(1u32),
+                |c| Ok::<u32, SsOpError>(*c),
+            )
         })
         .unwrap();
         assert_eq!(v, 1);
-        assert_eq!(*slot.lock().unwrap(), Some(1), "uncontended op keeps the shared connection");
+        assert_eq!(
+            *slot.lock().unwrap(),
+            Some(1),
+            "uncontended op keeps the shared connection"
+        );
 
         // Held by a "hung" op on another thread: the op must still complete,
         // on its own private connection, within roughly the wait bound.
@@ -1115,14 +1128,24 @@ mod tests {
             let started = std::time::Instant::now();
             let v = with_slot_or_private(slot_ref, wait, |s| {
                 assert!(s.is_none(), "the fallback slot is a fresh private one");
-                run_reusing_connection(s, &factory, false, || Ok(2u32), |c| Ok::<u32, SsOpError>(*c))
+                run_reusing_connection(
+                    s,
+                    &factory,
+                    false,
+                    || Ok(2u32),
+                    |c| Ok::<u32, SsOpError>(*c),
+                )
             })
             .unwrap();
             assert_eq!(v, 2, "the op ran on the private connection");
             assert!(started.elapsed() < std::time::Duration::from_secs(2));
             release_tx.send(()).unwrap();
         });
-        assert_eq!(*slot.lock().unwrap(), Some(1), "the held shared connection was not touched");
+        assert_eq!(
+            *slot.lock().unwrap(),
+            Some(1),
+            "the held shared connection was not touched"
+        );
         assert_eq!(factory.load(Ordering::SeqCst), 2);
     }
 
@@ -1225,7 +1248,11 @@ mod tests {
                 }
             },
         );
-        assert_eq!(out.unwrap(), 1, "the retry runs against the reconnected conn");
+        assert_eq!(
+            out.unwrap(),
+            1,
+            "the retry runs against the reconnected conn"
+        );
         assert_eq!(op_calls.get(), 2, "op is attempted twice (initial + retry)");
         assert_eq!(
             factory.load(Ordering::SeqCst),
@@ -1358,7 +1385,11 @@ mod tests {
             },
         );
         assert!(matches!(out, Err(SsOpError::Transient(_))));
-        assert_eq!(op_calls.get(), 2, "bounded at two attempts inside this layer");
+        assert_eq!(
+            op_calls.get(),
+            2,
+            "bounded at two attempts inside this layer"
+        );
         assert_eq!(
             factory.load(Ordering::SeqCst),
             2,

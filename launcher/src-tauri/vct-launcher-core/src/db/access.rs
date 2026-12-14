@@ -298,7 +298,9 @@ impl Db {
         let owner = self
             .get_project(project_id)
             .map_err(|e| format!("get_project: {}", e))?;
-        let Some(owner_row) = owner else { return Ok(false) };
+        let Some(owner_row) = owner else {
+            return Ok(false);
+        };
         if owner_row.host != crate::db::models::ProjectHost::OrchestratorRoot {
             return Ok(false);
         }
@@ -337,9 +339,7 @@ impl Db {
         // surface here. Test
         // `kg_set_access_refuses_orchestrator_root_structural_demote`
         // pins this.
-        if level != "write"
-            && self.is_orchestrator_root_structural_row(project_id, collection)?
-        {
+        if level != "write" && self.is_orchestrator_root_structural_row(project_id, collection)? {
             return Err(format!(
                 "Refusing to change access level for orchestrator-root's \
                  structural row (collection '{}', level '{}'). The \
@@ -446,9 +446,7 @@ impl Db {
         // even the system-driven INSERT OR IGNORE path can't
         // accidentally land the orchestrator-root structural row
         // at a non-'write' level on first seed.
-        if level != "write"
-            && self.is_orchestrator_root_structural_row(project_id, collection)?
-        {
+        if level != "write" && self.is_orchestrator_root_structural_row(project_id, collection)? {
             return Err(format!(
                 "Refusing to seed access level for orchestrator-root's \
                  structural row (collection '{}', level '{}'). The \
@@ -470,10 +468,7 @@ impl Db {
         Ok(n)
     }
 
-    pub fn kg_list_access(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<(String, String)>, String> {
+    pub fn kg_list_access(&self, project_id: &str) -> Result<Vec<(String, String)>, String> {
         let guard = self.lock();
         let mut stmt = guard
             .prepare(
@@ -541,7 +536,8 @@ impl Db {
             placeholders
         );
         let guard = self.lock();
-        let mut all_params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(1 + collection_names.len());
+        let mut all_params: Vec<&dyn rusqlite::ToSql> =
+            Vec::with_capacity(1 + collection_names.len());
         all_params.push(&deleted_project_id);
         for c in collection_names {
             all_params.push(c);
@@ -556,11 +552,7 @@ impl Db {
     /// row by (project_id, collection_name). Idempotent: missing rows
     /// return 0, never error. Required by `reconcile_kg_collection_access`
     /// (boot helper) and `kg_rename_access` (write-time propagation).
-    pub fn kg_delete_access(
-        &self,
-        project_id: &str,
-        collection: &str,
-    ) -> Result<usize, String> {
+    pub fn kg_delete_access(&self, project_id: &str, collection: &str) -> Result<usize, String> {
         let guard = self.lock();
         guard
             .execute(
@@ -765,9 +757,7 @@ impl Db {
         // Collect all (project_id, collection_name) pairs from the
         // access matrix.
         let mut stmt = guard
-            .prepare(
-                "SELECT project_id, collection_name FROM kg_collection_access",
-            )
+            .prepare("SELECT project_id, collection_name FROM kg_collection_access")
             .map_err(|e| format!("reconcile: prepare list: {}", e))?;
         let access_rows: Vec<(String, String)> = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
@@ -778,9 +768,7 @@ impl Db {
 
         // Collect every collection name that appears in any binding row.
         let mut stmt2 = guard
-            .prepare(
-                "SELECT DISTINCT collection_name FROM project_kg_bindings",
-            )
+            .prepare("SELECT DISTINCT collection_name FROM project_kg_bindings")
             .map_err(|e| format!("reconcile: prepare bindings: {}", e))?;
         let binding_collections: std::collections::HashSet<String> = stmt2
             .query_map([], |r| r.get::<_, String>(0))
@@ -837,8 +825,11 @@ impl Db {
         &self,
         weaviate_url: &str,
     ) -> Result<usize, String> {
-        let client = crate::services::loopback_http::client_for(weaviate_url, std::time::Duration::from_secs(5))
-            .map_err(|e| format!("reconcile_at_boot: {}", e))?;
+        let client = crate::services::loopback_http::client_for(
+            weaviate_url,
+            std::time::Duration::from_secs(5),
+        )
+        .map_err(|e| format!("reconcile_at_boot: {}", e))?;
 
         let schema_url = format!("{}/v1/schema", weaviate_url.trim_end_matches('/'));
         let resp = client
@@ -863,9 +854,7 @@ impl Db {
             .and_then(|c| c.as_array())
             .map(|arr| {
                 arr.iter()
-                    .filter_map(|c| {
-                        c.get("class").and_then(|v| v.as_str()).map(String::from)
-                    })
+                    .filter_map(|c| c.get("class").and_then(|v| v.as_str()).map(String::from))
                     .collect()
             })
             .unwrap_or_default();
@@ -1018,9 +1007,7 @@ impl Db {
     ///
     /// Returns `(updated: usize, inserted: usize)` so the caller can
     /// surface what happened.
-    pub fn sync_shared_to_primary_for_orchestrator_root(
-        &self,
-    ) -> Result<(usize, usize), String> {
+    pub fn sync_shared_to_primary_for_orchestrator_root(&self) -> Result<(usize, usize), String> {
         const ORCH_SLUG: &str = "orchestrator-root";
         let now = chrono::Utc::now().timestamp_millis();
 
@@ -1071,9 +1058,8 @@ impl Db {
             }
             Some(_) => {
                 // Existing shared row disagrees with primary; UPDATE.
-                let cfg = format!(
-                    "{{\"manual_override\":\"v0.2.46-sync-shared-to-primary-boot\"}}"
-                );
+                let cfg =
+                    format!("{{\"manual_override\":\"v0.2.46-sync-shared-to-primary-boot\"}}");
                 let updated = guard
                     .execute(
                         "UPDATE project_kg_bindings
@@ -1100,9 +1086,8 @@ impl Db {
             }
             None => {
                 // No shared row exists; INSERT one matching primary.
-                let cfg = format!(
-                    "{{\"manual_override\":\"v0.2.46-sync-shared-to-primary-boot\"}}"
-                );
+                let cfg =
+                    format!("{{\"manual_override\":\"v0.2.46-sync-shared-to-primary-boot\"}}");
                 let inserted = guard
                     .execute(
                         "INSERT INTO project_kg_bindings
@@ -1216,8 +1201,11 @@ impl Db {
         //
         // Single GET /v1/schema. Failure → return Err so the caller can
         // log; don't probe per-row with no schema context.
-        let client = crate::services::loopback_http::client_for(weaviate_url, std::time::Duration::from_secs(5))
-            .map_err(|e| format!("adopt_populated: {}", e))?;
+        let client = crate::services::loopback_http::client_for(
+            weaviate_url,
+            std::time::Duration::from_secs(5),
+        )
+        .map_err(|e| format!("adopt_populated: {}", e))?;
 
         let schema_url = format!("{}/v1/schema", weaviate_url.trim_end_matches('/'));
         let resp = client
@@ -1242,9 +1230,7 @@ impl Db {
             .and_then(|c| c.as_array())
             .map(|arr| {
                 arr.iter()
-                    .filter_map(|c| {
-                        c.get("class").and_then(|v| v.as_str()).map(String::from)
-                    })
+                    .filter_map(|c| c.get("class").and_then(|v| v.as_str()).map(String::from))
                     .collect()
             })
             .unwrap_or_default();
@@ -1370,8 +1356,7 @@ impl Db {
                         return Err(format!(
                             "adopt_populated: rewrite project_id={} role={} \
                              {} → {} failed: {}",
-                            row.project_id, row.role,
-                            row.collection_name, new_name, e
+                            row.project_id, row.role, row.collection_name, new_name, e
                         ));
                     }
                     tracing::info!(
@@ -1463,9 +1448,7 @@ impl Db {
             // reconcile will detect as orphan and clean up. This is
             // the v0.2.46 reconcile contract; we're not changing it.
             if old_collection != new_collection {
-                if let Err(e) = self.kg_rename_access(
-                    project_id, old_collection, new_collection,
-                ) {
+                if let Err(e) = self.kg_rename_access(project_id, old_collection, new_collection) {
                     // Best-effort: log + continue. The boot reconcile
                     // catches the residue.
                     tracing::warn!(
@@ -1492,8 +1475,8 @@ impl Db {
             )
             .unwrap_or_else(|_| "{}".to_string());
 
-        let mut cfg: JsonValue =
-            serde_json::from_str(&existing_cfg).unwrap_or(JsonValue::Object(serde_json::Map::new()));
+        let mut cfg: JsonValue = serde_json::from_str(&existing_cfg)
+            .unwrap_or(JsonValue::Object(serde_json::Map::new()));
         if !cfg.is_object() {
             cfg = JsonValue::Object(serde_json::Map::new());
         }
@@ -1661,9 +1644,7 @@ impl Db {
         // No filesystem I/O on this hot path: the launcher DB is the
         // authoritative state per the orchestrator's single-writer
         // discipline.
-        let global_installs = self
-            .list_global_module_installs()
-            .unwrap_or_default();
+        let global_installs = self.list_global_module_installs().unwrap_or_default();
         for install in &global_installs {
             if install.kg_collections.is_empty() {
                 continue; // module declares no KG collections
@@ -1703,8 +1684,7 @@ impl Db {
         shared_collection: &str,
     ) -> OwnKgAccessCollections {
         use crate::collection_naming::{
-            derive_sibling_collection, resolve_project_collections, DEV_SUFFIX,
-            DIAGRAMS_SUFFIX,
+            derive_sibling_collection, resolve_project_collections, DEV_SUFFIX, DIAGRAMS_SUFFIX,
         };
         let row = self.get_project(project_id).ok().flatten();
         let is_root = matches!(
@@ -1729,14 +1709,15 @@ impl Db {
             let seed = slug.as_deref().unwrap_or(project_name);
             let dev = derive_sibling_collection(&primary, DEV_SUFFIX, seed);
             let diagrams = derive_sibling_collection(&primary, DIAGRAMS_SUFFIX, seed);
-            OwnKgAccessCollections { primary, dev, diagrams, is_root }
+            OwnKgAccessCollections {
+                primary,
+                dev,
+                diagrams,
+                is_root,
+            }
         } else {
-            let c = resolve_project_collections(
-                self,
-                Some(project_id),
-                project_name,
-                slug.as_deref(),
-            );
+            let c =
+                resolve_project_collections(self, Some(project_id), project_name, slug.as_deref());
             OwnKgAccessCollections {
                 primary: c.kg,
                 dev: c.dev,
@@ -2012,20 +1993,17 @@ async fn fetch_class_count(
         return Err(format!("graphql status {}", resp.status().as_u16()));
     }
     let v: JsonValue = resp.json().await.map_err(|e| format!("parse: {}", e))?;
-    Ok(v.pointer(&format!("/data/Aggregate/{}/0/meta/count", class))
-        .and_then(|n| n.as_u64())
-        .unwrap_or(0))
+    Ok(
+        v.pointer(&format!("/data/Aggregate/{}/0/meta/count", class))
+            .and_then(|n| n.as_u64())
+            .unwrap_or(0),
+    )
 }
 
 // ─── Codegraph access ────────────────────────────────────────────────────
 
 impl Db {
-    pub fn codegraph_grant(
-        &self,
-        grantor: &str,
-        grantee: &str,
-        level: &str,
-    ) -> Result<(), String> {
+    pub fn codegraph_grant(&self, grantor: &str, grantee: &str, level: &str) -> Result<(), String> {
         if !matches!(level, "read" | "none") {
             return Err(format!("invalid codegraph access level: {}", level));
         }
@@ -2044,11 +2022,7 @@ impl Db {
         Ok(())
     }
 
-    pub fn codegraph_check(
-        &self,
-        grantor: &str,
-        grantee: &str,
-    ) -> Result<Option<String>, String> {
+    pub fn codegraph_check(&self, grantor: &str, grantee: &str) -> Result<Option<String>, String> {
         if grantor == grantee {
             return Ok(Some("read".to_string()));
         }
@@ -2084,10 +2058,7 @@ impl Db {
             .map_err(|e| format!("collect: {}", e))
     }
 
-    pub fn codegraph_list_grants_to(
-        &self,
-        grantee: &str,
-    ) -> Result<Vec<(String, String)>, String> {
+    pub fn codegraph_list_grants_to(&self, grantee: &str) -> Result<Vec<(String, String)>, String> {
         let guard = self.lock();
         let mut stmt = guard
             .prepare(
@@ -2161,7 +2132,11 @@ fn pick_higher_access_level(a: AccessLevel, b: AccessLevel) -> AccessLevel {
             AccessLevel::Denied => 1,
         }
     }
-    if rank(a) >= rank(b) { a } else { b }
+    if rank(a) >= rank(b) {
+        a
+    } else {
+        b
+    }
 }
 
 // ─── Audit log ───────────────────────────────────────────────────────────
@@ -2174,7 +2149,13 @@ impl Db {
         module_id: Option<&str>,
         detail: &serde_json::Value,
     ) -> Result<(), String> {
-        self.audit_as(super::current_actor(), operation, project_id, module_id, detail)
+        self.audit_as(
+            super::current_actor(),
+            operation,
+            project_id,
+            module_id,
+            detail,
+        )
     }
 
     /// Variant that lets the caller override the actor — useful for
@@ -2302,21 +2283,25 @@ impl Db {
         );
         bound.push(Box::new(limit));
 
-        let mut stmt = guard.prepare(&sql).map_err(|e| format!("audit_list prepare: {}", e))?;
+        let mut stmt = guard
+            .prepare(&sql)
+            .map_err(|e| format!("audit_list prepare: {}", e))?;
 
-        let map_row = |row: &rusqlite::Row| -> rusqlite::Result<crate::db::audit_types::AuditEvent> {
-            Ok(crate::db::audit_types::AuditEvent {
-                id: row.get(0)?,
-                operation: row.get(1)?,
-                project_id: row.get(2)?,
-                module_id: row.get(3)?,
-                detail: row.get(4)?,
-                actor: row.get(5)?,
-                created_at: row.get(6)?,
-            })
-        };
+        let map_row =
+            |row: &rusqlite::Row| -> rusqlite::Result<crate::db::audit_types::AuditEvent> {
+                Ok(crate::db::audit_types::AuditEvent {
+                    id: row.get(0)?,
+                    operation: row.get(1)?,
+                    project_id: row.get(2)?,
+                    module_id: row.get(3)?,
+                    detail: row.get(4)?,
+                    actor: row.get(5)?,
+                    created_at: row.get(6)?,
+                })
+            };
 
-        let param_refs: Vec<&dyn rusqlite::ToSql> = bound.iter().map(|b| &**b as &dyn rusqlite::ToSql).collect();
+        let param_refs: Vec<&dyn rusqlite::ToSql> =
+            bound.iter().map(|b| &**b as &dyn rusqlite::ToSql).collect();
 
         let rows: Vec<_> = stmt
             .query_map(rusqlite::params_from_iter(param_refs.iter()), map_row)
@@ -2362,18 +2347,33 @@ mod audit_tests {
     fn audit_filter_by_project_and_actor() {
         let db = Db::open_in_memory().expect("open in-memory");
 
-        db.audit_as("alice", "secret_set", Some("p1"), None, &json!({"k": "OPENAI"}))
+        db.audit_as(
+            "alice",
+            "secret_set",
+            Some("p1"),
+            None,
+            &json!({"k": "OPENAI"}),
+        )
+        .unwrap();
+        db.audit_as("bob", "license_activate", None, None, &json!({}))
             .unwrap();
-        db.audit_as("bob", "license_activate", None, None, &json!({})).unwrap();
-        db.audit_as("alice", "module_install", Some("p2"), Some("rag"), &json!({}))
-            .unwrap();
+        db.audit_as(
+            "alice",
+            "module_install",
+            Some("p2"),
+            Some("rag"),
+            &json!({}),
+        )
+        .unwrap();
 
         let by_alice = db
             .audit_list(None, Some("alice"), None, None, None, 100)
             .unwrap();
         assert_eq!(by_alice.len(), 2);
 
-        let on_p1 = db.audit_list(Some("p1"), None, None, None, None, 100).unwrap();
+        let on_p1 = db
+            .audit_list(Some("p1"), None, None, None, None, 100)
+            .unwrap();
         assert_eq!(on_p1.len(), 1);
         assert_eq!(on_p1[0].operation, "secret_set");
 
@@ -2405,12 +2405,14 @@ mod migrate_shared_kg_tests {
         let now = 1_700_000_000_000_i64;
         let folder = format!("/tmp/test/{}", project_id);
         let guard = db.lock();
-        guard.execute(
-            "INSERT OR IGNORE INTO projects \
+        guard
+            .execute(
+                "INSERT OR IGNORE INTO projects \
              (id, name, folder_path, host, created_at, updated_at, slug) \
              VALUES (?1, ?2, ?3, 'base', ?4, ?4, ?1)",
-            rusqlite::params![project_id, project_id, folder, now],
-        ).unwrap_or_else(|e| panic!("seed project {}: {}", project_id, e));
+                rusqlite::params![project_id, project_id, folder, now],
+            )
+            .unwrap_or_else(|e| panic!("seed project {}: {}", project_id, e));
         drop(guard);
         db.kg_set_access(project_id, collection, level).unwrap();
     }
@@ -2455,7 +2457,11 @@ mod migrate_shared_kg_tests {
             .unwrap();
         assert_eq!(renamed, 1);
 
-        assert_eq!(count(&db, "p1", LEGACY_LOWERCASE_C), 0, "legacy_lowercase_c row must be gone");
+        assert_eq!(
+            count(&db, "p1", LEGACY_LOWERCASE_C),
+            0,
+            "legacy_lowercase_c row must be gone"
+        );
         assert_eq!(count(&db, "p1", CANONICAL), 1, "canonical row must exist");
     }
 
@@ -2493,7 +2499,11 @@ mod migrate_shared_kg_tests {
             .unwrap();
         assert_eq!(renamed, 0);
 
-        assert_eq!(count(&db, "p1", CANONICAL), 1, "canonical row must be untouched");
+        assert_eq!(
+            count(&db, "p1", CANONICAL),
+            1,
+            "canonical row must be untouched"
+        );
     }
 
     /// Case 4: no rows at all — no-op, returns 0.
@@ -2535,7 +2545,8 @@ mod migrate_shared_kg_tests {
     #[test]
     fn boot_entry_targets_the_root_pointer_not_the_constant() {
         let db = Db::open_in_memory().unwrap();
-        db.set_orchestrator_root_kg_collection(LEGACY_LOWERCASE_C).unwrap();
+        db.set_orchestrator_root_kg_collection(LEGACY_LOWERCASE_C)
+            .unwrap();
         seed(&db, "p1", LEGACY_LOWERCASE_C, "write");
         seed(&db, "p2", LEGACY_TOOLS, "read");
 
@@ -2544,9 +2555,17 @@ mod migrate_shared_kg_tests {
             .unwrap();
         assert_eq!(canonical, LEGACY_LOWERCASE_C);
         assert_eq!(renamed, 1);
-        assert_eq!(count(&db, "p1", LEGACY_LOWERCASE_C), 1, "the root's shared grant is kept");
+        assert_eq!(
+            count(&db, "p1", LEGACY_LOWERCASE_C),
+            1,
+            "the root's shared grant is kept"
+        );
         assert_eq!(count(&db, "p1", CANONICAL), 0);
-        assert_eq!(count(&db, "p2", LEGACY_LOWERCASE_C), 1, "legacy grant renamed to the pointer");
+        assert_eq!(
+            count(&db, "p2", LEGACY_LOWERCASE_C),
+            1,
+            "legacy grant renamed to the pointer"
+        );
         assert_eq!(count(&db, "p2", CANONICAL), 0);
     }
 
@@ -2725,14 +2744,10 @@ mod sync_shared_to_primary_tests {
             Some(r#"{"manual_override":"v0.2.28-recovery"}"#),
         );
 
-        let (u1, i1) = db
-            .sync_shared_to_primary_for_orchestrator_root()
-            .unwrap();
+        let (u1, i1) = db.sync_shared_to_primary_for_orchestrator_root().unwrap();
         assert_eq!((u1, i1), (1, 0));
 
-        let (u2, i2) = db
-            .sync_shared_to_primary_for_orchestrator_root()
-            .unwrap();
+        let (u2, i2) = db.sync_shared_to_primary_for_orchestrator_root().unwrap();
         assert_eq!((u2, i2), (0, 0), "second call must be no-op");
     }
 
@@ -2757,9 +2772,7 @@ mod sync_shared_to_primary_tests {
         seed_kg_binding(&db, &project_id, "shared", "StrayShared", None);
         // No primary.
 
-        let (updated, inserted) = db
-            .sync_shared_to_primary_for_orchestrator_root()
-            .unwrap();
+        let (updated, inserted) = db.sync_shared_to_primary_for_orchestrator_root().unwrap();
         assert_eq!((updated, inserted), (0, 0));
         // Stray shared stays put.
         assert_eq!(
@@ -2796,9 +2809,7 @@ mod sync_shared_to_primary_tests {
         seed_kg_binding(&db, peer_id, "primary", "PeerKG", None);
         seed_kg_binding(&db, peer_id, "shared", "PeerSharedDifferent", None);
 
-        let _ = db
-            .sync_shared_to_primary_for_orchestrator_root()
-            .unwrap();
+        let _ = db.sync_shared_to_primary_for_orchestrator_root().unwrap();
 
         // Peer must be unchanged.
         assert_eq!(
@@ -2848,8 +2859,12 @@ mod kg_access_propagation_tests {
     fn kg_delete_access_removes_existing_row() {
         let db = Db::open_in_memory().unwrap();
         seed_project(&db, "p1");
-        db.kg_set_access("p1", "Foo_KnowledgeGraph", "read").unwrap();
-        assert_eq!(read_access(&db, "p1", "Foo_KnowledgeGraph"), Some("read".to_string()));
+        db.kg_set_access("p1", "Foo_KnowledgeGraph", "read")
+            .unwrap();
+        assert_eq!(
+            read_access(&db, "p1", "Foo_KnowledgeGraph"),
+            Some("read".to_string())
+        );
 
         let deleted = db.kg_delete_access("p1", "Foo_KnowledgeGraph").unwrap();
         assert_eq!(deleted, 1);
@@ -2876,7 +2891,10 @@ mod kg_access_propagation_tests {
         let deleted = db.kg_delete_access("p1", "Shared_KG").unwrap();
         assert_eq!(deleted, 1);
         // p2's row untouched.
-        assert_eq!(read_access(&db, "p2", "Shared_KG"), Some("read".to_string()));
+        assert_eq!(
+            read_access(&db, "p2", "Shared_KG"),
+            Some("read".to_string())
+        );
         assert_eq!(read_access(&db, "p1", "Shared_KG"), None);
     }
 
@@ -2905,12 +2923,18 @@ mod kg_access_propagation_tests {
         {
             let guard = db.lock();
             guard
-                .execute("DELETE FROM kg_collection_access WHERE project_id = 'a'", [])
+                .execute(
+                    "DELETE FROM kg_collection_access WHERE project_id = 'a'",
+                    [],
+                )
                 .unwrap();
         }
 
         // Pre-MF4: B's peer row is still there.
-        assert_eq!(read_access(&db, "b", "A_KnowledgeGraph"), Some("read".to_string()));
+        assert_eq!(
+            read_access(&db, "b", "A_KnowledgeGraph"),
+            Some("read".to_string())
+        );
 
         // MF4 sweep.
         let n = db
@@ -2991,7 +3015,10 @@ mod kg_access_propagation_tests {
         {
             let guard = db.lock();
             guard
-                .execute("DELETE FROM kg_collection_access WHERE project_id = 'a'", [])
+                .execute(
+                    "DELETE FROM kg_collection_access WHERE project_id = 'a'",
+                    [],
+                )
                 .unwrap();
         }
 
@@ -3017,7 +3044,8 @@ mod kg_access_propagation_tests {
     fn kg_rename_access_updates_collection_name() {
         let db = Db::open_in_memory().unwrap();
         seed_project(&db, "p1");
-        db.kg_set_access("p1", "OldName_KnowledgeGraph", "write").unwrap();
+        db.kg_set_access("p1", "OldName_KnowledgeGraph", "write")
+            .unwrap();
 
         let renamed = db
             .kg_rename_access("p1", "OldName_KnowledgeGraph", "NewName_KnowledgeGraph")
@@ -3034,9 +3062,7 @@ mod kg_access_propagation_tests {
     fn kg_rename_access_no_source_row_is_noop() {
         let db = Db::open_in_memory().unwrap();
         seed_project(&db, "p1");
-        let renamed = db
-            .kg_rename_access("p1", "Absent", "Whatever")
-            .unwrap();
+        let renamed = db.kg_rename_access("p1", "Absent", "Whatever").unwrap();
         assert_eq!(renamed, 0);
     }
 
@@ -3064,7 +3090,10 @@ mod kg_access_propagation_tests {
         assert_eq!(renamed, 1);
         assert_eq!(read_access(&db, "p1", "Source_KG"), None);
         // Target_KG keeps its WRITE level (don't downgrade to read).
-        assert_eq!(read_access(&db, "p1", "Target_KG"), Some("write".to_string()));
+        assert_eq!(
+            read_access(&db, "p1", "Target_KG"),
+            Some("write".to_string())
+        );
     }
 
     #[test]
@@ -3103,7 +3132,10 @@ mod kg_access_propagation_tests {
         let renamed = db.kg_rename_access("p1", "Source_KG", "Target_KG").unwrap();
         assert_eq!(renamed, 1);
         assert_eq!(read_access(&db, "p1", "Source_KG"), None);
-        assert_eq!(read_access(&db, "p1", "Target_KG"), Some("read".to_string()));
+        assert_eq!(
+            read_access(&db, "p1", "Target_KG"),
+            Some("read".to_string())
+        );
     }
 
     #[test]
@@ -3119,7 +3151,10 @@ mod kg_access_propagation_tests {
             .unwrap();
         assert_eq!(renamed, 1);
         // p2 untouched.
-        assert_eq!(read_access(&db, "p2", "OldName_KG"), Some("read".to_string()));
+        assert_eq!(
+            read_access(&db, "p2", "OldName_KG"),
+            Some("read".to_string())
+        );
         assert_eq!(read_access(&db, "p2", "NewName_KG"), None);
     }
 
@@ -3154,13 +3189,16 @@ mod kg_access_propagation_tests {
             &serde_json::Value::Null,
         )
         .unwrap();
-        db.kg_set_access("p1", "Foo_KnowledgeGraph", "write").unwrap();
-        db.kg_set_access("p2", "Foo_KnowledgeGraph", "read").unwrap();
+        db.kg_set_access("p1", "Foo_KnowledgeGraph", "write")
+            .unwrap();
+        db.kg_set_access("p2", "Foo_KnowledgeGraph", "read")
+            .unwrap();
         // p2 ALSO grants read on a stale name — no binding, no Weaviate class.
         // Name uses the `_KnowledgeGraph` suffix so M-1's VCO-managed
         // predicate matches (item #16); user-unrelated names are
         // exercised by `reconcile_preserves_user_unrelated_collections`.
-        db.kg_set_access("p2", "StaleOrphan_KnowledgeGraph", "read").unwrap();
+        db.kg_set_access("p2", "StaleOrphan_KnowledgeGraph", "read")
+            .unwrap();
 
         // Pretend Weaviate has only Foo_KnowledgeGraph (no StaleOrphan).
         let existing: std::collections::HashSet<String> =
@@ -3191,10 +3229,12 @@ mod kg_access_propagation_tests {
         // "drop everything without a binding".
         let db = Db::open_in_memory().unwrap();
         seed_project(&db, "p1");
-        db.kg_set_access("p1", "PeerOrch_KnowledgeGraph", "read").unwrap();
+        db.kg_set_access("p1", "PeerOrch_KnowledgeGraph", "read")
+            .unwrap();
 
-        let existing: std::collections::HashSet<String> =
-            ["PeerOrch_KnowledgeGraph".to_string()].into_iter().collect();
+        let existing: std::collections::HashSet<String> = ["PeerOrch_KnowledgeGraph".to_string()]
+            .into_iter()
+            .collect();
 
         let dropped = db.reconcile_kg_collection_access(&existing).unwrap();
         assert_eq!(dropped, 0);
@@ -3221,13 +3261,17 @@ mod kg_access_propagation_tests {
             &serde_json::Value::Null,
         )
         .unwrap();
-        db.kg_set_access("p1", "LazyClass_KnowledgeGraph", "write").unwrap();
+        db.kg_set_access("p1", "LazyClass_KnowledgeGraph", "write")
+            .unwrap();
 
         // Weaviate is empty.
         let existing: std::collections::HashSet<String> = Default::default();
 
         let dropped = db.reconcile_kg_collection_access(&existing).unwrap();
-        assert_eq!(dropped, 0, "binding-named collection must NOT be dropped even when absent from Weaviate");
+        assert_eq!(
+            dropped, 0,
+            "binding-named collection must NOT be dropped even when absent from Weaviate"
+        );
         assert_eq!(
             read_access(&db, "p1", "LazyClass_KnowledgeGraph"),
             Some("write".to_string())
@@ -3238,7 +3282,8 @@ mod kg_access_propagation_tests {
     fn reconcile_idempotent_second_call_is_noop() {
         let db = Db::open_in_memory().unwrap();
         seed_project(&db, "p1");
-        db.kg_set_access("p1", "Orphan_KnowledgeGraph", "read").unwrap();
+        db.kg_set_access("p1", "Orphan_KnowledgeGraph", "read")
+            .unwrap();
         let existing: std::collections::HashSet<String> = Default::default();
         assert_eq!(db.reconcile_kg_collection_access(&existing).unwrap(), 1);
         // Second call: orphan gone, no further work.
@@ -3321,9 +3366,9 @@ mod kg_access_propagation_tests {
             "OtherTool_Data",
             "PostgresMigration",
             "TestCollection123",
-            "Foo_Bar",  // ends with _Bar, not a VCO suffix
-            "Foo_KG",   // legacy / non-VCO name pattern
-            "Article",  // bare name without prefix
+            "Foo_Bar", // ends with _Bar, not a VCO suffix
+            "Foo_KG",  // legacy / non-VCO name pattern
+            "Article", // bare name without prefix
         ];
         for name in &user_unrelated_names {
             db.kg_set_access("p1", name, "read").unwrap();
@@ -3454,12 +3499,7 @@ mod adopt_populated_tests {
                             .and_then(|s| s.split('{').nth(1))
                             .map(|s| s.trim().to_string())
                             .unwrap_or_default();
-                        let count = counts_arc
-                            .lock()
-                            .unwrap()
-                            .get(&class)
-                            .copied()
-                            .unwrap_or(0);
+                        let count = counts_arc.lock().unwrap().get(&class).copied().unwrap_or(0);
                         serde_json::json!({
                             "data": {
                                 "Aggregate": {
@@ -3484,7 +3524,10 @@ mod adopt_populated_tests {
                 }
             });
 
-            Self { url, _handle: handle }
+            Self {
+                url,
+                _handle: handle,
+            }
         }
     }
 
@@ -3500,31 +3543,21 @@ mod adopt_populated_tests {
         let folder = format!("/tmp/test-w40b/{}", project_id);
         {
             let guard = db.lock();
-            guard.execute(
-                "INSERT OR IGNORE INTO projects \
+            guard
+                .execute(
+                    "INSERT OR IGNORE INTO projects \
                  (id, name, folder_path, host, created_at, updated_at, slug) \
                  VALUES (?1, ?2, ?3, 'base', ?4, ?4, ?1)",
-                rusqlite::params![project_id, project_id, folder, now],
-            ).unwrap_or_else(|e| panic!("seed project {}: {}", project_id, e));
+                    rusqlite::params![project_id, project_id, folder, now],
+                )
+                .unwrap_or_else(|e| panic!("seed project {}: {}", project_id, e));
         }
-        db.set_project_kg_binding(
-            project_id,
-            role,
-            collection,
-            None,
-            None,
-            None,
-            &config,
-        )
-        .expect("seed binding");
+        db.set_project_kg_binding(project_id, role, collection, None, None, None, &config)
+            .expect("seed binding");
     }
 
     /// Helper: read a single binding back out.
-    fn read_binding(
-        db: &Db,
-        project_id: &str,
-        role: &str,
-    ) -> (String, serde_json::Value) {
+    fn read_binding(db: &Db, project_id: &str, role: &str) -> (String, serde_json::Value) {
         let bindings = db.list_project_kg_bindings(project_id).unwrap();
         let b = bindings
             .into_iter()
@@ -3548,10 +3581,7 @@ mod adopt_populated_tests {
 
         let mock = MockWeaviate::spawn(
             vec!["VibeCodedOrchestrator_KnowledgeGraph".to_string()],
-            HashMap::from([(
-                "VibeCodedOrchestrator_KnowledgeGraph".to_string(),
-                42_u64,
-            )]),
+            HashMap::from([("VibeCodedOrchestrator_KnowledgeGraph".to_string(), 42_u64)]),
         );
 
         let report = db
@@ -3560,7 +3590,11 @@ mod adopt_populated_tests {
             .unwrap();
         assert_eq!(
             report,
-            AdoptionReport { adopted: 0, deferred: 0, no_change: 1 }
+            AdoptionReport {
+                adopted: 0,
+                deferred: 0,
+                no_change: 1
+            }
         );
 
         // Binding unchanged.
@@ -3596,7 +3630,11 @@ mod adopt_populated_tests {
             .unwrap();
         assert_eq!(
             report,
-            AdoptionReport { adopted: 1, deferred: 0, no_change: 0 }
+            AdoptionReport {
+                adopted: 1,
+                deferred: 0,
+                no_change: 0
+            }
         );
 
         // Binding rebound to VCODev_KnowledgeGraph; sentinel updated.
@@ -3640,7 +3678,11 @@ mod adopt_populated_tests {
             .unwrap();
         assert_eq!(
             report,
-            AdoptionReport { adopted: 0, deferred: 1, no_change: 0 }
+            AdoptionReport {
+                adopted: 0,
+                deferred: 1,
+                no_change: 0
+            }
         );
 
         // Binding intact — we never auto-pick on ambiguity.
@@ -3654,13 +3696,7 @@ mod adopt_populated_tests {
     #[tokio::test]
     async fn t4_no_populated_candidates_no_op() {
         let db = Db::open_in_memory().unwrap();
-        seed_binding(
-            &db,
-            "p1",
-            "primary",
-            "BrandNew_KnowledgeGraph",
-            json!({}),
-        );
+        seed_binding(&db, "p1", "primary", "BrandNew_KnowledgeGraph", json!({}));
 
         // Weaviate has a same-suffix class but it's empty (count=0).
         let mock = MockWeaviate::spawn(
@@ -3674,7 +3710,11 @@ mod adopt_populated_tests {
             .unwrap();
         assert_eq!(
             report,
-            AdoptionReport { adopted: 0, deferred: 0, no_change: 1 }
+            AdoptionReport {
+                adopted: 0,
+                deferred: 0,
+                no_change: 1
+            }
         );
 
         // Binding intact.
@@ -3720,7 +3760,11 @@ mod adopt_populated_tests {
             .unwrap();
         assert_eq!(
             second,
-            AdoptionReport { adopted: 0, deferred: 0, no_change: 1 },
+            AdoptionReport {
+                adopted: 0,
+                deferred: 0,
+                no_change: 1
+            },
             "second call must be a no-op"
         );
     }
@@ -3745,10 +3789,7 @@ mod adopt_populated_tests {
 
         let mock = MockWeaviate::spawn(
             vec!["VibecodedOrchestrator_KnowledgeGraph".to_string()],
-            HashMap::from([(
-                "VibecodedOrchestrator_KnowledgeGraph".to_string(),
-                10_u64,
-            )]),
+            HashMap::from([("VibecodedOrchestrator_KnowledgeGraph".to_string(), 10_u64)]),
         );
 
         let report = db
@@ -3757,7 +3798,11 @@ mod adopt_populated_tests {
             .unwrap();
         assert_eq!(
             report,
-            AdoptionReport { adopted: 0, deferred: 0, no_change: 1 },
+            AdoptionReport {
+                adopted: 0,
+                deferred: 0,
+                no_change: 1
+            },
             "case-sibling must be deferred to the case-insensitive heal"
         );
 
@@ -3787,7 +3832,11 @@ mod adopt_populated_tests {
         let dead_url = format!("http://127.0.0.1:{}", port);
 
         let result = db.adopt_populated_collections_at_boot(&dead_url).await;
-        assert!(result.is_err(), "expected Err on unreachable Weaviate, got {:?}", result);
+        assert!(
+            result.is_err(),
+            "expected Err on unreachable Weaviate, got {:?}",
+            result
+        );
     }
 
     /// T8 (v0.2.103, owner ruling 2026-10-15) — the ORCHESTRATOR ROOT's row
@@ -3799,19 +3848,38 @@ mod adopt_populated_tests {
     #[tokio::test]
     async fn t8_orchestrator_root_row_is_never_adopted() {
         let db = Db::open_in_memory().unwrap();
-        seed_binding(&db, "root", "primary", "Vibecodedorchestrator_KnowledgeGraph", json!({}));
+        seed_binding(
+            &db,
+            "root",
+            "primary",
+            "Vibecodedorchestrator_KnowledgeGraph",
+            json!({}),
+        );
         {
             let guard = db.lock();
             guard
-                .execute("UPDATE projects SET host = 'orchestrator_root' WHERE id = 'root'", [])
+                .execute(
+                    "UPDATE projects SET host = 'orchestrator_root' WHERE id = 'root'",
+                    [],
+                )
                 .unwrap();
         }
         let mock = MockWeaviate::spawn(
             vec!["Other_KnowledgeGraph".to_string()],
             HashMap::from([("Other_KnowledgeGraph".to_string(), 500_u64)]),
         );
-        let report = db.adopt_populated_collections_at_boot(&mock.url).await.unwrap();
-        assert_eq!(report, AdoptionReport { adopted: 0, deferred: 0, no_change: 0 });
+        let report = db
+            .adopt_populated_collections_at_boot(&mock.url)
+            .await
+            .unwrap();
+        assert_eq!(
+            report,
+            AdoptionReport {
+                adopted: 0,
+                deferred: 0,
+                no_change: 0
+            }
+        );
         let (name, _cfg) = read_binding(&db, "root", "primary");
         assert_eq!(name, "Vibecodedorchestrator_KnowledgeGraph");
     }
@@ -3866,8 +3934,14 @@ mod access_audit_column_tests {
             .expect("read row")
             .expect("row present");
         assert_eq!(row.access_level, "read");
-        assert_eq!(row.created_at, 0, "legacy row's created_at must default to 0");
-        assert_eq!(row.updated_at, 0, "legacy row's updated_at must default to 0");
+        assert_eq!(
+            row.created_at, 0,
+            "legacy row's created_at must default to 0"
+        );
+        assert_eq!(
+            row.updated_at, 0,
+            "legacy row's updated_at must default to 0"
+        );
         assert!(
             !row.is_user_configured(),
             "legacy row (created_at == updated_at == 0) must read NOT user-configured",
@@ -3909,10 +3983,7 @@ mod access_audit_column_tests {
         let db = Db::open_in_memory().unwrap();
         seed_proj(&db, "p1");
         db.kg_set_access("p1", "TouchKG", "read").unwrap();
-        let initial = db
-            .kg_get_access_row("p1", "TouchKG")
-            .unwrap()
-            .unwrap();
+        let initial = db.kg_get_access_row("p1", "TouchKG").unwrap().unwrap();
         // Sleep enough that `chrono::Utc::now().timestamp_millis()`
         // returns a strictly larger value. Wall-clock-millisecond
         // granularity is fine; 2 ms is safely above any clock-resolution
@@ -3920,10 +3991,7 @@ mod access_audit_column_tests {
         std::thread::sleep(std::time::Duration::from_millis(2));
 
         db.kg_set_access("p1", "TouchKG", "write").unwrap();
-        let updated = db
-            .kg_get_access_row("p1", "TouchKG")
-            .unwrap()
-            .unwrap();
+        let updated = db.kg_get_access_row("p1", "TouchKG").unwrap().unwrap();
         assert_eq!(
             updated.created_at, initial.created_at,
             "upsert must preserve created_at (got created={}, expected={})",
@@ -3933,7 +4001,8 @@ mod access_audit_column_tests {
             updated.updated_at > initial.updated_at,
             "upsert must bump updated_at past the previous value; \
              updated_at went from {} to {}",
-            initial.updated_at, updated.updated_at,
+            initial.updated_at,
+            updated.updated_at,
         );
         assert!(
             updated.is_user_configured(),
@@ -3963,10 +4032,7 @@ mod access_audit_column_tests {
         let db = Db::open_in_memory().unwrap();
         seed_proj(&db, "p1");
         db.kg_set_access("p1", "NoOpKG", "read").unwrap();
-        let initial = db
-            .kg_get_access_row("p1", "NoOpKG")
-            .unwrap()
-            .unwrap();
+        let initial = db.kg_get_access_row("p1", "NoOpKG").unwrap().unwrap();
 
         // Sleep enough that a NAIVE re-stamp (pre-Step-F behavior)
         // would produce a strictly larger updated_at. Post-Step-F
@@ -3975,10 +4041,7 @@ mod access_audit_column_tests {
 
         // Write the SAME level — this is the no-op path.
         db.kg_set_access("p1", "NoOpKG", "read").unwrap();
-        let post = db
-            .kg_get_access_row("p1", "NoOpKG")
-            .unwrap()
-            .unwrap();
+        let post = db.kg_get_access_row("p1", "NoOpKG").unwrap().unwrap();
 
         assert_eq!(post.access_level, "read", "level unchanged (no-op)");
         assert_eq!(
@@ -4008,18 +4071,12 @@ mod access_audit_column_tests {
         let db = Db::open_in_memory().unwrap();
         seed_proj(&db, "p1");
         db.kg_set_access("p1", "RealChangeKG", "read").unwrap();
-        let initial = db
-            .kg_get_access_row("p1", "RealChangeKG")
-            .unwrap()
-            .unwrap();
+        let initial = db.kg_get_access_row("p1", "RealChangeKG").unwrap().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
 
         // Real change: read → write.
         db.kg_set_access("p1", "RealChangeKG", "write").unwrap();
-        let post = db
-            .kg_get_access_row("p1", "RealChangeKG")
-            .unwrap()
-            .unwrap();
+        let post = db.kg_get_access_row("p1", "RealChangeKG").unwrap().unwrap();
 
         assert_eq!(post.access_level, "write");
         assert!(
@@ -4039,10 +4096,7 @@ mod access_audit_column_tests {
         let n = db.kg_seed_access("p1", "SeedKG", "write").unwrap();
         assert_eq!(n, 1, "fresh row should be inserted");
 
-        let row = db
-            .kg_get_access_row("p1", "SeedKG")
-            .unwrap()
-            .unwrap();
+        let row = db.kg_get_access_row("p1", "SeedKG").unwrap().unwrap();
         assert_eq!(row.access_level, "write");
         assert_eq!(
             row.created_at, row.updated_at,
@@ -4072,8 +4126,10 @@ mod access_audit_column_tests {
         let n = db.kg_seed_access("p1", "K", "read").unwrap();
         assert_eq!(n, 0, "INSERT OR IGNORE on existing row must be a no-op");
         let after_reseed = db.kg_get_access_row("p1", "K").unwrap().unwrap();
-        assert_eq!(after_reseed.access_level, "write",
-            "seed-path must NOT downgrade the user's explicit write to read");
+        assert_eq!(
+            after_reseed.access_level, "write",
+            "seed-path must NOT downgrade the user's explicit write to read"
+        );
         assert_eq!(
             after_reseed, after_user,
             "row must be byte-identical after no-op seed call",
@@ -4094,9 +4150,18 @@ mod access_audit_column_tests {
         assert_eq!(format!("{}", AccessLevel::Write), "write");
         assert_eq!(format!("{}", AccessLevel::Denied), "none");
 
-        assert_eq!(AccessLevel::from_str_strict("read").unwrap(), AccessLevel::Read);
-        assert_eq!(AccessLevel::from_str_strict("write").unwrap(), AccessLevel::Write);
-        assert_eq!(AccessLevel::from_str_strict("none").unwrap(), AccessLevel::Denied);
+        assert_eq!(
+            AccessLevel::from_str_strict("read").unwrap(),
+            AccessLevel::Read
+        );
+        assert_eq!(
+            AccessLevel::from_str_strict("write").unwrap(),
+            AccessLevel::Write
+        );
+        assert_eq!(
+            AccessLevel::from_str_strict("none").unwrap(),
+            AccessLevel::Denied
+        );
     }
 
     #[test]
@@ -4130,7 +4195,9 @@ mod access_audit_column_tests {
                 )
                 .unwrap();
         }
-        let level = db.resolve_default_access_level("p1", "P1Primary_KG").unwrap();
+        let level = db
+            .resolve_default_access_level("p1", "P1Primary_KG")
+            .unwrap();
         assert_eq!(level, AccessLevel::Write);
     }
 
@@ -4187,7 +4254,9 @@ mod access_audit_column_tests {
                 )
                 .unwrap();
         }
-        let level = db.resolve_default_access_level("p1", "P1Archive_KG").unwrap();
+        let level = db
+            .resolve_default_access_level("p1", "P1Archive_KG")
+            .unwrap();
         assert_eq!(level, AccessLevel::Denied);
     }
 
@@ -4220,7 +4289,8 @@ mod access_audit_column_tests {
         drop(guard);
 
         // Sanity: writing "write" succeeds.
-        db.kg_set_access("root", "RootStructural_KG", "write").unwrap();
+        db.kg_set_access("root", "RootStructural_KG", "write")
+            .unwrap();
 
         // Attempts to demote to "read" or "none" must Err with a
         // structural-violation message.
@@ -4274,7 +4344,8 @@ mod access_audit_column_tests {
         drop(guard);
 
         // Seeding write is allowed (matches the invariant).
-        db.kg_seed_access("root", "RootStructural_KG", "write").unwrap();
+        db.kg_seed_access("root", "RootStructural_KG", "write")
+            .unwrap();
 
         // Wipe the row (simulating a fresh first-seed) + re-attempt
         // with read or none. Both must Err with the seed-path guard's
@@ -4305,8 +4376,10 @@ mod access_audit_column_tests {
 
         // Non-structural rows on the orchestrator-root project are
         // unaffected by the seed-path guard (parity with kg_set_access).
-        db.kg_seed_access("root", "OtherCollection", "read").unwrap();
-        db.kg_seed_access("root", "OtherCollection", "none").unwrap();
+        db.kg_seed_access("root", "OtherCollection", "read")
+            .unwrap();
+        db.kg_seed_access("root", "OtherCollection", "none")
+            .unwrap();
     }
 
     #[test]
@@ -4394,7 +4467,8 @@ mod access_audit_column_tests {
 
         // Seed peer's read access on the orchestrator-root's structural
         // collection (the pre-state for the demote attempt below).
-        db.kg_set_access("peer", "RootStructural_KG", "read").unwrap();
+        db.kg_set_access("peer", "RootStructural_KG", "read")
+            .unwrap();
 
         // The guard's predicate checks the (project_id, collection_name)
         // pair against `is_orchestrator_root_structural_row`. The PEER's
@@ -4406,7 +4480,8 @@ mod access_audit_column_tests {
         // structural row). This is symmetric to the existing
         // `does_not_guard_non_root_projects` test but reverses the
         // confusion vector.
-        db.kg_set_access("peer", "RootStructural_KG", "none").unwrap();
+        db.kg_set_access("peer", "RootStructural_KG", "none")
+            .unwrap();
 
         // Now the critical assertion: a programmatic attempt to demote
         // the STRUCTURAL row directly (project_id='root',
@@ -4414,7 +4489,9 @@ mod access_audit_column_tests {
         // REGARDLESS of which code path invokes kg_set_access. The
         // guard's predicate doesn't know who's calling — it knows
         // ONLY about the target row.
-        let err = db.kg_set_access("root", "RootStructural_KG", "read").unwrap_err();
+        let err = db
+            .kg_set_access("root", "RootStructural_KG", "read")
+            .unwrap_err();
         assert!(
             err.contains("structural"),
             "Step F SF2: V44-C guard must reject demotion of \
@@ -4423,7 +4500,9 @@ mod access_audit_column_tests {
              let peer code paths bypass it. Got: {}",
             err
         );
-        let err = db.kg_set_access("root", "RootStructural_KG", "none").unwrap_err();
+        let err = db
+            .kg_set_access("root", "RootStructural_KG", "none")
+            .unwrap_err();
         assert!(err.contains("structural"), "same for 'none' level: {}", err);
     }
 
@@ -4453,10 +4532,8 @@ mod access_audit_column_tests {
         use std::sync::{Arc, Mutex};
         use std::time::Duration;
 
-        let order_log: Arc<Mutex<Vec<&'static str>>> =
-            Arc::new(Mutex::new(Vec::new()));
-        let (adopt_done_tx, adopt_done_rx) =
-            tokio::sync::oneshot::channel::<()>();
+        let order_log: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let (adopt_done_tx, adopt_done_rx) = tokio::sync::oneshot::channel::<()>();
 
         let adopt_log = order_log.clone();
         let adopt_task = tokio::spawn(async move {
@@ -4514,10 +4591,8 @@ mod access_audit_column_tests {
         use std::sync::{Arc, Mutex};
         use std::time::Duration;
 
-        let order_log: Arc<Mutex<Vec<&'static str>>> =
-            Arc::new(Mutex::new(Vec::new()));
-        let (adopt_done_tx, _adopt_done_rx) =
-            tokio::sync::oneshot::channel::<()>();
+        let order_log: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let (adopt_done_tx, _adopt_done_rx) = tokio::sync::oneshot::channel::<()>();
 
         let adopt_log = order_log.clone();
         let adopt_task = tokio::spawn(async move {
@@ -4588,15 +4663,25 @@ mod access_audit_column_tests {
         }
 
         // Orchestrator-root + primary collection name match → true.
-        assert!(db.is_orchestrator_root_structural_row("root", "Structural_KG").unwrap());
+        assert!(db
+            .is_orchestrator_root_structural_row("root", "Structural_KG")
+            .unwrap());
         // Orchestrator-root + shared role → false (not the structural primary).
-        assert!(!db.is_orchestrator_root_structural_row("root", "Shared_KG").unwrap());
+        assert!(!db
+            .is_orchestrator_root_structural_row("root", "Shared_KG")
+            .unwrap());
         // Orchestrator-root + unknown collection → false.
-        assert!(!db.is_orchestrator_root_structural_row("root", "Unknown_KG").unwrap());
+        assert!(!db
+            .is_orchestrator_root_structural_row("root", "Unknown_KG")
+            .unwrap());
         // Base project + primary → false (only orchestrator-root has structural rows).
-        assert!(!db.is_orchestrator_root_structural_row("p1", "P1Primary_KG").unwrap());
+        assert!(!db
+            .is_orchestrator_root_structural_row("p1", "P1Primary_KG")
+            .unwrap());
         // Non-existent project → false.
-        assert!(!db.is_orchestrator_root_structural_row("nope", "Whatever").unwrap());
+        assert!(!db
+            .is_orchestrator_root_structural_row("nope", "Whatever")
+            .unwrap());
     }
 
     #[test]
@@ -4672,8 +4757,16 @@ mod populate_access_for_project_tests {
     }
 
     fn bind_primary(db: &Db, id: &str, coll: &str) {
-        db.set_project_kg_binding(id, "primary", coll, None, None, None, &serde_json::json!({}))
-            .unwrap();
+        db.set_project_kg_binding(
+            id,
+            "primary",
+            coll,
+            None,
+            None,
+            None,
+            &serde_json::json!({}),
+        )
+        .unwrap();
     }
 
     /// A seed-authored row (created_at == updated_at) — what pre-fix boots wrote.
@@ -4682,7 +4775,11 @@ mod populate_access_for_project_tests {
     }
 
     fn names(db: &Db, id: &str) -> std::collections::BTreeSet<String> {
-        db.kg_list_access(id).unwrap().into_iter().map(|(c, _)| c).collect()
+        db.kg_list_access(id)
+            .unwrap()
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect()
     }
 
     /// ACT: a root whose display name ("VibeCoded Orchestrator") differs from
@@ -4691,8 +4788,14 @@ mod populate_access_for_project_tests {
     #[test]
     fn root_own_rows_come_from_binding_and_name_derived_seeds_are_healed() {
         let db = Db::open_in_memory().unwrap();
-        db.set_orchestrator_root_kg_collection("VCODev_KnowledgeGraph").unwrap();
-        seed_root(&db, "root", "VibeCoded Orchestrator", "vibecoded-orchestrator");
+        db.set_orchestrator_root_kg_collection("VCODev_KnowledgeGraph")
+            .unwrap();
+        seed_root(
+            &db,
+            "root",
+            "VibeCoded Orchestrator",
+            "vibecoded-orchestrator",
+        );
         bind_primary(&db, "root", "VCODev_KnowledgeGraph");
         // What every pre-fix boot left behind.
         seed_row(&db, "root", "VibeCodedOrchestrator_KnowledgeGraph");
@@ -4710,7 +4813,9 @@ mod populate_access_for_project_tests {
         // Second boot: nothing is re-minted.
         db.populate_kg_collection_access_for_project("root", "VibeCoded Orchestrator")
             .unwrap();
-        assert!(!names(&db, "root").iter().any(|c| c.starts_with("VibeCodedOrchestrator_")));
+        assert!(!names(&db, "root")
+            .iter()
+            .any(|c| c.starts_with("VibeCodedOrchestrator_")));
         // The removal is audited.
         let audited = db
             .lock()
@@ -4728,8 +4833,14 @@ mod populate_access_for_project_tests {
     #[test]
     fn root_without_binding_uses_pointer_not_display_name() {
         let db = Db::open_in_memory().unwrap();
-        db.set_orchestrator_root_kg_collection("VCODev_KnowledgeGraph").unwrap();
-        seed_root(&db, "root", "VibeCoded Orchestrator", "vibecoded-orchestrator");
+        db.set_orchestrator_root_kg_collection("VCODev_KnowledgeGraph")
+            .unwrap();
+        seed_root(
+            &db,
+            "root",
+            "VibeCoded Orchestrator",
+            "vibecoded-orchestrator",
+        );
         db.populate_kg_collection_access_for_project("root", "VibeCoded Orchestrator")
             .unwrap();
         let got = names(&db, "root");
@@ -4748,8 +4859,14 @@ mod populate_access_for_project_tests {
     #[test]
     fn root_heal_leaves_user_configured_and_claimed_rows() {
         let db = Db::open_in_memory().unwrap();
-        db.set_orchestrator_root_kg_collection("VCODev_KnowledgeGraph").unwrap();
-        seed_root(&db, "root", "VibeCoded Orchestrator", "vibecoded-orchestrator");
+        db.set_orchestrator_root_kg_collection("VCODev_KnowledgeGraph")
+            .unwrap();
+        seed_root(
+            &db,
+            "root",
+            "VibeCoded Orchestrator",
+            "vibecoded-orchestrator",
+        );
         bind_primary(&db, "root", "VCODev_KnowledgeGraph");
         // (a) user-configured: set_access stamps updated_at != created_at.
         seed_row(&db, "root", "VibeCodedOrchestrator_Diagrams");
@@ -4784,8 +4901,14 @@ mod populate_access_for_project_tests {
     #[test]
     fn root_heal_leaves_module_declared_collection() {
         let db = Db::open_in_memory().unwrap();
-        db.set_orchestrator_root_kg_collection("VCODev_KnowledgeGraph").unwrap();
-        seed_root(&db, "root", "VibeCoded Orchestrator", "vibecoded-orchestrator");
+        db.set_orchestrator_root_kg_collection("VCODev_KnowledgeGraph")
+            .unwrap();
+        seed_root(
+            &db,
+            "root",
+            "VibeCoded Orchestrator",
+            "vibecoded-orchestrator",
+        );
         bind_primary(&db, "root", "VCODev_KnowledgeGraph");
         let install = db
             .insert_global_module_install("i1", "m", "0.1.0", "/tmp/x")
@@ -4811,15 +4934,26 @@ mod populate_access_for_project_tests {
         seed_row(&db, "p1", "VibeCodedOrchestrator_Development");
         let own = db.own_kg_access_collections("p1", "p1", "VibeCodedOrchestrator_KnowledgeGraph");
         assert!(!own.is_root);
-        assert_eq!(db.heal_root_name_derived_access_rows("p1", &own).unwrap(), 0);
+        assert_eq!(
+            db.heal_root_name_derived_access_rows("p1", &own).unwrap(),
+            0
+        );
         assert!(names(&db, "p1").contains("VibeCodedOrchestrator_Development"));
 
         // Default install: pointer == sanitize(display)_KnowledgeGraph.
-        seed_root(&db, "root", "VibeCoded Orchestrator", "vibecoded-orchestrator");
+        seed_root(
+            &db,
+            "root",
+            "VibeCoded Orchestrator",
+            "vibecoded-orchestrator",
+        );
         db.populate_kg_collection_access_for_project("root", "VibeCoded Orchestrator")
             .unwrap();
         let got = names(&db, "root");
-        assert!(got.contains("VibeCodedOrchestrator_KnowledgeGraph"), "{got:?}");
+        assert!(
+            got.contains("VibeCodedOrchestrator_KnowledgeGraph"),
+            "{got:?}"
+        );
         assert!(got.contains("VibeCodedOrchestrator_Development"), "{got:?}");
     }
 
@@ -4835,7 +4969,10 @@ mod populate_access_for_project_tests {
         let got = names(&db, "p1");
         assert!(got.contains("Acme_KnowledgeGraph"), "{got:?}");
         assert!(got.contains("Acme_Development"), "{got:?}");
-        assert!(!got.iter().any(|c| c.starts_with("RenamedThing_")), "{got:?}");
+        assert!(
+            !got.iter().any(|c| c.starts_with("RenamedThing_")),
+            "{got:?}"
+        );
     }
 
     #[test]
@@ -5118,7 +5255,10 @@ mod populate_access_for_project_tests {
             .iter()
             .map(|(c, l)| (c.as_str(), l.as_str()))
             .collect();
-        assert_eq!(by_collection.get("CliCreated_KnowledgeGraph"), Some(&"write"));
+        assert_eq!(
+            by_collection.get("CliCreated_KnowledgeGraph"),
+            Some(&"write")
+        );
         assert_eq!(by_collection.get("CliCreated_Development"), Some(&"write"));
         // v0.2.49 Step F SB2 (L2-SB1): shared default is now "write"
         // to align with resolver's F-2a output + Step D's force-upgrade
@@ -5208,9 +5348,7 @@ mod populate_access_for_project_tests {
         // EVERY collection populate wrote.
         let populate_access = db.kg_list_access("p1").unwrap();
         for (collection, populated_level) in &populate_access {
-            let resolver_level = db
-                .resolve_default_access_level("p1", collection)
-                .unwrap();
+            let resolver_level = db.resolve_default_access_level("p1", collection).unwrap();
             // Special case: Acme_Development was populated as Write,
             // but the resolver sees no `role='primary'` binding at
             // that EXACT collection_name (the binding's at
@@ -5277,10 +5415,7 @@ mod populate_access_for_project_tests {
         // Now persist kg_collections via the dedicated setter.
         db.set_module_kg_collections(
             &install_row.id,
-            Some(&[
-                "RLMeta_KG".to_string(),
-                "RLMeta_Telemetry".to_string(),
-            ]),
+            Some(&["RLMeta_KG".to_string(), "RLMeta_Telemetry".to_string()]),
         )
         .unwrap();
 
@@ -5384,11 +5519,8 @@ mod populate_access_for_project_tests {
                 "/tmp/does-not-matter",
             )
             .unwrap();
-        db.set_module_kg_collections(
-            &install_row.id,
-            Some(&["RLMeta_KG".to_string()]),
-        )
-        .unwrap();
+        db.set_module_kg_collections(&install_row.id, Some(&["RLMeta_KG".to_string()]))
+            .unwrap();
 
         // First populate seeds RLMeta_KG at "write".
         db.populate_kg_collection_access_for_project("p1", "Acme")
@@ -5420,12 +5552,7 @@ mod populate_access_for_project_tests {
     fn set_module_kg_collections_roundtrips_through_list() {
         let db = Db::open_in_memory().unwrap();
         let install_row = db
-            .insert_global_module_install(
-                "install-roundtrip",
-                "vct-test",
-                "0.1.0",
-                "/tmp/test",
-            )
+            .insert_global_module_install("install-roundtrip", "vct-test", "0.1.0", "/tmp/test")
             .unwrap();
         // Fresh row: kg_collections is empty Vec (column NULL).
         assert!(install_row.kg_collections.is_empty());

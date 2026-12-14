@@ -16,8 +16,7 @@
 use crate::db::Db;
 
 use super::{
-    KG_GATE_MODULE_ID, SETTING_KEY_SHARED_KG_OPT_OUT_LEGACY,
-    SETTING_KEY_SHARED_KG_WRITE_DISABLED,
+    KG_GATE_MODULE_ID, SETTING_KEY_SHARED_KG_OPT_OUT_LEGACY, SETTING_KEY_SHARED_KG_WRITE_DISABLED,
 };
 
 /// One-shot, idempotent migration: if a DB row exists under the LEGACY key
@@ -29,12 +28,17 @@ use super::{
 /// Some(canonical_value) if the canonical row already existed, or None when
 /// neither row exists. Callers usually just discard the return — the side
 /// effect on the DB is the point.
-pub(crate) fn _migrate_shared_kg_setting(db: &Db, project_id: &str) -> Result<Option<bool>, String> {
+pub(crate) fn _migrate_shared_kg_setting(
+    db: &Db,
+    project_id: &str,
+) -> Result<Option<bool>, String> {
     // Canonical row wins outright — drop any stale legacy row to avoid
     // confusing future reads.
-    if let Some(canonical) =
-        db.get_setting(project_id, KG_GATE_MODULE_ID, SETTING_KEY_SHARED_KG_WRITE_DISABLED)?
-    {
+    if let Some(canonical) = db.get_setting(
+        project_id,
+        KG_GATE_MODULE_ID,
+        SETTING_KEY_SHARED_KG_WRITE_DISABLED,
+    )? {
         // Best-effort cleanup of legacy row; never fail the migration over it.
         let _ = db.delete_setting(
             project_id,
@@ -45,9 +49,11 @@ pub(crate) fn _migrate_shared_kg_setting(db: &Db, project_id: &str) -> Result<Op
     }
 
     // Otherwise check the legacy row and forward it.
-    if let Some(legacy) =
-        db.get_setting(project_id, KG_GATE_MODULE_ID, SETTING_KEY_SHARED_KG_OPT_OUT_LEGACY)?
-    {
+    if let Some(legacy) = db.get_setting(
+        project_id,
+        KG_GATE_MODULE_ID,
+        SETTING_KEY_SHARED_KG_OPT_OUT_LEGACY,
+    )? {
         let bool_val = legacy.as_bool().unwrap_or(false);
         db.set_setting(
             project_id,
@@ -116,4 +122,3 @@ pub fn get_shared_kg_read_disabled(db: &Db, project_id: &str) -> Result<bool, St
 pub fn get_shared_kg_opt_out(db: &Db, project_id: &str) -> Result<bool, String> {
     get_shared_kg_write_disabled(db, project_id)
 }
-

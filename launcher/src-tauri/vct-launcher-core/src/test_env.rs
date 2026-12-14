@@ -389,7 +389,11 @@ mod tests {
             let now = std::env::var("VCT_STATE_DIR").unwrap();
             assert_eq!(now, root.to_string_lossy());
         });
-        assert_eq!(read_locked("VCT_STATE_DIR"), baseline, "restored to the baseline");
+        assert_eq!(
+            read_locked("VCT_STATE_DIR"),
+            baseline,
+            "restored to the baseline"
+        );
     }
 
     #[test]
@@ -406,7 +410,10 @@ mod tests {
                 assert_eq!(std::env::var("VCT_TEST_BAR").unwrap(), "only-set-here");
             },
         );
-        assert_eq!(read_locked("VCT_TEST_FOO").as_deref(), Some(std::ffi::OsStr::new("before")));
+        assert_eq!(
+            read_locked("VCT_TEST_FOO").as_deref(),
+            Some(std::ffi::OsStr::new("before"))
+        );
         assert!(read_locked("VCT_TEST_BAR").is_none());
         plant("VCT_TEST_FOO", None);
     }
@@ -423,7 +430,11 @@ mod tests {
             );
             assert!(g.path().is_dir(), "scratch dir must exist while held");
         }
-        assert_eq!(read_locked("VCT_STATE_DIR"), baseline, "the PRIOR value must come back");
+        assert_eq!(
+            read_locked("VCT_STATE_DIR"),
+            baseline,
+            "the PRIOR value must come back"
+        );
     }
 
     /// The regression this whole module exists for: when a var was UNSET
@@ -446,7 +457,10 @@ mod tests {
             Some(std::ffi::OsStr::new("outer")),
             "the PRIOR value must come back — not an unset"
         );
-        assert!(read_locked("VCT_TEST_RESTORE_UNSET").is_none(), "an unset var is restored to unset");
+        assert!(
+            read_locked("VCT_TEST_RESTORE_UNSET").is_none(),
+            "an unset var is restored to unset"
+        );
         plant("VCT_TEST_RESTORE_SET", None);
     }
 
@@ -459,7 +473,11 @@ mod tests {
             panic!("intentional");
         });
         assert!(caught.is_err(), "panic must propagate");
-        assert_eq!(read_locked("VCT_STATE_DIR"), baseline, "Drop restores during unwind");
+        assert_eq!(
+            read_locked("VCT_STATE_DIR"),
+            baseline,
+            "Drop restores during unwind"
+        );
         assert_eq!(
             read_locked("VCT_TEST_PANIC_EXTRA").as_deref(),
             Some(std::ffi::OsStr::new("before-guard-panic"))
@@ -480,7 +498,10 @@ mod tests {
             assert_eq!(std::env::var("VCT_TEST_EXTRA_KEEP").unwrap(), "inner");
             assert_eq!(std::env::var("VCT_TEST_EXTRA_NEW").unwrap(), "only-here");
         }
-        assert_eq!(read_locked("VCT_TEST_EXTRA_KEEP").as_deref(), Some(std::ffi::OsStr::new("outer")));
+        assert_eq!(
+            read_locked("VCT_TEST_EXTRA_KEEP").as_deref(),
+            Some(std::ffi::OsStr::new("outer"))
+        );
         assert!(read_locked("VCT_TEST_EXTRA_NEW").is_none());
         plant("VCT_TEST_EXTRA_KEEP", None);
     }
@@ -511,9 +532,15 @@ mod tests {
                 ("VCT_TEST_GUARD_BAR", Some("only-set-here")),
             ]);
             assert_eq!(std::env::var("VCT_TEST_GUARD_FOO").unwrap(), "during");
-            assert_eq!(std::env::var("VCT_TEST_GUARD_BAR").unwrap(), "only-set-here");
+            assert_eq!(
+                std::env::var("VCT_TEST_GUARD_BAR").unwrap(),
+                "only-set-here"
+            );
         }
-        assert_eq!(read_locked("VCT_TEST_GUARD_FOO").as_deref(), Some(std::ffi::OsStr::new("before")));
+        assert_eq!(
+            read_locked("VCT_TEST_GUARD_FOO").as_deref(),
+            Some(std::ffi::OsStr::new("before"))
+        );
         assert!(read_locked("VCT_TEST_GUARD_BAR").is_none());
         plant("VCT_TEST_GUARD_FOO", None);
     }
@@ -528,7 +555,11 @@ mod tests {
             with_state_dir(|_| panic!("intentional"));
         });
         assert!(caught.is_err(), "panic should propagate");
-        assert_eq!(read_locked("VCT_STATE_DIR"), baseline, "env restored even after panic");
+        assert_eq!(
+            read_locked("VCT_STATE_DIR"),
+            baseline,
+            "env restored even after panic"
+        );
     }
 
     /// `env_lock` is the lock the guards take: while a test holds it, a
@@ -545,11 +576,13 @@ mod tests {
         // On ANOTHER thread — taking a guard on this one would deadlock.
         let waiter = std::thread::spawn(move || take_a_guard_then_signal(tx));
         assert!(
-            rx.recv_timeout(std::time::Duration::from_millis(200)).is_err(),
+            rx.recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
             "a guard must not proceed while env_lock() is held"
         );
         drop(held);
-        rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the guard proceeds once released");
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the guard proceeds once released");
         waiter.join().unwrap();
         assert!(read_locked("VCT_TEST_LOCK_PROBE").is_none());
     }

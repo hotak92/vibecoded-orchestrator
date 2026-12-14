@@ -587,7 +587,11 @@ pub fn output_bounded(
     use std::process::Stdio;
 
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+    cmd.stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
     // Its own process group on POSIX, so the deadline kill reaches what the
     // child started too (`sh -c 'x; sleep 30'`): a surviving grandchild
     // would hold the pipes open and the bound would not be one.
@@ -599,7 +603,10 @@ pub fn output_bounded(
     let mut child = cmd.spawn().map_err(BoundedError::Spawn)?;
 
     type Shared = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
-    fn drain<P: Read + Send + 'static>(pipe: Option<P>, done: std::sync::mpsc::Sender<()>) -> Shared {
+    fn drain<P: Read + Send + 'static>(
+        pipe: Option<P>,
+        done: std::sync::mpsc::Sender<()>,
+    ) -> Shared {
         let buf: Shared = Default::default();
         let sink = buf.clone();
         std::thread::spawn(move || {
@@ -608,7 +615,10 @@ pub fn output_bounded(
                 loop {
                     match p.read(&mut chunk) {
                         Ok(0) | Err(_) => break,
-                        Ok(n) => sink.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]),
+                        Ok(n) => sink
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .extend_from_slice(&chunk[..n]),
                     }
                 }
             }
@@ -684,9 +694,18 @@ pub fn output_bounded(
                 },
                 None => None,
             };
-            Ok(BoundedOutput { status, stdout, stderr, stdin_error })
+            Ok(BoundedOutput {
+                status,
+                stdout,
+                stderr,
+                stdin_error,
+            })
         }
-        Err(None) => Err(BoundedError::TimedOut { after: limit, stdout, stderr }),
+        Err(None) => Err(BoundedError::TimedOut {
+            after: limit,
+            stdout,
+            stderr,
+        }),
         Err(Some(e)) => Err(BoundedError::Wait(e)),
     }
 }
@@ -728,7 +747,11 @@ pub const STDERR_LINE_CAP: usize = 300;
 /// `signal: 9 (SIGKILL)` / Windows `exit code: 1`, never a made-up `-1` —
 /// then what stderr said, or `no stderr` when it said nothing. Shape:
 /// `"<status>: <stderr evidence>"`.
-pub fn failure_evidence(status: &std::process::ExitStatus, stderr: &str, keep: StderrKeep) -> String {
+pub fn failure_evidence(
+    status: &std::process::ExitStatus,
+    stderr: &str,
+    keep: StderrKeep,
+) -> String {
     let text = match keep {
         StderrKeep::FirstLine => stderr
             .lines()
@@ -855,9 +878,7 @@ where
     W: std::future::Future<Output = std::io::Result<std::process::ExitStatus>>,
 {
     let ((), stderr_tail) = tokio::join!(read, drain_stderr);
-    let status = wait
-        .await
-        .map_err(|e| format!("wait analyzer: {}", e))?;
+    let status = wait.await.map_err(|e| format!("wait analyzer: {}", e))?;
     Ok((status, stderr_tail))
 }
 
@@ -941,7 +962,11 @@ mod tests {
     fn start_token_is_stable_for_a_live_process_and_none_for_sentinels() {
         let me = std::process::id();
         let a = process_start_token(me).expect("own token readable");
-        assert_eq!(process_start_token(me).as_deref(), Some(a.as_str()), "stable");
+        assert_eq!(
+            process_start_token(me).as_deref(),
+            Some(a.as_str()),
+            "stable"
+        );
         assert!(a.starts_with("proc:") || a.starts_with("wall:"), "{a}");
         assert_eq!(process_start_token(0), None);
         assert_eq!(process_start_token(u32::MAX), None);
@@ -983,12 +1008,22 @@ mod tests {
         // and it is reported as still present.
         #[cfg(unix)]
         {
-            let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+            let mut child = std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap();
             let pid = child.id();
             assert!(!terminate_verified(pid, "proc:1", grace));
-            assert!(child.try_wait().unwrap().is_none(), "a mismatched token must not signal");
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "a mismatched token must not signal"
+            );
             let tok = process_start_token(pid).unwrap();
-            assert!(terminate_verified(pid, &tok, std::time::Duration::from_secs(5)));
+            assert!(terminate_verified(
+                pid,
+                &tok,
+                std::time::Duration::from_secs(5)
+            ));
             let _ = child.wait();
         }
     }
@@ -1067,7 +1102,10 @@ mod tests {
         let pidfile = dir.join("gc.pid");
         let child = std::process::Command::new("/bin/sh")
             .arg("-c")
-            .arg(format!("sleep 45 & echo $! > '{}'; wait", pidfile.display()))
+            .arg(format!(
+                "sleep 45 & echo $! > '{}'; wait",
+                pidfile.display()
+            ))
             .spawn()
             .expect("spawn sh");
         // The shell writes the pid in its first milliseconds; poll rather
@@ -1083,7 +1121,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let _ = std::fs::remove_dir_all(&dir);
-        (child, grandchild.expect("the shell recorded its child's pid"))
+        (
+            child,
+            grandchild.expect("the shell recorded its child's pid"),
+        )
     }
 
     #[cfg(unix)]
@@ -1095,7 +1136,10 @@ mod tests {
         // Window open since the epoch: nothing is "too old" here, so the
         // start-time guard cannot be what passes this test.
         let killed = kill_descendants(child.id(), 0);
-        assert!(killed >= 1, "expected at least the grandchild, got {killed}");
+        assert!(
+            killed >= 1,
+            "expected at least the grandchild, got {killed}"
+        );
 
         let mut gone = false;
         for _ in 0..40 {
@@ -1149,7 +1193,6 @@ mod tests {
         assert!(now > 1_577_836_800, "{now}");
         assert!(now < 4_102_444_800, "{now}");
     }
-
 }
 
 #[cfg(test)]
@@ -1180,9 +1223,16 @@ mod bounded_tests {
     #[test]
     fn a_hung_child_is_killed_at_the_bound() {
         let started = Instant::now();
-        let err = output_bounded(&mut sh("echo partial; sleep 30"), None, Duration::from_millis(400))
-            .expect_err("must time out");
-        assert!(started.elapsed() < Duration::from_secs(10), "bound not honoured");
+        let err = output_bounded(
+            &mut sh("echo partial; sleep 30"),
+            None,
+            Duration::from_millis(400),
+        )
+        .expect_err("must time out");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "bound not honoured"
+        );
         match err {
             BoundedError::TimedOut { stdout, .. } => {
                 assert_eq!(String::from_utf8_lossy(&stdout).trim(), "partial")
@@ -1194,7 +1244,8 @@ mod bounded_tests {
     #[cfg(unix)]
     #[test]
     fn stdin_is_delivered_and_closed() {
-        let out = output_bounded(&mut sh("cat"), Some(b"body"), Duration::from_secs(20)).expect("ran");
+        let out =
+            output_bounded(&mut sh("cat"), Some(b"body"), Duration::from_secs(20)).expect("ran");
         assert_eq!(out.stdout, b"body");
     }
 
@@ -1237,9 +1288,14 @@ mod bounded_tests {
     #[test]
     fn a_large_stdin_body_is_delivered_to_a_reading_child() {
         let body = vec![b'y'; 256 * 1024];
-        let out = output_bounded(&mut sh("cat"), Some(&body), Duration::from_secs(20)).expect("ran");
+        let out =
+            output_bounded(&mut sh("cat"), Some(&body), Duration::from_secs(20)).expect("ran");
         assert_eq!(out.stdout, body);
-        assert!(out.stdin_error.is_none(), "stdin error: {:?}", out.stdin_error);
+        assert!(
+            out.stdin_error.is_none(),
+            "stdin error: {:?}",
+            out.stdin_error
+        );
     }
 
     #[cfg(unix)]
@@ -1257,18 +1313,31 @@ mod bounded_tests {
     #[test]
     fn a_missing_program_is_a_spawn_error() {
         let mut c = std::process::Command::new("/definitely/not/a/program-vco");
-        assert!(matches!(output_bounded(&mut c, None, Duration::from_secs(5)), Err(BoundedError::Spawn(_))));
+        assert!(matches!(
+            output_bounded(&mut c, None, Duration::from_secs(5)),
+            Err(BoundedError::Spawn(_))
+        ));
     }
 
     #[cfg(unix)]
     #[test]
     fn failure_evidence_carries_the_status_and_the_first_line() {
-        let out = output_bounded(&mut sh("printf '\\n  boom  \\nmore\\n' >&2; exit 3"), None, Duration::from_secs(20))
-            .expect("ran");
+        let out = output_bounded(
+            &mut sh("printf '\\n  boom  \\nmore\\n' >&2; exit 3"),
+            None,
+            Duration::from_secs(20),
+        )
+        .expect("ran");
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(failure_evidence(&out.status, &stderr, StderrKeep::FirstLine), "exit status: 3: boom");
+        assert_eq!(
+            failure_evidence(&out.status, &stderr, StderrKeep::FirstLine),
+            "exit status: 3: boom"
+        );
         assert!(failure_evidence(&out.status, &stderr, StderrKeep::Whole).ends_with("boom  \nmore"));
-        assert_eq!(failure_evidence(&out.status, "  \n", StderrKeep::FirstLine), "exit status: 3: no stderr");
+        assert_eq!(
+            failure_evidence(&out.status, "  \n", StderrKeep::FirstLine),
+            "exit status: 3: no stderr"
+        );
     }
 
     #[test]
