@@ -81,6 +81,7 @@ syntax and do not apply there).
 from __future__ import annotations
 
 import hashlib
+import ntpath
 import os
 import posixpath
 import re
@@ -89,6 +90,11 @@ import time
 from typing import List, NamedTuple, Optional, Tuple
 
 from vco_lib import bash_command_walk as bcw
+
+try:  # POSIX only — used to resolve ``~user`` to its REAL home (G8).
+    import pwd
+except ImportError:  # pragma: no cover - Windows
+    pwd = None  # type: ignore[assignment]
 
 HARD = "hard"
 CONFIRM = "confirm"
@@ -107,10 +113,26 @@ CONFIRM_FUTURE_SKEW_S = 1.0
 #: The state sub-directory (under ``<project>/.claude/state``).
 STATE_SUBDIR = "rm-confirm"
 
-#: Root-level directories protected at any depth (today's behaviour).
-SYSTEM_DIRS = frozenset({"etc", "usr", "var", "boot", "dev", "root"})
+#: Root-level directories protected at any depth. v0.2.111 FINAL G11 widened
+#: the set to the common system roots an agent must never delete (bin, lib,
+#: sbin, opt, srv, proc, sys, run, …). ``/tmp`` is deliberately NOT here: it is
+#: the scratch root, so ``/tmp/x`` stays free; ``/tmp`` ITSELF is a confirm-once
+#: no-hand-off target (see :data:`SCRATCH_ROOTS` and :func:`_segment_findings`).
+SYSTEM_DIRS = frozenset({"etc", "usr", "var", "boot", "dev", "root",
+                         "bin", "lib", "lib32", "lib64", "sbin", "opt",
+                         "srv", "proc", "sys", "run", "lost+found"})
 #: Root-level directories holding user home directories.
 HOME_PARENTS = frozenset({"home", "users"})
+#: Scratch roots: deleting the root ITSELF recursively is confirm-once with NO
+#: hand-off (it holds every lane's scratch), while a path UNDER it stays free.
+#: Owner decision, v0.2.111 FINAL G11: ``/tmp`` is a system dir on Linux but is
+#: the scratch root, so it is neither never-delete nor silently free.
+SCRATCH_ROOTS = frozenset({"/tmp"})
+#: ``/proc/self/root`` (and ``/proc/<pid>/root``) is a symlink to ``/`` — a
+#: target spelled through it names the REAL root path (G11). Resolve the prefix
+#: before classifying so ``/proc/self/root/etc`` is ``/etc`` (never-delete) and
+#: ``/proc/self/root/tmp/x`` is ``/tmp/x`` (free), not "under /proc".
+_PROC_ROOT = re.compile(r"^/proc/(?:self|[0-9]+)/root(?=/|$)")
 
 #: Above this size the structural walk is not run (``shlex`` is
 #: super-linear on very long words; the scanner answers inside 2 s). Must
@@ -122,8 +144,10 @@ _HOME_VAR = re.compile(r"^\$(?:HOME\b|\{HOME\})")
 #: Rule H (v0.2.111 r4 follow-up): a confirm refusal hands the user a command
 #: ONLY when every target is a resolved literal path. Any of these characters
 #: means the target is not a literal the guard can vouch for: a variable or
-#: substitution marker (``$`` / backtick / ``${``) or a glob metacharacter.
-_HANDOFF_META = re.compile(r"[$`*?\[]")
+#: substitution marker (``$`` / backtick / ``${``), a glob metacharacter, or a
+#: brace-expansion opener ``{`` (FINAL G5 — ``{a,b}`` is several targets, not
+#: one literal the hand-off can name).
+_HANDOFF_META = re.compile(r"[$`*?\[{]")
 #: Rule N: a command-substitution body whose own text names the home directory
 #: or a system path makes the whole command never-delete (the substitution's
 #: output is indeterminable, and it points at a protected root).
@@ -148,6 +172,9 @@ _POS_REF = re.compile(r"\$(\{)?([0-9]+|[@*])(?(1)\})")
 PIPE_TARGET = "the paths a pipe feeds to rm (indeterminable)"
 #: A function call nested past the walk budget whose body runs an rm.
 DEEP_CALL_TARGET = "(a function call nested too deep to judge)"
+#: A recognised function header whose body never closes but runs an rm
+#: (FINAL G1 fail-closed): confirm-once, no hand-off, never a silent allow.
+UNTERMINATED_DEF_TARGET = "(a function definition whose body does not close, which runs rm)"
 
 
 class Finding(NamedTuple):
@@ -162,6 +189,24 @@ def _home_dir(home: Optional[str]) -> Optional[str]:
     return posixpath.normpath(h) if h.startswith("/") else None
 
 
+def _user_home(name: str) -> Optional[str]:
+    """The REAL home directory of user *name* via passwd (G8), or None when
+    the user is unknown / passwd is unavailable. Never guesses ``/home/<name>``
+    as a fact — the caller falls back to that spelling for CLASSIFICATION only
+    and marks the target unresolved so no assumed path is handed to the user."""
+    if pwd is None:
+        return None
+    try:
+        return pwd.getpwnam(name).pw_dir
+    except (KeyError, OSError):
+        return None
+
+
+def _is_user_tilde(word: str) -> bool:
+    """True for a ``~user/…`` spelling (another user's home), not plain ``~``."""
+    return word.startswith("~") and word.partition("/")[0] != "~"
+
+
 def _absolute(word: str, home: Optional[str]) -> Optional[Tuple[str, bool]]:
     """``(normalised absolute path, spelled_via_home)`` for a target word
     naming an absolute or home-relative path; None for anything else
@@ -172,7 +217,10 @@ def _absolute(word: str, home: Optional[str]) -> Optional[Tuple[str, bool]]:
         if head == "~":
             base = home or "/home/~"
         else:
-            base = "/home/" + head[1:]
+            # G8: resolve ~user to the real home when passwd knows it; the
+            # /home/<user> fallback is a classification guess only (the target
+            # is marked unresolved in _resolve_word, never handed over).
+            base = _user_home(head[1:]) or ("/home/" + head[1:])
         return posixpath.normpath(base + "/" + rest), True
     m = _HOME_VAR.match(w)
     if m:
@@ -181,7 +229,8 @@ def _absolute(word: str, home: Optional[str]) -> Optional[Tuple[str, bool]]:
             return None  # $HOMEX, ${HOME}foo — not the home dir
         return posixpath.normpath((home or "/home/~") + "/" + rest), True
     if w.startswith("/"):
-        return posixpath.normpath(w), False
+        # G11: /proc/self/root/<x> names the real /<x>.
+        return posixpath.normpath(_PROC_ROOT.sub("", w) or "/"), False
     return None
 
 
@@ -294,6 +343,148 @@ def _xargs_replace(tokens: List[str]) -> bool:
     return False
 
 
+#: ``if``/``elif``/``while``/``until`` open a CONDITION that is itself a
+#: command (FINAL G7). The guard peels them so an ``rm`` used as a condition is
+#: judged. This is the GUARD's peel only — the shared walker's
+#: ``LEADING_COMPOUND_KEYWORDS`` (wait/kill guards) is deliberately untouched.
+_CONDITION_KEYWORDS = frozenset({"if", "elif", "while", "until"})
+
+
+def _guard_peel(tokens: List[str]) -> Optional[Tuple[List[str], str]]:
+    """:func:`bcw.peel_to_command` plus the condition keywords (G7): the
+    condition of an ``if``/``while``/``until`` is a command, so an ``rm`` (or a
+    ``cd``, or a function call) there is judged like any other segment."""
+    toks = list(tokens)
+    while toks and bcw.command_basename(toks[0]) in _CONDITION_KEYWORDS:
+        toks = toks[1:]
+    return bcw.peel_to_command(toks)
+
+
+def _brace_expand(word: str) -> List[str]:
+    """Bash comma brace-expansion of *word* (FINAL G5): ``/{etc,usr}`` ->
+    ``/etc``, ``/usr``; ``~/{,x}`` -> ``~/``, ``~/x``. Each alternative is a
+    separate target, so any protected expansion is classified on its own.
+    ``${…}`` parameter expansions are left alone; a brace with no top-level
+    comma is literal; an unterminated / over-large expansion falls back to the
+    word as written (indeterminable, never a guess)."""
+    n = len(word)
+    i = 0
+    while i < n:
+        if word[i] == "{" and (i == 0 or word[i - 1] != "$"):
+            depth = 1
+            j = i + 1
+            commas: List[int] = []
+            while j < n and depth > 0:
+                c = word[j]
+                if c == "{":
+                    depth += 1
+                elif c == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                elif c == "," and depth == 1:
+                    commas.append(j)
+                j += 1
+            if depth != 0:
+                return [word]  # unterminated brace: cannot expand
+            if commas:
+                prefix, suffix = word[:i], word[j + 1:]
+                alts: List[str] = []
+                start = i + 1
+                for cpos in commas + [j]:
+                    alts.append(word[start:cpos])
+                    start = cpos + 1
+                out: List[str] = []
+                for alt in alts:
+                    out.extend(_brace_expand(prefix + alt + suffix))
+                    if len(out) > 64:
+                        return [word]
+                return out
+            i = j + 1  # a literal {…} with no comma: skip past it
+        else:
+            i += 1
+    return [word]
+
+
+#: A shell redirection operator token (``<``, ``<<``, ``<<<``, ``>``, ``>>``,
+#: ``2>``, ``&>``, ``>&2``, ``<>``, …). FINAL G12: these are not rm operands.
+_REDIR_OP = re.compile(r"^(?:[0-9]*(?:<{1,3}|>{1,2}|<>)|&>|>&[0-9]*)$")
+#: A redirection with its target GLUED on (``2>/dev/null``, ``>log``, ``<<<~``).
+_REDIR_GLUED = re.compile(
+    r"^(?P<op>[0-9]*(?:<{1,3}|>{1,2}|<>)|&>|>&[0-9]*)(?P<tgt>.+)$")
+
+
+def _rm_args_and_stdin(args: List[str]) -> Tuple[List[str],
+                                                Optional[Tuple[str, str]]]:
+    """``(operands, (stdin_op, stdin_word))``: the rm argument list with
+    redirection operators and their target words removed (G12 — a redirect is
+    not an operand), plus the operator and word feeding STDIN (``< file``,
+    ``<<< word``, ``<< EOF``) when present, which an ``xargs``-wrapped rm reads
+    as its targets (G3). Handles both separated (``> log``) and glued
+    (``2>/dev/null``) redirections."""
+    operands: List[str] = []
+    stdin: Optional[Tuple[str, str]] = None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if _REDIR_OP.fullmatch(a):
+            tgt = args[i + 1] if i + 1 < len(args) else None
+            # an input redirect (no '>' in the operator) feeds stdin
+            if ">" not in a and tgt is not None:
+                stdin = (a, tgt)
+            i += 2
+            continue
+        mg = _REDIR_GLUED.match(a)
+        if mg:
+            op, tgt = mg.group("op"), mg.group("tgt")
+            if ">" not in op:
+                stdin = (op, tgt)
+            i += 1
+            continue
+        operands.append(a)
+        i += 1
+    return operands, stdin
+
+
+def _xargs_argfile(tokens: List[str]) -> Optional[str]:
+    """The ``-a FILE`` / ``--arg-file FILE`` value of an ``xargs`` wrapper, else
+    None (G3): the rm targets then come from that file, indeterminable here."""
+    for k, t in enumerate(tokens):
+        if bcw.command_basename(t) != "xargs":
+            continue
+        rest = tokens[k + 1:]
+        for m, o in enumerate(rest):
+            if o == "--":
+                break
+            if o in ("-a", "--arg-file") and m + 1 < len(rest):
+                return rest[m + 1]
+            if o.startswith("--arg-file="):
+                return o.split("=", 1)[1]
+            if o.startswith("-a") and len(o) > 2:
+                return o[2:]
+            if not o.startswith("-"):
+                break  # reached the wrapped command
+        return None
+    return None
+
+
+def _target_tainted(word: str, had_pos: bool, tainted: Optional[set],
+                    home_written: bool, pos_tainted: bool) -> bool:
+    """FINAL G4: True when *word*'s value is not a single clean literal the
+    hand-off can vouch for — it references a multi-writer / non-clean variable,
+    or it is home-derived while the command writes ``HOME``, or it is a
+    positional while the body rebinds the positionals (``set --``)."""
+    if had_pos and pos_tainted:
+        return True
+    if home_written and (word.startswith("~") or _HOME_VAR.match(word)):
+        return True
+    if tainted:
+        for m in _VAR_REF.finditer(word):
+            if m.group(2) in tainted:
+                return True
+    return False
+
+
 def _expand_positional(word: str, posmap: dict) -> Tuple[str, bool]:
     """``(word with the call's positional arguments substituted, had_ref)``.
     An unbound parameter is left AS WRITTEN (indeterminable, never a guess)."""
@@ -351,13 +542,22 @@ def _is_system_or_root(word: str, home: Optional[str]) -> bool:
     return False
 
 
+def _find_maxdepth0(toks: List[str]) -> bool:
+    """True when a ``find`` carries ``-maxdepth 0`` — it then prints the
+    starting points THEMSELVES, so its argument is the deleted target (G10)."""
+    for i, t in enumerate(toks):
+        if t == "-maxdepth" and i + 1 < len(toks) and toks[i + 1] == "0":
+            return True
+    return False
+
+
 def _pipe_rm_findings(producer: Tuple[str, ...], home: Optional[str],
                       varmap: Optional[dict]) -> List[Finding]:
     """Judge a pipe-fed rm whose operands come from the producer segment.
     HARD only when the producer's literal words positively name a protected
     root; otherwise the list is indeterminable -> confirm-once, no hand-off
     (never allowed, never HARD by guessing)."""
-    peeled = bcw.peel_to_command(list(producer))
+    peeled = _guard_peel(list(producer))
     if peeled is None:
         return [Finding(CONFIRM, PIPE_TARGET, True)]
     toks, _via = peeled
@@ -371,6 +571,30 @@ def _pipe_rm_findings(producer: Tuple[str, ...], home: Optional[str],
                 w, home, None, varmap)
             if unresolved:
                 continue  # indeterminable word: falls through to confirm
+            if classify_target(word, home) == HARD:
+                hard.append(shown)
+        if hard:
+            return [Finding(HARD, t, True) for t in hard]
+        return [Finding(CONFIRM, PIPE_TARGET, True)]
+    # G10: a producer that NAMES the target itself — ``realpath`` / ``readlink``
+    # canonicalise their argument, and ``find … -maxdepth 0`` prints the starting
+    # points themselves. The argument IS the deleted path, so a HARD argument
+    # makes the whole command never-delete (not a mere confirm).
+    if verb in ("realpath", "readlink") or (verb == "find" and _find_maxdepth0(toks)):
+        if verb in ("realpath", "readlink"):
+            paths = [a for a in toks[1:] if not a.startswith("-")]
+        else:
+            paths = []
+            for a in toks[1:]:
+                if a.startswith("-") or a in ("!", "(", ")"):
+                    break
+                paths.append(a)
+        hard = []
+        for a in paths:
+            word, shown, _placed, _fc, unresolved = _resolve_word(
+                a, home, None, varmap)
+            if unresolved:
+                continue
             if classify_target(word, home) == HARD:
                 hard.append(shown)
         if hard:
@@ -398,8 +622,11 @@ def _segment_findings(tokens: List[str], home: Optional[str],
                       loop_vars: Optional[dict] = None,
                       cd_seen: bool = False,
                       posmap: Optional[dict] = None,
-                      piped_from: Tuple[str, ...] = ()) -> List[Finding]:
-    peeled = bcw.peel_to_command(list(tokens))
+                      piped_from: Tuple[str, ...] = (),
+                      tainted: Optional[set] = None,
+                      home_written: bool = False,
+                      pos_tainted: bool = False) -> List[Finding]:
+    peeled = _guard_peel(list(tokens))
     if peeled is None:
         return []
     toks, _via = peeled
@@ -408,12 +635,29 @@ def _segment_findings(tokens: List[str], home: Optional[str],
         verb = verb[:-4]
     if verb != "rm":
         return []
-    recursive, targets = _rm_operands(toks[1:])
-    # Gap 2: a recursive/force rm with no operands (or an xargs -I{}
-    # placeholder) fed by a pipe — the targets come from the producer.
-    if piped_from and (recursive or _rm_force(toks[1:])) \
-            and (not targets or _xargs_replace(tokens)):
-        return _pipe_rm_findings(piped_from, home, varmap)
+    # G12: a redirection is not an rm operand; capture the stdin source (G3).
+    arg_words, stdin = _rm_args_and_stdin(toks[1:])
+    recursive, targets = _rm_operands(arg_words)
+    force = recursive or _rm_force(arg_words)
+    is_xargs = any(bcw.command_basename(t) == "xargs" for t in tokens)
+    replace = _xargs_replace(tokens)
+    if replace:
+        targets = []  # the -I{} placeholder is substituted from the pipe
+    # G3: an xargs-wrapped recursive/force rm fed by a pipe, a stdin redirect or
+    # ``-a FILE`` appends the producer's lines to its explicit operands — judge
+    # the producer ON TOP of the operand findings, never instead of them.
+    producer: List[Finding] = []
+    if force and is_xargs:
+        if piped_from:
+            producer = _pipe_rm_findings(piped_from, home, varmap)
+        elif stdin is not None:
+            op, word = stdin
+            if op == "<<<":
+                producer = _pipe_rm_findings(("echo", word), home, varmap)
+            else:
+                producer = [Finding(CONFIRM, PIPE_TARGET, True)]
+        elif _xargs_argfile(tokens) is not None:
+            producer = [Finding(CONFIRM, PIPE_TARGET, True)]
     out: List[Finding] = []
     home_dir = _home_dir(home)
     # Rule N: a command substitution (``$(…)`` / backticks) whose own text
@@ -429,8 +673,16 @@ def _segment_findings(tokens: List[str], home: Optional[str],
         had_pos = False
         if posmap:
             t, had_pos = _expand_positional(t, posmap)
+        # G4: a multi-writer / non-clean variable, a written HOME, or a rebound
+        # positional makes the target indeterminable for the hand-off.
+        t_tainted = _target_tainted(t, had_pos, tainted, home_written,
+                                    pos_tainted)
         words = _loop_expansions(t, loop_vars or {})
-        for target_word in words:
+        # G5: brace expansion turns one operand into several targets.
+        expanded: List[str] = []
+        for w in words:
+            expanded.extend(_brace_expand(w))
+        for target_word in expanded:
             # Rule N: a whole-dot relative target (``.`` / ``..``) after a
             # ``cd`` to a protected root deletes that root — never-delete.
             if posixpath.normpath(target_word) in _DOT_WHOLE \
@@ -442,6 +694,7 @@ def _segment_findings(tokens: List[str], home: Optional[str],
                     continue
             word, shown, placed, from_cwd, unresolved = _resolve_word(
                 target_word, home, cwd, varmap)
+            unresolved = unresolved or t_tainted
             # Rule N: a list-valued variable expansion (``L="$HOME /tmp";
             # rm -rf $L``) carries SEVERAL targets — classify EACH word, so
             # any home/system word makes the whole command never-delete.
@@ -455,7 +708,14 @@ def _segment_findings(tokens: List[str], home: Optional[str],
                             and (recursive or _GLOB_CHARS.search(part)):
                         out.append(Finding(
                             CONFIRM, part,
-                            cd_seen or not _handoff_eligible(part)))
+                            unresolved or cd_seen
+                            or not _handoff_eligible(part)))
+                continue
+            # G11: the scratch root ITSELF (/tmp) is confirm-once, no hand-off;
+            # a path UNDER it stays free.
+            if posixpath.normpath(word) in SCRATCH_ROOTS \
+                    and (recursive or _GLOB_CHARS.search(word)):
+                out.append(Finding(CONFIRM, shown, True))
                 continue
             tier = classify_target(word, home)
             # Rule H: the hand-off is a POSITIVE decision — only a resolved
@@ -483,7 +743,7 @@ def _segment_findings(tokens: List[str], home: Optional[str],
                 # against EVERY listed value above. An unresolved variable is
                 # marked so the refusal cannot hand the user a command.
                 out.append(Finding(CONFIRM, shown, no_handoff))
-    return out
+    return producer + out
 
 
 #: A ``$NAME`` / ``${NAME}`` reference in a target word.
@@ -576,6 +836,10 @@ def _resolve_word(t: str, home: Optional[str], cwd: Optional[str],
     if abs_word is not None:
         unresolved = _has_unresolved_var(abs_word[0]) or (
             real_home is None and (word.startswith("~") or bool(_HOME_VAR.match(word))))
+        if _is_user_tilde(word):
+            # G8: another user's home is never a literal the hand-off can vouch
+            # for, and the refusal must not show an assumed /home/<name> path.
+            return abs_word[0], word, True, False, True
         return abs_word[0], abs_word[0], True, False, unresolved
     if not word.startswith("/") and word not in (".", ".."):
         unresolved = _has_unresolved_var(word)
@@ -605,7 +869,9 @@ def _cd_target(toks: List[str], home: Optional[str],
         else args[0]
     if word is None or word in _CD_UNKNOWN_ARGS:
         return _UNKNOWN
-    resolved = _absolute(word, home)
+    # G12: resolve against the REAL home, not the raw ``home`` argument (which
+    # may be None), so a ``cd ~`` never places the cwd at the literal /home/~.
+    resolved = _absolute(word, _home_dir(home))
     if resolved is not None:
         return resolved[0]
     return _UNKNOWN  # a relative cd target: the cwd is real but unknowable
@@ -680,7 +946,9 @@ def _fn_body(segs: List["bcw.ChainSegment"], i: int):
     n = len(segs)
     parts: List[List[str]] = []
     if not subshell:
-        brace = 1 + sum(t.count("{") for t in tail)
+        # G1: count ``{`` / ``}`` as TOKENS (as bash_command_walk does), not
+        # characters — a ``${1}`` in the body must not raise the brace count.
+        brace = 1 + tail.count("{")
         if tail:
             parts.append(tail)
         closer = None
@@ -693,9 +961,9 @@ def _fn_body(segs: List["bcw.ChainSegment"], i: int):
                 if brace == 0:
                     closer = j
                     break
-            brace += sum(t.count("{") for t in tj)
+            brace += tj.count("{")
         if closer is None:
-            return None  # unterminated body: leave it to the plain walk
+            return None  # unterminated body: _collect_functions fails closed
         for j in range(i + 1, closer):
             if segs[j].depth == d:
                 w = _seg_words(segs[j])
@@ -728,24 +996,94 @@ def _fn_body(segs: List["bcw.ChainSegment"], i: int):
     return name, body, end
 
 
-def _collect_functions(segs: List["bcw.ChainSegment"]) -> Tuple[dict, set]:
-    """``(funcs, suppressed)``: name -> body segments for every function
-    definition the walk exposes, plus the segment indices of the definition
-    spans (header + body + closer). The spans are suppressed in the top-level
-    judgment so a body is judged ONLY at its call (a definition alone runs
-    nothing); a definition nested inside another body is registered when that
-    body is re-walked at the call (see :func:`_judge_segments`)."""
+def _refs_name(tok: str, name: str) -> bool:
+    """True when *tok* mentions the function *name* as a word: a bare call, an
+    indirect ``$name`` / ``${name}``, or an assignment value (``g=f``)."""
+    if tok == name or tok in ("$" + name, "${" + name + "}"):
+        return True
+    if "=" in tok and tok.split("=", 1)[1] == name:
+        return True
+    return False
+
+
+def _has_unjudged_reference(segs: List["bcw.ChainSegment"], name: str,
+                            all_spans: set) -> bool:
+    """FINAL G2: True when the function *name* is referenced OUTSIDE every
+    function definition span in a way the walk does not judge as a direct call
+    — an indirect ``$g``, a ``trap`` handler, an assignment ``g=f``. Then the
+    body must ALSO be judged in place (unbound parameters -> confirm, no
+    hand-off), not only at its direct calls. A reference INSIDE another
+    function's body is excluded: it is judged when THAT function is called."""
+    for idx, seg in enumerate(segs):
+        if idx in all_spans:
+            continue
+        peeled = _guard_peel(list(seg.tokens)) if seg.tokens else None
+        verb = ""
+        if peeled:
+            verb = bcw.command_basename(peeled[0][0])
+            if verb.endswith(".exe"):
+                verb = verb[:-4]
+        direct = (verb == name)
+        words = list(seg.tokens) if seg.tokens else list(seg.assignments)
+        for t in words:
+            if _refs_name(t, name) and not direct:
+                return True
+    return False
+
+
+def _unterminated_def_has_rm(segs: List["bcw.ChainSegment"], i: int) -> bool:
+    """FINAL G1 fail-closed: a recognised function header whose body never
+    closes, but whose header tail / following same-depth segments run an rm."""
+    hdr = bcw.function_header(segs[i].tokens)
+    if hdr is None:
+        return False
+    _name, hlen = hdr
+    d = segs[i].depth
+    cand = [segs[i].tokens[hlen:]]
+    for j in range(i + 1, len(segs)):
+        if segs[j].depth == d:
+            cand.append(segs[j].tokens)
+    for toks in cand:
+        p = _guard_peel(list(toks))
+        if p:
+            verb = bcw.command_basename(p[0][0])
+            if verb.endswith(".exe"):
+                verb = verb[:-4]
+            if verb == "rm":
+                return True
+    return False
+
+
+def _collect_functions(segs: List["bcw.ChainSegment"]):
+    """``(funcs, suppressed, inplace, failclosed)``: name -> body segments for
+    every function definition the walk exposes; the definition-span indices to
+    suppress (a definition alone runs nothing); the names whose body must ALSO
+    be judged in place because a reference is not a judged direct call (G2);
+    and fail-closed confirm findings for unterminated rm-bearing bodies (G1).
+    A definition nested inside another body is registered when that body is
+    re-walked at the call (see :func:`_judge_segments`)."""
     funcs: dict = {}
     suppressed: set = set()
+    inplace: List[str] = []
+    failclosed: List[Finding] = []
+    defs: List[Tuple[str, list, int, int]] = []
+    all_spans: set = set()
     for i, seg in enumerate(segs):
         if not _looks_like_def(seg):
             continue
         r = _fn_body(segs, i)
         if r is not None:
             name, body, end = r
-            funcs[name] = body
-            suppressed.update(range(i, end + 1))
-    return funcs, suppressed
+            defs.append((name, body, i, end))
+            all_spans.update(range(i, end + 1))
+        elif _unterminated_def_has_rm(segs, i):
+            failclosed.append(Finding(CONFIRM, UNTERMINATED_DEF_TARGET, True))
+    for name, body, i, end in defs:
+        funcs[name] = body
+        suppressed.update(range(i, end + 1))
+        if _has_unjudged_reference(segs, name, all_spans):
+            inplace.append(name)
+    return funcs, suppressed, inplace, failclosed
 
 
 def _segs_have_rm(segs: List["bcw.ChainSegment"],
@@ -754,7 +1092,7 @@ def _segs_have_rm(segs: List["bcw.ChainSegment"],
     may itself run an rm) — used past the nesting budget, where the safe
     outcome is confirm-once rather than a silent allow."""
     for s in segs:
-        p = bcw.peel_to_command(list(s.tokens))
+        p = _guard_peel(list(s.tokens))
         if p:
             verb = bcw.command_basename(p[0][0])
             if verb.endswith(".exe"):
@@ -764,27 +1102,184 @@ def _segs_have_rm(segs: List["bcw.ChainSegment"],
     return False
 
 
+def _written_names(segs: List["bcw.ChainSegment"], funcs: dict,
+                   depth: int) -> set:
+    """The variable NAMES a body assigns (G4): plain / keyword-prefixed
+    assignments, ``export``/``readonly``/``local``/``declare``/``read``, and the
+    names a called function writes (bounded). Used to taint a caller's variable
+    when an intervening call may reassign it."""
+    names: set = set()
+    if depth > bcw.MAX_NESTING_DEPTH:
+        return names
+    for seg in segs:
+        if not seg.tokens:
+            for a in seg.assignments:
+                n, eq, _v = a.partition("=")
+                if eq and n.isidentifier():
+                    names.add(n)
+            continue
+        core = bcw.command_words(list(seg.tokens))
+        assigns, _rest = bcw.split_assignment_prefix(core)
+        for a in assigns:
+            n, eq, _v = a.partition("=")
+            if eq and n.isidentifier():
+                names.add(n)
+        peeled = _guard_peel(list(seg.tokens))
+        if not peeled:
+            continue
+        toks, _via = peeled
+        verb = bcw.command_basename(toks[0])
+        if verb.endswith(".exe"):
+            verb = verb[:-4]
+        if verb in ("export", "readonly", "declare", "typeset", "local",
+                    "mapfile", "readarray"):
+            for a in toks[1:]:
+                if a.startswith("-"):
+                    continue
+                n, eq, _v = a.partition("=")
+                if eq and n.isidentifier():
+                    names.add(n)
+        elif verb == "read":
+            for a in toks[1:]:
+                if not a.startswith("-") and a.isidentifier():
+                    names.add(a)
+        elif verb in funcs:
+            names |= _written_names(funcs[verb], funcs, depth + 1)
+    return names
+
+
+def _analyze_writers(segs: List["bcw.ChainSegment"], funcs: dict):
+    """``(tainted, home_written, pos_tainted)`` (FINAL G4). A variable is
+    hand-off-eligible only when it has exactly ONE writer and that writer is a
+    clean depth-0 assignment-only statement separated by ``;``/newline. Any
+    other writer — a second assignment, a conditional ``&&``/``||`` one, a
+    keyword/env prefix, a subshell, ``export``/``readonly``/``read``/``printf
+    -v``/``unset``/``mapfile``/``getopts``, or an intervening call that writes
+    it — taints it. A write to ``HOME`` taints home-derived targets; ``set --``
+    taints the positionals. ``local``/``declare``/``typeset`` are the body-local
+    bindings the guard already resolves, so a single one stays clean."""
+    writers: dict = {}
+    home_written = False
+    pos_tainted = False
+
+    def add(name: str, clean: bool) -> None:
+        nonlocal home_written
+        writers.setdefault(name, []).append(clean)
+        if name == "HOME":
+            home_written = True
+
+    for seg in segs:
+        if not seg.tokens:
+            clean = (seg.depth == 0 and seg.op in ("", ";"))
+            for a in seg.assignments:
+                n, eq, _v = a.partition("=")
+                if eq and n.isidentifier():
+                    add(n, clean)
+            continue
+        core = bcw.command_words(list(seg.tokens))
+        assigns, _rest = bcw.split_assignment_prefix(core)
+        for a in assigns:
+            n, eq, _v = a.partition("=")
+            if eq and n.isidentifier():
+                add(n, False)  # keyword / env / paren prefix: not clean
+        peeled = _guard_peel(list(seg.tokens))
+        if not peeled:
+            continue
+        toks, _via = peeled
+        verb = bcw.command_basename(toks[0])
+        if verb.endswith(".exe"):
+            verb = verb[:-4]
+        if verb in ("local", "declare", "typeset"):
+            for a in toks[1:]:
+                if a.startswith("-"):
+                    continue
+                n, eq, _v = a.partition("=")
+                if eq and n.isidentifier():
+                    add(n, True)  # body-local binding the guard resolves
+        elif verb in ("export", "readonly"):
+            for a in toks[1:]:
+                if a.startswith("-"):
+                    continue
+                n, eq, _v = a.partition("=")
+                if eq and n.isidentifier():
+                    add(n, False)
+        elif verb == "read":
+            for a in toks[1:]:
+                if not a.startswith("-") and a.isidentifier():
+                    add(a, False)
+        elif verb == "printf":
+            for k, a in enumerate(toks):
+                if a == "-v" and k + 1 < len(toks) and toks[k + 1].isidentifier():
+                    add(toks[k + 1], False)
+        elif verb == "unset":
+            for a in toks[1:]:
+                if not a.startswith("-") and a.isidentifier():
+                    add(a, False)
+        elif verb in ("mapfile", "readarray"):
+            for a in toks[1:]:
+                if not a.startswith("-") and a.isidentifier():
+                    add(a, False)
+        elif verb == "getopts":
+            if len(toks) >= 3 and toks[2].isidentifier():
+                add(toks[2], False)
+        elif verb == "set":
+            if "--" in toks[1:]:
+                pos_tainted = True
+        elif verb in funcs:
+            for nm in _written_names(funcs[verb], funcs, 0):
+                add(nm, False)
+    tainted = {n for n, flags in writers.items()
+               if len(flags) != 1 or not flags[0]}
+    return tainted, home_written, pos_tainted
+
+
 def _judge_segments(segs: List["bcw.ChainSegment"], home: Optional[str],
                     funcs: dict, posmap: Optional[dict] = None,
                     call_depth: int = 0, varmap0: Optional[dict] = None,
                     loop_vars0: Optional[dict] = None,
                     cwd0: Optional[str] = None,
                     cd_seen0: bool = False,
-                    suppressed: Optional[set] = None) -> List[Finding]:
+                    suppressed: Optional[set] = None,
+                    inplace: Optional[List[str]] = None,
+                    failclosed: Optional[List[Finding]] = None
+                    ) -> Tuple[List[Finding], Optional[str], bool]:
     """The per-segment judgment loop (the body of the old :func:`scan`),
     reusable for a called function's body: it inherits the caller's varmap /
     cwd / for-loop context and binds the call's positional arguments. A call
     of a defined function is judged by recursing into its body (bounded by
     ``bcw.MAX_NESTING_DEPTH``). ``suppressed`` (top level only) holds the
     definition-span indices whose rm is judged at the call instead, so a
-    definition that is never called runs nothing and is not judged."""
-    out: List[Finding] = []
+    definition that is never called runs nothing and is not judged. Returns
+    ``(findings, cwd, cd_seen)`` so a called body's directory change reaches the
+    caller (FINAL G6). ``inplace`` names bodies also judged in place (G2);
+    ``failclosed`` carries unterminated-definition confirms (G1)."""
+    out: List[Finding] = list(failclosed or [])
     varmap: dict = dict(varmap0 or {})
     loop_vars: dict = dict(loop_vars0 or {})
     cwd: Optional[str] = cwd0          # the established cwd, or _UNKNOWN
     cwd_depth: Optional[int] = None    # the walk depth it was set at
     cwd_pos: int = -1                  # last position seen at that depth
     cd_seen: bool = cd_seen0           # Rule H: a cd/pushd before the delete
+    # G4: which variables / HOME / positionals the hand-off cannot vouch for.
+    tainted, home_written, pos_tainted = _analyze_writers(segs, funcs)
+    # G2: a definition reached through a reference the walk does not judge as a
+    # direct call is ALSO judged in place, with unbound parameters (confirm, no
+    # hand-off) — its rm cannot hide behind an indirect / trap / condition call.
+    for name in (inplace or []):
+        body = funcs.get(name)
+        if body is None:
+            continue
+        if call_depth + 1 <= bcw.MAX_NESTING_DEPTH:
+            bf, bs, bi, bfc = _collect_functions(body)
+            lf = dict(funcs)
+            lf.update(bf)
+            sub, _scwd, _scd = _judge_segments(
+                body, home, lf, posmap=None, call_depth=call_depth + 1,
+                varmap0=varmap, loop_vars0=loop_vars, cwd0=cwd,
+                cd_seen0=cd_seen, suppressed=bs, inplace=bi, failclosed=bfc)
+            out.extend(sub)
+        elif _segs_have_rm(body, funcs):
+            out.append(Finding(CONFIRM, DEEP_CALL_TARGET, True))
     for idx, seg in enumerate(segs):
         if suppressed is not None and idx in suppressed:
             continue
@@ -828,22 +1323,44 @@ def _judge_segments(segs: List["bcw.ChainSegment"], home: Optional[str],
             loop_vars[seg.tokens[1]] = tuple(seg.tokens[3:])
             varmap.pop(seg.tokens[1], None)
             continue
-        peeled = bcw.peel_to_command(list(seg.tokens))
+        peeled = _guard_peel(list(seg.tokens))
         if peeled is not None:
             toks, _via = peeled
             verb = bcw.command_basename(toks[0])
             if verb.endswith(".exe"):
                 verb = verb[:-4]
-            if verb in ("cd", "pushd"):
-                # Rule H: a cd/pushd anywhere before the delete means no
-                # target of a later rm is handed over (its place depends on
+            if verb in ("cd", "pushd", "popd"):
+                # Rule H / G6: a cd/pushd/popd anywhere before the delete means
+                # no target of a later rm is handed over (its place depends on
                 # a directory change the hand-off cannot vouch for).
                 cd_seen = True
-                cwd = _cd_target(toks, home, varmap)
-                if cwd == _UNKNOWN:
-                    cwd = None  # a cd the command cannot resolve: unknowable
+                if verb == "popd":
+                    cwd = None  # popd returns to an unknowable previous dir
+                else:
+                    cwd = _cd_target(toks, home, varmap)
+                    if cwd == _UNKNOWN:
+                        cwd = None  # a cd the command cannot resolve: unknowable
                 cwd_depth = seg.depth
                 cwd_pos = seg.position
+                continue
+            if verb == "trap":
+                # G7: the trap handler is a command string run on the signal —
+                # walk it so an rm inside it is judged. ``trap - …`` resets and
+                # ``trap`` alone lists: neither runs a command.
+                if len(toks) >= 2 and toks[1] not in ("-", "") \
+                        and call_depth + 1 <= bcw.MAX_NESTING_DEPTH:
+                    hsegs = bcw.walk_segments(
+                        toks[1], _with_substitutions=True,
+                        _with_assignments=True)
+                    hf, hs, hi, hfc = _collect_functions(hsegs)
+                    lf = dict(funcs)
+                    lf.update(hf)
+                    sub, _scwd, _scd = _judge_segments(
+                        hsegs, home, lf, posmap=posmap,
+                        call_depth=call_depth + 1, varmap0=varmap,
+                        loop_vars0=loop_vars, cwd0=cwd, cd_seen0=cd_seen,
+                        suppressed=hs, inplace=hi, failclosed=hfc)
+                    out.extend(sub)
                 continue
             if verb in ("local", "declare", "typeset"):
                 # A body-local assignment (``local x="$1"``): bind the name
@@ -884,14 +1401,24 @@ def _judge_segments(segs: List["bcw.ChainSegment"], home: Optional[str],
                     args = [_expand_positional(a, posmap)[0] for a in args]
                 body = funcs[verb]
                 if call_depth + 1 <= bcw.MAX_NESTING_DEPTH:
-                    body_funcs, body_suppressed = _collect_functions(body)
+                    body_funcs, body_suppressed, body_inplace, body_fc = \
+                        _collect_functions(body)
                     local_funcs = dict(funcs)
                     local_funcs.update(body_funcs)
-                    out.extend(_judge_segments(
+                    sub, sub_cwd, sub_cd = _judge_segments(
                         body, home, local_funcs, posmap=_posmap(args),
                         call_depth=call_depth + 1, varmap0=varmap,
                         loop_vars0=loop_vars, cwd0=cwd, cd_seen0=cd_seen,
-                        suppressed=body_suppressed))
+                        suppressed=body_suppressed, inplace=body_inplace,
+                        failclosed=body_fc)
+                    out.extend(sub)
+                    # G6: the callee's directory change reaches the caller.
+                    if sub_cd:
+                        cd_seen = True
+                    if sub_cwd is not None:
+                        cwd = sub_cwd
+                        cwd_depth = seg.depth
+                        cwd_pos = seg.position
                 elif _segs_have_rm(body, funcs):
                     out.append(Finding(CONFIRM, DEEP_CALL_TARGET, True))
                 continue
@@ -899,8 +1426,9 @@ def _judge_segments(segs: List["bcw.ChainSegment"], home: Optional[str],
             seg.tokens, home, cwd, varmap,
             cwd_proven=(cwd_depth == 0 or seg.depth > (cwd_depth or 0)),
             loop_vars=loop_vars, cd_seen=cd_seen, posmap=posmap,
-            piped_from=seg.piped_from))
-    return out
+            piped_from=seg.piped_from, tainted=tainted,
+            home_written=home_written, pos_tainted=pos_tainted))
+    return out, cwd, cd_seen
 
 
 def scan(cmd: str, home: Optional[str] = None) -> List[Finding]:
@@ -926,8 +1454,10 @@ def scan(cmd: str, home: Optional[str] = None) -> List[Finding]:
         return []
     segs = bcw.walk_segments(cmd, _with_substitutions=True,
                              _with_assignments=True)
-    funcs, suppressed = _collect_functions(segs)
-    return _judge_segments(segs, home, funcs, suppressed=suppressed)
+    funcs, suppressed, inplace, failclosed = _collect_functions(segs)
+    out, _cwd, _cd = _judge_segments(segs, home, funcs, suppressed=suppressed,
+                                     inplace=inplace, failclosed=failclosed)
+    return out
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1000,12 +1530,16 @@ def _ps_unquote(tok: str) -> str:
     return tok
 
 
-def _ps_statements(cmd: str) -> List[str]:
-    """Split on top-level ``;`` / newline / ``|`` (not inside quotes / ``$(…)``)."""
-    out: List[str] = []
+def _ps_statements(cmd: str) -> List[Tuple[str, bool]]:
+    """``(statement, piped)`` pairs, split on top-level ``;`` / newline / ``|``
+    and on ``{`` / ``}`` script-block braces (G9 — a remove verb inside a block
+    is judged), not inside quotes / ``$(…)``. ``piped`` is True when the
+    statement is fed by a ``|`` (its remove verb then reads the piped objects)."""
+    out: List[Tuple[str, bool]] = []
     cur: List[str] = []
     quote: Optional[str] = None
     depth = 0
+    pending_pipe = False
     i = 0
     while i < len(cmd):
         ch = cmd[i]
@@ -1026,23 +1560,33 @@ def _ps_statements(cmd: str) -> List[str]:
             cur.append("$(")
             depth = 1
             i += 1
-        elif ch in ";\n|":
+        elif ch in ";\n|{}":
             if cur:
-                out.append("".join(cur))
+                out.append(("".join(cur), pending_pipe))
                 cur = []
+            pending_pipe = (ch == "|")
         else:
             cur.append(ch)
         i += 1
     if cur:
-        out.append("".join(cur))
+        out.append(("".join(cur), pending_pipe))
     return out
+
+
+def _ps_normpath(path: str) -> str:
+    """Normalise ``..`` / ``.`` (G9): a drive path through ``ntpath`` (so
+    ``C:\\Users\\me\\x\\..\\..`` is ``C:\\Users``), anything else POSIX."""
+    if re.match(r"^[a-z]:", path, re.IGNORECASE):
+        return ntpath.normpath(path).replace("\\", "/")
+    return posixpath.normpath(path.replace("\\", "/"))
 
 
 def _ps_classify(path: str, home: Optional[str]) -> Optional[str]:
     """HARD / ``home_deep`` / None for a PowerShell target. A drive path is
     judged by its Windows roots; anything else goes through the POSIX
-    :func:`classify_target` (a resolved ``$HOME`` on a POSIX host)."""
-    p = path.replace("\\", "/")
+    :func:`classify_target` (a resolved ``$HOME`` on a POSIX host). ``..`` is
+    normalised first (G9) so a climb back to a protected root is seen."""
+    p = _ps_normpath(path)
     m = re.match(r"^([a-z]):/(.*)$", p, re.IGNORECASE)
     if m:
         comps = [c for c in m.group(2).split("/") if c]
@@ -1106,7 +1650,7 @@ def scan_powershell(cmd: str, home: Optional[str] = None) -> List[Finding]:
     out: List[Finding] = []
     cwd: Optional[str] = None
     cd_seen = False
-    for stmt in _ps_statements(cmd):
+    for stmt, piped in _ps_statements(cmd):
         toks = _ps_split(stmt)
         if not toks:
             continue
@@ -1142,6 +1686,11 @@ def scan_powershell(cmd: str, home: Optional[str] = None) -> List[Finding]:
                 continue  # another switch (-Force, -Confirm, ...)
             else:
                 targets.append(a)
+        # G9: a pipeline-fed remove verb with NO path deletes the piped
+        # objects — indeterminable, confirm-once with no hand-off, never allow.
+        if not targets and piped:
+            out.append(Finding(CONFIRM, PIPE_TARGET, True))
+            continue
         # Rule N: a subexpression whose own text names home / a system path.
         for t in targets:
             tu = _ps_unquote(t)
@@ -1158,6 +1707,8 @@ def scan_powershell(cmd: str, home: Optional[str] = None) -> List[Finding]:
                     out.append(Finding(HARD, dot, True))
                     continue
             effective, unresolved, _placed = _ps_resolve(t, home_dir, cwd)
+            if not unresolved:
+                effective = _ps_normpath(effective)  # G9: resolve ``..`` climbs
             tier = _ps_classify(effective, home)
             no_handoff = unresolved or cd_seen or not _handoff_eligible(effective)
             if tier == HARD:
