@@ -89,13 +89,30 @@ def test_served_name_round_trip_and_passthrough():
 
 
 def test_embedding_sha256_pin_each_verified_file():
-    """qwen and jina reuse their Ollama blobs by digest. arctic is the
-    downloaded 16-bit file the pinned llama.cpp build loads (its Ollama blob
-    it does not), pinned by the digest P3 verified against the vectors Ollama
-    produced."""
-    assert _spec(QWEN).sha256.startswith("06507c7b4268")
-    assert _spec(JINA).sha256.startswith("33a8a1b6a1cb")
-    assert _spec(ARCTIC).sha256.startswith("19227acecdae")
+    """qwen and jina reuse their Ollama blobs by digest, first. qwen's download
+    is the SAME bytes (one digest); jina's is another file of the same model
+    with its own digest. arctic is the downloaded 16-bit file the pinned
+    llama.cpp build loads (its Ollama blob it does not), pinned by the digest
+    P3 verified against the vectors Ollama produced."""
+    assert [c.sha256[:12] for c in _spec(QWEN).sources] == ["06507c7b4268"] * 2
+    assert _spec(JINA).sources[0].sha256.startswith("33a8a1b6a1cb")
+    assert _spec(JINA).sources[1].sha256 != _spec(JINA).sources[0].sha256
+    assert [c.sha256[:12] for c in _spec(ARCTIC).sources] == ["19227acecdae"]
+
+
+#: The marker the jina download source carries until its real sha256 is
+#: pinned (model_registry.toml says so beside it). No file hashes to it.
+PLACEHOLDER_SHA256 = "0" * 64
+
+
+def test_no_source_pins_the_placeholder_digest():
+    """GUARD — RED BY DESIGN while the jina second-state source's sha256 is the
+    all-zero placeholder: a placeholder pin refuses every download (verification
+    fails), so a fresh machine without Ollama could not install jina. Replace
+    it in ``model_registry.toml`` with the file's real digest."""
+    placeholders = [f"{spec.id}: {c.location}" for spec in registry.load_registry()
+                    for c in spec.sources if c.sha256 == PLACEHOLDER_SHA256]
+    assert placeholders == [], f"sources still pinning the placeholder sha256: {placeholders}"
 
 
 def test_embedding_windows_match_the_client_side_bound():
@@ -132,17 +149,21 @@ def test_embedding_dims_and_slots_match_the_slot_maps():
 
 
 def test_registry_refuses_a_malformed_table():
+    source = {"location": "hf:x/y/a.gguf", "sha256": "0" * 64, "size_bytes": 1}
     good = {"schema": 1, "model": [{
-        "id": "a", "role": "chat", "served_as": "a", "file": "a.gguf", "sha256": "0" * 64,
-        "size_bytes": 1, "source": "hf:x/a.gguf", "context": 8192, "tier": "t",
+        "id": "a", "role": "chat", "served_as": "a", "file": "a.gguf",
+        "sources": [source], "context": 8192, "tier": "t",
     }]}
     assert registry.parse_registry(good)[0].id == "a"
     dup = {"schema": 1, "model": good["model"] * 2}
     with pytest.raises(RuntimeError, match="claimed by"):
         registry.parse_registry(dup)
-    bad_sha = {"schema": 1, "model": [dict(good["model"][0], sha256="xyz")]}
+    bad_sha = {"schema": 1, "model": [dict(good["model"][0], sources=[dict(source, sha256="xyz")])]}
     with pytest.raises(RuntimeError, match="sha256"):
         registry.parse_registry(bad_sha)
+    bad_size = {"schema": 1, "model": [dict(good["model"][0], sources=[dict(source, size_bytes=0)])]}
+    with pytest.raises(RuntimeError, match="size_bytes"):
+        registry.parse_registry(bad_size)
     embed_no_dim = {"schema": 1, "model": [dict(
         good["model"][0], role="embed", pooling="last", ubatch=8192, batch=8192)]}
     with pytest.raises(RuntimeError, match="dim"):
@@ -155,8 +176,9 @@ def test_registry_refuses_a_malformed_table():
 
 
 _EMBED_ROW = {
-    "id": "e", "role": "embed", "served_as": "e", "file": "e.gguf", "sha256": "0" * 64,
-    "size_bytes": 1, "source": "hf:x/e.gguf", "context": 10240, "ubatch": 10240,
+    "id": "e", "role": "embed", "served_as": "e", "file": "e.gguf",
+    "sources": [{"location": "hf:x/y/e.gguf", "sha256": "0" * 64, "size_bytes": 1}],
+    "context": 10240, "ubatch": 10240,
     "batch": 10240, "dim": 8, "slot": "s", "pooling": "last", "embd_normalize": 2,
     "tier": "t",
 }
@@ -192,7 +214,9 @@ def unfinalised_rows(specs) -> list[str]:
 def test_unfinalised_rows_lists_only_marked_rows():
     marked = registry.parse_registry({"schema": 1, "model": [
         dict(_EMBED_ROW, finalise="P3: verify"),
-        dict(_EMBED_ROW, id="f", served_as="f"),
+        # its own source: a row's sources are never another row's
+        dict(_EMBED_ROW, id="f", served_as="f",
+             sources=[{"location": "hf:x/y/f.gguf", "sha256": "1" * 64, "size_bytes": 1}]),
     ]})
     assert unfinalised_rows(marked) == ["e: P3: verify"]
     assert unfinalised_rows(marked[1:]) == []

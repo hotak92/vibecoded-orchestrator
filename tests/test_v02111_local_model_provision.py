@@ -18,6 +18,11 @@ Pins the owner decisions of the llama.cpp migration's provisioning phase:
   the one received; an existing wrong file is never overwritten unless
   ``--replace`` is given; an unknown source kind or a malformed row fails
   loudly and nothing is guessed;
+* a row's ``sources`` are tried in order: the first that verifies is placed,
+  a mismatching one never reaches the rename, every unused one says why, and
+  a row fails only when every source failed, naming each; a row's sources are
+  its own model (never another row's tag, location or digest), and every
+  shipped row has a download source for a machine without Ollama;
 * ``--dry-run`` writes nothing and opens no connection; ``--json`` has one shape.
 
 Fakes only: an Ollama store with the real manifest/blob layout under
@@ -92,6 +97,17 @@ def _payload(seed: str, size: int = 9000) -> bytes:
     return bytes(out[:size])
 
 
+def _src(location: str, payload: bytes) -> dict[str, Any]:
+    """One ``sources`` entry pinning ``payload``."""
+    return {"location": location, "sha256": _sha(payload), "size_bytes": len(payload)}
+
+
+def _pin(spec: registry.ModelSpec) -> registry.Candidate:
+    """The ONE source of a single-source row (fails on a multi-source row)."""
+    (candidate,) = spec.sources
+    return candidate
+
+
 def _embed_row(model_id: str, payload: bytes, tag: str) -> dict[str, Any]:
     short = model_id.split("/")[-1].split(":")[0]
     return {
@@ -99,9 +115,7 @@ def _embed_row(model_id: str, payload: bytes, tag: str) -> dict[str, Any]:
         "role": "embed",
         "served_as": f"{short}-served",
         "file": f"{short}.gguf",
-        "sha256": _sha(payload),
-        "size_bytes": len(payload),
-        "source": f"ollama-blob:{tag}",
+        "sources": [_src(f"ollama-blob:{tag}", payload)],
         "aliases": ["alias-" + short],
         "dim": 4,
         "slot": f"{short.replace('-', '_')}_embed",
@@ -120,9 +134,7 @@ def _chat_row(model_id: str, payload: bytes, source: str, file: str) -> dict[str
         "role": "chat",
         "served_as": f"{model_id.replace('.', '-').replace(':', '-')}-served",
         "file": file,
-        "sha256": _sha(payload),
-        "size_bytes": len(payload),
-        "source": source,
+        "sources": [_src(source, payload)],
         "context": 8192,
         "tier": "test",
     }
@@ -345,7 +357,7 @@ def _refuses(result: pv.Result, spec: registry.ModelSpec, received_sha: str) -> 
     """The refusal names the row, the expected digest and the one received."""
     text = _failed(result).detail
     assert repr(spec.id) in text
-    assert spec.sha256 in text
+    assert _pin(spec).sha256 in text
     assert received_sha in text
 
 
@@ -366,7 +378,7 @@ def shipped_rows(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_file_with_the_pinned_digest_is_left_alone(world: World, dest: Path):
     target = world.target(QWEN)
     target.parent.mkdir(parents=True)
-    blob = pp.blob_path(world.store, world.spec(QWEN).sha256)
+    blob = pp.blob_path(world.store, _pin(world.spec(QWEN)).sha256)
     os.link(blob, target)
     stamp = target.stat().st_mtime_ns
 
@@ -397,7 +409,7 @@ def test_one_different_byte_means_the_file_is_not_present(world: World, dest: Pa
 
 def test_an_ollama_blob_is_reused_by_hardlink_and_nothing_is_downloaded(world: World, dest: Path):
     spec = world.spec(QWEN)
-    blob = pp.blob_path(world.store, spec.sha256)
+    blob = pp.blob_path(world.store, _pin(spec).sha256)
 
     results = pv.provision(world.specs(QWEN, JINA), dest=dest, ollama_store=world.store)
 
@@ -405,7 +417,7 @@ def test_an_ollama_blob_is_reused_by_hardlink_and_nothing_is_downloaded(world: W
     for model_id in (QWEN, JINA):
         target = world.target(model_id)
         assert target.read_bytes() == world.bytes[model_id]
-        assert target.stat().st_ino == pp.blob_path(world.store, world.spec(model_id).sha256).stat().st_ino, \
+        assert target.stat().st_ino == pp.blob_path(world.store, _pin(world.spec(model_id)).sha256).stat().st_ino, \
             "the model file IS the blob (shared inode)"
         assert target.stat().st_nlink == 2
         if os.name == "posix":
@@ -417,7 +429,8 @@ def test_an_ollama_blob_is_reused_by_hardlink_and_nothing_is_downloaded(world: W
 
 def test_a_tag_without_a_namespace_is_librarys_and_one_with_it_is_not(world: World):
     steps = pp.plan(world.specs(QWEN, JINA), dest=world.dest, ollama_store=world.store)
-    assert [s.blob for s in steps] == [pp.blob_path(world.store, world.spec(m).sha256) for m in (QWEN, JINA)]
+    assert [s.chosen.blob for s in steps if s.chosen] == [
+        pp.blob_path(world.store, _pin(world.spec(m)).sha256) for m in (QWEN, JINA)]
     assert (world.store / "manifests" / pp.OLLAMA_REGISTRY_HOST / "library" / "qwen3-embedding" / "0.6b").is_file()
     assert (world.store / "manifests" / pp.OLLAMA_REGISTRY_HOST / "acme" / "jina-embeddings-v2-base-code" / "latest").is_file()
 
@@ -426,7 +439,7 @@ def test_a_tag_without_a_namespace_is_librarys_and_one_with_it_is_not(world: Wor
 def test_the_blob_is_copied_when_the_filesystem_refuses_the_hardlink(
         world: World, dest: Path, monkeypatch: pytest.MonkeyPatch, code: int):
     spec = world.spec(QWEN)
-    blob = pp.blob_path(world.store, spec.sha256)
+    blob = pp.blob_path(world.store, _pin(spec).sha256)
 
     def refusing_link(src: Any, dst: Any) -> None:
         raise OSError(code, os.strerror(code))
@@ -487,7 +500,7 @@ def _broken_store(world: World, tmp_path: Path, kind: str) -> tuple[Path, str]:
     spec = world.spec(QWEN)
     store = tmp_path / f"store-{kind}"
     shutil.copytree(world.store, store)
-    manifest = pp.manifest_path(store, pp.parse_source(spec.source, spec))
+    manifest = pp.manifest_path(store, pp.parse_source(_pin(spec).location, spec))
     other = _payload("other-bytes")
     if kind == "other digest":
         _write_manifest(store, "qwen3-embedding:0.6b", [_model_layer(other)])
@@ -503,12 +516,12 @@ def _broken_store(world: World, tmp_path: Path, kind: str) -> tuple[Path, str]:
     elif kind == "not json":
         manifest.write_text("{not json", encoding="utf-8")
     elif kind == "no blob file":
-        pp.blob_path(store, spec.sha256).unlink()
+        pp.blob_path(store, _pin(spec).sha256).unlink()
     elif kind == "blob of another size":
-        pp.blob_path(store, spec.sha256).write_bytes(world.bytes[QWEN][:-2])
+        pp.blob_path(store, _pin(spec).sha256).write_bytes(world.bytes[QWEN][:-2])
     else:  # pragma: no cover
         raise AssertionError(kind)
-    return store, spec.sha256
+    return store, _pin(spec).sha256
 
 
 @pytest.mark.parametrize("kind", [
@@ -537,10 +550,10 @@ def test_a_blob_whose_bytes_are_not_its_digest_is_refused_before_it_is_linked(
     bytes: the digest of the BYTES decides, so nothing reaches the target."""
     spec = world.spec(QWEN)
     corrupt = _payload("corrupt", len(world.bytes[QWEN]))
-    assert _sha(corrupt) != spec.sha256
+    assert _sha(corrupt) != _pin(spec).sha256
     store = tmp_path / "store-corrupt"
     _write_manifest(store, "qwen3-embedding:0.6b", [_model_layer(world.bytes[QWEN])])
-    blob = _write_blob(store, spec.sha256, corrupt)
+    blob = _write_blob(store, _pin(spec).sha256, corrupt)
 
     result, = pv.provision(world.specs(QWEN), dest=dest, ollama_store=store)
 
@@ -572,7 +585,7 @@ def test_a_chat_file_is_downloaded_verified_and_renamed_into_place(world: World,
     assert result.detail == f"from {world.hub.url}{CHAT_PATH}"
     assert world.hub.requests == [CHAT_PATH]
     target = world.target(CHAT)
-    assert _sha(target.read_bytes()) == spec.sha256 and target.stat().st_size == spec.size_bytes
+    assert _sha(target.read_bytes()) == _pin(spec).sha256 and target.stat().st_size == spec.size_bytes
     if os.name == "posix":
         assert target.stat().st_mode & 0o777 == 0o644, "a downloaded file is readable like any download"
     _no_temp_files(dest)
@@ -647,7 +660,7 @@ def test_a_truncated_download_is_refused(world: World, dest: Path, sent: int):
 
     result, = pv.provision(world.specs(CHAT), dest=dest, ollama_store=world.store)
 
-    assert result.status == "failed" and repr(CHAT) in result.detail and spec.sha256 in result.detail
+    assert result.status == "failed" and repr(CHAT) in result.detail and _pin(spec).sha256 in result.detail
     assert not world.target(CHAT).exists()
     _no_temp_files(dest)
 
@@ -660,7 +673,7 @@ def test_a_download_shorter_than_the_registry_says_is_refused(world: World, dest
 
     result, = pv.provision(world.specs(GEMMA), dest=dest, ollama_store=world.store)
 
-    assert result.status == "failed" and f"{len(short)} bytes" in result.detail and spec.sha256 in result.detail
+    assert result.status == "failed" and f"{len(short)} bytes" in result.detail and _pin(spec).sha256 in result.detail
     assert not world.target(GEMMA).exists()
     _no_temp_files(dest)
 
@@ -675,7 +688,7 @@ def test_an_http_error_is_refused(world: World, dest: Path, code: int):
     result, = pv.provision(world.specs(CHAT), dest=dest, ollama_store=world.store)
 
     assert f"model {CHAT!r}: could not obtain {CHAT_FILE}: HTTP {code}" in _failed(result).detail
-    assert spec.sha256 in result.detail and str(spec.size_bytes) in result.detail
+    assert _pin(spec).sha256 in result.detail and str(spec.size_bytes) in result.detail
     assert not world.target(CHAT).exists()
     _no_temp_files(dest)
 
@@ -699,7 +712,7 @@ def test_a_network_failure_leaves_nothing_behind(
     result, = pv.provision(world.specs(GEMMA), dest=dest, ollama_store=world.store)
 
     assert f"model {GEMMA!r}: could not obtain Chat-E4B-Q4_K_M.gguf: " in _failed(result).detail
-    assert text in result.detail and world.spec(GEMMA).sha256 in result.detail
+    assert text in result.detail and _pin(world.spec(GEMMA)).sha256 in result.detail
     assert not world.target(GEMMA).exists()
     assert not killed.exists(), "a killed run's stale .part must be swept"
     _no_temp_files(dest)
@@ -743,9 +756,9 @@ def test_the_part_file_is_registered_for_the_whole_placement(
     seen: list[bool] = []
     real_stage = pv._stage
 
-    def spying_stage(step: Any, tmp: Path, base: str) -> Any:
+    def spying_stage(step: Any, attempt: Any, tmp: Path, base: str) -> Any:
         seen.append(str(tmp) in atomic._LIVE_TEMPS)
-        return real_stage(step, tmp, base)
+        return real_stage(step, attempt, tmp, base)
 
     monkeypatch.setattr(pv, "_stage", spying_stage)
     result, = pv.provision(world.specs(GEMMA), dest=dest, ollama_store=world.store)
@@ -779,7 +792,7 @@ def test_an_existing_file_with_the_wrong_digest_is_never_overwritten(
     result, = pv.provision(world.specs(model_id), dest=dest, ollama_store=world.store)
 
     assert result.status == "failed"
-    assert _sha(wrong) in result.detail and spec.sha256 in result.detail and "--replace" in result.detail
+    assert _sha(wrong) in result.detail and _pin(spec).sha256 in result.detail and "--replace" in result.detail
     assert _contents(dest) == before, "the wrong file is left exactly as it was"
     assert world.hub.requests == [], "nothing is fetched for a file that will not be replaced"
     _no_temp_files(dest)
@@ -833,10 +846,10 @@ def test_replacing_a_hardlinked_file_never_writes_through_the_link(world: World,
     its link count back."""
     pv.provision(world.specs(QWEN), dest=dest, ollama_store=world.store)
     spec = world.spec(QWEN)
-    blob = pp.blob_path(world.store, spec.sha256)
+    blob = pp.blob_path(world.store, _pin(spec).sha256)
     assert blob.stat().st_nlink == 2
     new = _payload("a new pinned build", len(world.bytes[QWEN]) + 5)
-    moved = world.spec(QWEN, sha256=_sha(new), size_bytes=len(new), source="hf:vendor/qwen-embed-GGUF/qwen.gguf")
+    moved = world.spec(QWEN, sources=[_src("hf:vendor/qwen-embed-GGUF/qwen.gguf", new)])
     (world.hub.root / "vendor/qwen-embed-GGUF").mkdir(parents=True)
     (world.hub.root / "vendor/qwen-embed-GGUF/qwen.gguf").write_bytes(new)
 
@@ -862,7 +875,7 @@ def test_replacing_a_hardlinked_file_never_writes_through_the_link(world: World,
     "hf:vendor/repo/..",
 ])
 def test_an_unknown_source_kind_or_a_malformed_one_fails_loudly(world: World, dest: Path, source: str):
-    spec = world.spec(GEMMA, source=source)
+    spec = world.spec(GEMMA, sources=[_src(source, world.bytes[GEMMA])])
 
     result, = pv.provision((spec,), dest=dest, ollama_store=world.store)
 
@@ -873,10 +886,15 @@ def test_an_unknown_source_kind_or_a_malformed_one_fails_loudly(world: World, de
 
 
 def test_a_row_without_any_source_never_leaves_the_registry_reader(world: World):
-    """An empty ``source`` is refused where the table is read, so no provisioner
-    ever sees a row without one."""
-    with pytest.raises(RuntimeError, match="source must be a non-empty string"):
-        world.spec(GEMMA, source="")
+    """No ``sources``, an empty list or an empty location is refused where the
+    table is read, so no provisioner ever sees a row without a source."""
+    with pytest.raises(RuntimeError, match="sources must be a non-empty list"):
+        world.spec(GEMMA, sources=[])
+    with pytest.raises(RuntimeError, match="sources must be a non-empty list"):
+        registry.parse_registry({"schema": 1, "model": [
+            {k: v for k, v in world.table[GEMMA].items() if k != "sources"}]})
+    with pytest.raises(RuntimeError, match=r"sources\[0\]: location must be a non-empty string"):
+        world.spec(GEMMA, sources=[_src("", world.bytes[GEMMA])])
 
 
 def test_a_row_whose_file_is_not_a_plain_name_fails(world: World, dest: Path, tmp_path: Path):
@@ -889,13 +907,14 @@ def test_a_row_whose_file_is_not_a_plain_name_fails(world: World, dest: Path, tm
     assert world.hub.requests == []
 
 
-def test_a_row_is_never_fallen_back_from_one_source_to_another(world: World, dest: Path):
-    """A blob the store does not have is fetched from nowhere: an
-    ``ollama-blob`` row has no download address, and a chat row whose download
-    fails is not looked up in a store."""
+def test_a_row_only_ever_uses_the_sources_it_lists(world: World, dest: Path):
+    """A row's candidates are its own ``sources`` and nothing else: a blob the
+    store does not have is fetched from nowhere when the row lists no download,
+    and a chat row whose download fails is not looked up in a store."""
     steps = pp.plan(world.specs(QWEN, JINA, CHAT), dest=dest, ollama_store=dest / "no-such-store")
     assert [s.action for s in steps] == [pp.ACTION_FAIL, pp.ACTION_FAIL, pp.ACTION_DOWNLOAD]
-    assert [s.blob for s in steps] == [None, None, None]
+    assert [s.chosen.blob if s.chosen else None for s in steps] == [None, None, None]
+    assert [len(s.attempts) for s in steps] == [1, 1, 1]
     world.hub.status[CHAT_PATH] = 404
     results = pv.provision(world.specs(CHAT), dest=dest, ollama_store=world.store)
     assert "HTTP 404" in _failed(results[0]).detail and world.hub.requests != []
@@ -915,7 +934,7 @@ def test_a_second_run_changes_nothing(world: World, dest: Path):
     assert [r.status for r in second] == ["already_present", "already_present"]
     assert _contents(dest) == before, "same bytes, same inodes, same timestamps"
     assert world.hub.requests == requests, "nothing is downloaded again"
-    assert pp.blob_path(world.store, world.spec(QWEN).sha256).stat().st_nlink == 2
+    assert pp.blob_path(world.store, _pin(world.spec(QWEN)).sha256).stat().st_nlink == 2
     _no_temp_files(dest)
 
 
@@ -971,7 +990,7 @@ def test_a_filesystem_error_before_staging_is_a_failed_row_not_a_raise(
 
     assert [r.status for r in results] == ["failed", "failed"]
     assert repr(QWEN) in results[0].detail and repr(GEMMA) in results[1].detail
-    assert "could not obtain" in results[0].detail and world.spec(GEMMA).sha256 in results[1].detail
+    assert "could not obtain" in results[0].detail and _pin(world.spec(GEMMA)).sha256 in results[1].detail
 
 
 def test_a_temp_file_that_cannot_be_created_fails_only_its_row(
@@ -1130,7 +1149,7 @@ def test_the_module_runs_as_a_command_with_the_real_argument_parser(world: World
         "file": shipped.file,
         "status": "downloaded",
         "path": str(tmp_path / "cli-models" / shipped.file),
-        "detail": "from https://huggingface.co" + _resolve_path(shipped.source),
+        "detail": "from https://huggingface.co" + _resolve_path(_pin(shipped).location),
     }
     assert not (tmp_path / "cli-models").exists()
 
@@ -1138,42 +1157,300 @@ def test_the_module_runs_as_a_command_with_the_real_argument_parser(world: World
 # ── the shipped registry and this module agree ─────────────────────────────
 
 
-def test_every_shipped_row_has_a_source_this_module_understands(world: World, shipped_rows: None):
+def _blob_sources(spec: registry.ModelSpec) -> list[registry.Candidate]:
+    return [c for c in spec.sources if c.location.startswith("ollama-blob:")]
+
+
+def _hf_sources(spec: registry.ModelSpec) -> list[registry.Candidate]:
+    return [c for c in spec.sources if c.location.startswith("hf:")]
+
+
+def test_every_shipped_source_is_one_this_module_understands(world: World, shipped_rows: None):
     for spec in registry.load_registry():
-        source = pp.parse_source(spec.source, spec)
-        # a row's kind is its own: an embedder may come from either (the arctic
-        # row is a downloaded file, the others reuse an Ollama blob)
-        assert source.kind == spec.source.split(":", 1)[0], spec.id
-        # Ollama's ``library/`` namespace is spelled out; everything else is the row's own text.
-        expected = spec.source
-        if source.kind == "ollama-blob" and "/" not in expected.removeprefix("ollama-blob:").partition(":")[0]:
-            expected = expected.replace("ollama-blob:", "ollama-blob:library/", 1)
-        assert str(source) == expected
+        for candidate in spec.sources:
+            # parse_source also refuses an ollama-blob tag that is not this row's.
+            source = pp.parse_source(candidate.location, spec)
+            assert source.kind == candidate.location.split(":", 1)[0], spec.id
+            # Ollama's ``library/`` namespace is spelled out; everything else is the row's own text.
+            expected = candidate.location
+            if source.kind == "ollama-blob" and "/" not in expected.removeprefix("ollama-blob:").partition(":")[0]:
+                expected = expected.replace("ollama-blob:", "ollama-blob:library/", 1)
+            assert str(source) == expected
         assert pp._SEGMENT.fullmatch(spec.file), spec.file
 
 
-def test_the_shipped_embedders_plan_as_blob_reuse_and_the_chat_models_as_downloads(
+def test_a_fresh_machine_without_ollama_can_obtain_every_shipped_row(world: World, shipped_rows: None):
+    """Owner 2026-12-14: every row has a Hugging Face source; a row that can
+    reuse an Ollama blob lists the blob FIRST (free on a machine that has it).
+    qwen's two sources are the same bytes (one pin); jina's are two files of
+    the same model (each its own pin).
+
+    RED-PROOF: on the pre-change table qwen and jina had only their blob."""
+    for spec in registry.load_registry():
+        assert _hf_sources(spec), f"{spec.id} has no download source: a machine without Ollama cannot install it"
+        blobs = _blob_sources(spec)
+        assert spec.sources[:len(blobs)] == tuple(blobs), f"{spec.id}: the Ollama blob comes first"
+    qwen = registry.lookup(QWEN)
+    jina = registry.lookup("unclemusclez/jina-embeddings-v2-base-code:latest")
+    assert qwen is not None and jina is not None
+    assert [c.location for c in qwen.sources] == [
+        "ollama-blob:qwen3-embedding:0.6b",
+        "hf:Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf"]
+    assert {(c.sha256, c.size_bytes) for c in qwen.sources} == {
+        ("06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439", 639150592)}
+    assert [(c.location, c.size_bytes) for c in jina.sources] == [
+        ("ollama-blob:unclemusclez/jina-embeddings-v2-base-code:latest", 322997312),
+        ("hf:second-state/jina-embeddings-v2-base-code-GGUF/jina-embeddings-v2-base-code-f16.gguf", 322997920)]
+    assert jina.sources[0].sha256 == "33a8a1b6a1cbba662f292d32bb55f8d109c0e6cb02de2d243a1b70705ea20986"
+
+
+def test_the_shipped_rows_plan_as_downloads_on_a_machine_without_a_store(
         world: World, dest: Path, capsys, shipped_rows: None):
-    """The real rows, a store that does not exist, a dry run: every blob-reuse
-    row fails naming its tag (nothing is fetched), every HF row plans a
-    download from the pinned repo and file."""
+    """The real rows, a store that does not exist, a dry run: every row plans
+    a download from its pinned repo and file; a row whose first source is an
+    Ollama blob says the blob was not used and why (its tag, its digest).
+    Nothing is fetched and nothing is written.
+
+    RED-PROOF: on the pre-change table the two blob rows planned ``failed``."""
     code = pv.main(["--all", "--dest", str(dest), "--ollama-store", str(dest / "no-store"),
                     "--dry-run", "--json"])
 
     payload = json.loads(capsys.readouterr().out)
-    assert code == 1 and payload["ok"] is False
+    assert code == 0 and payload["ok"] is True, payload
     rows = {r["model"]: r for r in payload["results"]}
     all_rows = registry.load_registry()
     assert set(rows) == {s.id for s in all_rows}
-    reusers = [s for s in all_rows if s.source.startswith("ollama-blob:")]
-    talkers = [s for s in all_rows if s.source.startswith("hf:")]
-    assert reusers and talkers and len(reusers) + len(talkers) == len(all_rows)
-    assert [rows[s.id]["status"] for s in reusers] == ["failed"] * len(reusers)
-    assert [rows[s.id]["status"] for s in talkers] == ["downloaded"] * len(talkers)
-    for spec in reusers:
+    assert [rows[s.id]["status"] for s in all_rows] == ["downloaded"] * len(all_rows)
+    reusers = [s for s in all_rows if _blob_sources(s)]
+    assert len(reusers) == 2
+    for spec in all_rows:
         detail = rows[spec.id]["detail"]
-        assert "no readable manifest" in detail and spec.source.removeprefix("ollama-blob:") in detail
-        assert spec.sha256 in detail and "NOT used" in detail
-    for spec in talkers:
-        assert rows[spec.id]["detail"] == f"from {world.hub.url}{_resolve_path(spec.source)}"
+        (hf,) = _hf_sources(spec)
+        assert detail.startswith(f"from {world.hub.url}{_resolve_path(hf.location)}"), detail
+        if spec not in reusers:
+            assert detail == f"from {world.hub.url}{_resolve_path(hf.location)}"
+            continue
+        (blob,) = _blob_sources(spec)
+        tag = blob.location.removeprefix("ollama-blob:")
+        assert "; not used: ollama-blob:" in detail and tag in detail
+        assert "no readable manifest" in detail and blob.sha256 in detail and "NOT used" in detail
     assert not dest.exists() and world.hub.requests == []
+
+
+# ── ordered sources: the first that verifies is placed ─────────────────────
+
+#: A download source of the fake qwen row's SAME bytes (the shipped qwen row's shape).
+QWEN_HF = "hf:vendor/Qwen-Embed-GGUF/Qwen-Embed-Q8_0.gguf"
+QWEN_HF_PATH = _resolve_path(QWEN_HF)
+
+
+def _serve(world: World, location: str, payload: bytes) -> None:
+    path = world.hub.root / location.removeprefix("hf:")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(payload)
+
+
+def _two_source_qwen(world: World, second: bytes | None = None) -> registry.ModelSpec:
+    """The fake qwen row with [its Ollama blob, a download]; the download
+    serves ``second`` (default: the blob's very bytes) and pins it."""
+    payload = world.bytes[QWEN] if second is None else second
+    _serve(world, QWEN_HF, payload)
+    return world.spec(QWEN, sources=[world.table[QWEN]["sources"][0], _src(QWEN_HF, payload)])
+
+
+def _spy_renames(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, str]]:
+    """Every staged file handed to the atomic rename, with its digest AT the rename."""
+    seen: list[tuple[Path, str]] = []
+    real_home = pv.atomic_replace_staged
+
+    def spying_home(staged: Path, target: Path, *, mode: Any = None) -> None:
+        seen.append((Path(target), _sha(Path(staged).read_bytes())))
+        real_home(staged, target, mode=mode)
+
+    monkeypatch.setattr(pv, "atomic_replace_staged", spying_home)
+    return seen
+
+
+def test_the_first_source_that_is_there_wins_and_the_next_is_never_touched(world: World, dest: Path):
+    spec = _two_source_qwen(world)
+
+    result, = pv.provision((spec,), dest=dest, ollama_store=world.store)
+
+    assert result.status == "reused_ollama_blob" and "not used" not in result.detail
+    assert world.target(QWEN).stat().st_ino == pp.blob_path(world.store, spec.sources[0].sha256).stat().st_ino
+    assert world.hub.requests == [], "the download is never tried once the blob is placed"
+    _no_temp_files(dest)
+
+
+def test_a_row_whose_first_source_is_missing_gets_its_second(world: World, dest: Path, tmp_path: Path):
+    """The machine has no Ollama store (a fresh install): the blob source is
+    not used, the download is, and the result says why the blob was not.
+
+    RED-PROOF: with ``_act`` stopping at the first attempt (the pre-change
+    one-source code) the row is ``failed`` with the blob's reason."""
+    spec = _two_source_qwen(world)
+
+    result, = pv.provision((spec,), dest=dest, ollama_store=tmp_path / "no-ollama-here")
+
+    assert result.status == "downloaded", result
+    assert result.detail.startswith(f"from {world.hub.url}{QWEN_HF_PATH}; not used: "
+                                    "ollama-blob:library/qwen3-embedding:0.6b (")
+    assert "no readable manifest" in result.detail and str(tmp_path / "no-ollama-here") in result.detail
+    assert world.target(QWEN).read_bytes() == world.bytes[QWEN]
+    assert world.hub.requests == [QWEN_HF_PATH]
+    _no_temp_files(dest)
+
+
+def test_every_source_missing_fails_loudly_naming_each(world: World, dest: Path, tmp_path: Path):
+    """Neither source is available: the row fails, naming BOTH sources in
+    order, each with its own reason; nothing is placed."""
+    spec = _two_source_qwen(world)
+    world.hub.status[QWEN_HF_PATH] = 404
+
+    result, = pv.provision((spec,), dest=dest, ollama_store=tmp_path / "no-ollama-here")
+
+    text = _failed(result).detail
+    assert text.startswith(f"model {QWEN!r}: none of its 2 sources provided {spec.file} — ")
+    first, second = text.index("[1] ollama-blob:library/qwen3-embedding:0.6b: "), text.index(f"[2] {QWEN_HF}: ")
+    assert first < second
+    assert "no readable manifest" in text[first:second] and "HTTP 404" in text[second:]
+    assert not world.target(QWEN).exists()
+    _no_temp_files(dest)
+
+
+def test_a_source_whose_sha256_mismatches_is_never_placed_and_the_next_is_tried(
+        world: World, dest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The store's blob holds other bytes than its manifest pins: it is
+    refused BEFORE the rename (the rename only ever sees the verified
+    download), and the download is placed. The store is left untouched.
+
+    RED-PROOF: moving ``verify_file`` after ``atomic_replace_staged`` in
+    ``_place`` puts the corrupt digest in ``renames`` and fails this test."""
+    spec = _two_source_qwen(world)
+    pin = spec.sources[0].sha256
+    corrupt = _payload("corrupt", len(world.bytes[QWEN]))
+    store = tmp_path / "store-corrupt"
+    _write_manifest(store, "qwen3-embedding:0.6b", [_model_layer(world.bytes[QWEN])])
+    blob = _write_blob(store, pin, corrupt)
+    renames = _spy_renames(monkeypatch)
+
+    result, = pv.provision((spec,), dest=dest, ollama_store=store)
+
+    assert result.status == "downloaded", result
+    assert "; not used: ollama-blob:library/qwen3-embedding:0.6b (" in result.detail
+    assert f"expected sha256 {pin}" in result.detail and f"received sha256 {_sha(corrupt)}" in result.detail
+    assert renames == [(world.target(QWEN), pin)], "only the verified bytes ever reach the rename"
+    assert world.target(QWEN).read_bytes() == world.bytes[QWEN]
+    assert blob.read_bytes() == corrupt and blob.stat().st_nlink == 1
+    _no_temp_files(dest)
+
+
+def test_when_every_source_mismatches_the_rename_never_happens(
+        world: World, dest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    spec = _two_source_qwen(world)
+    pin = spec.sources[0].sha256
+    corrupt = _payload("corrupt", len(world.bytes[QWEN]))
+    store = tmp_path / "store-corrupt"
+    _write_manifest(store, "qwen3-embedding:0.6b", [_model_layer(world.bytes[QWEN])])
+    _write_blob(store, pin, corrupt)
+    _serve(world, QWEN_HF, corrupt)  # the hub serves other bytes too
+    renames = _spy_renames(monkeypatch)
+
+    result, = pv.provision((spec,), dest=dest, ollama_store=store)
+
+    text = _failed(result).detail
+    assert text.count(f"received sha256 {_sha(corrupt)}") == 2 and "[1] " in text and "[2] " in text
+    assert renames == [] and not world.target(QWEN).exists()
+    _no_temp_files(dest)
+
+
+def test_two_sources_of_different_bytes_each_verify_against_their_own_pin(
+        world: World, dest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """jina's shape: the download is another file of the same model. It is
+    verified against ITS pin (not the blob's), and once placed a second run
+    sees it as present — whichever source placed it."""
+    other = _payload("same model, other conversion", len(world.bytes[QWEN]) + 608)
+    spec = _two_source_qwen(world, second=other)
+    assert spec.sources[0].sha256 != spec.sources[1].sha256
+
+    first, = pv.provision((spec,), dest=dest, ollama_store=tmp_path / "no-ollama-here")
+    assert first.status == "downloaded" and world.target(QWEN).read_bytes() == other
+    stamp = world.target(QWEN).stat().st_mtime_ns
+
+    again, = pv.provision((spec,), dest=dest, ollama_store=world.store)
+    assert again.status == "already_present", "the second source's file is present, not 'wrong'"
+    assert world.target(QWEN).stat().st_mtime_ns == stamp and world.hub.requests == [QWEN_HF_PATH]
+
+    # A file that is neither pin is still wrong, and its refusal names both pins.
+    world.target(QWEN).write_bytes(b"neither")
+    wrong, = pv.provision((spec,), dest=dest, ollama_store=world.store)
+    assert spec.sources[0].sha256 in _failed(wrong).detail and spec.sources[1].sha256 in wrong.detail
+
+
+def test_a_dry_run_names_the_source_it_would_use_and_why_the_earlier_was_not(
+        world: World, dest: Path, tmp_path: Path):
+    spec = _two_source_qwen(world)
+
+    result, = pv.provision((spec,), dest=dest, ollama_store=tmp_path / "none", dry_run=True)
+
+    assert result.status == "downloaded"
+    assert result.detail.startswith(f"from {world.hub.url}{QWEN_HF_PATH}; not used: ollama-blob:")
+    assert not dest.exists() and world.hub.requests == []
+
+
+# ── a row's sources are ONE model ───────────────────────────────────────────
+
+
+def test_a_blob_source_naming_another_models_tag_is_a_broken_install(world: World, dest: Path):
+    """The jina row listing qwen's Ollama tag would place qwen's bytes under
+    jina's name: refused before anything is tried, even with the right blob in
+    the store and a working second source.
+
+    RED-PROOF: without the own-tag check in ``parse_source`` the row is
+    ``reused_ollama_blob`` and jina's file IS qwen's blob."""
+    qwen_blob = world.table[QWEN]["sources"][0]
+    spec = world.spec(JINA, sources=[qwen_blob, _src(QWEN_HF, world.bytes[QWEN])])
+    _serve(world, QWEN_HF, world.bytes[QWEN])
+
+    result, = pv.provision((spec,), dest=dest, ollama_store=world.store)
+
+    assert "is not this model's Ollama tag" in _failed(result).detail and "broken install" in result.detail
+    assert repr(JINA) in result.detail and "ollama-blob:qwen3-embedding:0.6b" in result.detail
+    assert not dest.exists() and world.hub.requests == []
+
+
+def test_an_alias_or_the_id_is_the_rows_own_tag_and_nothing_else_is(world: World):
+    """The own-tag rule compares Ollama's spelling: no namespace is
+    ``library``'s, no tag is ``latest``; any other tag is another model."""
+    spec = world.spec(QWEN, aliases=["qwen3-embedding:custom", "library/qwen3-embedding"])
+    for location, tag in (("ollama-blob:qwen3-embedding:custom", "library/qwen3-embedding:custom"),
+                          ("ollama-blob:library/qwen3-embedding:0.6b", "library/qwen3-embedding:0.6b"),
+                          ("ollama-blob:qwen3-embedding", "library/qwen3-embedding:latest")):
+        assert pp.parse_source(location, spec).ollama_tag == tag
+    for other in ("ollama-blob:qwen3-embedding:4b", "ollama-blob:acme/qwen3-embedding:0.6b"):
+        with pytest.raises(pp.ProvisionError, match="not this model's Ollama tag"):
+            pp.parse_source(other, spec)
+
+
+@pytest.mark.parametrize("shared", ["location", "sha256"])
+def test_the_registry_refuses_a_source_shared_by_two_rows(world: World, shared: str):
+    """A location or a digest one row pins may not be a source of another.
+
+    RED-PROOF: without the ``pinned`` check in ``parse_registry`` both tables load."""
+    qwen, gemma = world.table[QWEN], dict(world.table[GEMMA])
+    borrowed = _src("hf:vendor/Other-GGUF/other.gguf", b"other bytes")
+    borrowed[shared] = qwen["sources"][0][shared]
+    gemma["sources"] = [*gemma["sources"], borrowed]
+    with pytest.raises(RuntimeError, match="a row's sources must all be that row's model"):
+        registry.parse_registry({"schema": 1, "model": [qwen, gemma]})
+
+
+def test_the_registry_refuses_the_retired_one_source_columns(world: World):
+    for key, value in (("source", "hf:a/b/c.gguf"), ("sha256", "a" * 64), ("size_bytes", 1)):
+        row = dict(world.table[GEMMA], **{key: value})
+        with pytest.raises(RuntimeError, match=f"has {key} at row level"):
+            registry.parse_registry({"schema": 1, "model": [row]})
+    with pytest.raises(RuntimeError, match="names one location twice"):
+        world.spec(GEMMA, sources=[world.table[GEMMA]["sources"][0]] * 2)
+    with pytest.raises(RuntimeError, match="must be a table of exactly"):
+        world.spec(GEMMA, sources=[dict(world.table[GEMMA]["sources"][0], extra=1)])

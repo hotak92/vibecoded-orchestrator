@@ -7,10 +7,11 @@ writer, which runs before the venv exists) resolves request bodies from here.
 
 The table maps VCO's model id (byte-identical to the Ollama-era tag, so every
 stored vector, slot and per-collection record keeps its key) to how the local
-model server serves it: the router's model name, the GGUF file and its sha256,
-the served window, pooling and normalisation, and the machine tier. Later
-phases build on the same rows — the server preset (P2), provisioning by
-sha256 (P3), the chat body (P4) — so none of them keeps a second copy.
+model server serves it: the router's model name, the GGUF file and the ordered
+sources it is obtained from (each with its own sha256 and size), the served
+window, pooling and normalisation, and the machine tier. Later phases build on
+the same rows — the server preset (P2), provisioning by sha256 (P3), the chat
+body (P4) — so none of them keeps a second copy.
 
 A malformed table is a broken install: :func:`load_registry` raises, it never
 returns a partial table.
@@ -27,6 +28,7 @@ from typing import Any, Mapping, Optional
 
 __all__ = [
     "REGISTRY_PATH",
+    "Candidate",
     "ModelSpec",
     "chat_models",
     "context_window",
@@ -44,6 +46,25 @@ REGISTRY_PATH = Path(__file__).with_name("model_registry.toml")
 _ROLES = ("embed", "chat")
 _POOLINGS = ("last", "mean", "cls")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+#: The keys of one ``sources`` entry — all required, nothing else allowed.
+_CANDIDATE_KEYS = frozenset({"location", "sha256", "size_bytes"})
+#: Row-level columns of the one-source table shape: each candidate in
+#: ``sources`` carries them now, so a row still spelling them is refused
+#: rather than silently ignored.
+_RETIRED_COLUMNS = ("source", "sha256", "size_bytes")
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One source of a row's file and the bytes it must deliver.
+
+    ``location`` is ``"ollama-blob:<tag>"`` or ``"hf:<repo>/<file>"``
+    (validated by :func:`vco_lib.local_model_server.provision_plan.parse_source`);
+    ``sha256`` / ``size_bytes`` are what the file obtained from it must be."""
+
+    location: str
+    sha256: str
+    size_bytes: int
 
 
 @dataclass(frozen=True)
@@ -54,9 +75,10 @@ class ModelSpec:
     role: str
     served_as: str
     file: str
-    sha256: str
-    size_bytes: int
-    source: str
+    #: Where the file can be obtained, first to last: the first candidate
+    #: whose bytes verify is placed. Never empty; every candidate is this
+    #: row's model (the reader refuses one shared with another row).
+    sources: tuple[Candidate, ...]
     context: int
     tier: str
     aliases: tuple[str, ...] = ()
@@ -77,6 +99,14 @@ class ModelSpec:
     @property
     def is_embedding(self) -> bool:
         return self.role == "embed"
+
+    @property
+    def size_bytes(self) -> int:
+        """The model file's size as shown to the user (memory and disk
+        estimates): its first source's. A row's sources are one model, so
+        their sizes differ by a few bytes at most. Placement never uses this —
+        each candidate is verified against its own size."""
+        return self.sources[0].size_bytes
 
 
 def _fail(path: Path, why: str) -> RuntimeError:
@@ -105,14 +135,43 @@ def _str(row: Mapping[str, Any], key: str, path: Path, *, required: bool) -> Opt
     return value
 
 
+def _candidate(entry: Any, model_id: Optional[str], n: int, path: Path) -> Candidate:
+    where = f"row {model_id!r}: sources[{n}]"
+    if not isinstance(entry, dict) or set(entry) != _CANDIDATE_KEYS:
+        raise _fail(path, f"{where} must be a table of exactly {sorted(_CANDIDATE_KEYS)}")
+    location, sha, size = entry["location"], entry["sha256"], entry["size_bytes"]
+    if not isinstance(location, str) or not location.strip():
+        raise _fail(path, f"{where}: location must be a non-empty string")
+    if not isinstance(sha, str) or not _SHA256.match(sha):
+        raise _fail(path, f"{where}: sha256 must be 64 lowercase hex digits")
+    if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+        raise _fail(path, f"{where}: size_bytes must be a positive integer")
+    return Candidate(location=location, sha256=sha, size_bytes=size)
+
+
+def _sources(row: Mapping[str, Any], path: Path) -> tuple[Candidate, ...]:
+    model_id = row.get("id")
+    stale = [key for key in _RETIRED_COLUMNS if key in row]
+    if stale:
+        raise _fail(path, f"row {model_id!r} has {', '.join(stale)} at row level — each entry of "
+                          "`sources` carries its own location, sha256 and size_bytes")
+    raw = row.get("sources")
+    if not isinstance(raw, list) or not raw:
+        raise _fail(path, f"row {model_id!r}: sources must be a non-empty list of "
+                          "{ location, sha256, size_bytes } tables")
+    candidates = tuple(_candidate(entry, model_id, n, path) for n, entry in enumerate(raw))
+    locations = [c.location for c in candidates]
+    if len(set(locations)) != len(locations):
+        raise _fail(path, f"row {model_id!r}: sources names one location twice")
+    return candidates
+
+
 def _spec(row: Mapping[str, Any], path: Path) -> ModelSpec:
     model_id = _str(row, "id", path, required=True)
     role = _str(row, "role", path, required=True)
     if role not in _ROLES:
         raise _fail(path, f"row {model_id!r}: role must be one of {_ROLES}")
-    sha = _str(row, "sha256", path, required=True)
-    if not _SHA256.match(sha or ""):
-        raise _fail(path, f"row {model_id!r}: sha256 must be 64 lowercase hex digits")
+    sources = _sources(row, path)
     embed = role == "embed"
     pooling = _str(row, "pooling", path, required=embed)
     if pooling is not None and pooling not in _POOLINGS:
@@ -139,9 +198,7 @@ def _spec(row: Mapping[str, Any], path: Path) -> ModelSpec:
         role=role or "",
         served_as=_str(row, "served_as", path, required=True) or "",
         file=_str(row, "file", path, required=True) or "",
-        sha256=sha or "",
-        size_bytes=_int(row, "size_bytes", path, required=True) or 0,
-        source=_str(row, "source", path, required=True) or "",
+        sources=sources,
         context=context or 0,
         tier=_str(row, "tier", path, required=True) or "",
         aliases=tuple(aliases),
@@ -168,6 +225,10 @@ def parse_registry(data: Mapping[str, Any], path: Path = REGISTRY_PATH) -> tuple
     specs = tuple(_spec(row, path) for row in rows)
     names: dict[str, str] = {}
     served: dict[str, str] = {}
+    # A row's candidates are that row's model, never another's: a location or
+    # a digest one row pins may not be a candidate of a second row (it would
+    # place the other model's bytes under this row's name).
+    pinned: dict[str, str] = {}
     for spec in specs:
         for name in (spec.id, *spec.aliases):
             if name in names:
@@ -176,6 +237,12 @@ def parse_registry(data: Mapping[str, Any], path: Path = REGISTRY_PATH) -> tuple
         if spec.served_as in served:
             raise _fail(path, f"served_as {spec.served_as!r} is used by {served[spec.served_as]!r} and {spec.id!r}")
         served[spec.served_as] = spec.id
+        for candidate in spec.sources:
+            for pin in (candidate.location, candidate.sha256):
+                owner = pinned.setdefault(pin, spec.id)
+                if owner != spec.id:
+                    raise _fail(path, f"source {pin!r} is a candidate of {owner!r} and of {spec.id!r} — "
+                                      "a row's sources must all be that row's model")
     return specs
 
 

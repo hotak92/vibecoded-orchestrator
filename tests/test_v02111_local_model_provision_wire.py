@@ -2,16 +2,18 @@
 # Copyright (c) 2026 VibeCoded Tools
 """v0.2.111 P3 — model provisioning wired into the install and the container.
 
-Pins: the ``ollama`` compose service mounts ``/models`` (read-only, source
-``${VCT_LOCAL_MODELS_SOURCE:-local_models}``) beside the read-only Ollama
-store, and every registry row's container path sits under the mount that
-holds it; install states ``/models`` as a host directory in
+Pins: the ``local_models`` compose service mounts ``/models`` (read-only,
+source ``${VCT_LOCAL_MODELS_SOURCE:-local_models}``) beside the read-only
+Ollama store, and every registry row's container path is ``/models/<file>``
+whatever its sources; install states ``/models`` as a host directory in
 ``infrastructure/.env`` and creates it; the host-side resolution of that
 directory and of the mounted Ollama store; the ``provision`` callable
-:func:`vco_lib.ollama_pull.ensure` takes (ProvisionError → PullFailed, a
-blob checked read-only in the mounted store, an ``hf`` row placed by sha256
-and skipped on a re-run); ``ensure`` reloads the server once after placing
-files; step 7, the launcher's ensure and the retry hand missing models to it.
+:func:`vco_lib.ollama_pull.ensure` takes (ProvisionError → PullFailed, a blob
+hardlinked — or copied — from the mounted store into ``/models``, a store the
+host cannot read falling through to the download, an ``hf`` row placed by
+sha256 and skipped on a re-run, one log line per placed row saying how and at
+what cost); ``ensure`` reloads the server once after placing files; step 7,
+the launcher's ensure and the retry hand missing models to it.
 
 No test reaches huggingface.co, a container runtime or a real server: ``hf``
 files are served from loopback, the server is an in-process fake.
@@ -64,29 +66,45 @@ def _payload(seed: str, size: int = 5000) -> bytes:
     return bytes(out[:size])
 
 
+def _sha(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
 TINY = _payload("tiny-chat")
 TINY_SPEC = registry.ModelSpec(
     id="tiny-chat:1b", role="chat", served_as="tiny-chat-1b", file="Tiny-1B.gguf",
-    sha256=hashlib.sha256(TINY).hexdigest(), size_bytes=len(TINY),
-    source="hf:vendor/Tiny-GGUF/Tiny-1B.gguf", context=4096, tier="test")
+    sources=(registry.Candidate("hf:vendor/Tiny-GGUF/Tiny-1B.gguf", _sha(TINY), len(TINY)),),
+    context=4096, tier="test")
 TINY_PATH = "/vendor/Tiny-GGUF/resolve/main/Tiny-1B.gguf"
+#: An embedder shaped like the shipped qwen row: its Ollama blob first, then
+#: a download of the SAME bytes.
+EMBED = _payload("tiny-embed")
+EMBED_SPEC = registry.ModelSpec(
+    id="tiny-embed:1b", role="embed", served_as="tiny-embed-1b", file="tiny-embed.gguf",
+    sources=(registry.Candidate("ollama-blob:tiny-embed:1b", _sha(EMBED), len(EMBED)),
+             registry.Candidate("hf:vendor/Tiny-GGUF/Tiny-Embed.gguf", _sha(EMBED), len(EMBED))),
+    context=16, tier="test")
+EMBED_PATH = "/vendor/Tiny-GGUF/resolve/main/Tiny-Embed.gguf"
 
 
 @pytest.fixture
 def hub() -> Iterator[dict[str, Any]]:
-    """A loopback stand-in for huggingface.co serving TINY at its resolve path."""
-    state: dict[str, Any] = {"requests": []}
+    """A loopback stand-in for huggingface.co serving TINY and EMBED at their
+    resolve paths (a path in ``state["missing"]`` answers 404)."""
+    state: dict[str, Any] = {"requests": [], "missing": set()}
+    files = {TINY_PATH: TINY, EMBED_PATH: EMBED}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 — the stdlib's name
             state["requests"].append(self.path)
-            if self.path != TINY_PATH:
+            body = files.get(self.path)
+            if body is None or self.path in state["missing"]:
                 self.send_error(404)
                 return
             self.send_response(200)
-            self.send_header("Content-Length", str(len(TINY)))
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(TINY)
+            self.wfile.write(body)
 
         def log_message(self, *_a: Any) -> None:
             pass
@@ -128,25 +146,30 @@ class FakeServer:
         self.readable |= self.placed
 
 
-def _store_with_blob(store: Path, spec: registry.ModelSpec) -> Path:
-    """An Ollama store whose manifest pins ``spec``'s digest and size, with a
-    SPARSE blob of the row's size (resolve_blob reads sizes, never bytes)."""
-    source = pp.parse_source(spec.source, spec)
-    manifest = pp.manifest_path(store, source)
+def _store_with_blob(store: Path, spec: registry.ModelSpec, payload: bytes) -> Path:
+    """An Ollama store whose manifest pins ``spec``'s blob source, holding
+    ``payload`` as that blob."""
+    candidate = spec.sources[0]
+    manifest = pp.manifest_path(store, pp.parse_source(candidate.location, spec))
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(json.dumps({"layers": [{
-        "mediaType": pp.MODEL_LAYER_TYPE, "digest": f"sha256:{spec.sha256}", "size": spec.size_bytes}]}))
-    blob = pp.blob_path(store, spec.sha256)
+        "mediaType": pp.MODEL_LAYER_TYPE, "digest": f"sha256:{candidate.sha256}", "size": candidate.size_bytes}]}))
+    blob = pp.blob_path(store, candidate.sha256)
     blob.parent.mkdir(parents=True, exist_ok=True)
-    with blob.open("wb") as fh:
-        fh.truncate(spec.size_bytes)
+    blob.write_bytes(payload)
     return blob
 
 
 def _qwen() -> registry.ModelSpec:
     spec = registry.lookup(QWEN)
-    assert spec is not None and spec.source.startswith("ollama-blob:")
+    assert spec is not None and spec.sources[0].location.startswith("ollama-blob:")
     return spec
+
+
+def _snapshot(store: Path) -> list[tuple[str, int, int]]:
+    """The store's names, sizes and inodes (what a read-only use must not change)."""
+    return sorted((str(p.relative_to(store)), p.stat().st_size, p.stat().st_ino)
+                  for p in store.rglob("*") if p.is_file())
 
 
 # ── the compose mounts ──────────────────────────────────────────────────────
@@ -160,13 +183,17 @@ def test_the_service_mounts_models_read_only_beside_the_read_only_store():
     assert top["local_models"] == {"name": pw.LOCAL_MODELS_VOLUME}
 
 
-def test_every_rows_container_path_sits_under_the_mount_that_holds_it():
+def test_every_rows_container_path_is_under_models_whatever_its_sources():
+    """One path per row: the router reads ``/models/<file>`` whether the file
+    came from an Ollama blob or a download (the store mount holds no model
+    the router reads).
+
+    RED-PROOF: the pre-change ``container_model_path`` gave the blob rows
+    ``/root/.ollama/models/blobs/sha256-<digest>``."""
     for spec in registry.load_registry():
-        path = ps.container_model_path(spec)
-        if spec.source.startswith("hf:"):
-            assert path == f"{ps.MODELS_MOUNT}/{spec.file}"
-        else:
-            assert path.startswith(f"{ps.OLLAMA_STORE_MOUNT}/models/blobs/")
+        assert ps.container_model_path(spec) == f"{ps.MODELS_MOUNT}/{spec.file}", spec.id
+    blob_only = dataclasses.replace(EMBED_SPEC, sources=EMBED_SPEC.sources[:1])
+    assert ps.container_model_path(blob_only) == ps.container_model_path(EMBED_SPEC) == "/models/tiny-embed.gguf"
 
 
 def test_the_models_mount_renders_a_named_volume_by_default_and_a_bind_from_install():
@@ -253,7 +280,7 @@ def test_an_hf_row_is_downloaded_verified_and_skipped_on_a_rerun(tmp_path, hub, 
 
 
 def test_a_failed_row_is_pull_failed_naming_why_and_nothing_is_placed(tmp_path, hub, monkeypatch):
-    bad = dataclasses.replace(TINY_SPEC, sha256="0" * 64)
+    bad = dataclasses.replace(TINY_SPEC, sources=(dataclasses.replace(TINY_SPEC.sources[0], sha256="0" * 64),))
     monkeypatch.setattr(pw, "_spec", lambda m: bad)
     dest = tmp_path / "local-models"
     prov = pw.ModelProvisioner(dest=dest, hf_base_url=hub["url"])
@@ -284,32 +311,108 @@ def test_unknown_and_unloadable_models_fail_without_touching_anything(tmp_path, 
     assert calls == [] and list(tmp_path.iterdir()) == []
 
 
-def test_a_blob_row_is_checked_read_only_in_the_mounted_store(tmp_path):
-    spec = _qwen()
+def _embed_provisioner(monkeypatch, tmp_path: Path, hub: dict[str, Any], **kw: Any) -> tuple[Any, list[str]]:
+    monkeypatch.setattr(pw, "_spec", lambda m: EMBED_SPEC if m == EMBED_SPEC.id else None)
+    lines: list[str] = []
+    kw.setdefault("hint_store", tmp_path / "no-other-store")
+    prov = pw.ModelProvisioner(dest=tmp_path / "local-models", hf_base_url=hub["url"], out=lines.append, **kw)
+    return prov, lines
+
+
+def test_a_blob_row_is_hardlinked_from_the_mounted_store_into_models(tmp_path, hub, monkeypatch):
+    """The blob is placed where the router reads it — ``/models`` — for free
+    (a hardlink), the store is left as it was, nothing is downloaded, and the
+    log line says so.
+
+    RED-PROOF: the pre-change provisioner only checked the blob in the store
+    (status ``already_present``, path = the blob) and placed nothing."""
     store = tmp_path / "ollama" / "models"
-    blob = _store_with_blob(store, spec)
-    before = sorted(p.relative_to(store) for p in store.rglob("*"))
-    dest = tmp_path / "local-models"
-    prov = pw.ModelProvisioner(dest=dest, ollama_store=store)
-    prov(QWEN)
-    assert prov.results[QWEN].status == pv.STATUS_PRESENT and prov.results[QWEN].path == str(blob)
-    assert not dest.exists(), "nothing is copied or linked for a blob the container reads in place"
-    assert sorted(p.relative_to(store) for p in store.rglob("*")) == before
+    blob = _store_with_blob(store, EMBED_SPEC, EMBED)
+    before = _snapshot(store)
+    prov, lines = _embed_provisioner(monkeypatch, tmp_path, hub, ollama_store=store)
+
+    prov(EMBED_SPEC.id)
+
+    placed = tmp_path / "local-models" / EMBED_SPEC.file
+    result = prov.results[EMBED_SPEC.id]
+    assert result.status == pv.STATUS_REUSED and result.path == str(placed)
+    assert placed.stat().st_ino == blob.stat().st_ino, "the model file IS the blob (no bytes copied)"
+    assert _snapshot(store) == before and hub["requests"] == []
+    assert lines == [f"    {EMBED_SPEC.id}: hardlinked from the Ollama store (free: nothing copied or "
+                     f"downloaded) -> {placed}: hardlink of {blob}"]
 
 
-def test_a_blob_missing_from_the_mounted_store_fails_naming_the_store_and_the_other_one(tmp_path):
-    spec = _qwen()
+def test_a_blob_the_disk_refuses_to_link_is_copied_and_the_line_says_what_it_cost(tmp_path, hub, monkeypatch):
+    import errno
+
+    store = tmp_path / "ollama" / "models"
+    blob = _store_with_blob(store, EMBED_SPEC, EMBED)
+    prov, lines = _embed_provisioner(monkeypatch, tmp_path, hub, ollama_store=store)
+
+    def refusing_link(src: Any, dst: Any) -> None:
+        raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+
+    monkeypatch.setattr(os, "link", refusing_link)
+    prov(EMBED_SPEC.id)
+
+    placed = tmp_path / "local-models" / EMBED_SPEC.file
+    assert prov.results[EMBED_SPEC.id].status == pv.STATUS_COPIED and placed.read_bytes() == EMBED
+    assert placed.stat().st_ino != blob.stat().st_ino and hub["requests"] == []
+    (line,) = lines
+    assert "copied from the Ollama store (0 MB written: the disk layout refused a hardlink)" in line
+    assert f"copy of {blob}" in line
+
+
+def test_a_store_the_host_cannot_read_falls_through_to_the_download_and_says_why(tmp_path, hub, monkeypatch):
+    """The mounted store is a named volume (``ollama_store=None``): the blob
+    source is not used, the download is, and the line names the blob source,
+    why it was not used, the cost and — when another store on the machine has
+    the blob — how to reuse it instead."""
+    other = tmp_path / "native" / ".ollama" / "models"
+    _store_with_blob(other, EMBED_SPEC, EMBED)
+    prov, lines = _embed_provisioner(monkeypatch, tmp_path, hub, ollama_store=None, hint_store=other)
+
+    prov(EMBED_SPEC.id)
+
+    placed = tmp_path / "local-models" / EMBED_SPEC.file
+    assert prov.results[EMBED_SPEC.id].status == pv.STATUS_DOWNLOADED and placed.read_bytes() == EMBED
+    assert hub["requests"] == [EMBED_PATH]
+    (line,) = lines
+    assert line.startswith(f"    {EMBED_SPEC.id}: downloaded 0 MB -> {placed}: from {hub['url']}{EMBED_PATH}; "
+                           "not used: ollama-blob:library/tiny-embed:1b (")
+    assert pw.NO_READABLE_STORE in line and ps.OLLAMA_STORE_MOUNT in line
+    assert line.endswith(f". The Ollama store at {other} holds the blob (sha256-{EMBED_SPEC.sources[0].sha256}): "
+                         f"point the container's store ({pw.OLLAMA_DATA_SOURCE_KEY}) at {other.parent} to reuse it")
+
+
+def test_both_sources_missing_fails_loudly_naming_both(tmp_path, hub, monkeypatch):
+    """No blob in the mounted store and no file on the hub: ``PullFailed``
+    naming BOTH sources in order with their reasons (and the other store that
+    has the blob); nothing is placed.
+
+    RED-PROOF: the pre-change provisioner failed on the blob alone and never
+    named a download source."""
     mounted = tmp_path / "mounted" / "models"
     mounted.mkdir(parents=True)
     other = tmp_path / "native" / ".ollama" / "models"
-    _store_with_blob(other, spec)
+    _store_with_blob(other, EMBED_SPEC, EMBED)
+    hub["missing"].add(EMBED_PATH)
+    prov, lines = _embed_provisioner(monkeypatch, tmp_path, hub, ollama_store=mounted, hint_store=other)
+
     with pytest.raises(op.PullFailed) as ei:
-        pw.ModelProvisioner(dest=tmp_path / "d", ollama_store=mounted, hint_store=other)(QWEN)
+        prov(EMBED_SPEC.id)
+
     text = str(ei.value)
-    assert str(mounted) in text and "never writes" in text
+    assert text.startswith(f"model {EMBED_SPEC.id!r}: none of its 2 sources provided {EMBED_SPEC.file} — ")
+    first = text.index("[1] ollama-blob:library/tiny-embed:1b: ")
+    second = text.index("[2] hf:vendor/Tiny-GGUF/Tiny-Embed.gguf: ")
+    assert first < second and str(mounted) in text[first:second] and "HTTP 404" in text[second:]
     assert str(other) in text and pw.OLLAMA_DATA_SOURCE_KEY in text and str(other.parent) in text
-    with pytest.raises(op.PullFailed, match="/root/.ollama"):
-        pw.ModelProvisioner(dest=tmp_path / "d", ollama_store=None, hint_store=tmp_path / "none")(QWEN)
+    assert prov.results[EMBED_SPEC.id].status == pv.STATUS_FAILED and lines == []
+    assert not (tmp_path / "local-models" / EMBED_SPEC.file).exists()
+
+    with pytest.raises(op.PullFailed, match=ps.OLLAMA_STORE_MOUNT):  # a named-volume store says so
+        _embed_provisioner(monkeypatch, tmp_path, hub, ollama_store=None)[0](EMBED_SPEC.id)
 
 
 @pytest.mark.real_model_provisioning

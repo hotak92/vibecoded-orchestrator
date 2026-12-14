@@ -7,26 +7,32 @@ row what will happen, this module does it. :func:`provision` is the one entry
 point for a caller; ``python -m vco_lib.local_model_server.provision`` is the
 command line. Every row ends in exactly one of :data:`OUTCOMES`.
 
-What a row gets, in order (owner decisions of the migration):
+What a row gets (owner decisions of the migration):
 
 1. **Already present** — the file is in the model directory and its sha256 is
-   the row's: nothing is done. This is what makes a second run a no-op.
-2. **The Ollama blob** (``ollama-blob:<tag>`` rows) — hardlinked into the
-   model directory, copied only when the filesystem refuses the link (another
-   filesystem, a filesystem without hard links, a store VCO may read but not
-   link). Reusing a blob never downloads anything, and the Ollama store is
-   never written: a link shares the blob's inode, so nothing may ever be
-   written through it — every file here is put in place by RENAME, never by
-   writing into an existing one, and a linked file is never chmod'ed.
-3. **Download** (``hf:<repo>/<file>`` rows) — from huggingface.co into a
-   temporary name in the SAME directory, checked, then renamed into place.
+   one the row's sources pin: nothing is done. This is what makes a second
+   run a no-op.
+2. Otherwise the row's ``sources`` are tried in order, and the first whose
+   bytes verify is placed:
 
-The check before any rename is the same for all three ways of obtaining the
-bytes (:func:`verify_file`): the file's size in bytes AND its sha256 must be
-the row's. On a mismatch, a failed download or a failed copy the temporary
-file is deleted, nothing is written into place, and the row is ``failed`` with
-a message naming the row, the expected digest and the one received. There is
-no fallback from one source to another.
+   * **an Ollama blob** (``ollama-blob:<tag>``) — hardlinked into the model
+     directory, copied only when the filesystem refuses the link (another
+     filesystem, a filesystem without hard links, a store VCO may read but not
+     link). Reusing a blob never downloads anything, and the Ollama store is
+     never written: a link shares the blob's inode, so nothing may ever be
+     written through it — every file here is put in place by RENAME, never by
+     writing into an existing one, and a linked file is never chmod'ed.
+   * **a download** (``hf:<repo>/<file>``) — from huggingface.co into a
+     temporary name in the SAME directory, checked, then renamed into place.
+
+The check before any rename is the same for every way of obtaining the bytes
+(:func:`verify_file`): the file's size in bytes AND its sha256 must be the
+candidate's. On a mismatch, a failed download or a failed copy the temporary
+file is deleted, nothing is written into place, and the NEXT candidate is
+tried. A row whose every candidate failed is ``failed`` with a message naming
+the row and, per candidate, its reason (the expected digest and the one
+received, for a mismatch). The candidates of a row are the same model; no row
+ever falls back to a different model.
 
 A file that is already at the target with the WRONG digest is reported and the
 row fails — it is replaced only when the caller passes ``replace=True``
@@ -61,6 +67,8 @@ from vco_lib.local_model_server.provision_plan import (
     ACTION_FAIL,
     ACTION_LINK_OR_COPY,
     ACTION_PRESENT,
+    NO_STORE_GIVEN,
+    Attempt,
     PlanStep,
     ProvisionError,
     Source,
@@ -68,6 +76,7 @@ from vco_lib.local_model_server.provision_plan import (
     parse_source,
     plan,
     resolve_blob,
+    sources_failed_text,
 )
 from vco_lib.local_model_server import registry
 from vco_lib.local_model_server.registry import ModelSpec
@@ -77,6 +86,7 @@ __all__ = [
     "ACTION_FAIL",
     "ACTION_LINK_OR_COPY",
     "ACTION_PRESENT",
+    "Attempt",
     "DEFAULT_OLLAMA_STORE",
     "HF_BASE_URL",
     "HF_REVISION",
@@ -97,7 +107,7 @@ __all__ = [
     "verify_file",
 ]
 
-#: Where a chat GGUF is downloaded from. ``HF_REVISION`` is the branch the
+#: Where an ``hf`` source is downloaded from. ``HF_REVISION`` is the branch the
 #: pinned ``repo/file`` is read on; the sha256, not the branch, is the pin.
 HF_BASE_URL = "https://huggingface.co"
 HF_REVISION = "main"
@@ -227,19 +237,16 @@ def _download(url: str, tmp: Path) -> None:
         raise _FetchError(f"HTTP {exc.code} {exc.reason}") from exc
 
 
-def _stage(step: PlanStep, tmp: Path, hf_base_url: str) -> tuple[str, str]:
-    """Obtain the row's bytes into ``tmp``: ``(status, how)``. Nothing here
-    writes into any file that already had a name before this call."""
-    source = step.source
-    if source is None or step.action not in (ACTION_DOWNLOAD, ACTION_LINK_OR_COPY):
-        raise ProvisionError(f"model {step.model_id!r}: internal error — asked to place an unplanned step")
-    if step.action == ACTION_DOWNLOAD:
-        url = hf_url(source, hf_base_url)
+def _stage(step: PlanStep, attempt: Attempt, tmp: Path, hf_base_url: str) -> tuple[str, str]:
+    """Obtain one candidate's bytes into ``tmp``: ``(status, how)``. Nothing
+    here writes into any file that already had a name before this call."""
+    if attempt.action == ACTION_DOWNLOAD:
+        url = hf_url(attempt.source, hf_base_url)
         _download(url, tmp)
         return STATUS_DOWNLOADED, f"from {url}"
-    blob = step.blob
-    if blob is None:
-        raise ProvisionError(f"model {step.model_id!r}: internal error — no Ollama blob was resolved")
+    blob = attempt.blob
+    if attempt.action != ACTION_LINK_OR_COPY or blob is None:
+        raise ProvisionError(f"model {step.model_id!r}: internal error — asked to place an unplanned source")
     tmp.unlink()  # os.link needs the name free
     try:
         os.link(blob, tmp)
@@ -277,16 +284,16 @@ _OBTAIN_ERRORS = (OSError, http.client.HTTPException, _FetchError)
 _PART_SUFFIX = ".part"
 
 
-def _cannot_obtain(step: PlanStep, exc: BaseException) -> ProvisionError:
+def _cannot_obtain(step: PlanStep, attempt: Attempt, exc: BaseException) -> ProvisionError:
     return ProvisionError(
         f"model {step.model_id!r}: could not obtain {step.target.name}: {exc} "
-        f"— the row pins sha256 {step.sha256} ({step.size_bytes} bytes)"
+        f"— the source pins sha256 {attempt.sha256} ({attempt.size_bytes} bytes)"
     )
 
 
-def _place(step: PlanStep, hf_base_url: str) -> tuple[str, str]:
-    """Obtain the bytes under a temporary name in the target's directory,
-    verify them, and only then rename the file into place."""
+def _place(step: PlanStep, attempt: Attempt, hf_base_url: str) -> tuple[str, str]:
+    """Obtain one candidate's bytes under a temporary name in the target's
+    directory, verify them, and only then rename the file into place."""
     target = step.target
     prefix = f".{target.name}."
     try:
@@ -299,17 +306,17 @@ def _place(step: PlanStep, hf_base_url: str) -> tuple[str, str]:
         fd, name = tempfile.mkstemp(dir=target.parent, prefix=prefix, suffix=_PART_SUFFIX)
         os.close(fd)
     except OSError as exc:
-        raise _cannot_obtain(step, exc) from exc
+        raise _cannot_obtain(step, attempt, exc) from exc
     tmp = Path(name)
     try:
         # Registered for its whole life, not only during the rename: the
         # atexit net covers a download interrupted at any point.
         with registered_temp(tmp):
             try:
-                status, detail = _stage(step, tmp, hf_base_url)
+                status, detail = _stage(step, attempt, tmp, hf_base_url)
             except _OBTAIN_ERRORS as exc:
-                raise _cannot_obtain(step, exc) from exc
-            verify_file(tmp, model_id=step.model_id, sha256=step.sha256, size_bytes=step.size_bytes)
+                raise _cannot_obtain(step, attempt, exc) from exc
+            verify_file(tmp, model_id=step.model_id, sha256=attempt.sha256, size_bytes=attempt.size_bytes)
             try:
                 # The rename goes through the ONE atomic home (vco_lib.atomic):
                 # fsync, replace, mode after the rename. mkstemp makes a private
@@ -320,7 +327,7 @@ def _place(step: PlanStep, hf_base_url: str) -> tuple[str, str]:
                     tmp, target, mode=None if status == STATUS_REUSED else 0o644,
                 )
             except OSError as exc:
-                raise _cannot_obtain(step, exc) from exc
+                raise _cannot_obtain(step, attempt, exc) from exc
     finally:
         _discard(tmp)
     if step.replaces:
@@ -328,14 +335,23 @@ def _place(step: PlanStep, hf_base_url: str) -> tuple[str, str]:
     return status, detail
 
 
+def _not_used_first(reasons: Sequence[tuple[Source, str]]) -> str:
+    """The candidates tried before the one used, each with why it was not."""
+    return "".join(f"; not used: {source} ({why})" for source, why in reasons)
+
+
 def _planned_detail(step: PlanStep, hf_base_url: str) -> str:
     if step.action == ACTION_PRESENT:
         return "sha256 verified"
-    if step.action == ACTION_DOWNLOAD and step.source is not None:
-        return f"from {hf_url(step.source, hf_base_url)}"
-    if step.action == ACTION_LINK_OR_COPY and step.blob is not None:
-        return f"hardlink of {step.blob} (a copy if the filesystem refuses the link)"
-    return step.reason
+    chosen = step.chosen
+    if chosen is None:
+        return step.reason
+    skipped = [(a.source, a.reason) for a in step.attempts[:step.attempts.index(chosen)]]
+    if chosen.action == ACTION_DOWNLOAD:
+        how = f"from {hf_url(chosen.source, hf_base_url)}"
+    else:
+        how = f"hardlink of {chosen.blob} (a copy if the filesystem refuses the link)"
+    return how + _not_used_first(skipped)
 
 
 def _act(step: PlanStep, hf_base_url: str) -> Result:
@@ -343,15 +359,25 @@ def _act(step: PlanStep, hf_base_url: str) -> Result:
         return Result(step.model_id, STATUS_PRESENT, str(step.target))
     if step.action == ACTION_FAIL:
         return Result(step.model_id, STATUS_FAILED, str(step.target), step.reason)
-    try:
-        status, detail = _place(step, hf_base_url)
-    except ProvisionError as exc:
-        return Result(step.model_id, STATUS_FAILED, str(step.target), str(exc))
-    except OSError as exc:
-        # _place converts what it expects; any other filesystem error is
-        # still THIS row's failure, never an exception that hides the rest.
-        return Result(step.model_id, STATUS_FAILED, str(step.target), str(_cannot_obtain(step, exc)))
-    return Result(step.model_id, status, str(step.target), detail)
+    reasons: list[tuple[Source, str]] = []
+    for attempt in step.attempts:
+        if attempt.action == ACTION_FAIL:
+            reasons.append((attempt.source, attempt.reason))
+            continue
+        try:
+            status, detail = _place(step, attempt, hf_base_url)
+        except ProvisionError as exc:
+            reasons.append((attempt.source, str(exc)))
+            continue
+        except OSError as exc:
+            # _place converts what it expects; any other filesystem error is
+            # still this candidate's failure, never an exception that hides
+            # the next candidate or the other rows.
+            reasons.append((attempt.source, str(_cannot_obtain(step, attempt, exc))))
+            continue
+        return Result(step.model_id, status, str(step.target), detail + _not_used_first(reasons))
+    return Result(step.model_id, STATUS_FAILED, str(step.target),
+                  sources_failed_text(step.model_id, step.target.name, reasons))
 
 
 def provision(
@@ -362,6 +388,7 @@ def provision(
     replace: bool = False,
     dry_run: bool = False,
     hf_base_url: Optional[str] = None,
+    no_store: str = NO_STORE_GIVEN,
 ) -> tuple[Result, ...]:
     """Make every row of ``specs`` (the shipped registry by default) present
     in ``dest``, one :class:`Result` per row.
@@ -369,13 +396,14 @@ def provision(
     ``dry_run`` plans and reports (statuses are what a real run would do) and
     writes nothing, downloads nothing. ``ollama_store`` is the directory
     holding Ollama's ``manifests/`` and ``blobs/``; without it an
-    ``ollama-blob`` row that is not already present fails. ``replace`` lets a
-    file with the wrong digest be replaced. ``hf_base_url`` overrides
-    :data:`HF_BASE_URL` (tests serve the files from loopback). One row's
-    failure never stops the others; this function does not raise for a row."""
+    ``ollama-blob`` candidate is not used (``no_store`` says why) and the
+    row's next candidate is tried. ``replace`` lets a file with the wrong
+    digest be replaced. ``hf_base_url`` overrides :data:`HF_BASE_URL` (tests
+    serve the files from loopback). One row's failure never stops the others;
+    this function does not raise for a row."""
     rows = tuple(registry.load_registry() if specs is None else specs)
     base = hf_base_url or HF_BASE_URL
-    steps = plan(rows, dest=Path(dest), ollama_store=ollama_store, replace=replace)
+    steps = plan(rows, dest=Path(dest), ollama_store=ollama_store, replace=replace, no_store=no_store)
     if dry_run:
         return tuple(
             Result(step.model_id, _PLANNED[step.action], str(step.target), _planned_detail(step, base))

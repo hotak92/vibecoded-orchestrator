@@ -45,19 +45,14 @@ What each section carries (every flag verified on build b13119, P0 spike):
   are unaffected by it.
 
 Where each model's FILE is, inside the container (:func:`container_model_path`):
-
-* ``ollama-blob:<tag>`` rows (the embedders VCO used under Ollama) point
-  straight at the Ollama store's blob of the SAME bytes —
-  ``/root/.ollama/models/blobs/sha256-<sha256>`` — which the compose file
-  mounts READ-ONLY from the same source the Ollama container used
-  (``VCT_OLLAMA_DATA_SOURCE`` / the ``ollama_data`` volume). Same file,
-  different runtime: no download, no re-embed, and the store is never written.
-* ``hf:<repo>/<file>`` rows (the chat GGUFs) point at ``/models/<file>``,
-  which the compose file mounts read-only from the host directory install
-  names in ``VCT_LOCAL_MODELS_SOURCE``; install step 7 places them there by
-  pinned sha256 (:mod:`vco_lib.local_model_server.provision_wire`). The
-  router starts and serves the embedders without them; a request for a chat
-  model whose file is absent is answered ``500 … failed to load``.
+``/models/<file>`` for EVERY row, whichever of the row's sources placed it.
+The compose file mounts ``/models`` read-only from the host directory install
+names in ``VCT_LOCAL_MODELS_SOURCE``; provisioning puts each file there by its
+pinned sha256 (:mod:`vco_lib.local_model_server.provision_wire`) — an
+embedder VCO used under Ollama is hardlinked (or copied) from the Ollama
+store's blob of the SAME bytes, so nothing is re-embedded, and downloaded from
+Hugging Face only where no store holds it. A request for a model whose file is
+absent is answered ``500 … failed to load``.
 
 Stdlib only (install's bootstrap path may render it before the venv exists).
 """
@@ -88,14 +83,16 @@ __all__ = [
 #: and the committed file.
 SLEEP_IDLE_DISABLED = -1
 
-#: Where the compose file mounts the Ollama data source (read-only). MUST MATCH
-#: the ``local_models`` service's volume target in ``infrastructure/docker-compose.yml``
-#: and ``vco_lib.service_adoption.CONTAINER_MOUNT_TARGETS["local_models"]`` (a parity
-#: test pins all three).
+#: Where the compose file mounts the Ollama data source (read-only). The
+#: router reads no model from it; provisioning reads the same source from the
+#: host to link its blobs into :data:`MODELS_MOUNT`. MUST MATCH the
+#: ``local_models`` service's volume target in ``infrastructure/docker-compose.yml``
+#: and ``vco_lib.service_adoption.CONTAINER_MOUNT_TARGETS["local_models"]`` (a
+#: parity test pins all three).
 OLLAMA_STORE_MOUNT = "/root/.ollama"
-#: Where the chat GGUFs are read from inside the container. MUST MATCH the
-#: ``local_models`` service's ``${VCT_LOCAL_MODELS_SOURCE:-local_models}`` volume
-#: target (pinned by ``tests/test_v02111_local_model_provision_wire.py``).
+#: Where every model file is read from inside the container. MUST MATCH the
+#: ``local_models`` service's ``${VCT_LOCAL_MODELS_SOURCE:-local_models}``
+#: volume target (pinned by ``tests/test_v02111_local_model_provision_wire.py``).
 MODELS_MOUNT = "/models"
 #: Where the compose file mounts the rendered preset. MUST MATCH the compose
 #: ``volumes`` entry and ``command`` (pinned by the same test).
@@ -126,13 +123,9 @@ _COMMON = (
 )
 
 def container_model_path(spec: ModelSpec) -> str:
-    """Where the router reads ``spec``'s GGUF inside the container."""
-    kind, _, _rest = spec.source.partition(":")
-    if kind == "ollama-blob":
-        return f"{OLLAMA_STORE_MOUNT}/models/blobs/sha256-{spec.sha256}"
-    if kind == "hf":
-        return f"{MODELS_MOUNT}/{spec.file}"
-    raise RuntimeError(f"model {spec.id!r}: unknown source {spec.source!r} — broken install")
+    """Where the router reads ``spec``'s GGUF inside the container — the same
+    place whichever of the row's sources provided the file."""
+    return f"{MODELS_MOUNT}/{spec.file}"
 
 
 def _number(value: float) -> str:
