@@ -319,7 +319,7 @@ def _remove(tmp_path, *, confirmed=True, env=None, owns=True, plan=(EMBED,),
         env={"VCT_LOCAL_SUMMARY_MODEL": "off"} if env is None else env,
         base_url="http://127.0.0.1:9",
         get_json=(listing or _tags)({TIER: 6_000_000_000} if held is None else held),
-        delete=delete, owner=lambda: (owns, "VCO's own container vco_ollama" if owns else "adopted"),
+        delete=delete, owner=lambda: (owns, "VCO's own container vco_local_models" if owns else "adopted"),
         plan_models=lambda: plan)
     return res, deleted
 

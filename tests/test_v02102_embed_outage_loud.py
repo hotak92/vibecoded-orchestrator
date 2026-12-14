@@ -169,8 +169,8 @@ def test_hybrid_search_returns_the_loud_payload(monkeypatch):
 
     async def _down(query, scheme="kg", task=None):
         raise EmbeddingBackendUnavailable(
-            "KG embedding backend unavailable: Ollama (vco_ollama) … " + NO_SWITCH_MARK,
-            scheme="kg", model="qwen3-embedding:0.6b", container="vco_ollama")
+            "KG embedding backend unavailable: Ollama (vco_local_models) … " + NO_SWITCH_MARK,
+            scheme="kg", model="qwen3-embedding:0.6b", container="vco_local_models")
 
     monkeypatch.setattr(server, "EMBEDDING_SOURCE", "qwen3")
     monkeypatch.setattr(server, "_get_search_vector", _down)
@@ -178,7 +178,7 @@ def test_hybrid_search_returns_the_loud_payload(monkeypatch):
     out = json.loads(asyncio.run(server.hybrid_search("how does x work")))
     assert out["success"] is False
     assert out["error_class"] == "EmbeddingBackendUnavailable"
-    assert out["container"] == "vco_ollama" and out["count"] == 0
+    assert out["container"] == "vco_local_models" and out["count"] == 0
 
 
 # --- hook path -------------------------------------------------------------
