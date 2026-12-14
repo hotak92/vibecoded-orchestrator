@@ -51,6 +51,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from vco_lib.local_model_server import provision as pv  # noqa: E402
 from vco_lib.local_model_server import provision_plan as pp  # noqa: E402
+from tests.common.child_env import child_env  # noqa: E402
 from vco_lib.local_model_server import registry  # noqa: E402
 
 QWEN = "qwen3-embedding:0.6b"
@@ -1111,9 +1112,9 @@ def test_the_module_runs_as_a_command_with_the_real_argument_parser(world: World
     run must stay a dry run, and should the dry-run branch ever break, the
     child gets a refused connection instead of fetching a real multi-GB file."""
     unreachable = "http://127.0.0.1:9"
-    env = dict(os.environ, PYTHONPATH=str(REPO_ROOT), WEAVIATE_URL="http://127.0.0.1:9",
-               http_proxy=unreachable, https_proxy=unreachable, HTTP_PROXY=unreachable, HTTPS_PROXY=unreachable,
-               no_proxy="", NO_PROXY="")
+    env = child_env(WEAVIATE_URL="http://127.0.0.1:9",
+                    http_proxy=unreachable, https_proxy=unreachable, HTTP_PROXY=unreachable, HTTPS_PROXY=unreachable,
+                    no_proxy="", NO_PROXY="")
     proc = subprocess.run(
         [sys.executable, "-m", "vco_lib.local_model_server.provision",
          "--model", "qwen3.5:9b", "--dest", str(tmp_path / "cli-models"), "--dry-run", "--json"],
