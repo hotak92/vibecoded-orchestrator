@@ -974,7 +974,10 @@ def test_an_alias_named_zombie_is_removed_then_recreated_on_its_data(two):
     infra, models, cache, db, box = two
     from vco_lib import containers
 
-    alias = containers.all_known_names("local_models")[1]
+    # The generic pre-PR-7 alias, named explicitly (an index into the alias
+    # list moved when v0.2.111 put `vco_ollama` in front of it).
+    alias = "ollama"
+    assert alias in containers.all_known_names("local_models")
     box.names = {"local_models": alias, "code_embed": "vco_code_embed"}
     se.write_rows([_ollama_row(container_name=None)], db_path=db)
     res = sl.up_services(["local_models"], recreate=["local_models"], compose_dir=infra,

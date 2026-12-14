@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from tests.common.child_env import child_env
 from vco_lib import containers as c
 
 CID = "7cc5e278b7e4f434c2be605462cee7e73033c0950d4167459ad125da3c3ff1eb"
@@ -203,21 +204,29 @@ def test_hand_to_vco_container_ref_lookup_survives_podman(tmp_path,
 # ─── the live podman check (read-only) ───────────────────────────────────
 
 
-def test_live_podman_returns_the_running_vco_ollama_id():
+def test_live_podman_returns_the_running_local_model_server_id():
     """Read-only live probe against this machine's runtime: the helper must
-    resolve the RUNNING ``vco_local_models`` container's id — the same question
-    the one podman-broken template form (``{{json .Id}}``, service_adoption)
-    used to answer with exit 125."""
+    resolve the local model server container's id — the same question the one
+    podman-broken template form (``{{json .Id}}``, service_adoption) used to
+    answer with exit 125. Probes the current name, then the pre-v0.2.111
+    ``vco_ollama`` (a machine not yet switched over), so the check keeps
+    running on existing installs."""
     if shutil.which("podman") is None:
         pytest.skip("no podman on this machine")
-    live = subprocess.run(
-        ["podman", "inspect", "--type", "container", "vco_local_models"],
-        capture_output=True, text=True, timeout=15)
-    if live.returncode != 0:
-        pytest.skip(f"no vco_local_models container here: "
-                    f"{(live.stderr or '').strip()[:120]}")
-    cid = c.container_id("vco_local_models", "podman")
-    assert cid is not None, "the running vco_local_models resolved to no id"
+    names = [c.CANONICAL_CONTAINERS["local_models"], "vco_ollama"]
+    assert "vco_ollama" in c.HISTORICAL_ALIASES["local_models"]
+    found = None
+    for name in names:
+        live = subprocess.run(
+            ["podman", "inspect", "--type", "container", name],
+            capture_output=True, text=True, timeout=15, env=child_env())
+        if live.returncode == 0:
+            found = name
+            break
+    if found is None:
+        pytest.skip(f"no local model server container here ({', '.join(names)})")
+    cid = c.container_id(found, "podman")
+    assert cid is not None, f"the existing {found} resolved to no id"
     assert len(cid) == 64 and all(ch in "0123456789abcdef" for ch in cid)
 
 

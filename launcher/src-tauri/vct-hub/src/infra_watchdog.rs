@@ -8,7 +8,7 @@
 //! `vct-hub` is the always-on background service — it outlives the
 //! launcher GUI. Until v0.2.62 it supervised only PAID-MODULE containers
 //! (`module_supervisor.rs`), never the infra stack. The infra containers
-//! — `weaviate` / `ollama` / `code_embed` (container names
+//! — `weaviate` / `local_models` / `code_embed` (container names
 //! `vco_weaviate` / `vco_local_models` / `vco_code_embed`, see
 //! `infrastructure/docker-compose.yml`) — are brought up only at launcher
 //! startup and by the `SessionStart` hook `ensure-containers.sh`. So when
@@ -1048,21 +1048,27 @@ async fn create_missing(runtime: &RuntimeInfo, infra_dir: &Path, service: &str) 
     if let Some(wrapper) = find_stack_wrapper(infra_dir) {
         return run_stack_wrapper(&wrapper, infra_dir, service).await;
     }
+    let core = watchdog_create_target(service)?;
     let root = infra_dir.parent().ok_or("infrastructure dir has no parent")?;
     let python = vct_launcher_core::services::compose_args::rule_python()?;
-    let reply = guarded_up(&python, root, &watchdog_up_request(infra_dir, service, runtime.runtime.binary())).await?;
+    let reply = guarded_up(&python, root, &watchdog_up_request(infra_dir, core, runtime.runtime.binary())).await?;
     up_reply_result(service, &reply)
+}
+
+/// The core service the watchdog may create for `service`; any other name is
+/// refused here, before a compose request exists. Pure.
+pub fn watchdog_create_target(service: &str) -> Result<CoreService, String> {
+    CoreService::from_name(service).ok_or_else(|| format!("'{service}' is not a core service; the watchdog creates none"))
 }
 
 /// The guarded-verb request for healing ONE service: exactly that service,
 /// nothing removed (the watchdog never recreates — it creates only what is
 /// missing). Pure.
-pub fn watchdog_up_request<'a>(infra_dir: &'a Path, service: &'a str, runtime: &'a str) -> UpRequest<'a> {
-    let services: &'a [&'a str] = match service {
-        "weaviate" => &["weaviate"],
-        "local_models" => &["local_models"],
-        "code_embed" => &["code_embed"],
-        _ => &[],
+pub fn watchdog_up_request<'a>(infra_dir: &'a Path, service: CoreService, runtime: &'a str) -> UpRequest<'a> {
+    let services: &'static [&'static str] = match service {
+        CoreService::Weaviate => &["weaviate"],
+        CoreService::LocalModels => &["local_models"],
+        CoreService::CodeEmbed => &["code_embed"],
     };
     UpRequest { services, recreate: &[], guard_only: false, build: false, compose_dir: infra_dir, runtime: Some(runtime) }
 }
@@ -2299,9 +2305,9 @@ mod tests {
     #[test]
     fn the_create_request_names_only_the_healed_service_and_removes_nothing() {
         let infra = Path::new("/opt/vco/infrastructure");
-        for svc in ["weaviate", "local_models", "code_embed"] {
+        for svc in CoreService::ALL {
             let req = watchdog_up_request(infra, svc, "podman");
-            assert_eq!(req.services, &[svc]);
+            assert_eq!(req.services, &[svc.name()]);
             assert!(req.recreate.is_empty(), "the watchdog never removes");
             assert!(!req.guard_only, "the verb composes when no wrapper is shipped");
             let argv = vct_launcher_core::services::container_ownership::guarded_up_args(&req);
@@ -2311,14 +2317,15 @@ mod tests {
 
     #[test]
     fn the_create_request_has_no_unknown_service_fallthrough() {
-        let infra = Path::new("/opt/vco/infrastructure");
-        for svc in ["weaviate", "local_models", "code_embed"] {
-            let req = watchdog_up_request(infra, svc, "podman");
-            assert_eq!(req.services, &[svc]);
-            assert!(req.recreate.is_empty());
+        // The request takes a CoreService, so there is no name to fall
+        // through on; every supervised name maps to itself, and anything
+        // else is refused before a request is built.
+        for (svc, _) in CANONICAL_INFRA_SERVICES {
+            assert_eq!(watchdog_create_target(svc).map(CoreService::name), Ok(svc));
         }
-        for svc in ["ollama", "model_gateway", "anything_else"] {
-            assert_eq!(watchdog_up_request(infra, svc, "podman").services, &[] as &[&str]);
+        for svc in ["ollama", "model_gateway", "anything_else", ""] {
+            let err = watchdog_create_target(svc).unwrap_err();
+            assert!(err.contains("not a core service"), "{err}");
         }
     }
 
@@ -2714,6 +2721,25 @@ mod tests {
         assert!(pause_marker_path("weaviate").ends_with("watchdog-paused/weaviate"));
         watchdog_pause::remove_pause_marker("weaviate").unwrap();
         assert!(!is_service_paused("weaviate"));
+    }
+
+    /// The supervisor loop asks by service key (`local_models`); the marker
+    /// the launcher's Stop writes, and one left from before v0.2.111, are
+    /// the same `watchdog-paused/ollama` file.
+    #[test]
+    #[serial_test::serial]
+    fn local_models_pause_reads_the_kept_marker_file() {
+        let _dir = vct_launcher_core::test_env::state_dir_guard();
+        let key = CoreService::LocalModels.name();
+        assert!(CANONICAL_INFRA_SERVICES.iter().any(|(s, _)| *s == key));
+        assert!(!is_service_paused(key));
+        std::fs::create_dir_all(watchdog_pause::pause_dir()).unwrap();
+        std::fs::write(watchdog_pause::pause_dir().join("ollama"), b"").unwrap();
+        assert!(is_service_paused(key), "a marker written before the update pauses it");
+        watchdog_pause::remove_pause_marker(key).unwrap();
+        assert!(!watchdog_pause::pause_dir().join("ollama").exists(), "a Start clears it");
+        watchdog_pause::create_pause_marker(key).unwrap();
+        assert!(pause_marker_path(key).ends_with("watchdog-paused/ollama"));
     }
 
     // ----- v0.2.105: adopted + autostart rows, healed by name when VCO's own -----

@@ -369,7 +369,7 @@
         >
           {#if name === 'weaviate' && snapshot}
             <ServicesSchemaSection />
-          {:else if name === 'ollama'}
+          {:else if name === 'local_models'}
             <OllamaModelsCard />
           {/if}
         </ServiceSection>

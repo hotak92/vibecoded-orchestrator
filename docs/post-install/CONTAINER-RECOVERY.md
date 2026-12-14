@@ -29,7 +29,8 @@ podman ps --format "{{.Names}} {{.State}} {{.Ports}}" 2>/dev/null \
   || docker ps --format "{{.Names}} {{.State}} {{.Ports}}"
 ```
 
-You should see at least `vco_weaviate`, `vco_ollama`, and (optionally)
+You should see at least `vco_weaviate`, `vco_local_models` (`vco_ollama` on an
+install not yet switched over by `install.py --update`), and (optionally)
 `vco_code_embed` rows (names from `infrastructure/docker-compose.yml`).
 If everything is "Exited" or absent, jump to the next section.
 

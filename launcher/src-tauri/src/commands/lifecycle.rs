@@ -633,8 +633,7 @@ pub async fn services_status() -> Result<ServicesRuntimeSnapshot, String> {
 ///   * `adopted_external` — nothing to recover.
 #[command]
 pub async fn recover_zombie(name: String) -> Result<(), String> {
-    validate_service_name(&name)?;
-    let service = CoreService::from_name(&name).ok_or("unknown service")?;
+    let service = CoreService::from_name(validate_service_name(&name)?).ok_or("unknown service")?;
     let info = require_runtime()
         .await
         .map_err(|why| format!("{why} (cannot recover a stuck container without it)"))?;
@@ -837,20 +836,20 @@ fn set_pause_marker_for_service(name: &str, pause: bool) {
 /// Start a single service. See [`lifecycle_route`].
 #[command]
 pub async fn service_start(name: String) -> Result<(), String> {
-    validate_service_name(&name)?;
+    let name = validate_service_name(&name)?;
     let info = require_runtime().await?;
-    route_service_action(&info, &name, "start").await?;
-    set_pause_marker_for_service(&name, false);
+    route_service_action(&info, name, "start").await?;
+    set_pause_marker_for_service(name, false);
     Ok(())
 }
 
 /// Stop a single service.
 #[command]
 pub async fn service_stop(name: String) -> Result<(), String> {
-    validate_service_name(&name)?;
+    let name = validate_service_name(&name)?;
     let info = require_runtime().await?;
-    route_service_action(&info, &name, "stop").await?;
-    set_pause_marker_for_service(&name, true);
+    route_service_action(&info, name, "stop").await?;
+    set_pause_marker_for_service(name, true);
     Ok(())
 }
 
@@ -892,7 +891,7 @@ pub(crate) fn restart_clears_pause_marker(origin: RestartOrigin) -> bool {
 /// Shared routing for both restart paths (user command + watcher). The
 /// action is identical; ONLY the pause-marker side effect differs.
 async fn service_restart_with_origin(name: &str, origin: RestartOrigin) -> Result<(), String> {
-    validate_service_name(name)?;
+    let name = validate_service_name(name)?;
     let info = require_runtime().await?;
     route_service_action(&info, name, "restart").await?;
     if restart_clears_pause_marker(origin) {
@@ -979,11 +978,13 @@ pub(crate) fn structured_err(kind: &str, msg: impl AsRef<str>) -> String {
 
 /// Only the three canonical services are valid targets — no arbitrary
 /// string reaches `compose <verb> <name>`.
-fn validate_service_name(name: &str) -> Result<(), String> {
-    match name {
-        "weaviate" | "local_models" | "code_embed" => Ok(()),
-        _ => Err(format!("unknown service '{}'; expected weaviate | ollama | code_embed", name)),
-    }
+/// The canonical service key for `name`, or why it is refused. The
+/// pre-v0.2.111 key `ollama` is accepted as an input alias
+/// ([`CoreService::from_input`]); every caller acts on the returned key.
+fn validate_service_name(name: &str) -> Result<&'static str, String> {
+    CoreService::from_input(name)
+        .map(CoreService::name)
+        .ok_or_else(|| format!("unknown service '{}'; expected weaviate | local_models | code_embed", name))
 }
 
 /// A container name as runtimes accept it (`[A-Za-z0-9][A-Za-z0-9_.-]*`,
@@ -1060,18 +1061,18 @@ pub const MIN_SERVICE_PORT: u16 = 1024;
 /// service-endpoint verb argv — pinned by `endpoint_action_argv_shapes`
 /// and, against the real parser, by `endpoint_action_argv_is_accepted_by_the_python_parser`.
 pub(crate) fn endpoint_action_argv(action: &EndpointAction) -> Result<Vec<String>, String> {
-    let adoptable = |s: &str| -> Result<(), String> {
-        validate_service_name(s)?;
+    let adoptable = |s: &str| -> Result<&'static str, String> {
+        let s = validate_service_name(s)?;
         if s == "code_embed" {
             return Err("code_embed is always VCO's own service; it cannot be adopted".into());
         }
-        Ok(())
+        Ok(s)
     };
     let mut argv: Vec<String> = Vec::new();
     match action {
         EndpointAction::Adopt { service, container, url, accept_empty_kg } => {
-            adoptable(service)?;
-            argv.extend(["adopt".into(), "--service".into(), service.clone()]);
+            let service = adoptable(service)?;
+            argv.extend(["adopt".into(), "--service".into(), service.to_string()]);
             match (container.as_deref(), url.as_deref()) {
                 (Some(c), None) => {
                     validate_container_name(c)?;
@@ -1088,8 +1089,8 @@ pub(crate) fn endpoint_action_argv(action: &EndpointAction) -> Result<Vec<String
             }
         }
         EndpointAction::UseVcoCopy { service, port, accept_empty_kg } => {
-            validate_service_name(service)?;
-            argv.extend(["use-vco-copy".into(), "--service".into(), service.clone()]);
+            let service = validate_service_name(service)?;
+            argv.extend(["use-vco-copy".into(), "--service".into(), service.to_string()]);
             if let Some(p) = port {
                 unprivileged("port", *p)?;
                 argv.extend(["--port".into(), p.to_string()]);
@@ -1099,17 +1100,17 @@ pub(crate) fn endpoint_action_argv(action: &EndpointAction) -> Result<Vec<String
             }
         }
         EndpointAction::HandToVco { service } => {
-            adoptable(service)?;
+            let service = adoptable(service)?;
             // The GUI showed the data mount and the user confirmed it.
-            argv.extend(["hand-to-vco".into(), "--service".into(), service.clone()]);
+            argv.extend(["hand-to-vco".into(), "--service".into(), service.to_string()]);
         }
         EndpointAction::Move { service, port, grpc_port } => {
-            validate_service_name(service)?;
+            let service = validate_service_name(service)?;
             unprivileged("port", *port)?;
             argv.extend([
                 "move".into(),
                 "--service".into(),
-                service.clone(),
+                service.to_string(),
                 "--port".into(),
                 port.to_string(),
             ]);
@@ -1156,9 +1157,10 @@ pub async fn services_endpoint_candidates(
     db: State<'_, Db>,
     service: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    if let Some(s) = service.as_deref() {
-        validate_service_name(s)?;
-    }
+    let service = match service.as_deref() {
+        Some(s) => Some(validate_service_name(s)?.to_string()),
+        None => None,
+    };
     let root = crate::services::vco_lib_bridge::resolve_orchestrator_root(&db);
     tokio::task::spawn_blocking(move || {
         crate::services::vco_lib_bridge::service_endpoint_candidates(root.as_deref(), service.as_deref())
@@ -1729,11 +1731,29 @@ mod services_lifecycle_tests {
     #[test]
     fn validate_service_name_accepts_canonical_and_rejects_the_rest() {
         for ok in ["weaviate", "local_models", "code_embed"] {
-            assert!(validate_service_name(ok).is_ok());
+            assert_eq!(validate_service_name(ok), Ok(ok));
         }
-        for bad in ["postgres", "", "weaviate; rm -rf /", "../etc/passwd"] {
+        // M3 (v0.2.111): the pre-rename key is an input alias, mapped.
+        assert_eq!(validate_service_name("ollama"), Ok("local_models"));
+        for bad in ["postgres", "", "weaviate; rm -rf /", "../etc/passwd", "ollama_claude", "vco_ollama", "Ollama"] {
             assert!(validate_service_name(bad).is_err(), "{bad}");
         }
+    }
+
+    /// M3: a ledger command written before the update (`--service ollama`)
+    /// reaches the Python verbs under the current key.
+    #[test]
+    fn endpoint_action_argv_maps_the_old_service_key() {
+        let argv = endpoint_action_argv(&EndpointAction::UseVcoCopy {
+            service: "ollama".into(),
+            port: None,
+            accept_empty_kg: true,
+        })
+        .unwrap();
+        assert_eq!(argv[..3], ["use-vco-copy", "--service", "local_models"]);
+        let argv = endpoint_action_argv(&EndpointAction::Move { service: "ollama".into(), port: 11500, grpc_port: None }).unwrap();
+        assert_eq!(argv[..3], ["move", "--service", "local_models"]);
+        assert!(endpoint_action_argv(&EndpointAction::Move { service: "ollamaa".into(), port: 11500, grpc_port: None }).is_err());
     }
 
     #[test]
@@ -2008,6 +2028,37 @@ mod services_lifecycle_tests {
         db.service_endpoint_seed_for_tests(&row("local_models", EndpointMode::AdoptedExternal, 11434)).unwrap();
         set_pause_marker_for_service("local_models", true);
         assert!(!is_service_paused("local_models"));
+    }
+
+    /// H1 (v0.2.111): the launcher's Stop of the local model server writes
+    /// the marker FILE every reader looks at — the launcher watcher, and the
+    /// `watchdog-paused/<name>` path the hub and the Python `ollama_paused`
+    /// read (name from the shared fixture) — and a Start removes a marker
+    /// left there before the update.
+    #[test]
+    #[serial_test::serial]
+    fn local_models_stop_writes_the_marker_every_reader_reads() {
+        use vct_launcher_core::services::service_status::service_state;
+        use vct_launcher_core::services::watchdog_pause::pause_dir;
+        let _g = vct_launcher_core::test_env::state_dir_guard();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/pause_marker_names.json");
+        let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(fixture).unwrap()).unwrap();
+        let file = json["markers"]["local_models"].as_str().unwrap().to_string();
+        let svc = service_state(CoreService::LocalModels, None);
+        assert!(crate::services::watcher::watcher_may_restart(&svc));
+
+        set_pause_marker_for_service("local_models", true);
+        assert!(pause_dir().join(&file).is_file(), "the file the hub and Python read");
+        assert!(!crate::services::watcher::watcher_may_restart(&svc), "the watcher sees the stop");
+
+        set_pause_marker_for_service("local_models", false);
+        assert!(!pause_dir().join(&file).exists());
+
+        std::fs::write(pause_dir().join(&file), b"").unwrap();
+        assert!(!crate::services::watcher::watcher_may_restart(&svc), "a pre-update marker still pauses");
+        set_pause_marker_for_service("local_models", false);
+        assert!(!pause_dir().join(&file).exists(), "a Start clears the pre-update marker");
     }
 
     #[test]

@@ -879,18 +879,19 @@ def code_embed_state(url: Optional[str], **kwargs: Any) -> Optional[str]:
 
 # ── functional health of the local model server + conservative healing ────
 #
-# v0.2.111: VCO's local model container (``vco_local_models``, the ``ollama``
-# service row) runs upstream llama.cpp ``llama-server`` in router mode. The
-# DECISIONS below are the Ollama-era ones, unchanged — one bounded real embed,
+# v0.2.111: VCO's local model container (``vco_local_models``, the
+# ``local_models`` service row) runs upstream llama.cpp ``llama-server`` in
+# router mode. The DECISIONS below are the Ollama-era ones, unchanged — one bounded real embed,
 # BUSY while a young container loads, a STALLED strike chain before WEDGED,
 # unload before any restart, ownership re-proved, a file lock, a 10-minute
 # rate limit and a 3-attempt budget. The EVIDENCE they read (the probe body,
 # the answer classification, the progress snapshot, the unload request) is
 # the local model server's, from its one home
 # :mod:`vco_lib.local_model_server.health`. The names keep the ``ollama``
-# prefix because the service row, the container, the hub's spawn
-# (``python -m vco_lib.ollama_pull ollama-health``), the heal marker and the
-# state files a user's install already has are keyed on it.
+# prefix because the hub's spawn (``python -m vco_lib.ollama_pull
+# ollama-health``), the heal marker, the watchdog pause marker
+# (``watchdog-paused/ollama``) and the state files a user's install already
+# has are keyed on it.
 
 OLLAMA_READY = _health.READY
 OLLAMA_UNAVAILABLE = _health.UNAVAILABLE
@@ -1123,7 +1124,9 @@ def auto_restart_enabled(launcher_db: Optional[Path] = None) -> bool:
 
 
 def ollama_paused(vct_root: Optional[Path] = None) -> bool:
-    """The SAME pause marker the hub and launcher watchdogs consume."""
+    """The SAME pause marker the hub and launcher watchdogs consume. Its file
+    name stays ``ollama`` (``CoreService::pause_marker_name``; the names are
+    pinned by ``tests/fixtures/pause_marker_names.json``)."""
     return (_vct_root(vct_root) / WATCHDOG_PAUSE_DIR_REL / "ollama").exists()
 
 

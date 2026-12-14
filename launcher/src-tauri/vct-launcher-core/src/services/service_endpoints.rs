@@ -102,6 +102,31 @@ impl CoreService {
         CoreService::ALL.into_iter().find(|s| s.name() == name)
     }
 
+    /// v0.2.111: a service key from before the rename, still accepted as
+    /// INPUT (a `--service` choice, a command a ledger wrote before the
+    /// update). Output always uses [`CoreService::name`]. MUST MATCH
+    /// `vco_lib/service_endpoints.py::SERVICE_INPUT_ALIASES`.
+    pub const INPUT_ALIASES: [(&'static str, CoreService); 1] = [("ollama", CoreService::LocalModels)];
+
+    /// [`CoreService::from_name`], also accepting an [`CoreService::INPUT_ALIASES`] key.
+    pub fn from_input(name: &str) -> Option<Self> {
+        Self::from_name(name)
+            .or_else(|| Self::INPUT_ALIASES.iter().find(|(alias, _)| *alias == name).map(|(_, s)| *s))
+    }
+
+    /// The file name of this service's watchdog pause marker
+    /// (`<vct_root>/state/watchdog-paused/<marker>`). KEPT on purpose: the
+    /// local model server's marker is still `ollama` (stored state written
+    /// before v0.2.111, and the name `vco_lib.ollama_pull.ollama_paused`
+    /// reads). MUST MATCH `tests/fixtures/pause_marker_names.json`.
+    pub fn pause_marker_name(self) -> &'static str {
+        match self {
+            CoreService::Weaviate => "weaviate",
+            CoreService::LocalModels => "ollama",
+            CoreService::CodeEmbed => "code_embed",
+        }
+    }
+
     /// The retired app_state override key for this service (importer input).
     pub fn app_state_key(self) -> &'static str {
         match self {

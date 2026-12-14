@@ -15,7 +15,8 @@
     "Grammar notes locked by the boundary cases: adopt:url is at most 512 characters, carries no",
     "whitespace or control characters, needs an http(s) scheme (case-insensitive), a host and a",
     "usable port; vco:<port> is ASCII digits in 1..=65535; the service name tolerates surrounding",
-    "whitespace; code_embed accepts the vco form only."
+    "whitespace; code_embed accepts the vco form only; the pre-v0.2.111 key `ollama` is an input alias",
+    "  of local_models (the parse always names local_models)."
   ],
   "accept": [
     {
@@ -107,6 +108,22 @@
       }
     },
     {
+      "input": "ollama=vco",
+      "expect": {
+        "service": "local_models",
+        "kind": "vco",
+        "value": null
+      }
+    },
+    {
+      "input": " ollama =adopt:url:http://gpu.lan:11434",
+      "expect": {
+        "service": "local_models",
+        "kind": "adopt_url",
+        "value": "http://gpu.lan:11434"
+      }
+    },
+    {
       "input": "code_embed=vco:21440",
       "expect": {
         "service": "code_embed",
@@ -131,6 +148,14 @@
     {
       "input": "neo4j=vco",
       "why": "unknown service"
+    },
+    {
+      "input": "ollama_claude=vco",
+      "why": "unknown service: only the pre-v0.2.111 service key `ollama` is an input alias"
+    },
+    {
+      "input": "vco_ollama=vco",
+      "why": "unknown service: a container name is not a service key"
     },
     {
       "input": "weaviate=maybe",

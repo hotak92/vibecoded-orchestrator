@@ -135,8 +135,9 @@ _WEAVIATE_DRIFT_KEYS: tuple[str, ...] = _service_adoption.WEAVIATE_RECLAIM_ENV_K
 
 
 def _current_service_name(service: str) -> str:
-    """Map an Ollama-era persisted service key to its current identity."""
-    return "local_models" if service == "ollama" else service
+    """Map an Ollama-era persisted service key to its current identity (the
+    one alias table: :data:`vco_lib.service_endpoints.SERVICE_INPUT_ALIASES`)."""
+    return _se.current_service_name(service)
 
 RunFn = Callable[..., "subprocess.CompletedProcess[str]"]
 PortFreeFn = Callable[[int], bool]
@@ -533,7 +534,7 @@ def parse_service_flag(flag: str) -> Choice:
     ``tests/fixtures/service_flag_grammar_cases.json`` runs through BOTH.
     """
     service, sep, rest = (flag or "").partition("=")
-    service = service.strip()
+    service = _current_service_name(service.strip())  # `ollama=` is an input alias
     if not sep or service not in SERVICES:
         raise ValueError(f"--service {flag!r}: expected <weaviate|local_models|code_embed>=<choice>")
     choice: Optional[Choice] = None

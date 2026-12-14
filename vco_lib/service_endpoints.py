@@ -66,6 +66,7 @@ __all__ = [
     "RETIRED_MACHINE_ENV",
     "ROWS_PENDING_ENV",
     "SERVICES",
+    "SERVICE_INPUT_ALIASES",
     "SOURCES",
     "ApplyChangeReport",
     "EndpointRow",
@@ -78,6 +79,7 @@ __all__ = [
     "propagated_digest",
     "rows_digest",
     "commit_rows",
+    "current_service_name",
     "describe",
     "keep_recorded_mount",
     "load_rows",
@@ -111,6 +113,18 @@ _LOG = logging.getLogger(__name__)
 #: The three core services, in display order. Each is also the compose
 #: service name and the ``service_endpoints.service`` key.
 SERVICES: tuple[str, ...] = ("weaviate", "local_models", "code_embed")
+
+#: v0.2.111: a service key from before the rename, still accepted as INPUT —
+#: ``--service`` flags, ``ollama=…`` choices, commands a ledger wrote before
+#: the update, a managed override's stanza name. Output always uses the
+#: current key. MUST MATCH the Rust ``CoreService::from_input``.
+SERVICE_INPUT_ALIASES: Mapping[str, str] = {"ollama": "local_models"}
+
+
+def current_service_name(service: str) -> str:
+    """*service* under its current key (an input alias mapped; anything else
+    unchanged, so an unknown token is still rejected by the caller)."""
+    return SERVICE_INPUT_ALIASES.get(service, service)
 
 #: Compiled defaults — the answer for an absent row. MUST MATCH the Rust
 #: ``DEFAULT_*`` constants and the compose defaults.
@@ -599,14 +613,19 @@ def plan_shell_lines(p: Mapping[str, Any]) -> list[str]:
         f"VCO_ADOPTED_CONTAINERS={shlex.quote(' '.join(p['adopted_containers']))}",
     ]
     for service, entry in p["services"].items():
-        prefix = f"VCO_{service.upper()}_"
-        for key in ("present", "mode", "container", "url", "port", "grpc_port", "enabled", "autostart"):
-            if key not in entry:
-                continue
-            value = entry[key]
-            if isinstance(value, bool):
-                value = "1" if value else "0"
-            lines.append(f"{prefix}{key.upper()}={shlex.quote(str(value))}")
+        # v0.2.111: also under the pre-rename prefix (`VCO_OLLAMA_*`) — the
+        # hook copies a project's bundle carries from before the rename read
+        # those names until its next bundle update.
+        old_names = [old for old, new in SERVICE_INPUT_ALIASES.items() if new == service]
+        for name in (service, *old_names):
+            prefix = f"VCO_{name.upper()}_"
+            for key in ("present", "mode", "container", "url", "port", "grpc_port", "enabled", "autostart"):
+                if key not in entry:
+                    continue
+                value = entry[key]
+                if isinstance(value, bool):
+                    value = "1" if value else "0"
+                lines.append(f"{prefix}{key.upper()}={shlex.quote(str(value))}")
     return lines
 
 
@@ -1091,7 +1110,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_show.set_defaults(handler=_cli_show)
 
     p_res = sub.add_parser("resolve", help="print one resolved value")
-    p_res.add_argument("--service", required=True, choices=SERVICES)
+    p_res.add_argument("--service", required=True, choices=SERVICES, type=current_service_name)
     p_res.add_argument("--field", default="url", choices=("url", "port", "grpc_port", "mode"))
     db_arg(p_res)
     p_res.set_defaults(handler=_cli_resolve)
@@ -1117,12 +1136,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                        help="orchestrator root (default: this checkout)")
 
     p_cand = sub.add_parser("candidates", help="every Weaviate/Ollama/code-embed found, and whether VCO can use it")
-    p_cand.add_argument("--service", choices=SERVICES, default=None)
+    p_cand.add_argument("--service", choices=SERVICES, default=None, type=current_service_name)
     p_cand.add_argument("--json", action="store_true")
     p_cand.set_defaults(handler=reconcile_verb("candidates"))
 
     p_adopt = sub.add_parser("adopt", help="point VCO at a running Weaviate/Ollama")
-    p_adopt.add_argument("--service", required=True, choices=("weaviate", "local_models"))
+    p_adopt.add_argument("--service", required=True, choices=("weaviate", "local_models"),
+                         type=current_service_name)
     which = p_adopt.add_mutually_exclusive_group(required=True)
     which.add_argument("--container", help="a container VCO then starts/stops by name, never recreates")
     which.add_argument("--url", help="a URL (a native process or another host)")
@@ -1135,7 +1155,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_adopt.set_defaults(handler=reconcile_verb("adopt"))
 
     p_copy = sub.add_parser("use-vco-copy", help="let VCO run its own copy of a service")
-    p_copy.add_argument("--service", required=True, choices=SERVICES)
+    p_copy.add_argument("--service", required=True, choices=SERVICES, type=current_service_name)
     p_copy.add_argument("--port", type=int, default=None)
     p_copy.add_argument("--accept-empty-kg", "--accept-empty", dest="accept_empty_kg",
                         action="store_true",
@@ -1148,7 +1168,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_move = sub.add_parser(
         "move", help="follow an adopted Weaviate/Ollama to its new endpoint, or move VCO's own "
                      "Weaviate/Ollama/code-embed to a new port (re-created with its data)")
-    p_move.add_argument("--service", required=True, choices=SERVICES)
+    p_move.add_argument("--service", required=True, choices=SERVICES, type=current_service_name)
     p_move.add_argument("--port", type=int, default=None)
     p_move.add_argument("--url", default=None, help="an external endpoint's new URL")
     p_move.add_argument("--grpc-port", type=int, default=None, help="Weaviate's gRPC port: at --url (adopted), or where VCO's own "
@@ -1162,7 +1182,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_move.set_defaults(handler=reconcile_verb("move"))
 
     p_hand = sub.add_parser("hand-to-vco", help="let VCO's compose manage an adopted container (same data mount)")
-    p_hand.add_argument("--service", required=True, choices=("weaviate", "local_models"))
+    p_hand.add_argument("--service", required=True, choices=("weaviate", "local_models"),
+                        type=current_service_name)
     db_arg(p_hand)
     root_arg(p_hand)
     p_hand.set_defaults(handler=reconcile_verb("hand-to-vco"))

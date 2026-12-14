@@ -3095,9 +3095,11 @@ fn parse_service_choice(choice: &str) -> Result<(&str, &str, Option<&str>), Stri
         Some((s, r)) => (s.trim(), r),
         None => return Err(bad("expected <weaviate|local_models|code_embed>=<choice>")),
     };
-    if !matches!(service, "weaviate" | "local_models" | "code_embed") {
-        return Err(bad("expected <weaviate|local_models|code_embed>=<choice>"));
-    }
+    // `ollama` (the pre-v0.2.111 key) is an input alias; the parse names the current key.
+    let service = match vct_launcher_core::services::service_endpoints::CoreService::from_input(service) {
+        Some(s) => s.name(),
+        None => return Err(bad("expected <weaviate|local_models|code_embed>=<choice>")),
+    };
     let kind = if let Some(name) = rest.strip_prefix("adopt:container:") {
         if name.is_empty() {
             return Err(bad("adopt:container: needs a container name"));

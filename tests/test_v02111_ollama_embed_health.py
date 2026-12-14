@@ -632,12 +632,21 @@ def test_pause_dir_matches_the_rust_home():
     assert joined == list(op.WATCHDOG_PAUSE_DIR_REL.parts) == ["state", "watchdog-paused"]
 
 
-def test_ollama_paused_reads_the_shared_pause_marker(tmp_path):
+def test_ollama_paused_reads_the_marker_the_rust_writer_writes(tmp_path):
+    """H1: the marker name comes from the fixture the Rust writer is held to
+    (``lifecycle.rs::local_models_stop_writes_the_marker_every_reader_reads``
+    and ``watchdog_pause.rs::every_service_key_maps_to_the_fixture_marker_file``)."""
+    names = json.loads((REPO_ROOT / "tests/fixtures/pause_marker_names.json").read_text())
+    marker_name = names["markers"]["local_models"]
     assert op.ollama_paused(tmp_path) is False
-    marker = tmp_path / "state" / "watchdog-paused" / "ollama"
+    marker = tmp_path / op.WATCHDOG_PAUSE_DIR_REL / marker_name
     marker.parent.mkdir(parents=True)
     marker.write_text("")
     assert op.ollama_paused(tmp_path) is True
+    marker.unlink()
+    for other in set(names["markers"].values()) - {marker_name}:
+        (marker.parent / other).write_text("")
+    assert op.ollama_paused(tmp_path) is False, "only the local model server's marker"
 
 
 def test_give_up_condition_is_registered_with_a_paired_clear_probe():

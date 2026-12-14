@@ -238,12 +238,12 @@ services:
   # write` regenerates it, a test fails when the two disagree). It replaces the
   # Ollama daemon this service ran until v0.2.110.
   #
-  # The service key (`ollama`), the container name (`vco_local_models`), the host
-  # port (11435) and the in-container port (11434) are KEPT on purpose: the
-  # launcher's service_endpoints row, the watchdog, the code_embed container's
-  # in-network URL, the hooks' container list and every user's stored settings
-  # are keyed on them, so the runtime changes and nothing that names the
-  # service has to move.
+  # v0.2.111 renamed the service key (`ollama` → `local_models`) and the
+  # container (`vco_ollama` → `vco_local_models`; migration 055 and the
+  # update's switch-over move the stored state). KEPT on purpose: the host port
+  # (11435), the in-container port (11434), the model-store volume
+  # (`ollama_data` / `vco_ollama_data`) and its mount `/root/.ollama` — data
+  # locations a user's install already points at.
   #
   # Pinned by DIGEST (llama.cpp publishes a rolling build per commit; b13119,
   # 2026-12-09). The tag in front of the digest only names the variant. Bump

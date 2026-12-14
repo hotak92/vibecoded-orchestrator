@@ -233,7 +233,12 @@ def test_deferral_entry_only_for_missing_and_recipe_resolves():
     assert "podman-compose" in recipe
     assert "nvidia-ctk cdi generate" in recipe
     assert "nvidia-cdi-refresh.path" in recipe
-    assert "up -d --force-recreate ollama" in recipe
+    # The recreate names a service the base compose file defines (v0.2.111:
+    # `local_models`; a recipe naming `ollama` fails with "no such service").
+    import yaml
+    recreated = recipe.split("up -d --force-recreate ", 1)[1].split()[0]
+    base = yaml.safe_load((REPO_ROOT / "infrastructure" / "docker-compose.yml").read_text(encoding="utf-8"))
+    assert recreated in base["services"], recreated
     assert "cd /infra" in recipe
     assert "python install.py --update" in recipe
     # docker hosts get the toolkit-into-daemon recipe instead of CDI.

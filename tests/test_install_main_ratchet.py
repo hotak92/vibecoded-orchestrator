@@ -422,7 +422,11 @@ _MAIN_SPAN_MAX = 1426
 # 21822). The step-9 settings matrix `_configure_claude_settings` moved to
 # `vco_lib.self_install.configure_root_settings` (install.py keeps a thin shim
 # supplying PROJECT_ROOT, the defaults, the sentinel and the merge).
-_TOTAL_LINES_MAX = 21596
+# v0.2.111 lane A fix round — re-pinned DOWN 21596 -> 21594 (measured with
+# `wc -l`): the override rename lives in `vco_lib.service_adoption`
+# (`report_override_renames`, one call line at step [5b]) and the legacy-probe
+# volume table became one line.
+_TOTAL_LINES_MAX = 21594
 
 
 def _measure() -> tuple:

@@ -1237,7 +1237,8 @@
   //   - `kg_summary_openai_model` (string) — which OpenAI model to use
   //   - `kg_summary_backend_override` (string, optional) — pin a tier
   //
-  // v0.2.23 F3: also `kg_summary_ollama_model` (string) — when the
+  // v0.2.23 F3: also `kg_summary_local_model` (string; `kg_summary_ollama_model`
+  // before migration 055, v0.2.111) — when the
   // override is `ollama` (or auto-detect picks Ollama), this names the
   // local model. Populated from `http://localhost:11435/api/tags`.
   //
@@ -1506,7 +1507,8 @@
   //     "" | "auto" | "codesage" | "qwen3" | "jina" | "openai" | "ollama"
   //   - `code_embed_openai_model` (string) — OpenAI embedding model id
   //     when the override is `openai`. Defaults to text-embedding-3-small.
-  //   - `code_embed_ollama_model` (string) — Ollama model name when the
+  //   - `code_embed_local_model` (string; `code_embed_ollama_model` before
+  //     migration 055) — local model name when the
   //     override is `ollama`. Default empty (no auto-pick — user picks
   //     from the dropdown).
   //
@@ -3792,7 +3794,7 @@
         {:else if id === 'ollama-unloading'}
         <!-- v0.2.106 (owner ruling 2026-11-11): how long the local model server
              keeps a model loaded after VCO last used it. Machine-wide, app_state
-             `ollama.idle_unload`, applied by the hub (it owns unloading).
+             `local_models.idle_unload`, applied by the hub (it owns unloading).
              v0.2.111: the Keep loaded list (`local_models.keep_loaded`) is in
              the same component; the component carries the fields and their
              help text. -->

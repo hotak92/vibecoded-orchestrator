@@ -57,7 +57,7 @@ def test_prompt_quiet_returns_deferred_without_calling_detect():
 
     def fake_detect():
         called["n"] += 1
-        return {"local_models": "/foo"}
+        return {"ollama": "/foo"}
 
     choice = _prompt_storage_location(
         Path("/tmp"),
@@ -76,7 +76,7 @@ def test_prompt_yes_returns_deferred():
         Path("/tmp"),
         _ns(yes=True),
         stdin_isatty=True,
-        detect_fn=lambda: {"local_models": "/foo"},
+        detect_fn=lambda: {"ollama": "/foo"},
         input_fn=lambda _: pytest.fail("input_fn unexpectedly called"),
     )
     assert choice["mode"] == "deferred"
@@ -88,7 +88,7 @@ def test_prompt_non_tty_returns_deferred():
         Path("/tmp"),
         _ns(),
         stdin_isatty=False,
-        detect_fn=lambda: {"local_models": "/foo"},
+        detect_fn=lambda: {"ollama": "/foo"},
         input_fn=lambda _: pytest.fail("input_fn unexpectedly called"),
     )
     assert choice["mode"] == "deferred"
@@ -117,7 +117,7 @@ def test_prompt_choice_1_returns_bind_with_detected_paths(tmp_path: Path):
     foo_root.mkdir(parents=True)
     (foo_root / "marker.bin").write_text("x")
 
-    detected = {"local_models": str(foo_root)}
+    detected = {"ollama": str(foo_root)}
     choice = _prompt_storage_location(
         Path("/tmp"),
         _ns(),
@@ -134,7 +134,7 @@ def test_prompt_choice_2_returns_named_without_bind_paths():
         Path("/tmp"),
         _ns(),
         stdin_isatty=True,
-        detect_fn=lambda: {"local_models": "/foo/bar"},
+        detect_fn=lambda: {"ollama": "/foo/bar"},
         input_fn=lambda _: "2",
     )
     assert choice == {"mode": "named", "bind_paths": {}}
@@ -145,7 +145,7 @@ def test_prompt_choice_3_returns_deferred():
         Path("/tmp"),
         _ns(),
         stdin_isatty=True,
-        detect_fn=lambda: {"local_models": "/foo/bar"},
+        detect_fn=lambda: {"ollama": "/foo/bar"},
         input_fn=lambda _: "3",
     )
     assert choice == {"mode": "deferred", "bind_paths": {}}
@@ -157,7 +157,7 @@ def test_prompt_empty_input_defaults_deferred():
         Path("/tmp"),
         _ns(),
         stdin_isatty=True,
-        detect_fn=lambda: {"local_models": "/foo/bar"},
+        detect_fn=lambda: {"ollama": "/foo/bar"},
         input_fn=lambda _: "",
     )
     assert choice["mode"] == "deferred"
@@ -169,7 +169,7 @@ def test_prompt_garbage_input_defaults_deferred():
         Path("/tmp"),
         _ns(),
         stdin_isatty=True,
-        detect_fn=lambda: {"local_models": "/foo/bar"},
+        detect_fn=lambda: {"ollama": "/foo/bar"},
         input_fn=lambda _: "xyzzy",
     )
     assert choice["mode"] == "deferred"
@@ -185,7 +185,7 @@ def test_prompt_eof_returns_deferred_not_exception():
         Path("/tmp"),
         _ns(),
         stdin_isatty=True,
-        detect_fn=lambda: {"local_models": "/foo/bar"},
+        detect_fn=lambda: {"ollama": "/foo/bar"},
         input_fn=raise_eof,
     )
     assert choice["mode"] == "deferred"
@@ -201,7 +201,7 @@ def test_prompt_keyboard_interrupt_returns_deferred():
         Path("/tmp"),
         _ns(),
         stdin_isatty=True,
-        detect_fn=lambda: {"local_models": "/foo/bar"},
+        detect_fn=lambda: {"ollama": "/foo/bar"},
         input_fn=raise_kbi,
     )
     assert choice["mode"] == "deferred"
@@ -265,7 +265,7 @@ def test_detect_skips_empty_directories(tmp_path: Path, monkeypatch):
     _isolate_home(monkeypatch, home)
     # No files inside → detection should NOT include ollama.
     detected = _detect_legacy_volume_paths()
-    assert "local_models" not in detected, (
+    assert "ollama" not in detected, (
         "empty directory falsely triggered legacy-volume detection"
     )
 
@@ -278,7 +278,15 @@ def test_detect_finds_populated_legacy_path(tmp_path: Path, monkeypatch):
     (models_dir / "qwen3.bin").write_text("fake-model-data")
     _isolate_home(monkeypatch, home)
     detected = _detect_legacy_volume_paths()
-    assert detected.get("local_models") == str(models_dir)
+    assert detected.get("ollama") == str(models_dir)
+
+
+def test_probe_keys_are_the_storage_roles():
+    """v0.2.111 H3: the detected map feeds ``--bind-path <role>=`` and the
+    storage.toml ``per_service_paths`` keys, which stay ``ollama`` for the
+    model store (``storage_ux::LOGICAL_SERVICES``) — a ``local_models`` key
+    is dropped by the launcher's normalizer."""
+    assert set(_LEGACY_VOLUME_PROBES) == {"weaviate", "ollama", "code_embed"}
 
 
 def test_detect_returns_empty_when_no_legacy_paths(tmp_path: Path, monkeypatch):
@@ -338,17 +346,17 @@ def test_write_storage_toml_bind_mode_persists_paths(tmp_path: Path, monkeypatch
         {
             "mode": "bind",
             "bind_paths": {
-                "local_models": "/foo/bar/ollama",
+                "ollama": "/foo/bar/ollama",
                 "weaviate": "/foo/bar/weaviate",
             },
         }
     )
     body = target.read_text(encoding="utf-8")
     assert 'mode = "bind"' in body
-    assert 'local_models = "/foo/bar/ollama"' in body
+    assert 'ollama = "/foo/bar/ollama"' in body
     assert 'weaviate = "/foo/bar/weaviate"' in body
     # Keys must be sorted (stable output matches the Rust BTreeMap renderer).
-    ollama_idx = body.index('local_models =')
+    ollama_idx = body.index('ollama =')
     weaviate_idx = body.index('weaviate =')
     assert ollama_idx < weaviate_idx, "keys not alphabetically sorted"
 
@@ -370,11 +378,11 @@ def test_write_storage_toml_windows_path_normalized(tmp_path: Path, monkeypatch)
     target = _write_storage_toml_direct(
         {
             "mode": "bind",
-            "bind_paths": {"local_models": r"C:\foo\bar\ollama"},
+            "bind_paths": {"ollama": r"C:\foo\bar\ollama"},
         }
     )
     body = target.read_text(encoding="utf-8")
-    assert 'local_models = "C:/foo/bar/ollama"' in body
+    assert 'ollama = "C:/foo/bar/ollama"' in body
     assert "\\" not in body
 
 

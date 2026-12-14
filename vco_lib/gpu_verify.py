@@ -443,7 +443,7 @@ def _recipe(runtime: str, container: str, gpu_vendor: Optional[str],
         f"{prep}"
         f"# 3. recreate the stack with the GPU overlay (run inside {infra}):\n"
         f"cd {infra}\n"
-        f"{tool} -f docker-compose.yml -f {overlay} --profile gpu up -d --force-recreate ollama\n"
+        f"{tool} -f docker-compose.yml -f {overlay} --profile gpu up -d --force-recreate local_models\n"
         f"# 4. verify the device reached the container, then re-run:\n"
         f"{runtime} inspect --format '{{{{json .HostConfig.Devices}}}}' {container}   "
         f"# must list a {vendor} device\n"

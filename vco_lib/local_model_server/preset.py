@@ -89,12 +89,12 @@ __all__ = [
 SLEEP_IDLE_DISABLED = -1
 
 #: Where the compose file mounts the Ollama data source (read-only). MUST MATCH
-#: the ``ollama`` service's volume target in ``infrastructure/docker-compose.yml``
-#: and ``vco_lib.service_adoption.CONTAINER_MOUNT_TARGETS["ollama"]`` (a parity
+#: the ``local_models`` service's volume target in ``infrastructure/docker-compose.yml``
+#: and ``vco_lib.service_adoption.CONTAINER_MOUNT_TARGETS["local_models"]`` (a parity
 #: test pins all three).
 OLLAMA_STORE_MOUNT = "/root/.ollama"
 #: Where the chat GGUFs are read from inside the container. MUST MATCH the
-#: ``ollama`` service's ``${VCT_LOCAL_MODELS_SOURCE:-local_models}`` volume
+#: ``local_models`` service's ``${VCT_LOCAL_MODELS_SOURCE:-local_models}`` volume
 #: target (pinned by ``tests/test_v02111_local_model_provision_wire.py``).
 MODELS_MOUNT = "/models"
 #: Where the compose file mounts the rendered preset. MUST MATCH the compose
@@ -102,8 +102,8 @@ MODELS_MOUNT = "/models"
 PRESET_CONTAINER_PATH = "/etc/vco/local-models.ini"
 #: The port llama-server listens on inside the container — the Ollama-era
 #: in-container port, so ``${OLLAMA_PORT:-11435}:11434``, the code_embed
-#: container's ``http://vco_ollama:11434`` and every in-network URL keep
-#: working. MUST MATCH ``vco_lib.service_detection.CONTAINER_PORTS["ollama"]``.
+#: container's in-network URL (port 11434) and every other in-network URL keep
+#: working. MUST MATCH ``vco_lib.service_detection.CONTAINER_PORTS["local_models"]``.
 CONTAINER_PORT = 11434
 #: The committed rendering (bind-mounted by the compose file).
 PRESET_FILE = Path(__file__).resolve().parents[2] / "infrastructure" / "local-models.ini"

@@ -489,7 +489,7 @@ docker run --rm --gpus all nvidia/cuda:12.0-base nvidia-smi   # verify Docker GP
 
 If the second command fails, install the NVIDIA Container Toolkit: <https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html>
 
-**Port 11435 in use**: same pattern as Weaviate — check with `lsof` / `netstat`, stop the conflicting process, or move VCO's Ollama with `python -m vco_lib.service_endpoints move --service ollama --port <free-port>`.
+**Port 11435 in use**: same pattern as Weaviate — check with `lsof` / `netstat`, stop the conflicting process, or move VCO's Ollama with `python -m vco_lib.service_endpoints move --service local_models --port <free-port>`.
 
 **Model pull fails**:
 
@@ -504,7 +504,7 @@ If stuck, manually pull inside the container:
 podman exec vco_ollama ollama pull qwen3-embedding:0.6b
 ```
 
-> The canonical container name is `vco_ollama` (per `vco_lib/containers.py::CANONICAL_CONTAINERS`). The legacy name `ollama_claude` is preserved as an alias in `HISTORICAL_ALIASES` for backward compatibility — both work, but docs and tooling use the canonical form.
+> The canonical container name is `vco_local_models` since v0.2.111 (per `vco_lib/containers.py::CANONICAL_CONTAINERS`). The older names `vco_ollama` and `ollama_claude` are kept as aliases in `HISTORICAL_ALIASES` so an existing container is still found — docs and tooling use the canonical form.
 
 ## MCP connection failures in Claude Code
 

@@ -4027,8 +4027,9 @@ def _build_legacy_volume_probes() -> dict[str, tuple[str, ...]]:
     # up out-of-band (NOT derived from container names). Kept explicit
     # so they're easy to audit / extend. POSIX paths first, then
     # Windows analogues — both forms are tried by the probe loop.
+    # Keyed by STORAGE ROLE (`storage_ux::LOGICAL_SERVICES`; the model store's stays `ollama`).
     shared_paths: dict[str, tuple[str, ...]] = {
-        "local_models": (
+        "ollama": (
             "~/podman_volumes/ollama/models",
             "%USERPROFILE%\\podman_volumes\\ollama\\models",
             "%USERPROFILE%\\.ollama\\models",  # Ollama-on-Windows default
@@ -4063,8 +4064,8 @@ def _build_legacy_volume_probes() -> dict[str, tuple[str, ...]]:
     )
 
     out: dict[str, tuple[str, ...]] = {}
-    for service in ("local_models", "code_embed", "weaviate"):
-        paths: list[str] = list(shared_paths.get(service, ()))
+    for role, service in (("ollama", "local_models"), ("code_embed", "code_embed"), ("weaviate", "weaviate")):
+        paths: list[str] = list(shared_paths.get(role, ()))
         for alias in HISTORICAL_ALIASES[service]:
             if _alias_is_container_shape(alias):
                 # Bind-mount-root forms — POSIX + Windows.
@@ -4076,11 +4077,7 @@ def _build_legacy_volume_probes() -> dict[str, tuple[str, ...]]:
             paths.append(windows_docker_volume_root.format(alias=alias))
         # Always probe the canonical compose volume mountpoint last
         # (named volumes the current compose creates).
-        canon_volume = {
-            "local_models": "ollama_data",
-            "code_embed": "code_embed_cache",
-            "weaviate": "weaviate_data",
-        }[service]
+        canon_volume = {"ollama": "ollama_data", "code_embed": "code_embed_cache", "weaviate": "weaviate_data"}[role]
         paths.append(posix_named_volume_root.format(alias=canon_volume))
         paths.append(windows_podman_volume_root.format(alias=canon_volume))
         paths.append(windows_docker_volume_root.format(alias=canon_volume))
@@ -4095,7 +4092,7 @@ def _build_legacy_volume_probes() -> dict[str, tuple[str, ...]]:
                 continue
             seen.add(p)
             deduped.append(p)
-        out[service] = tuple(deduped)
+        out[role] = tuple(deduped)
     return out
 
 
@@ -5724,9 +5721,9 @@ def main() -> int:
                              "for your choice (UPDATE_DEFERRED.md).")
     parser.add_argument("--service", action="append", default=[], metavar="SVC=CHOICE",
                         help="Explicit endpoint for one service (repeatable): "
-                             "weaviate|ollama=adopt:container:<name>, "
-                             "weaviate|ollama=adopt:url:<url>, or <svc>=vco[:<port>] "
-                             "(VCO's own copy). The launcher's setup wizard passes these.")
+                             "weaviate|local_models=adopt:container:<name>, "
+                             "weaviate|local_models=adopt:url:<url>, or <svc>=vco[:<port>] "
+                             "(VCO's own copy; `ollama` = local_models). The launcher's setup wizard passes these.")
     # Re-install file-conflict resolution. Mirrors the 4-option modal in
     # the launcher's OnboardingWizard. CLI users running install.py
     # directly against a populated install path get explicit flags
@@ -11327,9 +11324,10 @@ def _reconcile_service_endpoints(
     compose decisions, or ``None`` when the run must stop (the user chose
     abort, or a ``--service`` flag was malformed).
     """
-    from vco_lib import service_reconcile as _sr  # noqa: PLC0415
+    from vco_lib import service_adoption as _sa, service_reconcile as _sr  # noqa: PLC0415
 
     print("\n[5b/10] Service endpoints (detect → launcher.db) ...")
+    _sa.report_override_renames(PROJECT_ROOT, log_event=_log_install_event)  # v0.2.111: before any compose load
     try:
         choices = [_sr.parse_service_flag(f) for f in (getattr(args, "service", None) or [])]
     except ValueError as exc:

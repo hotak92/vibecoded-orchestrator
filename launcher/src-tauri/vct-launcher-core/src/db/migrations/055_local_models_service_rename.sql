@@ -2,9 +2,12 @@
 -- Copyright (c) 2026 VibeCoded Tools
 -- Migration 055 (v0.2.111 P7): the `ollama` service becomes `local_models`.
 --
--- Pure rename of service_endpoints.service and four app_state keys. Mode,
+-- Pure rename of service_endpoints.service and three app_state keys. Mode,
 -- port, container_name and data_mount stay unchanged: install.py's switch-over
 -- owns the managed container rename, and adopted rows name foreign endpoints.
+-- `ollama.port_override` is NOT renamed: it is the name of old data, and the
+-- importers that fold and delete it (service_endpoints.py / .rs,
+-- service_reconcile.py) read it under that name.
 --
 -- SQLite cannot ALTER the CHECK on the primary key, so this follows migration
 -- 034's self-transactional create-copy-drop-rename pattern. A crash after this
@@ -50,11 +53,6 @@ DROP TABLE service_endpoints;
 ALTER TABLE service_endpoints_v2 RENAME TO service_endpoints;
 
 -- A value already stored under the new key wins; the old row is removed.
-UPDATE app_state SET key = 'local_models.port_override'
- WHERE key = 'ollama.port_override'
-   AND NOT EXISTS (SELECT 1 FROM app_state WHERE key = 'local_models.port_override');
-DELETE FROM app_state WHERE key = 'ollama.port_override';
-
 UPDATE app_state SET key = 'local_models.idle_unload'
  WHERE key = 'ollama.idle_unload'
    AND NOT EXISTS (SELECT 1 FROM app_state WHERE key = 'local_models.idle_unload');

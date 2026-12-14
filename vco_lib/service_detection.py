@@ -450,7 +450,15 @@ def is_own_compose_container(c: ContainerInfo, service: str, installer_project: 
 
     The data mount is the third leg of "VCO's own" and is compared by the
     caller (:func:`vco_lib.service_reconcile.reclassify_own`), which knows
-    what the installer's compose mounts."""
+    what the installer's compose mounts.
+
+    v0.2.111 (deliberately conservative): only the CURRENT canonical name
+    counts, never a historical alias. An adopted row naming the pre-rename
+    ``vco_ollama`` is therefore not promoted here — promoting it would write a
+    ``vco_managed`` row naming ``vco_local_models`` while the live container
+    is still ``vco_ollama``. Moving that container (and its row) is the
+    update's switch-over step, which stops, composes, verifies and only then
+    removes it."""
     if not installer_project or c.compose_project != installer_project:
         return False
     if c.name != _containers.canonical_name(service):
