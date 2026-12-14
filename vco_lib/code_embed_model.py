@@ -89,7 +89,7 @@ from vco_lib.embedding_service import (
 #: ``APP_STATE_KEY_CODE_EMBED_*`` — MUST MATCH those constants).
 APP_STATE_KEY_CODE_EMBED_OVERRIDE = "code_embed_backend_override"
 APP_STATE_KEY_CODE_EMBED_OPENAI_MODEL = "code_embed_openai_model"
-APP_STATE_KEY_CODE_EMBED_OLLAMA_MODEL = "code_embed_ollama_model"
+APP_STATE_KEY_CODE_EMBED_OLLAMA_MODEL = "code_embed_local_model"
 #: install.py's hardware-ladder pick / the "Default code embedding" dropdown.
 from vco_lib.code_embed_serving import APP_STATE_KEY_DEFAULT_CODE_EMBED  # noqa: E402,F401
 

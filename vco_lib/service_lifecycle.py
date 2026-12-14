@@ -451,10 +451,10 @@ def _ollama_models(port: int, fetch: FetchJsonFn) -> Optional[frozenset[str]]:
 #: lists before the recreate must be the set it lists after (the "same
 #: inventory before/after" check — Weaviate's classes, the local model
 #: server's readable models; code-embed's proof is the health window instead).
-_INVENTORY_LABEL: dict[str, str] = {"weaviate": "class list", "ollama": "model list"}
+_INVENTORY_LABEL: dict[str, str] = {"weaviate": "class list", "local_models": "model list"}
 #: Who the inventory belongs to, as a message names it.
-_INVENTORY_OWNER: dict[str, str] = {"weaviate": "Weaviate", "ollama": "The local model server"}
-_INVENTORY_PATH: dict[str, str] = {"weaviate": "/v1/schema", "ollama": _MODELS_LIST_PATH}
+_INVENTORY_OWNER: dict[str, str] = {"weaviate": "Weaviate", "local_models": "The local model server"}
+_INVENTORY_PATH: dict[str, str] = {"weaviate": "/v1/schema", "local_models": _MODELS_LIST_PATH}
 
 
 def _service_inventory(service: str, port: int, fetch: FetchJsonFn) -> Optional[frozenset[str]]:
@@ -463,7 +463,7 @@ def _service_inventory(service: str, port: int, fetch: FetchJsonFn) -> Optional[
     (not applicable) or when it cannot be read."""
     if service == "weaviate":
         return _weaviate_classes(port, fetch)
-    if service == "ollama":
+    if service == "local_models":
         return _ollama_models(port, fetch)
     return None
 
@@ -502,7 +502,7 @@ def _answer_problem(row: "_se.EndpointRow", fetch: FetchJsonFn, tcp_open: TcpOpe
         if not tcp_open("localhost", grpc, 2.0):
             return f"Weaviate's gRPC port :{grpc} is not reachable"
         return _inventory_problem(service, port, inventory_before, fetch)
-    if service == "ollama":
+    if service == "local_models":
         if fetch(f"{base}{_MODELS_LIST_PATH}", 2.0) is None:
             return f"the local model server did not answer {_MODELS_LIST_PATH} on :{port}"
         return _inventory_problem(service, port, inventory_before, fetch)
@@ -709,7 +709,7 @@ def migrate_managed_service(
         return refuse(f"the data bind {data.source} is missing or empty on this host")
     inventory_before: Optional[frozenset[str]] = None
     live_port = _sa.live_http_host_port(service, live)
-    if data is not None and service in ("weaviate", "ollama"):
+    if data is not None and service in ("weaviate", "local_models"):
         inventory_before = (_service_inventory(service, int(live_port), fetch)
                             if live_port.isdecimal() else None)
         if inventory_before is None:

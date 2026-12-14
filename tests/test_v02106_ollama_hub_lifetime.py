@@ -152,8 +152,8 @@ def test_the_documented_keys_are_the_ones_the_code_uses():
     docs = (REPO / "docs" / "CONFIGURATION.md").read_text(encoding="utf-8")
     keep_src = RUST_KEEP_LOADED.read_text(encoding="utf-8")
     idle_src = RUST_LIFETIME.read_text(encoding="utf-8")
-    assert 'pub const IDLE_APP_STATE_KEY: &str = "ollama.idle_unload";' in idle_src
-    for key in ("local_models.keep_loaded", "ollama.idle_unload"):
+    assert 'pub const IDLE_APP_STATE_KEY: &str = "local_models.idle_unload";' in idle_src
+    for key in ("local_models.keep_loaded", "local_models.idle_unload"):
         assert key in keep_src or key in idle_src, key
         assert key in docs, f"docs/CONFIGURATION.md does not name {key}"
     # The documentation may name the retired variable only to say it is retired.

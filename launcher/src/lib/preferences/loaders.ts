@@ -47,10 +47,10 @@ export const APP_STATE_KEY_RL_ONLINE_TRAINING_DISABLED_GLOBAL = 'rl.online_train
 export const APP_STATE_KEY_KG_SUMMARY_CONSENT = 'kg_summary_openai_consent';
 export const APP_STATE_KEY_KG_SUMMARY_MODEL = 'kg_summary_openai_model';
 export const APP_STATE_KEY_KG_SUMMARY_OVERRIDE = 'kg_summary_backend_override';
-export const APP_STATE_KEY_KG_SUMMARY_OLLAMA_MODEL = 'kg_summary_ollama_model';
+export const APP_STATE_KEY_KG_SUMMARY_OLLAMA_MODEL = 'kg_summary_local_model';
 export const APP_STATE_KEY_CODE_EMBED_OVERRIDE = 'code_embed_backend_override';
 export const APP_STATE_KEY_CODE_EMBED_OPENAI_MODEL = 'code_embed_openai_model';
-export const APP_STATE_KEY_CODE_EMBED_OLLAMA_MODEL = 'code_embed_ollama_model';
+export const APP_STATE_KEY_CODE_EMBED_OLLAMA_MODEL = 'code_embed_local_model';
 // v0.2.102 W6-B2 (owner ruling 2026-10-10): OpenAI EMBEDDINGS (KG text + code
 // graph) have their own consent, separate from the summaries one above.
 // MUST MATCH vco_lib/openai_consent.py APP_STATE_KEY_OPENAI_EMBEDDINGS_CONSENT.

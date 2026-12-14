@@ -242,12 +242,12 @@ def _owner_check(root: Path, launcher_db: Optional[Path]) -> tuple[bool, str]:
     from vco_lib import containers, ollama_pull, service_endpoints
 
     try:
-        row = service_endpoints.load_rows(launcher_db).get("ollama")
+        row = service_endpoints.load_rows(launcher_db).get("local_models")
     except Exception as exc:  # noqa: BLE001 — unreadable registry: cannot confirm
         return False, f"the service registry could not be read ({exc})"
     resolution = containers.resolve(install_root=root, probe_compose=False)
     runtime = resolution.runtime or ""
-    outcome, _name, detail = ollama_pull.service_container(root, runtime, "ollama", row)
+    outcome, _name, detail = ollama_pull.service_container(root, runtime, "local_models", row)
     return outcome == ollama_pull.OWNED, detail
 
 

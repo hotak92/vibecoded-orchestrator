@@ -128,13 +128,13 @@ __all__ = [
 
 #: Adoption order — constraint #14: sequence per service, never parallel,
 #: weaviate first (identical named volume = safest, highest value).
-ADOPTION_ORDER: tuple[str, ...] = ("weaviate", "ollama", "code_embed")
+ADOPTION_ORDER: tuple[str, ...] = ("weaviate", "local_models", "code_embed")
 
 #: Container-side mount target per service (mirrors storage_ux.rs's
 #: ``container_mount_for`` and the base compose files).
 CONTAINER_MOUNT_TARGETS: dict[str, str] = {
     "weaviate": "/var/lib/weaviate",
-    "ollama": "/root/.ollama",
+    "local_models": "/root/.ollama",
     "code_embed": "/cache",
 }
 
@@ -144,7 +144,7 @@ CONTAINER_MOUNT_TARGETS: dict[str, str] = {
 #: before ``8080/tcp``.
 HTTP_CONTAINER_PORTS: dict[str, str] = {
     "weaviate": "8080",
-    "ollama": "11434",
+    "local_models": "11434",
     "code_embed": "11440",
 }
 WEAVIATE_GRPC_CONTAINER_PORT = "50051"
@@ -154,7 +154,7 @@ WEAVIATE_GRPC_CONTAINER_PORT = "50051"
 #: ``canonical_volume_for``).
 CANONICAL_VOLUME_KEYS: dict[str, str] = {
     "weaviate": "weaviate_data",
-    "ollama": "ollama_data",
+    "local_models": "ollama_data",
     "code_embed": "code_embed_cache",
 }
 
@@ -223,7 +223,7 @@ CANONICAL_ENV_TARGETS: dict[str, dict[str, str]] = {
     # OLLAMA_MAX_QUEUE so this table agrees with the compose surface
     # (both compose files pin "1000" — owner: never lower) and the drift
     # detector flags an adopted container on Ollama's 512 default.
-    "ollama": {"OLLAMA_KEEP_ALIVE": "10m", "OLLAMA_MAX_QUEUE": "1000"},
+    "local_models": {"OLLAMA_KEEP_ALIVE": "10m", "OLLAMA_MAX_QUEUE": "1000"},
 }
 
 #: Marker both override generators use (storage_ux.rs
@@ -1153,7 +1153,7 @@ FetchFn = Callable[[str, float], Optional[int]]
 
 HEALTH_PATHS: dict[str, str] = {
     "weaviate": "/v1/.well-known/ready",
-    "ollama": MODELS_LIST_PATH,  # v0.2.111: llama-server and Ollama both answer it
+    "local_models": MODELS_LIST_PATH,  # v0.2.111: llama-server and Ollama both answer it
     "code_embed": "/health",
 }
 
@@ -1193,7 +1193,7 @@ def host_port_for(service: str, plans: Sequence[ServicePlan],
             port = live_http_host_port(service, plan.live)
             if port:
                 return port
-    defaults = defaults or {"weaviate": 8081, "ollama": 11435, "code_embed": 11440}
+    defaults = defaults or {"weaviate": 8081, "local_models": 11435, "code_embed": 11440}
     return str(defaults.get(service, 0))
 
 

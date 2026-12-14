@@ -79,18 +79,18 @@ __all__ = [
     "weaviate_vco_markers",
 ]
 
-SERVICES: tuple[str, ...] = ("weaviate", "ollama", "code_embed")
+SERVICES: tuple[str, ...] = ("weaviate", "local_models", "code_embed")
 
 #: The port each service listens on INSIDE its container (compose maps the
 #: host port onto these; ``infrastructure/docker-compose.yml``).
-CONTAINER_PORTS: dict[str, int] = {"weaviate": 8080, "ollama": 11434, "code_embed": 11440}
+CONTAINER_PORTS: dict[str, int] = {"weaviate": 8080, "local_models": 11434, "code_embed": 11440}
 WEAVIATE_CONTAINER_GRPC_PORT = 50051
 
 #: Host ports probed on localhost even when no container publishes them: VCO's
 #: defaults first, then upstream's (a native Ollama app answers on 11434).
 PROBE_PORTS: dict[str, tuple[int, ...]] = {
     "weaviate": (8081, 8080),
-    "ollama": (11435, 11434),
+    "local_models": (11435, 11434),
     "code_embed": (11440,),
 }
 
@@ -148,7 +148,7 @@ _IMAGE_REPOS: dict[str, tuple[str, ...]] = {
     # llama.cpp container is not VCO's local model server. VCO's container is
     # recognised by its compose label / known names; a llama.cpp server on a
     # probed port counts only when it serves VCO's preset (probe_endpoint).
-    "ollama": ("ollama/ollama",),
+    "local_models": ("ollama/ollama",),
 }
 _COMPOSE_SERVICE_LABELS: tuple[str, ...] = (
     "com.docker.compose.service", "io.podman.compose.service",
@@ -165,7 +165,7 @@ _LEGACY_VCO_COMPOSE_DIRS: tuple[str, ...] = ("claude_mcp_servers",)
 #: ``service_status::health_path`` (pinned by tests/test_v02111_local_models_runtime.py).
 _HEALTH_PATHS: dict[str, str] = {
     "weaviate": "/v1/.well-known/ready",
-    "ollama": MODELS_LIST_PATH,
+    "local_models": MODELS_LIST_PATH,
     "code_embed": "/health",
 }
 
@@ -539,7 +539,7 @@ def probe_endpoint(service: str, base_url: str, *, fetch: FetchFn, timeout: floa
                             + ("schema unreadable" if unread else f"{len(classes)} class(es)"))
     if health is None:
         return Probe(service, base, detail="nothing answers")
-    if service == "ollama":
+    if service == "local_models":
         from vco_lib.local_model_server.registry import model_id_for_served_name
 
         listing = _json(health)
@@ -631,7 +631,7 @@ def compatibility(service: str, probe: Optional[Probe], grpc_port: Optional[int]
         return False, f"the port answers, but not as {service}"
     if service == "code_embed":
         return True, ""
-    if service == "ollama":
+    if service == "local_models":
         return True, ""
     if probe.auth_required:
         return False, "requires authentication (VCO needs anonymous access)"

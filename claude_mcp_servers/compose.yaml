@@ -151,15 +151,15 @@ services:
   # ── Local model server ──────────────────────────────────────────────
   # v0.2.111: llama.cpp `llama-server` in router mode (it replaced Ollama),
   # the SAME pinned image, arguments and preset as the canonical
-  # infrastructure/docker-compose.yml — see its `ollama` service for the
+  # infrastructure/docker-compose.yml — see its `local_models` service for the
   # notes. CPU build; for an NVIDIA GPU use
   # ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:69767ed034dd325226b3981e1ee5a4a54b74cc7de838b1142afc72eda444c061
   # (the canonical NVIDIA overlay's pin) and uncomment a `devices:` block.
-  ollama:
+  local_models:
     image: ghcr.io/ggml-org/llama.cpp:server@sha256:e8da32ac2b1806db0afa27c50874d474cd8576437e452da17173991540b4dd41
     # Prefixed name avoids collision with bare `ollama` containers — see
     # weaviate above.
-    container_name: vco_ollama
+    container_name: vco_local_models
     restart: unless-stopped
     command:
       - "--models-preset"
@@ -177,6 +177,8 @@ services:
       # The embedders are read from the model store of the same bytes,
       # read-only (VCO never writes into it).
       - ollama_models:/root/.ollama:ro
+      # Align with the canonical stanza: non-store GGUFs are read here.
+      - ${VCT_LOCAL_MODELS_SOURCE:-local_models}:/models:ro
       - ../infrastructure/local-models.ini:/etc/vco/local-models.ini:ro
     # Uncomment for NVIDIA GPU support (with the server-cuda image above) —
     # the device syntax is ENGINE-SPECIFIC (v0.2.54 C-RT-8):
@@ -208,7 +210,7 @@ services:
   # NOTE (v0.2.54 C-RT-8): the `devices: [nvidia.com/gpu=all]` line in
   # the block below is the PODMAN CDI form. Docker users must replace it
   # with the `deploy.resources.reservations.devices` form shown on the
-  # ollama service above.
+  # local_models service above.
   #
   # code_embed:
   #   build:
@@ -261,6 +263,8 @@ volumes:
     name: vco_weaviate_data
   ollama_models:
     name: vco_ollama_models
+  local_models:
+    name: vco_local_models_data
   code_embed_cache:
     name: vco_code_embed_cache
 

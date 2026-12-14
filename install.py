@@ -4028,7 +4028,7 @@ def _build_legacy_volume_probes() -> dict[str, tuple[str, ...]]:
     # so they're easy to audit / extend. POSIX paths first, then
     # Windows analogues — both forms are tried by the probe loop.
     shared_paths: dict[str, tuple[str, ...]] = {
-        "ollama": (
+        "local_models": (
             "~/podman_volumes/ollama/models",
             "%USERPROFILE%\\podman_volumes\\ollama\\models",
             "%USERPROFILE%\\.ollama\\models",  # Ollama-on-Windows default
@@ -4063,7 +4063,7 @@ def _build_legacy_volume_probes() -> dict[str, tuple[str, ...]]:
     )
 
     out: dict[str, tuple[str, ...]] = {}
-    for service in ("ollama", "code_embed", "weaviate"):
+    for service in ("local_models", "code_embed", "weaviate"):
         paths: list[str] = list(shared_paths.get(service, ()))
         for alias in HISTORICAL_ALIASES[service]:
             if _alias_is_container_shape(alias):
@@ -4077,7 +4077,7 @@ def _build_legacy_volume_probes() -> dict[str, tuple[str, ...]]:
         # Always probe the canonical compose volume mountpoint last
         # (named volumes the current compose creates).
         canon_volume = {
-            "ollama": "ollama_data",
+            "local_models": "ollama_data",
             "code_embed": "code_embed_cache",
             "weaviate": "weaviate_data",
         }[service]
@@ -11363,7 +11363,7 @@ def _reconcile_service_endpoints(
     if result.migrate_code_embed and rt:
         _migrate_code_embed_with_cache(result.rows["code_embed"], rt, deferral_report)
     decisions: dict = {}
-    for svc in ("weaviate", "ollama", "code_embed"):
+    for svc in ("weaviate", "local_models", "code_embed"):
         action, probe = _STEP5_DECISION[result.disposition(svc)]
         row = result.rows.get(svc)
         decisions[svc] = {"action": action, "probe": probe}
@@ -11442,7 +11442,7 @@ def _check_windows_reserved_ports(decisions: dict) -> None:
     # the embedding ports (ollama / code_embed); include weaviate's resolved
     # HTTP port too since it binds the same way.
     ports: list[tuple[str, int]] = []
-    for name in ("weaviate", "ollama", "code_embed"):
+    for name in ("weaviate", "local_models", "code_embed"):
         d = decisions.get(name)
         if d and isinstance(d.get("port"), int):
             ports.append((name, d["port"]))
@@ -11470,7 +11470,7 @@ def _build_orchestrator_volume_names() -> tuple[str, ...]:
 
     canonical = ("weaviate_data", "ollama_data", "code_embed_cache")
     historical: list[str] = []
-    for service in ("weaviate", "ollama", "code_embed"):
+    for service in ("weaviate", "local_models", "code_embed"):
         historical.extend(HISTORICAL_ALIASES[service])
     # Per-project-suffix volume names (used by some multi-project
     # orchestrator setups). The list is intentionally empty here:
@@ -11674,7 +11674,7 @@ def _start_services(
         # or alt-port. Adopted services (vct-managed reuse, foreign adopt)
         # do NOT get a compose START — but a vct-managed adopt DOES get a
         # force-recreate so a changed compose config is applied (v0.2.61).
-        for svc in ("weaviate", "ollama", "code_embed"):
+        for svc in ("weaviate", "local_models", "code_embed"):
             if svc == "code_embed" and not code_embed_wanted:
                 continue
             d = decisions.get(svc, {})
@@ -11732,7 +11732,7 @@ def _start_services(
         if not detected["weaviate_url"]:
             services_to_start.append("weaviate")
         if not detected["ollama_url"]:
-            services_to_start.append("ollama")
+            services_to_start.append("local_models")
         if code_embed_wanted and not detected["code_embed_url"]:  # the ONE in-stack decision
             services_to_start.append("code_embed")
 
@@ -11855,14 +11855,14 @@ def _ollama_models_step(embed_config: dict, sysinfo, report) -> int | None:
     pull failure → deferral + exit 1 (None = carry on)."""
     provision, after_provision = _ollama_pull.machine_provision(  # v0.2.111 P3: place by sha256, then reload
         PROJECT_ROOT, str(_service_endpoint_urls()["ollama_url"]).rstrip("/"), runtime=lambda: getattr(
-            sysinfo, "container_cmd", "") or "", row=lambda: _SERVICE_ENDPOINTS["rows"].get("ollama"))
+            sysinfo, "container_cmd", "") or "", row=lambda: _SERVICE_ENDPOINTS["rows"].get("local_models"))
     out = _ollama_pull.install_step(
         _service_endpoint_urls(), report, log_event=_log_install_event, timeout_s=HEALTH_TIMEOUT,
         resume=_RESUME_ENABLED, plan=lambda: _embedding_pull_plan.plan_for_install(
             PROJECT_ROOT, embed_config, capability_tier=_inference_models_for_capability(sysinfo),
             code_embed_url=_service_endpoint_urls()["code_embed_url"], runtime=getattr(sysinfo, "container_cmd", "")),
         provision=provision, after_provision=after_provision, recover=lambda: _ollama_pull.restart_owned_ollama(
-            PROJECT_ROOT, getattr(sysinfo, "container_cmd", ""), _SERVICE_ENDPOINTS["rows"].get("ollama")))
+            PROJECT_ROOT, getattr(sysinfo, "container_cmd", ""), _SERVICE_ENDPOINTS["rows"].get("local_models")))
     _SERVICE_ENDPOINTS["ollama_owed"] = out.owed
     return out.rc
 
@@ -12006,7 +12006,7 @@ def _emit_dual_ollama_deferral(
             f"# Since v0.2.111 VCO runs its own llama.cpp server and "
             f"cannot use an Ollama; let VCO run its own server (both "
             f"Ollamas and their models are left alone):\n"
-            f"python -m vco_lib.service_endpoints use-vco-copy --service ollama "
+            f"python -m vco_lib.service_endpoints use-vco-copy --service local_models "
             f"--accept-empty\n"
             f"# If you want to stop the personal instance:\n"
             f"#   systemctl --user stop ollama   # Linux\n"

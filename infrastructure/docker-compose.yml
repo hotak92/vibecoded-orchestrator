@@ -256,10 +256,10 @@ services:
   #   AMD ROCm → docker-compose.rocm.yml / podman-compose.rocm.yml (server-rocm; /dev/kfd)
   #   AMD, no ROCm compute node → *-compose.vulkan.yml              (server-vulkan; /dev/dri)
   # Without an overlay this CPU image runs on the CPU even on a GPU host.
-  ollama:
+  local_models:
     image: ghcr.io/ggml-org/llama.cpp:server@sha256:e8da32ac2b1806db0afa27c50874d474cd8576437e452da17173991540b4dd41
     # See vco_weaviate note above — same anti-collision rationale.
-    container_name: vco_ollama
+    container_name: vco_local_models
     # The image's entrypoint is /app/llama-server; these are its arguments.
     # Router mode (no --model): `--models-max 4` keeps the KG embedder, its
     # dual-embedding twin, the code embedder and one chat model resident
@@ -313,7 +313,7 @@ services:
 
   # Code embedding service (GPU — only started with --gpu flag or GPU compose overlay)
   # CPU users: set CODE_EMBED_BACKEND=ollama in .env to embed code through the
-  # local model server (the `ollama` service above) instead
+  # local model server (the `local_models` service above) instead
   #
   # PR-2 portability fix 2026-05-06: build context is env-var-overridable so
   # the compose file works both in the orchestrator clone (where the source
@@ -392,11 +392,11 @@ services:
       # vco_lib/retry_after.py::CODE_EMBED_CLIENT_TIMEOUT_SECS).
       CODE_EMBED_QUEUE_WAIT_SECS: "${CODE_EMBED_QUEUE_WAIT_SECS:-600}"
       # CPU-fallback (CODE_EMBED_BACKEND=ollama) endpoint: the local model
-      # server (llama-server since v0.2.111; the `ollama` service above).
+      # server (llama-server since v0.2.111; the `local_models` service above).
       # server.py defaults OLLAMA_URL to http://localhost:11435, but inside
       # this container `localhost` is the container ITSELF, not the model
       # container — so the ollama backend's /health probe would fail with
-      # "Connection refused localhost:11435". code_embed and vco_ollama share
+      # "Connection refused localhost:11435". code_embed and vco_local_models share
       # the default compose network (infrastructure_default), so we reach the
       # model server by its in-network DNS name on its IN-CONTAINER port
       # (11434, NOT the host-mapped 11435). The gpu/codesage default backend
@@ -404,10 +404,10 @@ services:
       # override (e.g. a server running on the host) via CODE_EMBED_OLLAMA_URL.
       # v0.2.97: when the model server is NOT VCO's compose service (an
       # adopted container or a native/remote server — launcher.db
-      # service_endpoints), vco_ollama does not exist on this network;
+      # service_endpoints), vco_local_models does not exist on this network;
       # `compose_env.write_service_keys` then writes CODE_EMBED_OLLAMA_URL
-      # into infrastructure/.env from the `ollama` row.
-      OLLAMA_URL: "${CODE_EMBED_OLLAMA_URL:-http://vco_ollama:11434}"
+      # into infrastructure/.env from the `local_models` row.
+      OLLAMA_URL: "${CODE_EMBED_OLLAMA_URL:-http://vco_local_models:11434}"
       HF_HOME: "/cache"
       HF_HUB_CACHE: "/cache"
       TRANSFORMERS_CACHE: "/cache"
@@ -422,14 +422,14 @@ services:
     extra_hosts:
       - "vco-host-gateway:${VCT_CODE_EMBED_HOST_GATEWAY:-127.0.0.1}"
     # Start after the model server so its in-network DNS name resolves when the
-    # ollama backend probes it. Short-form (start-order only) — the ollama service
+    # ollama backend probes it. Short-form (start-order only) — the local_models service
     # has no healthcheck to gate on, and this must not change the gpu profile
     # gating (the gpu overlay only merges a `deploy.resources` block here).
     # v0.2.97: every VCO compose invocation passes `--no-deps` with an
     # explicit service list, so this never creates a model server when one is
     # adopted (plan invariant I1) — it only orders a joint start.
     depends_on:
-      - ollama
+      - local_models
     volumes:
       # v0.2.97: env-overridable volume SOURCE — see the weaviate note.
       # The field case: a 7.4 GB HF/transformers cache on a host bind
@@ -538,8 +538,8 @@ volumes:
   code_embed_cache:
     name: ${VCT_CODE_EMBED_VOLUME_NAME:-vco_code_embed_cache}
   # v0.2.111: the stand-in for /models until install points it at a host
-  # directory (see the ollama service). Not a data volume: every file in it is
+  # directory (see the local_models service). Not a data volume: every file in it is
   # re-obtainable by sha256, so it is not one of VCO's data volumes
   # (vco_lib.runtime_reconcile.VCO_VOLUME_NAMES) and has no rename knob.
   local_models:
-    name: vco_local_models
+    name: vco_local_models_data

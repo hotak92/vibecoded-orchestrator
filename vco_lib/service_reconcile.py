@@ -130,8 +130,13 @@ _OVERRIDE_NAMES: tuple[str, ...] = ("docker-compose.override.yml", "compose.over
 #: Container-side data mount per service, and the behaviour-critical env an
 #: ADOPTED container is compared against — one home: vco_lib.service_adoption.
 DATA_MOUNT_TARGETS: Mapping[str, str] = _service_adoption.CONTAINER_MOUNT_TARGETS
-_OLLAMA_CANONICAL_ENV: Mapping[str, str] = _service_adoption.CANONICAL_ENV_TARGETS["ollama"]
+_OLLAMA_CANONICAL_ENV: Mapping[str, str] = _service_adoption.CANONICAL_ENV_TARGETS["local_models"]
 _WEAVIATE_DRIFT_KEYS: tuple[str, ...] = _service_adoption.WEAVIATE_RECLAIM_ENV_KEYS
+
+
+def _current_service_name(service: str) -> str:
+    """Map an Ollama-era persisted service key to its current identity."""
+    return "local_models" if service == "ollama" else service
 
 RunFn = Callable[..., "subprocess.CompletedProcess[str]"]
 PortFreeFn = Callable[[int], bool]
@@ -243,7 +248,7 @@ def _services_toml_statements(path: Path) -> list[Statement]:
 
     out: list[Statement] = []
     for entry in read_services_toml(path).get("services", []) or []:
-        service = str(entry.get("name", ""))
+        service = _current_service_name(str(entry.get("name", "")))
         mode = str(entry.get("mode", ""))
         if service not in SERVICES or mode not in ("parallel", "adopt", "refuse"):
             continue
@@ -319,7 +324,7 @@ def _vct_config_statements(dirs: Iterable[Path]) -> list[Statement]:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        for service, key in (("weaviate", "weaviate_url"), ("ollama", "ollama_url")):
+        for service, key in (("weaviate", "weaviate_url"), ("local_models", "ollama_url")):
             value = data.get(key)
             if not isinstance(value, str) or not value.strip():
                 continue
@@ -337,11 +342,11 @@ def _env_statements(env: Mapping[str, str]) -> list[Statement]:
     grpc_port = int(grpc) if grpc.isdigit() else None
     for name, service, is_url in (
         ("VCT_WEAVIATE_URL", "weaviate", True),
-        ("VCT_OLLAMA_URL", "ollama", True),
+        ("VCT_OLLAMA_URL", "local_models", True),
         ("WEAVIATE_URL", "weaviate", True),
         ("WEAVIATE_PORT", "weaviate", False),
-        ("OLLAMA_URL", "ollama", True),
-        ("OLLAMA_PORT", "ollama", False),
+        ("OLLAMA_URL", "local_models", True),
+        ("OLLAMA_PORT", "local_models", False),
         ("CODE_EMBED_PORT", "code_embed", False),
     ):
         value = (env.get(name) or "").strip()
@@ -401,7 +406,7 @@ def _continuity(orchestrator_root: Path) -> dict[str, Statement]:
     out: dict[str, Statement] = {}
     for service, keys in (
         ("weaviate", ("WEAVIATE_URL",)),
-        ("ollama", ("OLLAMA_URL",)),
+        ("local_models", ("OLLAMA_URL",)),
         ("code_embed", ("CODE_EMBED_SERVICE_URL", "CODE_EMBED_URL")),
     ):
         for key in keys:
@@ -440,7 +445,7 @@ def _override_statements(infra_dir: Path) -> tuple[list[Statement], list[Path]]:
         for line in text.splitlines():
             m = _OVERRIDE_SERVICE_RE.match(line)
             if m:
-                current = m.group(1)
+                current = _current_service_name(m.group(1))
                 continue
             m = _OVERRIDE_PORT_RE.match(line)
             if not m or current not in SERVICES:
@@ -530,7 +535,7 @@ def parse_service_flag(flag: str) -> Choice:
     service, sep, rest = (flag or "").partition("=")
     service = service.strip()
     if not sep or service not in SERVICES:
-        raise ValueError(f"--service {flag!r}: expected <weaviate|ollama|code_embed>=<choice>")
+        raise ValueError(f"--service {flag!r}: expected <weaviate|local_models|code_embed>=<choice>")
     choice: Optional[Choice] = None
     if rest.startswith("adopt:container:") and rest[len("adopt:container:"):]:
         choice = Choice(service, "adopt_container", rest[len("adopt:container:"):])
@@ -846,7 +851,7 @@ def _decide_third_party(inp: ServiceInputs, out: Outcome, tp: _det.Candidate) ->
         out.row, out.how = row, "vco_copy"
         out.lines.append(f"  [{svc}] your {svc} at {tp.url} left alone; VCO runs its own on port {row.port}")
         return out
-    if svc == "ollama":
+    if svc == "local_models":
         out.row = _row_for(inp, tp, source="install_probe", confirmed=False)
         out.chosen, out.how, out.adopted_without_prompt = tp, "third_party_adopted", tp
         out.lines.append(f"  [ollama] using the Ollama already at {tp.url} (no second copy started)")
@@ -1286,7 +1291,7 @@ def _compose_env_values(orchestrator_root: Path) -> dict[str, str]:
 IMAGE_DRIFT_KEY = "image"
 #: Why an older image matters, per service (rendered after the drift line).
 _IMAGE_DRIFT_WHY: Mapping[str, str] = {
-    "ollama": "the newer summary models need it",
+    "local_models": "the newer summary models need it",
 }
 #: Registry prefixes that name Docker Hub (a ref without one means the same).
 _DOCKER_HUB_PREFIXES: tuple[str, ...] = ("docker.io/", "index.docker.io/", "registry-1.docker.io/")
@@ -1352,7 +1357,7 @@ def config_drift(service: str, container: _det.ContainerInfo,
     :data:`IMAGE_DRIFT_KEY`, ``(live image, pinned version)`` when it runs an
     image older than the one VCO's compose pins (:func:`image_drift`)."""
     wanted = _compose_env_values(orchestrator_root) if service == "weaviate" else (
-        dict(_OLLAMA_CANONICAL_ENV) if service == "ollama" else {})
+        dict(_OLLAMA_CANONICAL_ENV) if service == "local_models" else {})
     drift: dict[str, tuple[Optional[str], str]] = {}
     image = image_drift(container.image,
                         _service_adoption.pinned_image(service, orchestrator_root))
@@ -2261,7 +2266,7 @@ def _holds_data(service: str, url: str, fetch: Optional[_det.FetchFn]) -> bool:
     fetch = fetch or _det.default_fetch
     if service == "weaviate":
         return bool(_det.probe_endpoint(service, url, fetch=fetch).vco_markers)
-    if service == "ollama":
+    if service == "local_models":
         from vco_lib.local_model_server.health import holds_models  # noqa: PLC0415
         from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH  # noqa: PLC0415
 
@@ -2281,7 +2286,7 @@ def _current_holds_data(service: str, rows: Mapping[str, _se.EndpointRow],
 _EMPTY_SWITCH_HINT = {
     "weaviate": ("The Weaviate VCO uses now holds VCO data", "--accept-empty-kg",
                  "the KG re-seeds from knowledge/, the code graph re-analyses"),
-    "ollama": ("The local model server VCO uses now holds model files", "--accept-empty",
+    "local_models": ("The local model server VCO uses now holds model files", "--accept-empty",
                "the new server needs every model VCO uses; the models already there stay where they are"),
 }
 

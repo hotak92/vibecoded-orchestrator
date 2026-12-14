@@ -1,7 +1,7 @@
 {
   "_comment": [
     "v0.2.97: ONE committed grammar table for install.py's repeatable --service flag:",
-    "  --service <weaviate|ollama|code_embed>=adopt:container:<name>|adopt:url:<url>|vco[:<port>]",
+    "  --service <weaviate|local_models|code_embed>=adopt:container:<name>|adopt:url:<url>|vco[:<port>]",
     "The wizard runs BEFORE the orchestrator clone exists, so the launcher cannot call Python and a",
     "(C)-tier mirror is legitimate (A>B>C rule). Its price, paid here: the grammar's DATA lives in THIS",
     "file, both implementations are tested against every case, and each carries a MUST MATCH comment.",
@@ -27,9 +27,9 @@
       }
     },
     {
-      "input": "ollama=adopt:container:aihive-ollama",
+      "input": "local_models=adopt:container:aihive-ollama",
       "expect": {
-        "service": "ollama",
+        "service": "local_models",
         "kind": "adopt_container",
         "value": "aihive-ollama"
       }
@@ -43,9 +43,9 @@
       }
     },
     {
-      "input": "ollama=adopt:url:https://ollama.example.com",
+      "input": "local_models=adopt:url:https://ollama.example.com",
       "expect": {
-        "service": "ollama",
+        "service": "local_models",
         "kind": "adopt_url",
         "value": "https://ollama.example.com"
       }
@@ -59,9 +59,9 @@
       }
     },
     {
-      "input": "ollama=adopt:url:HTTP://localhost:11435",
+      "input": "local_models=adopt:url:HTTP://localhost:11435",
       "expect": {
-        "service": "ollama",
+        "service": "local_models",
         "kind": "adopt_url",
         "value": "HTTP://localhost:11435"
       }
@@ -91,9 +91,9 @@
       }
     },
     {
-      "input": "ollama=vco:11435",
+      "input": "local_models=vco:11435",
       "expect": {
-        "service": "ollama",
+        "service": "local_models",
         "kind": "vco",
         "value": "11435"
       }
@@ -193,7 +193,7 @@
       "why": "userinfo in the authority (an endpoint carries no credentials)"
     },
     {
-      "input": "ollama=adopt:url:http://h:1@evil.example:11434",
+      "input": "local_models=adopt:url:http://h:1@evil.example:11434",
       "why": "an '@' anywhere in the authority is userinfo"
     }
   ]

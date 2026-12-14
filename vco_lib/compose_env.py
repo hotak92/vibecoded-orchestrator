@@ -391,7 +391,7 @@ def set_infrastructure_env_key(infra_dir: Path, key: str, value: str) -> str:
 #: Per-service host-port key compose substitutes (``vco_managed`` rows only).
 SERVICE_PORT_KEYS: dict[str, str] = {
     "weaviate": "WEAVIATE_PORT",
-    "ollama": "OLLAMA_PORT",
+    "local_models": "OLLAMA_PORT",
     "code_embed": "CODE_EMBED_PORT",
 }
 WEAVIATE_GRPC_PORT_KEY = "WEAVIATE_GRPC_PORT"
@@ -403,13 +403,14 @@ WEAVIATE_GRPC_PORT_KEY = "WEAVIATE_GRPC_PORT"
 #: SOURCE knob is ``…_CACHE_SOURCE`` (documented and tested under that name).
 DATA_KNOBS: dict[str, tuple[str, str]] = {
     "weaviate": ("VCT_WEAVIATE_DATA_SOURCE", "VCT_WEAVIATE_VOLUME_NAME"),
-    "ollama": ("VCT_OLLAMA_DATA_SOURCE", "VCT_OLLAMA_VOLUME_NAME"),
+    "local_models": ("VCT_OLLAMA_DATA_SOURCE", "VCT_OLLAMA_VOLUME_NAME"),
     "code_embed": ("VCT_CODE_EMBED_CACHE_SOURCE", "VCT_CODE_EMBED_VOLUME_NAME"),
 }
 
-#: code_embed's CPU (``CODE_EMBED_BACKEND=ollama``) backend reaches Ollama by
-#: the in-network name ``vco_ollama`` — which does not exist when Ollama is not
-#: VCO's compose service. Then this key carries a URL that does resolve.
+#: code_embed's CPU (``CODE_EMBED_BACKEND=ollama``) backend reaches the local
+#: model server by the in-network name ``vco_local_models`` — which does not
+#: exist when that endpoint is not VCO's compose service. Then this key carries
+#: a URL that does resolve.
 CODE_EMBED_OLLAMA_URL_KEY = "CODE_EMBED_OLLAMA_URL"
 #: The address compose maps ``vco-host-gateway`` to inside code_embed
 #: (``extra_hosts`` in docker-compose.yml). Docker needs the literal
@@ -517,7 +518,7 @@ def service_key_values(
             elif kind == "volume" and source:
                 values[volume_key] = source
                 values[source_key] = ""
-    ollama = rows.get("ollama")
+    ollama = rows.get("local_models")
     if ollama is not None and ollama.mode != "vco_managed":
         if ollama.host in _LOCAL_HOSTS:
             alias = _host_alias_for(runtime)
@@ -531,7 +532,7 @@ def service_key_values(
                 values[CODE_EMBED_OLLAMA_URL_KEY] = f"{ollama.scheme}://{alias}:{int(ollama.port)}"
                 values[CODE_EMBED_HOST_GATEWAY_KEY] = "host-gateway" if runtime == "docker" else ""
         else:
-            values[CODE_EMBED_OLLAMA_URL_KEY] = render_url("ollama", ollama)
+            values[CODE_EMBED_OLLAMA_URL_KEY] = render_url("local_models", ollama)
             values[CODE_EMBED_HOST_GATEWAY_KEY] = ""
     # When Ollama IS VCO's compose service the in-network default is right and
     # nothing is stated: a URL this writer put in its block earlier leaves with
@@ -553,7 +554,7 @@ def _carried_keys(rows: "Mapping[str, Any]", stated: Mapping[str, str]) -> list[
             keys.append(SERVICE_PORT_KEYS[service])
             if service == "weaviate":
                 keys.append(WEAVIATE_GRPC_PORT_KEY)
-    if rows.get("ollama") is None:
+    if rows.get("local_models") is None:
         keys += [CODE_EMBED_OLLAMA_URL_KEY, CODE_EMBED_HOST_GATEWAY_KEY]
     return [k for k in keys if k not in stated]
 
@@ -599,7 +600,7 @@ def write_service_keys(
     from vco_lib.atomic import atomic_rewrite_text  # noqa: PLC0415
     from vco_lib.envfile import parse_env_line  # noqa: PLC0415
 
-    ollama = rows.get("ollama")
+    ollama = rows.get("local_models")
     if (runtime is None and ollama is not None and ollama.mode != "vco_managed"
             and ollama.host in _LOCAL_HOSTS):
         try:

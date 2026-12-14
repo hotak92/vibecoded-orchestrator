@@ -25,7 +25,7 @@
 #   - Docker device access: https://docs.docker.com/reference/compose-file/services/#devices
 
 services:
-  ollama:
+  local_models:
     image: ghcr.io/ggml-org/llama.cpp:server-vulkan@sha256:3056c94574162f99d1d7e77f49366575bed481388d0ef56348e9b7409597dd4f
     devices:
       - /dev/dri

@@ -9,7 +9,7 @@ container, so the ollama backend's /health probe failed with
 "Connection refused localhost:11435/api/embeddings".
 
 The fix injects OLLAMA_URL into the code_embed service environment pointing at
-the in-network DNS name `http://vco_ollama:11434` (11434 = Ollama's
+the in-network DNS name `http://vco_local_models:11434` (11434 = Ollama's
 IN-CONTAINER port, not the host-mapped 11435), overridable via
 CODE_EMBED_OLLAMA_URL, and orders code_embed after ollama via depends_on.
 
@@ -40,7 +40,7 @@ SERVICE_SRC = (
 )
 
 # The in-network address: Ollama's container_name + its IN-CONTAINER port.
-EXPECTED_OLLAMA_URL = "http://vco_ollama:11434"
+EXPECTED_OLLAMA_URL = "http://vco_local_models:11434"
 
 
 def _load_compose() -> dict:
@@ -65,7 +65,7 @@ def _code_embed_service() -> dict:
 def test_code_embed_injects_ollama_url_at_in_network_dns():
     """code_embed must reach Ollama via the in-network DNS name on 11434.
 
-    The default points at vco_ollama:11434 (NOT localhost:11435) so the
+    The default points at vco_local_models:11434 (NOT localhost:11435) so the
     ollama backend works inside the container, with a CODE_EMBED_OLLAMA_URL
     override for power users (e.g. host-side Ollama).
     """
@@ -118,7 +118,7 @@ def test_code_embed_starts_after_ollama():
         deps = set(depends.keys())
     else:
         deps = set(depends)
-    assert "ollama" in deps, (
+    assert "local_models" in deps, (
         f"code_embed must depend on the ollama service, got {depends!r}"
     )
 
@@ -126,14 +126,14 @@ def test_code_embed_starts_after_ollama():
 def test_ollama_service_is_named_vco_ollama_on_11434():
     """Pin the assumptions the OLLAMA_URL default relies on.
 
-    The injected default (vco_ollama:11434) is only correct if the ollama
-    service keeps container_name=vco_ollama and listens on 11434 in-container.
+    The injected default (vco_local_models:11434) is only correct if the ollama
+    service keeps container_name=vco_local_models and listens on 11434 in-container.
     Guard against a future compose edit silently breaking the DNS target.
     """
     data = _load_compose()
-    ollama = (data.get("services") or {}).get("ollama") or {}
-    assert ollama.get("container_name") == "vco_ollama", (
-        "OLLAMA_URL default targets vco_ollama; container_name changed: "
+    ollama = (data.get("services") or {}).get("local_models") or {}
+    assert ollama.get("container_name") == "vco_local_models", (
+        "OLLAMA_URL default targets vco_local_models; container_name changed: "
         f"{ollama.get('container_name')!r}"
     )
     ports = ollama.get("ports") or []

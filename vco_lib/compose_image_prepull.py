@@ -65,7 +65,7 @@ CID_PULL_FAILED = "service_image_pull_failed"
 #: The deferral a pull refused for disk space records (A-021).
 CID_NO_DISK_SPACE = "service_image_no_disk_space"
 #: Services whose pinned image comes from a registry.
-PULLED_SERVICES: tuple[str, ...] = ("weaviate", "ollama")
+PULLED_SERVICES: tuple[str, ...] = ("weaviate", "local_models")
 #: Services whose image VCO builds from source (compose ``build:``).
 BUILT_SERVICES: tuple[str, ...] = ("code_embed",)
 

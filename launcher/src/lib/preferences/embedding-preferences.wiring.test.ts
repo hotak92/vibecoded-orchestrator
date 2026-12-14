@@ -127,7 +127,7 @@ describe('W6-B F1 — Code Graph Embeddings writes + effect-timing copy', () => 
   const HANDLERS: Array<[string, string, string]> = [
     ['saveCodeEmbedOverride', 'APP_STATE_KEY_CODE_EMBED_OVERRIDE', 'code_embed_backend_override'],
     ['saveCodeEmbedOpenaiModel', 'APP_STATE_KEY_CODE_EMBED_OPENAI_MODEL', 'code_embed_openai_model'],
-    ['saveCodeEmbedOllamaModel', 'APP_STATE_KEY_CODE_EMBED_OLLAMA_MODEL', 'code_embed_ollama_model'],
+    ['saveCodeEmbedOllamaModel', 'APP_STATE_KEY_CODE_EMBED_OLLAMA_MODEL', 'code_embed_local_model'],
   ];
 
   it.each(HANDLERS)(

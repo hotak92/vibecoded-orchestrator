@@ -32,7 +32,7 @@
 #   has both NVIDIA and AMD silicon, install.py picks NVIDIA first.
 
 services:
-  ollama:
+  local_models:
     # v0.2.111: the local model server's ROCm build — the SAME llama.cpp
     # build (b13119) as the base file's CPU image, pinned by digest (runtime
     # unverified on AMD hardware: no AMD host in the P0 spike). Bump deliberately when the

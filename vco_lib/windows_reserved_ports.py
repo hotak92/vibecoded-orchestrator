@@ -254,7 +254,7 @@ def check_ports(
     reserved ranges → zero conflicts → nothing happens.
 
     Args:
-        ports: (human-label, port) pairs to check — e.g. [("ollama", 11435)].
+        ports: (human-label, port) pairs to check — e.g. [("local_models", 11435)].
         auto_reserve: When True and elevated, reserve conflicting ports rather
             than only warning. Set False to force warn-only (e.g. a hook that
             should never mutate system state).

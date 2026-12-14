@@ -3,7 +3,7 @@
 The launcher Preferences page → KG Summaries has written two app_state keys
 since v0.2.23 that no Python read (a declared-but-unread configuration):
 
-* ``kg_summary_ollama_model`` — the local model pick ("Auto-select" = empty).
+* ``kg_summary_local_model`` — the local model pick ("Auto-select" = empty).
   Now rung 2 of :mod:`vco_lib.summary_model` (pinned in
   ``tests/test_inference_pull_list_matches_summary_backend.py``).
 * ``kg_summary_backend_override`` — the backend pin. Now read by

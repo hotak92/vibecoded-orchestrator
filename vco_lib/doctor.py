@@ -4966,12 +4966,12 @@ def probe_retired_endpoint_env(folder: Path, res: DoctorResolvers, ctx: dict) ->
     rows = se.load_rows()
     in_force = {
         "VCT_WEAVIATE_URL": se.render_url("weaviate", rows.get("weaviate")),
-        "VCT_OLLAMA_URL": se.render_url("ollama", rows.get("ollama")),
+        "VCT_OLLAMA_URL": se.render_url("local_models", rows.get("local_models")),
         "VCT_GRPC_PORT": str(se.render_grpc_port(rows.get("weaviate"))),
     }
     parts = [f"{k}={v} (ignored; in force: {in_force[k]})" for k, v in sorted(found.items())]
     lines = [f"unset {' '.join(sorted(found))}   # and drop them from your shell profile"]
-    for name, service in (("VCT_WEAVIATE_URL", "weaviate"), ("VCT_OLLAMA_URL", "ollama")):
+    for name, service in (("VCT_WEAVIATE_URL", "weaviate"), ("VCT_OLLAMA_URL", "local_models")):
         value = found.get(name)
         if value and value.rstrip("/") != in_force[name]:
             lines.append(f"# only if {value} really is your {service}:")

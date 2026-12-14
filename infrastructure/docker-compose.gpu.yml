@@ -28,7 +28,7 @@
 #   - NVIDIA Container Toolkit:    https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html
 
 services:
-  ollama:
+  local_models:
     # v0.2.111: the local model server's CUDA build — the SAME llama.cpp
     # build (b13119) as the base file's CPU image, pinned by digest. The
     # CPU image cannot use the GPU, so this overlay must swap the image.

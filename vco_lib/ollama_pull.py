@@ -701,7 +701,7 @@ def restart_owned_ollama(install_root: Path, runtime: str, row: Any, *,
     never a compose recreate. Anything else is reported."""
     import subprocess
 
-    outcome, name, detail = service_container(install_root, runtime, "ollama", row,
+    outcome, name, detail = service_container(install_root, runtime, "local_models", row,
                                               run=run, find=find, identity=identity)
     if outcome == NOT_OWNED:
         if not name:
@@ -785,7 +785,7 @@ def _machine_ollama_row(launcher_db: Optional[Path]) -> Any:
     from vco_lib.paths import launcher_db_path
 
     try:
-        return service_endpoints.load_rows(Path(launcher_db) if launcher_db else launcher_db_path()).get("ollama")
+        return service_endpoints.load_rows(Path(launcher_db) if launcher_db else launcher_db_path()).get("local_models")
     except Exception:  # noqa: BLE001 — an unreadable registry is "no row" (VCO's default)
         return None
 
@@ -1325,7 +1325,7 @@ def heal_owned_ollama(
                 return done("rate_limited", f"another restart is allowed in about {remaining}s")
 
             ownership, name, ownership_detail = service_container(
-                install_root, runtime, "ollama", row, run=run, find=find, identity=identity,
+                install_root, runtime, "local_models", row, run=run, find=find, identity=identity,
             )
             if ownership != OWNED:
                 return done(ownership, ownership_detail)
@@ -1384,12 +1384,12 @@ def ollama_health_for_machine(
                 or Path(__file__).resolve().parents[1])
     db = Path(launcher_db) if launcher_db else launcher_db_path()
     rows = service_endpoints.load_rows(db)
-    row = rows.get("ollama")
-    base = service_endpoints.render_url("ollama", row)
+    row = rows.get("local_models")
+    base = service_endpoints.render_url("local_models", row)
     model = marker_model or resolve_active_text_model_id()
     resolution = containers.resolve(install_root=root, probe_compose=False)
     runtime = resolution.runtime or ""
-    run = lambda: service_container_run(root, runtime, "ollama", row)  # noqa: E731
+    run = lambda: service_container_run(root, runtime, "local_models", row)  # noqa: E731
     def probe() -> tuple[str, str]:
         return ollama_embed_verdict(
             base, model, timeout_s=timeout_s, http=http, container=run,

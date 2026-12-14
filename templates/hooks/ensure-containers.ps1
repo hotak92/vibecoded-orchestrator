@@ -348,7 +348,7 @@ Remove-Item $VcoLcErr -ErrorAction SilentlyContinue
 #
 # WinNAT / Hyper-V auto-allocate a dynamic TCP range (e.g. 11410-11509) and
 # mark it EXCLUDED; any port inside can no longer be bound. VCO's default
-# ollama (11435) / code_embed (11440) ports sometimes land inside it. The
+# VCO's default local_models (11435) / code_embed (11440) ports sometimes land inside it. The
 # container then shows "Up" but the host port silently fails to bind and the
 # KG goes mute. The range MOVES across Windows updates/reboots, so a returning
 # user can be bitten even if install worked once.
@@ -370,7 +370,7 @@ function Test-VcoReservedPorts {
     $codeEmbedPort = if ($env:CODE_EMBED_PORT) { [int]$env:CODE_EMBED_PORT } else { 11440 }
     $weaviatePort = if ($env:WEAVIATE_PORT) { [int]$env:WEAVIATE_PORT } else { 8081 }
     $targets = @(
-        @{ Label = "ollama"; Port = $ollamaPort },
+        @{ Label = "local_models"; Port = $ollamaPort },
         @{ Label = "code_embed"; Port = $codeEmbedPort },
         @{ Label = "weaviate"; Port = $weaviatePort }
     )
@@ -496,11 +496,11 @@ function Write-RecoveryLog {
 
 # ---------------------------------------------------------------------------
 # Test-IsGpuService :: $true for the compose services the GPU-safe wrapper
-# should bring up (ollama, code_embed).
+# should bring up (local_models, code_embed).
 # ---------------------------------------------------------------------------
 function Test-IsGpuService {
     param([string]$Service)
-    return ($Service -eq 'ollama' -or $Service -eq 'code_embed')
+    return ($Service -eq 'local_models' -or $Service -eq 'code_embed')
 }
 
 # ---------------------------------------------------------------------------

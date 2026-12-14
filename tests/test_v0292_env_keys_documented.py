@@ -345,7 +345,7 @@ ALLOWED_UNDOCUMENTED: dict[str, str] = {
     "VCO_LC_ON_ZOMBIE": "array assigned by the eval'd service_lifecycle plan; user env is overwritten before any read",
     "VCO_LC_SERVICE": "array assigned by the eval'd service_lifecycle plan; user env is overwritten before any read",
     "VCO_WEAVIATE_PORT": "assigned by the eval'd service_lifecycle plan (the row's port); verify-container-ports unsets it before the eval, so user env is never read",
-    "VCO_OLLAMA_PORT": "assigned by the eval'd service_lifecycle plan (the row's port); verify-container-ports unsets it before the eval, so user env is never read",
+    "VCO_LOCAL_MODELS_PORT": "assigned by the eval'd service_lifecycle plan (the row's port); verify-container-ports unsets it before the eval, so user env is never read",
     "VCO_CODE_EMBED_PORT": "assigned by the eval'd service_lifecycle plan (the row's port); verify-container-ports unsets it before the eval, so user env is never read",
     # --- v0.2.97 SE-3: caller → boot-wrapper handoffs (the launcher, the hub
     # --- watchdog and the session hook set them for ONE wrapper run; the

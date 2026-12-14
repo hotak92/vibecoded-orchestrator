@@ -88,7 +88,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # Source canonical container-name registry. Supplies $VCO_REQUIRED_CONTAINERS
 # — the user's VCT_REQUIRED_CONTAINERS override, EMPTY when unset (v0.2.97:
 # the default set comes from the service_endpoints plan below) — and exports
-# VCO_WEAVIATE_CONTAINER / VCO_OLLAMA_CONTAINER / VCO_CODE_EMBED_CONTAINER.
+# VCO_WEAVIATE_CONTAINER / VCO_LOCAL_MODELS_CONTAINER / VCO_CODE_EMBED_CONTAINER.
 # shellcheck source=_lib/container-names.sh disable=SC1091
 if [ -f "$SCRIPT_DIR/_lib/container-names.sh" ]; then
     . "$SCRIPT_DIR/_lib/container-names.sh"
@@ -363,11 +363,11 @@ log_recovery() {
 
 # ---------------------------------------------------------------------------
 # is_gpu_service :: 0 for the compose services the GPU-safe wrapper should
-# bring up (ollama, code_embed — the CDI-wait matters for them). 1 otherwise.
+# bring up (local_models, code_embed — the CDI-wait matters for them). 1 otherwise.
 # ---------------------------------------------------------------------------
 is_gpu_service() {
     case "$1" in
-        ollama|code_embed) return 0 ;;
+        local_models|code_embed) return 0 ;;
         *) return 1 ;;
     esac
 }
