@@ -224,6 +224,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Killed writers no longer leave `.tmp` files behind in VCO's state folder.** Every atomic write
+  creates a temporary sibling file and renames it into place; when the writing process was killed
+  mid-write (for example an MCP server stopped at session end), that sibling stayed on disk forever
+  — one machine had accumulated 188 of them beside the RL identity cache. Now every atomic write
+  first sweeps stale temp siblings of the file it is writing (only this exact temp-name shape, only
+  regular files older than 10 minutes — a live writer's temp is seconds old, so it is never touched;
+  symlinks, directories and differently-named files are always left alone), and a write interrupted
+  by Ctrl-C or a normal exit cleans its temp up immediately. For a one-off cleanup of a whole state
+  folder, run `python -m vco_lib.atomic sweep` (add `--dry-run` to list without removing).
 - **The RL reranker can now be reached.** The hub told every project the machine-wide reranker
   listened on port 11443, while its container was published on 11450, so not one search was ever
   reranked (each was counted as a fallback). There is now one port, 11450: the hub's answer, the
