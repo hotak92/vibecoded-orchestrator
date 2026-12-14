@@ -116,7 +116,7 @@ format_version = 1
 # here won against it and pinned every MCP subprocess to qwen3.
 allowed_global_keys = [
     "WEAVIATE_URL",
-    "OLLAMA_URL",
+    "LOCAL_MODELS_URL",
     "GRPC_PORT",
     "PYTHONPATH",
     "CODE_EMBED_SERVICE_URL",

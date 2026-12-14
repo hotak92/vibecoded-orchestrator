@@ -37,7 +37,7 @@
     "retired_inputs": {
       "env": [
         "VCT_WEAVIATE_URL", "VCT_OLLAMA_URL", "WEAVIATE_URL", "WEAVIATE_PORT", "WEAVIATE_GRPC_PORT",
-        "GRPC_PORT", "VCT_GRPC_PORT", "OLLAMA_URL", "OLLAMA_PORT", "CODE_EMBED_URL", "CODE_EMBED_PORT",
+        "GRPC_PORT", "VCT_GRPC_PORT", "OLLAMA_URL", "OLLAMA_PORT", "LOCAL_MODELS_URL", "LOCAL_MODELS_PORT", "CODE_EMBED_URL", "CODE_EMBED_PORT",
         "CODE_EMBED_SERVICE_URL"
       ],
       "app_state_keys": ["weaviate.port_override", "ollama.port_override", "code_embed.port_override"],

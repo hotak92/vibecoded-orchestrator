@@ -188,6 +188,7 @@ class _EnvScrub:
         "CODE_EMBED_BACKEND",
         "CODE_EMBED_MODEL",
         "OPENAI_API_KEY",
+        "LOCAL_MODELS_URL",
         "OLLAMA_URL",
         "CODE_EMBED_SERVICE_URL",
     )

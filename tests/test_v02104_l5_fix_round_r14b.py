@@ -289,7 +289,7 @@ def test_root_install_moves_its_machine_env_to_settings_local(install_py):
 
     moved = _route(mod, root)
 
-    assert set(moved) == {"WEAVIATE_URL", "OLLAMA_URL", "CODE_EMBED_SERVICE_URL", "GRPC_PORT"}
+    assert set(moved) == {"WEAVIATE_URL", "LOCAL_MODELS_URL", "CODE_EMBED_SERVICE_URL", "GRPC_PORT"}
     settings = json.loads((root / SETTINGS).read_text(encoding="utf-8"))
     assert not set(settings["env"]) & set(moved)
     assert settings["env"]["KG_COLLECTION"] == defaults["env"]["KG_COLLECTION"]
@@ -329,7 +329,7 @@ def test_continuity_names_the_file_the_value_came_from(tmp_path):
 
     (tmp_path / ".claude").mkdir()
     (tmp_path / SETTINGS).write_text(json.dumps({"env": {"WEAVIATE_URL": "http://localhost:8099"}}), encoding="utf-8")
-    (tmp_path / LOCAL).write_text(json.dumps({"env": {"OLLAMA_URL": "http://localhost:11999"}}), encoding="utf-8")
+    (tmp_path / LOCAL).write_text(json.dumps({"env": {"LOCAL_MODELS_URL": "http://localhost:11999"}}), encoding="utf-8")
     got = service_reconcile._continuity(tmp_path)
     assert "settings.json" in repr(got["weaviate"]) and "settings.local.json" not in repr(got["weaviate"])
-    assert "settings.local.json" in repr(got["ollama"])
+    assert "settings.local.json" in repr(got["local_models"])

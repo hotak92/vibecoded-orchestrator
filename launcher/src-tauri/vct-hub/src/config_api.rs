@@ -262,6 +262,11 @@ struct ProjectConfigResponse {
     // `VCT_DIAGRAMS_ACCESS_LIST` is no longer projected. The
     // `diagram_access` TABLE stays (user data); nothing reads it now.
     weaviate_url: String,
+    /// v0.2.111 P7: the local model server's URL (the machine row) under its
+    /// runtime-neutral name. Additive — `schema_version` is unchanged.
+    local_models_url: String,
+    /// The same value under the pre-v0.2.111 name, kept: clients and module
+    /// code already on disk read it.
     ollama_url: String,
     /// v0.2.97: the code-embedding service URL (the machine row). Additive —
     /// `schema_version` is unchanged; clients that predate it ignore it.
@@ -1326,6 +1331,7 @@ async fn project_config(
         kg_access_list,
         codegraph_access_list,
         weaviate_url,
+        local_models_url: ollama_url.clone(),
         ollama_url,
         code_embed_url,
         grpc_port,
@@ -4837,13 +4843,15 @@ kg_tier_full = 0.8
 
     /// v0.2.97: `/config`'s `ollama_url` is the machine resolver's too —
     /// the `service_endpoints` row the projection serves. The retired
-    /// `VCT_OLLAMA_URL` statement, the projected `OLLAMA_URL` and the retired
-    /// `ollama.port_override` key change nothing.
+    /// `VCT_OLLAMA_URL` statement, the projected `LOCAL_MODELS_URL` and
+    /// pre-v0.2.111 `OLLAMA_URL`, and the retired `ollama.port_override` key
+    /// change nothing. v0.2.111 P7: `local_models_url` carries the same value.
     #[tokio::test]
     async fn config_ollama_url_is_the_machine_resolvers() {
         use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
         let _guard = vct_launcher_core::test_env::state_dir_guard_with(&[
             (vct_launcher_core::services::service_endpoints::OLLAMA_STATEMENT_ENV, Some("http://127.0.0.1:7")),
+            ("LOCAL_MODELS_URL", Some("http://127.0.0.1:6")),
             ("OLLAMA_URL", Some("http://127.0.0.1:8")),
         ]);
         crate::weaviate_schema_probe::_reset_cache_for_test();
@@ -4874,6 +4882,11 @@ kg_tier_full = 0.8
             body.get("ollama_url").and_then(|v| v.as_str()).unwrap(),
             vct_launcher_core::services::service_endpoints::machine_local_models_url(&h.0),
             "the hub and the project env projection answer one resolver"
+        );
+        assert_eq!(
+            body.get("local_models_url").and_then(|v| v.as_str()),
+            Some("http://ollama.lan:11439"),
+            "the runtime-neutral field carries the same row"
         );
     }
 
@@ -4969,7 +4982,7 @@ kg_tier_full = 0.8
                 .json()
                 .await
                 .expect("json body");
-        for key in ["weaviate_url", "ollama_url", "code_embed_url"] {
+        for key in ["weaviate_url", "local_models_url", "ollama_url", "code_embed_url"] {
             assert_eq!(body.get(key).and_then(|v| v.as_str()), Some("http://127.0.0.1:9"), "{key}");
         }
         assert_eq!(body.get("grpc_port").and_then(|v| v.as_u64()), Some(9));

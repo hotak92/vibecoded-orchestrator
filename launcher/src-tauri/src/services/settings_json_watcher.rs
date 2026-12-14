@@ -355,9 +355,14 @@ const MCP_RELEVANT_ENV_KEYS: &[&str] = &[
     "DUAL_EMBEDDING_WRITE_ALL_SLOTS",
     "DUAL_EMBEDDING_ENABLED",
     "DUAL_RL_LOG_ENABLED",
-    // --- connection endpoints (weaviate_mcp reads WEAVIATE_URL / OLLAMA_URL /
-    // OLLAMA_BASE_URL / GRPC_PORT) ---
+    // --- connection endpoints (weaviate_mcp reads WEAVIATE_URL /
+    // LOCAL_MODELS_URL / OLLAMA_BASE_URL / GRPC_PORT) ---
     "WEAVIATE_URL",
+    "LOCAL_MODELS_URL",
+    // The pre-v0.2.111 name: still READ as the one-release fallback
+    // (vco_lib.local_model_server.endpoint.base_url), so an edit to it can
+    // still change what the MCP connects to. Leaves with that fallback in
+    // v0.2.112, together with OLLAMA_PORT below.
     "OLLAMA_URL",
     "OLLAMA_BASE_URL", // F-7 (v0.2.75): alt Ollama endpoint spelling the MCP reads
     "GRPC_PORT",
@@ -367,6 +372,7 @@ const MCP_RELEVANT_ENV_KEYS: &[&str] = &[
     // any surface triggers a reload (fail-safe — these gate the backends the
     // MCP connects to).
     "WEAVIATE_PORT",
+    "LOCAL_MODELS_PORT",
     "OLLAMA_PORT",
     "CODE_EMBED_URL",
     "CODE_EMBED_PORT",

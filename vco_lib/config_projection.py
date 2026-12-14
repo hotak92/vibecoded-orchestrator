@@ -342,8 +342,8 @@ _CANONICAL_KEYS: tuple[str, ...] = (
     # :data:`SHELL_DEFAULTED_ENV_KEYS`.
     "WEAVIATE_URL",
     "WEAVIATE_PORT",
-    "OLLAMA_URL",
-    "OLLAMA_PORT",
+    "LOCAL_MODELS_URL",
+    "LOCAL_MODELS_PORT",
     "CODE_EMBED_URL",
     "CODE_EMBED_PORT",
     # v0.2.97: the code-embed URL under the name its clients actually read.
@@ -476,8 +476,8 @@ MACHINE_LOCAL_ENV_KEYS: frozenset[str] = frozenset({
     # machine service endpoints
     "WEAVIATE_URL",
     "WEAVIATE_PORT",
-    "OLLAMA_URL",
-    "OLLAMA_PORT",
+    "LOCAL_MODELS_URL",
+    "LOCAL_MODELS_PORT",
     "CODE_EMBED_URL",
     "CODE_EMBED_PORT",
     "CODE_EMBED_SERVICE_URL",
@@ -1862,7 +1862,7 @@ def project_env_from_db(
             it — the ``service_endpoints`` row, else ``localhost:8081`` — the
             same answer the hub's ``/config`` serves. The launcher pins it
             with its own Rust resolution of the same row.
-        ollama_url_override: Same shape, for OLLAMA_URL.
+        ollama_url_override: Same shape, for LOCAL_MODELS_URL.
         active_embedding_override: Pin ACTIVE_EMBEDDING; otherwise read
             from ``module_settings`` (orchestrator-core /
             active_embedding), defaulting to "qwen3".
@@ -1894,7 +1894,7 @@ def project_env_from_db(
             this machine has NO ``weaviate`` row (``None`` = 8081); a row
             always wins. ``WEAVIATE_PORT`` is the row's port (or this value
             when the URL is pinned).
-        ollama_port_default: Same, for OLLAMA_URL / OLLAMA_PORT
+        ollama_port_default: Same, for LOCAL_MODELS_URL / LOCAL_MODELS_PORT
             (``None`` = 11435).
         code_embed_port_default: Same, for CODE_EMBED_URL /
             CODE_EMBED_SERVICE_URL / CODE_EMBED_PORT (``None`` = 11440).
@@ -2290,8 +2290,16 @@ def project_env_from_db(
     # See SHELL_DEFAULTED_ENV_KEYS.)
     _set("WEAVIATE_URL", weaviate_url)
     _set("WEAVIATE_PORT", str(weaviate_port))
-    _set("OLLAMA_URL", ollama_url)
-    _set("OLLAMA_PORT", str(ollama_port))
+    # v0.2.111 P7: the local model server's transport under its runtime-neutral
+    # names. A project file that still carries the pre-v0.2.111 ``OLLAMA_URL``
+    # / ``OLLAMA_PORT`` keeps it: those names are no longer canonical, and the
+    # JSON surfaces never touch a non-canonical key (``_write_json_env_block``).
+    # The value is inert once the new key is present — the one reader
+    # (``vco_lib.local_model_server.endpoint.base_url``) reads
+    # ``LOCAL_MODELS_URL`` first and ``OLLAMA_URL`` only as the one-release
+    # fallback v0.2.112 deletes.
+    _set("LOCAL_MODELS_URL", ollama_url)
+    _set("LOCAL_MODELS_PORT", str(ollama_port))
     _set("CODE_EMBED_URL", code_embed_url)
     _set("CODE_EMBED_PORT", str(code_embed_port))
     # v0.2.97: the name every code-embed CLIENT reads

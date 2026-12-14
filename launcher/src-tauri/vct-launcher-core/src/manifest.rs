@@ -2564,8 +2564,13 @@ pub const HUB_PORT_PLACEHOLDER: &str = "{hub_port}";
 /// launcher.db `service_endpoints` row → the compiled default). A manifest naming one of these
 /// services writes `http://localhost:{code_embed_port}/health`, never a
 /// literal 11440, so a moved service is not reported down.
-pub const SERVICE_PORT_PLACEHOLDERS: [(&str, crate::services::service_endpoints::CoreService); 3] = [
+///
+/// v0.2.111 P7: `{local_models_port}` is the local model server's token; the
+/// pre-v0.2.111 `{ollama_port}` stays resolvable to the same port because
+/// module manifests already on disk (third-party ones included) use it.
+pub const SERVICE_PORT_PLACEHOLDERS: [(&str, crate::services::service_endpoints::CoreService); 4] = [
     ("{weaviate_port}", crate::services::service_endpoints::CoreService::Weaviate),
+    ("{local_models_port}", crate::services::service_endpoints::CoreService::LocalModels),
     ("{ollama_port}", crate::services::service_endpoints::CoreService::LocalModels),
     ("{code_embed_port}", crate::services::service_endpoints::CoreService::CodeEmbed),
 ];
@@ -4095,6 +4100,8 @@ mod tests {
             "http://localhost:21440/health"
         );
         assert_eq!(ctx.resolve("{ollama_port}"), "11436");
+        // v0.2.111 P7: the runtime-neutral token and the kept one agree.
+        assert_eq!(ctx.resolve("{local_models_port}"), "11436");
     }
 
     #[test]

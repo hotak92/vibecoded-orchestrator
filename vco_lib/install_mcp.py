@@ -245,7 +245,7 @@ def _build_python_mcp_entries(
     case table ``tests/fixtures/mcp_registration_url_parity.json``.
     """
     weaviate_url = str(urls["weaviate_url"])
-    ollama_url = str(urls["ollama_url"])
+    local_models_url = str(urls["local_models_url"])
     code_embed_url = str(urls["code_embed_url"])
     grpc_port = int(urls["weaviate_grpc_port"])
     mcp_root = install_root / "claude_mcp_servers"
@@ -270,7 +270,7 @@ def _build_python_mcp_entries(
     # an existing registration.
     weaviate_env_raw = {
         "WEAVIATE_URL": weaviate_url,
-        "OLLAMA_URL": ollama_url,
+        "LOCAL_MODELS_URL": local_models_url,
         "GRPC_PORT": str(grpc_port),
         "PYTHONPATH": pythonpath,
         "CODE_EMBED_SERVICE_URL": code_embed_url,

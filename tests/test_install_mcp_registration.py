@@ -106,7 +106,7 @@ class SecretShapedKeysTests(unittest.TestCase):
         """Non-secret keys must NOT trip the filter."""
         for key in [
             "WEAVIATE_URL",
-            "OLLAMA_URL",
+            "LOCAL_MODELS_URL",
             "PYTHONPATH",
             "KG_COLLECTION",
             "KG_BASE_DIR",
@@ -132,13 +132,13 @@ class FilterEnvTests(unittest.TestCase):
         """Critical security test — GITHUB_TOKEN MUST NOT survive the filter."""
         candidate = {
             "WEAVIATE_URL": "http://localhost:8081",
-            "OLLAMA_URL": "http://localhost:11435",
+            "LOCAL_MODELS_URL": "http://localhost:11435",
             "GITHUB_TOKEN": "ghp_super_secret_xxx",
             "OPENAI_API_KEY": "sk-xyz",  # vco-secret-scan: test-placeholder
         }
         safe, dropped = install._filter_env_for_global_json(candidate)
         self.assertIn("WEAVIATE_URL", safe)
-        self.assertIn("OLLAMA_URL", safe)
+        self.assertIn("LOCAL_MODELS_URL", safe)
         self.assertNotIn(
             "GITHUB_TOKEN", safe,
             "SECURITY: GITHUB_TOKEN must never appear in ~/.claude.json",
@@ -305,7 +305,7 @@ class BuildEntriesTests(unittest.TestCase):
             ))
             # Allowlisted env keys present:
             self.assertEqual(entry["env"]["WEAVIATE_URL"], "http://localhost:8081")
-            self.assertEqual(entry["env"]["OLLAMA_URL"], "http://localhost:11435")
+            self.assertEqual(entry["env"]["LOCAL_MODELS_URL"], "http://localhost:11435")
             self.assertEqual(entry["env"]["GRPC_PORT"], "50052")
             # v0.2.103: ACTIVE_EMBEDDING is NOT written here any more — a
             # global copy in ~/.claude.json overrode the launcher's embedding
@@ -578,7 +578,7 @@ class RegisterMcpsOrchestrationTests(unittest.TestCase):
                     "type": "stdio", "command": str(root / ".venv" / "bin" / "python"),
                     "args": [str(server_py)],
                     "env": {"WEAVIATE_URL": "http://localhost:8081",
-                            "OLLAMA_URL": "http://localhost:11435",
+                            "LOCAL_MODELS_URL": "http://localhost:11435",
                             "GRPC_PORT": "50052",
                             "PYTHONPATH": str(root / "claude_mcp_servers"),
                             "CODE_EMBED_SERVICE_URL": "http://localhost:11440",

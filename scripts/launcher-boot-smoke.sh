@@ -219,7 +219,7 @@ setsid env \
     VCT_SECRETS_DIR="$SMOKE_HOME/.vct-secrets" \
     VCT_WEAVIATE_URL="http://127.0.0.1:9" \
     WEAVIATE_URL="http://127.0.0.1:9" \
-    OLLAMA_URL="http://127.0.0.1:9" \
+    LOCAL_MODELS_URL="http://127.0.0.1:9" \
     CODE_EMBED_SERVICE_URL="http://127.0.0.1:9" \
     "${RUNNER[@]}" >"$LOG" 2>&1 &
 SMOKE_PID=$!

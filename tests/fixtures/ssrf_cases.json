@@ -3,12 +3,43 @@
  "envs": {
   "moved": {
    "WEAVIATE_URL": "http://127.0.0.1:18081",
-   "OLLAMA_URL": "http://localhost:21435",
+   "LOCAL_MODELS_URL": "http://localhost:21435",
    "CODE_EMBED_SERVICE_URL": "http://GPU.LAN:11440"
+  },
+  "local_models_legacy_name": {
+   "OLLAMA_URL": "http://localhost:21436"
+  },
+  "local_models_both_names": {
+   "LOCAL_MODELS_URL": "http://localhost:21437",
+   "OLLAMA_URL": "http://localhost:21438"
   },
   "default": {}
  },
  "cases": [
+  {
+   "env": "local_models_legacy_name",
+   "url": "http://localhost:21436/v1/models",
+   "expect": "allow",
+   "why": "a project still carrying only the pre-v0.2.111 OLLAMA_URL (one-release read fallback, deleted in v0.2.112)"
+  },
+  {
+   "env": "local_models_legacy_name",
+   "url": "http://localhost:11435/v1/models",
+   "expect": "block",
+   "why": "the stated old-name URL replaces the compiled default"
+  },
+  {
+   "env": "local_models_both_names",
+   "url": "http://localhost:21437/v1/models",
+   "expect": "allow",
+   "why": "LOCAL_MODELS_URL wins over a stale OLLAMA_URL"
+  },
+  {
+   "env": "local_models_both_names",
+   "url": "http://localhost:21438/v1/models",
+   "expect": "block",
+   "why": "a stale OLLAMA_URL beside LOCAL_MODELS_URL is never read"
+  },
   {
    "env": "moved",
    "url": "http://localhost:18081/v1/meta",

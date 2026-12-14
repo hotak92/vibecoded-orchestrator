@@ -68,8 +68,8 @@ per-key:
   * ``WEAVIATE_URL`` / ``WEAVIATE_PORT``
                                — service endpoint; needed for direct
                                  weaviate-client calls from shell.
-  * ``OLLAMA_URL`` / ``OLLAMA_PORT``
-                               — same, for the local LLM.
+  * ``LOCAL_MODELS_URL`` / ``LOCAL_MODELS_PORT``
+                               — same, for the local model server.
   * ``CODE_EMBED_URL`` / ``CODE_EMBED_PORT``
                                — same, for the code-embedding service.
 
@@ -286,8 +286,8 @@ _CANONICAL_ENV_TEMPLATE_KEYS: tuple[str, ...] = (
     # Service endpoints
     "WEAVIATE_URL",
     "WEAVIATE_PORT",
-    "OLLAMA_URL",
-    "OLLAMA_PORT",
+    "LOCAL_MODELS_URL",
+    "LOCAL_MODELS_PORT",
     "CODE_EMBED_URL",
     "CODE_EMBED_PORT",
 )
@@ -1045,7 +1045,9 @@ _LEGACY_UPDATE_NOTE = re.compile(
 # The order both legacy writers emitted keys in. A body is the run of key
 # lines in NON-DECREASING order of this list: a line out of order (or a
 # key not in it) is not theirs — e.g. the user's ``echo KG_COLLECTION=…
-# >> .env`` right under an append block — and ends the body.
+# >> .env`` right under an append block — and ends the body. Historical: the
+# names are what those writers emitted (``OLLAMA_*`` included), not the
+# names written today.
 _LEGACY_KEY_ORDER: tuple[str, ...] = (
     "WEAVIATE_URL", "WEAVIATE_PORT", "OLLAMA_URL", "OLLAMA_PORT",
     "CODE_EMBED_URL", "CODE_EMBED_PORT",
@@ -1055,6 +1057,13 @@ _LEGACY_KEY_ORDER: tuple[str, ...] = (
     "RL_SERVER_URL", "RL_SERVER_PORT", "RL_PROJECT_ROOT", "VCT_TELEMETRY",
 )
 _KEY_LINE = re.compile(r"^(#\s*)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+#: Old names of block keys that the retired writers emitted. MUST MATCH the
+#: one-release read fallback in ``vco_lib/local_model_server/endpoint.py``
+#: (``LOCAL_MODELS_URL`` → ``OLLAMA_URL``); v0.2.112 deletes both.
+_RENAMED_KEY_INPUTS: dict[str, str] = {
+    "OLLAMA_URL": "LOCAL_MODELS_URL",
+    "OLLAMA_PORT": "LOCAL_MODELS_PORT",
+}
 _PLACEHOLDER_TOKEN = "<project>"
 #: Exact ``(KEY, value)`` pairs the retired writers MADE UP when they did not
 #: know the project's name: the pre-v0.2.97 install.py re-install block
@@ -1135,8 +1144,12 @@ def _legacy_line_is_retired(
         return None
     active = not key.group(1)
     placeholder = _is_placeholder(key.group(2), key.group(3))
-    if key.group(2) in owned or (active and placeholder):
-        return key.group(2), key.group(3) if active and not placeholder else None
+    # A legacy line under an OLD name of a block key is that key's line: it is
+    # removed with the section and an active value carries into the block under
+    # the current name (a port the user moved survives the rename).
+    name = _RENAMED_KEY_INPUTS.get(key.group(2), key.group(2))
+    if name in owned or (active and placeholder):
+        return name, key.group(3) if active and not placeholder else None
     return None
 
 

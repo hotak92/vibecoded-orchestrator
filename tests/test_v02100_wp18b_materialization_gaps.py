@@ -13,7 +13,7 @@ renderer (survey ``V02100-TEMPLATE-MATERIALIZATION-SURVEY`` gaps (b), (e)).
 2. The Python MCP-registration fallback carries the rows' URLs (host + scheme
    + port), pinned to the Rust registrar by a shared case table; a stale
    ``http://localhost:<port>`` entry is corrected by the next registration.
-3. ``query_code_graph.py`` reads WEAVIATE_URL / GRPC_PORT / OLLAMA_URL and
+3. ``query_code_graph.py`` reads WEAVIATE_URL / GRPC_PORT / LOCAL_MODELS_URL and
    connects through them.
 4. The pre-tool-use SSRF allowlist follows the projected env (both shells).
 5. Printed container commands name the detected runtime.
@@ -203,7 +203,7 @@ def test_next_registration_corrects_a_stale_localhost_entry(tmp_path: Path) -> N
     home = tmp_path / "home"
     home.mkdir()
     stale = {"mcpServers": {"weaviate-kg": {"type": "stdio", "command": str(venv_py), "args": [],
-                                            "env": {"OLLAMA_URL": "http://localhost:11434",
+                                            "env": {"LOCAL_MODELS_URL": "http://localhost:11434",
                                                     "WEAVIATE_URL": "http://localhost:8081"}},
                             "user-own": {"command": "x"}}}
     (home / ".claude.json").write_text(json.dumps(stale), encoding="utf-8")
@@ -237,7 +237,7 @@ def _import_qcg(monkeypatch, tmp_path: Path, env: dict, config: dict | None = No
         cfg.parent.mkdir(parents=True)
         cfg.write_text(json.dumps(config), encoding="utf-8")
     monkeypatch.setenv("VCT_CLAUDE_DIR", str(claude_dir))
-    for key in ("WEAVIATE_URL", "WEAVIATE_PORT", "GRPC_PORT", "OLLAMA_URL"):
+    for key in ("WEAVIATE_URL", "WEAVIATE_PORT", "GRPC_PORT", "LOCAL_MODELS_URL", "OLLAMA_URL"):
         monkeypatch.delenv(key, raising=False)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -248,7 +248,7 @@ def _import_qcg(monkeypatch, tmp_path: Path, env: dict, config: dict | None = No
 def test_query_code_graph_reads_the_env_and_connects_through_it(monkeypatch, tmp_path: Path) -> None:
     mod = _import_qcg(monkeypatch, tmp_path, {
         "WEAVIATE_URL": "http://127.0.0.1:18081", "GRPC_PORT": "50099",
-        "OLLAMA_URL": "http://gpu.lan:21435"})
+        "LOCAL_MODELS_URL": "http://gpu.lan:21435"})
     try:
         assert (mod.WEAVIATE_URL, mod.GRPC_PORT, mod.OLLAMA_URL) == (
             "http://127.0.0.1:18081", 50099, "http://gpu.lan:21435")
@@ -341,7 +341,7 @@ def _hook_project(tmp_path: Path) -> Path:
 
 def _hook_env(proj: Path, tmp_path: Path, extra: dict) -> dict:
     env = {k: v for k, v in os.environ.items()
-           if k not in ("WEAVIATE_URL", "WEAVIATE_PORT", "OLLAMA_URL", "CODE_EMBED_SERVICE_URL",
+           if k not in ("WEAVIATE_URL", "WEAVIATE_PORT", "LOCAL_MODELS_URL", "OLLAMA_URL", "CODE_EMBED_SERVICE_URL",
                         "VCT_HUB_PORT", "VCT_DISABLE_HOOKS")}
     env.update({"CLAUDE_PROJECT_DIR": str(proj), "VCT_STATE_DIR": str(tmp_path / "state"),
                 "HOME": str(tmp_path / "home")})
@@ -360,7 +360,7 @@ _SHELLS = [pytest.param(["bash", str(HOOKS / "pre-tool-use.sh")], id="sh")]
 if shutil.which("pwsh"):
     _SHELLS.append(pytest.param(["pwsh", *PWSH_BASE_FLAGS, "-File", str(HOOKS / "pre-tool-use.ps1")], id="ps1"))
 
-_MOVED = {"WEAVIATE_URL": "http://127.0.0.1:18081", "OLLAMA_URL": "http://localhost:21435",
+_MOVED = {"WEAVIATE_URL": "http://127.0.0.1:18081", "LOCAL_MODELS_URL": "http://localhost:21435",
           "VCT_HUB_PORT": "17777"}
 
 

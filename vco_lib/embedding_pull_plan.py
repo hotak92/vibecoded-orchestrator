@@ -56,7 +56,11 @@ _KG_PROFILE_MODEL: Mapping[str, Optional[str]] = {
 }
 
 #: Where install.py records the profile this machine was installed with.
-RECORD_REL = Path(".claude") / "state" / "ollama_pull_profile.json"
+RECORD_REL = Path(".claude") / "state" / "local_models_profile.json"
+#: The record's name before v0.2.111 (P7, D8): :func:`read_record` reads it
+#: when the new file does not exist yet — the one-release read fallback,
+#: deleted in v0.2.112. Nothing writes it any more.
+LEGACY_RECORD_REL = Path(".claude") / "state" / "ollama_pull_profile.json"
 
 CODE_EMBED_UNAVAILABLE_CID = "code_embed_backend_unavailable"
 #: The same outage for a code_embed VCO does not run (an adopted service, or a
@@ -272,8 +276,15 @@ def record_profile(root: Path, embed_config: Mapping[str, Any],
 
 
 def read_record(root: Path) -> Optional[dict[str, Any]]:
+    """The recorded install profile: :data:`RECORD_REL`, else — only while
+    that file does not exist — the pre-v0.2.111 :data:`LEGACY_RECORD_REL`
+    (one-release fallback, deleted in v0.2.112). An unreadable new file is
+    ``None``, never a silent fall back to the older record."""
+    path = Path(root) / RECORD_REL
+    if not path.exists():
+        path = Path(root) / LEGACY_RECORD_REL
     try:
-        rec = json.loads((Path(root) / RECORD_REL).read_text(encoding="utf-8"))
+        rec = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return rec if isinstance(rec, dict) else None

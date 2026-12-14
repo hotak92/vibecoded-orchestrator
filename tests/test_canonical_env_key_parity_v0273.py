@@ -112,7 +112,7 @@ def test_every_rust_path_key_is_machine_local() -> None:
     rust = set(_extract_rust_canonical_keys())
     expected_local = {
         "KG_BASE_DIR", "VCT_ORCHESTRATOR_ROOT", "VCT_INFRASTRUCTURE_DIR",
-        "WEAVIATE_URL", "WEAVIATE_PORT", "OLLAMA_URL", "OLLAMA_PORT",
+        "WEAVIATE_URL", "WEAVIATE_PORT", "LOCAL_MODELS_URL", "LOCAL_MODELS_PORT",
         "CODE_EMBED_URL", "CODE_EMBED_PORT",
         "VCT_KG_ACCESS_LIST", "VCT_CODE_GRAPH_ACCESS_LIST",
     }

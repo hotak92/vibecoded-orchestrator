@@ -331,7 +331,7 @@ Service URLs below are this machine's `service_endpoints` rows, rendered at inst
 If you find install.py running with the wrong embedding (e.g. stuck at 40-50% on a slow Ollama backend when you expected arctic), check the resolution chain in this order: `echo $ACTIVE_EMBEDDING` → `sqlite3 ~/.vct/launcher.db "SELECT value FROM app_state WHERE key='embedding.active_profile'"` → set the right value at whichever level is empty.
 
 ### Ollama Local LLM
-- **URL**: `{{OLLAMA_URL}}` (default `http://localhost:11435`)
+- **URL**: `{{LOCAL_MODELS_URL}}` (default `http://localhost:11435`)
 - **Purpose**: Local embeddings for Weaviate; code-embedding service CPU fallback. Ollama is backend infrastructure, not an MCP tool — for reasoning, file reading, and vision, use Claude's native capabilities (`Read`, built-in vision) directly.
 - **Models**:
   - `qwen3-embedding:0.6b` — text embeddings (1024 dim, primary; `num_ctx` 10 240,
@@ -363,7 +363,7 @@ If you find install.py running with the wrong embedding (e.g. stuck at 40-50% on
 ### MCP Servers
 The installer registers the bundled MCP servers in `~/.claude.json`; `claude mcp list` shows which are live on this machine. Each Python-backed server launches via the orchestrator root's venv (`<orchestrator-root>/.venv`; the legacy `claude_mcp_servers/.venv` location is tried as a fallback):
 - **weaviate-kg** — semantic search and code graph. **Enabled by default per project.**
-  - Env: `WEAVIATE_URL`, `OLLAMA_URL`, `EMBEDDING_MODEL`, `KG_COLLECTION`, `SHARED_KG_COLLECTION`, `DEVELOPMENT_COLLECTION`, `GRPC_PORT`, `SHARED_KG_READ_DISABLED` (read gate), `SHARED_KG_WRITE_DISABLED` (write gate).
+  - Env: `WEAVIATE_URL`, `LOCAL_MODELS_URL`, `EMBEDDING_MODEL`, `KG_COLLECTION`, `SHARED_KG_COLLECTION`, `DEVELOPMENT_COLLECTION`, `GRPC_PORT`, `SHARED_KG_READ_DISABLED` (read gate), `SHARED_KG_WRITE_DISABLED` (write gate).
 - **playwright** — browser automation. **Enabled by default**, invoked via `npx -y @playwright/mcp@<pin> --browser chromium` (exact version pinned in `vco_lib/bundled_mcp_versions.toml` `[npx.playwright_mcp]`). Every install/update makes sure the Chromium revision that pinned package requests is on disk, downloading it through the package's own installer only when it is missing (opt out with `VCT_SKIP_PLAYWRIGHT=1`); if that browser is not on disk afterwards, `vco doctor` reports it and the run defers `playwright_browser_missing` with the exact install command. Being registered as the bare command `npx`, it can only spawn where `npx` actually resolves — with no Node.js installed, Claude Code reports just "Failed to connect". The doctor phase at the end of every install/update probes for it and defers `npx_missing_mcp_unspawnable`; run `vco doctor` (or `python -m vco_lib.npx_resolver --json`) to check.
 
 A per-project MCP toggle (launcher's project Permissions tab) is written to `~/.claude.json` `projects[<project>].disabledMcpServers`, the channel Claude Code actually honours for user-scope servers.
@@ -720,7 +720,7 @@ claude mcp list
 # Expected: weaviate-kg ✓ Connected, playwright ✓ Connected (the local model server runs as infrastructure, not as an MCP)
 
 curl -s {{WEAVIATE_URL}}/v1/.well-known/ready    # Weaviate ready
-curl -s {{OLLAMA_URL}}/v1/models              # local model server: its models
+curl -s {{LOCAL_MODELS_URL}}/v1/models        # local model server: its models
 ```
 
 To check which KG collection the weaviate-kg MCP actually picked up, look for the `weaviate-kg: resolved collections (...)` line in its startup log (`/context` shows context usage, not KG routing). If the collection is wrong (e.g. it's reusing another project's KG), you opened Claude in the wrong directory — see the per-project isolation note above and [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md).

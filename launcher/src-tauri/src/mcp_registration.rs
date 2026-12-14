@@ -315,7 +315,7 @@ pub fn remove_project_disabled_mcps(
 /// compiled-copy-with-parity-test pattern, CLAUDE.md A>B>C tier B).
 const ALLOWED_ENV_KEYS: &[&str] = &[
     "WEAVIATE_URL",
-    "OLLAMA_URL",
+    "LOCAL_MODELS_URL",
     "GRPC_PORT",
     "PYTHONPATH",
     "CODE_EMBED_SERVICE_URL",
@@ -553,7 +553,7 @@ pub fn build_default_mcp_entries(
     // vco_lib/install_mcp.py::_build_python_mcp_entries).
     let mut weaviate_env = serde_json::Map::new();
     weaviate_env.insert("WEAVIATE_URL".into(), weaviate_url.clone().into());
-    weaviate_env.insert("OLLAMA_URL".into(), ollama_url.clone().into());
+    weaviate_env.insert("LOCAL_MODELS_URL".into(), ollama_url.clone().into());
     weaviate_env.insert("GRPC_PORT".into(), ports.grpc_port.to_string().into());
     weaviate_env.insert("PYTHONPATH".into(), pythonpath.clone().into());
     weaviate_env.insert("CODE_EMBED_SERVICE_URL".into(), code_embed_url.into());
@@ -1134,7 +1134,8 @@ mod tests {
         use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
         let _g = vct_launcher_core::test_env::state_dir_guard_with(&[
             ("WEAVIATE_PORT", Some("19999")),
-            ("OLLAMA_PORT", Some("19998")),
+            ("LOCAL_MODELS_PORT", Some("19998")),
+            ("OLLAMA_PORT", Some("19996")),
             ("CODE_EMBED_PORT", Some("19997")),
             ("WEAVIATE_GRPC_PORT", Some("50999")),
         ]);
@@ -1170,7 +1171,8 @@ mod tests {
         ports.grpc_port = 50061;
         let entries = build_default_mcp_entries(root.path(), &py, ports);
         let weaviate = &entries.iter().find(|(n, _, _)| n == "weaviate-kg").unwrap().1;
-        assert_eq!(weaviate["env"]["OLLAMA_URL"], "http://gpu.lan:11434");
+        assert_eq!(weaviate["env"]["LOCAL_MODELS_URL"], "http://gpu.lan:11434");
+        assert!(weaviate["env"].get("OLLAMA_URL").is_none(), "the pre-v0.2.111 name is not written");
         assert_eq!(weaviate["env"]["GRPC_PORT"], "50061");
     }
 
@@ -1344,7 +1346,7 @@ mod tests {
         // Negative cases — these are NOT secrets and must pass through.
         for k in [
             "WEAVIATE_URL",
-            "OLLAMA_URL",
+            "LOCAL_MODELS_URL",
             "PYTHONPATH",
             "KG_COLLECTION",
             "KG_BASE_DIR",
@@ -1366,6 +1368,8 @@ mod tests {
     fn filter_env_drops_secrets_and_unallowlisted() {
         let mut input = serde_json::Map::new();
         input.insert("WEAVIATE_URL".into(), "http://localhost:8081".into());
+        input.insert("LOCAL_MODELS_URL".into(), "http://localhost:11435".into());
+        // The pre-v0.2.111 name is no longer machine-global: dropped.
         input.insert("OLLAMA_URL".into(), "http://localhost:11435".into());
         input.insert("GITHUB_TOKEN".into(), "ghp_super_secret".into());
         input.insert("OPENAI_API_KEY".into(), "sk-xyz".into());
@@ -1377,7 +1381,8 @@ mod tests {
 
         // Allowlisted keys are kept.
         assert_eq!(safe.get("WEAVIATE_URL").and_then(|v| v.as_str()), Some("http://localhost:8081"));
-        assert_eq!(safe.get("OLLAMA_URL").and_then(|v| v.as_str()), Some("http://localhost:11435"));
+        assert_eq!(safe.get("LOCAL_MODELS_URL").and_then(|v| v.as_str()), Some("http://localhost:11435"));
+        assert!(safe.get("OLLAMA_URL").is_none(), "OLLAMA_URL is not on the global allowlist");
         // Secrets are dropped.
         assert!(safe.get("GITHUB_TOKEN").is_none(), "GITHUB_TOKEN must NOT survive the filter");
         assert!(safe.get("OPENAI_API_KEY").is_none(), "OPENAI_API_KEY must NOT survive the filter");

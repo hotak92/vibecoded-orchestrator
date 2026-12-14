@@ -35,6 +35,7 @@ no install.py module-level state.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any, Mapping, Optional
 from vco_lib.code_embed_serving import (
@@ -391,7 +392,7 @@ def set_infrastructure_env_key(infra_dir: Path, key: str, value: str) -> str:
 #: Per-service host-port key compose substitutes (``vco_managed`` rows only).
 SERVICE_PORT_KEYS: dict[str, str] = {
     "weaviate": "WEAVIATE_PORT",
-    "local_models": "OLLAMA_PORT",
+    "local_models": "LOCAL_MODELS_PORT",
     "code_embed": "CODE_EMBED_PORT",
 }
 WEAVIATE_GRPC_PORT_KEY = "WEAVIATE_GRPC_PORT"
@@ -411,7 +412,18 @@ DATA_KNOBS: dict[str, tuple[str, str]] = {
 #: model server by the in-network name ``vco_local_models`` — which does not
 #: exist when that endpoint is not VCO's compose service. Then this key carries
 #: a URL that does resolve.
-CODE_EMBED_OLLAMA_URL_KEY = "CODE_EMBED_OLLAMA_URL"
+CODE_EMBED_LOCAL_MODELS_URL_KEY = "CODE_EMBED_LOCAL_MODELS_URL"
+
+#: v0.2.111 P7: managed keys whose NAME changed — ``{old: new}``. Compose reads
+#: only the new names, so an old-named line is dead. Inside the managed block
+#: :func:`write_service_keys` reads an old-named line as its new name (a
+#: carried value survives the rename); OUTSIDE the block
+#: :func:`rename_env_key_lines` renames it once, unless the new name is
+#: already assigned. Class-B data knobs (``VCT_OLLAMA_*``) are not renamed.
+RENAMED_SERVICE_KEYS: dict[str, str] = {
+    "OLLAMA_PORT": "LOCAL_MODELS_PORT",
+    "CODE_EMBED_OLLAMA_URL": CODE_EMBED_LOCAL_MODELS_URL_KEY,
+}
 #: The address compose maps ``vco-host-gateway`` to inside code_embed
 #: (``extra_hosts`` in docker-compose.yml). Docker needs the literal
 #: ``host-gateway`` for it; podman reaches the host as
@@ -423,7 +435,7 @@ CODE_EMBED_HOST_GATEWAY_NAME = "vco-host-gateway"
 #: Every key :func:`write_service_keys` may own.
 SERVICE_KEYS: frozenset[str] = frozenset(
     list(SERVICE_PORT_KEYS.values())
-    + [WEAVIATE_GRPC_PORT_KEY, CODE_EMBED_OLLAMA_URL_KEY, CODE_EMBED_HOST_GATEWAY_KEY]
+    + [WEAVIATE_GRPC_PORT_KEY, CODE_EMBED_LOCAL_MODELS_URL_KEY, CODE_EMBED_HOST_GATEWAY_KEY]
     + [k for pair in DATA_KNOBS.values() for k in pair]
 )
 
@@ -442,6 +454,8 @@ class ServiceKeysResult:
     block that assigned a key the rows now state (the row is the truth; the
     old value is returned so a caller can report it). ``carried``: block
     keys kept although no row stated them (:func:`write_service_keys`).
+    ``renamed``: one report line per outside-block line whose pre-v0.2.111
+    key name was renamed or left (:func:`rename_env_key_lines`).
     ``notes``: why a key was not written. ``action``: ``"set"`` /
     ``"unchanged"``."""
 
@@ -449,8 +463,78 @@ class ServiceKeysResult:
         self.values: dict[str, str] = {}
         self.carried: dict[str, str] = {}
         self.superseded: dict[str, str] = {}
+        self.renamed: list[str] = []
         self.notes: list[str] = []
         self.action = "unchanged"
+
+
+def _rename_outside_lines(text: str, renames: Mapping[str, str]) -> "tuple[str, list[str]]":
+    """Pure: *text* with every assignment of an old key name OUTSIDE the
+    managed block renamed to its new name (``renames`` = ``{old: new}``),
+    unless the new name is already assigned anywhere in the file — then the
+    old line is left exactly as it is. Returns the new text and one report
+    line per old-named line. Idempotent: a second pass finds no old name. Line
+    endings, comments, quoting and every other line are kept byte for byte."""
+    import re  # noqa: PLC0415
+
+    from vco_lib.envfile import parse_env_line  # noqa: PLC0415
+
+    lines = text.splitlines(keepends=True)
+    assigned: set[str] = set()
+    for line in lines:
+        pair = parse_env_line(line.rstrip("\r\n"))
+        if pair is not None:
+            assigned.add(pair[0])
+    reports: list[str] = []
+    out: list[str] = []
+    in_block = False
+    for line in lines:
+        bare = line.rstrip("\r\n")
+        marker = bare.strip()
+        if marker == _SERVICE_BLOCK_BEGIN:
+            in_block = True
+        elif marker == _SERVICE_BLOCK_END:
+            in_block = False
+        pair = None if in_block else parse_env_line(bare)
+        new = renames.get(pair[0]) if pair is not None else None
+        if pair is None or new is None:
+            out.append(line)
+            continue
+        old, value = pair
+        if new in assigned:
+            reports.append(
+                f"infrastructure/.env: {old}={value} left as is — {new} is already "
+                f"assigned (compose reads only {new}; {old} is the pre-v0.2.111 name)"
+            )
+            out.append(line)
+            continue
+        renamed = re.sub(rf"^(\s*(?:export\s+)?){re.escape(old)}(?=\s*=)", rf"\g<1>{new}", line, count=1)
+        reports.append(f"infrastructure/.env: renamed {old}={value} to {new}={value} (v0.2.111)")
+        assigned.add(new)
+        out.append(renamed)
+    return "".join(out), reports
+
+
+def rename_env_key_lines(
+    infra_dir: Path, renames: Optional[Mapping[str, str]] = None,
+) -> "list[str]":
+    """The §3.3 pass on its own: rename every outside-block line of
+    ``infrastructure/.env`` that assigns a pre-v0.2.111 key name
+    (:data:`RENAMED_SERVICE_KEYS`) to its new name, unless the new name is
+    already assigned. Returns one report line per old-named line (empty: no
+    old name, nothing written). :func:`write_service_keys` runs the same pass
+    on every call, so the managed block and the user's lines move together."""
+    from vco_lib.atomic import atomic_rewrite_text  # noqa: PLC0415
+
+    infra_env = Path(infra_dir) / ".env"
+    if not infra_env.is_file():
+        return []
+    with infra_env.open(encoding="utf-8", newline="") as handle:
+        prior = handle.read()
+    text, reports = _rename_outside_lines(prior, RENAMED_SERVICE_KEYS if renames is None else renames)
+    if text != prior:
+        atomic_rewrite_text(infra_env, text)
+    return reports
 
 
 def _env_value(value: str) -> str:
@@ -493,7 +577,7 @@ def service_key_values(
     KEEPS the knob the file already carries (in its block or outside it): a
     missing mount never re-points the service at compose's default
     (possibly empty) volume (v0.2.100 W2R-01; the v0.2.98 knob loss).
-    ``CODE_EMBED_OLLAMA_URL`` is stated when the Ollama row is NOT
+    ``CODE_EMBED_LOCAL_MODELS_URL`` is stated when the Ollama row is NOT
     ``vco_managed``; *runtime* picks the host alias for an adopted Ollama
     on this machine (``podman``/``docker``)."""
     from vco_lib.service_endpoints import render_grpc_port, render_url  # noqa: PLC0415
@@ -524,15 +608,15 @@ def service_key_values(
             alias = _host_alias_for(runtime)
             if alias is None:
                 notes.append(
-                    f"{CODE_EMBED_OLLAMA_URL_KEY} not written: the container runtime is "
+                    f"{CODE_EMBED_LOCAL_MODELS_URL_KEY} not written: the container runtime is "
                     "unknown, so the host alias code_embed must use for this machine's "
                     "Ollama cannot be chosen"
                 )
             else:
-                values[CODE_EMBED_OLLAMA_URL_KEY] = f"{ollama.scheme}://{alias}:{int(ollama.port)}"
+                values[CODE_EMBED_LOCAL_MODELS_URL_KEY] = f"{ollama.scheme}://{alias}:{int(ollama.port)}"
                 values[CODE_EMBED_HOST_GATEWAY_KEY] = "host-gateway" if runtime == "docker" else ""
         else:
-            values[CODE_EMBED_OLLAMA_URL_KEY] = render_url("local_models", ollama)
+            values[CODE_EMBED_LOCAL_MODELS_URL_KEY] = render_url("local_models", ollama)
             values[CODE_EMBED_HOST_GATEWAY_KEY] = ""
     # When Ollama IS VCO's compose service the in-network default is right and
     # nothing is stated: a URL this writer put in its block earlier leaves with
@@ -555,7 +639,7 @@ def _carried_keys(rows: "Mapping[str, Any]", stated: Mapping[str, str]) -> list[
             if service == "weaviate":
                 keys.append(WEAVIATE_GRPC_PORT_KEY)
     if rows.get("local_models") is None:
-        keys += [CODE_EMBED_OLLAMA_URL_KEY, CODE_EMBED_HOST_GATEWAY_KEY]
+        keys += [CODE_EMBED_LOCAL_MODELS_URL_KEY, CODE_EMBED_HOST_GATEWAY_KEY]
     return [k for k in keys if k not in stated]
 
 
@@ -582,7 +666,7 @@ def write_service_keys(
       its default volume — v0.2.100 W2R-01: a batch that projected service
       B from a map still holding A's NULL row erased A's just-recorded knob;
     * every key of a service with NO row (its port keys; for Ollama, the
-      ``CODE_EMBED_OLLAMA_URL`` pair).
+      ``CODE_EMBED_LOCAL_MODELS_URL`` pair).
 
     A carried key that a line OUTSIDE the block also assigns is not carried
     (the outside line stays, and compose never sees two assignments). A line
@@ -620,12 +704,17 @@ def write_service_keys(
         with infra_env.open(encoding="utf-8", newline="") as handle:
             prior = handle.read()
     eol = "\r\n" if "\r\n" in prior else "\n"
+    # v0.2.111 P7 (§3.3): a user line OUTSIDE the block that still assigns a
+    # pre-v0.2.111 name (``OLLAMA_PORT``, ``CODE_EMBED_OLLAMA_URL``) is renamed
+    # first, so a port the user moved by hand keeps reaching compose; from
+    # here on it is an ordinary outside line under its new name.
+    renamed_text, result.renamed = _rename_outside_lines(prior, RENAMED_SERVICE_KEYS)
     kept: list[str] = []
     block_prior: dict[str, str] = {}   # the block's current assignments
     outside: set[str] = set()          # keys assigned by a line kept outside the block
     block_at: Optional[int] = None  # where an existing block stood: rewritten IN PLACE
     in_block = False
-    for line in prior.splitlines():
+    for line in renamed_text.splitlines():
         marker = line.strip()
         if marker == _SERVICE_BLOCK_BEGIN:
             in_block = True
@@ -636,6 +725,11 @@ def write_service_keys(
         if in_block:
             if marker == _SERVICE_BLOCK_END:
                 in_block = False
+            elif pair is not None and pair[0] in RENAMED_SERVICE_KEYS:
+                # A block this writer wrote before v0.2.111: its old-named
+                # line is read under the new name (a value the block already
+                # carries under the new name wins).
+                block_prior.setdefault(RENAMED_SERVICE_KEYS[pair[0]], pair[1])
             elif pair is not None and pair[0] in SERVICE_KEYS:
                 block_prior[pair[0]] = pair[1]
             continue
@@ -673,6 +767,11 @@ def write_service_keys(
     infra_dir.mkdir(parents=True, exist_ok=True)
     atomic_rewrite_text(infra_env, text)
     result.action = "set"
+    # Every caller discards the result object; a rename of a line the USER
+    # wrote is reported where they will see it. It happens once (the pass is
+    # idempotent), so a session hook prints it at most one time.
+    for line in result.renamed:
+        print(line, file=sys.stderr)
     return result
 
 

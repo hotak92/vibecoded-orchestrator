@@ -592,7 +592,7 @@ pub async fn send_unload(base: &str, model: &str) -> Result<(), String> {
 
 // MUST MATCH vco_lib.ollama_pull.OLLAMA_HEAL_MARKER_REL. Rust only checks for
 // the marker; the functional probe and every heal decision stay in Python (A).
-const OLLAMA_HEALTH_MARKER_REL: &str = "state/ollama-heal.request";
+const OLLAMA_HEALTH_MARKER_REL: &str = "state/local-models-heal.request";
 // The Python verb may run a cold-load probe (180 s), unload the resident
 // models, probe again and restart the container: bound it generously (owner
 // rule: timeouts are very long by design; dev-GPU speed must not set them).
@@ -601,6 +601,17 @@ static OLLAMA_HEALTH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 fn ollama_health_should_run(marker: bool, watcher: bool, paused: bool) -> bool {
     marker && watcher && !paused
+}
+
+/// The pause-marker names of the local model server: the service key since
+/// v0.2.111 and the pre-v0.2.111 `ollama` (a marker a user or an older
+/// launcher wrote). MUST MATCH `vco_lib.ollama_pull.LOCAL_MODELS_PAUSE_NAMES`.
+/// The `ollama` entry is the one-release fallback v0.2.112 deletes.
+const LOCAL_MODELS_PAUSE_NAMES: [&str; 2] = ["local_models", "ollama"];
+
+/// Paused under either name.
+fn local_models_paused() -> bool {
+    LOCAL_MODELS_PAUSE_NAMES.iter().any(|name| crate::infra_watchdog::is_service_paused(name))
 }
 
 fn ollama_health_command(python: &Path, root: &Path) -> Command {
@@ -637,7 +648,7 @@ fn spawn_ollama_health(api: &OllamaLifetimeApi) {
     if !ollama_health_should_run(
         marker.exists(),
         crate::infra_watchdog::watcher_enabled(&api.db),
-        crate::infra_watchdog::is_service_paused("ollama"),
+        local_models_paused(),
     ) {
         return;
     }
@@ -1117,6 +1128,24 @@ mod tests {
         assert!(!ollama_health_should_run(false, true, false), "no marker, no subprocess");
         assert!(!ollama_health_should_run(true, false, false), "user disabled auto-restart");
         assert!(!ollama_health_should_run(true, true, true), "shared pause marker");
+    }
+
+    /// v0.2.111 P7: the local model server is paused by a marker under its
+    /// service key (`local_models`) OR under the pre-v0.2.111 `ollama`.
+    #[test]
+    fn local_models_pause_reads_both_marker_names() {
+        use vct_launcher_core::services::watchdog_pause::{create_pause_marker, remove_pause_marker};
+        let _g = vct_launcher_core::test_env::state_dir_guard();
+        assert!(!local_models_paused(), "no marker, not paused");
+        create_pause_marker("local_models").unwrap();
+        assert!(local_models_paused(), "the new name pauses");
+        remove_pause_marker("local_models").unwrap();
+        assert!(!local_models_paused());
+        create_pause_marker("ollama").unwrap();
+        assert!(local_models_paused(), "the pre-v0.2.111 name still pauses (one release)");
+        remove_pause_marker("ollama").unwrap();
+        create_pause_marker("code_embed").unwrap();
+        assert!(!local_models_paused(), "another service's marker does not");
     }
 
     #[test]

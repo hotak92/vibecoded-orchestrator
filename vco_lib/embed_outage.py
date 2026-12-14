@@ -16,6 +16,8 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from vco_lib.local_model_server.endpoint import base_url as local_models_base_url
+
 #: The hub watchdog's give-up deferral (``infra_watchdog.rs`` GaveUpLedger).
 WATCHDOG_GAVE_UP_CID = "watchdog_gave_up"
 CODE_EMBED_CONTAINER = "vco_code_embed"
@@ -166,7 +168,7 @@ def code_backend_unavailable_message(model: str, code_embed_url: str,
         return (f"Code-embedding backend unavailable: OpenAI ({model}) did not answer. "
                 "Check the OpenAI key (Preferences → OpenAI API key) and the network; "
                 "the code graph is never queried with a different embedding model.")
-    where = ollama_url or os.environ.get("OLLAMA_URL", "the configured OLLAMA_URL")
+    where = ollama_url or local_models_base_url()
     return (f"Code-embedding backend unavailable: the local model server ({OLLAMA_CONTAINER}) "
             f"serving {model} cannot produce an embedding at {where}; "
             f"{watchdog_state(OLLAMA_CONTAINER)}. {ollama_remedy(model, state=state)} "
@@ -187,7 +189,7 @@ def text_backend_unavailable_message(model: str, ollama_url: Optional[str] = Non
         return (f"KG embedding backend unavailable: OpenAI ({model}) did not answer. "
                 "Check the OpenAI key and the network; the KG is never queried with a "
                 "different embedding model.")
-    where = ollama_url or os.environ.get("OLLAMA_URL", "the configured OLLAMA_URL")
+    where = ollama_url or local_models_base_url()
     return (f"KG embedding backend unavailable: the local model server ({OLLAMA_CONTAINER}) "
             f"serving {model} "
             f"cannot produce an embedding at {where}; {watchdog_state(OLLAMA_CONTAINER)}. "

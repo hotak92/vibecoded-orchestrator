@@ -359,7 +359,7 @@ mod tests {
             r.allowed_global_env_keys,
             vec![
                 "WEAVIATE_URL",
-                "OLLAMA_URL",
+                "LOCAL_MODELS_URL",
                 "GRPC_PORT",
                 "PYTHONPATH",
                 "CODE_EMBED_SERVICE_URL",

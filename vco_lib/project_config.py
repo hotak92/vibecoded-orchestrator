@@ -626,6 +626,11 @@ class ProjectConfig:
     #: empty string, which callers treat as "unset" (fall through to the
     #: projected ``CODE_EMBED_SERVICE_URL``).
     code_embed_url: str = ""
+    #: v0.2.111 P7: the local model server's URL under its runtime-neutral
+    #: name — the same row as ``ollama_url``, which stays in the body for
+    #: clients already on disk. Additive (``schema_version`` is unchanged): a
+    #: pre-v0.2.111 hub omits it and the parser back-fills ``ollama_url``.
+    local_models_url: str = ""
     #: v0.2.102 W5-A (M3) — what THIS project declared its own on the
     #: launcher's Identity tab (``project_infra_declarations``; see
     #: :mod:`vco_lib.infra_declarations`). Additive: a pre-v0.2.102 hub omits
@@ -1576,6 +1581,7 @@ def _from_hub_body(body: dict[str, Any]) -> ProjectConfig:
                 body.get("code_graph_bound") is True
             ),
             code_embed_url=str(body.get("code_embed_url") or ""),
+            local_models_url=str(body.get("local_models_url") or body["ollama_url"]),
             # v0.2.102 W5-A (M3) additive declaration lists.
             external_collections=_str_list(body.get("external_collections")),
             unmanaged_containers=_str_list(body.get("unmanaged_containers")),

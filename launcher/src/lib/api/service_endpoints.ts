@@ -564,6 +564,23 @@ export function rowsFromSnapshot(
   return rows;
 }
 
+/** The local model server when no snapshot (or no `local_models` entry) says
+ *  otherwise — MUST MATCH the Python/Rust compiled default (port 11435). */
+export const DEFAULT_LOCAL_MODELS_URL = 'http://localhost:11435';
+
+/**
+ * The ONE TS reader of the local model server's base URL (v0.2.111 P7): the
+ * `local_models` entry of a `services_status` snapshot (the Rust resolver's
+ * answer — the launcher.db row, else the compiled default), else
+ * {@link DEFAULT_LOCAL_MODELS_URL}. The launcher has no process env to read, so
+ * the env legs of the Python reader (`LOCAL_MODELS_URL`, then the pre-v0.2.111
+ * `OLLAMA_URL`) have no TS counterpart: the snapshot IS the row they project.
+ */
+export function localModelsUrl(snapshot: ServicesRuntimeSnapshot | null | undefined): string {
+  const url = snapshot?.services?.find((s) => s.name === 'local_models')?.url?.trim();
+  return url ? url.replace(/\/+$/, '') : DEFAULT_LOCAL_MODELS_URL;
+}
+
 /** The services a snapshot says wait for a choice. */
 export function pendingFromSnapshot(snapshot: ServicesRuntimeSnapshot | null): CoreServiceName[] {
   return CORE_SERVICES.filter((n) => snapshot?.services.find((s) => s.name === n)?.pending_choice === true);

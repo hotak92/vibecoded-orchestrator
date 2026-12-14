@@ -15,7 +15,7 @@
       "rows": {"weaviate": null, "local_models": null, "code_embed": null},
       "expect_weaviate_kg_env": {
         "WEAVIATE_URL": "http://localhost:8081",
-        "OLLAMA_URL": "http://localhost:11435",
+        "LOCAL_MODELS_URL":"http://localhost:11435",
         "GRPC_PORT": "50052",
         "CODE_EMBED_SERVICE_URL": "http://localhost:11440"
       }
@@ -29,7 +29,7 @@
       },
       "expect_weaviate_kg_env": {
         "WEAVIATE_URL": "http://127.0.0.1:18081",
-        "OLLAMA_URL": "http://127.0.0.1:21435",
+        "LOCAL_MODELS_URL":"http://127.0.0.1:21435",
         "GRPC_PORT": "50061",
         "CODE_EMBED_SERVICE_URL": "http://127.0.0.1:21440"
       }
@@ -43,7 +43,7 @@
       },
       "expect_weaviate_kg_env": {
         "WEAVIATE_URL": "https://weaviate.example.com",
-        "OLLAMA_URL": "http://gpu.lan:11434",
+        "LOCAL_MODELS_URL":"http://gpu.lan:11434",
         "GRPC_PORT": "443",
         "CODE_EMBED_SERVICE_URL": "http://localhost:11440"
       }
@@ -57,7 +57,7 @@
       },
       "expect_weaviate_kg_env": {
         "WEAVIATE_URL": "http://[::1]:8090",
-        "OLLAMA_URL": "http://localhost:11435",
+        "LOCAL_MODELS_URL":"http://localhost:11435",
         "GRPC_PORT": "50051",
         "CODE_EMBED_SERVICE_URL": "http://embed.lan"
       }

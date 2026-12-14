@@ -3,11 +3,12 @@
 #
 # How long the local model server keeps a model loaded after VCO last used it
 # (v0.2.106, owner ruling 2026-11-11: "the hub manages unloading"; on
-# llama.cpp's llama-server since v0.2.111).
+# llama.cpp's llama-server since v0.2.111). Named `ollama_model_lifetime.toml`
+# before v0.2.111 (P7).
 #
 # The hub (vct-hub) is the ONE owner of the idle time. It unloads a model
 # after the idle time the user picks in Preferences (stored in launcher.db,
-# `app_state[ollama.idle_unload]`; `default_idle` when unset, at most
+# `app_state[local_models.idle_unload]`; `default_idle` when unset, at most
 # `max_idle`; the value `never` unloads nothing) and never unloads a model on
 # the Keep loaded list (`app_state[local_models.keep_loaded]`). The server's
 # own timer is OFF — the router preset's `sleep-idle-seconds` is `-1`

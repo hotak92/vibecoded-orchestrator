@@ -384,7 +384,7 @@ def route_root_machine_env(
     ``install.py``'s ``_build_vco_settings_defaults`` and the managed-block
     merge that applies it (hooks included) stay as they are: this runs AFTER
     that write and moves only the machine keys whose value EQUALS what the
-    defaults put there (``expected_env()`` — ``WEAVIATE_URL``, ``OLLAMA_URL``,
+    defaults put there (``expected_env()`` — ``WEAVIATE_URL``, ``LOCAL_MODELS_URL``,
     ``CODE_EMBED_SERVICE_URL``, ``GRPC_PORT``), the evidence rule, so a value
     the user set stays. Nothing moves through a symlinked ``.claude/`` or
     ``settings.json``, or while git tracks the local file or cannot say (then a

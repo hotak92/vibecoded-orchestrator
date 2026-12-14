@@ -116,7 +116,7 @@ def test_adopted_ports_stay_gated_but_the_knob_is_projected(tmp_path):
     compose_env.write_service_keys(tmp_path, {"local_models": _adopted_ollama(_bind())},
                                     runtime="podman")
     got = _keys(tmp_path)
-    assert "OLLAMA_PORT" not in got
+    assert "LOCAL_MODELS_PORT" not in got
     assert got["VCT_OLLAMA_DATA_SOURCE"] == MODELS_BIND
 
 

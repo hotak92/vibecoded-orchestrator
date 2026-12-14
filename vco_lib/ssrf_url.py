@@ -37,7 +37,8 @@ from the ``service_endpoints`` rows), never from a hand-edited list:
 =========== ==========================================================
 Weaviate    :func:`vco_lib.weaviate_helpers.weaviate_url_default`
             (``WEAVIATE_URL`` → ``http://localhost:$WEAVIATE_PORT`` → 8081)
-Ollama      ``OLLAMA_URL``, else the compiled default port
+local       :func:`vco_lib.local_model_server.endpoint.base_url`
+models      (``LOCAL_MODELS_URL`` → ``OLLAMA_URL`` until v0.2.112 → 11435)
 code-embed  ``CODE_EMBED_SERVICE_URL``, else the compiled default port
 vct-hub     :func:`vco_lib.hub_ensure.resolve_hub_port`
             (``VCT_HUB_PORT`` → ``hub.port`` → 7700)
@@ -427,12 +428,13 @@ def _env(name: str) -> str:
 def service_urls() -> list[str]:
     """The URL of every service WebFetch may reach on this machine."""
     from vco_lib.hub_ensure import resolve_hub_port
+    from vco_lib.local_model_server.endpoint import base_url as local_models_url
     from vco_lib.service_endpoints import DEFAULT_PORTS
     from vco_lib.weaviate_helpers import weaviate_url_default
 
     urls = [
         weaviate_url_default(),
-        _env("OLLAMA_URL") or f"http://localhost:{DEFAULT_PORTS['local_models']}",
+        local_models_url(),
         _env("CODE_EMBED_SERVICE_URL") or f"http://localhost:{DEFAULT_PORTS['code_embed']}",
         f"http://localhost:{resolve_hub_port()}",
     ]

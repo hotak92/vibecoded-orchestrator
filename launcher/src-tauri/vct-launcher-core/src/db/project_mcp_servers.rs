@@ -704,7 +704,7 @@ mod tests {
         let cfg = serde_json::json!({
             "command": "/usr/bin/python3",
             "args": ["-m", "weaviate_mcp.server"],
-            "env": {"OLLAMA_URL": "http://localhost:11435"},
+            "env": {"LOCAL_MODELS_URL": "http://localhost:11435"},
         });
         let row = db
             .register_project_mcp_server(

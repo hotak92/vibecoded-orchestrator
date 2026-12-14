@@ -186,6 +186,7 @@ class _EnvIsolation:
     """
 
     _KEYS = (
+        "LOCAL_MODELS_URL",
         "OLLAMA_URL",
         "CODE_EMBED_SERVICE_URL",
         "CODE_EMBED_BACKEND",

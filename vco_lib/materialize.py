@@ -341,8 +341,8 @@ _KEYS: Tuple[Key, ...] = (
         _service_url("weaviate_url")),
     Key("WEAVIATE_GRPC_PORT", "Weaviate gRPC port from this machine's endpoint row",
         _service_url("weaviate_grpc_port")),
-    Key("OLLAMA_URL", "Ollama URL from this machine's endpoint row",
-        _service_url("ollama_url")),
+    Key("LOCAL_MODELS_URL", "Local model server URL from this machine's endpoint row",
+        _service_url("local_models_url")),
     Key("CODE_EMBED_URL", "Code-embedding service URL from this machine's endpoint row",
         _service_url("code_embed_url")),
     Key("HUB_PORT", "The vct-hub port at render time (`$VCT_HUB_PORT` → "

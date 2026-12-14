@@ -19,7 +19,8 @@
 //!   * the app_state `weaviate/ollama/code_embed.port_override` keys;
 //!   * `vct-config.toml`'s `weaviate_url`;
 //!   * `VCT_WEAVIATE_URL`, `VCT_OLLAMA_URL`, and the projected transport
-//!     (`WEAVIATE_URL`, `OLLAMA_URL`, `*_PORT`, `GRPC_PORT`, …).
+//!     (`WEAVIATE_URL`, `LOCAL_MODELS_URL` — `OLLAMA_URL` before v0.2.111 —,
+//!     `*_PORT`, `GRPC_PORT`, …).
 //!
 //! The hub and the launcher are machine-scoped processes that any project's
 //! hook can spawn with that project's projected env; reading any of those

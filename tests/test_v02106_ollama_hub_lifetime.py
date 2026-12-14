@@ -9,7 +9,7 @@ server is up.
 
 Pins, on the Python side:
 
-* the idle-time numbers of ``vco_lib/ollama_model_lifetime.toml`` (default
+* the idle-time numbers of ``vco_lib/local_model_lifetime.toml`` (default
   ``10m``, at most ``30m``), and that the Rust core embeds the SAME file;
 * no request body carries a keep_alive since P4 moved the chat client to
   llama.cpp — the ``/v1/embeddings`` body, the ``/v1/chat/completions`` body
@@ -40,7 +40,7 @@ from vco_lib.local_model_server import preset, registry
 from vco_lib.ollama_generate import generate_request_body
 
 REPO = Path(__file__).resolve().parent.parent
-TABLE = REPO / "vco_lib" / "ollama_model_lifetime.toml"
+TABLE = REPO / "vco_lib" / "local_model_lifetime.toml"
 RUST_CORE = REPO / "launcher" / "src-tauri" / "vct-launcher-core" / "src" / "services"
 RUST_LIFETIME = RUST_CORE / "ollama_lifetime.rs"
 RUST_KEEP_LOADED = RUST_CORE / "local_models_keep_loaded.rs"
@@ -72,9 +72,17 @@ def test_the_table_no_longer_declares_a_caller_keep_alive():
 
 def test_the_rust_core_embeds_the_same_table():
     src = RUST_LIFETIME.read_text(encoding="utf-8")
-    m = re.search(r'include_str!\("([^"]+ollama_model_lifetime\.toml)"\)', src)
-    assert m, "the Rust core must embed vco_lib/ollama_model_lifetime.toml"
+    m = re.search(r'include_str!\("([^"]+local_model_lifetime\.toml)"\)', src)
+    assert m, "the Rust core must embed vco_lib/local_model_lifetime.toml"
     assert (RUST_LIFETIME.parent / m.group(1)).resolve() == TABLE.resolve()
+
+
+def test_the_lifetime_table_carries_a_runtime_neutral_name():
+    """v0.2.111 P7 (§1.5): the committed table was ``ollama_model_lifetime.toml``;
+    no reader may name the old file any more."""
+    assert TABLE.name == "local_model_lifetime.toml"
+    assert "ollama_model_lifetime" not in RUST_LIFETIME.read_text(encoding="utf-8")
+    assert not (REPO / "vco_lib" / "ollama_model_lifetime.toml").exists()
 
 
 def test_the_idle_time_defaults_to_ten_minutes_and_caps_at_thirty():

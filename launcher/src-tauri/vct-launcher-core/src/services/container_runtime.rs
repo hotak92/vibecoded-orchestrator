@@ -91,12 +91,26 @@ fn ollama_port_placeholder() -> String {
 /// `service_endpoints`. A loopback row renders as the runtime host alias
 /// (`host.containers.internal`, which the `--add-host` below resolves to the
 /// host gateway); a non-loopback `adopted_external` row is the row's host as
-/// is. New manifests write `OLLAMA_URL: "{ollama_url}"` instead of hardcoding
-/// the alias + `{ollama_port}`.
+/// is. New manifests write `LOCAL_MODELS_URL: "{local_models_url}"` instead of
+/// hardcoding the alias + `{local_models_port}`.
 fn ollama_url_placeholder() -> String {
     crate::services::service_endpoints::machine_url_from_container_disk(
         crate::services::service_endpoints::CoreService::LocalModels,
     )
+}
+
+/// v0.2.111 P7: the local model server's placeholder pair, under the
+/// runtime-neutral tokens `{local_models_port}` / `{local_models_url}` AND the
+/// pre-v0.2.111 `{ollama_port}` / `{ollama_url}`, which module manifests
+/// already on disk (third-party ones included) use. Both pairs resolve to the
+/// same values.
+fn insert_local_models_placeholders(m: &mut HashMap<String, String>) {
+    let port = ollama_port_placeholder();
+    let url = ollama_url_placeholder();
+    m.insert("{local_models_port}".to_string(), port.clone());
+    m.insert("{local_models_url}".to_string(), url.clone());
+    m.insert("{ollama_port}".to_string(), port);
+    m.insert("{ollama_url}".to_string(), url);
 }
 
 /// Fixed host port the GLOBAL (machine-wide) RL reranker container listens
@@ -561,8 +575,7 @@ pub fn rl_placeholders_global(rl_port: u16) -> HashMap<String, String> {
     let mut m = HashMap::new();
     m.insert("{RL_SERVER_PORT}".to_string(), rl_port.to_string());
     m.insert("{project_slug}".to_string(), "global".to_string());
-    m.insert("{ollama_port}".to_string(), ollama_port_placeholder());
-    m.insert("{ollama_url}".to_string(), ollama_url_placeholder());
+    insert_local_models_placeholders(&mut m);
     m
 }
 
@@ -701,8 +714,7 @@ pub fn rl_placeholders(rl_port: u16, project_slug: &str) -> HashMap<String, Stri
     let mut m = HashMap::new();
     m.insert("{RL_SERVER_PORT}".to_string(), rl_port.to_string());
     m.insert("{project_slug}".to_string(), project_slug.to_string());
-    m.insert("{ollama_port}".to_string(), ollama_port_placeholder());
-    m.insert("{ollama_url}".to_string(), ollama_url_placeholder());
+    insert_local_models_placeholders(&mut m);
     m
 }
 
@@ -767,7 +779,7 @@ pub fn resolved_manifest_env_global(
 ///   1. Launcher-wide tokens (`{VCT_DATA}`, `{HOME}`, `{install_dir}`,
 ///      `{MODULE_ID}`, etc.) via `PlaceholderCtx::resolve`.
 ///   2. RL-specific tokens (`{RL_SERVER_PORT}`, `{project_slug}`,
-///      `{ollama_port}`) via the per-call map.
+///      `{local_models_port}` / `{ollama_port}` …) via the per-call map.
 pub fn resolve_value(
     raw: &str,
     ctx: &PlaceholderCtx,
@@ -1259,10 +1271,11 @@ pub fn build_podman_run_args_global_inheriting(
     // contract in the spawn site comment). `:host-gateway` is the
     // podman/docker-managed magic value that the runtime substitutes for
     // the actual host-gateway IP at container start, so we don't hard-code
-    // (or have to detect) a bridge IP here. Matches the existing Ollama
-    // wiring, which already hands containers
-    // `OLLAMA_URL=http://host.containers.internal:<port>` and relies on
-    // this same name resolving.
+    // (or have to detect) a bridge IP here. Matches the existing local model
+    // server wiring, which already hands containers
+    // `LOCAL_MODELS_URL=http://host.containers.internal:<port>` (and, in
+    // manifests written before v0.2.111, `OLLAMA_URL=…`) and relies on this
+    // same name resolving.
     //
     // Gated to container/service runtimes only — already guaranteed by the
     // `runtime.r#type` check at function entry (we returned Err otherwise),
@@ -4191,6 +4204,41 @@ mod tests {
         )
         .expect("build args");
         assert_eq!(ollama_env_flag(&args), "OLLAMA_URL=http://host.containers.internal:21435");
+    }
+
+    /// v0.2.111 P7: the runtime-neutral tokens resolve exactly as the kept
+    /// `{ollama_*}` pair does — a loopback row through the host alias, a remote
+    /// row at its own host — in the per-project and the global placeholder map.
+    #[test]
+    fn local_models_placeholder_tokens_resolve_like_the_kept_ollama_pair() {
+        let _g = crate::test_env::state_dir_guard();
+        seed_ollama_row(crate::db::service_endpoints::EndpointMode::VcoManaged, "127.0.0.1", 21435);
+        for m in [rl_placeholders(11533, "p"), rl_placeholders_global(GLOBAL_RL_PORT)] {
+            assert_eq!(m["{local_models_url}"], "http://host.containers.internal:21435");
+            assert_eq!(m["{local_models_url}"], m["{ollama_url}"]);
+            assert_eq!(m["{local_models_port}"], "21435");
+            assert_eq!(m["{local_models_port}"], m["{ollama_port}"]);
+        }
+        seed_ollama_row(
+            crate::db::service_endpoints::EndpointMode::AdoptedExternal,
+            "ollama.lan",
+            31434,
+        );
+        let mut manifest = make_manifest(true, true);
+        manifest
+            .runtime
+            .env_derived
+            .insert("LOCAL_MODELS_URL".to_string(), "{local_models_url}".to_string());
+        let project = make_project();
+        let ctx = PlaceholderCtx::new(&manifest.id);
+        let args = build_podman_run_args(
+            &manifest, &ctx, &project, 11533, "c", "img:tag", "podman", None,
+        )
+        .expect("build args");
+        assert!(
+            args.iter().any(|a| a == "LOCAL_MODELS_URL=http://ollama.lan:31434"),
+            "{args:?}"
+        );
     }
 
     /// v0.2.97 (lane V): the caller's resolved `env_from_settings` pairs

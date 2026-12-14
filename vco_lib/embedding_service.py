@@ -109,6 +109,8 @@ from vco_lib.embedding_selection import (
     TEXT_MODEL_QWEN3,
     model_id_for_active as _model_id_for_active_shared,
 )
+from vco_lib.local_model_server.endpoint import DEFAULT_URL as _LOCAL_MODELS_DEFAULT_URL
+from vco_lib.local_model_server.endpoint import base_url as local_models_base_url
 from vco_lib.local_model_server.llamacpp import HEALTH_PATH as _LOCAL_MODEL_HEALTH_PATH
 from vco_lib.paths import claude_metrics_dir
 from vco_lib.retry_after import (
@@ -436,6 +438,9 @@ class NoEmbeddingBackendError(RuntimeError):
 # Env vars whose values are safe to capture verbatim. Anything else
 # (notably OPENAI_API_KEY) gets redacted before serialisation.
 _SAFE_ENV_KEYS: tuple[str, ...] = (
+    "LOCAL_MODELS_URL",
+    # Captured while it is still the one-release read fallback (v0.2.112
+    # deletes the fallback, and this entry with it).
     "OLLAMA_URL",
     "CODE_EMBED_SERVICE_URL",
     "CODE_EMBED_BACKEND",
@@ -816,7 +821,9 @@ def _detect_project_root(explicit: Path | None = None) -> Path | None:
 # Default backend-URL constants. These mirror the values in install.py
 # and the MCP server — keeping them in one place avoids the historical
 # fragmentation that motivated this whole refactor.
-DEFAULT_OLLAMA_URL = "http://localhost:11435"
+#: Kept for callers that import it; the RESOLUTION of the local model server
+#: URL is :func:`vco_lib.local_model_server.endpoint.base_url`.
+DEFAULT_OLLAMA_URL = _LOCAL_MODELS_DEFAULT_URL
 #: Kept for callers that import it; the RESOLUTION of the code-embed base URL
 #: now lives in ``vco_lib.code_embed_image.service_base_url`` (see
 #: ``_shared_service_base_url`` below), which also honours ``CODE_EMBED_PORT``.
@@ -2327,7 +2334,10 @@ class EmbeddingService:
 
         Reads:
 
-          * ``OLLAMA_URL`` → defaults to ``http://localhost:11435``
+          * the local model server URL — ``LOCAL_MODELS_URL``, else the
+            pre-v0.2.111 ``OLLAMA_URL`` (until v0.2.112), else
+            ``http://localhost:11435``
+            (:func:`vco_lib.local_model_server.endpoint.base_url`)
           * ``CODE_EMBED_SERVICE_URL`` → defaults to ``http://localhost:11440``
           * ``EMBEDDING_MODEL`` → if unset, falls back to launcher.db
             ``app_state[embedding.active_profile]`` mapping, then
@@ -2369,7 +2379,7 @@ class EmbeddingService:
                 Claude-readable hint.
         """
         resolved_root = _detect_project_root(project_root)
-        ollama_url = os.environ.get("OLLAMA_URL", DEFAULT_OLLAMA_URL).strip() or DEFAULT_OLLAMA_URL
+        ollama_url = local_models_base_url()
         # ONE home for the three-step order (v0.2.92 R2): explicit →
         # CODE_EMBED_SERVICE_URL → http://localhost:<CODE_EMBED_PORT|11440>.
         # It was inlined here, at ``configured_code_models`` below, and in
@@ -4179,11 +4189,7 @@ class EmbeddingService:
         ``available_now=False`` so the GUI dropdown can show greyed-out
         options that explain WHY (e.g. "OpenAI: no API key configured").
         """
-        ollama_url = (
-            ollama_url
-            or os.environ.get("OLLAMA_URL", DEFAULT_OLLAMA_URL).strip()
-            or DEFAULT_OLLAMA_URL
-        )
+        ollama_url = ollama_url or local_models_base_url()
         if openai_api_key is None:
             # The ONE resolver (v0.2.98 retired the env-var read; v0.2.102
             # OD-4 made it project-scope-first through the secrets matrix) —
@@ -4216,11 +4222,7 @@ class EmbeddingService:
         Ollama (jina / qwen3 fallback), and OpenAI (forward-compat
         slot — same model id used for text + code today).
         """
-        ollama_url = (
-            ollama_url
-            or os.environ.get("OLLAMA_URL", DEFAULT_OLLAMA_URL).strip()
-            or DEFAULT_OLLAMA_URL
-        )
+        ollama_url = ollama_url or local_models_base_url()
         # Same ONE home as ``for_project`` above (v0.2.92 R2).
         code_embed_url = _shared_service_base_url(code_embed_url)
         if openai_api_key is None:

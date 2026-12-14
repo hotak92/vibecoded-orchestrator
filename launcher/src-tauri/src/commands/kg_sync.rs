@@ -25,7 +25,7 @@
 //!      files in docs/` for totals, and `🔄 Syncing node:` / `🔄 Syncing
 //!      doc:` for the per-file progress counter that drives the GUI pill.
 //!   4. Env vars (KG_COLLECTION / DEVELOPMENT_COLLECTION / WEAVIATE_URL /
-//!      OLLAMA_URL / KG_BASE_DIR / PROJECT_NAME / ACTIVE_EMBEDDING /
+//!      LOCAL_MODELS_URL / KG_BASE_DIR / PROJECT_NAME / ACTIVE_EMBEDDING /
 //!      SHARED_KG_COLLECTION) are passed via `Command::env(...)` from a
 //!      `ProjectEnvSettings::populate(...)` snapshot — the kg-sync wrapper
 //!      only activates the venv, it does not source `.claude/env`, so the
@@ -1005,7 +1005,7 @@ fn build_kg_sync_env(
             std::ffi::OsString::from(&env_settings.weaviate_url),
         ),
         (
-            "OLLAMA_URL",
+            "LOCAL_MODELS_URL",
             std::ffi::OsString::from(&env_settings.ollama_url),
         ),
         (

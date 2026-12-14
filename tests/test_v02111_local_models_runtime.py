@@ -154,7 +154,7 @@ def test_the_service_runs_the_pinned_router_with_the_preset_and_a_read_only_stor
     cmd = svc["command"]
     assert cmd[cmd.index("--models-preset") + 1] == ps.PRESET_CONTAINER_PATH
     assert cmd[cmd.index("--port") + 1] == str(ps.CONTAINER_PORT)
-    assert svc["ports"] == [f"${{OLLAMA_PORT:-11435}}:{ps.CONTAINER_PORT}"]
+    assert svc["ports"] == [f"${{LOCAL_MODELS_PORT:-11435}}:{ps.CONTAINER_PORT}"]
     assert f"${{VCT_OLLAMA_DATA_SOURCE:-ollama_data}}:{ps.OLLAMA_STORE_MOUNT}:ro" in svc["volumes"]
     assert f"./local-models.ini:{ps.PRESET_CONTAINER_PATH}:ro" in svc["volumes"]
     assert not any(str(k).startswith("OLLAMA_") for k in (svc.get("environment") or {}))

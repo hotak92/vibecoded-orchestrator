@@ -28,7 +28,7 @@ Usage:
 Environment:
     WEAVIATE_URL            http://localhost:8081
     GRPC_PORT               50052
-    OLLAMA_URL              http://localhost:11435
+    LOCAL_MODELS_URL        http://localhost:11435
     EMBEDDING_MODEL         qwen3-embedding:0.6b
     CODE_EMBED_SERVICE_URL  http://localhost:11440
 """
@@ -69,7 +69,11 @@ logger = logging.getLogger("migrate_embeddings")
 
 WEAVIATE_URL = weaviate_url_default()
 GRPC_PORT = int(os.getenv("GRPC_PORT", "50052"))
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11435")
+# The ONE reader: LOCAL_MODELS_URL, else the pre-v0.2.111 OLLAMA_URL (until
+# v0.2.112), else localhost:11435.
+from vco_lib.local_model_server.endpoint import base_url as _local_models_base_url  # noqa: E402
+
+OLLAMA_URL = _local_models_base_url()
 # v0.2.97 (lane Y): through the ONE client resolver — explicit →
 # CODE_EMBED_SERVICE_URL → CODE_EMBED_URL (client alias) →
 # http://localhost:<CODE_EMBED_PORT|11440> (vco_lib.code_embed_image).

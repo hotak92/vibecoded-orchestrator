@@ -158,7 +158,7 @@ def test_template_keys_includes_identity_and_services() -> None:
         "SHARED_KG_COLLECTION",
         "SHARED_KG_WRITE_DISABLED",
         "WEAVIATE_URL",
-        "OLLAMA_URL",
+        "LOCAL_MODELS_URL",
         "ACTIVE_EMBEDDING",
     }
     missing = must_include - keys
@@ -205,7 +205,7 @@ def test_from_db_happy_returns_subset(tmp_path: Path) -> None:
     assert keys["SHARED_KG_OPT_OUT"] == "false"
     assert keys["ACTIVE_EMBEDDING"] == "qwen3"
     assert keys["WEAVIATE_URL"] == "http://localhost:8081"
-    assert keys["OLLAMA_URL"] == "http://localhost:11435"
+    assert keys["LOCAL_MODELS_URL"] == "http://localhost:11435"
 
 
 def test_from_db_excludes_access_lists_even_when_resolver_populates_them(
@@ -302,7 +302,7 @@ def _keys() -> dict[str, str]:
         "KG_COLLECTION": "TestKG",
         "DEVELOPMENT_COLLECTION": "TestDev",
         "WEAVIATE_URL": "http://localhost:8081",
-        "OLLAMA_URL": "http://localhost:11435",
+        "LOCAL_MODELS_URL": "http://localhost:11435",
     }
 
 
@@ -508,8 +508,8 @@ def _acme_keys() -> dict[str, str]:
         "ACTIVE_EMBEDDING": "arctic",
         "WEAVIATE_URL": "http://localhost:8081",
         "WEAVIATE_PORT": "8081",
-        "OLLAMA_URL": "http://localhost:11435",
-        "OLLAMA_PORT": "11435",
+        "LOCAL_MODELS_URL": "http://localhost:11435",
+        "LOCAL_MODELS_PORT": "11435",
         "CODE_EMBED_URL": "http://localhost:11440",
         "CODE_EMBED_PORT": "11440",
     }
@@ -547,6 +547,28 @@ def test_legacy_append_block_migrates_to_one_set(tmp_path: Path) -> None:
     assert "# CODE_EMBED_URL=\n" not in text
     assert report["migrated"] == ["CODE_EMBED_URL", "KG_COLLECTION", "PROJECT_NAME"]
     assert report["user_set"] == ["WEAVIATE_URL"]
+
+
+def test_legacy_old_name_lines_are_retired_under_their_new_name(tmp_path: Path) -> None:
+    """v0.2.111: the transport keys were renamed (OLLAMA_URL -> LOCAL_MODELS_URL).
+    A legacy section still carries the OLD names: its lines go with the section
+    (before, they survived it and the section header with them), and a DIFFERENT
+    value an active old-name line held stays discoverable under the NEW name as
+    `<KEY>_old` outside the block — the ruling every other folded key follows
+    (review R5 F35)."""
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        _RUST_TEMPLATE.replace("# OLLAMA_URL=http://localhost:11435", "OLLAMA_URL=http://127.0.0.1:21435")
+        .replace("# OLLAMA_PORT=11435\n", "")
+    )
+
+    apply_env_template(_acme_keys(), project_folder=tmp_path)
+    text = env_path.read_text()
+
+    assert "# === Service URLs" not in text
+    assert "OLLAMA_" not in text
+    assert _assignments(text, "LOCAL_MODELS_URL") == ["http://localhost:11435"]
+    assert _assignments(text, "LOCAL_MODELS_URL_old") == ["http://127.0.0.1:21435"]
 
 
 def test_legacy_rust_template_sections_migrate(tmp_path: Path) -> None:

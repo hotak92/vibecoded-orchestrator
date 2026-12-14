@@ -18794,7 +18794,7 @@ def _register_mcps(
         cmd = [str(bin_path), "--register-default-mcps", str(install_root)]
         env = os.environ.copy()
         env["WEAVIATE_PORT"] = str(weaviate_port)
-        env["OLLAMA_PORT"] = str(ollama_port)
+        env["LOCAL_MODELS_PORT"] = str(ollama_port)
         env["WEAVIATE_GRPC_PORT"] = str(grpc_port)
         env["CODE_EMBED_PORT"] = str(code_embed_port)
         try:
@@ -20519,7 +20519,7 @@ def _build_vco_settings_defaults(embed_config: dict) -> dict:
 
     env_block: dict[str, str] = {
         "WEAVIATE_URL": urls["weaviate_url"],
-        "OLLAMA_URL": urls["ollama_url"],
+        "LOCAL_MODELS_URL": urls["local_models_url"],
         # B8 (2026-05-01): .claude/settings.json surface uses GRPC_PORT (legacy
         # alias). Canonical key is WEAVIATE_GRPC_PORT (written to .env at line
         # ~5178). weaviate_mcp/server.py reads both, prefers WEAVIATE_GRPC_PORT.
