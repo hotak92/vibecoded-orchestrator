@@ -54,7 +54,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Sequence
 
-from vco_lib.atomic import atomic_replace_staged
+from vco_lib.atomic import atomic_replace_staged, registered_temp, sweep_stale_tmp
 from vco_lib.hashing import sha256_file
 from vco_lib.local_model_server.provision_plan import (
     ACTION_DOWNLOAD,
@@ -80,11 +80,13 @@ __all__ = [
     "DEFAULT_OLLAMA_STORE",
     "HF_BASE_URL",
     "HF_REVISION",
+    "OLLAMA_MODELS_ENV",
     "OUTCOMES",
     "PlanStep",
     "ProvisionError",
     "Result",
     "Source",
+    "default_ollama_store",
     "hf_url",
     "inspect_target",
     "main",
@@ -102,7 +104,10 @@ HF_REVISION = "main"
 #: The Ollama models directory upstream Ollama uses when nothing else is
 #: configured — the directory that holds ``manifests/`` and ``blobs/``
 #: (Ollama's ``OLLAMA_MODELS``), which is what ``--ollama-store`` expects.
+#: Unexpanded on purpose: :func:`default_ollama_store` is what a run uses.
 DEFAULT_OLLAMA_STORE = Path("~/.ollama/models")
+#: Ollama's own override of its models directory; when set it wins.
+OLLAMA_MODELS_ENV = "OLLAMA_MODELS"
 
 STATUS_PRESENT = "already_present"
 STATUS_REUSED = "reused_ollama_blob"
@@ -172,6 +177,14 @@ class Result:
         }
 
 
+def default_ollama_store() -> Path:
+    """The Ollama store a run reads when ``--ollama-store`` is not given:
+    ``$OLLAMA_MODELS`` when set (as Ollama itself does), else
+    :data:`DEFAULT_OLLAMA_STORE` — ``~`` expanded in both."""
+    configured = os.environ.get(OLLAMA_MODELS_ENV, "").strip()
+    return Path(configured or DEFAULT_OLLAMA_STORE).expanduser()
+
+
 def hf_url(source: Source, base_url: str = HF_BASE_URL) -> str:
     """The download URL of an ``hf`` source (the ``resolve`` endpoint of the
     pinned ``repo/file`` on :data:`HF_REVISION`)."""
@@ -235,8 +248,19 @@ def _stage(step: PlanStep, tmp: Path, hf_base_url: str) -> tuple[str, str]:
         if exc.errno not in _LINK_FALLBACK:
             raise
         refused = exc.strerror or str(exc)
-    shutil.copyfile(blob, tmp)
+    _copy_exclusive(blob, tmp)
     return STATUS_COPIED, f"copy of {blob} (the filesystem refused the hardlink: {refused})"
+
+
+def _copy_exclusive(src: Path, dst: Path) -> None:
+    """Copy ``src`` into a NEW file at ``dst``. The name was freed for the
+    link attempt, so something may have been planted there since: O_EXCL
+    (and O_NOFOLLOW where it exists) refuses any existing name, a symlink
+    included, instead of writing through it (``FileExistsError``)."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(dst, flags, 0o600)
+    with os.fdopen(fd, "wb") as out, src.open("rb") as source:
+        shutil.copyfileobj(source, out, _CHUNK)
 
 
 def _discard(tmp: Path) -> None:
@@ -249,6 +273,8 @@ def _discard(tmp: Path) -> None:
 #: Every way obtaining the bytes can fail: the filesystem (``OSError``, which
 #: covers urllib's ``URLError``), a body that stopped short, a hub error status.
 _OBTAIN_ERRORS = (OSError, http.client.HTTPException, _FetchError)
+#: Suffix of the staged temp ``.<file>.<8 chars>.part`` beside the target.
+_PART_SUFFIX = ".part"
 
 
 def _cannot_obtain(step: PlanStep, exc: BaseException) -> ProvisionError:
@@ -262,27 +288,39 @@ def _place(step: PlanStep, hf_base_url: str) -> tuple[str, str]:
     """Obtain the bytes under a temporary name in the target's directory,
     verify them, and only then rename the file into place."""
     target = step.target
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".part")
-    os.close(fd)
+    prefix = f".{target.name}."
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # A run killed mid-download (SIGKILL, power loss) leaves its
+        # multi-gigabyte .part behind: the next run for this target reclaims
+        # it through the ONE sweep home (exact shape, regular files only,
+        # older than its stale age — never a live run's temp).
+        sweep_stale_tmp(target, tmp_prefix=prefix, suffix=_PART_SUFFIX)
+        fd, name = tempfile.mkstemp(dir=target.parent, prefix=prefix, suffix=_PART_SUFFIX)
+        os.close(fd)
+    except OSError as exc:
+        raise _cannot_obtain(step, exc) from exc
     tmp = Path(name)
     try:
-        try:
-            status, detail = _stage(step, tmp, hf_base_url)
-        except _OBTAIN_ERRORS as exc:
-            raise _cannot_obtain(step, exc) from exc
-        verify_file(tmp, model_id=step.model_id, sha256=step.sha256, size_bytes=step.size_bytes)
-        try:
-            # The rename goes through the ONE atomic home (vco_lib.atomic):
-            # fsync, replace, mode after the rename. mkstemp makes a private
-            # file; a downloaded or copied model file is readable like any
-            # downloaded file. A LINKED one keeps the blob's mode: chmod
-            # would change the Ollama store's file, so it gets mode=None.
-            atomic_replace_staged(
-                tmp, target, mode=None if status == STATUS_REUSED else 0o644,
-            )
-        except OSError as exc:
-            raise _cannot_obtain(step, exc) from exc
+        # Registered for its whole life, not only during the rename: the
+        # atexit net covers a download interrupted at any point.
+        with registered_temp(tmp):
+            try:
+                status, detail = _stage(step, tmp, hf_base_url)
+            except _OBTAIN_ERRORS as exc:
+                raise _cannot_obtain(step, exc) from exc
+            verify_file(tmp, model_id=step.model_id, sha256=step.sha256, size_bytes=step.size_bytes)
+            try:
+                # The rename goes through the ONE atomic home (vco_lib.atomic):
+                # fsync, replace, mode after the rename. mkstemp makes a private
+                # file; a downloaded or copied model file is readable like any
+                # downloaded file. A LINKED one keeps the blob's mode: chmod
+                # would change the Ollama store's file, so it gets mode=None.
+                atomic_replace_staged(
+                    tmp, target, mode=None if status == STATUS_REUSED else 0o644,
+                )
+            except OSError as exc:
+                raise _cannot_obtain(step, exc) from exc
     finally:
         _discard(tmp)
     if step.replaces:
@@ -309,6 +347,10 @@ def _act(step: PlanStep, hf_base_url: str) -> Result:
         status, detail = _place(step, hf_base_url)
     except ProvisionError as exc:
         return Result(step.model_id, STATUS_FAILED, str(step.target), str(exc))
+    except OSError as exc:
+        # _place converts what it expects; any other filesystem error is
+        # still THIS row's failure, never an exception that hides the rest.
+        return Result(step.model_id, STATUS_FAILED, str(step.target), str(_cannot_obtain(step, exc)))
     return Result(step.model_id, status, str(step.target), detail)
 
 
@@ -367,8 +409,9 @@ def _parser() -> argparse.ArgumentParser:
     what.add_argument("--role", choices=("embed", "chat"), help="every model of that role")
     what.add_argument("--all", action="store_true", help="every model of the registry")
     parser.add_argument("--dest", type=Path, required=True, help="the model directory (created when absent)")
-    parser.add_argument("--ollama-store", type=Path, default=DEFAULT_OLLAMA_STORE,
-                        help="the directory holding Ollama's manifests/ and blobs/ (default: %(default)s)")
+    parser.add_argument("--ollama-store", type=Path, default=None,
+                        help="the directory holding Ollama's manifests/ and blobs/ "
+                             f"(default: ${OLLAMA_MODELS_ENV} when set, else {DEFAULT_OLLAMA_STORE})")
     parser.add_argument("--dry-run", action="store_true",
                         help="print what would be done; write nothing, download nothing")
     parser.add_argument("--replace", action="store_true",
@@ -413,7 +456,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     results = provision(
         specs,
         dest=args.dest,
-        ollama_store=args.ollama_store,
+        ollama_store=default_ollama_store() if args.ollama_store is None else args.ollama_store.expanduser(),
         replace=args.replace,
         dry_run=args.dry_run,
     )

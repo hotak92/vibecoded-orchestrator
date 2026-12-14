@@ -222,6 +222,12 @@ vco_hook_lib_role() {
             printf '%s' "deciding which touched paths are code, so nothing is being queued for the end-of-turn code-graph drain and the code graph has stopped tracking this project" ;;
         inject-budget)
             printf '%s' "the injection wrappers' kill-switch fast path and per-turn budget probe, so VCO_INJECT_PROFILE=off no longer short-circuits before the spawn and every injection surface pays a full router run even while the user switched injection off" ;;
+        session-id)
+            printf '%s' "parsing and sanitising the hook payload's session id, so the per-session state a compaction should reset (dedup, reads, diff baselines) is left as it was" ;;
+        json-escape)
+            printf '%s' "escaping the JSON rows hooks write by hand, so those rows (the compaction log among them) are skipped" ;;
+        metrics-dir)
+            printf '%s' "resolving VCO's metrics directory, so the metrics rows that live there (the compaction log among them) are skipped" ;;
         *)
             printf '%s' "part of this project's shipped hook library, and the hook that needs it has stopped doing its job" ;;
     esac

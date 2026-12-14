@@ -48,6 +48,7 @@ the hub owns unloading (the server's own idle timer is off).
 
 from __future__ import annotations
 
+import http.client
 import json
 import socket
 import sys
@@ -207,8 +208,9 @@ def generate(
     Raises the provider layer's structured errors: a non-2xx answer is
     :class:`.provider.LocalModelHTTPError` (404 included, so the summary ladder
     can report ``local_client_unsupported``), no HTTP answer is
-    :class:`.provider.LocalModelUnreachable`, and a reasoning-only reply is
-    :class:`.provider.ReasoningOnlyResponseError`.
+    :class:`.provider.LocalModelUnreachable`, a reasoning-only reply is
+    :class:`.provider.ReasoningOnlyResponseError`, and a 200 whose body is
+    cut short or is not JSON is :class:`.provider.MalformedResponseError`.
     """
     body = chat_request_body(
         model, prompt=prompt, system=system, options=options,
@@ -222,7 +224,7 @@ def generate(
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+            raw = resp.read()
     except urllib.error.HTTPError as exc:
         try:
             text = exc.read().decode("utf-8", "replace")
@@ -238,5 +240,19 @@ def generate(
         raise LocalModelUnreachable(
             f"llama-server {CHAT_PATH} network error: {exc}",
             timed_out=isinstance(exc, (socket.timeout, TimeoutError)),
+        ) from exc
+    except http.client.HTTPException as exc:
+        # After the OSError clause on purpose: RemoteDisconnected (no answer
+        # at all) is an OSError too and stays "unreachable". What is left is
+        # an answer that broke off — IncompleteRead, a 200 short of its
+        # Content-Length.
+        raise MalformedResponseError(
+            f"llama-server {CHAT_PATH} returned an incomplete body for model {model}: {exc!r:.200}"
+        ) from exc
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except ValueError as exc:  # UnicodeDecodeError is a ValueError too
+        raise MalformedResponseError(
+            f"llama-server {CHAT_PATH} returned a 200 that is not JSON for model {model}: {raw[:200]!r}"
         ) from exc
     return parse_chat_response(payload, model=model)

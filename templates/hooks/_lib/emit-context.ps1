@@ -159,6 +159,15 @@ function Get-VcoHookLibRole {
         "inject-budget" {
             return "the injection wrappers' kill-switch fast path and per-turn budget probe, so VCO_INJECT_PROFILE=off no longer short-circuits before the spawn and every injection surface pays a full router run even while the user switched injection off"
         }
+        "session-id" {
+            return "parsing and sanitising the hook payload's session id, so the per-session state a compaction should reset (dedup, reads, diff baselines) is left as it was"
+        }
+        "json-escape" {
+            return "escaping the JSON rows hooks write by hand, so those rows (the compaction log among them) are skipped"
+        }
+        "metrics-dir" {
+            return "resolving VCO's metrics directory, so the metrics rows that live there (the compaction log among them) are skipped"
+        }
         default {
             return "part of this project's shipped hook library, and the hook that needs it has stopped doing its job"
         }

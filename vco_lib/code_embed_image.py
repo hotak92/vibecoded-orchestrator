@@ -526,8 +526,9 @@ def plan_body_template_recreate(
 
     ``infrastructure/.env`` is otherwise rewritten only inside the compose
     tail, which install skips when nothing needs starting — so a host-side
-    template change (``MODEL_TOKEN_LIMITS``, the keep_alive default) would
-    never reach a running container whose image digest did not move. When
+    template change (the model table's served name; the body carries no
+    ``keep_alive`` since v0.2.111 — the hub owns idle unload) would never
+    reach a running container whose image digest did not move. When
     :func:`vco_lib.compose_env.code_embed_body_template_drifted` says the
     on-disk template differs, ``write_env(embed_config)`` (install's one
     ``.env`` writer) rewrites it, and the service is named for recreate
@@ -551,7 +552,7 @@ def plan_body_template_recreate(
         return ()
     print("  [recreate] code_embed: CODE_EMBED_OLLAMA_BODY in infrastructure/.env "
           "differed from this checkout's template — rewritten; recreating the "
-          "container so it embeds with the same num_ctx/keep_alive as the host.")
+          "container so it embeds with the same request body as the host.")
     if log_event is not None:
         log_event("5/10", "recreate", "code_embed body-template drift → force-recreate")
     return (COMPOSE_SERVICE,)

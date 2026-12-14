@@ -247,6 +247,9 @@ def split_bar_reasons(name: str, rep: dict[str, Any], *,
     elif "gain_e" not in nd:
         reasons.append(f"{name}: the report has no NDCG@{k} gain evidence (made before the "
                        "2026-12-13 rule); evaluate again")
+    elif nd["gain_e"] is None:
+        reasons.append(f"{name}: the NDCG@{k} gain evidence is withheld — the exposure "
+                       "table was built from the evaluated queries themselves (transductive)")
     elif nd.get("gain_e_bar") != min_rel_gain:
         reasons.append(f"{name}: the NDCG@{k} gain evidence was computed for a bar of "
                        f"{nd.get('gain_e_bar')!r}, not {min_rel_gain:g}; evaluate again")
@@ -266,6 +269,10 @@ def split_bar_reasons(name: str, rep: dict[str, Any], *,
     elif "noninferiority_e" not in mrr:
         reasons.append(f"{name}: the report has no cited-node MRR non-inferiority evidence "
                        "(made before the 2026-12-13 rule); evaluate again")
+    elif mrr["noninferiority_e"] is None:
+        reasons.append(f"{name}: the cited-node MRR non-inferiority evidence is withheld — "
+                       "the exposure table was built from the evaluated queries themselves "
+                       "(transductive)")
     elif not mrr["noninferiority_e"] >= 1.0 / GATE_ERROR_BUDGET:
         reasons.append(f"{name}: the evidence that the cited-node MRR@{k} is not below "
                        f"cosine's by more than {MRR_NONINFERIORITY_MARGIN:g} is "

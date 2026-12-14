@@ -741,7 +741,7 @@ def test_offline_exposure_table_excludes_the_evaluated_queries(tmp_path):
     """
     data = st.load_training_data([_served_export(tmp_path)], "qwen3", device="cpu")
     project_zero = np.flatnonzero(data.q_project == 0)
-    qids = project_zero[:20]  # ten served + ten plain; other plain rows remain
+    qids = project_zero[-20:]  # ten served + ten plain; earlier plain rows remain
     # Give the evaluated plain rows a different exposure pattern: including
     # them would estimate a non-floor propensity for cosine rank 4.
     all_cos = st.cosine_scores(data, np.arange(len(data.np_target)))
@@ -768,6 +768,66 @@ def test_offline_exposure_table_excludes_the_evaluated_queries(tmp_path):
     rep = st._evaluate_qids(data, net, qids, n_boot=20)
     assert rep["n_served_queries"] == served.sum()
     assert rep["exposure_table"] == modes
+    assert rep["overall"]["ndcg"]["gain_e"] is not None
+
+
+def _reshow_rank4(data, rows, all_cos) -> None:
+    """Make the plain queries ``rows`` show cosine ranks 0, 1 and 4 — an
+    exposure that, if counted, lifts rank 4 off the propensity floor."""
+    for plain in rows:
+        lo, n = int(data.q_first[plain]), int(data.q_count[plain])
+        data.np_shown[lo:lo + n] = False
+        order = np.argsort(-all_cos[lo:lo + n], kind="stable")
+        data.np_shown[lo + order[[0, 1, 4]]] = True
+
+
+def test_offline_exposure_table_uses_only_strictly_earlier_plain_queries(tmp_path):
+    """Final review R1: "prior evidence" means EARLIER, not merely outside
+    the evaluated set. Changing the exposure of plain queries LATER than the
+    evaluated ones leaves every weight as it was; changing the earlier ones
+    does not."""
+    data = st.load_training_data([_served_export(tmp_path)], "qwen3", device="cpu")
+    project_zero = np.flatnonzero(data.q_project == 0)
+    qids = project_zero[20:40]  # plain rows exist before AND after
+    first_ts = data.q_ts[qids].min()
+    plain_zero = project_zero[data.q_rl_used[project_zero] != 1]
+    later = plain_zero[data.q_ts[plain_zero] > data.q_ts[qids].max()]
+    earlier = plain_zero[data.q_ts[plain_zero] < first_ts]
+    assert later.size and earlier.size
+    all_cos = st.cosine_scores(data, np.arange(len(data.np_target)))
+    sidx, first, count = st._split_arrays(data, qids)
+    cos = st.cosine_scores(data, sidx)
+
+    w0, _served, modes = st.exposure_weights(data, qids, sidx, first, count, cos)
+    assert w0 is not None and modes == {"pa": "held_out"}
+
+    _reshow_rank4(data, later, all_cos)
+    w_later, _s, _m = st.exposure_weights(data, qids, sidx, first, count, cos)
+    assert w_later is not None
+    np.testing.assert_array_equal(w_later, w0)  # a later query is not evidence
+
+    _reshow_rank4(data, earlier, all_cos)
+    w_earlier, _s, _m = st.exposure_weights(data, qids, sidx, first, count, cos)
+    assert w_earlier is not None and not np.allclose(w_earlier, w0)
+
+
+def test_a_transductive_table_withholds_the_e_values(tmp_path):
+    """Final review R1: the earliest queries have no earlier plain evidence;
+    the table falls back to all plain queries (the scored ones included), so
+    the report keeps its point estimates but carries NO e-value — and the
+    bar names why instead of reading a number it cannot trust."""
+    data = st.load_training_data([_served_export(tmp_path)], "qwen3", device="cpu")
+    qids = np.flatnonzero(data.q_project == 0)[:20]
+    net = st.new_net(DIM, data.device, 0)
+    rep = st._evaluate_qids(data, net, qids, n_boot=20)
+    assert rep["exposure_table"] == {"pa": "transductive"}
+    assert rep["overall"]["ndcg"]["gain_e"] is None
+    assert rep["overall"]["mrr"]["noninferiority_e"] is None
+    assert rep["overall"]["ndcg"]["rel_gain"] is not None
+    # Even a point estimate far above the bar does not pass on withheld evidence.
+    rep["overall"]["ndcg"]["rel_gain"] = 1.0
+    reasons = ev.split_bar_reasons("time_holdout", rep)
+    assert any("NDCG" in r and "transductive" in r for r in reasons), reasons
 
 
 def test_an_export_without_rl_used_is_all_plain(shard):

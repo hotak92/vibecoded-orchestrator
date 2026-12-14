@@ -101,6 +101,10 @@ pub struct McpScanRules {
     /// [env].non_secret_value_patterns — whole-value regexes for values that
     /// are not a secret under a secret-shaped key (paths, numbers, flags).
     pub non_secret_value_patterns: Vec<String>,
+    /// [env].base64_secret_value_shape — whole-value regexes a value must ALL
+    /// match to be a base64-shaped secret: the veto over
+    /// `non_secret_value_patterns` (a slash-first key is not a path).
+    pub base64_secret_value_shape: Vec<String>,
     /// [entries].default_names — order-significant (builder emit order).
     pub default_mcp_entry_names: Vec<String>,
     /// [bundled].all_names — every orchestrator-shipped MCP name (superset of
@@ -177,6 +181,10 @@ struct RawEnv {
     // `embedded_rules_load_expected_values`.
     #[serde(default)]
     non_secret_value_patterns: Vec<String>,
+    // Optional at the wire level for the same reason; an empty list vetoes
+    // nothing.
+    #[serde(default)]
+    base64_secret_value_shape: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -210,6 +218,7 @@ pub fn parse_str(toml_text: &str) -> Result<McpScanRules, McpScanRulesError> {
         allowed_global_env_keys: raw.env.allowed_global_keys,
         secret_shaped_needles: raw.env.secret_shaped_needles,
         non_secret_value_patterns: raw.env.non_secret_value_patterns,
+        base64_secret_value_shape: raw.env.base64_secret_value_shape,
         default_mcp_entry_names: raw.entries.default_names,
         bundled_mcp_names: raw.bundled.all_names,
         bundled_mcp_default_disabled: raw.bundled.default_disabled,
@@ -268,14 +277,40 @@ static NON_SECRET_VALUE_RES: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {
         .collect()
 });
 
+/// Whole-value regexes a value must ALL match to be a base64-shaped secret
+/// (`[env].base64_secret_value_shape`, the veto over
+/// [`non_secret_value_patterns`]).
+pub fn base64_secret_value_shape() -> &'static [String] {
+    &RULES.base64_secret_value_shape
+}
+
+/// The compiled [`base64_secret_value_shape`], anchored like
+/// [`NON_SECRET_VALUE_RES`].
+static BASE64_SHAPE_RES: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {
+    base64_secret_value_shape()
+        .iter()
+        .map(|p| {
+            regex::Regex::new(&format!("^(?:{p})$")).unwrap_or_else(|e| {
+                panic!("mcp_scan_rules.toml base64_secret_value_shape entry {p:?}: {e}")
+            })
+        })
+        .collect()
+});
+
 /// True iff `value` is not a secret VALUE even under a secret-shaped key: a
-/// path, a plain number or a boolean flag. Same table entry and semantics as
-/// the ONE Python predicate `vco_lib.secrets_audit.is_non_secret_value`
-/// (surrounding whitespace trimmed, whole-value match); the shared
+/// path, a plain number or a boolean flag — and NOT of the base64-secret
+/// shape (which vetoes a slash-first key that would otherwise read as a
+/// path). Same table entries and semantics as the ONE Python predicate
+/// `vco_lib.secrets_audit.is_non_secret_value` (surrounding whitespace
+/// trimmed, whole-value match); the shared
 /// `tests/fixtures/env_secrets_parity.json` runs both. Callers pass a parsed,
 /// unquoted value.
 pub fn is_non_secret_value(value: &str) -> bool {
     let val = value.trim();
+    let shape = &*BASE64_SHAPE_RES;
+    if !shape.is_empty() && shape.iter().all(|rx| rx.is_match(val)) {
+        return false;
+    }
     NON_SECRET_VALUE_RES.iter().any(|rx| rx.is_match(val))
 }
 
@@ -354,6 +389,13 @@ mod tests {
             "~",
             "/etc/app/config.yml",
             "/var/lib/app/data",
+            // S1: a one-segment path is a path again; so are long real paths
+            // that lack a character class or carry a non-base64 character.
+            "/data",
+            "/certs",
+            "/Users/Name/Library/Keychains",
+            "/run/secrets/db_password",
+            "/srv/ssl/certs/Server2024.pem",
             "C:\\Users\\u\\.aws\\credentials",
             "D:/creds.json",
             "\\\\server\\share\\c.json",
@@ -372,12 +414,55 @@ mod tests {
             "ghp_realvalue",
             "/abc+def/ghi=",
             "/k9Xy2AbCdEfGhIjKlMnOpQrStUvWxYz0",
+            // S1: a slash-first base64 key with a second `/`
+            "/k9Xy2AbCd/EfGhIjKlMn/OpQrStUvWxYz01234",
+            "/q8Lm3NvB/x2Wc7Rt/Y5uHk9Jp4Sd6Fg1Ze0Ai",
             "24h",
             "trueish",
             "",
         ] {
             assert!(!is_non_secret_value(v), "{v:?} should stay secret-shaped");
         }
+    }
+
+    /// S1: deterministic pseudo-random base64 keys drawn from the FULL
+    /// alphabet (`+`, `/` and trailing `=` included), forced to start with
+    /// `/`. A key carrying all three character classes is never a path; the
+    /// rare draw that lacks one is skipped and counted, so the claim is
+    /// exactly the veto's.
+    #[test]
+    fn random_slash_first_base64_keys_are_never_paths() {
+        const ALPHABET: &[u8] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut state: u64 = 20_261_214;
+        let mut next = || {
+            // xorshift64: dependency-free and stable across platforms
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut checked = 0;
+        for i in 0..400 {
+            let len = if i % 2 == 0 { 40 } else { 43 };
+            let mut v = String::from("/");
+            for _ in 1..len {
+                v.push(ALPHABET[(next() % 64) as usize] as char);
+            }
+            if i % 2 == 1 {
+                v.push('=');
+            }
+            let has = |f: fn(&char) -> bool| v.chars().any(|c| f(&c));
+            if !(has(char::is_ascii_uppercase)
+                && has(char::is_ascii_lowercase)
+                && has(char::is_ascii_digit))
+            {
+                continue;
+            }
+            checked += 1;
+            assert!(!is_non_secret_value(&v), "{v:?} was classed as a path");
+        }
+        assert!(checked >= 390, "only {checked} draws carried all three classes");
     }
 
     /// WP-B5: the [bundled] section drives project_mcp_servers'

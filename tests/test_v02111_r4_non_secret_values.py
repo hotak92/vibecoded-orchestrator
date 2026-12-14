@@ -30,12 +30,17 @@ from vco_lib.secrets_audit import audit_env_secrets, is_non_secret_value
 _REPO = Path(__file__).resolve().parent.parent
 
 SLASH_BASE64 = "/k9Xy2AbCdEfGhIjKlMnOpQrStUvWxYz0"
+#: Final review S1: a slash-first key WITH a second `/` read as a path.
+SLASH2_BASE64 = "/k9Xy2AbCd/EfGhIjKlMn/OpQrStUvWxYz01234"
 
 LEFT_ALONE = [
     ("GOOGLE_APPLICATION_CREDENTIALS", "/abs/sa.json"),
     ("VCT_MODEL_GATEWAY_CREDENTIALS", "~/x.json"),
     ("ETC_CREDENTIALS", "/etc/app/config.yml"),
     ("DATA_CREDENTIALS", "/var/lib/app/data"),
+    # S1: a one-segment path is a path (it was offered as a secret)
+    ("ROOT_DATA_CREDENTIALS", "/data"),
+    ("CERTS_CREDENTIALS", "/certs"),
     ("AWS_SHARED_CREDENTIALS_FILE", "C:\\Users\\u\\.aws\\credentials"),
     ("UNC_CREDENTIALS", "\\\\server\\share\\c.json"),
     ("WEBHOOK_MAX_AGE_HOURS", "24"),
@@ -48,6 +53,7 @@ OFFERED = [
     ("AWS_SECRET_ACCESS_KEY", "/abc+def/ghi="),
     # R4 C-1: no +, =, second slash or extension either
     ("BASE64_SECRET", SLASH_BASE64),
+    ("SLASH2_SECRET", SLASH2_BASE64),
 ]
 
 
@@ -75,20 +81,44 @@ def test_a_real_secret_value_is_still_offered(tmp_path, key, value):
     ("https://u:t@host", False), ("12345678", False), ("+12345", False),
     ("ghp_realvalue", False), ("24h", False), (SLASH_BASE64, False),
     ("trueish", False), ("/abc+def/ghi=", False), ("", False),
+    # S1: one-segment paths, and real paths the base64 veto must not catch
+    ("/data", True), ("/certs", True), ("/", True),
+    ("/Users/Name/Library/Keychains", True),     # no digit
+    ("/opt/app2/keys", True),                    # no upper case, short
+    ("/run/secrets/db_password", True),          # `_` is not base64
+    ("/srv/ssl/certs/Server2024.pem", True),     # `.` is not base64
+    ("/home/u/Models-2024/Key", True),           # `-` is not base64
+    # S1: slash-first base64 keys with a second `/`
+    (SLASH2_BASE64, False), ("/q8Lm3NvB/x2Wc7Rt/Y5uHk9Jp4Sd6Fg1Ze0Ai", False),
 ])
 def test_the_value_predicate(value, expected):
     assert is_non_secret_value(value) is expected
 
 
-def test_random_slash_first_base64ish_values_are_never_classed_as_paths():
-    """A few hundred deterministic random values in the vulnerable shape:
-    slash-first, 32 characters, with no padding, plus sign, later slash or dot.
+def test_random_slash_first_base64_values_are_never_classed_as_paths():
+    """Deterministic random keys from the FULL base64 alphabet (``+``, ``/``
+    and trailing ``=`` padding included), forced to start with ``/``: the
+    40-character AWS shape and the 44-character base64 of 32 bytes.
+
+    The claim is exactly the veto's: a key carrying an upper-case letter, a
+    lower-case letter and a digit is never a path. The rare draw lacking a
+    class is counted, not tested (~0.1% per 40-char key, for want of a digit).
     """
     rng = random.Random(20261214)
-    alphabet = string.ascii_letters + string.digits
-    for _ in range(400):
-        value = "/" + "".join(rng.choice(alphabet) for _ in range(31))
+    alphabet = string.ascii_letters + string.digits + "+/"
+    checked: list[str] = []
+    for i in range(400):
+        body = "".join(rng.choice(alphabet) for _ in range(39 if i % 2 == 0 else 42))
+        value = "/" + body + ("" if i % 2 == 0 else "=")
+        if not (any(c.isupper() for c in value) and any(c.islower() for c in value)
+                and any(c.isdigit() for c in value)):
+            continue
+        checked.append(value)
         assert not is_non_secret_value(value), value
+    assert len(checked) >= 390
+    # The draws include the shape the old generator could never produce: a
+    # second `/` and neither `+` nor `=` — the one only the veto catches.
+    assert any(v.count("/") >= 2 and "+" not in v and "=" not in v for v in checked)
 
 
 @pytest.fixture()
