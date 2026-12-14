@@ -35,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -305,6 +306,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         # No test may reach the real host: the provisioner is pointed at the fake.
         monkeypatch.setattr(pv, "HF_BASE_URL", hub.url)
         monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        # Nor this machine's own Ollama store: a command line run without
+        # --ollama-store reads $OLLAMA_MODELS first.
+        monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path / "no-default-store"))
         # The command line reads the registry module's loader, so the command
         # line under test sees THIS world's rows (request ``shipped_rows`` for
         # the committed table).
@@ -446,12 +450,33 @@ def test_any_other_link_error_fails_and_never_becomes_a_copy(
         raise OSError(code, os.strerror(code))
 
     monkeypatch.setattr(os, "link", failing_link)
-    monkeypatch.setattr(shutil, "copyfile", lambda *args: pytest.fail("a copy must not be attempted"))
+    monkeypatch.setattr(pv, "_copy_exclusive", lambda *args: pytest.fail("a copy must not be attempted"))
     result, = pv.provision(world.specs(QWEN), dest=dest, ollama_store=world.store)
 
     assert repr(QWEN) in _failed(result).detail
     assert os.strerror(code) in result.detail
     assert not world.target(QWEN).exists()
+    _no_temp_files(dest)
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name != "posix", reason="needs POSIX symlinks")
+def test_the_copy_never_writes_through_a_name_planted_after_the_link_attempt(
+        world: World, dest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The temporary name is freed for ``os.link``; a symlink planted there
+    before the fallback copy must be refused, never followed (O_EXCL)."""
+    victim = tmp_path / "victim.txt"
+    victim.write_bytes(b"someone else's file")
+
+    def planting_link(src: Any, dst: Any) -> None:
+        os.symlink(victim, dst)
+        raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+
+    monkeypatch.setattr(os, "link", planting_link)
+    result, = pv.provision(world.specs(QWEN), dest=dest, ollama_store=world.store)
+
+    assert repr(QWEN) in _failed(result).detail
+    assert victim.read_bytes() == b"someone else's file", "the copy wrote through the planted symlink"
+    assert not world.target(QWEN).exists() and not world.target(QWEN).is_symlink()
     _no_temp_files(dest)
 
 
@@ -662,6 +687,10 @@ def test_an_http_error_is_refused(world: World, dest: Path, code: int):
 ])
 def test_a_network_failure_leaves_nothing_behind(
         world: World, dest: Path, monkeypatch: pytest.MonkeyPatch, failure: BaseException, text: str):
+    # What an earlier run killed mid-download (no in-process cleanup ran)
+    # left behind: this run reclaims it even though its own download fails.
+    killed = _stale_part(dest, world.spec(GEMMA).file)
+
     def failing_open(url: Any, timeout: Any = None) -> Any:
         raise failure
 
@@ -671,6 +700,57 @@ def test_a_network_failure_leaves_nothing_behind(
     assert f"model {GEMMA!r}: could not obtain Chat-E4B-Q4_K_M.gguf: " in _failed(result).detail
     assert text in result.detail and world.spec(GEMMA).sha256 in result.detail
     assert not world.target(GEMMA).exists()
+    assert not killed.exists(), "a killed run's stale .part must be swept"
+    _no_temp_files(dest)
+
+
+def _stale_part(dest: Path, file: str, *, rand: str = "abcd1234", age_s: float = 3600.0) -> Path:
+    """A ``.part`` of the exact shape ``_place`` stages, back-dated."""
+    dest.mkdir(parents=True, exist_ok=True)
+    part = dest / f".{file}.{rand}.part"
+    part.write_bytes(b"x" * 1024)
+    past = time.time() - age_s
+    os.utime(part, (past, past))
+    return part
+
+
+def test_a_killed_runs_part_file_is_swept_and_only_that(world: World, dest: Path):
+    """The next run for a target reclaims a stale ``.<file>.<8>.part``; a
+    fresh one (a live run's), another target's and other names stay."""
+    file = world.spec(GEMMA).file
+    stale = _stale_part(dest, file)
+    fresh = _stale_part(dest, file, rand="efgh5678", age_s=0)
+    others = [_stale_part(dest, "Other.gguf"), _stale_part(dest, file, rand="notmkstemp")]
+    plain = dest / f"{file}.abcd1234.part"  # no leading dot: not this module's shape
+    plain.write_bytes(b"user")
+    os.utime(plain, (time.time() - 3600, time.time() - 3600))
+
+    result, = pv.provision(world.specs(GEMMA), dest=dest, ollama_store=world.store)
+
+    assert result.status == "downloaded"
+    assert not stale.exists()
+    for kept in (fresh, plain, *others):
+        assert kept.exists(), kept.name
+
+
+def test_the_part_file_is_registered_for_the_whole_placement(
+        world: World, dest: Path, monkeypatch: pytest.MonkeyPatch):
+    """The atexit net (``vco_lib.atomic._LIVE_TEMPS``) holds the ``.part``
+    while the bytes are still arriving, not only during the rename."""
+    from vco_lib import atomic
+
+    seen: list[bool] = []
+    real_stage = pv._stage
+
+    def spying_stage(step: Any, tmp: Path, base: str) -> Any:
+        seen.append(str(tmp) in atomic._LIVE_TEMPS)
+        return real_stage(step, tmp, base)
+
+    monkeypatch.setattr(pv, "_stage", spying_stage)
+    result, = pv.provision(world.specs(GEMMA), dest=dest, ollama_store=world.store)
+
+    assert result.status == "downloaded" and seen == [True]
+    assert not [s for s in atomic._LIVE_TEMPS if s.startswith(str(dest))]
     _no_temp_files(dest)
 
 
@@ -877,6 +957,59 @@ def test_one_failing_row_does_not_stop_the_others(world: World, dest: Path):
     assert [r.status for r in results] == ["failed", "reused_ollama_blob", "downloaded"]
     assert world.target(QWEN).exists() and world.target(GEMMA).exists()
     _no_temp_files(dest)
+
+
+def test_a_filesystem_error_before_staging_is_a_failed_row_not_a_raise(
+        world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The model directory cannot be created (its parent is a regular file):
+    every row fails with a result naming it — ``provision`` does not raise."""
+    blocker = tmp_path / "a-regular-file"
+    blocker.write_text("not a directory", encoding="utf-8")
+
+    results = pv.provision(world.specs(QWEN, GEMMA), dest=blocker / "models", ollama_store=world.store)
+
+    assert [r.status for r in results] == ["failed", "failed"]
+    assert repr(QWEN) in results[0].detail and repr(GEMMA) in results[1].detail
+    assert "could not obtain" in results[0].detail and world.spec(GEMMA).sha256 in results[1].detail
+
+
+def test_a_temp_file_that_cannot_be_created_fails_only_its_row(
+        world: World, dest: Path, monkeypatch: pytest.MonkeyPatch):
+    real_mkstemp = pv.tempfile.mkstemp
+
+    def refusing_mkstemp(*args: Any, **kwargs: Any) -> Any:
+        if str(kwargs.get("prefix", "")).startswith(f".{CHAT_FILE}."):
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(pv.tempfile, "mkstemp", refusing_mkstemp)
+    results = pv.provision(world.specs(CHAT, QWEN, GEMMA), dest=dest, ollama_store=world.store)
+
+    assert [r.status for r in results] == ["failed", "reused_ollama_blob", "downloaded"]
+    assert repr(CHAT) in results[0].detail and "Permission denied" in results[0].detail
+    _no_temp_files(dest)
+
+
+def test_the_default_ollama_store_is_the_environment_then_the_expanded_default(
+        world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("OLLAMA_MODELS", raising=False)
+    assert pv.default_ollama_store() == tmp_path / "home" / ".ollama" / "models"
+    assert "~" not in str(pv.default_ollama_store())
+
+    monkeypatch.setenv("OLLAMA_MODELS", "~/elsewhere/models")
+    assert pv.default_ollama_store() == tmp_path / "home" / "elsewhere" / "models"
+    monkeypatch.setenv("OLLAMA_MODELS", "")
+    assert pv.default_ollama_store() == tmp_path / "home" / ".ollama" / "models"
+
+
+def test_the_command_line_without_a_store_reads_ollama_models(
+        world: World, dest: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+    monkeypatch.setenv("OLLAMA_MODELS", str(world.store))
+    code = pv.main(["--role", "embed", "--dest", str(dest), "--dry-run", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0, payload
+    assert [r["status"] for r in payload["results"]] == ["reused_ollama_blob", "reused_ollama_blob"]
 
 
 # ── the command line ───────────────────────────────────────────────────────

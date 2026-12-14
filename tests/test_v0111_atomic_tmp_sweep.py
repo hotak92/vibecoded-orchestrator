@@ -36,11 +36,21 @@ def _age(path: Path, seconds: float, *, follow_symlinks: bool = True) -> None:
     os.utime(path, (past, past), follow_symlinks=follow_symlinks)
 
 
-def _sibling(tmp_path: Path, name: str, *, age_s: float = OLD) -> Path:
+def _sibling(tmp_path: Path, name: str, *, age_s: float = OLD, mode: int = 0o644) -> Path:
+    """A leftover file; 0644 by default, i.e. NOT mkstemp's footprint."""
     p = tmp_path / name
     p.write_text("leftover", encoding="utf-8")
+    p.chmod(mode)
     _age(p, age_s)
     return p
+
+
+def _vco_temp(tmp_path: Path, name: str, *, age_s: float = OLD) -> Path:
+    """A leftover with mkstemp's footprint: this uid's, mode 0600."""
+    return _sibling(tmp_path, name, age_s=age_s, mode=0o600)
+
+
+posix_owner = pytest.mark.skipif(not hasattr(os, "getuid"), reason="needs POSIX file ownership")
 
 
 # ── the act: the next write reclaims a killed writer's leak ──
@@ -97,6 +107,16 @@ def test_differently_named_files_are_kept(tmp_path):
     atomic.atomic_write_text(target, "body")
     for p in kept:
         assert p.exists(), f"sweep touched a file outside its own scheme: {p.name}"
+
+    # The whole-dir sweep: a user's lowercase 8-char names have the mkstemp
+    # SHAPE, so the shape alone cannot decide; mkstemp's footprint does.
+    foreign = [
+        _sibling(tmp_path, "backup.20261214.tmp"),
+        _sibling(tmp_path, "notes.old_copy.tmp"),
+    ]
+    atomic.sweep_state_dir(tmp_path)
+    for p in (*kept, *foreign):
+        assert p.exists(), f"sweep_state_dir removed a user's file: {p.name}"
 
 
 @pytest.mark.skipif(
@@ -204,13 +224,14 @@ def test_sweep_never_raises_on_unlistable_dir(tmp_path):
     assert atomic.sweep_stale_tmp(tmp_path / "nope" / "x.json") == []
 
 
+@posix_owner
 @pytest.mark.skipif(
     os.utime not in os.supports_follow_symlinks,
     reason="cannot back-date a symlink itself on this platform",
 )
 def test_sweep_state_dir_conservative_and_top_level_only(tmp_path):
-    stale = _sibling(tmp_path, "a.json.abcd1234.tmp")
-    fresh = _sibling(tmp_path, "b.json.efgh5678.tmp", age_s=0)
+    stale = _vco_temp(tmp_path, "a.json.abcd1234.tmp")
+    fresh = _vco_temp(tmp_path, "b.json.efgh5678.tmp", age_s=0)
     plain = _sibling(tmp_path, "notes.txt")
     victim = _sibling(tmp_path, "victim.bin")
     link = tmp_path / "c.json.abcd1234.tmp"
@@ -221,7 +242,7 @@ def test_sweep_state_dir_conservative_and_top_level_only(tmp_path):
     _age(d, OLD)
     sub = tmp_path / "sub"
     sub.mkdir()
-    nested = _sibling(sub, "e.json.abcd1234.tmp")
+    nested = _vco_temp(sub, "e.json.abcd1234.tmp")
 
     removed = atomic.sweep_state_dir(tmp_path)
     assert removed == [stale]
@@ -232,17 +253,59 @@ def test_sweep_state_dir_conservative_and_top_level_only(tmp_path):
     assert d.is_dir()
 
 
+@posix_owner
+def test_sweep_state_dir_removes_only_files_with_mkstemps_footprint(tmp_path, monkeypatch):
+    vco = _vco_temp(tmp_path, "a.json.abcd1234.tmp")
+    readable = _sibling(tmp_path, "b.json.abcd1234.tmp")                 # 0644: a user's
+    group = _sibling(tmp_path, "c.json.abcd1234.tmp", mode=0o640)
+    assert atomic.sweep_state_dir(tmp_path) == [vco]
+    assert readable.exists() and group.exists()
+
+    # Mode 0600 but another uid's: not this process's temp either.
+    theirs = _vco_temp(tmp_path, "d.json.abcd1234.tmp")
+    real_uid = os.getuid()
+    monkeypatch.setattr(atomic.os, "getuid", lambda: real_uid + 1)
+    assert atomic.sweep_state_dir(tmp_path) == []
+    assert theirs.exists()
+
+
+def test_sweep_state_dir_without_posix_ownership_removes_nothing(tmp_path, monkeypatch):
+    stale = _vco_temp(tmp_path, "a.json.abcd1234.tmp")
+    monkeypatch.delattr(atomic.os, "getuid", raising=False)
+    assert atomic.sweep_state_dir(tmp_path) == []
+    assert stale.exists()
+
+
+@posix_owner
 def test_sweep_state_dir_dry_run_removes_nothing(tmp_path):
-    stale = _sibling(tmp_path, "a.json.abcd1234.tmp")
+    stale = _vco_temp(tmp_path, "a.json.abcd1234.tmp")
     assert atomic.sweep_state_dir(tmp_path, dry_run=True) == [stale]
     assert stale.exists()
+
+
+def test_sweep_stale_tmp_takes_a_suffix_for_caller_staged_temps(tmp_path):
+    target = tmp_path / "model.gguf"
+    part = _sibling(tmp_path, ".model.gguf.abcd1234.part")
+    tmp = _sibling(tmp_path, ".model.gguf.abcd1234.tmp")
+    assert atomic.sweep_stale_tmp(target, tmp_prefix=".model.gguf.", suffix=".part") == [part]
+    assert tmp.exists(), "a suffix is exact: .tmp is not .part"
+
+
+def test_registered_temp_holds_the_path_for_the_block_only(tmp_path):
+    p = tmp_path / ".model.gguf.abcd1234.part"
+    with pytest.raises(RuntimeError):
+        with atomic.registered_temp(p) as held:
+            assert held == p and str(p) in atomic._LIVE_TEMPS
+            raise RuntimeError("the exception passes through")
+    assert str(p) not in atomic._LIVE_TEMPS
 
 
 # ── the CLI a doctor pass / session-start hook can call ──
 
 
+@posix_owner
 def test_cli_sweep_dry_run_then_real(tmp_path, capsys):
-    stale = _sibling(tmp_path, "a.json.abcd1234.tmp")
+    stale = _vco_temp(tmp_path, "a.json.abcd1234.tmp")
     assert atomic._main(["sweep", "--root", str(tmp_path), "--dry-run"]) == 0
     assert stale.exists()
     out = capsys.readouterr().out

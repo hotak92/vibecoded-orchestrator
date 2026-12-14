@@ -150,6 +150,20 @@ def _non_secret_value_res() -> Tuple["re.Pattern[str]", ...]:
     return tuple(re.compile(p) for p in mcp_scan_rules.non_secret_value_patterns())
 
 
+@lru_cache(maxsize=1)
+def _base64_shape_res() -> Tuple["re.Pattern[str]", ...]:
+    from vco_lib import mcp_scan_rules
+
+    return tuple(re.compile(p) for p in mcp_scan_rules.base64_secret_value_shape())
+
+
+def _is_base64_shaped(val: str) -> bool:
+    """The veto: ``val`` matches EVERY ``base64_secret_value_shape`` entry
+    (an empty table vetoes nothing)."""
+    shape = _base64_shape_res()
+    return bool(shape) and all(rx.fullmatch(val) for rx in shape)
+
+
 def is_non_secret_value(value: str) -> bool:
     """True iff ``value`` is not a secret VALUE even under a secret-shaped key.
 
@@ -161,11 +175,16 @@ def is_non_secret_value(value: str) -> bool:
     patterns live in ``vco_lib/mcp_scan_rules.toml``
     ([env].non_secret_value_patterns), which the launcher's Rust audit reads
     too; each must match the WHOLE value (after surrounding whitespace is
-    stripped — callers pass a parsed, unquoted value). The key-only drop rule for
+    stripped — callers pass a parsed, unquoted value). A value of the
+    base64-secret shape ([env].base64_secret_value_shape: base64 alphabet,
+    20+ characters, upper, lower and digit) is never one of these, even when
+    it starts with ``/``. The key-only drop rule for
     ``~/.claude.json`` does not consult this — dropping a path there is
     harmless.
     """
     val = value.strip()
+    if _is_base64_shaped(val):
+        return False
     return any(rx.fullmatch(val) for rx in _non_secret_value_res())
 
 

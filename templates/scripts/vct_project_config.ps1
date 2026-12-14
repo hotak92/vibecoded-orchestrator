@@ -212,7 +212,11 @@ function ConvertTo-RWJsonString {
     # Self-contained by design (this resolver is relocated as one file), but
     # complete: PowerShell's serializer escapes every C0 control. Strip only
     # the surrounding quotes; callers embed the result inside a JSON string.
-    $json = ConvertTo-Json -InputObject $Value -Compress
+    # Serialise a COPY: on Windows PowerShell 5.1 a string read by Get-Content
+    # carries note properties on its instance (the [string] parameter keeps
+    # that instance), and ConvertTo-Json would write it as an object.
+    $plain = [string]::new([char[]]$Value)
+    $json = ConvertTo-Json -InputObject $plain -Compress
     return $json.Substring(1, $json.Length - 2)
 }
 

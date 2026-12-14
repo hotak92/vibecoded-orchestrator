@@ -2782,6 +2782,22 @@ def call_llm(
 # ──────────────────────────────────────────────────────────────────────
 _FENCE_RE = re.compile(r"^```[a-zA-Z0-9_-]*\s*|\s*```$")
 
+#: The local model server's tier id in the ladder (llama.cpp since v0.2.111;
+#: the id is kept as "ollama").
+LOCAL_TIER = "ollama"
+#: The largest prompt, in characters, the local tier's served window (the
+#: registry row's ``context``, 8 192 tokens) holds next to its 1 024-token
+#: answer budget: ~6.6k prompt tokens at a conservative ~2.5 characters per
+#: token of code. A batch envelope within it may land on the local tier — the
+#: one tier that honours ``response_format`` — and a larger one must not
+#: (``call_llm(..., forbid=(LOCAL_TIER,))``, M-1).
+LOCAL_PROMPT_CHAR_BUDGET = 16_000
+
+
+def fits_local_window(prompt: str) -> bool:
+    """True when ``prompt`` fits :data:`LOCAL_PROMPT_CHAR_BUDGET`."""
+    return len(prompt) <= LOCAL_PROMPT_CHAR_BUDGET
+
 
 def build_batch_prompt(instructions: str, blocks: "list[tuple[str, str]]") -> str:
     """One prompt for several items: *instructions*, then each block under

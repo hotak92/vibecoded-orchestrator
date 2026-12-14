@@ -27,6 +27,14 @@ function ConvertTo-VcoJsonLine {
 
 function ConvertTo-VcoJsonStringArray($items) {
     if ($null -eq $items -or @($items).Count -eq 0) { return "[]" }
-    $strings = foreach ($it in $items) { [string]$it }
+    # A NEW string per element, built from its characters: on Windows
+    # PowerShell 5.1 a line read by Get-Content carries note properties
+    # (PSPath, ReadCount, ...) on the string instance itself, and
+    # ConvertTo-Json writes such a string as an object ({"value": ...,
+    # "PSPath": ...}). `[string]$it` and `.psobject.BaseObject` both return
+    # that same instance; a copy carries no notes.
+    $strings = foreach ($it in $items) {
+        if ($null -eq $it) { '' } else { [string]::new([char[]]([string]$it)) }
+    }
     return (ConvertTo-Json -InputObject @($strings) -Compress)
 }

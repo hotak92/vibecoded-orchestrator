@@ -225,12 +225,12 @@ def code_embed_body_template_drifted(infra_dir: Path, embed_config: dict) -> boo
     """Does ``<infra_dir>/.env`` carry a ``CODE_EMBED_OLLAMA_BODY`` other than
     the template this checkout resolves for ``embed_config`` (v0.2.103 R42-L1)?
 
-    The template is built from HOST code (``MODEL_TOKEN_LIMITS``, the
-    keep_alive default) that is not part of the code_embed image, so a release
-    that edits either for an existing model changes the template without
-    changing the image digest: the running container would keep the old
-    num_ctx / keep_alive while host callers send the new one (two Ollama
-    runners with different load options). True only for an ``ollama``-backend
+    The template is built from HOST code (the model table's served name; no
+    ``keep_alive`` since v0.2.111 — the hub owns idle unload) that is not part
+    of the code_embed image, so a release that edits it for an existing model
+    changes the template without changing the image digest: the running
+    container would keep the old body while host callers send the new one.
+    True only for an ``ollama``-backend
     service (the only backend that reads the key) whose on-disk value is
     missing or different; a ``gpu`` / ``openai`` backend is never drifted.
     The on-disk value is read the way compose reads it (last occurrence)."""

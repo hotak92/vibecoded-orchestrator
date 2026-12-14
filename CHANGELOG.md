@@ -237,6 +237,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   While the hub is not running nothing is unloaded, and Services → Ollama models says so. `VCO_OLLAMA_KEEP_ALIVE` is retired and no longer read: use the Keep loaded list instead.
 
 ### Fixed
+- **Model provisioning fails one row at a time, and never leaves a partial download behind.** A model
+  directory that cannot be created or written (a read-only disk, a path under a regular file) now fails
+  that row with its reason while the other rows still run, instead of stopping the whole run. The default
+  Ollama store path is expanded (`~`) and `$OLLAMA_MODELS` is honoured. A download killed mid-way leaves a
+  `.part` file that the next provisioning run sweeps away; the copy fallback for an Ollama blob can no
+  longer follow a symlink planted in its temporary name.
+- **A long random-looking value that starts with `/` is offered for the keychain again.** The path rule
+  now vetoes values shaped like a base64 secret (20+ characters of the base64 alphabet mixing upper case,
+  lower case and digits), in Python and Rust alike; ordinary paths such as `/var/lib/app/data` are still
+  left alone.
+- **The RL reranker's offline check uses only earlier evidence.** The exposure table is built from plain
+  queries strictly before the evaluated split; when a project has none, its e-values are reported as
+  unavailable instead of being computed from the scored queries themselves.
+- **The state-directory temp sweep only removes VCO's own temp files.** A file shaped like a VCO temp
+  (`name.8chars.tmp`) is swept only when this user owns it and its mode is 0600; a user's own
+  `backup.20261214.tmp` is kept.
+- **The code-summary batch reaches the local model in JSON mode.** The batch call no longer forbids the
+  one tier that honours structured output; it falls back to the cloud tiers only when the envelope does
+  not fit the local window. A non-JSON or cut-short answer from the local chat server is a structured
+  error, not a bare exception.
+- **Documentation no longer promises the retired per-request window override**, and the compaction hooks
+  say so once on stderr when a shared helper library is missing instead of skipping silently.
 
 - **Killed writers no longer leave `.tmp` files behind in VCO's state folder.** Every atomic write
   creates a temporary sibling file and renames it into place; when the writing process was killed

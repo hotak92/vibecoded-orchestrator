@@ -81,6 +81,9 @@ Public surface:
   family, the second is the on-demand whole-state-dir form a doctor pass
   or session-start hook can call, also exposed as
   ``python -m vco_lib.atomic sweep [--root DIR] [--max-age-s N] [--dry-run]``.
+  :func:`sweep_stale_tmp` takes a ``suffix`` for a caller-staged temp of
+  another shape, and :func:`registered_temp` holds such a temp in the atexit
+  registry for its whole life (provisioning's ``.part`` download).
 
 v0.2.53 landed the module with these three exports. v0.2.54 Track J
 completed the consolidation this paragraph used to queue: the sibling
@@ -146,21 +149,59 @@ def _cleanup_live_temps() -> None:
 atexit.register(_cleanup_live_temps)
 
 
+class _RegisteredTemp:
+    """Context manager behind :func:`registered_temp`; never swallows."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = Path(path)
+
+    def __enter__(self) -> Path:
+        _LIVE_TEMPS.add(str(self._path))
+        return self._path
+
+    def __exit__(self, *exc_info: object) -> None:
+        _LIVE_TEMPS.discard(str(self._path))
+
+
+def registered_temp(path: Path) -> _RegisteredTemp:
+    """Hold ``path`` in :data:`_LIVE_TEMPS` for the duration of a ``with`` block.
+
+    For a caller that stages its OWN tempfile over a long operation (a
+    multi-gigabyte download in ``vco_lib.local_model_server.provision``):
+    the atexit net covers the temp for its whole life, not only the final
+    :func:`atomic_replace_staged` step. The caller still removes the temp
+    itself; this only registers it."""
+    return _RegisteredTemp(path)
+
+
 @functools.lru_cache(maxsize=128)
-def _tmp_sibling_re(prefix: str) -> re.Pattern[str]:
+def _tmp_sibling_re(prefix: str, suffix: str = ".tmp") -> re.Pattern[str]:
     """EXACT shape of this module's mkstemp sibling for a given prefix:
-    ``<prefix><8 chars>.tmp`` where the 8 chars come from CPython tempfile's
-    alphabet ``[a-z0-9_]``. Matching that exact shape — not a loose
-    ``*.tmp`` glob — is what keeps a user's ``notes.tmp`` or
-    ``backup.2026.tmp`` beside the target untouched.
+    ``<prefix><8 chars><suffix>`` (suffix ``.tmp`` unless a caller-staged
+    temp uses another, e.g. provisioning's ``.part``) where the 8 chars come
+    from CPython tempfile's alphabet ``[a-z0-9_]``. Matching that exact
+    shape — not a loose ``*.tmp`` glob — is what keeps a user's
+    ``notes.tmp`` or ``backup.2026.tmp`` beside the target untouched.
     ``vco_lib.uninstall_state._MKSTEMP_TMP_RE`` mirrors this shape."""
-    return re.compile(re.escape(prefix) + r"[a-z0-9_]{8}\.tmp")
+    return re.compile(re.escape(prefix) + r"[a-z0-9_]{8}" + re.escape(suffix))
 
 
 #: The same mkstemp shape with ANY base name — :func:`sweep_state_dir`'s
 #: pattern for a whole state dir (the shape ``vco_lib.uninstall_state``
-#: already treats as VCO-owned: ``<owned>.<8 chars>.tmp``).
+#: already treats as VCO-owned: ``<owned>.<8 chars>.tmp``). The name alone
+#: is NOT proof of ownership — ``backup.20261214.tmp`` has this shape — so
+#: :func:`sweep_state_dir` also requires mkstemp's footprint (see there).
 _STATE_TMP_RE = re.compile(r".+\.[a-z0-9_]{8}\.tmp")
+
+
+def _is_own_private_file(info: os.stat_result) -> bool:
+    """True when ``info`` carries mkstemp's footprint: owned by this
+    process's uid AND mode exactly 0600. Without POSIX ownership (Windows)
+    nothing can be proven, so nothing qualifies."""
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return False
+    return info.st_uid == getuid() and stat.S_IMODE(info.st_mode) == 0o600
 
 
 def _sweep_entries(
@@ -169,10 +210,13 @@ def _sweep_entries(
     *,
     max_age_s: float,
     dry_run: bool = False,
+    own_private_only: bool = False,
 ) -> list[Path]:
     """The ONE conservative sweep loop: exact name shape, regular files
     only (never a symlink, a directory or anything else), older than
-    ``max_age_s``; a removal failure is logged to stderr, never raised."""
+    ``max_age_s``; with ``own_private_only`` also owned by this uid with
+    mode 0600 (:func:`_is_own_private_file`); a removal failure is logged
+    to stderr, never raised."""
     import time  # noqa: PLC0415 — matches this module's deferred-import style
 
     now = time.time()
@@ -183,7 +227,10 @@ def _sweep_entries(
                 continue
             if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
                 continue
-            if now - entry.stat(follow_symlinks=False).st_mtime < max_age_s:
+            info = entry.stat(follow_symlinks=False)
+            if now - info.st_mtime < max_age_s:
+                continue
+            if own_private_only and not _is_own_private_file(info):
                 continue
             if not dry_run:
                 os.unlink(entry.path)
@@ -199,12 +246,14 @@ def sweep_stale_tmp(
     target: Path,
     *,
     tmp_prefix: Optional[str] = None,
+    suffix: str = ".tmp",
     max_age_s: float = STALE_TMP_AGE_S,
 ) -> list[Path]:
     """Remove DEAD writers' temp siblings of ``target`` — best effort, never raises.
 
     Matches ONLY this module's own mkstemp scheme for this target
-    (``<name>.<8 chars>.tmp``, or ``tmp_prefix`` when the writer passes one),
+    (``<name>.<8 chars>.tmp``, or ``tmp_prefix`` / ``suffix`` when the writer
+    passes them — provisioning's caller-staged ``.<name>.<8 chars>.part``),
     ONLY regular files older than ``max_age_s``, never symlinks, never
     directories, never any other name. A removal failure is logged to stderr
     and skipped. Every writer in this family calls it BEFORE creating its
@@ -218,7 +267,7 @@ def sweep_stale_tmp(
         entries = list(os.scandir(target.parent))
     except OSError:
         return []
-    return _sweep_entries(entries, _tmp_sibling_re(prefix), max_age_s=max_age_s)
+    return _sweep_entries(entries, _tmp_sibling_re(prefix, suffix), max_age_s=max_age_s)
 
 
 def sweep_state_dir(
@@ -233,9 +282,15 @@ def sweep_state_dir(
     a session-start hook: every ``<base>.<8 chars>.tmp`` regular file older
     than ``max_age_s`` directly under ``root`` — the exact shape this
     module's writers create, the same shape ``vco_lib.uninstall_state``
-    treats as VCO-owned. Symlinks, directories and every other name are left
-    alone; failures are logged, never raised; nothing below the top level is
-    touched. ``dry_run=True`` reports without removing. Returns the paths
+    treats as VCO-owned — AND carrying mkstemp's footprint: owned by this
+    process's uid with mode exactly 0600. Across a whole directory the name
+    alone is not enough (a user's ``backup.20261214.tmp`` or
+    ``notes.old_copy.tmp`` has the same shape and is normally 0644); the
+    per-target :func:`sweep_stale_tmp` needs no such check because its
+    prefix is the target's own name. Without POSIX ownership (Windows) this
+    sweep removes nothing. Symlinks, directories and every other name are
+    left alone; failures are logged, never raised; nothing below the top
+    level is touched. ``dry_run=True`` reports without removing. Returns the paths
     removed (or that would be removed). CLI:
     ``python -m vco_lib.atomic sweep [--root DIR] [--max-age-s N] [--dry-run]``
     (default root: this machine's ``vct_root_dir()``).
@@ -245,7 +300,9 @@ def sweep_state_dir(
         entries = list(os.scandir(root))
     except OSError:
         return []
-    return _sweep_entries(entries, _STATE_TMP_RE, max_age_s=max_age_s, dry_run=dry_run)
+    return _sweep_entries(
+        entries, _STATE_TMP_RE, max_age_s=max_age_s, dry_run=dry_run, own_private_only=True,
+    )
 
 
 def atomic_write_text(

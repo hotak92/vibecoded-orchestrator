@@ -708,12 +708,16 @@ def exposure_weights(data: TrainData, qids: np.ndarray, sidx: np.ndarray, first:
     shown (``rl_used`` = 1; unknown = plain, as every query before the
     flag existed). The plain-exposure table of each project (the cohort is
     the project within this profile, as live) is built from that project's
-    plain-order queries OUTSIDE ``qids`` — exposure only (which candidates
-    were shown), never a citation, so no weight depends on the query it
-    multiplies. If no plain query remains, the conservative fallback is all
-    plain queries, reported as ``transductive``; with no plain evidence at
-    all, every rank stays at the floor and the mode is ``empty``. The rule
-    itself is ``exposure.sample_weights``, the one the live gate applies.
+    plain-order queries STRICTLY EARLIER (``q_ts``) than the earliest
+    evaluated query of that project — what the live gate could have seen
+    before any of them, exposure only (which candidates were shown), never
+    a citation, so no weight depends on the query it multiplies or on a
+    later one. If no earlier plain query exists, the conservative fallback
+    is all plain queries, reported as ``transductive`` — and
+    :func:`_evaluate_qids` then withholds the e-values (the weights saw the
+    scored queries); with no plain evidence at all, every rank stays at the
+    floor and the mode is ``empty``. The rule itself is
+    ``exposure.sample_weights``, the one the live gate applies.
     """
     served_q = data.q_rl_used[qids] == 1
     if not served_q.any():
@@ -725,8 +729,9 @@ def exposure_weights(data: TrainData, qids: np.ndarray, sidx: np.ndarray, first:
     w = np.ones(len(sidx), dtype=np.float64)
     table_modes: dict[str, str] = {}
     for p in np.unique(data.q_project[qids][served_q]):
+        first_ts = data.q_ts[qids][data.q_project[qids] == p].min()
         all_plain_q = np.flatnonzero((data.q_project == p) & (data.q_rl_used != 1))
-        plain_q = all_plain_q[~np.isin(all_plain_q, qids)]
+        plain_q = all_plain_q[data.q_ts[all_plain_q] < first_ts]
         if plain_q.size:
             table_modes[data.project_names[int(p)]] = "held_out"
         else:
@@ -768,6 +773,11 @@ def _evaluate_qids(data: TrainData, net: Any, qids: np.ndarray,
         extra_baselines=extra, n_boot=n_boot, sample_weight=weight, served=served,
     )
     report["exposure_table"] = table_modes
+    if "transductive" in table_modes.values():
+        # The weights were estimated from the very queries they score: the
+        # point estimates stay for reading, the e-values are not evidence.
+        report["overall"]["ndcg"]["gain_e"] = None
+        report["overall"]["mrr"]["noninferiority_e"] = None
     return report
 
 

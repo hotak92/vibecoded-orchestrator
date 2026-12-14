@@ -30,7 +30,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import threading
 import types
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -231,6 +234,98 @@ def test_call_llm_threads_response_format_to_the_local_tier(monkeypatch):
         out = sb.call_llm("prompt", response_format={"type": "json_object"})
         assert isinstance(json.loads(out), dict)
         assert fake.bodies("/v1/chat/completions")[0]["response_format"] == {"type": "json_object"}
+    sb.reset_backend_cache()
+
+
+@contextmanager
+def _raw_200(body: bytes, *, declared: "int | None" = None):
+    """A loopback server answering every POST with 200 and ``body``;
+    ``declared`` overrides Content-Length (a body cut short)."""
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 — http.server's hook name
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(declared if declared is not None else len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+            self.close_connection = True
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("body, declared, why", [
+    (b"<html>gateway says hi</html>", None, "not JSON"),
+    (b"\xff\xfe not utf-8", None, "not JSON"),
+    (b'{"choices": [', 500, "incomplete"),
+])
+def test_a_bad_200_body_is_a_structured_malformed_response(body, declared, why):
+    """Final review C3: a non-JSON or short 200 used to leak a bare
+    ``ValueError`` / ``IncompleteRead``; the docstring promises structure."""
+    from vco_lib.local_model_server.provider import LocalModelError, MalformedResponseError
+
+    with _raw_200(body, declared=declared) as url:
+        with pytest.raises(MalformedResponseError) as caught:
+            chat.generate(url, "prompt", model="qwen3.5:9b", timeout=10)
+    assert isinstance(caught.value, LocalModelError)
+    assert why in str(caught.value) and "qwen3.5:9b" in str(caught.value)
+
+
+def _load_code_summary_generator(monkeypatch, tmp_path) -> types.ModuleType:
+    state = tmp_path / "vct-state"
+    state.mkdir()
+    monkeypatch.setenv("VCT_STATE_DIR", str(state))
+    monkeypatch.setenv("KG_PROJECT_ROOT", str(tmp_path))
+    path = REPO_ROOT / "templates" / "scripts" / "generate-code-summary.py"
+    spec = importlib.util.spec_from_file_location("_p4_gen_code_summary", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "_p4_gen_code_summary", mod)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_code_summary_batch_reaches_the_local_tier_in_json_mode(monkeypatch, tmp_path):
+    """Final review C2: the ONE production caller that asks for JSON is the
+    code-summary batch envelope. It used to forbid the local tier outright —
+    the only tier that honours ``response_format`` — so the plumbing was dead.
+    A batch the local window holds now reaches it in JSON mode; one it cannot
+    hold is still excluded (M-1) and never reaches the server."""
+    gen = _load_code_summary_generator(monkeypatch, tmp_path)
+    sb = gen._sb
+    sb.reset_backend_cache()
+    sb.reset_breaker(persisted=True)
+    monkeypatch.delenv("CODE_SUMMARY_BACKEND", raising=False)
+    monkeypatch.setenv("KG_SUMMARY_BACKEND", sb.LOCAL_TIER)
+    blocks = [("e1", "Name: a.f\nCode:\ndef f():\n    return 1"),
+              ("e2", "Name: a.g\nCode:\ndef g():\n    return 2")]
+    small = sb.build_batch_prompt(gen.BATCH_INSTRUCTIONS, blocks)
+    assert sb.fits_local_window(small)
+    with fake_llama_server(_chat_models()) as fake:
+        monkeypatch.setattr(sb, "OLLAMA_URL", fake.url)
+        monkeypatch.setattr(sb, "OLLAMA_DEFAULT_MODEL", "qwen3.5:9b", raising=False)
+        out = gen.call_batch(small)
+        assert isinstance(json.loads(out), dict)
+        (body,) = fake.bodies("/v1/chat/completions")
+        assert body["response_format"] == {"type": "json_object"}
+
+        big = sb.build_batch_prompt(gen.BATCH_INSTRUCTIONS, [("e1", "x" * gen.BATCH_CHAR_BUDGET)])
+        assert not sb.fits_local_window(big)
+        with pytest.raises(RuntimeError, match="excluded"):
+            gen.call_batch(big)
+        assert len(fake.bodies("/v1/chat/completions")) == 1, "an oversize envelope reached the server"
     sb.reset_backend_cache()
 
 

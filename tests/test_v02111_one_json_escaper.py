@@ -331,6 +331,46 @@ def test_the_powershell_array_helper_round_trips():
     assert json.loads(lines[4]) == [""], lines[4]
 
 
+#: A string decorated the way Get-Content decorates each line it reads (note
+#: properties on the instance), built with Add-Member so the test runs on any
+#: PowerShell. On Windows PowerShell 5.1 ConvertTo-Json writes such a string
+#: as {"value": ..., "PSPath": ...} unless the helper serialises a copy.
+_DECORATED_PS = (
+    "$d = Add-Member -InputObject ([string]\"a`tb.md\") -NotePropertyName PSPath "
+    "-NotePropertyValue 'FileSystem::C:\\x' -PassThru\n"
+    "$d = Add-Member -InputObject $d -NotePropertyName ReadCount -NotePropertyValue 1 -PassThru\n"
+)
+
+
+def test_the_powershell_helpers_serialise_a_decorated_string_as_a_string(tmp_path):
+    """Final review E1: a line from Get-Content (note properties on the string
+    instance) must reach the JSON as a plain string, never an object carrying
+    ``PSPath`` / ``"value":`` — in the array helper and in the resolver's
+    private escaper alike."""
+    pwsh = _need("pwsh")
+    from tests.test_resolver_ps1_ratelimit_rotate_f10 import _lib_only_ps1
+    resolver = tmp_path / "project-config-lib.ps1"
+    resolver.write_text(_lib_only_ps1(), encoding="utf-8")
+    lib = str(LIB / "json-escape.ps1").replace("'", "''")
+    script = (
+        f". '{lib}'\n"
+        f". '{str(resolver).replace(chr(39), chr(39) * 2)}'\n"
+        + _DECORATED_PS +
+        "[Console]::Out.Write((ConvertTo-VcoJsonStringArray @($d, 'plain.md')))\n"
+        "[Console]::Out.Write(\"`n\")\n"
+        "[Console]::Out.Write((ConvertTo-RWJsonString -Value $d))\n"
+    )
+    r = subprocess.run([pwsh, *PWSH_BASE_FLAGS, "-NonInteractive", "-Command", script],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.splitlines()
+    assert len(lines) == 2, r.stdout
+    for line in lines:
+        assert "PSPath" not in line and '"value"' not in line, line
+    assert json.loads(lines[0]) == ["a\tb.md", "plain.md"], lines[0]
+    assert json.loads(f'"{lines[1]}"') == "a\tb.md", lines[1]
+
+
 def test_windows_bash_skips_leave_their_ps1_params_running():
     """The marker must sit on each ``sh`` param, never bare or on both legs."""
     from tests.test_v02103_win_skip_sibling_guard import (
@@ -419,6 +459,52 @@ def test_post_compact_row_round_trips_nasty_project_and_trigger(tmp_path, siblin
     row = json.loads(lines[0])
     assert row["project"] == project.name, row
     assert row["trigger"] == NASTY_PORT_CHECK, row
+
+
+@pytest.mark.parametrize("sibling", SIBLING_PARAMS)
+@pytest.mark.parametrize("missing", ["json-escape", "metrics-dir"])
+def test_post_compact_says_so_when_a_helper_is_missing(tmp_path, sibling, missing):
+    """Final review E2: a missing escaper or metrics helper used to skip the
+    compaction row in silence while the sibling hooks report a broken
+    install. It is now reported through the shared missing-helper path —
+    once per session, and the hook still exits 0."""
+    _need("bash")
+    hooks = tmp_path / "hooks"
+    shutil.copytree(HOOKS, hooks)
+    ext = "sh" if sibling == "sh" else "ps1"
+    (hooks / "_lib" / f"{missing}.{ext}").unlink()
+    project = tmp_path / "project"
+    (project / ".claude" / "state").mkdir(parents=True)
+    state = tmp_path / "state"
+    env = child_env(
+        HOME=str(tmp_path / "home"), CLAUDE_PROJECT_DIR=str(project),
+        VCT_STATE_DIR=str(state), VCT_CLAUDE_DIR=str(tmp_path / "legacy"),
+        VCT_VENV=sys.executable, STDERR_CAP_DISABLE="1",
+    )
+    env.pop("VCT_DISABLE_HOOKS", None)
+    if sibling == "sh":
+        argv = ["bash", str(hooks / "post-compact.sh")]
+    else:
+        argv = [_need("pwsh"), *PWSH_BASE_FLAGS, "-NonInteractive", "-File",
+                str(hooks / "post-compact.ps1")]
+    payload = json.dumps({"trigger": "manual", "session_id": "sess1"})
+
+    def run():
+        return subprocess.run(argv, input=payload, capture_output=True, text=True,
+                              env=env, timeout=120)
+
+    first = run()
+    assert first.returncode == 0, first.stderr
+    notices = [ln for ln in first.stderr.splitlines() if "broken install" in ln.lower()]
+    assert len(notices) == 1, first.stderr
+    assert f"_lib/{missing}.{ext}" in notices[0], notices[0]
+    assert not (state / "metrics" / "compactions.jsonl").exists()
+    # The per-session state resets still ran.
+    assert (project / ".claude" / "state" / "compacted_sess1.txt").exists()
+
+    second = run()
+    assert second.returncode == 0, second.stderr
+    assert "broken install" not in second.stderr.lower(), "reported once per session"
 
 
 # F3: both dropped_writes.jsonl writers, in both shell flavours.

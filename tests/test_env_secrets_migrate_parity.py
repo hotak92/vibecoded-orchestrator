@@ -76,6 +76,9 @@ def test_fixture_covers_the_named_tricky_cases() -> None:
         # v0.2.111 round 4 (R4-L1): a path / number / flag value under a
         # secret-shaped key is not offered; real secret values still are.
         "non_secret_values_left_alone",
+        # final review S1: a slash-first base64 key with a second `/` is
+        # offered; `/data`, `/certs` and real paths are not.
+        "slash_first_base64_veto",
     }
     missing = required - names
     assert not missing, f"Fixture dropped required tricky case(s): {sorted(missing)}"

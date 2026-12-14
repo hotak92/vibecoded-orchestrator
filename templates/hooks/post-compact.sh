@@ -84,6 +84,21 @@ if command -v vco_hook_agent_key >/dev/null 2>&1; then
     SESSION_ID=$(vco_hook_agent_key "$PAYLOAD")
 fi
 
+# A missing helper above is a BROKEN INSTALL: the hook still does what it can
+# and exits 0, but says so through the shared missing-helper path
+# (_lib/emit-context.sh vco_report_missing_hook_lib: stderr, once per session
+# per file), never by skipping in silence. MUST MATCH post-compact.ps1.
+# shellcheck source=_lib/emit-context.sh disable=SC1091
+[ -f "$SCRIPT_DIR/_lib/emit-context.sh" ] && . "$SCRIPT_DIR/_lib/emit-context.sh"
+for _pc_lib in session-id.sh json-escape.sh metrics-dir.sh; do
+    [ -f "$SCRIPT_DIR/_lib/$_pc_lib" ] && continue
+    if command -v vco_report_missing_hook_lib >/dev/null 2>&1; then
+        vco_report_missing_hook_lib "$SCRIPT_DIR" "$PROJECT_DIR" "$SESSION_ID" "$_pc_lib"
+    else
+        printf '[VCO broken install] .claude/hooks/_lib/%s is MISSING (and so is _lib/emit-context.sh); post-compact skipped what needs it. Update this project'"'"'s bundle.\n' "$_pc_lib" >&2
+    fi
+done
+
 # Wipe the KG/codegraph injection dedup state for this session — the LLM
 # just lost the context that included those previously-injected nodes, so
 # re-injecting them on subsequent edits is now correct (and helpful).
