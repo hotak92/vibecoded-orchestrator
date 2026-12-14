@@ -571,6 +571,32 @@ def test_a_download_is_staged_in_the_target_directory_before_it_is_renamed(
     _no_temp_files(dest)
 
 
+def test_the_rename_goes_through_the_atomic_home(world: World, dest: Path, monkeypatch: pytest.MonkeyPatch):
+    """``_place`` hands the verified staged file to ``vco_lib.atomic`` — the
+    ONE rename home — instead of rolling its own ``os.replace``. The download
+    asks for the readable 0644 mode; the hardlink asks for NO mode, because
+    chmod would change the Ollama store's file."""
+    seen: list[tuple[Path, Path, Any]] = []
+    real_home = pv.atomic_replace_staged
+
+    def spying_home(staged: Path, target: Path, *, mode: Any = None) -> None:
+        assert Path(staged).is_file(), "the home is handed the staged file, after verification"
+        seen.append((Path(staged), Path(target), mode))
+        real_home(staged, target, mode=mode)
+
+    monkeypatch.setattr(pv, "atomic_replace_staged", spying_home)
+    results = pv.provision(world.specs(GEMMA, QWEN), dest=dest, ollama_store=world.store)
+    assert [r.status for r in results] == ["downloaded", "reused_ollama_blob"]
+
+    assert len(seen) == 2, "every placed row's rename goes through the home"
+    (g_staged, g_target, g_mode), (q_staged, q_target, q_mode) = seen
+    assert g_target == world.target(GEMMA) and g_mode == 0o644
+    assert g_staged.parent == dest and g_staged.name.endswith(".part") and g_staged != g_target
+    assert q_target == world.target(QWEN) and q_mode is None, "a linked file keeps the blob's mode"
+    assert q_staged.parent == dest and q_staged != q_target
+    _no_temp_files(dest)
+
+
 def test_a_download_whose_digest_differs_from_the_row_is_refused(world: World, dest: Path):
     """The hub serves a file of the right size whose bytes are not the pinned ones."""
     spec = world.spec(CHAT)

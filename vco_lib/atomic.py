@@ -547,6 +547,73 @@ def atomic_text_stream(
         _LIVE_TEMPS.discard(tmp_path_str)
 
 
+def atomic_replace_staged(
+    staged: Path,
+    target: Path,
+    *,
+    mode: Optional[int] = None,
+) -> None:
+    """The CALLER-STAGED member of this family: rename bytes the caller
+    already produced and verified into place (v0.2.111).
+
+    :func:`atomic_write_bytes` takes the whole body as a value and
+    :func:`atomic_text_stream` yields a handle this module owns; neither
+    fits the streaming-download case, where the bytes arrive over the
+    network into a tempfile the CALLER created and are verified (size AND
+    sha256) before the final name exists —
+    ``vco_lib.local_model_server.provision._place`` stages a multi-gigabyte
+    model file that way, and a hardlinked Ollama blob the same way. This
+    home performs the last step only and creates NO second tempfile.
+
+    The caller guarantees ``staged`` sits in ``target``'s directory (one
+    filesystem, so the rename is atomic) and holds the verified bytes.
+    Here: ``staged`` is fsync'd (best effort — the family's tolerance for
+    pseudo-filesystems), ``os.replace``'d onto ``target``, and ``mode``,
+    when given, applied to the FINAL path after the rename (a chmod
+    ``OSError`` is swallowed, as in :func:`atomic_write_bytes`; chmod is a
+    no-op on Windows). Pass ``mode=None`` to keep the staged file's own
+    mode: a HARDLINKED file must never be chmod'ed, because the mode lives
+    on the inode it shares with the Ollama store's blob.
+
+    ``staged`` is registered in :data:`_LIVE_TEMPS` while in flight, so the
+    atexit net covers it too. On ANY exception (``BaseException`` — a
+    SIGINT-delivered ``KeyboardInterrupt`` included) ``staged`` is unlinked
+    and the exception re-raised; a failed replace leaves ``target``
+    untouched. The rename replaces the NAME, never the inode — nothing is
+    ever written through a file that already existed.
+    """
+    staged = Path(staged)
+    target = Path(target)
+    staged_str = str(staged)
+    _LIVE_TEMPS.add(staged_str)
+    try:
+        try:
+            fd = os.open(staged_str, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            # fsync can fail on pseudo-filesystems; don't fail the
+            # rename over it (same tolerance as the family).
+            pass
+        os.replace(staged_str, str(target))
+        if mode is not None:
+            try:
+                os.chmod(str(target), mode)
+            except OSError:
+                # chmod is a no-op on Windows; don't fail.
+                pass
+    except BaseException:
+        try:
+            staged.unlink()
+        except OSError:
+            pass
+        raise
+    finally:
+        _LIVE_TEMPS.discard(staged_str)
+
+
 def rotate_tail_lines(
     path: Path,
     *,

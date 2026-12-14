@@ -34,7 +34,8 @@ row fails — it is replaced only when the caller passes ``replace=True``
 unknown source kind, a row whose ``file`` is not a plain name) fails the row
 loudly; nothing is guessed.
 
-Stdlib only, like the rest of the package's bootstrap path.
+Stdlib only, like the rest of the package's bootstrap path: the rename home
+(:mod:`vco_lib.atomic`) imports only the stdlib at module level.
 """
 
 from __future__ import annotations
@@ -53,6 +54,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Sequence
 
+from vco_lib.atomic import atomic_replace_staged
 from vco_lib.hashing import sha256_file
 from vco_lib.local_model_server.provision_plan import (
     ACTION_DOWNLOAD,
@@ -271,12 +273,14 @@ def _place(step: PlanStep, hf_base_url: str) -> tuple[str, str]:
             raise _cannot_obtain(step, exc) from exc
         verify_file(tmp, model_id=step.model_id, sha256=step.sha256, size_bytes=step.size_bytes)
         try:
-            if status != STATUS_REUSED:
-                # mkstemp makes a private file; a downloaded or copied model
-                # file is readable like any downloaded file. A LINKED one keeps
-                # the blob's mode: chmod would change the Ollama store's file.
-                os.chmod(tmp, 0o644)
-            os.replace(tmp, target)
+            # The rename goes through the ONE atomic home (vco_lib.atomic):
+            # fsync, replace, mode after the rename. mkstemp makes a private
+            # file; a downloaded or copied model file is readable like any
+            # downloaded file. A LINKED one keeps the blob's mode: chmod
+            # would change the Ollama store's file, so it gets mode=None.
+            atomic_replace_staged(
+                tmp, target, mode=None if status == STATUS_REUSED else 0o644,
+            )
         except OSError as exc:
             raise _cannot_obtain(step, exc) from exc
     finally:
