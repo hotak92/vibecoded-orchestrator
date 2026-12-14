@@ -708,8 +708,9 @@ def test_offline_weights_served_queries_by_the_live_rule(tmp_path):
     qids = np.arange(len(data.q_first))
     sidx, first, count = st._split_arrays(data, qids)
     cos = st.cosine_scores(data, sidx)
-    w, served = st.exposure_weights(data, qids, sidx, first, count, cos)
+    w, served, modes = st.exposure_weights(data, qids, sidx, first, count, cos)
     assert w is not None and served.sum() == len(qids) // 2
+    assert set(modes.values()) == {"transductive"}
     rank, n_shown = xp.exposure_strata(cos, data.np_shown[sidx], first, count)
     srv_s = np.repeat(served, count)
     hit = srv_s & data.np_shown[sidx]
@@ -732,14 +733,51 @@ def test_offline_weights_served_queries_by_the_live_rule(tmp_path):
     assert rep["overall"]["ndcg"]["model"] != unweighted["overall"]["ndcg"]["model"]
 
 
+def test_offline_exposure_table_excludes_the_evaluated_queries(tmp_path):
+    """R4 B-1: the table is prior evidence, not the queries being scored.
+
+    If no plain query remains outside the evaluated set, the conservative
+    transductive fallback is explicit in both the returned modes and report.
+    """
+    data = st.load_training_data([_served_export(tmp_path)], "qwen3", device="cpu")
+    project_zero = np.flatnonzero(data.q_project == 0)
+    qids = project_zero[:20]  # ten served + ten plain; other plain rows remain
+    # Give the evaluated plain rows a different exposure pattern: including
+    # them would estimate a non-floor propensity for cosine rank 4.
+    all_cos = st.cosine_scores(data, np.arange(len(data.np_target)))
+    for plain in qids[data.q_rl_used[qids] != 1]:
+        lo, n = int(data.q_first[plain]), int(data.q_count[plain])
+        data.np_shown[lo:lo + n] = False
+        order = np.argsort(-all_cos[lo:lo + n], kind="stable")
+        data.np_shown[lo + order[[0, 1, 4]]] = True
+    sidx, first, count = st._split_arrays(data, qids)
+    cos = st.cosine_scores(data, sidx)
+    w, served, modes = st.exposure_weights(data, qids, sidx, first, count, cos)
+    assert w is not None and served.sum() == 10
+    assert modes == {"pa": "held_out"}
+
+    all_qids = np.arange(len(data.q_first))
+    all_sidx, all_first, all_count = st._split_arrays(data, all_qids)
+    all_w, _all_served, fallback = st.exposure_weights(
+        data, all_qids, all_sidx, all_first, all_count,
+        st.cosine_scores(data, all_sidx))
+    assert all_w is not None and set(fallback.values()) == {"transductive"}
+    assert not np.allclose(w, all_w[sidx])
+
+    net = st.new_net(DIM, data.device, 0)
+    rep = st._evaluate_qids(data, net, qids, n_boot=20)
+    assert rep["n_served_queries"] == served.sum()
+    assert rep["exposure_table"] == modes
+
+
 def test_an_export_without_rl_used_is_all_plain(shard):
     data = st.load_training_data([shard], "qwen3", device="cpu")
     assert np.all(data.q_rl_used == -1)
     qids = np.arange(len(data.q_first))
     sidx, first, count = st._split_arrays(data, qids)
-    w, served = st.exposure_weights(data, qids, sidx, first, count,
-                                    st.cosine_scores(data, sidx))
-    assert w is None and not served.any()
+    w, served, modes = st.exposure_weights(data, qids, sidx, first, count,
+                                           st.cosine_scores(data, sidx))
+    assert w is None and not served.any() and modes == {}
 
 
 def test_offline_mrr_counts_only_citations_in_plain_cosine_top_k(tmp_path):

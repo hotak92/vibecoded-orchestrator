@@ -16,6 +16,8 @@ runs both).
 from __future__ import annotations
 
 import json
+import random
+import string
 import tomllib
 from pathlib import Path
 
@@ -27,10 +29,15 @@ from vco_lib.secrets_audit import audit_env_secrets, is_non_secret_value
 
 _REPO = Path(__file__).resolve().parent.parent
 
+SLASH_BASE64 = "/k9Xy2AbCdEfGhIjKlMnOpQrStUvWxYz0"
+
 LEFT_ALONE = [
     ("GOOGLE_APPLICATION_CREDENTIALS", "/abs/sa.json"),
     ("VCT_MODEL_GATEWAY_CREDENTIALS", "~/x.json"),
+    ("ETC_CREDENTIALS", "/etc/app/config.yml"),
+    ("DATA_CREDENTIALS", "/var/lib/app/data"),
     ("AWS_SHARED_CREDENTIALS_FILE", "C:\\Users\\u\\.aws\\credentials"),
+    ("UNC_CREDENTIALS", "\\\\server\\share\\c.json"),
     ("WEBHOOK_MAX_AGE_HOURS", "24"),
     ("VCT_GIT_CREDENTIAL_QUIET", "true"),
 ]
@@ -39,6 +46,8 @@ OFFERED = [
     ("SENTRY_DSN", "https://k@o.ingest/1"),
     # a base64 secret that starts with `/` still carries `+`/`=`
     ("AWS_SECRET_ACCESS_KEY", "/abc+def/ghi="),
+    # R4 C-1: no +, =, second slash or extension either
+    ("BASE64_SECRET", SLASH_BASE64),
 ]
 
 
@@ -59,13 +68,27 @@ def test_a_real_secret_value_is_still_offered(tmp_path, key, value):
 
 @pytest.mark.parametrize("value, expected", [
     ("/abs/sa.json", True), ("~", True), ("~/x.json", True), ("D:/c.json", True),
+    ("/etc/app/config.yml", True), ("/var/lib/app/data", True),
+    ("C:\\Users\\u\\.aws\\credentials", True),
     ("\\\\server\\share\\c.json", True), ("24", True), ("-1", True), ("0.5", True),
     ("TRUE", True), ("off", True), (" 1 ", True),
-    ("https://u:t@host", False), ("12345678", False), ("+12345", False), ("ghp_realvalue", False), ("24h", False),
+    ("https://u:t@host", False), ("12345678", False), ("+12345", False),
+    ("ghp_realvalue", False), ("24h", False), (SLASH_BASE64, False),
     ("trueish", False), ("/abc+def/ghi=", False), ("", False),
 ])
 def test_the_value_predicate(value, expected):
     assert is_non_secret_value(value) is expected
+
+
+def test_random_slash_first_base64ish_values_are_never_classed_as_paths():
+    """A few hundred deterministic random values in the vulnerable shape:
+    slash-first, 32 characters, with no padding, plus sign, later slash or dot.
+    """
+    rng = random.Random(20261214)
+    alphabet = string.ascii_letters + string.digits
+    for _ in range(400):
+        value = "/" + "".join(rng.choice(alphabet) for _ in range(31))
+        assert not is_non_secret_value(value), value
 
 
 @pytest.fixture()

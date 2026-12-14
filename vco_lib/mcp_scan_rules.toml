@@ -170,10 +170,13 @@ secret_shaped_needles = [
 # `~/.claude.json` drop rule — dropping a path there is harmless.
 # A path pattern excludes `+` and `=`: those are base64 characters a path
 # almost never carries, so a base64 secret that happens to start with `/`
-# (`AWS_SECRET_ACCESS_KEY=/abc+…`) is still offered.
+# (`AWS_SECRET_ACCESS_KEY=/abc+…`) is still offered. A POSIX path also needs
+# a second `/` or a file extension: a slash-first base64 value without either
+# must not be mistaken for a path (R4 C-1). The home / drive / UNC patterns
+# cannot collide with base64, whose alphabet has no `~`, `:` or backslash.
 non_secret_value_patterns = [
-    # absolute POSIX path
-    '/[^+=]*',
+    # absolute POSIX path: another separator or a short file extension
+    '/[^+=]*(?:/[^+=]*|\.[A-Za-z0-9]{1,10})',
     # home-relative path (`~`, `~/…`, Windows `~\…`)
     '~(?:[/\\][^+=]*)?',
     # Windows drive path (`C:\…`, `C:/…`) and UNC path (`\\server\share`)

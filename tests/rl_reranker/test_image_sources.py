@@ -112,6 +112,13 @@ def test_the_external_imports_are_the_two_shared_modules():
     }
 
 
+def test_training_event_comment_names_the_one_home():
+    text = " ".join((PKG / "hub_event_loader.py").read_text(encoding="utf-8").split())
+    assert ("The training event names come from ``vco_lib.rl_event_types`` "
+            "(one home repo-wide).") in text
+    assert "when both lanes are merged" not in text
+
+
 def test_the_ownership_table_travels_with_its_reader():
     """``vco_lib/rl_weights_ownership.py`` reads the table beside it."""
     rel = "vco_lib/rl_weights_ownership.toml"

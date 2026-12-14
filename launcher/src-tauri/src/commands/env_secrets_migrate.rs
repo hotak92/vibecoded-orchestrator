@@ -206,11 +206,15 @@ B_SECRET=\"has # inside quotes\"
         let env = concat!(
             "GOOGLE_APPLICATION_CREDENTIALS=/abs/sa.json\n",
             "VCT_MODEL_GATEWAY_CREDENTIALS=~/x.json\n",
+            "ETC_CREDENTIALS=/etc/app/config.yml\n",
+            "DATA_CREDENTIALS=/var/lib/app/data\n",
             "AWS_SHARED_CREDENTIALS_FILE=\"C:\\Users\\u\\.aws\\credentials\"\n",
+            "UNC_CREDENTIALS=\"\\\\server\\share\\c.json\"\n",
             "WEBHOOK_MAX_AGE_HOURS=24\n",
             "VCT_GIT_CREDENTIAL_QUIET=true\n",
             "GIT_CREDENTIALS=https://u:t@host\n",
             "SENTRY_DSN=https://k@o.ingest/1\n",
+            "BASE64_SECRET=/k9Xy2AbCdEfGhIjKlMnOpQrStUvWxYz0\n",
         );
         let got = audit_env_secrets(env);
         assert_eq!(
@@ -218,6 +222,10 @@ B_SECRET=\"has # inside quotes\"
             vec![
                 EnvSecret { key: "GIT_CREDENTIALS".into(), value: "https://u:t@host".into() },
                 EnvSecret { key: "SENTRY_DSN".into(), value: "https://k@o.ingest/1".into() },
+                EnvSecret {
+                    key: "BASE64_SECRET".into(),
+                    value: "/k9Xy2AbCdEfGhIjKlMnOpQrStUvWxYz0".into(),
+                },
             ]
         );
     }

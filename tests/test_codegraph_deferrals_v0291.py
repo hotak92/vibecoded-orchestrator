@@ -73,7 +73,7 @@ class TenancyTests(unittest.TestCase):
             # `$OPENAI_API_KEY`, which no VCO consumer reads any more — the
             # printed command has to send the user somewhere that works.
             "openai_embed": ("OpenAI", "openai_api_key"),
-            "qwen3_embed": ("Ollama", "docker start vco_ollama"),
+            "qwen3_embed": ("local model server", "docker start vco_ollama"),
         }
         for slot, (hint, cmd) in cases.items():
             with self.subTest(slot=slot):
@@ -87,6 +87,9 @@ class TenancyTests(unittest.TestCase):
                 self.assertIn(hint, entry.title)
                 self.assertIn(cmd, entry.command_to_apply)
                 self.assertIn(slot, entry.detected)
+                if slot == "qwen3_embed":
+                    self.assertNotIn("Ollama", entry.title)
+                    self.assertTrue(entry.command_to_apply.strip())
 
     def test_the_clear_resolves_BOTH_ids(self) -> None:
         """A completed walk falsifies both premises, so both go — whichever

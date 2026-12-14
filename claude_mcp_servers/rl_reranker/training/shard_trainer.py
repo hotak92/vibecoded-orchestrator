@@ -698,29 +698,41 @@ def train_one(
 
 def exposure_weights(data: TrainData, qids: np.ndarray, sidx: np.ndarray, first: np.ndarray,
                      count: np.ndarray, cos_sc: np.ndarray,
-                     ) -> "tuple[Optional[np.ndarray], np.ndarray]":
+                     ) -> "tuple[Optional[np.ndarray], np.ndarray, dict[str, str]]":
     """The live gate's exposure weights for the queries ``qids`` (samples
     ``sidx``, re-based ``first`` / ``count``, their cosine scores
-    ``cos_sc``): ``(per-sample weights or None, per-query served flags)``.
+    ``cos_sc``): ``(per-sample weights or None, per-query served flags,
+    per-project exposure-table mode)``.
 
     A query is served when its export row says a served model's order was
     shown (``rl_used`` = 1; unknown = plain, as every query before the
     flag existed). The plain-exposure table of each project (the cohort is
-    the project within this profile, as live) is built from ALL of that
-    project's plain-order queries in the data — exposure only (which
-    candidates were shown), never a citation, so no weight depends on the
-    outcome it multiplies. The rule itself is ``exposure.sample_weights``,
-    the one the live gate applies."""
+    the project within this profile, as live) is built from that project's
+    plain-order queries OUTSIDE ``qids`` — exposure only (which candidates
+    were shown), never a citation, so no weight depends on the query it
+    multiplies. If no plain query remains, the conservative fallback is all
+    plain queries, reported as ``transductive``; with no plain evidence at
+    all, every rank stays at the floor and the mode is ``empty``. The rule
+    itself is ``exposure.sample_weights``, the one the live gate applies.
+    """
     served_q = data.q_rl_used[qids] == 1
     if not served_q.any():
-        return None, served_q
+        return None, served_q, {}
     shown = data.np_shown[sidx]
     rank, n_shown = exposure_strata(cos_sc, shown, first, count)
     served_s = np.repeat(served_q, count)
     proj_s = np.repeat(data.q_project[qids], count)
     w = np.ones(len(sidx), dtype=np.float64)
+    table_modes: dict[str, str] = {}
     for p in np.unique(data.q_project[qids][served_q]):
-        plain_q = np.flatnonzero((data.q_project == p) & (data.q_rl_used != 1))
+        all_plain_q = np.flatnonzero((data.q_project == p) & (data.q_rl_used != 1))
+        plain_q = all_plain_q[~np.isin(all_plain_q, qids)]
+        if plain_q.size:
+            table_modes[data.project_names[int(p)]] = "held_out"
+        else:
+            plain_q = all_plain_q
+            table_modes[data.project_names[int(p)]] = (
+                "transductive" if plain_q.size else "empty")
         if plain_q.size:
             ps, pf, pc = _split_arrays(data, plain_q)
             table = plain_table(cosine_scores(data, ps), data.np_shown[ps], pf, pc,
@@ -730,7 +742,7 @@ def exposure_weights(data: TrainData, qids: np.ndarray, sidx: np.ndarray, first:
         sel = proj_s == p
         w[sel] = sample_weights(table.propensities(), rank[sel], n_shown[sel], shown[sel],
                                 served_s[sel])
-    return w, served_q
+    return w, served_q, table_modes
 
 
 def _evaluate_qids(data: TrainData, net: Any, qids: np.ndarray,
@@ -738,14 +750,15 @@ def _evaluate_qids(data: TrainData, net: Any, qids: np.ndarray,
     sidx, first, count = _split_arrays(data, qids)
     model_sc = score_samples(data, net, sidx)
     cos_sc = cosine_scores(data, sidx)
-    weight, served = exposure_weights(data, qids, sidx, first, count, cos_sc)
+    weight, served, table_modes = exposure_weights(
+        data, qids, sidx, first, count, cos_sc)
     shown = data.np_shown_rank[sidx].astype(np.float64)
     extra = {
         "logged_cos_qn": np.nan_to_num(data.np_cos_qn[sidx], nan=-1.0),
         "weaviate_score": np.nan_to_num(data.np_score[sidx], nan=-1.0),
         "shown_rank_order": np.where(shown >= 0, -shown, -1e9),
     }
-    return eval_harness.evaluate_split(
+    report = eval_harness.evaluate_split(
         model_scores=model_sc, cosine_scores=cos_sc,
         gains=data.np_target[sidx],
         relevant=exposure_matched_relevance(data.np_literal[sidx], cos_sc, first, count),
@@ -754,6 +767,8 @@ def _evaluate_qids(data: TrainData, net: Any, qids: np.ndarray,
         project_names=data.project_names, task_type_names=data.task_type_names,
         extra_baselines=extra, n_boot=n_boot, sample_weight=weight, served=served,
     )
+    report["exposure_table"] = table_modes
+    return report
 
 
 def memorisation_slices(data: TrainData, train_q: np.ndarray,
