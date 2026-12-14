@@ -18,18 +18,18 @@ from vco_lib import service_reconcile as sr  # noqa: E402
 from vco_lib.service_detection import ContainerInfo, Mount  # noqa: E402
 
 VCO_BIND = {"kind": "bind", "source": "/data/ollama-models",
-            "destination": sr.DATA_MOUNT_TARGETS["ollama"]}
+            "destination": sr.DATA_MOUNT_TARGETS["local_models"]}
 
 
 def _inp(container_mounts):
-    existing = se.EndpointRow(service="ollama", mode="adopted_container", port=11434,
+    existing = se.EndpointRow(service="local_models", mode="adopted_container", port=11434,
                               source="user_cli", host="localhost", container_name="their_ollama",
                               data_mount=VCO_BIND)
     containers = () if container_mounts is None else (
         ContainerInfo(name="their_ollama", image="ollama/ollama", state="running",
                       mounts=tuple(container_mounts)),)
-    return sr.ServiceInputs(service="ollama", existing=existing,
-                            choice=sr.Choice("ollama", "vco"), containers=containers,
+    return sr.ServiceInputs(service="local_models", existing=existing,
+                            choice=sr.Choice("local_models", "vco"), containers=containers,
                             port_free=lambda p: True)
 
 
