@@ -556,6 +556,7 @@ Two opt-outs, either of which disables the starter on EVERY surface (both are ch
 | `VCT_WEAVIATE_VOLUME_NAME` | `vco_weaviate_data` | The resolved name of the `weaviate_data` volume. Set it to an **existing volume name** to reuse that volume. |
 | `VCT_OLLAMA_DATA_SOURCE` | `ollama_data` | Same, for the ollama service's `/root/.ollama` mount. |
 | `VCT_OLLAMA_VOLUME_NAME` | `vco_ollama_data` | Same resolved-name knob for `ollama_data`. |
+| `VCT_LOCAL_MODELS_SOURCE` | `local_models` (install writes `~/.vct/local-models`) | v0.2.111: the host folder the ollama service reads, read-only, as `/models` — the chat model files install downloads by sha256. Install always writes a **host path** here (keeping one the file already has), because it places the files from the host and cannot write into a container volume. Embedding models are not copied here: they stay in the `/root/.ollama` store. |
 | `VCT_CODE_EMBED_CACHE_SOURCE` | `code_embed_cache` | Same, for the code_embed service's `/cache` mount. |
 | `VCT_CODE_EMBED_VOLUME_NAME` | `vco_code_embed_cache` | Same resolved-name knob for `code_embed_cache`. |
 

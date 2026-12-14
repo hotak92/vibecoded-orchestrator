@@ -144,6 +144,12 @@ pub struct ModelEnsureOutcome {
     pub pulled: Vec<String>,
     #[serde(default)]
     pub failed: BTreeMap<String, String>,
+    /// v0.2.111: how each model in `pulled` was provisioned — its file
+    /// placed by sha256 where the local model server reads it
+    /// (`<status>: <detail>`, e.g. `downloaded: from https://…`). Absent from
+    /// an older Python side, hence the default.
+    #[serde(default)]
+    pub provisioned: BTreeMap<String, String>,
     #[serde(default)]
     pub deferral: Option<String>,
     #[serde(default)]
@@ -492,6 +498,24 @@ mod tests {
         let garbage = parse_model_ensure_output(true, b"Traceback ...", b"ImportError: x");
         assert!(!garbage.ok);
         assert!(garbage.error.unwrap().contains("ImportError"));
+    }
+
+    /// v0.2.111: how each pulled model was provisioned rides through to the
+    /// panel; an older Python side without the key still parses.
+    #[test]
+    fn model_ensure_output_carries_how_each_model_was_provisioned() {
+        let placed = parse_model_ensure_output(
+            true,
+            br#"{"ok": true, "present": [], "pulled": ["qwen3.5:9b"], "failed": {}, "provisioned": {"qwen3.5:9b": "downloaded: from https://huggingface.co/x"}, "deferral": null, "error": null}"#,
+            b"",
+        );
+        assert!(placed.ok);
+        assert_eq!(
+            placed.provisioned.get("qwen3.5:9b").map(String::as_str),
+            Some("downloaded: from https://huggingface.co/x")
+        );
+        let older = parse_model_ensure_output(true, br#"{"ok": true, "pulled": []}"#, b"");
+        assert!(older.ok && older.provisioned.is_empty());
     }
 
     /// W3R-16: the ensure decision reads the RESOLVED state. Clearing into an

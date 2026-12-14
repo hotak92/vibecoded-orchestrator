@@ -17,6 +17,7 @@ import {
   downloadOutcomeText,
   envOverrideNote,
   presenceLine,
+  provisionedText,
   removeLabel,
   removeLocalSummaryModel,
   removeUnavailableNote,
@@ -166,6 +167,17 @@ describe('presence + download', () => {
     });
     expect(downloadOutcomeText({ ...base, ok: false, error: 'boom' }, 'qwen3.5:9b').ok).toBe(false);
     expect(downloadOutcomeText(base, 'qwen3.5:9b').ok).toBe(false);
+  });
+
+  it('says how the file was provisioned (v0.2.111), and stays plain without the key', () => {
+    const base = { ok: true, pulled: ['qwen3.5:9b'], present: [], failed: {}, error: null };
+    expect(
+      downloadOutcomeText({ ...base, provisioned: { 'qwen3.5:9b': 'downloaded: from https://huggingface.co/x' } },
+        'qwen3.5:9b').text,
+    ).toBe('qwen3.5:9b downloaded and checked against its pinned sha256.');
+    expect(provisionedText('qwen3.5:9b', 'already_present: sha256 verified')).toContain('already on disk');
+    expect(provisionedText('m', 'reused_ollama_blob: hardlink of /s')).toContain('nothing downloaded');
+    expect(downloadOutcomeText(base, 'qwen3.5:9b').text).toBe('qwen3.5:9b downloaded.');
   });
 });
 
