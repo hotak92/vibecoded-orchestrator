@@ -172,11 +172,14 @@ BASH_TABLE = [
     ("rm -rf ./node_modules", "confirm", True),
     # allowed
     ("rm -rf /tmp/x", "allowed", False),
-    # out of scope (older classification gaps): no refusal, no command
-    ('f() { rm -rf "$1"; }; f ~', "allowed", False),
-    ('f() { rm -rf "$1"; }; f "$HOME"', "allowed", False),
-    ('printf "~\\n" | xargs rm -rf', "allowed", False),
-    ("ls ~ | xargs rm -rf", "allowed", False),
+    # reader gaps closed by the v0.2.111 r4 reader-gaps lane (owner 2026-12-14;
+    # tests/test_v02111_r4_guard_reader_gaps.py): a called function's rm is
+    # judged with the call's argument bound, and a pipe-fed xargs rm from its
+    # producer. These were "allowed" here while the gaps were out of scope.
+    ('f() { rm -rf "$1"; }; f ~', "never", False),
+    ('f() { rm -rf "$1"; }; f "$HOME"', "never", False),
+    ('printf "~\\n" | xargs rm -rf', "never", False),
+    ("ls ~ | xargs rm -rf", "confirm", False),
 ]
 
 
