@@ -963,14 +963,21 @@ def test_an_alias_named_container_is_present_never_nothing_to_lose(two):
     res = sl.up_services(["local_models"], compose_dir=infra, compose_argv=["podman", "compose"],
                          runtime="podman", db_path=db, run=box.run, out=lambda _l: None)
     assert res.refused == ["local_models"] and box.calls("rm") == [] and box.calls("up") == []
-    assert "two containers on one data location" in res.entries[0].detected
+    # v0.2.111 P7: the Ollama-era container gets its own reason and ledger row
+    assert res.entries[0].condition_id == "local_models_switch_owed"
+    assert "the Ollama-era container 'vco_ollama' still holds the data location" in res.entries[0].detected
+    assert "only by `python install.py --update`" in res.entries[0].detected
     refused = di.guard_compose_set(["local_models"], runtime="podman", infra_dir=infra,
                                    compose_argv=["podman", "compose"], rows=se.load_rows(db),
                                    run=box.run, out=lambda _l: None, db_path=db)
     assert refused == {"local_models"}
 
 
-def test_an_alias_named_zombie_is_removed_then_recreated_on_its_data(two):
+def test_an_alias_named_zombie_is_never_removed(two):
+    """v0.2.111 P7 (plan §4 (a)), inverted from v0.2.100 W2R-05: the session
+    zombie path removes a container only when it is the service's CANONICAL
+    one. The Ollama-era alias holding the data stays — the refusal stands
+    with `local_models_switch_owed`, nothing removed, nothing composed."""
     infra, models, cache, db, box = two
     from vco_lib import containers
 
@@ -980,7 +987,42 @@ def test_an_alias_named_zombie_is_removed_then_recreated_on_its_data(two):
     res = sl.up_services(["local_models"], recreate=["local_models"], compose_dir=infra,
                          compose_argv=["podman", "compose"], runtime="podman", db_path=db,
                          run=box.run, out=lambda _l: None)
-    assert res.returncode == 0 and res.removed == [alias]
+    assert res.refused == ["local_models"] and res.removed == []
+    assert box.calls("rm") == [] and box.calls("up") == []
+    assert [e.condition_id for e in res.entries] == ["local_models_switch_owed"]
+
+
+def test_a_code_embed_alias_keeps_the_generic_two_containers_reason(two):
+    """Leave-alone: only the local model service's Ollama-era aliases get the
+    switch reason; another service's alias keeps the W2R-05 refusal."""
+    infra, models, cache, db, box = two
+    box.names = {"local_models": "vco_local_models", "code_embed": "vct_code_embed"}
+    se.write_rows([_embed_row()], db_path=db)
+    res = sl.up_services(["code_embed"], recreate=["code_embed"], compose_dir=infra,
+                         compose_argv=["podman", "compose"], runtime="podman", db_path=db,
+                         run=box.run, out=lambda _l: None)
+    assert res.refused == ["code_embed"] and box.calls("rm") == []
+    assert res.entries[0].condition_id == di.CID_RECREATE_REFUSED
+    assert "two containers on one data location" in res.entries[0].detected
+
+
+def test_up_names_probes_only_the_given_containers(two):
+    """`up_services(names=…)` reaches the guard: probing only
+    `vco_local_models`, the set-aside Ollama-era alias is not seen and the
+    recorded mount is composed (the switch-over's call). Without `names`
+    the same call is refused (the test above this one's sibling)."""
+    infra, models, cache, db, box = two
+    from vco_lib import containers
+
+    alias = containers.all_known_names("local_models")[1]
+    box.names = {"local_models": alias, "code_embed": "vco_code_embed"}
+    se.write_rows([_ollama_row(_bind(models), container_name="vco_local_models")], db_path=db)
+    res = sl.up_services(["local_models"], compose_dir=infra, compose_argv=["podman", "compose"],
+                         runtime="podman", db_path=db, run=box.run, out=lambda _l: None,
+                         names=["vco_local_models"])
+    assert res.refused == [] and res.composed is True and box.calls("rm") == []
+    inspected = [a[-1] for a in box.calls("inspect")]
+    assert alias not in inspected and "vco_local_models" in inspected
     assert box.env_at_up[0]["VCT_OLLAMA_DATA_SOURCE"] == str(models)
 
 

@@ -159,6 +159,33 @@ mod tests {
         remove_pause_marker("ollama").expect("second remove is no-op");
     }
 
+    /// v0.2.111 P7: the Python writer (`vco_lib/watchdog_pause.py`) mirrors
+    /// this module; both are pinned to the same fixture — the path under the
+    /// vct root and the bytes a create leaves (an existing marker truncated).
+    #[test]
+    #[serial]
+    fn writer_matches_the_shared_parity_fixture() {
+        let _root = temp_root();
+        let text = include_str!("../../../../../tests/fixtures/watchdog_pause_parity.json");
+        let doc: serde_json::Value = serde_json::from_str(text).expect("fixture parses");
+        let dir: Vec<&str> = doc["dir"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        let content = doc["content"].as_str().unwrap();
+        let mut expected_dir = crate::paths::vct_root_dir();
+        for part in &dir {
+            expected_dir = expected_dir.join(part);
+        }
+        assert_eq!(pause_dir(), expected_dir);
+        for service in doc["services"].as_array().unwrap() {
+            let service = service.as_str().unwrap();
+            std::fs::create_dir_all(pause_dir()).unwrap();
+            std::fs::write(pause_marker_path(service), b"stale").unwrap();
+            create_pause_marker(service).expect("create marker");
+            assert_eq!(pause_marker_path(service), expected_dir.join(service));
+            assert_eq!(std::fs::read_to_string(pause_marker_path(service)).unwrap(), content);
+            remove_pause_marker(service).unwrap();
+        }
+    }
+
     #[test]
     #[serial]
     fn markers_are_per_service_independent() {

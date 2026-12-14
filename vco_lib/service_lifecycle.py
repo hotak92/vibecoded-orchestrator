@@ -689,6 +689,13 @@ def migrate_managed_service(
     if ref is None:
         result.lines.append(f"{tag} no container to migrate; the next compose up creates it.")
         return result
+    from vco_lib import local_models_switch as _lms  # noqa: PLC0415
+
+    if _lms.held_by_ollama_era(service, ref):
+        # v0.2.111 P7: a port move would remove the Ollama-era container and
+        # compose an unprovisioned, unverified replacement — the switch is
+        # install.py's. Refused before anything is written or stopped.
+        return refuse(_lms.held_reason(ref))
     if rebuild:
         # v0.2.108 (A-021 for builds): the rebuild must fit on the drive the
         # engine stores images on — the one estimate, shared with install
@@ -987,11 +994,18 @@ def up_services(
     db_path: Optional[Path] = None,
     run: Optional[RunFn] = None,
     out: LogFn = print,
+    names: Optional[Sequence[str]] = None,
 ) -> UpVerbResult:
     """Bring up EXACTLY *services* from *compose_dir*, each one first cleared
     by :func:`vco_lib.data_identity.guard_recreate` (the recreate data proof).
     *recreate*: zombie containers VCO manages — removed (``rm --force``) only
-    AFTER their guard passed, then re-created by the same compose call. A
+    AFTER their guard passed, and only when the container holding the data is
+    the service's CANONICAL one (v0.2.111 P7: one found under a historical
+    alias is never removed — the guard's refusal stands), then re-created by
+    the same compose call. *names*: the container names the guard probes
+    (default: the row's, the canonical one and the aliases) — the switch-over
+    of an Ollama-era install (:mod:`vco_lib.local_models_switch`) is the one
+    caller that composes while the set-aside alias exists. A
     refused service is never removed, never composed. The compose call goes
     through :func:`vco_lib.compose_recovery.compose_up_with_recovery` (the one
     retry/heal home: ``--build`` is dropped only on positive "unsupported"
@@ -1056,7 +1070,7 @@ def up_services(
                 continue
         g = _di.guard_recreate(service, runtime=runtime, infra_dir=infra, compose_argv=compose_argv,
                                row=row, rows=current, db_path=db_path, run=_run, files=files,
-                               project=project, protected_move=protected_move)
+                               project=project, protected_move=protected_move, names=names)
         if g.row is not None:
             current[service] = g.row
         if registry_error and g.ok and g.live.state == _di.LIVE_PRESENT:
@@ -1067,7 +1081,9 @@ def up_services(
                 f"'{g.live.ref}' exists — whether VCO manages it is not known; left as it is.")
             result.refused.append(service)
             continue
-        _di.compose_name_conflict(g, will_remove=service in recreate)
+        _di.compose_name_conflict(
+            g, will_remove=service in recreate
+            and g.live.ref == _containers.canonical_name(service))
         for note in g.notes:
             out(f"  [{service}] {note}")
         if g.verdict == _di.REFUSE_VERSION:

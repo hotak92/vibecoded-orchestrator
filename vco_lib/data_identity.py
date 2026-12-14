@@ -697,12 +697,24 @@ def compose_name_conflict(result: GuardResult, *, will_remove: bool) -> bool:
     historical alias, W2R-05) holds the data: compose would create the
     canonical container BESIDE it, on the same data. Unless the caller
     removes the alias first (*will_remove*), turn a passing verdict into
-    ``REFUSE_UNKNOWN`` with that reason. Returns ``True`` when it refused."""
+    ``REFUSE_UNKNOWN`` with that reason. Returns ``True`` when it refused.
+
+    v0.2.111 P7: an Ollama-era container of the local model service gets its
+    own reason and the ``local_models_switch_owed`` row
+    (:mod:`vco_lib.local_models_switch` — only ``install.py --update`` makes
+    that switch)."""
     live = result.live
     if not result.ok or live.state != LIVE_PRESENT or not live.ref or will_remove:
         return False
     if live.ref == _containers.canonical_name(result.service):
         return False
+    from vco_lib import local_models_switch as _lms  # noqa: PLC0415
+
+    if _lms.held_by_ollama_era(result.service, live.ref):
+        result.verdict, result.reason = REFUSE_UNKNOWN, _lms.held_reason(live.ref)
+        result.entry = _lms.switch_owed_entry(
+            f"{result.service}: recreate refused — {result.reason}.")
+        return True
     result.verdict, result.reason = REFUSE_UNKNOWN, (
         f"the {result.service} data is held by container '{live.ref}', a name VCO's compose "
         f"does not manage — composing {_containers.canonical_name(result.service)} beside it "

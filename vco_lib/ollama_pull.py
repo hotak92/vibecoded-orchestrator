@@ -61,6 +61,7 @@ from vco_lib.embedding_pull_plan import PullPlan, code_embed_unavailable_entry
 from vco_lib.containers import runtime_command_hint
 from vco_lib.local_model_server import health as _health
 from vco_lib.local_model_server import llamacpp as _llamacpp
+from vco_lib.watchdog_pause import PAUSE_DIR_REL
 
 NOT_READY_CID = "ollama_not_ready_at_update"
 PULL_FAILED_CID = "ollama_model_pull_failed"
@@ -555,6 +556,12 @@ RESTARTED = "restarted"
 NOT_OWNED = "not_owned"
 NO_CONTAINER = "no_container"
 RESTART_FAILED = "restart_failed"
+#: v0.2.111 P7: VCO's own container still runs the Ollama image — an Ollama-era
+#: install whose switch to the local model server did not complete (the
+#: switch-over rolled back and started it again). Never restarted or healed.
+OLLAMA_ERA = "ollama_era"
+#: The repository of that image (normalised: no registry, tag or digest).
+OLLAMA_ERA_IMAGE_REPO = "ollama/ollama"
 
 
 @dataclass(frozen=True)
@@ -690,6 +697,30 @@ def service_container_run(install_root: Path, runtime: str, service: str, row: A
 # ── recovery: restart VCO's OWN model container (never adopted / foreign) ──
 
 
+def ollama_era_refusal(runtime: str, name: str, *,
+                       run: Optional[Callable[..., Any]] = None) -> Optional[str]:
+    """Why VCO must not restart or heal container ``name``, or ``None``: it
+    runs the Ollama image (:data:`OLLAMA_ERA_IMAGE_REPO`). Decided on positive
+    evidence only — an image that cannot be read leaves the caller's verdict
+    as it was. Read-only."""
+    import subprocess
+
+    from vco_lib.compose_image_prepull import _repo_key
+
+    try:
+        res = (run or subprocess.run)(
+            [runtime, "inspect", "--type", "container", "--format", "{{.Config.Image}}", name],
+            capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    image = (getattr(res, "stdout", "") or "").strip()
+    if getattr(res, "returncode", 1) != 0 or _repo_key(image) != OLLAMA_ERA_IMAGE_REPO:
+        return None
+    return (f"container {name} runs the Ollama-era image {image}: the switch to the local model "
+            "server did not complete, so VCO does not restart or heal it — "
+            "`python install.py --update` completes the switch")
+
+
 def restart_owned_ollama(install_root: Path, runtime: str, row: Any, *,
                          run: Optional[Callable[..., Any]] = None,
                          find: Optional[Callable[..., Optional[str]]] = None,
@@ -697,7 +728,8 @@ def restart_owned_ollama(install_root: Path, runtime: str, row: Any, *,
     """``(outcome, detail)``. Restarts ONLY a container VCO owns
     (:func:`service_container`: the row is ``vco_managed`` AND the container's
     compose project label is VCO's own project), and only the container the
-    ROW names when it names one (W4R-11). ``restart`` by name — never ``rm``,
+    ROW names when it names one (W4R-11), and never one running the Ollama
+    image (:func:`ollama_era_refusal`). ``restart`` by name — never ``rm``,
     never a compose recreate. Anything else is reported."""
     import subprocess
 
@@ -709,6 +741,9 @@ def restart_owned_ollama(install_root: Path, runtime: str, row: Any, *,
         return NOT_OWNED, f"{detail}, left alone"
     if outcome == NO_CONTAINER:
         return NO_CONTAINER, f"{detail} — nothing VCO could restart"
+    era = ollama_era_refusal(runtime, name, run=run)
+    if era is not None:
+        return OLLAMA_ERA, era
     try:
         res = (run or subprocess.run)([runtime, "restart", name], capture_output=True,
                                       text=True, timeout=120)
@@ -914,10 +949,10 @@ OLLAMA_RESTART_MAX_ATTEMPTS = 3
 OLLAMA_WEDGED_MIN_STRIKES = 3
 OLLAMA_PS_TIMEOUT_S = 10.0
 OLLAMA_UNLOAD_TIMEOUT_S = 30.0
-# MUST MATCH watchdog_pause::pause_dir (launcher/src-tauri/vct-launcher-core/
-# src/services/watchdog_pause.rs), relative to the vct root. Locked by
+# The ONE Python home of the pause-marker path is vco_lib.watchdog_pause (the
+# mirror of watchdog_pause.rs). Locked by
 # tests/test_v02111_ollama_embed_health.py::test_pause_dir_matches_the_rust_home.
-WATCHDOG_PAUSE_DIR_REL = Path("state") / "watchdog-paused"
+WATCHDOG_PAUSE_DIR_REL = PAUSE_DIR_REL
 APP_STATE_WATCHER_ENABLED = "launcher.services_watcher_enabled"
 
 
@@ -1329,6 +1364,9 @@ def heal_owned_ollama(
             )
             if ownership != OWNED:
                 return done(ownership, ownership_detail)
+            era = ollama_era_refusal(runtime, name, run=run)
+            if era is not None:
+                return done(OLLAMA_ERA, era)
             if unload is not None:
                 unloaded = unload()
                 if reprobe is not None:
