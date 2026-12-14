@@ -202,12 +202,12 @@
     {"name": "a recorded bind survives a write that observed no mount (the 110 GB case)",
      "prior": {"data_mount": {"kind": "bind", "source": "/some/models", "destination": "/root/.ollama"}}, "write": null, "expect": {"kind": "bind", "source": "/some/models", "destination": "/root/.ollama"}},
     {"name": "a newly observed mount replaces the recorded one",
-     "prior": {"data_mount": {"kind": "volume", "source": "vco_local_models_data", "destination": "/root/.ollama"}}, "write": {"kind": "bind", "source": "/some/models", "destination": "/root/.ollama"}, "expect": {"kind": "bind", "source": "/some/models", "destination": "/root/.ollama"}},
+     "prior": {"data_mount": {"kind": "volume", "source": "vco_ollama_data", "destination": "/root/.ollama"}}, "write": {"kind": "bind", "source": "/some/models", "destination": "/root/.ollama"}, "expect": {"kind": "bind", "source": "/some/models", "destination": "/root/.ollama"}},
     {"name": "no recorded mount, none observed: stays NULL",
      "prior": {"data_mount": null}, "write": null, "expect": null},
     {"name": "no recorded mount, one observed: recorded",
      "prior": {"data_mount": null}, "write": {"kind": "bind", "source": "/some/models", "destination": "/root/.ollama"}, "expect": {"kind": "bind", "source": "/some/models", "destination": "/root/.ollama"}},
     {"name": "no prior row, none observed: NULL", "prior": null, "write": null, "expect": null},
-    {"name": "no prior row, one observed: recorded", "prior": null, "write": {"kind": "volume", "source": "vco_local_models_data", "destination": "/root/.ollama"}, "expect": {"kind": "volume", "source": "vco_local_models_data", "destination": "/root/.ollama"}}
+    {"name": "no prior row, one observed: recorded", "prior": null, "write": {"kind": "volume", "source": "vco_ollama_data", "destination": "/root/.ollama"}, "expect": {"kind": "volume", "source": "vco_ollama_data", "destination": "/root/.ollama"}}
   ]
 }
