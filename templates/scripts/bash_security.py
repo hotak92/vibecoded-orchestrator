@@ -1409,6 +1409,37 @@ def _rm_guard_scan(cmd: str, confirms: list) -> tuple[bool, str]:
     return True, ""
 
 
+def _ps_rm_guard_scan(cmd: str, confirms: list) -> tuple[bool, str]:
+    """The structural delete guard for the PowerShell tool
+    (``vco_lib.rm_guard.scan_powershell``): the same Rule H / Rule N hand-off
+    gate the Bash guard uses, sharing one home for the messages and the
+    confirm-once store. The flat ``ps_remove_root`` rule has already refused
+    the drive / Windows / Users / profile roots; this adds the deeper recursive
+    delete (confirm-once) and the indeterminable target (confirm, no hand-off).
+    A broken install (no vco_lib) refuses a home-ish remove with the cause."""
+    if not re.search(r"(?i)\b(?:remove-item|ri|rm|del|erase|rd|rmdir)\b", cmd):
+        return True, ""
+    try:
+        from vco_lib.rm_guard import HARD, hard_message, scan_powershell
+    except ImportError as exc:
+        if not re.search(r"(?i)\b(?:remove-item|ri|rm|del|erase|rd|rmdir)\b"
+                         r"[^;|]*(?:\$home|\$env:userprofile|[a-z]:\\users"
+                         r"|/home/|~)", cmd):
+            return True, ""
+        return False, (
+            "[rm_guard] Refused: the rm guard could not load (import "
+            f"vco_lib.rm_guard failed: {exc}). This is a broken VCO install: "
+            "re-run the orchestrator's install / update so the hook runs with "
+            "the VCO venv, then retry."
+        )
+    findings = scan_powershell(cmd)
+    hard = [f.target for f in findings if f.tier == HARD]
+    if hard:
+        return False, hard_message(hard)
+    confirms.extend(findings)
+    return True, ""
+
+
 def _rm_confirm_decision(cmd: str, confirms: list) -> tuple[bool, str]:
     """ONE confirm-once decision per hook call (never per recursion level,
     so a payload scanned twice cannot consume two confirmations)."""
@@ -1507,10 +1538,16 @@ def _check_command(cmd: str, _depth: int, shell: str,
         cmd if shell == "powershell" else _strip_heredoc_bodies(cmd), shell)
     if not safe:
         return safe, reason
-    # v0.2.105 rm guard (structural, Bash syntax only — the PowerShell tool
-    # keeps the flat backstop + its own ps_remove_root rule).
+    # v0.2.105 rm guard (structural, Bash syntax). The PowerShell tool keeps
+    # the flat backstop + its own ps_remove_root rule (run above) and adds the
+    # structural delete guard for the deeper / indeterminable shapes, sharing
+    # the Bash guard's Rule H / Rule N hand-off gate (v0.2.111 r4 follow-up).
     if shell != "powershell":
         safe, reason = _rm_guard_scan(_strip_heredoc_bodies(cmd), confirms)
+        if not safe:
+            return safe, reason
+    else:
+        safe, reason = _ps_rm_guard_scan(cmd, confirms)
         if not safe:
             return safe, reason
     # v0.2.88 (FP-heredoc): build two scan surfaces from the ORIGINAL command

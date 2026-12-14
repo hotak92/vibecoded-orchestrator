@@ -98,6 +98,19 @@ SCAN_MAX_CHARS = 65536
 
 _GLOB_CHARS = re.compile(r"[*?\[]")
 _HOME_VAR = re.compile(r"^\$(?:HOME\b|\{HOME\})")
+#: Rule H (v0.2.111 r4 follow-up): a confirm refusal hands the user a command
+#: ONLY when every target is a resolved literal path. Any of these characters
+#: means the target is not a literal the guard can vouch for: a variable or
+#: substitution marker (``$`` / backtick / ``${``) or a glob metacharacter.
+_HANDOFF_META = re.compile(r"[$`*?\[]")
+#: Rule N: a command-substitution body whose own text names the home directory
+#: or a system path makes the whole command never-delete (the substitution's
+#: output is indeterminable, and it points at a protected root).
+_SUBST_DANGER = re.compile(
+    r"~|\$\{?HOME\b|/(?:home|users)(?:/|\b)"
+    r"|/(?:etc|usr|var|boot|dev|root)(?:/|\b)", re.IGNORECASE)
+#: Whole-target relative spellings that name the cwd / its parent itself.
+_DOT_WHOLE = frozenset({".", ".."})
 #: An ``rm`` command word with a home-ish path later in the same simple
 #: command — the conservative reading of a command the walk cannot parse.
 _RM_WORD = r"(?<![\w.-])rm\s"
@@ -219,7 +232,8 @@ def _segment_findings(tokens: List[str], home: Optional[str],
                       cwd: Optional[str] = None,
                       varmap: Optional[dict] = None,
                       cwd_proven: bool = True,
-                      loop_vars: Optional[dict] = None) -> List[Finding]:
+                      loop_vars: Optional[dict] = None,
+                      cd_seen: bool = False) -> List[Finding]:
     peeled = bcw.peel_to_command(list(tokens))
     if peeled is None:
         return []
@@ -231,25 +245,62 @@ def _segment_findings(tokens: List[str], home: Optional[str],
         return []
     recursive, targets = _rm_operands(toks[1:])
     out: List[Finding] = []
+    home_dir = _home_dir(home)
+    # Rule N: a command substitution (``$(…)`` / backticks) whose own text
+    # names the home directory or a system path is never-delete. The bodies
+    # are read from the JOINED operand text so a backtick pair split across
+    # tokens (`` `echo $HOME` ``) is still seen whole.
+    operand_text = " ".join(targets)
+    for body in bcw.substitution_bodies([operand_text]):
+        if _SUBST_DANGER.search(body) or (home_dir and home_dir in body):
+            out.append(Finding(HARD, operand_text, True))
+            break
     for t in targets:
         words = _loop_expansions(t, loop_vars or {})
         for target_word in words:
+            # Rule N: a whole-dot relative target (``.`` / ``..``) after a
+            # ``cd`` to a protected root deletes that root — never-delete.
+            if posixpath.normpath(target_word) in _DOT_WHOLE \
+                    and cwd and cwd != _UNKNOWN:
+                dot_resolved = posixpath.normpath(cwd + "/" + target_word)
+                if classify_target(dot_resolved, home) == HARD:
+                    out.append(Finding(HARD if cwd_proven else CONFIRM,
+                                       dot_resolved, True))
+                    continue
             word, shown, placed, from_cwd, unresolved = _resolve_word(
                 target_word, home, cwd, varmap)
+            # Rule N: a list-valued variable expansion (``L="$HOME /tmp";
+            # rm -rf $L``) carries SEVERAL targets — classify EACH word, so
+            # any home/system word makes the whole command never-delete.
+            if _VAR_REF.search(target_word) and word \
+                    and len(word.split()) > 1:
+                for part in word.split():
+                    tier = classify_target(part, home)
+                    if tier == HARD:
+                        out.append(Finding(HARD, part, True))
+                    elif (tier == "home_deep" or tier is None) \
+                            and (recursive or _GLOB_CHARS.search(part)):
+                        out.append(Finding(
+                            CONFIRM, part,
+                            cd_seen or not _handoff_eligible(part)))
+                continue
             tier = classify_target(word, home)
+            # Rule H: the hand-off is a POSITIVE decision — only a resolved
+            # literal path with no ``cd``/``pushd`` before the delete earns it.
+            no_handoff = unresolved or cd_seen or not _handoff_eligible(word)
             if tier == HARD and from_cwd and not cwd_proven:
                 # The cwd this relative target was resolved against sits at a
                 # walk depth where the walker may have flattened two sibling
                 # ``bash -c`` bodies into one chain — the resolution is not
                 # proven beyond doubt, so it is confirm-once, never a hard
                 # block on an ordinary relative delete (owner ruling, R-2).
-                out.append(Finding(CONFIRM, shown, unresolved))
+                out.append(Finding(CONFIRM, shown, no_handoff))
             elif tier == HARD:
                 out.append(Finding(HARD, shown, unresolved))
             elif tier == "home_deep" and (recursive
                                           or _GLOB_CHARS.search(word)
                                           or _GLOB_CHARS.search(target_word)):
-                out.append(Finding(CONFIRM, shown, unresolved))
+                out.append(Finding(CONFIRM, shown, no_handoff))
             elif tier is None and (not placed or _VAR_REF.search(t)) \
                     and (recursive or _GLOB_CHARS.search(word)):
                 # A delete the guard cannot place never slips through silently.
@@ -257,7 +308,7 @@ def _segment_findings(tokens: List[str], home: Optional[str],
                 # resolves outside a protected root; a loop variable is judged
                 # against EVERY listed value above. An unresolved variable is
                 # marked so the refusal cannot hand the user a command.
-                out.append(Finding(CONFIRM, shown, unresolved))
+                out.append(Finding(CONFIRM, shown, no_handoff))
     return out
 
 
@@ -292,6 +343,30 @@ def _loop_expansions(word: str, loop_vars: dict) -> List[str]:
 def _has_unresolved_var(word: str) -> bool:
     """True for a variable reference other than the directly-resolved HOME."""
     return any(m.group(2) != "HOME" for m in _VAR_REF.finditer(word))
+
+
+def _handoff_eligible(word: str) -> bool:
+    """Rule H: True only when *word* (the effective target after the simple
+    assignments the guard tracks are expanded) is a RESOLVED LITERAL path the
+    guard can vouch for, so a confirm refusal may hand the user the command.
+
+    Eligible: an absolute path, ``~/…``, or a relative path naming a place
+    from the current directory (``build``, ``build/dist``, ``./node_modules``).
+    Ineligible: anything carrying ``$``, a backtick, ``${`` or a glob
+    metacharacter; a ``~`` anywhere but the leading home prefix; and ``.``,
+    ``..``, ``./``, ``../`` or any ``../…`` climb as a whole target — their
+    meaning depends on the current directory, so they are never handed over.
+    """
+    if not word or _HANDOFF_META.search(word):
+        return False
+    if "~" in word and not word.startswith("~/"):
+        return False  # a tilde that is not the leading home prefix
+    if word.startswith("/"):
+        return True
+    normal = posixpath.normpath(word)
+    if normal in _DOT_WHOLE or normal.startswith("../"):
+        return False
+    return True
 
 
 def _expand_vars(word: str, varmap: dict) -> Optional[str]:
@@ -389,6 +464,7 @@ def scan(cmd: str, home: Optional[str] = None) -> List[Finding]:
     cwd: Optional[str] = None          # the established cwd, or _UNKNOWN
     cwd_depth: Optional[int] = None    # the walk depth it was set at
     cwd_pos: int = -1                  # last position seen at that depth
+    cd_seen: bool = False              # Rule H: a cd/pushd before the delete
     for seg in bcw.walk_segments(cmd, _with_substitutions=True,
                                  _with_assignments=True):
         if cwd_depth is not None:
@@ -437,7 +513,11 @@ def scan(cmd: str, home: Optional[str] = None) -> List[Finding]:
             verb = bcw.command_basename(toks[0])
             if verb.endswith(".exe"):
                 verb = verb[:-4]
-            if verb == "cd":
+            if verb in ("cd", "pushd"):
+                # Rule H: a cd/pushd anywhere before the delete means no
+                # target of a later rm is handed over (its place depends on
+                # a directory change the hand-off cannot vouch for).
+                cd_seen = True
                 cwd = _cd_target(toks, home, varmap)
                 if cwd == _UNKNOWN:
                     cwd = None  # a cd the command cannot resolve: unknowable
@@ -447,7 +527,251 @@ def scan(cmd: str, home: Optional[str] = None) -> List[Finding]:
         out.extend(_segment_findings(
             seg.tokens, home, cwd, varmap,
             cwd_proven=(cwd_depth == 0 or seg.depth > (cwd_depth or 0)),
-            loop_vars=loop_vars))
+            loop_vars=loop_vars, cd_seen=cd_seen))
+    return out
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# PowerShell (v0.2.111 r4 follow-up): Rules H and N on the PowerShell tool
+# ═══════════════════════════════════════════════════════════════════════
+#
+# The PowerShell tool keeps the flat ``ps_remove_root`` text rule for the
+# drive / Windows / Users / profile roots; this structural tier adds the
+# confirm-once decision for a deeper recursive delete and the SAME Rule H /
+# Rule N hand-off gate the Bash guard uses, so the two shells share one home
+# for the messages and the confirmation store. It is deliberately bounded to
+# the remove verbs and the shapes the guard can resolve: a target it cannot
+# place (an unresolved ``$var`` / ``$env:``, a ``$(…)`` subexpression, or a
+# bare ``.`` / ``..``) is confirm-once with NO hand-off, never silently allowed.
+
+_PS_REMOVE_VERBS = frozenset({"remove-item", "ri", "rm", "del", "erase",
+                              "rd", "rmdir"})
+_PS_CD_VERBS = frozenset({"cd", "set-location", "sl", "pushd", "push-location"})
+#: Root-level Windows folders protected at any depth.
+_PS_SYSTEM_DIRS = frozenset({"windows", "program files", "program files (x86)"})
+#: ``$HOME`` / ``$env:USERPROFILE`` spellings that resolve to the home dir.
+_PS_HOME_VAR = re.compile(
+    r"^\$(?:\{HOME\}|HOME\b|env:USERPROFILE\b|env:HOME\b)", re.IGNORECASE)
+_PS_RECURSE = re.compile(r"^-(?:recurse|r)$", re.IGNORECASE)
+_PS_PATH_PARAM = re.compile(r"^-(?:literalpath|path)$", re.IGNORECASE)
+
+
+def _ps_split(text: str) -> List[str]:
+    """Whitespace-split a PowerShell statement, keeping quoted runs and
+    ``$(…)`` subexpressions whole and preserving backslashes (Windows paths)."""
+    toks: List[str] = []
+    cur: List[str] = []
+    quote: Optional[str] = None
+    depth = 0
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            cur.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+            cur.append(ch)
+        elif depth > 0:
+            cur.append(ch)
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+        elif ch == "$" and i + 1 < len(text) and text[i + 1] == "(":
+            cur.append("$(")
+            depth = 1
+            i += 1
+        elif ch.isspace():
+            if cur:
+                toks.append("".join(cur))
+                cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    if cur:
+        toks.append("".join(cur))
+    return toks
+
+
+def _ps_unquote(tok: str) -> str:
+    if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in "'\"":
+        return tok[1:-1]
+    return tok
+
+
+def _ps_statements(cmd: str) -> List[str]:
+    """Split on top-level ``;`` / newline / ``|`` (not inside quotes / ``$(…)``)."""
+    out: List[str] = []
+    cur: List[str] = []
+    quote: Optional[str] = None
+    depth = 0
+    i = 0
+    while i < len(cmd):
+        ch = cmd[i]
+        if quote:
+            cur.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+            cur.append(ch)
+        elif depth > 0:
+            cur.append(ch)
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+        elif ch == "$" and i + 1 < len(cmd) and cmd[i + 1] == "(":
+            cur.append("$(")
+            depth = 1
+            i += 1
+        elif ch in ";\n|":
+            if cur:
+                out.append("".join(cur))
+                cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    if cur:
+        out.append("".join(cur))
+    return out
+
+
+def _ps_classify(path: str, home: Optional[str]) -> Optional[str]:
+    """HARD / ``home_deep`` / None for a PowerShell target. A drive path is
+    judged by its Windows roots; anything else goes through the POSIX
+    :func:`classify_target` (a resolved ``$HOME`` on a POSIX host)."""
+    p = path.replace("\\", "/")
+    m = re.match(r"^([a-z]):/(.*)$", p, re.IGNORECASE)
+    if m:
+        comps = [c for c in m.group(2).split("/") if c]
+        if not comps:
+            return HARD  # a drive root C:\
+        first = comps[0].lower()
+        if first in _PS_SYSTEM_DIRS:
+            return HARD
+        if first == "users":
+            if len(comps) <= 2:
+                return HARD  # C:\Users and the profile root C:\Users\<user>
+            return "home_deep"
+        return None
+    return classify_target(p, home)
+
+
+def _ps_resolve(tok: str, home_dir: Optional[str], cwd: Optional[str]
+                ) -> Tuple[str, bool, bool]:
+    """``(effective path, unresolved, placed)`` for one PowerShell target.
+    ``$HOME`` / ``$env:USERPROFILE`` resolve to home; another ``$var`` /
+    ``$env:`` or a ``$(…)`` subexpression stays unresolved (no hand-off). A
+    literal relative name (``build``) is hand-off-eligible but unplaced when
+    no ``cd`` fixes the cwd — confirm-once, exactly as the Bash guard treats it.
+    """
+    t = _ps_unquote(tok)
+    if "$(" in t:
+        return t, True, False  # a subexpression: its output is indeterminable
+    m = _PS_HOME_VAR.match(t)
+    if m:
+        rest = t[m.end():].replace("\\", "/")
+        if rest and not rest.startswith("/"):
+            return t, True, False  # $HOMEX / $env:HOMEX — not the home dir
+        base = home_dir or "/home/~"
+        return posixpath.normpath(base + "/" + rest), False, True
+    if t.startswith("$"):
+        return t, True, False  # an unresolved $var / $env: target
+    if t.startswith("~"):
+        rest = t[1:].replace("\\", "/")
+        if rest and not rest.startswith("/"):
+            return t, True, False  # ~user — another profile, not resolved here
+        base = home_dir or "/home/~"
+        return posixpath.normpath(base + "/" + rest), False, True
+    if not t.startswith("/") and not re.match(r"^[a-z]:", t, re.IGNORECASE):
+        if t in (".", "..", "./", "../"):
+            return t, True, False  # a whole-dot target: place depends on cwd
+        if cwd:
+            return (posixpath.normpath(cwd + "/" + t.replace("\\", "/")),
+                    False, True)
+        return t, False, False  # a literal relative name, no known cwd
+    return t.replace("\\", "/"), False, True
+
+
+def scan_powershell(cmd: str, home: Optional[str] = None) -> List[Finding]:
+    """The structural delete guard for the PowerShell tool (Rules H and N).
+    Mirrors :func:`scan` for the remove verbs: a home / system / drive-root
+    target is HARD; a deeper recursive (or glob) delete and an indeterminable
+    target are CONFIRM, with the hand-off only for a resolved literal path."""
+    if not isinstance(cmd, str) or not cmd.strip():
+        return []
+    home_dir = _home_dir(home)
+    out: List[Finding] = []
+    cwd: Optional[str] = None
+    cd_seen = False
+    for stmt in _ps_statements(cmd):
+        toks = _ps_split(stmt)
+        if not toks:
+            continue
+        verb = os.path.basename(_ps_unquote(toks[0])).lower()
+        if verb.endswith(".exe"):
+            verb = verb[:-4]
+        if verb in _PS_CD_VERBS:
+            cd_seen = True
+            args = [_ps_unquote(a) for a in toks[1:]
+                    if not a.startswith("-")]
+            if args:
+                resolved, unres, _placed = _ps_resolve(args[0], home_dir, None)
+                cwd = resolved if not unres else None
+            else:
+                cwd = home_dir
+            continue
+        if verb not in _PS_REMOVE_VERBS:
+            continue
+        recursive = False
+        targets: List[str] = []
+        skip_next = False
+        for a in toks[1:]:
+            if skip_next:
+                targets.append(a)
+                skip_next = False
+                continue
+            au = _ps_unquote(a)
+            if _PS_RECURSE.match(au):
+                recursive = True
+            elif _PS_PATH_PARAM.match(au):
+                skip_next = True
+            elif au.startswith("-"):
+                continue  # another switch (-Force, -Confirm, ...)
+            else:
+                targets.append(a)
+        # Rule N: a subexpression whose own text names home / a system path.
+        for t in targets:
+            tu = _ps_unquote(t)
+            if "$(" in tu:
+                body = tu[tu.index("$(") + 2:].rstrip(")")
+                if _SUBST_DANGER.search(body) or (home_dir and home_dir in body):
+                    out.append(Finding(HARD, tu, True))
+        for t in targets:
+            tu = _ps_unquote(t)
+            # Rule N: a whole-dot target after a cd to a protected root.
+            if tu in (".", "..", "./", "../") and cwd:
+                dot = posixpath.normpath(cwd + "/" + tu)
+                if _ps_classify(dot, home) == HARD:
+                    out.append(Finding(HARD, dot, True))
+                    continue
+            effective, unresolved, _placed = _ps_resolve(t, home_dir, cwd)
+            tier = _ps_classify(effective, home)
+            no_handoff = unresolved or cd_seen or not _handoff_eligible(effective)
+            if tier == HARD:
+                out.append(Finding(HARD, effective, unresolved))
+            elif tier == "home_deep" and (recursive or _GLOB_CHARS.search(tu)):
+                out.append(Finding(CONFIRM, effective, no_handoff))
+            elif tier is None and unresolved \
+                    and (recursive or _GLOB_CHARS.search(tu)):
+                # An indeterminable target (unresolved ``$var`` / ``$env:``, a
+                # ``$(…)`` subexpression, a bare ``.`` / ``..``) never slips
+                # through silently. A plain relative literal (``build\out``)
+                # stays allowed, as the PowerShell tool has always treated it.
+                out.append(Finding(CONFIRM, effective, no_handoff))
     return out
 
 
