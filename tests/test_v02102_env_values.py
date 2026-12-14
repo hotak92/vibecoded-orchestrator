@@ -354,17 +354,21 @@ def test_edge_timeout_nonpositive_means_none(monkeypatch, raw):
 
 
 @pytest.mark.parametrize("raw", PROBES)
-def test_generate_num_ctx_says_a_bad_override(monkeypatch, capsys, raw):
+def test_generate_num_ctx_override_is_retired(monkeypatch, capsys, raw):
+    """v0.2.111 (P4): the served window is the llama-server preset's c (the
+    registry row's context), not a per-request option — the former
+    VCO_OLLAMA_GENERATE_NUM_CTX override is retired. generate_num_ctx returns
+    the shared default the registry chat rows match, and says so once on stderr
+    when the retired variable is set (never half-applied)."""
     from vco_lib import ollama_generate as og
 
     _set(monkeypatch, og.GENERATE_NUM_CTX_ENV, raw)
     monkeypatch.setattr(og, "_warned", set())
     got = og.generate_num_ctx()
-    assert got == _old_int_positive_or(raw, og.GENERATE_NUM_CTX_DEFAULT)
+    assert got == og.GENERATE_NUM_CTX_DEFAULT
     err = capsys.readouterr().err
     stripped = (raw or "").strip()
-    bad = bool(stripped) and _old_int_positive_or(raw, None) is None
-    assert ("ignoring" in err) == bad, (raw, err)
+    assert ("retired" in err) == bool(stripped), (raw, err)
 
 
 # ── env_float: the helper's contract ──────────────────────────────────────

@@ -11,12 +11,20 @@ later phases) through upstream llama.cpp ``llama-server`` in router mode.
   served models (VCO id ↔ served name ↔ GGUF file/sha256 ↔ role ↔ slot ↔ dim
   ↔ window ↔ pooling/normalise ↔ tier).
 * :mod:`.llamacpp` — the llama-server backend and its wire helpers.
+* :mod:`.chat` — the ONE home for the no-thinking chat wire
+  (``/v1/chat/completions``): the registry-driven request body, the
+  reasoning-only guard and :func:`.chat.generate` (v0.2.111, P4).
 
 Importing the package needs no third-party module (install's bootstrap path
 builds request bodies from it before the venv exists); only
 :meth:`.llamacpp.LlamaServerBackend.embed` and its probes import ``requests``.
 """
 
+from vco_lib.local_model_server.chat import (
+    chat_request_body,
+    generate,
+    parse_chat_response,
+)
 from vco_lib.local_model_server.llamacpp import LlamaServerBackend
 from vco_lib.local_model_server.provider import (
     EmbeddingProvider,
@@ -26,6 +34,7 @@ from vco_lib.local_model_server.provider import (
     LocalModelHTTPError,
     LocalModelUnreachable,
     MalformedResponseError,
+    ReasoningOnlyResponseError,
     ServedModel,
     validated_embedding,
 )
@@ -46,9 +55,13 @@ __all__ = [
     "LocalModelUnreachable",
     "MalformedResponseError",
     "ModelSpec",
+    "ReasoningOnlyResponseError",
     "ServedModel",
+    "chat_request_body",
     "context_window",
+    "generate",
     "lookup",
+    "parse_chat_response",
     "served_name",
     "validated_embedding",
 ]

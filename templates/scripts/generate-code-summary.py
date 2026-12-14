@@ -152,9 +152,10 @@ def select_backend() -> str:
     )
 
 
-def call_llm(prompt: str, *, forbid: "tuple[str, ...] | frozenset" = ()) -> str:
+def call_llm(prompt: str, *, forbid: "tuple[str, ...] | frozenset" = (),
+             response_format=None) -> str:
     return _sb.call_llm(prompt, force_api=_FORCE_API, env_keys=_ENV_KEYS,
-                        label=_LABEL, forbid=forbid)
+                        label=_LABEL, forbid=forbid, response_format=response_format)
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -793,7 +794,7 @@ def run(project: str, *, project_root: Path, max_per_run: int,
                 reply = call_llm(_sb.build_batch_prompt(
                     BATCH_INSTRUCTIONS,
                     [(item_id, block) for item_id, (_item, block, _c) in zip(ids, group)],
-                ), forbid=("ollama",))
+                ), forbid=("ollama",), response_format={"type": "json_object"})
                 state.batch_calls += 1
                 answers = _sb.parse_batch_reply(reply, ids)
             except Exception as exc:  # noqa: BLE001 — falls back per entity

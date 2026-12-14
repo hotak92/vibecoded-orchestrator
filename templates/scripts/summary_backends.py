@@ -1143,6 +1143,13 @@ def _diagnose(exc: BaseException) -> "tuple[str, str]":
         # Includes socket.timeout / ConnectionRefusedError: the endpoint is
         # not answering. Transient by nature → strike-gated capacity.
         return REASON_CAPACITY, "transport"
+    # The local model server's structured errors (v0.2.111 P4): decide on the
+    # HTTP status / unreachable flag they carry, never on their wording.
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int) and not isinstance(status, bool):
+        return classify_backend_failure(status=status, text=str(exc))
+    if getattr(exc, "timed_out", None) is not None:
+        return REASON_CAPACITY, "transport"
     return classify_backend_failure(text=str(exc))
 
 
@@ -1819,25 +1826,30 @@ def call_qwen(prompt: str) -> str:
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Backend: Ollama
+# Backend: the local model server (llama.cpp; tier id kept as "ollama")
 # ──────────────────────────────────────────────────────────────────────
-# Per-model SAMPLING params for short technical summarization. Override
-# via env: KG_SUMMARY_OLLAMA_OPTIONS='{"temperature":0.5,"top_p":0.9}'
+# v0.2.111 (P4): the local tier posts /v1/chat/completions through the ONE chat
+# home (`vco_lib.local_model_server.chat`). A REGISTERED chat row owns its
+# sampling (the registry row is rendered into both the server preset and the
+# request body — one sampling per model); the caller adds only its output
+# budget (num_predict → max_tokens). The family defaults below are the fallback
+# for an UNREGISTERED model (a user's own). Override via env:
+# KG_SUMMARY_OLLAMA_OPTIONS='{"temperature":0.5,"top_p":0.9}'.
 #
-# The context window is NOT set here (v0.2.102 W4-G): load-time options
-# (num_ctx and friends) are owned by the ONE generate-body builder,
-# `vco_lib.ollama_generate.generate_request_body`, so every VCO caller loads a
-# model with the same window and Ollama keeps ONE resident copy. Its window
-# (8192 since v0.2.103 8c — the smallest shared value that fits every
-# generation prompt VCO sends; see that module) is machine-wide and
-# overridable with VCO_OLLAMA_GENERATE_NUM_CTX; a num_ctx inside
-# KG_SUMMARY_OLLAMA_OPTIONS is superseded by that knob (dropped, with a
-# stderr note naming it). Our prompts are ~1.5k tokens (4000-char body
-# truncation) + 350 num_predict.
+# The context window is NOT a request field: the served window is the server
+# preset's `c` (the registry row's `context`, 8192 — the smallest shared value
+# that fits every generation prompt VCO sends). A load-time option (num_ctx and
+# friends) inside KG_SUMMARY_OLLAMA_OPTIONS is dropped by the chat home with a
+# stderr note; the former VCO_OLLAMA_GENERATE_NUM_CTX override is retired (no
+# llama-server route reads a per-request window). Our prompts are ~1.5k tokens
+# (4000-char body truncation) + the 1024-token output budget.
 #
-# qwen3.5:* defaults to thinking-mode and emits <think>...</think> blocks
-# unless suppressed. Ollama exposes a `think: false` toggle on /api/generate
-# (added in 0.5+). We pass it AND post-strip any leaked think blocks defensively.
+# qwen3.5:* is a thinking model: llama.cpp puts the answer in reasoning_content
+# and leaves content EMPTY unless reasoning is disabled. The chat home turns it
+# OFF in the request (chat_template_kwargs enable_thinking=false, from the row's
+# reasoning="off") AND the preset renders `reasoning = off`; a reasoning-only
+# reply is a loud error there, never a blank summary. We still post-strip any
+# leaked think block defensively before the non-answer gate.
 OLLAMA_MODEL_DEFAULTS: dict[str, dict] = {
     "qwen3.5": {
         "temperature": 0.5,
@@ -1869,12 +1881,29 @@ OLLAMA_MODEL_DEFAULTS: dict[str, dict] = {
 
 
 def _ollama_options_for(model: str) -> dict:
+    """The caller's sampling overrides for the local chat request.
+
+    v0.2.111 (P4): a REGISTERED chat row owns its sampling — the registry row
+    is rendered into BOTH the server preset and the request body (one sampling
+    per model), so the caller adds only its output budget (``num_predict`` →
+    the wire's ``max_tokens``). An UNREGISTERED model (a user's own) keeps the
+    family defaults below. The ``KG_SUMMARY_OLLAMA_OPTIONS`` env override wins
+    over both (a load-time ``num_ctx`` inside it is dropped by the chat home —
+    the served window is the preset's c).
+    """
     user_override = os.getenv("KG_SUMMARY_OLLAMA_OPTIONS")
     if user_override:
         try:
             return json.loads(user_override)
         except json.JSONDecodeError:
             pass
+    try:
+        from vco_lib.local_model_server.registry import lookup
+        registered = lookup(model) is not None
+    except ImportError:
+        registered = False
+    if registered:
+        return {"num_predict": 1024}
     family = model.split(":", 1)[0].lower()
     return OLLAMA_MODEL_DEFAULTS.get(family, {
         "temperature": 0.4,
@@ -2020,29 +2049,36 @@ def _min_free_vram_mb(weights_mb: "int | None" = None) -> int:
 
 
 def _ollama_model_resident(model: str) -> bool:
-    """True when Ollama's ``/api/ps`` shows *model* already loaded.
+    """True when the local model server's ``GET /models`` shows *model* loaded.
 
-    A resident model needs NO new VRAM allocation, so the free-VRAM floor
-    must not count it against itself (H-4: a 16 GB GPU with the generation
-    model idle-resident read as "below floor" forever). Any probe failure
-    reads "not resident" — the caller then applies the ordinary floor.
+    v0.2.111 (P4): residency is the router's per-model status (``loaded``),
+    read under the registry's served name — the former Ollama ``/api/ps``
+    probe is gone with the Ollama wire. A resident model needs NO new VRAM
+    allocation, so the free-VRAM floor must not count it against itself (H-4:
+    a 16 GB GPU with the generation model idle-resident read as "below floor"
+    forever). Any probe failure reads "not resident" — the caller then applies
+    the ordinary floor.
     """
-    want = model if ":" in model else f"{model}:latest"
+    from vco_lib.local_model_server.llamacpp import MODELS_PATH
+    from vco_lib.local_model_server.registry import served_name
+    want = served_name(model)
     try:
         with urllib.request.urlopen(
-            f"{OLLAMA_URL}/api/ps", timeout=OLLAMA_PROBE_TIMEOUT_S
+            f"{OLLAMA_URL}{MODELS_PATH}", timeout=OLLAMA_PROBE_TIMEOUT_S
         ) as resp:
             if resp.status != 200:
                 return False
             body = json.loads(resp.read().decode("utf-8") or "{}")
     except Exception:  # noqa: BLE001 — a failed probe is not residency
         return False
-    models = body.get("models") if isinstance(body, dict) else None
-    names = {
-        str(m.get(key)) for m in (models if isinstance(models, list) else [])
-        if isinstance(m, dict) for key in ("name", "model") if m.get(key)
-    }
-    return want in names
+    data = body.get("data") if isinstance(body, dict) else None
+    for entry in (data if isinstance(data, list) else []):
+        if not isinstance(entry, dict) or entry.get("id") != want:
+            continue
+        status = entry.get("status")
+        value = status.get("value") if isinstance(status, dict) else status
+        return value == "loaded"
+    return False
 
 
 def _ollama_local_deferred(weights_mb: "int | None" = None) -> "str | None":
@@ -2057,9 +2093,9 @@ def _ollama_local_deferred(weights_mb: "int | None" = None) -> "str | None":
     forced path never probes availability (see ``select_backend``).
 
     v0.2.103 R2 (H-4): the free-VRAM floor is sized from the model's own
-    need (``weights_mb``, from ``/api/tags``), and the check is SKIPPED
-    entirely when ``/api/ps`` shows the model already resident — nothing
-    new would be allocated.
+    need (``weights_mb`` — the registry row's ``size_bytes`` since v0.2.111
+    P4), and the check is SKIPPED entirely when ``GET /models`` shows the
+    model already resident — nothing new would be allocated.
     """
     if _codegraph_walk_active():
         return ("a code-graph embedding walk is active — the local model "
@@ -2102,56 +2138,67 @@ def local_summary_model_off() -> "str | None":
 
 
 def local_client_unsupported(url: str, status: int) -> str:
-    """The loud line for the local tier against VCO's llama.cpp server.
+    """The loud line for the local tier against a server that is not VCO's.
 
-    v0.2.111 (review round 2, L1-M1): VCO's local model server runs llama.cpp
-    ``llama-server`` and answers no Ollama route (HTTP 404). This build's
-    local summary client (``call_ollama`` / ``process_documents``) still
-    speaks the Ollama generate API — the chat client moves to the server's
-    ``/v1/chat/completions`` in a later step of the migration — so the tier
-    says WHY it is unavailable instead of reading as "model not pulled"."""
-    return (f"the local model server at {url} answered HTTP {status} to the Ollama API this "
-            "build's local summary client speaks — VCO's local model server runs llama.cpp "
-            "since v0.2.111, and the local summary client has not moved to it in this build")
+    v0.2.111 (P4): the local summary client speaks llama.cpp's
+    ``/v1/models`` + ``/v1/chat/completions`` (the ONE chat home,
+    ``vco_lib.local_model_server.chat``). A server that answers HTTP 404 to
+    those routes is not VCO's llama.cpp local model server (an Ollama-era or
+    foreign endpoint) — the tier says WHY it is unavailable instead of reading
+    as "model not pulled" or a bare "HTTP Error 404"."""
+    return (f"the local model server at {url} answered HTTP {status} to the llama.cpp API this "
+            "build's local summary client speaks (/v1/models, /v1/chat/completions) — VCO's local "
+            "model server runs llama.cpp since v0.2.111; a server answering 404 to it is not VCO's "
+            "llama.cpp local model server (an Ollama-era or foreign endpoint)")
 
 
-def ollama_available() -> bool:
-    """The Ollama tier is usable only when Ollama answers AND already HOLDS
-    the summary model (``OLLAMA_DEFAULT_MODEL``).
+def local_model_available() -> bool:
+    """The local tier is usable only when the local model server answers AND
+    already HOLDS the summary model (``OLLAMA_DEFAULT_MODEL``).
 
-    v0.2.100 (owner 2026-09-29): install pulls ONLY the one text-generation
+    v0.2.111 (P4): the probe reads the ONE listing both runtimes answer,
+    ``GET /v1/models`` (``MODELS_LIST_PATH``), through the shipped presence
+    reader ``health.readable_models`` — a model is present when its file is
+    readable under the served name VCO sends (an adopted Ollama's own tags are
+    NOT that name, so they never count). The on-disk size that sizes the VRAM
+    floor is the registry row's ``size_bytes``. The former Ollama ``/api/tags``
+    probe is gone with the Ollama generate wire.
+
+    v0.2.100 (owner 2026-09-29): install provisions ONLY the one text-generation
     model the machine's tier uses. A model that is not present here — a lower
-    rung, or a tier this machine never pulled — degrades to the next backend
-    (OpenAI / Anthropic API / skip); nothing is ever pulled at runtime (an
-    ``/api/generate`` for an absent model is a 404, and a pull is multi-GB).
+    rung, or a tier this machine never provisioned — degrades to the next
+    backend (OpenAI / Anthropic API / skip); nothing is ever downloaded at
+    runtime (a chat request for an absent model is a load failure, and a
+    download is multi-GB).
 
     v0.2.103 8c: the local tier is additionally DEFERRED while a code-graph
     embedding walk is active or free VRAM is below the model-derived floor —
     see :func:`_ollama_local_deferred`.
 
-    v0.2.103 R2 (L-5): ``/api/tags`` is checked BEFORE the deferral
-    reasons — a machine that simply lacks the model must log "does not hold
-    <model> — not pulling it", not "deferred — low VRAM", and the model's
-    on-disk size from the same ``/api/tags`` reply is what sizes the floor.
+    v0.2.103 R2 (L-5): presence is checked BEFORE the deferral reasons — a
+    machine that simply lacks the model must log "does not hold <model>", not
+    "deferred — low VRAM".
 
     v0.2.106 (owner 2026-11-12): a user who turned the local summary model
-    OFF (:func:`local_summary_model_off`) never had it pulled — the tier is
-    skipped before Ollama is asked, so no "does not hold" noise.
+    OFF (:func:`local_summary_model_off`) never had it provisioned — the tier
+    is skipped before the server is asked, so no "does not hold" noise.
     """
     off_reason = local_summary_model_off()
     if off_reason:
-        _log(f"  Ollama summary tier skipped: {off_reason}")
+        _log(f"  Local summary tier skipped: {off_reason}")
         return False
     model = ollama_default_model()
     if not model:
-        _log("  Ollama summary tier unavailable: no generation model resolved "
+        _log("  Local summary tier unavailable: no generation model resolved "
              "(vco_lib not importable from this interpreter — see the stderr "
              "line above)")
         return False
-    want = model if ":" in model else f"{model}:latest"
+    from vco_lib.local_model_server.health import readable_models
+    from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH
+    from vco_lib.local_model_server.registry import lookup
     try:
         with urllib.request.urlopen(
-            f"{OLLAMA_URL}/api/tags", timeout=OLLAMA_PROBE_TIMEOUT_S
+            f"{OLLAMA_URL}{MODELS_LIST_PATH}", timeout=OLLAMA_PROBE_TIMEOUT_S
         ) as resp:
             if resp.status != 200:
                 return False
@@ -2163,70 +2210,56 @@ def ollama_available() -> bool:
         return False
     except (urllib.error.URLError, OSError, ValueError):
         return False
-    models = body.get("models") if isinstance(body, dict) else None
-    size_mb: "int | None" = None
-    held = False
-    for m in (models if isinstance(models, list) else []):
-        if not isinstance(m, dict):
-            continue
-        for key in ("name", "model"):
-            if m.get(key) and str(m.get(key)) == want:
-                held = True
-                raw_size = m.get("size")
-                if isinstance(raw_size, (int, float)) and raw_size > 0:
-                    size_mb = int(raw_size) // (1024 * 1024)
-                break
-        if held:
-            break
-    if not held:
-        _log(f"  Ollama answers but does not hold `{want}` — not pulling it at runtime; "
-             "trying the next summary backend")
+    present = readable_models(body)
+    if present is None or model not in present:
+        _log(f"  The local model server answers but does not hold `{model}` — not provisioning "
+             "it at runtime; trying the next summary backend")
         return False
+    spec = lookup(model)
+    size_mb = spec.size_bytes // (1024 * 1024) if spec is not None else None
     defer_reason = _ollama_local_deferred(size_mb)
     if defer_reason is not None:
-        _log(f"  Ollama summary tier deferred — {defer_reason}; "
+        _log(f"  Local summary tier deferred — {defer_reason}; "
              "the node stays owed for the next run")
         return False
     return True
 
 
-def call_ollama(prompt: str, model: str = "") -> str:
-    # v0.2.102 W4-G: the body comes from the ONE generate-body builder
-    # (`vco_lib.ollama_generate`) — shared load-time options (num_ctx) so the
-    # model stays one resident copy across every VCO caller, plus the shared
-    # keep_alive policy. Deliberately unguarded: a missing vco_lib is a broken
-    # install, and this tier must fail (the ladder moves on and logs it)
-    # rather than load a second runner with divergent options.
+#: The kept pre-P4 name (shipped readers — ``generate-kg-summary.py`` and the
+#: tests — import it). The tier is the local model server's, not Ollama's.
+ollama_available = local_model_available
+
+
+def call_ollama(prompt: str, model: str = "", *, response_format=None) -> str:
+    # v0.2.111 (P4): the local tier posts the local model server's
+    # /v1/chat/completions through the ONE chat home
+    # (`vco_lib.local_model_server.chat.generate`) — the registry row supplies
+    # the served name, the sampling and reasoning-off (chat_template_kwargs
+    # enable_thinking=false), and the served window is the preset's c. The
+    # body is built there, not here; no keep_alive (the hub owns unloading).
+    # Deliberately unguarded: a missing vco_lib is a broken install, and this
+    # tier must fail (the ladder moves on and logs it) rather than degrade.
+    # `response_format` (a JSON-asking caller) is sent verbatim to the server.
     if not model:
         model = ollama_default_model()
-    from vco_lib.ollama_generate import generate_request_body
+    from vco_lib.local_model_server.chat import generate
+    from vco_lib.local_model_server.provider import LocalModelHTTPError
 
-    family = model.split(":", 1)[0].lower()
-    body = generate_request_body(
-        model,
-        prompt=prompt,
-        system=SYSTEM_PROMPT,
-        options=_ollama_options_for(model),
-        # Ollama 0.5+ recognizes `think`; older versions ignore it.
-        think=False if family.startswith("qwen3") else None,
-    )
-    payload = json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(
-        f"{OLLAMA_URL}/api/generate",
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            # A pinned/forced local tier against VCO's llama.cpp server: fail
-            # with the reason, not a bare "HTTP Error 404".
+        text = generate(
+            OLLAMA_URL, prompt, model=model, system=SYSTEM_PROMPT,
+            options=_ollama_options_for(model), response_format=response_format,
+            timeout=TIMEOUT,
+        )
+    except LocalModelHTTPError as exc:
+        if exc.status_code == 404:
+            # A pinned/forced local tier against a server that is not VCO's
+            # llama.cpp: fail with the reason, not a bare "HTTP Error 404".
             raise RuntimeError(local_client_unsupported(OLLAMA_URL, 404)) from exc
         raise
-    return _strip_think_blocks(data.get("response", "").strip())
+    # Defensive: reasoning is OFF in the preset AND the request, but strip any
+    # leaked think block before the non-answer gate sees the text.
+    return _strip_think_blocks(text)
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -2626,8 +2659,12 @@ def select_backend(
     return "skip"
 
 
-def _dispatch(backend: str, prompt: str) -> str:
-    """Call one tier. Refuses a tier whose breaker is open."""
+def _dispatch(backend: str, prompt: str, *, response_format=None) -> str:
+    """Call one tier. Refuses a tier whose breaker is open.
+
+    ``response_format`` (a JSON-asking caller) is honoured by the local tier
+    (llama-server's structured-output field); the other tiers build their own
+    bodies and ignore it."""
     record = breaker_state(backend)
     if record is not None:
         raise BackendUnavailable(
@@ -2644,7 +2681,7 @@ def _dispatch(backend: str, prompt: str) -> str:
         call = {"zai": call_zai, "qwen": call_qwen}[backend]
         return call(prompt)
     if backend == "ollama":
-        return call_ollama(prompt)
+        return call_ollama(prompt, response_format=response_format)
     if backend == "openai":
         return call_openai(prompt)
     if backend == "api":
@@ -2659,6 +2696,7 @@ def call_llm(
     env_keys: tuple[str, ...] = ("KG_SUMMARY_BACKEND",),
     label: str = "KG-summary",
     forbid: "tuple[str, ...] | frozenset[str]" = (),
+    response_format=None,
 ) -> str:
     """Summarise *prompt*, descending the ladder when a tier stops serving.
 
@@ -2681,6 +2719,10 @@ def call_llm(
     passes ``forbid=("ollama",)`` and handles the raise by SPLITTING to
     per-item calls (whose prompts fit the window); the tier itself is
     healthy and its breaker is NOT tripped.
+
+    ``response_format`` (v0.2.111 P4): a JSON-asking caller passes
+    ``{"type": "json_object"}`` (or a ``json_schema``); the local tier sends it
+    as llama-server's structured-output field. The other tiers ignore it.
     """
     forced = _forced_backend(env_keys) in VALID_BACKENDS
     tried: set = set()
@@ -2697,7 +2739,7 @@ def call_llm(
             )
         tried.add(backend)
         try:
-            text = _dispatch(backend, prompt)
+            text = _dispatch(backend, prompt, response_format=response_format)
         except Exception as exc:  # noqa: BLE001 — classified below, then re-raised
             reason, signal = _diagnose(exc)
             already_open = (

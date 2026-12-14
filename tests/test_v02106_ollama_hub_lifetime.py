@@ -11,10 +11,11 @@ Pins, on the Python side:
 
 * the idle-time numbers of ``vco_lib/ollama_model_lifetime.toml`` (default
   ``10m``, at most ``30m``), and that the Rust core embeds the SAME file;
-* ``caller_keep_alive`` is bounded and is what the legacy Ollama-API GENERATE
-  body still sends — the ``/v1/embeddings`` body and the code-embed
-  container's body template carry no keep_alive (no llama-server route reads
-  one);
+* no request body carries a keep_alive since P4 moved the chat client to
+  llama.cpp — the ``/v1/embeddings`` body, the ``/v1/chat/completions`` body
+  and the code-embed container's body template all carry none (no llama-server
+  route reads one); the lifetime table's former ``caller_keep_alive`` went
+  with the legacy Ollama-API GENERATE body;
 * ``VCO_OLLAMA_KEEP_ALIVE`` is retired: it changes no body, and no shipped
   source names it (``tests/test_ollama_keep_alive_v0277.py`` pins the tree);
 * the Keep loaded list's Rust home reads VCO's model registry — the SAME file
@@ -59,8 +60,14 @@ def _table() -> dict:
         return tomllib.load(fh)
 
 
-def test_the_idle_time_is_the_shared_table_value():
-    assert body_mod._keep_alive() == _table()["caller_keep_alive"] == "45m"
+def test_the_table_no_longer_declares_a_caller_keep_alive():
+    """v0.2.111 (P4): the chat client moved to llama.cpp, whose routes ignore a
+    keep-alive. The legacy GENERATE body's ``caller_keep_alive`` went with that
+    body — the lifetime table now declares only the hub's idle bounds, and the
+    Python keep_alive helper is gone. RED-PROOF: pre-P4 the table carried
+    ``caller_keep_alive = "45m"`` and ``body_mod._keep_alive()`` read it."""
+    assert "caller_keep_alive" not in _table()
+    assert not hasattr(body_mod, "_keep_alive")
 
 
 def test_the_rust_core_embeds_the_same_table():
@@ -80,21 +87,13 @@ def test_the_idle_time_defaults_to_ten_minutes_and_caps_at_thirty():
     assert "sleep-idle-seconds" in text and "never" in text
 
 
-def test_caller_keep_alive_is_bounded():
-    """What is left of the callers' keep-alive: the legacy Ollama-API generate
-    body's value (v0.2.111), bounded — a model still unloads on its own when
-    that body reaches an Ollama. No llama-server route reads it."""
-    caller = _secs(_table()["caller_keep_alive"])
-    assert 0 < caller <= 3600
-
-
-def test_the_embed_paths_carry_no_keep_alive_and_the_legacy_generate_body_does():
-    """v0.2.111 (llama.cpp P1): EMBED requests are the local model server's
-    ``/v1/embeddings`` body and carry no keep_alive — the idle policy is the
-    hub's (the server's own timer is off). The Ollama-API GENERATE body keeps
-    the shared value until the chat client moves to llama.cpp (P4)."""
-    want = _table()["caller_keep_alive"]
-    assert generate_request_body("qwen3.5:9b", prompt="hi")["keep_alive"] == want
+def test_no_request_body_carries_keep_alive_since_p4():
+    """v0.2.111 (llama.cpp P1+P4): EMBED requests are the local model server's
+    ``/v1/embeddings`` body and the CHAT body is ``/v1/chat/completions`` —
+    neither carries a keep_alive (no llama-server route reads one; the idle
+    policy is the hub's, the server's own timer off). The code-embed container's
+    body template carries none either."""
+    assert "keep_alive" not in generate_request_body("qwen3.5:9b", prompt="hi")
     assert "keep_alive" not in body_mod.embed_request_body("qwen3-embedding:0.6b", input="x")
     template = json.loads(body_mod.container_body_template("qwen3-embedding:0.6b"))
     assert "keep_alive" not in template
@@ -103,14 +102,14 @@ def test_the_embed_paths_carry_no_keep_alive_and_the_legacy_generate_body_does()
 @pytest.mark.parametrize("raw", ["-1", "0", "3600", "2h", ""])
 def test_the_retired_override_variable_changes_no_body(monkeypatch, raw):
     """v0.2.111: ``VCO_OLLAMA_KEEP_ALIVE`` is retired — the Preferences "Keep
-    loaded" list replaced it, with no alias. Whatever it holds, the generate
-    body is the shipped one and the embed body has no keep_alive.
+    loaded" list replaced it, with no alias. Whatever it holds, no body carries
+    a keep_alive.
 
     RED-PROOF: on the pre-change tree the generate body carried ``raw`` (as a
     JSON number for ``-1`` / ``0`` / ``3600``; no field at all when empty)."""
     monkeypatch.setenv("VCO_OLLAMA_KEEP_ALIVE", raw)
     body = generate_request_body("qwen3.5:9b", prompt="hi")
-    assert body["keep_alive"] == _table()["caller_keep_alive"]
+    assert "keep_alive" not in body
     assert "keep_alive" not in body_mod.embed_request_body("qwen3-embedding:0.6b", input="x")
 
 

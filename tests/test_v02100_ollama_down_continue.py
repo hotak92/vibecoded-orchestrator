@@ -329,15 +329,27 @@ def test_summary_ollama_tier_needs_the_model_present_and_never_pulls(monkeypatch
     urls = []
 
     def tags(held):
+        # v0.2.111 (P4): presence is the router's /v1/models listing (a readable
+        # file under the served name), residency is /models. `held` lists VCO
+        # model ids; the listing carries their served names.
+        from vco_lib.local_model_server.registry import served_name
+
         def urlopen(url, timeout=0):
             urls.append(url)
-            return _Resp(json.dumps({"models": [{"name": m} for m in held]}).encode())
+            u = str(url)
+            if u.endswith("/v1/models"):
+                data = [{"id": served_name(m), "object": "model", "owned_by": "llamacpp",
+                         "context_length": 8192, "status": {"value": "unloaded"}} for m in held]
+                return _Resp(json.dumps({"object": "list", "data": data}).encode())
+            if u.endswith("/models"):
+                return _Resp(json.dumps({"object": "list", "data": []}).encode())
+            raise AssertionError(f"unexpected url {url}")
         return urlopen
 
     monkeypatch.setattr(sb.urllib.request, "urlopen", tags(["qwen3.5:0.8b"]))
     assert sb.ollama_available() is False                 # the tier model is absent → degrade
     monkeypatch.setattr(sb.urllib.request, "urlopen", tags([sb.OLLAMA_DEFAULT_MODEL]))
     assert sb.ollama_available() is True
-    # Read-only probes only — /api/tags (presence) and /api/ps (residency,
-    # v0.2.103 R2's already-loaded check) — never /api/pull.
-    assert all(u.endswith(("/api/tags", "/api/ps")) for u in urls)
+    # Read-only probes only — /v1/models (presence) and /models (residency,
+    # v0.2.103 R2's already-loaded check) — never a provisioning/download call.
+    assert all(str(u).endswith(("/v1/models", "/models")) for u in urls)

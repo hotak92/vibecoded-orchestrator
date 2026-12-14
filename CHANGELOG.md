@@ -69,6 +69,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Local summaries now talk to the llama.cpp local model server.** The knowledge-graph, node-format,
+  document and code summaries reach the local model through its OpenAI-compatible chat endpoint
+  (`/v1/chat/completions`) instead of Ollama's generate API, from one shared client built on the model
+  registry: each model's served window and sampling come from its registry row (the same row the server
+  preset renders), so the request and the server never disagree. Thinking is turned **off** for these
+  jobs in both places it must be — the server preset (`reasoning = off`) and every request
+  (`chat_template_kwargs: {"enable_thinking": false}`) — because a thinking model otherwise spends its
+  whole answer budget reasoning and returns an empty summary. If a reply ever comes back with reasoning
+  but no answer, it is now a loud error naming the model, never a silently blank summary. A caller that
+  wants JSON gets the server's structured-output mode (`response_format`). The local tier's availability
+  probe reads the server's model listing (`/v1/models`) and residency (`/models`); the free-VRAM floor
+  and the code-graph-walk deferral are unchanged. The former per-request window override
+  `VCO_OLLAMA_GENERATE_NUM_CTX` is retired (the served window is the server preset's, not a request
+  option), and no request carries a `keep_alive` any more — the background hub owns unloading.
 - **`process_documents.py` no longer writes its own `DocumentChunks` class**, which no search ever
   read. Its command line runs the ordinary sync instead, and the summary node it created is kept for
   long documents: a summary, links to the most related nodes (which now actually works) and

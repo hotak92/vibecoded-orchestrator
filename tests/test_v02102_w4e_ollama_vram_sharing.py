@@ -69,10 +69,12 @@ def _fast_503_retry():
 # ── Item 1: keep_alive default 10m ───────────────────────────────────────
 
 
-def test_keep_alive_default_is_the_shared_caller_value():
-    # v0.2.106: 10m until the hub took over unloading; since v0.2.111 the
-    # value of the legacy Ollama-API generate body only (llama.cpp reads none).
-    assert ollama_mod._keep_alive() == "45m"
+def test_the_legacy_keep_alive_helper_is_gone_since_p4():
+    # v0.2.106: the hub took over unloading; v0.2.111 (P4) moved the chat client
+    # to llama.cpp, whose routes read no keep-alive — the legacy Ollama-API
+    # generate body's helper went with that body.
+    assert not hasattr(ollama_mod, "_keep_alive")
+    assert not hasattr(ollama_mod, "_with_keep_alive")
 
 
 def test_no_server_side_idle_release_and_one_copy_per_model():
@@ -320,11 +322,12 @@ def test_options_identity_migrate_and_search_fallbacks(monkeypatch):
     # v0.2.102 W6-B2 — owner ruling 2026-10-10, no other embedding model.)
 
 
-def test_generate_calls_carry_keep_alive(monkeypatch):
-    """Ollama GENERATE requests (KG summary ladder — the ONE Ollama generate
+def test_generate_calls_carry_no_keep_alive_since_p4(monkeypatch):
+    """The local generation request (KG summary ladder — the ONE local generate
     caller since v0.2.103 merged the retired node-formats generator into
-    ``generate-kg-summary.py``, which calls it through the ladder) carry the
-    keep_alive policy — item 1 says every Ollama request VCO sends."""
+    ``generate-kg-summary.py``, which calls it through the ladder) is the
+    llama.cpp ``/v1/chat/completions`` body since P4: no keep_alive (the hub
+    owns unloading), and reasoning OFF in the request."""
     # summary_backends.call_ollama (stdlib urllib)
     sk_dir = str(_REPO_ROOT / "templates" / "scripts")
     if sk_dir not in sys.path:
@@ -334,7 +337,7 @@ def test_generate_calls_carry_keep_alive(monkeypatch):
 
     class _FakeUrlopenResp:
         def read(self):
-            return b'{"response": "ok"}'
+            return b'{"choices": [{"message": {"role": "assistant", "content": "ok"}}]}'
 
         def __enter__(self):
             return self
@@ -343,12 +346,15 @@ def test_generate_calls_carry_keep_alive(monkeypatch):
             return False
 
     def _fake_urlopen(req, timeout=None):
-        urllib_capture.append(json.loads(req.data.decode("utf-8")))
+        urllib_capture.append((req.full_url, json.loads(req.data.decode("utf-8"))))
         return _FakeUrlopenResp()
 
     monkeypatch.setattr(sb.urllib.request, "urlopen", _fake_urlopen)
     sb.call_ollama("prompt", model="qwen3.5:9b")
-    assert urllib_capture[0].get("keep_alive") == "45m", urllib_capture
+    url, body = urllib_capture[0]
+    assert url.endswith("/v1/chat/completions"), url
+    assert "keep_alive" not in body, body
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
 
 
 # ── Item 3 / 6: 503 + connection-refused are retryable, never a drop ─────
