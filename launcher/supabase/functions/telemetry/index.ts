@@ -19,7 +19,7 @@
 //         // ↓ TelemetryEvent envelope, attached at enqueue
 //         //   (VCThelpers/telemetry/collector.py::enqueue_event)
 //         "timestamp": "<iso-8601>",
-//         "machine_hash": "<sha256-hex>",
+//         "machine_hash": "<hex>",   // HMAC-SHA256(per-install salt, hardware address)
 //         "orchestrator_version": "...",
 //         "os_name": "Linux" | "Darwin" | "Windows",
 //         "os_version": "...",
@@ -33,10 +33,13 @@
 // Response (200):
 //   { "ok": true, "accepted": N, "rejected": M }
 //   Invalid events (see isValidEvent) are dropped and counted in `rejected`;
-//   the uploader logs a warning when M > 0.
+//   the uploader logs a warning when M > 0. The uploader marks a batch sent
+//   only when N + M equals its size; any other 2xx keeps the batch queued.
 //
 // Response (400):
 //   { "ok": false, "error": "invalid_json_body" | "events_required" | ... }
+//   The uploader halves a refused batch until the refused event is found and
+//   removes it ("batch_too_large" is only halved).
 //
 // Response (413):
 //   { "ok": false, "error": "body_too_large", "limit_bytes": MAX_BODY_BYTES }
@@ -45,14 +48,23 @@
 //
 // Response (500):
 //   { "ok": false, "error": "service_misconfigured" | "db_insert_failed" }
+//   The uploader retries a 500, except db_insert_failed with a `pg_4xx`
+//   detail (the database refused the rows), which it halves like a 400.
 //
 // Anti-abuse posture:
 //   - verify_jwt = false (clients have no JWT). No per-client key either: any
 //     caller may POST; only the body is validated (allowlist, machine_hash,
 //     size and count caps below)
 //   - Body size cap: 5MB (reasonable for batches up to BATCH_SIZE=100 events)
-//   - No PII in payloads (collector enforces — query text, paths, tokens all
-//     scrubbed before enqueue)
+//   - What a payload may carry is decided by the client where it is built
+//     (docs/TELEMETRY.md lists it): never query or answer text, nothing from
+//     a code search, only allow-listed extras; knowledge-graph titles, the
+//     project name, session / task ids, embeddings, scores and unsalted
+//     answer-chunk hashes ARE in rl_* payloads. This function does not
+//     inspect payloads.
+//   - machine_hash is a keyed hash (HMAC-SHA256 with a per-install random
+//     salt the client never sends): stable per install, not reversible by
+//     enumerating hardware addresses, not joinable to licence activations
 //   - user_id_sha256 is opaque (cannot reverse without license-key DB)
 //   - Rate limiting deferred to Supabase platform defaults for now;
 //     production should add Hub-token rate-limiting per machine_hash.
@@ -89,8 +101,9 @@ interface IncomingEvent {
   python_version?: string;
   user_id_sha256?: string;
   payload?: Record<string, unknown>;
-  // The uploader spreads payload contents at the top level too, so we
-  // accept extra keys via index signature.
+  // The uploader sends exactly the fields above (uploader._wire_event); the
+  // index signature only tolerates an older or foreign client's extra keys,
+  // which are never stored.
   [k: string]: unknown;
 }
 

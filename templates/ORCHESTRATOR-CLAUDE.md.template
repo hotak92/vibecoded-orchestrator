@@ -422,7 +422,7 @@ All injection surfaces are thin wrappers around ONE Python router (`claude_mcp_s
 **Stop**:
 - `notify-stop.sh` — desktop notification (`notify-send`).
 - `stop-codegraph-drain.sh` — the code-graph HEAD catch-up and extra-folder check (see SessionStart above).
-- `session-stop-telemetry-upload.sh` — uploads the consented telemetry queue (`~/.vibecoded/telemetry.db`) in a detached run, only when `VCT_TELEMETRY` is on; otherwise exits before starting any Python (see `docs/TELEMETRY.md`).
+- `session-stop-telemetry-upload.sh` — uploads the consented telemetry queue (`~/.vibecoded/telemetry.db`) in a detached run, only when `VCT_TELEMETRY` is on (an explicit off in the shell or the `.env` wins) and an event is pending; otherwise exits before starting any Python (see `docs/TELEMETRY.md`).
 
 **StopFailure**:
 - `stop-failure-notify.sh` — urgent notification + failure logging to `failures.jsonl` in the metrics directory (`$VCT_STATE_DIR/metrics`, default `~/.vct/metrics`). The notification is coalesced to at most one per 5 minutes per (project, error class), with the suppressed count carried on the next one; the ledger line is written for **every** event regardless. `VCO_STOP_FAILURE_NOTIFY=0` silences the pop-up only — never the ledger, which is the diagnostic worth keeping.

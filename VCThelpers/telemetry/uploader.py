@@ -12,29 +12,49 @@ Design:
       own payload, and the queue's created_at. Nothing else is sent.
     - Retries transient failures (connection errors, 5xx, 429 with
       Retry-After) with exponential backoff (1s, 4s, 16s — 3 retries).
-    - On 2xx, marks those ids as uploaded. A 2xx that reports
-      ``rejected > 0`` is a WARNING with the counts, never a silent success;
-      the rejected events are still marked uploaded (they cannot succeed on
-      a retry).
-    - An event that can never be sent (larger than a whole batch, refused
-      with 413 on its own, or queued without the envelope) is removed from
-      the queue with a warning instead of blocking the head forever.
-    - On other 4xx (not 404/413/429) returns retryable=False and leaves the
-      rows in the queue so the user can inspect them.
+    - On 2xx, marks those ids as uploaded only when the reply is the
+      function's JSON and ``accepted + rejected`` equals the batch size. Any
+      other 2xx (a captive portal's HTML, a redirected POST) is a WARNING:
+      the rows stay pending and the run stops, as on an outage. A verified
+      2xx that reports ``rejected > 0`` is a WARNING with the counts; the
+      rejected events are still marked uploaded (they cannot succeed on a
+      retry).
+    - An event that can never be sent is removed from the queue with a
+      WARNING instead of blocking the head forever: one larger than a whole
+      batch, not serializable as strict JSON (NaN / Infinity), queued
+      without the envelope, of no opt-in category, of a withdrawn category,
+      queued before its category's current grant, or refused by the server
+      on its own (413; 400 other than ``batch_too_large``; a 500 whose
+      database refused the row). A batch the server refuses so is halved
+      until the event is found (the first half is sent now, the rest waits
+      for the next batch); a lone refused 400 also ends the run, so a
+      server-side fault removes at most one event per run.
+    - On other 4xx (not 400/404/413/429) returns retryable=False and leaves
+      the rows in the queue so the user can inspect them.
     - Never spawns background threads. The one caller is the Stop hook
       session-stop-telemetry-upload.sh/.ps1, which runs ``main()`` detached
       via ``python -m VCThelpers.telemetry``.
 
 Gates (defence in depth — both must be on for anything to leave the machine):
-    1. ``VCT_TELEMETRY`` (alias ``VIBECODED_TELEMETRY``) — the installer's
-       telemetry consent, written to the orchestrator's ``.env``. Checked by
-       the Stop hook before any Python starts, and again by ``_disabled()``
-       here. Off → nothing is uploaded, whatever is queued.
+    1. ``VCT_TELEMETRY`` (alias ``VIBECODED_TELEMETRY``) — the master
+       switch, written to the orchestrator's ``.env``. Checked by the Stop
+       hook before any Python starts (an explicit off in its environment or
+       the ``.env`` wins), and again by ``_disabled()`` here. Off → nothing
+       is uploaded, whatever is queued.
     2. Per-category consent in ``~/.vibecoded/config.json`` (``rl_data`` for
        the RL writer — the launcher's upload toggle). Checked at ENQUEUE:
        only events of a consented category ever enter the queue. Checked
-       again here (``collector.EVENT_CATEGORY``): an event whose category
-       has since been withdrawn is removed, never sent.
+       again here (``collector.EVENT_CATEGORY``): an event of no opt-in
+       category, of a withdrawn category, or queued before its category's
+       current grant (``consent.category_grant_times``) is removed, never
+       sent. Withdrawing a category also discards its queued events at once
+       (``consent.set_categories``).
+
+Known limits:
+    - A machine suspended mid-run for longer than _LOCK_STALE_SECONDS lets a
+      second run break the lock, and both may POST the same rows.
+    - Events carry no id the server could deduplicate on: a batch whose
+      2xx arrives but whose ``mark_uploaded`` fails is sent again next run.
 
 Endpoint:
     Default https://ovpdtijpdchzlxbojhsg.supabase.co/functions/v1/telemetry
@@ -48,15 +68,16 @@ import datetime as _dt
 import json
 import logging
 import os
+import secrets
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
-from .collector import EVENT_CATEGORY, TelemetryEvent
-from .consent import load_consent
+from .collector import EVENT_CATEGORY, TelemetryEvent, environment_allows
+from .consent import OPTIN_CATEGORIES, category_grant_times
 from .queue import TelemetryQueue, get_queue
 
 log = logging.getLogger(__name__)
@@ -98,6 +119,13 @@ _LOCK_FILE = "telemetry_upload.lock"
 # A lock older than this is a crashed run's leftover (a live run ends well
 # within MAX_RUN_SECONDS + one batch's retries).
 _LOCK_STALE_SECONDS = 600.0
+# Written by the Stop hook when its environment turns telemetry off while the
+# .env turns it on (vco_lib.telemetry_switch.STATUS_FILE_NAME — same name);
+# a real run means it no longer holds, so main() removes it.
+_STATUS_FILE = "telemetry_upload.status"
+# The function's 400 for more events than it takes per batch: halve, never
+# remove (no single event causes it).
+_BATCH_TOO_LARGE = "batch_too_large"
 
 _BODY_HEAD = b'{"events":['
 _BODY_TAIL = b"]}"
@@ -132,22 +160,16 @@ def _resolve_endpoint(explicit: Optional[str]) -> str:
 
 
 def _disabled() -> bool:
-    """Return True iff telemetry is disabled.
+    """Return True iff telemetry is disabled for this process.
 
-    Default-OFF: an unset/empty VIBECODED_TELEMETRY env var disables uploads.
-    Mirror of `collector.telemetry_enabled` so the collector and uploader
-    agree on the default — defense-in-depth: even if events were somehow
-    enqueued, the uploader still won't ship them without an explicit opt-in.
-
-    Only explicit truthy values ("true", "1", "yes", "on") enable uploads.
-    The Stop hook applies the same rule in shell before starting Python.
+    Default-OFF, defence in depth: even if events were somehow enqueued, the
+    uploader ships nothing unless its environment turns telemetry on
+    (collector.environment_allows — the master switch rule of
+    vco_lib.telemetry_switch: ``VCT_TELEMETRY`` or its alias says on and
+    neither says off). The Stop hook resolves the full rule (environment +
+    ``.env``) in shell and hands this process the resolved value.
     """
-    # B7 (2026-05-01): VCT_TELEMETRY is canonical; VIBECODED_TELEMETRY is a
-    # read-time alias kept for ~3 releases of back-compat. Prefer canonical.
-    env = (os.environ.get("VCT_TELEMETRY") or os.environ.get("VIBECODED_TELEMETRY", "")).strip().lower()
-    if env in ("true", "1", "yes", "on"):
-        return False
-    return True
+    return not environment_allows()
 
 
 def _post_json(
@@ -251,20 +273,45 @@ def _wire_event(row: dict) -> Optional[dict]:
     return wire
 
 
-def _response_counts(resp_body: Optional[bytes]) -> tuple[Optional[int], int]:
-    """(accepted, rejected) from a 2xx body. Unparseable → (None, 0)."""
+def _reply_json(resp_body: Optional[bytes]) -> Optional[dict]:
+    """The function's JSON reply object, or None when the body is not one."""
     try:
         data = json.loads(resp_body or b"")
     except (TypeError, ValueError):
-        return None, 0
-    if not isinstance(data, dict):
-        return None, 0
-    accepted = data.get("accepted")
-    try:
-        rejected = int(data.get("rejected") or 0)
-    except (TypeError, ValueError):
-        rejected = 0
-    return (int(accepted) if isinstance(accepted, int) else None), rejected
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _count(value: object) -> Optional[int]:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def _response_counts(resp_body: Optional[bytes]) -> Tuple[Optional[int], Optional[int]]:
+    """(accepted, rejected) from a 2xx body; None where the function's
+    reply ``{"ok": true, "accepted": N, "rejected": M}`` does not say."""
+    data = _reply_json(resp_body)
+    if data is None or data.get("ok") is not True:
+        return None, None
+    return _count(data.get("accepted")), _count(data.get("rejected"))
+
+
+def _refusal(status: int, resp_body: Optional[bytes]) -> Optional[str]:
+    """Why the server refused THIS batch's content, or None when the answer
+    is not such a refusal: 413 (too large); a 400 other than
+    ``batch_too_large``; a 500 whose database refused the rows
+    (``db_insert_failed`` with ``detail`` ``pg_4xx``). The batch is then
+    halved until the refused event is found (_send_batch)."""
+    data = _reply_json(resp_body) or {}
+    error = str(data.get("error") or "")
+    if status == 413:
+        return "refused as too large (413)"
+    if status == 400 and error != _BATCH_TOO_LARGE:
+        return f"refused (400 {error or 'no reason given'})"
+    if status == 500 and error == "db_insert_failed" and str(data.get("detail") or "").startswith("pg_4"):
+        return f"refused at its database (500 {data.get('detail')})"
+    return None
 
 
 def upload_pending(
@@ -296,7 +343,7 @@ def upload_pending(
     if not pending:
         return UploadResult(uploaded_count=0)
 
-    consent = load_consent()
+    grants = category_grant_times()
     ids: List[int] = []
     events: List[dict] = []
     encoded: List[bytes] = []
@@ -305,18 +352,27 @@ def upload_pending(
     size = frame
     for row in pending:
         etype = row["event_type"]
-        if etype not in EVENT_CATEGORY:
+        category = EVENT_CATEGORY.get(etype)
+        if category not in OPTIN_CATEGORIES:
             log.warning(
                 "telemetry: removing queued event %s: event type %r has no "
-                "consent category (collector.EVENT_CATEGORY)",
+                "opt-in consent category (collector.EVENT_CATEGORY), so it is "
+                "never uploaded",
                 row["id"], etype,
             )
             unsendable.append(row["id"])
             continue
-        category = EVENT_CATEGORY[etype]
-        if category is not None and not consent.get(category, False):
-            log.info(
+        if category not in grants:
+            log.warning(
                 "telemetry: removing queued event %s (%s): consent %r was withdrawn",
+                row["id"], etype, category,
+            )
+            unsendable.append(row["id"])
+            continue
+        if float(row["created_at"]) < grants[category]:
+            log.warning(
+                "telemetry: removing queued event %s (%s): queued before consent "
+                "%r was last granted",
                 row["id"], etype, category,
             )
             unsendable.append(row["id"])
@@ -331,7 +387,11 @@ def upload_pending(
             unsendable.append(row["id"])
             continue
         try:
-            raw = json.dumps(wire, separators=(",", ":"), default=str).encode("utf-8")
+            # Strict JSON: the function's req.json() refuses NaN / Infinity
+            # with a 400 for the whole batch.
+            raw = json.dumps(
+                wire, separators=(",", ":"), default=str, allow_nan=False,
+            ).encode("utf-8")
         except (TypeError, ValueError) as e:
             log.warning("telemetry: removing queued event %s: not serializable (%s)", row["id"], e)
             unsendable.append(row["id"])
@@ -394,18 +454,35 @@ def _send_batch(
                 status_code=None,
             )
 
-        # Success: 2xx. A partial rejection is a warning, not a success.
+        # 2xx: a success only when the reply is the function's and its counts
+        # cover the batch. Anything else (a captive portal's HTML, a POST a
+        # redirect turned into a GET) proves nothing was stored: the rows
+        # stay pending and the run stops, as on an outage.
         if 200 <= status < 300:
-            marked = q.mark_uploaded(ids)
             accepted, rejected = _response_counts(resp_body)
+            if accepted is None or rejected is None or accepted + rejected != len(ids):
+                log.warning(
+                    "telemetry: the endpoint answered %d but its reply does not "
+                    "confirm the %d events (accepted=%s, rejected=%s); they stay "
+                    "queued",
+                    status, len(ids), accepted, rejected,
+                )
+                return UploadResult(
+                    uploaded_count=0,
+                    error="unverified_response",
+                    retryable=True,
+                    attempts=attempts,
+                    status_code=status,
+                )
+            marked = q.mark_uploaded(ids)
             warning = None
             if rejected > 0:
                 warning = f"server_rejected: {rejected} of {len(ids)} events"
                 log.warning(
-                    "telemetry: the server stored %s and rejected %d of %d events "
+                    "telemetry: the server stored %d and rejected %d of %d events "
                     "(unknown event_type or no machine_hash); rejected events are "
                     "not retried",
-                    accepted if accepted is not None else "?", rejected, len(ids),
+                    accepted, rejected, len(ids),
                 )
             return UploadResult(
                 uploaded_count=marked,
@@ -417,33 +494,44 @@ def _send_batch(
                 warning=warning,
             )
 
-        # 413: the body is over the server's limit. A lone event is removed
-        # (it can never be sent); a batch is halved and the first half sent
-        # now — the rest stays pending for the next batch.
-        if status == 413:
-            if len(ids) == 1:
-                removed = q.remove(ids)
-                log.warning(
-                    "telemetry: the server refused event %s as too large (413, "
-                    "%d bytes); removed it from the queue",
-                    ids[0], len(body),
-                )
-                return UploadResult(
-                    uploaded_count=0,
-                    attempts=attempts,
-                    status_code=status,
-                    dropped_count=removed,
-                    warning="payload_too_large: removed 1 event",
-                )
+        # The server refused this batch's CONTENT (_refusal). A lone event is
+        # removed with a warning (it can never be sent); a batch is halved and
+        # the first half sent now — the rest stays pending for the next batch —
+        # so the refused event is found and nothing blocks the head forever.
+        # A lone 400 also ends the run (error set): a server-side fault that
+        # refuses everything costs at most one event per run.
+        refusal = _refusal(status, resp_body)
+        if refusal is None and status == 400 and len(ids) > 1:
+            refusal = "refused (400 batch_too_large)"  # halve; never a removal
+        if refusal is not None and len(ids) > 1:
             half = len(ids) // 2
             log.warning(
-                "telemetry: the server refused a %d-event batch as too large "
-                "(413, %d bytes); retrying with %d events",
-                len(ids), len(body), half,
+                "telemetry: the server %s a %d-event batch (%d bytes); retrying "
+                "with %d events",
+                refusal, len(ids), len(body), half,
             )
             result = _send_batch(url, q, ids[:half], events[:half], encoded[:half])
             result.attempts += attempts
             return result
+        if refusal is not None:
+            removed = q.remove(ids)
+            log.warning(
+                "telemetry: the server %s event %s (%d bytes); removed it from "
+                "the queue",
+                refusal, ids[0], len(body),
+            )
+            return UploadResult(
+                uploaded_count=0,
+                error=f"event_refused_{status}" if status != 413 else None,
+                retryable=False,
+                attempts=attempts,
+                status_code=status,
+                dropped_count=removed,
+                warning=(
+                    "payload_too_large: removed 1 event" if status == 413
+                    else f"event_refused_{status}: removed 1 event"
+                ),
+            )
 
         # Rate-limited.
         if status == 429:
@@ -496,9 +584,10 @@ def _send_batch(
                 # Fall through to the generic 4xx path below so the queue
                 # doesn't lose events silently.
 
-        # 4xx (other than 404 / 413 / 429): do NOT retry, body is probably
-        # malformed or the endpoint rejected schema. Leave events in queue so
-        # the user can inspect via the dashboard CLI.
+        # Other 4xx (401 / 403 / 405 ..., or a lone batch_too_large): do NOT
+        # retry and remove nothing — the refusal is not about one event (an
+        # auth wall, a proxy). Leave events in queue so the user can inspect
+        # via the dashboard CLI.
         body_snippet = ""
         if resp_body:
             try:
@@ -524,26 +613,94 @@ def _send_batch(
     )
 
 
-def _acquire_run_lock() -> Optional[Path]:
-    """Create the single-flight marker; None when another run holds it."""
+def _read_text(path: Path) -> Optional[str]:
+    try:
+        return path.read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return None
+
+
+def _acquire_run_lock() -> Tuple[Optional[Path], str]:
+    """Create the single-flight marker holding this run's owner token.
+
+    Returns ``(lock, token)`` when this run holds it, else ``(None, why)``:
+    ``"busy"`` when another run holds it, or the reason the lock could not
+    be created. A lock older than _LOCK_STALE_SECONDS is broken only if it
+    is still the same stale lock just before the unlink, and the new lock
+    is re-read after creation: a run that finds another's token there backs
+    off without touching it.
+    """
     lock = Path.home() / ".vibecoded" / _LOCK_FILE
+    token = f"{os.getpid()}:{secrets.token_hex(8)}"
     try:
         lock.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        return None, f"cannot create {lock.parent}: {e}"
+    for attempt in range(2):
         try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
-            if time.time() - lock.stat().st_mtime < _LOCK_STALE_SECONDS:
-                return None
-            lock.unlink()
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            if attempt or not _break_stale_lock(lock):
+                return None, "busy"
+            continue
+        except OSError as e:
+            return None, f"cannot create {lock}: {e}"
         try:
-            os.write(fd, str(os.getpid()).encode("ascii"))
+            os.write(fd, token.encode("ascii"))
         finally:
             os.close(fd)
-        return lock
-    except OSError as e:
-        log.debug("Telemetry run lock unavailable: %s", e)
-        return None
+        if _read_text(lock) != token:
+            return None, "busy"  # another run broke this lock and took it
+        return lock, token
+    return None, "busy"
+
+
+def _break_stale_lock(lock: Path) -> bool:
+    """Remove ``lock`` if it is stale, re-checking it right before the unlink.
+    False when it is fresh, or changed under us (another run took it)."""
+    try:
+        first = lock.stat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if time.time() - first.st_mtime < _LOCK_STALE_SECONDS:
+        return False
+    owner = _read_text(lock)
+    try:
+        again = lock.stat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if (again.st_mtime_ns, again.st_size) != (first.st_mtime_ns, first.st_size) or _read_text(lock) != owner:
+        return False
+    try:
+        lock.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    log.warning("telemetry: broke a stale upload lock (owner %s)", owner)
+    return True
+
+
+def _release_run_lock(lock: Path, token: str) -> None:
+    """Unlink the lock only while it still holds THIS run's token."""
+    if _read_text(lock) == token:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+
+
+def _clear_status_file() -> None:
+    """A real run means the hook's "turned off by your shell environment"
+    status no longer holds (see _STATUS_FILE)."""
+    try:
+        (Path.home() / ".vibecoded" / _STATUS_FILE).unlink()
+    except OSError:
+        pass
 
 
 def main(max_seconds: float = MAX_RUN_SECONDS) -> int:
@@ -551,7 +708,8 @@ def main(max_seconds: float = MAX_RUN_SECONDS) -> int:
 
     Uploads batches until the queue is empty, a batch fails, or
     ``max_seconds`` have passed (see MAX_RUN_SECONDS for the full bound),
-    then purges rows uploaded more than a week ago. Single-flight via
+    then purges rows uploaded more than a week ago and removes the pending
+    marker when nothing is left to send. Single-flight via
     ~/.vibecoded/telemetry_upload.lock. Logs to stderr (the hook sends it to
     .claude/logs/telemetry_upload.log). Always returns 0: a failed upload
     leaves its events queued for the next run.
@@ -563,11 +721,15 @@ def main(max_seconds: float = MAX_RUN_SECONDS) -> int:
     if _disabled():
         log.info("telemetry upload skipped: VCT_TELEMETRY is not on")
         return 0
-    lock = _acquire_run_lock()
+    lock, token = _acquire_run_lock()
     if lock is None:
-        log.info("telemetry upload skipped: another upload is running")
+        if token == "busy":
+            log.info("telemetry upload skipped: another upload is running")
+        else:
+            log.warning("telemetry upload skipped: the run lock could not be created (%s)", token)
         return 0
     try:
+        _clear_status_file()
         q = get_queue()
         started = time.monotonic()
         sent = rejected = dropped = 0
@@ -588,6 +750,7 @@ def main(max_seconds: float = MAX_RUN_SECONDS) -> int:
                 log.info("telemetry upload: run budget reached; the rest goes next time")
                 break
         q.cleanup_old()
+        q.clear_pending_marker_if_empty()
         log.info(
             "telemetry upload done: %d sent, %d of them rejected by the server, "
             "%d removed as unsendable",
@@ -596,8 +759,5 @@ def main(max_seconds: float = MAX_RUN_SECONDS) -> int:
     except Exception as e:  # noqa: BLE001 — a one-shot run never raises
         log.warning("telemetry upload failed: %s", e)
     finally:
-        try:
-            lock.unlink()
-        except OSError:
-            pass
+        _release_run_lock(lock, token)
     return 0

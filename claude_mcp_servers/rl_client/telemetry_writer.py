@@ -31,14 +31,18 @@ Two-channel design (v0.2.47):
      down-window to "user explicitly stopped the hub".
 
   2. **Upload queue** (opt-in only; gated on ``consent.rl_data ==
-     True`` from ``~/.vibecoded/config.json``). Publishes the same
-     event payload to the existing ``VCThelpers.telemetry.queue``
-     SQLite queue (wrapped in the telemetry envelope by
-     ``collector.enqueue_event``). The Stop hook
+     True`` from ``~/.vibecoded/config.json``). Publishes a LEANER
+     payload (``_build_retrieval_payload`` / ``_build_citation_payload``)
+     to the ``VCThelpers.telemetry.queue`` SQLite queue (wrapped in the
+     telemetry envelope by ``collector.enqueue_event``). The Stop hook
      ``session-stop-telemetry-upload`` batch-sends it to the /telemetry
-     edge function when ``VCT_TELEMETRY`` is on too (v0.2.111). The
-     function stores the payload as jsonb, so new payload fields need no
-     server migration; a new event_type must be added to the function's
+     edge function when ``VCT_TELEMETRY`` is on too (v0.2.111). What it
+     never carries: query or answer text, and anything from a CODE search
+     (``_is_code_task`` — code retrievals and their citations are never
+     queued; their titles are the user's qualified names and file paths);
+     of ``extras`` only :data:`UPLOAD_EXTRAS` survive. The function stores
+     the payload as jsonb, so new payload fields need no server
+     migration; a new event_type must be added to the function's
      ``KNOWN_EVENT_TYPES`` (tests/test_telemetry_upload_e2e.py pins it).
 
 Migration of the historical 700 MB JSONL corpus at
@@ -103,6 +107,61 @@ _ONLINE_TRAINING_OPT_OUT_ENV_GLOBAL = "RL_ONLINE_TRAINING_DISABLED_GLOBAL"
 # the same change there (tests/test_telemetry_upload_e2e.py pins the pair).
 _EVENT_TYPE_RETRIEVAL = "rl_retrieval"
 _EVENT_TYPE_CITATIONS = "rl_citations"
+
+# v0.2.111 (H1): the ONE allow-list of the ``extras`` an UPLOADED retrieval
+# payload may carry, each with the value types it may have. Everything else
+# is dropped — above all the strings the user wrote (a code-structure
+# ``target``, a code search ``scope``, a ``query``). ``retrieval_kind`` is a
+# fixed label the emitters set (rl_enrichment.py), kept only when it is one
+# of them. The local launcher.db event keeps every extra. Today only the code
+# emitters set extras (the KG path sets none) and code events are never
+# queued (_is_code_task), so this is the backstop for any future emitter.
+UPLOAD_EXTRAS: Dict[str, tuple] = {
+    "retrieval_kind": (str,),
+    "anchor": (bool,),
+    "retrieval_floor": (int, float),
+    "post_rerank_floor": (int, float),
+    "result_count": (int,),
+    "truncated": (bool,),
+    "unsupported_for_language": (bool,),
+}
+_UPLOAD_RETRIEVAL_KINDS = frozenset({"code", "code_structure"})
+
+# v0.2.111 (H1): a CODE retrieval or citation is never queued for upload —
+# its node titles and citation keys are the user's qualified names and file
+# paths. Known from what the writer is handed, never from the strings: the
+# task type every code emitter sets (rl_enrichment.py: ``code_structure``,
+# ``code_search``; query_code_graph.py: ``code_hook`` / ``code_cli``; the
+# code citation drain passes the staged ctx's task type through) and the
+# code collections a node came from (``Code*``, the prefix
+# rl_enrichment._rl_enrich_nodes_with_linked_embs keys on).
+_CODE_TASK_PREFIX = "code"
+_CODE_COLLECTION_PREFIX = "Code"
+
+
+def _is_code_task(task_type: str, nodes: Optional[List[Dict[str, Any]]] = None) -> bool:
+    """True when the event comes from a code search (see _CODE_TASK_PREFIX)."""
+    if str(task_type or "").startswith(_CODE_TASK_PREFIX):
+        return True
+    for n in nodes or ():
+        if isinstance(n, dict) and str(n.get("collection") or "").startswith(_CODE_COLLECTION_PREFIX):
+            return True
+    return False
+
+
+def upload_extras(extras: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The part of ``extras`` an uploaded payload may carry (UPLOAD_EXTRAS)."""
+    out: Dict[str, Any] = {}
+    for key, value in (extras or {}).items():
+        allowed = UPLOAD_EXTRAS.get(key)
+        if allowed is None or not isinstance(value, allowed):
+            continue
+        if isinstance(value, bool) and bool not in allowed:
+            continue  # bool is an int subclass: not a count or a floor
+        if key == "retrieval_kind" and value not in _UPLOAD_RETRIEVAL_KINDS:
+            continue
+        out[key] = value
+    return out
 
 # WP-Q item 2 (was R2-11): client-side payload size cap — a PATHOLOGICAL-CASE
 # BACKSTOP, not the normal path. The hub's rl_events POST handler
@@ -252,20 +311,20 @@ def _upload_consent_granted() -> bool:
     """Whether the user has consented to uploading RL training data.
 
     Reads ``~/.vibecoded/config.json`` via
-    ``VCThelpers.telemetry.consent.load_consent`` and returns the
-    ``rl_data`` flag. Soft-fails to False when the module isn't
-    importable (lean install / unit-test isolation).
+    ``VCThelpers.telemetry.consent.category_granted("rl_data")`` (which
+    records the grant time of a pre-v0.2.111 grant on first read). Soft-fails
+    to False when the module isn't importable (lean install / unit-test
+    isolation).
     """
     try:
-        from VCThelpers.telemetry.consent import load_consent
+        from VCThelpers.telemetry.consent import category_granted
     except Exception:
         return False
     try:
-        consent = load_consent()
+        return bool(category_granted("rl_data"))
     except Exception as exc:
-        logger.debug("RLTelemetryWriter: load_consent failed (%s)", exc)
+        logger.debug("RLTelemetryWriter: consent read failed (%s)", exc)
         return False
-    return bool(consent.get("rl_data", False))
 
 
 def _enqueue(event_type: str, payload: Dict[str, Any]) -> bool:
@@ -426,8 +485,8 @@ class RLTelemetryWriter:
 
         # Upload publish (gated on consent.rl_data). Queued with the
         # telemetry envelope; uploaded by the Stop hook when VCT_TELEMETRY
-        # is on as well (v0.2.111).
-        if _upload_consent_granted():
+        # is on as well (v0.2.111). A code search is never queued (H1).
+        if not _is_code_task(task_type, nodes) and _upload_consent_granted():
             payload = self._build_retrieval_payload(
                 task_id=task_id,
                 task_type=task_type,
@@ -512,7 +571,9 @@ class RLTelemetryWriter:
             except Exception as exc:
                 logger.debug("RLTelemetryWriter: hub log_citations failed (%s)", exc)
 
-        if _upload_consent_granted():
+        # A code search's citations are never queued: their keys are the
+        # code titles (H1; the drain hands the staged ctx's code task type).
+        if not _is_code_task(task_type) and _upload_consent_granted():
             payload = self._build_citation_payload(
                 task_id=task_id,
                 task_type=task_type,
@@ -569,8 +630,10 @@ class RLTelemetryWriter:
         """Build the queue-bound payload for a retrieval event.
 
         Mirrors the local JSONL shape but **omits the raw query text**
-        — the hub-side schema treats query as PII. Embeddings + scores
-        are kept; titles are kept (KG titles are non-secret).
+        (only its length) and keeps only the allow-listed ``extras``
+        (:func:`upload_extras`). Embeddings + scores are kept; KG titles are
+        kept (the consent copy names them). Only KG retrievals reach here: a
+        code search is never queued (``_is_code_task``).
 
         ``failure_mode`` and ``failed_collections`` are v0.2.24 additions
         (RL-defect-2026-05-22): failure tags surface in hub-side
@@ -621,8 +684,9 @@ class RLTelemetryWriter:
             ]
         if rl_used is not None:
             payload["rl_used"] = bool(rl_used)
-        if extras:
-            payload["extras"] = dict(extras)
+        kept = upload_extras(extras)
+        if kept:
+            payload["extras"] = kept
         return payload
 
     def _build_citation_payload(
@@ -682,8 +746,8 @@ class RLTelemetryWriter:
             payload["cross_encoder_cited"] = {
                 t: bool(v) for t, v in cross_encoder_cited.items()
             }
-        if answer_text is not None:
-            payload["answer_text"] = str(answer_text)
+        # ``answer_text`` is NEVER in the upload payload (v0.2.111: answer text
+        # is never uploaded); only the local launcher.db event may carry it.
         if session_id:
             payload["session_id"] = str(session_id)
         if fire_reason:

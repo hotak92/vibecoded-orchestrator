@@ -427,14 +427,17 @@ class UploaderTests(unittest.TestCase):
             "VIBECODED_TELEMETRY_URL": "https://stub.example/telemetry",
         }, clear=False)
         self._env_patch.start()
-        _, self.queue_mod, self.collector_mod, self.uploader_mod, _ = _reload_telemetry_modules()
+        consent_mod, self.queue_mod, self.collector_mod, self.uploader_mod, _ = _reload_telemetry_modules()
         self.queue = self.queue_mod.get_queue()
-        # Seed an event.
-        self.collector_mod.collect_session_start(license_valid=True, license_tier="free")
+        # Seed one event of an opt-in category (only those are uploadable).
+        consent_mod.set_categories({"rl_data": True})
+        self.assertTrue(self.collector_mod.collect_rl_retrieval([0.1], [[0.2]], [0.5], 1.0))
 
     def tearDown(self) -> None:
         self._env_patch.stop()
         self._home_ctx.__exit__(None, None, None)
+
+    _OK_ONE = b'{"ok":true,"accepted":1,"rejected":0}'
 
     def _mock_post(self, responses):
         """Return a stub _post_json that yields from `responses`."""
@@ -451,7 +454,7 @@ class UploaderTests(unittest.TestCase):
         self.assertEqual(self.queue.count_pending(), 1)
         with mock.patch.object(
             self.uploader_mod, "_post_json",
-            side_effect=self._mock_post([(200, b'{"ok":true}', {})]),
+            side_effect=self._mock_post([(200, self._OK_ONE, {})]),
         ):
             result = self.uploader_mod.upload_pending()
         self.assertIsNone(result.error)
@@ -463,7 +466,7 @@ class UploaderTests(unittest.TestCase):
         responses = [
             (500, b"", {}),
             (503, b"", {}),
-            (200, b'{"ok":true}', {}),
+            (200, self._OK_ONE, {}),
         ]
         with mock.patch.object(self.uploader_mod, "_post_json",
                                side_effect=self._mock_post(responses)), \
@@ -485,13 +488,15 @@ class UploaderTests(unittest.TestCase):
         self.assertEqual(self.queue.count_pending(), 1)
 
     def test_4xx_is_not_retryable(self) -> None:
-        responses = [(400, b'{"error":"bad schema"}', {})]
+        # 403: a refusal not about the events (a 400 is bisected instead —
+        # tests/test_telemetry_upload_e2e.py).
+        responses = [(403, b'{"error":"forbidden"}', {})]
         with mock.patch.object(self.uploader_mod, "_post_json",
                                side_effect=self._mock_post(responses)), \
              mock.patch.object(self.uploader_mod.time, "sleep"):
             result = self.uploader_mod.upload_pending()
         self.assertFalse(result.retryable)
-        self.assertEqual(result.status_code, 400)
+        self.assertEqual(result.status_code, 403)
         self.assertEqual(result.attempts, 1)
         # Event still in queue for user inspection.
         self.assertEqual(self.queue.count_pending(), 1)
@@ -499,7 +504,7 @@ class UploaderTests(unittest.TestCase):
     def test_429_honors_retry_after(self) -> None:
         responses = [
             (429, b"", {"Retry-After": "2"}),
-            (200, b'{"ok":true}', {}),
+            (200, self._OK_ONE, {}),
         ]
         sleep_calls = []
 
@@ -546,9 +551,10 @@ class DefaultEndpointPostsTests(unittest.TestCase):
             "VIBECODED_TELEMETRY_URL": "",
         }, clear=False)
         self._env_patch.start()
-        _, self.queue_mod, self.collector_mod, self.uploader_mod, _ = _reload_telemetry_modules()
+        consent_mod, self.queue_mod, self.collector_mod, self.uploader_mod, _ = _reload_telemetry_modules()
         self.queue = self.queue_mod.get_queue()
-        self.collector_mod.collect_session_start(license_valid=True, license_tier="free")
+        consent_mod.set_categories({"rl_data": True})
+        self.assertTrue(self.collector_mod.collect_rl_retrieval([0.1], [[0.2]], [0.5], 1.0))
 
     def tearDown(self) -> None:
         self._env_patch.stop()
@@ -577,7 +583,7 @@ class DefaultEndpointPostsTests(unittest.TestCase):
         # The body is the function's wire shape: one event with its envelope.
         body = json.loads(posted.call_args[0][1])
         self.assertEqual(len(body["events"]), 1)
-        self.assertEqual(body["events"][0]["event_type"], "session_start")
+        self.assertEqual(body["events"][0]["event_type"], "rl_retrieval")
         self.assertIn("machine_hash", body["events"][0])
         self.assertEqual(result.uploaded_count, 1)
         self.assertIsNone(result.error)
@@ -718,6 +724,16 @@ class ConsentFlowTests(unittest.TestCase):
         self.assertTrue(consent["rl_data"])
         self.assertTrue(consent["hardware"])
 
+    def test_interactive_enter_declines(self) -> None:
+        """L7: the prompt's default is No — Enter alone accepts nothing."""
+        with mock.patch.object(self.consent_mod, "_stdin_is_interactive", return_value=True), \
+             mock.patch.object(self.consent_mod.sys.stdin, "readline", return_value="\n"), \
+             mock.patch("builtins.print"):
+            consent = self.consent_mod.prompt_consent_if_needed(force=True)
+        self.assertFalse(consent["rl_data"])
+        self.assertFalse(consent["hardware"])
+        self.assertTrue(self.consent_mod._PROMPT_TEXT.rstrip().endswith("[y/N]:"))
+
     def test_interactive_deny(self) -> None:
         with mock.patch.object(self.consent_mod, "_stdin_is_interactive", return_value=True), \
              mock.patch.object(self.consent_mod.sys.stdin, "readline", return_value="n\n"), \
@@ -770,11 +786,14 @@ class TelemetryCanonicalKeyTests(unittest.TestCase):
             # VCT_TELEMETRY is preferred (non-empty), so false wins.
             self.assertFalse(collector_mod.telemetry_enabled())
 
-    def test_canonical_wins_over_alias_true(self) -> None:
-        """VCT_TELEMETRY=true beats VIBECODED_TELEMETRY=false."""
+    def test_an_explicit_off_in_the_alias_wins_over_canonical_true(self) -> None:
+        """v0.2.111 (explicit OFF wins anywhere): VCT_TELEMETRY=true does not
+        outvote VIBECODED_TELEMETRY=false — the collector and the uploader
+        apply vco_lib.telemetry_switch.environ_allows."""
         with mock.patch.dict(os.environ, {"VCT_TELEMETRY": "true", "VIBECODED_TELEMETRY": "false"}):
-            _, _, collector_mod, _, _ = _reload_telemetry_modules()
-            self.assertTrue(collector_mod.telemetry_enabled())
+            _, _, collector_mod, uploader_mod, _ = _reload_telemetry_modules()
+            self.assertFalse(collector_mod.telemetry_enabled())
+            self.assertTrue(uploader_mod._disabled())
 
 
 if __name__ == "__main__":

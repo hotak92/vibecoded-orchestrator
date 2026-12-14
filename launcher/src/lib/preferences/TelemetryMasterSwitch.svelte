@@ -5,23 +5,34 @@
   // of the orchestrator's .env, changed through `telemetry_set_master` (its one
   // writer) — never by hand. `children` is the upload toggle row; while that
   // upload is on and the switch is off, a notice under it says nothing is
-  // uploaded and offers the one click that turns the switch on.
+  // uploaded and offers the one click that turns the switch on. When the
+  // switch is on but the user's shell turns telemetry off (`environmentOff`,
+  // from the upload hook's status), a notice says so: an explicit off wins.
   import type { Snippet } from 'svelte';
   import { toast } from '$lib/stores/toast';
-  import { masterChangedMessage, setTelemetryMaster, uploadBlockedByMaster } from '$lib/telemetry-master';
+  import {
+    masterChangedMessage,
+    setTelemetryMaster,
+    turnedOffByEnvironment,
+    uploadBlockedByMaster,
+  } from '$lib/telemetry-master';
   import type { TelemetryMaster } from '$lib/types/project-state';
 
   let {
     master = $bindable(null),
     masterError = null,
+    environmentOff = null,
     uploadOn,
     children,
   }: {
     master?: TelemetryMaster | null;
     masterError?: string | null;
+    environmentOff?: string | null;
     uploadOn: boolean;
     children?: Snippet;
   } = $props();
+
+  const environmentNotice = $derived(turnedOffByEnvironment(master, environmentOff));
 
   let saving = $state(false);
 
@@ -48,7 +59,7 @@
 
 <div class="pr-rl-row">
   <label class="pr-rl-toggle"
-         title="The master switch for telemetry on this computer: the VCT_TELEMETRY line of the orchestrator's .env, read after each Claude reply by the upload hook. OFF (default): nothing is uploaded, whatever is allowed below. ON: the data allowed below is uploaded. Turning it OFF leaves events already queued on this computer, unsent.">
+         title="The master switch for telemetry on this computer: the VCT_TELEMETRY line of the orchestrator's .env, read after each Claude reply by the upload hook. OFF (default): nothing is uploaded, whatever is allowed below. ON: the data allowed below is uploaded — unless VCT_TELEMETRY (or VIBECODED_TELEMETRY) in your shell turns it off: an explicit off anywhere wins. Turning it OFF leaves events already queued on this computer, unsent.">
     <input type="checkbox" data-testid="telemetry-master" checked={master?.on ?? false}
       disabled={saving || master === null}
       onchange={onToggle} />
@@ -65,6 +76,10 @@
 </div>
 
 {@render children?.()}
+
+{#if environmentNotice}
+  <div class="pr-emb-warn" role="status" data-testid="telemetry-environment-off">{environmentNotice}</div>
+{/if}
 
 {#if uploadBlockedByMaster(uploadOn, master)}
   <div class="pr-emb-warn" role="status" data-testid="telemetry-master-notice">

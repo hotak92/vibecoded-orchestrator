@@ -306,6 +306,9 @@ export interface TelemetryStatus {
   /** `null` when the switch could not be read; `master_error` says why. */
   master: TelemetryMaster | null;
   master_error: string | null;
+  /** `VCT_TELEMETRY` / `VIBECODED_TELEMETRY` when the upload hook found it
+   *  turning telemetry off in the user's shell while the `.env` turns it on. */
+  environment_off: string | null;
 }
 
 export interface TelemetryEventView {

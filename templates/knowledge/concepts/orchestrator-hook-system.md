@@ -204,7 +204,7 @@ Context nearing limit
 - Desktop notification via `notify-send`.
 
 **session-stop-telemetry-upload.sh** (async; v0.2.111)
-- Uploads the consented telemetry queue (`~/.vibecoded/telemetry.db`) to the `/telemetry` edge function by spawning `python -m VCThelpers.telemetry` DETACHED. Gated in shell before any Python starts: `VCT_TELEMETRY` (process env, else the orchestrator's `.env`) must be on and the queue file must exist. Per-category consent (`rl_data` in `~/.vibecoded/config.json`) is checked when events are queued. The run is single-flight and bounded (no new batch after 60 s); its log is `.claude/logs/telemetry_upload.log`.
+- Uploads the consented telemetry queue (`~/.vibecoded/telemetry.db`) to the `/telemetry` edge function by spawning `python -m VCThelpers.telemetry` DETACHED (holding none of the hook's stdio). Gated in shell before any Python starts: `VCT_TELEMETRY` must be on (the process env and the orchestrator's `.env` both count; an explicit off in either wins — an environment off over a `.env` on is recorded in `~/.vibecoded/telemetry_upload.status` for the launcher) and the pending marker `~/.vibecoded/telemetry.pending` must exist (the queue touches it on enqueue; the upload removes it once the queue is empty). Per-category consent (`rl_data` in `~/.vibecoded/config.json`) is checked when events are queued and again before upload. The run is single-flight and bounded (no new batch after 60 s); its log is `.claude/logs/telemetry_upload.log`.
 
 ### StopFailure
 

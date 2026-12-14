@@ -14,7 +14,12 @@
   import BoardColumn from '$lib/layout/BoardColumn.svelte';
   import Switch from '$lib/layout/Switch.svelte';
   import { telemetryStats } from '$lib/dashboard-stats';
-  import { masterChangedMessage, setTelemetryMaster } from '$lib/telemetry-master';
+  import {
+    masterChangedMessage,
+    RL_UPLOAD_CONTENTS,
+    setTelemetryMaster,
+    turnedOffByEnvironment,
+  } from '$lib/telemetry-master';
   import type { TelemetryStatus, TelemetryEventView, ConsentFlags } from '$lib/types/project-state';
 
   const project = $derived($selectedProject);
@@ -27,7 +32,7 @@
 
   type OptInFlag = 'rl_data' | 'routing_data' | 'instinct_data' | 'hardware';
   const OPT_IN: { key: OptInFlag; name: string; hint: string }[] = [
-    { key: 'rl_data', name: 'RL training data', hint: 'Anonymized routing decisions used to retrain the model.' },
+    { key: 'rl_data', name: 'RL training data', hint: RL_UPLOAD_CONTENTS },
     { key: 'routing_data', name: 'Routing logs', hint: 'Per-request model selection + latency.' },
     { key: 'instinct_data', name: 'Instinct pipeline', hint: 'Tool-usage patterns for the instinct learner.' },
     { key: 'hardware', name: 'Hardware fingerprint', hint: 'OS / CPU / RAM / GPU class — for compatibility stats.' },
@@ -134,6 +139,10 @@
     </div>
   {:else if status && !status.master && status.master_error}
     <div class="warn">Telemetry state unknown: {status.master_error}</div>
+  {:else if status && turnedOffByEnvironment(status.master, status.environment_off)}
+    <div class="warn" data-testid="telemetry-environment-off-banner">
+      {turnedOffByEnvironment(status.master, status.environment_off)}
+    </div>
   {/if}
 
   <StatRow {stats} />

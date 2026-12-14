@@ -3,26 +3,27 @@
 """Telemetry collection for VibeCoded Tools Orchestrator.
 
 Principles:
-    - Always-on telemetry is the bare minimum for license validation and
-      product health (OS, Python version, orchestrator version, session
-      timestamps, license validation status). Never the license key itself.
-    - Everything else is opt-in via first-launch consent prompt, written
-      to ~/.vibecoded/config.json.
-    - User can disable everything with VIBECODED_TELEMETRY=false env var.
+    - Nothing is uploaded unless the master switch VCT_TELEMETRY is on (an
+      explicit off anywhere wins) AND the event's opt-in category is
+      consented in ~/.vibecoded/config.json (consent.set_categories, the
+      launcher's toggles). An event of no opt-in category is never uploaded.
     - Events are queued locally (SQLite) and uploaded in batches, so
       collection never blocks the orchestrator or fails on network error.
-    - PII scrubbing happens at the collection layer, never at upload.
-      No query text, code content, file paths with usernames, or tokens
-      ever enter the queue.
+    - What a payload may carry is decided where it is built (the collect_*
+      helpers' named fields, PII-scrubbed where they take free text; the RL
+      writer's upload payloads — no query or answer text, nothing from a code
+      search). docs/TELEMETRY.md lists everything an upload carries.
 
 Public entry points:
-    collect_session_start()           — always-on session heartbeat
+    collect_session_start()           — local session heartbeat (never uploaded)
     collect_rl_retrieval(...)         — opt-in: embedding similarity data
     collect_qlearning_routing(...)    — opt-in: routing decisions metadata
     collect_instinct_event(...)       — opt-in: tool-use behavioral data
     collect_hardware()                — opt-in: CPU/RAM/GPU profile
 
-    prompt_consent_if_needed()        — first-launch consent flow
+    prompt_consent_if_needed()        — old terminal consent prompt (no caller)
+    python -m VCThelpers.telemetry consent set --rl-data on|off …
+                                      — the launcher's consent toggles
     upload_pending(endpoint)          — upload one batch
     python -m VCThelpers.telemetry    — one-shot upload of the whole queue
                                         (the Stop hook session-stop-telemetry-upload)

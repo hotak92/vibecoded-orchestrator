@@ -21,6 +21,7 @@ from __future__ import annotations
 import datetime as _dt
 import functools
 import hashlib
+import hmac
 import logging
 import os
 import platform
@@ -35,7 +36,7 @@ log = logging.getLogger(__name__)
 
 # Local imports — kept at module level but used behind feature checks so
 # import cost is negligible for telemetry-disabled runs.
-from .consent import load_consent  # noqa: E402 — deliberate, see comment above
+from .consent import category_granted, install_salt  # noqa: E402 — deliberate, see comment above
 from .queue import get_queue  # noqa: E402 — deliberate, see comment above
 
 # ---- version ------------------------------------------------------------
@@ -96,33 +97,36 @@ class TelemetryEvent:
 # ---- feature flag -------------------------------------------------------
 
 
+def environment_allows() -> bool:
+    """The process-environment half of the master switch rule, from its one
+    home (``vco_lib.telemetry_switch.environ_allows``): on only when
+    ``VCT_TELEMETRY`` or its alias ``VIBECODED_TELEMETRY`` says on and
+    neither says off. Off when vco_lib cannot be imported (fail closed).
+    The uploader's ``_disabled()`` uses it too."""
+    try:
+        from vco_lib.telemetry_switch import environ_allows
+    except Exception:  # noqa: BLE001 — no resolver, no telemetry
+        return False
+    return environ_allows()
+
+
 def telemetry_enabled(category: Optional[str] = None) -> bool:
     """Return True if telemetry is enabled globally (and for this category).
 
-    Default-OFF policy (Bug: README promises "no telemetry unless you opt in"):
+    Default-OFF policy (README: "no telemetry unless you opt in"): the
+    process environment must turn it on (:func:`environment_allows` — an
+    explicit off in either variable wins, unset is off). No category given:
+    that is all. Category given: also its consent in ~/.vibecoded/config.json
+    (consent.category_granted).
 
-        1. VIBECODED_TELEMETRY=false (or 0/no/off) → everything OFF.
-        2. VIBECODED_TELEMETRY=true (or 1/yes/on) → opt-in. No category given:
-           always-on events pass. Category given: still gated by per-category
-           consent in ~/.vibecoded/config.json.
-        3. VIBECODED_TELEMETRY unset/empty → treated as OFF (default-OFF).
-           Match `_disabled()` in uploader.py for consistent defense-in-depth.
-
-    The VCT Launcher install flow surfaces an explicit consent prompt
-    ("Enable anonymous telemetry to help us improve?"). The default answer is
-    No; the .env file is written with VIBECODED_TELEMETRY=false unless the
-    user explicitly opts in.
+    The installer asks about telemetry with the default answer No and writes
+    ``VCT_TELEMETRY=false`` to the orchestrator's .env unless the user opts in.
     """
-    # B7 (2026-05-01): VCT_TELEMETRY is canonical; VIBECODED_TELEMETRY is a
-    # read-time alias kept for ~3 releases of back-compat. Prefer canonical.
-    env = (os.environ.get("VCT_TELEMETRY") or os.environ.get("VIBECODED_TELEMETRY", "")).strip().lower()
-    if env in ("false", "0", "no", "off", ""):
+    if not environment_allows():
         return False
-    # env in {"true", "1", "yes", "on"} or any other truthy → opt-in active.
     if category is None:
         return True
-    consent = load_consent()
-    return bool(consent.get(category, False))
+    return category_granted(category)
 
 
 # ---- PII scrubbing ------------------------------------------------------
@@ -215,17 +219,22 @@ def _hash_session_id(session_id: str) -> str:
 # ---- common event envelope ---------------------------------------------
 
 
+@functools.lru_cache(maxsize=1)
 def _machine_hash() -> str:
-    """SHA-256 of the network hardware address (``uuid.getnode()``).
+    """A KEYED hash of the network hardware address (``uuid.getnode()``):
+    ``HMAC-SHA256(install salt, address)``.
 
-    This was the licence validator's algorithm until v0.2.36, when the
-    validator moved to the platform host id
-    (VCThelpers/license/validator.py::_machine_id_hash). Telemetry kept this
-    one, so a telemetry row cannot be joined to a licence activation by its
-    machine hash. Changing it is a privacy decision, not a refactor.
+    The salt is 32 random bytes generated once per install and kept in
+    ``~/.vibecoded/config.json`` (consent.install_salt); it is never
+    uploaded. So the hash is stable per install, but the address cannot be
+    recovered by enumerating hardware addresses (a bare SHA-256 of a 48-bit
+    address can be — until v0.2.111 this was one), and no telemetry row can be
+    joined to a licence activation (the licence validator hashes the platform
+    host id, VCThelpers/license/validator.py::_machine_id_hash). Changing it
+    is a privacy decision, not a refactor.
     """
     node = uuid.getnode()
-    return hashlib.sha256(node.to_bytes(8, "big")).hexdigest()
+    return hmac.new(install_salt(), node.to_bytes(8, "big"), hashlib.sha256).hexdigest()
 
 
 def _envelope(event_type: str, payload: Dict[str, Any]) -> TelemetryEvent:
@@ -249,12 +258,15 @@ def _enqueue(event: TelemetryEvent) -> bool:
         return False
 
 
-# The consent category of every event type a client queues (None: no
-# category — gated by VCT_TELEMETRY alone). The uploader re-checks it before
-# sending, so withdrawing a category also stops the events already queued
-# under it; a type missing here is never sent. Keys must match
-# KNOWN_EVENT_TYPES in launcher/supabase/functions/telemetry/index.ts
-# (pinned by tests/test_telemetry_upload_e2e.py).
+# The consent category of every event type a client queues. Only an event of
+# an opt-in category (consent.OPTIN_CATEGORIES) is ever uploaded, so both
+# switches are needed by construction: None (session_start) is never
+# uploadable — the uploader removes such a row with a warning. The uploader
+# re-checks the category before sending, and withdrawing a category discards
+# its queued events at once (discard_category_events); a type missing here is
+# never sent. Keys must match KNOWN_EVENT_TYPES in
+# launcher/supabase/functions/telemetry/index.ts (pinned by
+# tests/test_telemetry_upload_e2e.py).
 EVENT_CATEGORY: Dict[str, Optional[str]] = {
     "session_start": None,
     "rl_retrieval": "rl_data",
@@ -263,6 +275,19 @@ EVENT_CATEGORY: Dict[str, Optional[str]] = {
     "instinct_event": "instinct_data",
     "hardware": "hardware",
 }
+
+
+def discard_category_events(category: str) -> int:
+    """Delete every queued, not yet uploaded event of ``category`` — called
+    when its consent is withdrawn (consent.set_categories). Returns the count."""
+    types = [t for t, c in EVENT_CATEGORY.items() if c == category]
+    removed = get_queue().remove_event_types(types)
+    if removed:
+        log.warning(
+            "telemetry: consent %r withdrawn; discarded %d queued event(s) unsent",
+            category, removed,
+        )
+    return removed
 
 
 def enqueue_event(event_type: str, payload: Dict[str, Any]) -> bool:
@@ -288,11 +313,13 @@ def collect_session_start(
     license_tier: Optional[str] = None,
     session_id: Optional[str] = None,
 ) -> bool:
-    """Always-on session heartbeat.
+    """Session heartbeat, kept LOCAL: nothing calls it, and an event of no
+    opt-in category is never uploaded (EVENT_CATEGORY — the uploader removes
+    it with a warning).
 
     Collects: OS, Python, orchestrator version, machine hash, license
     validation status (NOT the key itself), and a hashed session id.
-    Respects VIBECODED_TELEMETRY=false (disables everything).
+    Respects VCT_TELEMETRY (environment_allows).
     """
     if not telemetry_enabled():
         return False

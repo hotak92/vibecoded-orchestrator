@@ -32,7 +32,12 @@ const master = (on: boolean, action: TelemetryMaster['action'] = undefined): Tel
 
 let app: ReturnType<typeof mount> | null = null;
 
-async function render(props: { master: TelemetryMaster | null; uploadOn: boolean; masterError?: string | null }) {
+async function render(props: {
+  master: TelemetryMaster | null;
+  uploadOn: boolean;
+  masterError?: string | null;
+  environmentOff?: string | null;
+}) {
   const target = document.createElement('div');
   document.body.appendChild(target);
   app = mount(TelemetryMasterSwitch, { target, props });
@@ -94,6 +99,16 @@ describe('TelemetryMasterSwitch', () => {
     await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith('cannot replace /opt/vco/.env'));
     await tick();
     expect(box().checked).toBe(false);
+  });
+
+  it('a shell that turns telemetry off is named while the switch reads on', async () => {
+    const envNotice = () => document.querySelector('[data-testid="telemetry-environment-off"]');
+    await render({ master: master(true), uploadOn: true, environmentOff: 'VCT_TELEMETRY' });
+    expect(envNotice()?.textContent).toContain('turned off by your shell environment (VCT_TELEMETRY)');
+    unmount(app!);
+    document.body.innerHTML = '';
+    await render({ master: master(true), uploadOn: true, environmentOff: null });
+    expect(envNotice()).toBeNull();
   });
 
   it('an unreadable switch is disabled and says why', async () => {

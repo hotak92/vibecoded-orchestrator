@@ -486,10 +486,10 @@ Returns online team members + recent activity for the Coordination tab.
 Five Tauri commands back the `/telemetry` consent + dashboard view and the Preferences telemetry toggles, mirroring the Python telemetry primitives in `VCThelpers/telemetry/`.
 
 ### `telemetry_status()`
-Returns `{consent, queue_size, last_upload_at, last_upload_error, master, master_error}`. `master` is the telemetry master switch `VCT_TELEMETRY` — `{on, source, env_file}`, read from the orchestrator's `.env` by `python -m vco_lib.telemetry_switch status`; `null` with `master_error` when it could not be read.
+Returns `{consent, queue_size, last_upload_at, last_upload_error, master, master_error, environment_off}`. `master` is the telemetry master switch `VCT_TELEMETRY` — `{on, source, env_file}`, read from the orchestrator's `.env` by `python -m vco_lib.telemetry_switch status`; `null` with `master_error` when it could not be read. `environment_off` is `VCT_TELEMETRY` / `VIBECODED_TELEMETRY` when the last Stop hook found that variable turning telemetry off in the user's shell while the `.env` turns it on (`~/.vibecoded/telemetry_upload.status`; an explicit off anywhere wins, and the launcher cannot see a shell's environment), else `null` — the Telemetry page and Preferences then say "Telemetry is turned off by your shell environment".
 
 ### `telemetry_set_consent(flags)`
-Writes the per-category consent flags to `~/.vibecoded/config.json`. Audits the change.
+Grants or withdraws the per-category consent flags through their one writer, `python -m VCThelpers.telemetry consent set` (`services::vco_lib_bridge::telemetry_consent`), which keeps every other key of `~/.vibecoded/config.json`. A grant records its time (the uploader never sends an event queued before it); a withdrawal discards that category's queued events before the command returns. Returns the consent as written; audits the change with the discarded counts.
 
 ### `telemetry_set_master(on)`
 Turns the master switch on or off — the `VCT_TELEMETRY` line of the orchestrator's `.env`, through its one writer (`python -m vco_lib.telemetry_switch set`). Returns the switch as resolved afterwards. Audits the change (`telemetry_master_set`).

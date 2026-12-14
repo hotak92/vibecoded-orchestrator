@@ -66,9 +66,26 @@ def test_resolver_matches_the_table(tmp_path, case):
     assert (state.on, state.source) == (case["on"], case["source"])
 
 
+@pytest.mark.parametrize("case", [c for c in CASES if c["file"] is None], ids=lambda c: c["name"])
+def test_the_environment_half_matches_the_table(case):
+    """``environ_allows`` — what the uploader and the collector apply to their
+    own environment (no .env to read) — is the table's rule for the cases
+    with no .env."""
+    assert ts.environ_allows(case["env"]) is case["on"]
+
+
+def test_explicit_off_anywhere_wins_over_every_on():
+    """L2: no source can outvote an explicit off."""
+    for env in ({"VCT_TELEMETRY": "true", "VIBECODED_TELEMETRY": "false"},
+                {"VCT_TELEMETRY": "nope", "VIBECODED_TELEMETRY": "yes"}):
+        assert ts.environ_allows(env) is False
+    assert ts.vote("  ") is None and ts.vote("") is None and ts.vote(None) is None
+    assert ts.vote(" On ") is True and ts.vote("enabled") is False
+
+
 def _hook_passed_the_gate(env: dict, marks: Path, project: Path) -> bool:
     """The hook creates `.claude/logs` only after the switch read as on (the
-    queue file exists in the sandbox), synchronously, before it spawns —
+    pending marker exists in the sandbox), synchronously, before it spawns —
     so an off case needs no wait for a detached child that never comes."""
     passed = (project / ".claude" / "logs").is_dir()
     if passed:

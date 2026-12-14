@@ -13,13 +13,15 @@ Preferences / Telemetry page (``services::vco_lib_bridge::telemetry_master``)
 and ``vct-cli telemetry on|off`` (the hub's ``/cli/telemetry`` routes) both run
 ``python -m vco_lib.telemetry_switch``.
 
-The rule (:func:`resolve`) — the process environment first: a non-empty
-``VCT_TELEMETRY``, else a non-empty alias ``VIBECODED_TELEMETRY``, decides
-(on or off); else the LAST ``VCT_TELEMETRY`` assignment of the ``.env``
-under THE line grammar (:func:`vco_lib.envfile.parse_env_line`: optional
-``export``, one matching quote pair, CRLF); else off. On is
+The rule (:func:`resolve`) — three sources, each with a say (:func:`vote`):
+the process environment's ``VCT_TELEMETRY``, its alias
+``VIBECODED_TELEMETRY``, and the LAST ``VCT_TELEMETRY`` assignment of the
+``.env`` under THE line grammar (:func:`vco_lib.envfile.parse_env_line`:
+optional ``export``, one matching quote pair, CRLF). A source says ON for
 ``true`` / ``1`` / ``yes`` / ``on`` in any case, whitespace ignored
-(:func:`is_on`); anything else is off.
+(:func:`is_on`); NOTHING when it is absent, empty or blank; OFF for anything
+else. An explicit OFF anywhere wins: telemetry is on only when at least one
+source says on and none says off; else off.
 
 The Stop hook ``templates/hooks/session-stop-telemetry-upload.sh`` / ``.ps1``
 applies the same rule in shell, before any interpreter starts (the hot path).
@@ -27,6 +29,13 @@ The shared case table ``tests/fixtures/telemetry_master_switch_cases.json``
 locks the three together: ``tests/test_v0111_telemetry_master_switch.py``
 runs every case through :func:`resolve`, the bash hook and, where ``pwsh``
 exists, the PowerShell hook.
+
+The launcher cannot see a shell's exports. When the hook finds an explicit
+off in its process environment while the ``.env`` says on, it records that in
+:data:`STATUS_FILE_NAME` (``~/.vibecoded/telemetry_upload.status``, one line:
+``environment_off <variable>``), so the launcher can say "Telemetry is turned
+off by your shell environment"; the hook removes the file in every other case
+and the uploader removes it on a real run.
 
 The ``.env`` holds secrets: no function here logs, returns or raises with its
 content; the writer's temp file is a 0600 sibling in the same directory.
@@ -49,6 +58,12 @@ SOURCE_ENVIRONMENT = "environment"
 SOURCE_ENV_FILE = "env_file"
 SOURCE_DEFAULT = "default"
 
+#: Beside the telemetry queue in ``~/.vibecoded``; written by the Stop hook,
+#: read by the launcher (``telemetry_cmd.rs``), removed by the uploader.
+STATUS_FILE_NAME = "telemetry_upload.status"
+#: Its one reason today (first token of its one line).
+STATUS_ENVIRONMENT_OFF = "environment_off"
+
 # Windows: os.replace fails with a sharing violation (PermissionError) while
 # another process holds the .env open without FILE_SHARE_DELETE — an editor,
 # an antivirus scan. Such holds are usually brief, so the write is retried a
@@ -70,6 +85,24 @@ def is_on(value: str) -> bool:
     return "".join(value.split()).lower() in ON_VALUES
 
 
+def vote(value: Optional[str]) -> Optional[bool]:
+    """What one source says: ``None`` when nothing (absent, empty or only
+    whitespace), ``True`` for on (:func:`is_on`), ``False`` — an explicit off
+    — for anything else."""
+    if value is None or not "".join(value.split()):
+        return None
+    return is_on(value)
+
+
+def environ_allows(environ: Optional[Mapping[str, str]] = None) -> bool:
+    """The process-environment half of the rule, for a process with no
+    ``.env`` to read (the uploader, which the hook hands the resolved value):
+    on only when ``VCT_TELEMETRY`` or its alias says on and neither says off."""
+    env = os.environ if environ is None else environ
+    votes = [vote(env.get(key)) for key in (MASTER_KEY, ALIAS_KEY)]
+    return True in votes and False not in votes
+
+
 def env_file(root: Path) -> Path:
     """The switch's home: ``<orchestrator root>/.env``."""
     return Path(root) / ".env"
@@ -77,26 +110,31 @@ def env_file(root: Path) -> Path:
 
 def resolve(root: Path, environ: Optional[Mapping[str, str]] = None) -> MasterState:
     """The master switch as the process with ``environ`` (default: this
-    one's) sees it. Raises ``OSError`` when the ``.env`` exists but cannot be
-    read (the message names the path only)."""
+    one's) sees it: off when any source says off, on when one says on, else
+    off by default. ``source`` names the deciding source — the environment
+    before the ``.env`` when both decide alike. Raises ``OSError`` when the
+    ``.env`` exists but cannot be read (the message names the path only)."""
     from vco_lib.envfile import env_value
 
     env = os.environ if environ is None else environ
-    for key in (MASTER_KEY, ALIAS_KEY):
-        value = env.get(key)
-        if value:  # an empty value counts as unset, as in the hook
-            return MasterState(is_on(value), SOURCE_ENVIRONMENT)
+    env_votes = [vote(env.get(key)) for key in (MASTER_KEY, ALIAS_KEY)]
+    if False in env_votes:
+        return MasterState(False, SOURCE_ENVIRONMENT)
     path = env_file(root)
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
-        return MasterState(False, SOURCE_DEFAULT)
+        text = None
     except OSError as exc:
         raise OSError(f"cannot read {path}: {exc.strerror or type(exc).__name__}") from None
-    value = env_value(text, MASTER_KEY, last_wins=True)
-    if value is None:
-        return MasterState(False, SOURCE_DEFAULT)
-    return MasterState(is_on(value), SOURCE_ENV_FILE)
+    file_vote = vote(env_value(text, MASTER_KEY, last_wins=True)) if text is not None else None
+    if file_vote is False:
+        return MasterState(False, SOURCE_ENV_FILE)
+    if True in env_votes:
+        return MasterState(True, SOURCE_ENVIRONMENT)
+    if file_vote is True:
+        return MasterState(True, SOURCE_ENV_FILE)
+    return MasterState(False, SOURCE_DEFAULT)
 
 
 def set_master(root: Path, on: bool) -> str:
@@ -132,8 +170,9 @@ def set_master(root: Path, on: bool) -> str:
     except OSError as exc:
         raise OSError(f"cannot read {path}: {exc.strerror or type(exc).__name__}") from None
 
-    current = env_value(prior, MASTER_KEY, last_wins=True)
-    if current is not None and is_on(current) == on:
+    # An empty value says nothing (vote() is None): turning off writes an
+    # explicit `false`, so the file's off wins over an environment's on.
+    if vote(env_value(prior, MASTER_KEY, last_wins=True)) is on:
         return "unchanged"
     text = set_assignment(prior, MASTER_KEY, "true" if on else "false", last=True)
     attempts = 0
@@ -196,11 +235,15 @@ def _main(argv: "list[str] | None" = None) -> int:
 __all__ = [
     "ALIAS_KEY",
     "MASTER_KEY",
+    "STATUS_ENVIRONMENT_OFF",
+    "STATUS_FILE_NAME",
     "MasterState",
     "env_file",
+    "environ_allows",
     "is_on",
     "resolve",
     "set_master",
+    "vote",
 ]
 
 

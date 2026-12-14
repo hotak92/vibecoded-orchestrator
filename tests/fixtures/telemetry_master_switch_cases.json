@@ -1,5 +1,5 @@
 {
-  "_comment": "Shared case table for the telemetry master switch VCT_TELEMETRY (v0.2.111). Resolver home: vco_lib/telemetry_switch.py::resolve (process env VCT_TELEMETRY, else alias VIBECODED_TELEMETRY -- a non-empty value decides, on or off; else the LAST VCT_TELEMETRY assignment of <orchestrator root>/.env under vco_lib.envfile.parse_env_line; else off. On = true/1/yes/on, any case, whitespace removed). The Stop hook templates/hooks/session-stop-telemetry-upload.sh / .ps1 applies the same rule in shell; tests/test_v0111_telemetry_master_switch.py runs every case through the resolver, the bash hook and (where pwsh exists) the PowerShell hook. `file` null = no .env. `source` is the resolver's answer (the hooks report none).",
+  "_comment": "Shared case table for the telemetry master switch VCT_TELEMETRY (v0.2.111). Resolver home: vco_lib/telemetry_switch.py::resolve. Three sources: process env VCT_TELEMETRY, its alias VIBECODED_TELEMETRY, and the LAST VCT_TELEMETRY assignment of <orchestrator root>/.env under vco_lib.envfile.parse_env_line. Each says on (true/1/yes/on, any case, whitespace removed), nothing (absent, empty or blank) or off (anything else). An explicit off anywhere wins: on only when one source says on and none says off; else off. The Stop hook templates/hooks/session-stop-telemetry-upload.sh / .ps1 applies the same rule in shell; tests/test_v0111_telemetry_master_switch.py runs every case through the resolver, the bash hook and (where pwsh exists) the PowerShell hook. `file` null = no .env. `source` is the resolver's answer (the hooks report none).",
   "cases": [
     {"name": "no_env_file", "env": {}, "file": null, "on": false, "source": "default"},
     {"name": "empty_env_file", "env": {}, "file": "", "on": false, "source": "default"},
@@ -12,7 +12,8 @@
     {"name": "on", "env": {}, "file": "VCT_TELEMETRY=on\n", "on": true, "source": "env_file"},
     {"name": "two_is_off", "env": {}, "file": "VCT_TELEMETRY=2\n", "on": false, "source": "env_file"},
     {"name": "enabled_is_off", "env": {}, "file": "VCT_TELEMETRY=enabled\n", "on": false, "source": "env_file"},
-    {"name": "empty_value", "env": {}, "file": "VCT_TELEMETRY=\n", "on": false, "source": "env_file"},
+    {"name": "empty_value_says_nothing", "env": {}, "file": "VCT_TELEMETRY=\n", "on": false, "source": "default"},
+    {"name": "blank_quoted_value_says_nothing", "env": {}, "file": "VCT_TELEMETRY=\"  \"\n", "on": false, "source": "default"},
     {"name": "double_quoted", "env": {}, "file": "VCT_TELEMETRY=\"true\"\n", "on": true, "source": "env_file"},
     {"name": "single_quoted", "env": {}, "file": "VCT_TELEMETRY='yes'\n", "on": true, "source": "env_file"},
     {"name": "mismatched_quotes", "env": {}, "file": "VCT_TELEMETRY=\"true'\n", "on": false, "source": "env_file"},
@@ -35,11 +36,18 @@
     {"name": "no_trailing_newline", "env": {}, "file": "A=1\nVCT_TELEMETRY=yes", "on": true, "source": "env_file"},
     {"name": "env_off_beats_file_on", "env": {"VCT_TELEMETRY": "false"}, "file": "VCT_TELEMETRY=true\n", "on": false, "source": "environment"},
     {"name": "env_zero_beats_file_on", "env": {"VCT_TELEMETRY": "0"}, "file": "VCT_TELEMETRY=true\n", "on": false, "source": "environment"},
-    {"name": "env_on_beats_file_off", "env": {"VCT_TELEMETRY": "On"}, "file": "VCT_TELEMETRY=false\n", "on": true, "source": "environment"},
+    {"name": "env_garbage_is_an_explicit_off", "env": {"VCT_TELEMETRY": "enabled"}, "file": "VCT_TELEMETRY=true\n", "on": false, "source": "environment"},
+    {"name": "file_off_beats_env_on", "env": {"VCT_TELEMETRY": "On"}, "file": "VCT_TELEMETRY=false\n", "on": false, "source": "env_file"},
+    {"name": "env_on_and_file_on", "env": {"VCT_TELEMETRY": "true"}, "file": "VCT_TELEMETRY=yes\n", "on": true, "source": "environment"},
+    {"name": "env_on_and_no_line", "env": {"VCT_TELEMETRY": "1"}, "file": "OTHER=1\n", "on": true, "source": "environment"},
+    {"name": "env_on_and_empty_line", "env": {"VCT_TELEMETRY": "true"}, "file": "VCT_TELEMETRY=\n", "on": true, "source": "environment"},
     {"name": "env_empty_counts_as_unset", "env": {"VCT_TELEMETRY": ""}, "file": "VCT_TELEMETRY=true\n", "on": true, "source": "env_file"},
+    {"name": "env_blank_counts_as_unset", "env": {"VCT_TELEMETRY": "   "}, "file": "VCT_TELEMETRY=true\n", "on": true, "source": "env_file"},
     {"name": "alias_on", "env": {"VIBECODED_TELEMETRY": "yes"}, "file": null, "on": true, "source": "environment"},
     {"name": "alias_off_beats_file_on", "env": {"VIBECODED_TELEMETRY": "false"}, "file": "VCT_TELEMETRY=true\n", "on": false, "source": "environment"},
-    {"name": "canonical_beats_alias", "env": {"VCT_TELEMETRY": "off", "VIBECODED_TELEMETRY": "true"}, "file": null, "on": false, "source": "environment"},
-    {"name": "empty_canonical_falls_to_alias", "env": {"VCT_TELEMETRY": "", "VIBECODED_TELEMETRY": "1"}, "file": "VCT_TELEMETRY=false\n", "on": true, "source": "environment"}
+    {"name": "canonical_off_beats_alias_on", "env": {"VCT_TELEMETRY": "off", "VIBECODED_TELEMETRY": "true"}, "file": null, "on": false, "source": "environment"},
+    {"name": "alias_off_beats_canonical_on", "env": {"VCT_TELEMETRY": "true", "VIBECODED_TELEMETRY": "no"}, "file": "VCT_TELEMETRY=true\n", "on": false, "source": "environment"},
+    {"name": "empty_canonical_and_alias_on", "env": {"VCT_TELEMETRY": "", "VIBECODED_TELEMETRY": "1"}, "file": null, "on": true, "source": "environment"},
+    {"name": "file_off_beats_alias_on", "env": {"VCT_TELEMETRY": "", "VIBECODED_TELEMETRY": "1"}, "file": "VCT_TELEMETRY=false\n", "on": false, "source": "env_file"}
   ]
 }

@@ -30,6 +30,7 @@ const status = (over: Partial<TelemetryStatus> = {}): TelemetryStatus => ({
   last_upload_error: null,
   master: { on: true, source: 'env_file', env_file: '/opt/vco/.env' },
   master_error: null,
+  environment_off: null,
   ...over,
 });
 

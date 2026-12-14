@@ -26,3 +26,29 @@ export function masterChangedMessage(state: TelemetryMaster): string {
 export function uploadBlockedByMaster(uploadOn: boolean, master: TelemetryMaster | null): boolean {
   return uploadOn && master !== null && !master.on;
 }
+
+/** Everything an RL-data upload carries — the one consent text for that
+ *  toggle (Preferences → Privacy, → Local data collection, and the Telemetry
+ *  page). The same list as the installer question, README and
+ *  docs/TELEMETRY.md. */
+export const RL_UPLOAD_CONTENTS =
+  'Per knowledge-graph search: the query embedding, the titles, embeddings and scores of the ' +
+  'entries found, the query length, the project name and session / task ids. Per answer: the ' +
+  'cited titles, the answer-chunk embeddings and an unsalted hash of each answer chunk. Every ' +
+  'upload also carries a keyed hash of a hardware identifier and your OS / Python / VCO versions. ' +
+  'Query and answer text are never uploaded; code searches are never uploaded.';
+
+/** The .env turns telemetry on, but the last Claude reply's upload hook found
+ *  `variable` turning it off in the user's shell (an explicit off anywhere
+ *  wins; the launcher cannot see a shell's environment itself). `null` when
+ *  that is not the case. */
+export function turnedOffByEnvironment(
+  master: TelemetryMaster | null,
+  environmentOff: string | null | undefined,
+): string | null {
+  if (!master?.on || !environmentOff) return null;
+  return (
+    `Telemetry is turned off by your shell environment (${environmentOff}), so nothing is ` +
+    `uploaded. Remove ${environmentOff} from your shell profile, or set it to true, to upload.`
+  );
+}

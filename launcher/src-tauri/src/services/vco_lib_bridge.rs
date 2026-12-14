@@ -68,6 +68,9 @@
 //!   * `vco_lib.telemetry_switch` — [`telemetry_master`] (v0.2.111: the
 //!     telemetry master switch, the `VCT_TELEMETRY` line of the orchestrator's
 //!     `.env` — its one resolver and one writer);
+//!   * `VCThelpers.telemetry consent` — [`telemetry_consent`] (v0.2.111: the
+//!     per-category consent of `~/.vibecoded/config.json` — its one writer,
+//!     which also discards a withdrawn category's queued events);
 //!   * `vco_lib.service_endpoints` — [`service_endpoint_candidates`] and
 //!     [`service_endpoint_verb`] (v0.2.97: candidate detection and the
 //!     `adopt` / `use-vco-copy` / `hand-to-vco` verbs — the
@@ -969,12 +972,14 @@ pub fn set_infrastructure_env_key(
 /// verbs.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TelemetryMaster {
-    /// Whether the Stop hook uploads (with category consent) under this value.
+    /// Whether the Stop hook uploads (with category consent) under this
+    /// value — unless the user's shell exports an explicit off, which this
+    /// child cannot see (`TelemetryStatus.environment_off` reports it).
     pub on: bool,
     /// Where the deciding value was found: `"env_file"` (the `VCT_TELEMETRY`
-    /// line of the orchestrator's `.env`), `"default"` (no such line: off) or
-    /// `"environment"` (the child's own environment; never here: the
-    /// launcher's spawns get a cleared environment, and the hub's drop the
+    /// line of the orchestrator's `.env`), `"default"` (no line, or an empty
+    /// one: off) or `"environment"` (the child's own environment; never here:
+    /// the launcher's spawns get a cleared environment, and the hub's drop the
     /// two keys, so both report the `.env` switch).
     pub source: String,
     /// The `.env` holding the switch (its path, never its content).
@@ -1009,6 +1014,49 @@ pub fn telemetry_master(root: Option<&Path>, set: Option<bool>) -> Result<Teleme
         parse_ok_reply_named("the telemetry switch", out, err)
     })?;
     serde_json::from_value(reply).map_err(|e| format!("the telemetry switch answered an unexpected reply: {}", e))
+}
+
+/// The reply of `python -m VCThelpers.telemetry consent set` (v0.2.111).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct TelemetryConsentReply {
+    /// `~/.vibecoded/config.json` as written (the machine-hash salt omitted).
+    pub consent: serde_json::Value,
+    /// Per withdrawn category: how many queued events were discarded unsent.
+    #[serde(default)]
+    pub discarded: std::collections::BTreeMap<String, u64>,
+}
+
+/// The argv of the consent verb for `(category, on)` pairs:
+/// `-m VCThelpers.telemetry consent set --rl-data on --hardware off …`.
+pub fn telemetry_consent_args(categories: &[(&str, bool)]) -> Vec<String> {
+    let mut args: Vec<String> =
+        ["-m", "VCThelpers.telemetry", "consent", "set"].iter().map(|s| s.to_string()).collect();
+    for (category, on) in categories {
+        args.push(format!("--{}", category.replace('_', "-")));
+        args.push(if *on { "on" } else { "off" }.to_string());
+    }
+    args
+}
+
+/// v0.2.111: grant or withdraw telemetry consent categories through their one
+/// writer, `VCThelpers.telemetry.consent.set_categories` (run from the
+/// orchestrator root, where `VCThelpers` ships). A grant records its time (the
+/// uploader never sends an event queued before it); a withdrawal discards that
+/// category's queued events at once, before this returns. Every other key of
+/// `~/.vibecoded/config.json` is kept.
+pub fn telemetry_consent(root: Option<&Path>, categories: &[(&str, bool)]) -> Result<TelemetryConsentReply, String> {
+    let root = root.ok_or_else(|| {
+        "the orchestrator clone could not be located, so the telemetry consent \
+         (written by its VCThelpers.telemetry) cannot be changed — check the install"
+            .to_string()
+    })?;
+    let python = vco_lib_python()?;
+    let mut cmd = Command::new(&python).silent();
+    cmd.args(telemetry_consent_args(categories));
+    let reply = run_vco_lib_json(cmd, &python, Some(root), root, "", |out, err| {
+        parse_ok_reply_named("the telemetry consent", out, err)
+    })?;
+    serde_json::from_value(reply).map_err(|e| format!("the telemetry consent answered an unexpected reply: {}", e))
 }
 
 /// Wall-clock cap for a `vco_lib.service_endpoints` verb. A detection pass
@@ -1874,6 +1922,25 @@ mod telemetry_master_tests {
         let state = telemetry_master(Some(dir.path()), Some(false)).unwrap();
         assert_eq!((state.on, state.action.as_deref()), (false, Some("set")));
         assert_eq!(std::fs::read(&env).unwrap(), b"VCT_TELEMETRY=false\n");
+    }
+
+    /// The consent verb's argv: every category as `--kebab on|off`, the flags
+    /// `python -m VCThelpers.telemetry consent set` parses
+    /// (tests/test_telemetry_upload_e2e.py runs that same argv for real).
+    #[test]
+    fn the_consent_verb_names_each_category_as_a_kebab_flag() {
+        let args = telemetry_consent_args(&[("rl_data", false), ("hardware", true)]);
+        assert_eq!(
+            args,
+            ["-m", "VCThelpers.telemetry", "consent", "set", "--rl-data", "off", "--hardware", "on"]
+        );
+        let reply: TelemetryConsentReply = serde_json::from_value(serde_json::json!({
+            "ok": true, "consent": {"rl_data": false}, "discarded": {"rl_data": 3}
+        }))
+        .unwrap();
+        assert_eq!(reply.discarded.get("rl_data"), Some(&3));
+        let err = telemetry_consent(None, &[("rl_data", false)]).unwrap_err();
+        assert!(err.contains("orchestrator clone"), "{err}");
     }
 
     #[test]
