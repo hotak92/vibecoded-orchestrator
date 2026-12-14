@@ -620,7 +620,7 @@ mod tests {
         use vct_launcher_core::services::service_endpoints::CoreService;
         let url = "http://localhost:{ollama_port}/api/tags";
         let on = |host: &'static str| move |svc: CoreService| {
-            assert_eq!(svc, CoreService::Ollama);
+            assert_eq!(svc, CoreService::LocalModels);
             Some(host.to_string())
         };
         let reason = core_service_on_another_host(url, on("192.168.7.9")).expect("unknown");

@@ -520,7 +520,7 @@ pub fn populate(
     // with it.
     let weaviate_url = endpoints::machine_weaviate_url(db);
     let weaviate_port = endpoints::weaviate_port_for_url(&weaviate_url);
-    let ollama_port = endpoints::machine_port(db, CoreService::Ollama);
+    let ollama_port = endpoints::machine_port(db, CoreService::LocalModels);
     let code_embed_port = endpoints::machine_port(db, CoreService::CodeEmbed);
 
     // ONE global profile for every project (v0.2.102 W6-J): machine-global
@@ -952,7 +952,7 @@ mod tests {
         assert_eq!(s.weaviate_url, endpoints::machine_weaviate_url(&db));
         assert_eq!(s.weaviate_port, 8090);
 
-        db.app_state_set(endpoints::APP_STATE_KEY_OLLAMA_PORT, "21436").unwrap();
+        db.app_state_set(endpoints::APP_STATE_KEY_LOCAL_MODELS_PORT, "21436").unwrap();
         assert_eq!(populate(&db, "Acme", None).ollama_port, DEFAULT_OLLAMA_PORT);
         db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
             "ollama",
@@ -1171,7 +1171,7 @@ mod tests {
         // v0.2.97: the retired port-override keys feed no projection.
         for key in [
             endpoints::APP_STATE_KEY_WEAVIATE_PORT,
-            endpoints::APP_STATE_KEY_OLLAMA_PORT,
+            endpoints::APP_STATE_KEY_LOCAL_MODELS_PORT,
             endpoints::APP_STATE_KEY_CODE_EMBED_PORT,
         ] {
             assert!(!app_state_key_triggers_env_reprojection(key), "{key}");

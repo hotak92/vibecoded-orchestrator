@@ -81,7 +81,7 @@ pub const DEFAULT_OLLAMA_PORT: &str = "11435";
 /// placeholder layers cannot disagree.
 fn ollama_port_placeholder() -> String {
     crate::services::service_endpoints::machine_port_from_disk(
-        crate::services::service_endpoints::CoreService::Ollama,
+        crate::services::service_endpoints::CoreService::LocalModels,
     )
     .to_string()
 }
@@ -95,7 +95,7 @@ fn ollama_port_placeholder() -> String {
 /// the alias + `{ollama_port}`.
 fn ollama_url_placeholder() -> String {
     crate::services::service_endpoints::machine_url_from_container_disk(
-        crate::services::service_endpoints::CoreService::Ollama,
+        crate::services::service_endpoints::CoreService::LocalModels,
     )
 }
 
@@ -719,7 +719,7 @@ fn resolve_env_value(
     let resolved = resolve_value(raw, ctx, placeholders);
     crate::services::service_endpoints::rewrite_alias_url_in_env(
         &resolved,
-        crate::services::service_endpoints::CoreService::Ollama,
+        crate::services::service_endpoints::CoreService::LocalModels,
     )
 }
 

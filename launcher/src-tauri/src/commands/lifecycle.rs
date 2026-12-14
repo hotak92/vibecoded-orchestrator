@@ -1495,7 +1495,7 @@ mod services_lifecycle_tests {
         w.container_name = Some("their_weaviate".into());
         let rows = vec![
             (CoreService::Weaviate, Some(w)),
-            (CoreService::Ollama, Some(row("ollama", EndpointMode::AdoptedExternal, 11434))),
+            (CoreService::LocalModels, Some(row("ollama", EndpointMode::AdoptedExternal, 11434))),
             (CoreService::CodeEmbed, Some(row("code_embed", EndpointMode::VcoManaged, 11440))),
         ];
         let services = start_all_compose_services(&rows);
@@ -1660,7 +1660,7 @@ mod services_lifecycle_tests {
             lifecycle_route(CoreService::CodeEmbed, Some(&row("code_embed", EndpointMode::VcoManaged, 11440))),
             LifecycleRoute::Compose { service: "code_embed" }
         );
-        assert_eq!(lifecycle_route(CoreService::Ollama, None), LifecycleRoute::Compose { service: "ollama" });
+        assert_eq!(lifecycle_route(CoreService::LocalModels, None), LifecycleRoute::Compose { service: "ollama" });
         let mut w = row("weaviate", EndpointMode::AdoptedContainer, 8081);
         w.container_name = Some("their_weaviate".into());
         assert_eq!(
@@ -1668,7 +1668,7 @@ mod services_lifecycle_tests {
             LifecycleRoute::Container { name: "their_weaviate".into() }
         );
         assert!(matches!(
-            lifecycle_route(CoreService::Ollama, Some(&row("ollama", EndpointMode::AdoptedExternal, 11434))),
+            lifecycle_route(CoreService::LocalModels, Some(&row("ollama", EndpointMode::AdoptedExternal, 11434))),
             LifecycleRoute::NoLifecycle { .. }
         ));
         let mut disabled = row("code_embed", EndpointMode::VcoManaged, 11440);
@@ -1686,7 +1686,7 @@ mod services_lifecycle_tests {
     #[test]
     fn zombie_recovery_never_recreates_a_service_without_a_row() {
         assert_eq!(
-            zombie_route(CoreService::Ollama, None),
+            zombie_route(CoreService::LocalModels, None),
             LifecycleRoute::Container { name: "vco_ollama".into() }
         );
         assert_eq!(
@@ -1703,7 +1703,7 @@ mod services_lifecycle_tests {
         parked.enabled = false;
         assert!(matches!(zombie_route(CoreService::Weaviate, Some(&parked)), LifecycleRoute::NoLifecycle { .. }));
         assert!(matches!(
-            zombie_route(CoreService::Ollama, Some(&row("ollama", EndpointMode::AdoptedExternal, 11434))),
+            zombie_route(CoreService::LocalModels, Some(&row("ollama", EndpointMode::AdoptedExternal, 11434))),
             LifecycleRoute::NoLifecycle { .. }
         ));
     }
@@ -1718,7 +1718,7 @@ mod services_lifecycle_tests {
         w.enabled = false;
         let rows = vec![
             (CoreService::Weaviate, Some(w.clone())),
-            (CoreService::Ollama, Some(row("ollama", EndpointMode::VcoManaged, 11435))),
+            (CoreService::LocalModels, Some(row("ollama", EndpointMode::VcoManaged, 11435))),
             (CoreService::CodeEmbed, Some(row("code_embed", EndpointMode::VcoManaged, 11440))),
         ];
         assert_eq!(start_all_compose_services(&rows), vec!["ollama", "code_embed"]);
@@ -1951,7 +1951,7 @@ mod services_lifecycle_tests {
     fn boot_asks_only_when_an_endpoint_is_undecided() {
         let code_embed = row("code_embed", EndpointMode::VcoManaged, 11440);
         let rows = |w: Option<ServiceEndpointRow>, o: Option<ServiceEndpointRow>, c: Option<ServiceEndpointRow>| {
-            vec![(CoreService::Weaviate, w), (CoreService::Ollama, o), (CoreService::CodeEmbed, c)]
+            vec![(CoreService::Weaviate, w), (CoreService::LocalModels, o), (CoreService::CodeEmbed, c)]
         };
         let mut pending_w = row("weaviate", EndpointMode::VcoManaged, 8081);
         pending_w.enabled = false;
@@ -1974,7 +1974,7 @@ mod services_lifecycle_tests {
 
     #[test]
     fn the_choice_event_carries_pending_rows_and_detection() {
-        let rows = vec![(CoreService::Weaviate, None), (CoreService::Ollama, Some(row("ollama", EndpointMode::AdoptedExternal, 11434)))];
+        let rows = vec![(CoreService::Weaviate, None), (CoreService::LocalModels, Some(row("ollama", EndpointMode::AdoptedExternal, 11434)))];
         let p = choice_event_payload(&["weaviate"], &rows, serde_json::json!({"schema": 1, "candidates": {}}));
         assert_eq!(p["pending"], serde_json::json!(["weaviate"]));
         assert!(p["rows"]["weaviate"].is_null());

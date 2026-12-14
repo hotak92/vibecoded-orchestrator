@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""Where VCO's three core services (Weaviate, Ollama, code-embed) are reached.
+"""Where VCO's three core services (Weaviate, local models, code-embed) are reached.
 
 The launcher DB's ``service_endpoints`` table (migration
 ``047_service_endpoints.sql``) holds one row per service: its mode, its
@@ -110,11 +110,11 @@ _LOG = logging.getLogger(__name__)
 
 #: The three core services, in display order. Each is also the compose
 #: service name and the ``service_endpoints.service`` key.
-SERVICES: tuple[str, ...] = ("weaviate", "ollama", "code_embed")
+SERVICES: tuple[str, ...] = ("weaviate", "local_models", "code_embed")
 
 #: Compiled defaults — the answer for an absent row. MUST MATCH the Rust
 #: ``DEFAULT_*`` constants and the compose defaults.
-DEFAULT_PORTS: dict[str, int] = {"weaviate": 8081, "ollama": 11435, "code_embed": 11440}
+DEFAULT_PORTS: dict[str, int] = {"weaviate": 8081, "local_models": 11435, "code_embed": 11440}
 DEFAULT_WEAVIATE_GRPC_PORT = 50052
 DEFAULT_SCHEME = "http"
 DEFAULT_HOST = "localhost"
@@ -150,7 +150,8 @@ RETIRED_ENV_INPUTS: tuple[str, ...] = (
 RETIRED_MACHINE_ENV: tuple[str, ...] = ("VCT_WEAVIATE_URL", "VCT_OLLAMA_URL", "VCT_GRPC_PORT")
 RETIRED_APP_STATE_KEYS: dict[str, str] = {
     "weaviate": "weaviate.port_override",
-    "ollama": "ollama.port_override",
+    # The value names pre-v0.2.111 stored data and deliberately stays old.
+    "local_models": "ollama.port_override",
     "code_embed": "code_embed.port_override",
 }
 
@@ -474,7 +475,7 @@ def machine_weaviate_url(conn: Optional[sqlite3.Connection]) -> str:
 
 
 def machine_ollama_url(conn: Optional[sqlite3.Connection]) -> str:
-    return machine_url(conn, "ollama")
+    return machine_url(conn, "local_models")
 
 
 def machine_code_embed_url(conn: Optional[sqlite3.Connection]) -> str:
@@ -501,14 +502,16 @@ def machine_service_urls(db_path: Optional[Path] = None) -> dict[str, Any]:
 def urls_from_rows(rows: Mapping[str, EndpointRow]) -> dict[str, Any]:
     """:func:`machine_service_urls` for rows the caller already holds — e.g.
     install.py's in-memory pins when launcher.db could not be written."""
-    w, o, c = rows.get("weaviate"), rows.get("ollama"), rows.get("code_embed")
+    w, o, c = rows.get("weaviate"), rows.get("local_models"), rows.get("code_embed")
     return {
         "weaviate_url": render_url("weaviate", w),
-        "ollama_url": render_url("ollama", o),
+        # The transport/manifest keys are renamed separately; their values now
+        # come from the runtime-neutral service row.
+        "ollama_url": render_url("local_models", o),
         "code_embed_url": render_url("code_embed", c),
         "weaviate_port": render_port("weaviate", w),
         "weaviate_grpc_port": render_grpc_port(w),
-        "ollama_port": render_port("ollama", o),
+        "ollama_port": render_port("local_models", o),
         "code_embed_port": render_port("code_embed", c),
     }
 
@@ -1119,7 +1122,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_cand.set_defaults(handler=reconcile_verb("candidates"))
 
     p_adopt = sub.add_parser("adopt", help="point VCO at a running Weaviate/Ollama")
-    p_adopt.add_argument("--service", required=True, choices=("weaviate", "ollama"))
+    p_adopt.add_argument("--service", required=True, choices=("weaviate", "local_models"))
     which = p_adopt.add_mutually_exclusive_group(required=True)
     which.add_argument("--container", help="a container VCO then starts/stops by name, never recreates")
     which.add_argument("--url", help="a URL (a native process or another host)")
@@ -1159,7 +1162,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_move.set_defaults(handler=reconcile_verb("move"))
 
     p_hand = sub.add_parser("hand-to-vco", help="let VCO's compose manage an adopted container (same data mount)")
-    p_hand.add_argument("--service", required=True, choices=("weaviate", "ollama"))
+    p_hand.add_argument("--service", required=True, choices=("weaviate", "local_models"))
     db_arg(p_hand)
     root_arg(p_hand)
     p_hand.set_defaults(handler=reconcile_verb("hand-to-vco"))

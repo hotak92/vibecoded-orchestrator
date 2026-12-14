@@ -428,7 +428,7 @@ impl OllamaLifetimeApi {
     fn base_url(&self) -> String {
         self.ollama_url
             .clone()
-            .unwrap_or_else(|| service_endpoints::machine_ollama_url(&self.db.0))
+            .unwrap_or_else(|| service_endpoints::machine_local_models_url(&self.db.0))
             .trim_end_matches('/')
             .to_string()
     }
@@ -1095,7 +1095,7 @@ mod tests {
     #[test]
     fn the_ollama_health_probe_does_not_load_a_model() {
         use vct_launcher_core::services::service_endpoints::CoreService;
-        let path = vct_launcher_core::services::service_status::health_path(CoreService::Ollama);
+        let path = vct_launcher_core::services::service_status::health_path(CoreService::LocalModels);
         assert!(
             ![
                 "/api/generate",

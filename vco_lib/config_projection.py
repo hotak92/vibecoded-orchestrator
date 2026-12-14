@@ -2168,7 +2168,7 @@ def project_env_from_db(
     # differ).
     _service_endpoints.warn_absent(endpoint_rows)
     weaviate_row = endpoint_rows.get("weaviate")
-    ollama_row = endpoint_rows.get("ollama")
+    ollama_row = endpoint_rows.get("local_models")
     code_embed_row = endpoint_rows.get("code_embed")
     if weaviate_url_override:
         weaviate_url = weaviate_url_override
@@ -2185,13 +2185,13 @@ def project_env_from_db(
             "weaviate", weaviate_row, default_port=weaviate_port_default,
         )
     ollama_port = _service_endpoints.render_port(
-        "ollama", ollama_row, default_port=ollama_port_default,
+        "local_models", ollama_row, default_port=ollama_port_default,
     )
     code_embed_port = _service_endpoints.render_port(
         "code_embed", code_embed_row, default_port=code_embed_port_default,
     )
     ollama_url = ollama_url_override or _service_endpoints.render_url(
-        "ollama", ollama_row, default_port=ollama_port_default,
+        "local_models", ollama_row, default_port=ollama_port_default,
     )
     code_embed_url = _service_endpoints.render_url(
         "code_embed", code_embed_row, default_port=code_embed_port_default,

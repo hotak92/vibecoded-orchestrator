@@ -700,7 +700,7 @@ fn detect_probe_urls() -> (String, String, String) {
     use vct_launcher_core::services::service_endpoints::{machine_row_from_disk, CoreService};
     use vct_launcher_core::services::service_status::health_url;
     let url = |s: CoreService| health_url(s, machine_row_from_disk(s).as_ref());
-    (url(CoreService::Weaviate), url(CoreService::Ollama), url(CoreService::CodeEmbed))
+    (url(CoreService::Weaviate), url(CoreService::LocalModels), url(CoreService::CodeEmbed))
 }
 
 #[command]

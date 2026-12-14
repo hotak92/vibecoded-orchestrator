@@ -2218,7 +2218,7 @@ struct HealthTarget {
 fn healthy_probe_targets() -> Vec<HealthTarget> {
     use vct_launcher_core::services::service_endpoints::{machine_row_from_disk, CoreService};
     use vct_launcher_core::services::service_status::health_url;
-    [(CoreService::Weaviate, "Weaviate"), (CoreService::Ollama, "Ollama")]
+    [(CoreService::Weaviate, "Weaviate"), (CoreService::LocalModels, "Ollama")]
         .into_iter()
         .map(|(s, label)| HealthTarget {
             label,

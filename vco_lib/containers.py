@@ -3,7 +3,8 @@
 """vco_lib.containers — canonical container-name registry.
 
 Single source of truth for the names VCO uses for its infrastructure
-containers (Weaviate, Ollama, the code-embedding service). Centralised
+containers (Weaviate, the local-model service, the code-embedding service).
+Centralised
 here so that install.py, MCP servers, hooks, tests, and any future
 launcher Python code can ask one module "what container do I look for?"
 and stay in lockstep with the actual `container_name:` fields shipped
@@ -37,6 +38,12 @@ and ``volume_role`` mapping pinned it). v0.2.15 renames it to
 ``vct_code_embed`` is kept in ``HISTORICAL_ALIASES`` so existing
 installs migrate cleanly (the find-existing-container path still
 recognises it).
+
+Renamed in v0.2.111: ``vco_ollama`` → ``vco_local_models``
+-----------------------------------------------------------
+The local-model service no longer names a runtime. ``vco_ollama`` remains
+its most recent historical alias so the data-identity guard and install-time
+switch find the existing container instead of composing a duplicate beside it.
 
 Usage
 -----
@@ -136,9 +143,9 @@ __all__ = [
 # hook will try to start the wrong container.
 # ---------------------------------------------------------------------------
 CANONICAL_CONTAINERS: dict[str, str] = {
-    "weaviate":   "vco_weaviate",
-    "ollama":     "vco_ollama",
-    "code_embed": "vco_code_embed",
+    "weaviate":     "vco_weaviate",
+    "local_models": "vco_local_models",
+    "code_embed":   "vco_code_embed",
 }
 
 
@@ -151,7 +158,7 @@ CANONICAL_CONTAINERS: dict[str, str] = {
 #
 # Per-service ordering:
 #   weaviate:   canonical | v0.1.x unprefixed | maintainer-era
-#   ollama:     canonical | v0.1.x unprefixed | maintainer-era
+#   local_models: canonical | v0.2.x Ollama-era | v0.1.x unprefixed | maintainer-era
 #   code_embed: canonical | v0.2.x vct-prefix | v0.1.x unprefixed | maintainer-era
 #
 # The canonical name IS NOT duplicated here — `all_known_names()` prepends
@@ -159,9 +166,9 @@ CANONICAL_CONTAINERS: dict[str, str] = {
 # name but might exist" registry.
 # ---------------------------------------------------------------------------
 HISTORICAL_ALIASES: dict[str, list[str]] = {
-    "weaviate":   ["weaviate", "weaviate_claude"],
-    "ollama":     ["ollama",   "ollama_claude"],
-    "code_embed": ["vct_code_embed", "code_embed", "code_embed_claude"],
+    "weaviate":     ["weaviate", "weaviate_claude"],
+    "local_models": ["vco_ollama", "ollama", "ollama_claude"],
+    "code_embed":   ["vct_code_embed", "code_embed", "code_embed_claude"],
 }
 
 

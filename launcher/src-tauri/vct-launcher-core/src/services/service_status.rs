@@ -96,7 +96,7 @@ pub fn health_path(service: CoreService) -> &'static str {
         // vco_lib/service_detection.py `_HEALTH_PATHS` and
         // vco_lib/service_adoption.py `HEALTH_PATHS` (pinned by
         // tests/test_v02111_local_models_runtime.py).
-        CoreService::Ollama => "/v1/models",
+        CoreService::LocalModels => "/v1/models",
         CoreService::CodeEmbed => "/health",
     }
 }
@@ -146,7 +146,7 @@ mod tests {
         foreign.container_name = Some("their_weaviate".into());
         assert!(!service_state(CoreService::Weaviate, Some(foreign)).hand_to_vco_offered);
         let url = ServiceEndpointRow::new("ollama", EndpointMode::AdoptedExternal, "gpu.lan", 11434);
-        assert!(!service_state(CoreService::Ollama, Some(url)).hand_to_vco_offered);
+        assert!(!service_state(CoreService::LocalModels, Some(url)).hand_to_vco_offered);
         assert!(!service_state(CoreService::Weaviate, None).hand_to_vco_offered);
     }
 
@@ -154,7 +154,7 @@ mod tests {
     fn a_state_carries_the_rows_host_port_and_mode() {
         let mut row = ServiceEndpointRow::new("ollama", EndpointMode::AdoptedExternal, "gpu.lan", 11434);
         row.confirmed_by_user = true;
-        let s = service_state(CoreService::Ollama, Some(row.clone()));
+        let s = service_state(CoreService::LocalModels, Some(row.clone()));
         assert_eq!(s.url, "http://gpu.lan:11434/v1/models");
         assert_eq!(s.port, 11434);
         assert_eq!(s.mode, Some(EndpointMode::AdoptedExternal));
@@ -189,7 +189,7 @@ mod tests {
         c.enabled = false;
         assert!(!service_state(CoreService::CodeEmbed, Some(c)).pending_choice);
         let o = ServiceEndpointRow::new("ollama", EndpointMode::AdoptedExternal, "localhost", 11434);
-        assert!(!service_state(CoreService::Ollama, Some(o)).pending_choice);
+        assert!(!service_state(CoreService::LocalModels, Some(o)).pending_choice);
     }
 
     #[test]

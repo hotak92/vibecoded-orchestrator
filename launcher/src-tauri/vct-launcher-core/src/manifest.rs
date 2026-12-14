@@ -2566,7 +2566,7 @@ pub const HUB_PORT_PLACEHOLDER: &str = "{hub_port}";
 /// literal 11440, so a moved service is not reported down.
 pub const SERVICE_PORT_PLACEHOLDERS: [(&str, crate::services::service_endpoints::CoreService); 3] = [
     ("{weaviate_port}", crate::services::service_endpoints::CoreService::Weaviate),
-    ("{ollama_port}", crate::services::service_endpoints::CoreService::Ollama),
+    ("{ollama_port}", crate::services::service_endpoints::CoreService::LocalModels),
     ("{code_embed_port}", crate::services::service_endpoints::CoreService::CodeEmbed),
 ];
 

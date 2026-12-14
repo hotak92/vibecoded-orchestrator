@@ -632,7 +632,7 @@ mod tests {
         assert!(!watcher_may_restart(&service_state(CoreService::Weaviate, Some(w))));
 
         let o = ServiceEndpointRow::new("ollama", EndpointMode::AdoptedExternal, "gpu.lan", 11434);
-        assert!(!watcher_may_restart(&service_state(CoreService::Ollama, Some(o))));
+        assert!(!watcher_may_restart(&service_state(CoreService::LocalModels, Some(o))));
 
         let mut c = ServiceEndpointRow::new("code_embed", EndpointMode::VcoManaged, "localhost", 11440);
         assert!(watcher_may_restart(&service_state(CoreService::CodeEmbed, Some(c.clone()))));
