@@ -54,11 +54,8 @@ from vco_lib.local_model_server.registry import lookup as _registry_lookup
 # into the code_embed container, which ships without vco_lib). Re-exported here
 # so every existing importer keeps one name for them.
 from vco_lib.ollama_embed_body import (  # noqa: F401 — re-export
-    _KEEP_ALIVE_DEFAULT as _KEEP_ALIVE_DEFAULT,
     _NUM_CTX_FALLBACK as _NUM_CTX_FALLBACK,
-    _keep_alive as _keep_alive,
     _num_ctx_for_model as _num_ctx_for_model,
-    _with_keep_alive as _with_keep_alive,
     embed_request_body as embed_request_body,
 )
 

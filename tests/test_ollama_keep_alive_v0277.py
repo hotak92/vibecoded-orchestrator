@@ -7,8 +7,8 @@ resident (24h, then 10m); v0.2.106 moved unloading to the hub; v0.2.111 moved
 the server to llama.cpp, where no route reads a keep-alive. These tests pin:
 
   - an EMBED request carries no keep_alive (``/v1/embeddings`` body);
-  - the legacy Ollama-API GENERATE body still carries the shared table value
-    (``45m``) through ``_with_keep_alive`` — until the chat client moves;
+  - the CHAT body carries none either since P4 moved it to llama.cpp — the
+    legacy ``_with_keep_alive`` helper went with the Ollama-API GENERATE body;
   - ``VCO_OLLAMA_KEEP_ALIVE`` is RETIRED: it changes nothing, has no alias,
     and the Preferences "Keep loaded" list replaced it (owner 2026-12-11:
     "it is the keep-alive"; no compatibility machinery);
@@ -30,21 +30,20 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 
-def test_keep_alive_default_is_the_shared_caller_value():
-    assert ollama_mod._keep_alive() == "45m"
+def test_the_legacy_keep_alive_helpers_are_gone_with_the_ollama_generate_body():
+    """v0.2.111 (P4): the chat client moved to llama.cpp, whose every route
+    ignores a keep-alive. The legacy Ollama-API GENERATE body's keep_alive
+    helpers went with that body — no shipped request carries one, and the hub
+    owns unloading. RED-PROOF: on the pre-P4 tree these helpers existed and the
+    generate body carried ``keep_alive``."""
+    from vco_lib import ollama_embed_body as body_mod
+    from vco_lib.ollama_generate import generate_request_body
 
-
-def test_with_keep_alive_adds_the_shared_field():
-    body = ollama_mod._with_keep_alive({"model": "m", "prompt": "x"})
-    assert body["keep_alive"] == "45m"
-    # original-shape keys preserved
-    assert body["model"] == "m" and body["prompt"] == "x"
-
-
-def test_with_keep_alive_does_not_mutate_caller_dict():
-    src = {"model": "m"}
-    ollama_mod._with_keep_alive(src)
-    assert "keep_alive" not in src, "must not mutate the caller's dict"
+    assert not hasattr(ollama_mod, "_keep_alive")
+    assert not hasattr(ollama_mod, "_with_keep_alive")
+    assert not hasattr(body_mod, "_keep_alive")
+    assert not hasattr(body_mod, "_with_keep_alive")
+    assert "keep_alive" not in generate_request_body("qwen3.5:9b", prompt="hi")
 
 
 class _FakeResp:
@@ -62,8 +61,7 @@ def test_embed_requests_carry_no_keep_alive_since_llamacpp():
     """v0.2.111 (llama.cpp P1): an EMBED request is a ``/v1/embeddings`` body
     (model + input). The model's residency is the hub's (its idle unload, the
     Keep loaded list; the server's own timer is off), so no keep_alive is
-    sent. The keep_alive helpers stay for the CHAT body
-    (``vco_lib.ollama_generate``) until P4 moves it to llama.cpp."""
+    sent. P4 moved the CHAT body to llama.cpp too — no request carries one."""
     captured = {}
 
     def _fake_bounded_post(session, url, json=None, timeout=None):  # noqa: A002
@@ -94,8 +92,7 @@ def test_the_retired_override_variable_changes_nothing(monkeypatch, value):
     from vco_lib.ollama_generate import generate_request_body
 
     monkeypatch.setenv("VCO_OLLAMA_KEEP_ALIVE", value)
-    assert ollama_mod._keep_alive() == "45m"
-    assert generate_request_body("qwen3.5:9b", prompt="hi")["keep_alive"] == "45m"
+    assert "keep_alive" not in generate_request_body("qwen3.5:9b", prompt="hi")
     assert "keep_alive" not in body_mod.embed_request_body("qwen3-embedding:0.6b", input="x")
     template = json.loads(body_mod.container_body_template("qwen3-embedding:0.6b"))
     assert "keep_alive" not in template

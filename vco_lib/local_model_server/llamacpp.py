@@ -22,9 +22,11 @@ the stdlib body builder share them. :class:`LlamaServerBackend` adds the
 ``requests`` transport (imported lazily, so importing this module never needs
 a third-party package).
 
-Chat (``/v1/chat/completions``), idle unload (``POST /models/unload``) and the
-functional health verdicts are later phases (P4 / P5 / P6); they extend this
-module rather than open a second home for the wire.
+Chat (``/v1/chat/completions``) lives in :mod:`.chat` (P4) — it reuses this
+module's :func:`http_error` so a non-2xx answer is the SAME structured error
+on both paths. Idle unload (``POST /models/unload``) and the functional health
+verdicts are later phases (P5 / P6); they extend this module rather than open
+a second home for the wire.
 """
 
 from __future__ import annotations

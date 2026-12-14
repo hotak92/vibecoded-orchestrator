@@ -324,24 +324,29 @@ def test_qwen_is_served_by_the_shared_dispatch(sb, monkeypatch):
 
 # ─── 8c: the local tier's VRAM / walk guard ────────────────────────────────
 
-def _tags_ok(sb, monkeypatch, *, size=None, resident=False, held=True):
-    """Ollama answers /api/tags (holding the model, optionally with its
-    on-disk size), /api/ps (residency), and the REAL ollama_available runs
-    (the fixture pins it off)."""
+def _tags_ok(sb, monkeypatch, *, model="qwen3.5:9b", resident=False, held=True):
+    """The local model server answers /v1/models (presence: a readable file
+    under the served name) and /models (residency), and the REAL
+    local_model_available runs (the fixture pins it off). v0.2.111 (P4): the
+    VRAM floor is sized from the registry row's size_bytes, not an /api/tags
+    size — pick the model whose registered size the test means."""
+    from vco_lib.local_model_server.registry import served_name
     monkeypatch.setattr(sb, "ollama_available", sb.real_ollama_available)
-    monkeypatch.setattr(sb, "OLLAMA_DEFAULT_MODEL", "qwen3.5:9b",
-                        raising=False)
-    entry = {"name": "qwen3.5:9b"}
-    if size is not None:
-        entry["size"] = size
+    monkeypatch.setattr(sb, "OLLAMA_DEFAULT_MODEL", model, raising=False)
+    served = served_name(model)
 
     def _fake_urlopen(url, timeout=None):
-        if str(url).endswith("/api/tags"):
-            return _FakeResponse(
-                {"models": [entry] if held else []})
-        if str(url).endswith("/api/ps"):
-            models = [{"name": "qwen3.5:9b"}] if resident else []
-            return _FakeResponse({"models": models})
+        u = str(url)
+        if u.endswith("/v1/models"):
+            entry = {"id": served, "object": "model", "owned_by": "llamacpp",
+                     "status": {"value": "loaded"}}
+            if held:
+                entry["context_length"] = 8192  # a readable file → present
+            return _FakeResponse({"object": "list", "data": [entry]})
+        if u.endswith("/models"):
+            value = "loaded" if resident else "unloaded"
+            return _FakeResponse({"object": "list",
+                                  "data": [{"id": served, "status": {"value": value}}]})
         raise AssertionError(f"unexpected url {url}")
 
     monkeypatch.setattr(sb.urllib.request, "urlopen", _fake_urlopen)
@@ -388,24 +393,21 @@ def test_unknown_vram_proceeds_when_no_walk_is_active(sb, monkeypatch):
 
 # ─── H-4 (R2): the floor is sized from the RESOLVED model ──────────────────
 
-_GB = 1024 * 1024 * 1024
-
 
 def test_small_model_on_a_small_gpu_uses_the_local_tier(sb, monkeypatch):
     """The flat 8 192 MB floor disabled the local tier FOREVER on every
-    6-8 GB GPU (resolved model gemma4:e4b ≈ 3 GB, no cloud keys, no CLI).
-    Sized from the model's own /api/tags size + margin, 4 500 MB free is
-    enough."""
-    _tags_ok(sb, monkeypatch, size=3 * _GB)
+    6-8 GB GPU. Sized from the model's own registered size + margin
+    (qwen3.5:4b ≈ 2.6 GB → a ~3.6 GB floor), 4 500 MB free is enough."""
+    _tags_ok(sb, monkeypatch, model="qwen3.5:4b")
     monkeypatch.setattr(sb, "_codegraph_walk_active", lambda: False)
     monkeypatch.setattr(sb, "_free_vram_mb", lambda: 4500)
     assert sb.ollama_available() is True
 
 
 def test_large_model_still_defers_on_a_small_gpu(sb, monkeypatch):
-    """The leave-alone half: qwen3.5:9b's ~5.5 GB weights + margin need
+    """The leave-alone half: qwen3.5:9b's ~5.4 GB weights + margin need
     more than 4 500 MB — the OOM the guard exists to prevent."""
-    _tags_ok(sb, monkeypatch, size=int(5.5 * _GB))
+    _tags_ok(sb, monkeypatch, model="qwen3.5:9b")
     monkeypatch.setattr(sb, "_codegraph_walk_active", lambda: False)
     monkeypatch.setattr(sb, "_free_vram_mb", lambda: 4500)
     assert sb.ollama_available() is False

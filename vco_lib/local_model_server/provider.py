@@ -23,6 +23,10 @@ handlers keep catching them):
   graph (all-zero, NaN, infinity): the runner is unhealthy.
 * :class:`MalformedResponseError` — HTTP 200 whose payload is not the wire
   shape (wrong count, missing field, non-JSON).
+* :class:`ReasoningOnlyResponseError` — HTTP 200 chat reply whose ``content``
+  is empty while ``reasoning_content`` is not: thinking mode leaked into a
+  no-thinking job (the answer went to the reasoning channel). A loud error
+  naming the model, never a silent blank summary (owner ruling 2026-12-10).
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ __all__ = [
     "LocalModelHTTPError",
     "LocalModelUnreachable",
     "MalformedResponseError",
+    "ReasoningOnlyResponseError",
     "ServedModel",
     "validated_embedding",
 ]
@@ -84,6 +89,15 @@ class InvalidEmbeddingError(LocalModelError):
 
 class MalformedResponseError(LocalModelError):
     """HTTP 200 whose payload is not the expected wire shape."""
+
+
+class ReasoningOnlyResponseError(LocalModelError):
+    """HTTP 200 chat reply: empty ``content``, non-empty ``reasoning_content``.
+
+    Thinking mode is ON for a no-thinking job — the model spent its answer
+    budget reasoning and returned no answer. Raised by
+    :func:`vco_lib.local_model_server.chat.parse_chat_response` so a blank
+    summary is never cached (owner ruling 2026-12-10)."""
 
 
 @dataclass(frozen=True)

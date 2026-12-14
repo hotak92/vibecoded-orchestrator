@@ -12,6 +12,14 @@ shape verified against build b13119 in the P0 spike:
   An input whose token count exceeds the model's window is refused with
   ``400 {"error": {"code": 400, "message": "the request exceeds the available
   context size, try increasing it", "type": "exceed_context_size_error"}}``.
+* ``POST /v1/chat/completions`` ``{"model", "messages": [...], ...}`` →
+  ``{"choices": [{"index": 0, "message": {"role": "assistant", "content": ...},
+  "finish_reason": "stop"}], "model", "usage": {...}}`` (P4). Knobs:
+  ``chat_reply`` (the content text), ``reasoning_only`` (content empty,
+  ``reasoning_content`` non-empty — the thinking-mode leak the client must
+  raise on), and a ``response_format {"type": "json_object"}`` request gets a
+  JSON object as its content. A prompt over the model's window is refused with
+  the same overflow body as embeddings.
 * ``GET /health`` → ``200 {"status": "ok"}``.
 * ``GET /models`` and ``GET /v1/models`` → ``{"data": [{"id", "object":
   "model", "owned_by": "llamacpp", "status": {"value": "loaded"|...},
@@ -77,6 +85,15 @@ DEFAULT_MODELS: tuple[FakeModel, ...] = (
     FakeModel("snowflake-arctic-embed2", 1024, 4096),
 )
 
+#: The registry's chat rows (served names + served windows); dim is unused on
+#: the chat path. Pass these (or a subset) to ``fake_llama_server`` for P4 tests.
+CHAT_MODELS: tuple[FakeModel, ...] = (
+    FakeModel("qwen3.5-9b", 0, 8192),
+    FakeModel("qwen3.5-4b", 0, 8192),
+    FakeModel("qwen3.5-0.8b", 0, 8192),
+    FakeModel("gemma4-e4b", 0, 8192),
+)
+
 OVERFLOW_BODY = {
     "error": {
         "code": 400,
@@ -105,6 +122,10 @@ class FakeLlamaServer:
     fail_next: list[tuple[int, Any]] = field(default_factory=list)
     poison: Optional[str] = None
     shuffle: bool = False
+    #: Chat knobs (P4): the content text a normal reply carries, and the
+    #: thinking-mode leak (content empty, reasoning_content non-empty).
+    chat_reply: Optional[str] = None
+    reasoning_only: bool = False
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     # ---- inspection --------------------------------------------------
@@ -142,6 +163,8 @@ class FakeLlamaServer:
             return 200, {"success": True}
         if method == "POST" and route == "/v1/embeddings":
             return self._embeddings(body)
+        if method == "POST" and route == "/v1/chat/completions":
+            return self._chat_completions(body)
         return 404, {"error": {"code": 404, "message": "File Not Found", "type": "not_found_error"}}
 
     @staticmethod
@@ -202,6 +225,42 @@ class FakeLlamaServer:
         total = sum(tokens)
         return 200, {"object": "list", "data": data, "model": model.served_as,
                      "usage": {"prompt_tokens": total, "total_tokens": total}}
+
+    def _chat_completions(self, body: Any) -> tuple[int, Any]:
+        if not isinstance(body, dict):
+            return 400, {"error": {"code": 400, "message": "invalid JSON", "type": "invalid_request_error"}}
+        model = self.models.get(str(body.get("model")))
+        if model is None:
+            return 400, {"error": {"code": 400, "message": f"model '{body.get('model')}' not found",
+                                   "type": "invalid_request_error"}}
+        if not (model.readable and model.loads):
+            model.status, model.failed = "unloaded", True
+            return 500, {"error": {"code": 500, "message": f"model name={model.served_as} failed to load",
+                                   "type": "server_error"}}
+        model.status, model.failed = "loaded", False
+        messages = body.get("messages")
+        if not isinstance(messages, list) or not messages:
+            return 400, {"error": {"code": 400, "message": "\"messages\" must be a non-empty list",
+                                   "type": "invalid_request_error"}}
+        prompt_tokens = sum(count_tokens(str(m.get("content", ""))) for m in messages if isinstance(m, dict))
+        if prompt_tokens > model.window:
+            return 400, OVERFLOW_BODY
+        model.tasks += 1
+        if self.reasoning_only:
+            message: dict[str, Any] = {"role": "assistant", "content": "",
+                                       "reasoning_content": "Thinking Process:\n1. Analyze the request…"}
+        else:
+            fmt = body.get("response_format")
+            if isinstance(fmt, dict) and fmt.get("type") == "json_object":
+                content = self.chat_reply if self.chat_reply is not None else json.dumps(
+                    {"one_liner": "a deterministic fake summary", "summary": "ok"})
+            else:
+                content = self.chat_reply if self.chat_reply is not None else "a deterministic fake summary"
+            message = {"role": "assistant", "content": content}
+        return 200, {"choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+                     "model": model.served_as,
+                     "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": count_tokens(str(message.get("content", ""))),
+                               "total_tokens": prompt_tokens}}
 
 
 def _handler_for(fake: FakeLlamaServer) -> type[BaseHTTPRequestHandler]:

@@ -201,7 +201,7 @@ def test_ladder_off_skips_ollama_without_asking_it(monkeypatch):
     assert calls == []
 
 
-def test_ladder_on_still_asks_ollama(monkeypatch):
+def test_ladder_on_still_asks_the_local_server(monkeypatch):
     sb = _load_sb()
     calls: list = []
     monkeypatch.setattr(sb.urllib.request, "urlopen", _urlopen_spy(calls))
@@ -209,7 +209,8 @@ def test_ladder_on_still_asks_ollama(monkeypatch):
     monkeypatch.setenv(lsm.ENV_SWITCH, "on")
     with pytest.raises(_Asked):
         sb.ollama_available()
-    assert calls and calls[0].endswith("/api/tags")
+    # v0.2.111 (P4): the local tier reads the one listing both runtimes answer.
+    assert calls and calls[0].endswith("/v1/models")
 
 
 def _not_found(url, *a, **k):

@@ -2,11 +2,14 @@
 # Copyright (c) 2026 VibeCoded Tools
 """v0.2.102 W4-G items 2, 3, 6 — one model copy for GENERATION, W4-E/W4-H leftovers.
 
-* Item 3: every Ollama ``/api/generate`` caller builds its body through
-  ``vco_lib.ollama_generate.generate_request_body`` — the SAME load-time
-  options (``num_ctx``) and keep_alive for the same model, so Ollama keeps
-  ONE resident runner (W4-E measured ``qwen3.5:9b`` loaded twice: 32768 from
-  the KG-summary ladder, unset from the node-formats generator).
+* Item 3: every generation caller builds its body through
+  ``vco_lib.ollama_generate.generate_request_body`` — one registry identity
+  per model. v0.2.111 (P4) moved that body to llama.cpp's
+  ``/v1/chat/completions``: the served window is the preset's ``c`` (the
+  registry row's ``context``) and the sampling is the row's, so the server
+  keeps ONE resident copy (W4-E measured ``qwen3.5:9b`` loaded twice under
+  Ollama: 32768 from the KG-summary ladder, unset from the node-formats
+  generator). No per-request window and no keep_alive survive on the wire.
 * Item 2 (W4-E §7): the code-graph query CLI's raw CodeEmbed fallback
   retries a transient 503 instead of dropping the embed. (The weaviate-MCP
   NL-code-query generate leg it also covered was removed by owner decision
@@ -24,7 +27,6 @@ import json
 import os
 import sys
 from pathlib import Path
-from unittest import mock
 
 import pytest
 
@@ -47,20 +49,26 @@ def _env(monkeypatch):
 
 
 # ─── the builder ─────────────────────────────────────────────────────────
+# v0.2.111 (P4): the body is the registry's /v1/chat/completions body. The
+# served window is the preset's c (the registry row's context) — never a
+# per-request field — and no keep_alive is sent (the hub owns unloading).
 
 
-def test_builder_owns_load_time_options_and_keep_alive():
+def test_builder_drops_load_time_options_and_sends_no_keep_alive():
     body = og.generate_request_body(
         MODEL, prompt="p", options={"temperature": 0.3, "num_ctx": 2048, "num_gpu": 1},
     )
-    assert body["options"] == {"temperature": 0.3, "num_ctx": og.GENERATE_NUM_CTX_DEFAULT}
-    assert body["keep_alive"] == "45m"
-    assert body["stream"] is False and "think" not in body and "system" not in body
+    assert body["temperature"] == 0.3
+    assert "num_ctx" not in body and "num_gpu" not in body and "options" not in body
+    assert "keep_alive" not in body
+    assert body["stream"] is False and "system" not in body
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
 
 
-def test_num_ctx_env_override_changes_every_body(monkeypatch):
+def test_the_window_override_is_retired(monkeypatch):
     monkeypatch.setenv(og.GENERATE_NUM_CTX_ENV, "16384")
-    assert og.generate_request_body(MODEL, prompt="p")["options"]["num_ctx"] == 16384
+    assert og.generate_num_ctx() == og.GENERATE_NUM_CTX_DEFAULT
+    assert "num_ctx" not in og.generate_request_body(MODEL, prompt="p")
     monkeypatch.setenv(og.GENERATE_NUM_CTX_ENV, "nonsense")
     assert og.generate_num_ctx() == og.GENERATE_NUM_CTX_DEFAULT
 
@@ -68,25 +76,13 @@ def test_num_ctx_env_override_changes_every_body(monkeypatch):
 # ─── every caller, one shape ─────────────────────────────────────────────
 
 
-def _capture_requests_post(captured):
-    def _post(url, json=None, timeout=None, **kw):  # noqa: A002
-        captured.append({"url": url, "json": json})
-        resp = mock.MagicMock()
-        resp.status_code = 200
-        resp.raise_for_status.return_value = None
-        resp.json.return_value = {"response": "ok"}
-        return resp
-
-    return _post
+_CHAT_OK = b'{"choices": [{"message": {"role": "assistant", "content": "ok"}}]}'
 
 
-def _summary_backends_body(monkeypatch):
-    sb = importlib.import_module("summary_backends")
-    seen: list = []
-
+def _chat_urlopen(seen):
     class _Resp:
         def read(self):
-            return b'{"response": "ok"}'
+            return _CHAT_OK
 
         def __enter__(self):
             return self
@@ -98,44 +94,36 @@ def _summary_backends_body(monkeypatch):
         seen.append(json.loads(req.data.decode("utf-8")))
         return _Resp()
 
-    monkeypatch.setattr(sb.urllib.request, "urlopen", _urlopen)
+    return _urlopen
+
+
+def _summary_backends_body(monkeypatch):
+    sb = importlib.import_module("summary_backends")
+    seen: list = []
+    monkeypatch.setattr(sb.urllib.request, "urlopen", _chat_urlopen(seen))
     sb.call_ollama("prompt", model=MODEL)
     return seen[0]
 
 
 def _process_documents_body(monkeypatch, model=MODEL):
-    """v0.2.111 round 2: process_documents no longer posts to Ollama itself —
-    it asks the summary ladder (``summary_backends.call_llm``). With the
-    ladder's choice pinned to its local tier, the body that reaches Ollama
-    is ``call_ollama``'s: the one load identity, the machine's model."""
+    """v0.2.111 round 2: process_documents no longer posts to the server
+    itself — it asks the summary ladder (``summary_backends.call_llm``). With
+    the ladder's choice pinned to its local tier, the body that reaches the
+    server is ``call_ollama``'s: the one registry identity, the machine's
+    model."""
     pd = importlib.import_module("process_documents")
     sb = importlib.import_module("summary_backends")
 
     monkeypatch.setattr(sb, "OLLAMA_DEFAULT_MODEL", model)
     asked: list = []
 
-    def _ladder_pinned_to_ollama(prompt, **kw):
+    def _ladder_pinned_to_local(prompt, **kw):
         asked.append(kw)
         return sb.call_ollama(prompt)
 
-    monkeypatch.setattr(sb, "call_llm", _ladder_pinned_to_ollama)
+    monkeypatch.setattr(sb, "call_llm", _ladder_pinned_to_local)
     seen: list = []
-
-    class _Resp:
-        def read(self):
-            return b'{"response": "ok"}'
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-    def _urlopen(req, timeout=None):
-        seen.append(json.loads(req.data.decode("utf-8")))
-        return _Resp()
-
-    monkeypatch.setattr(sb.urllib.request, "urlopen", _urlopen)
+    monkeypatch.setattr(sb.urllib.request, "urlopen", _chat_urlopen(seen))
     assert pd.generate_document_summary(None, "Title", "content") == "ok"
     assert asked, "the summary went through the ladder"
     return seen[0]
@@ -148,40 +136,45 @@ CALLERS = {
 
 
 def _load_identity(body):
-    opts = body.get("options") or {}
+    # v0.2.111 (P4): the load identity is the registry row — the served name
+    # and its sampling (one window/sampling per model, the server preset's).
+    # No per-request window and no keep_alive survive on the chat wire.
     return (
         body.get("model"),
-        tuple(sorted((k, opts.get(k)) for k in og.LOAD_TIME_OPTIONS)),
+        tuple(sorted((k, body.get(k)) for k in ("temperature", "top_k", "top_p", "presence_penalty"))),
         body.get("keep_alive"),
     )
 
 
 def test_every_generate_caller_sends_one_load_identity(monkeypatch):
-    """The identity test: the same model gets the SAME load-time options and
-    keep_alive from every caller — one resident copy (red pre-fix: the
-    summary ladder sent num_ctx 32768, the others none)."""
+    """The identity test: the same model gets the SAME served name and registry
+    sampling from every caller — one resident copy (red pre-fix: the summary
+    ladder sent num_ctx 32768, the others none)."""
+    from vco_lib.local_model_server.registry import served_name
+
     identities = {name: _load_identity(fn(monkeypatch)) for name, fn in CALLERS.items()}
     assert len(set(identities.values())) == 1, identities
-    model, load, keep_alive = next(iter(identities.values()))
-    assert model == MODEL and keep_alive == "45m"
-    assert dict(load)["num_ctx"] == og.GENERATE_NUM_CTX_DEFAULT
+    model, _sampling, keep_alive = next(iter(identities.values()))
+    assert model == served_name(MODEL) and keep_alive is None
 
 
 def test_kg_summary_options_num_ctx_is_superseded_sampling_kept(monkeypatch):
     monkeypatch.setenv("KG_SUMMARY_OLLAMA_OPTIONS", '{"temperature": 0.9, "num_ctx": 4096}')
     body = _summary_backends_body(monkeypatch)
-    assert body["options"]["temperature"] == 0.9
-    assert body["options"]["num_ctx"] == og.GENERATE_NUM_CTX_DEFAULT
-    monkeypatch.setenv(og.GENERATE_NUM_CTX_ENV, "4096")  # the superseding knob
-    assert _summary_backends_body(monkeypatch)["options"]["num_ctx"] == 4096
+    assert body["temperature"] == 0.9
+    assert "num_ctx" not in body  # the served window is the preset's c
+    monkeypatch.setenv(og.GENERATE_NUM_CTX_ENV, "4096")  # the retired knob
+    assert "num_ctx" not in _summary_backends_body(monkeypatch)
 
 
 def test_process_documents_uses_the_machines_generation_model(monkeypatch):
     """Coordinator decision 2026-10-09: no hard-coded qwen3.5:9b — the model
     is the KG-summary ladder's (`summary_backends.OLLAMA_DEFAULT_MODEL`),
     so a machine whose ladder runs gemma4:e4b keeps ONE model resident."""
+    from vco_lib.local_model_server.registry import served_name
+
     body = _process_documents_body(monkeypatch, model="gemma4:e4b")
-    assert body["model"] == "gemma4:e4b"
+    assert body["model"] == served_name("gemma4:e4b")
 
 
 def test_kg_summary_generator_delegates_every_llm_call_to_the_ladder(monkeypatch):

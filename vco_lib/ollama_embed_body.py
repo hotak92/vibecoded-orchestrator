@@ -9,10 +9,12 @@ home, :func:`vco_lib.local_model_server.llamacpp.embeddings_request_body`
 request option — it is the server preset's ``c`` (registry ``context``) — and
 an over-long input is refused by the server, as ``truncate: false`` made
 Ollama do. The module keeps its name and public functions because many
-importers use them; the keep_alive helper below is the legacy Ollama-API CHAT
-body's (``vco_lib.ollama_generate``, until P4 moves the chat client to
-llama.cpp) — no llama-server route reads a keep-alive, and the idle policy is
-the hub's. The functional health probe sends the embed path's own body too
+importers use them. No llama-server route reads a keep-alive and the idle
+policy is the hub's, so NO request body carries one — the embed body, the
+code-embed container's body and (P4) the chat body
+(``vco_lib.local_model_server.chat``). The legacy Ollama-API GENERATE body's
+``keep_alive`` helper went with that body when the chat client moved to
+llama.cpp (P4). The functional health probe sends the embed path's own body too
 (``vco_lib.local_model_server.health.probe_request``, P2): no Ollama-shaped
 embed body remains.
 
@@ -36,8 +38,6 @@ module (which imports ``requests``) re-exports everything below.
 from __future__ import annotations
 
 import json
-import tomllib
-from pathlib import Path
 from typing import Any
 
 #: The env key that carries the resolved body template into the code_embed
@@ -84,50 +84,16 @@ def _num_ctx_for_model(model: str) -> int:
 
 
 # v0.2.77: every embed request carried a keep_alive so the model stayed
-# resident between calls; v0.2.102 W4-E dropped it from 24h to 10m (one KG
-# search had pinned 8.3 GB of VRAM for a day); v0.2.106 moved unloading to
-# the hub. Since v0.2.111 (llama.cpp) no llama-server route reads a
-# keep-alive: the embed body and the code-embed container's body carry none,
-# and the one owner of unloading is vct-hub (the idle time from Preferences,
-# the "Keep loaded" list, and the server's own timer off). What is left here
-# is the value the legacy Ollama-API GENERATE body still sends
-# (``vco_lib.ollama_generate``, until the chat client moves to llama.cpp):
-# ``caller_keep_alive`` from ``ollama_model_lifetime.toml`` beside this
-# module, bounded — the pre-v0.2.106 fail-safe. The env override that used to
-# change it (``VCO_OLLAMA_KEEP_ALIVE``) is RETIRED, with no alias: to keep a
-# model loaded for good, the Preferences "Keep loaded" list replaced it.
-_LIFETIME_TABLE = Path(__file__).with_name("ollama_model_lifetime.toml")
-
-
-def _caller_keep_alive_default() -> str:
-    """``caller_keep_alive`` from the shared table — read once. The file
-    ships beside this module, so a read or parse failure is a broken install
-    and raises (loud), never a guessed default."""
-    with _LIFETIME_TABLE.open("rb") as fh:
-        value = tomllib.load(fh)["caller_keep_alive"]
-    if not isinstance(value, str) or not value.strip():
-        raise RuntimeError(f"{_LIFETIME_TABLE}: caller_keep_alive must be a duration string")
-    return value.strip()
-
-
-_KEEP_ALIVE_DEFAULT = _caller_keep_alive_default()
-
-
-def _keep_alive() -> str:
-    """The ``keep_alive`` the legacy Ollama-API GENERATE body carries:
-    ``caller_keep_alive`` from the shared table. Nothing overrides it — the
-    former ``VCO_OLLAMA_KEEP_ALIVE`` is retired (see the note above)."""
-    return _KEEP_ALIVE_DEFAULT
-
-
-def _with_keep_alive(body: dict[str, Any]) -> dict[str, Any]:
-    """Return ``body`` with the shared ``keep_alive`` added.
-
-    Mutates a copy, never the caller's dict.
-    """
-    out = dict(body)
-    out["keep_alive"] = _keep_alive()
-    return out
+# resident between calls; v0.2.102 W4-E dropped it from 24h to 10m; v0.2.106
+# moved unloading to the hub. Since v0.2.111 (llama.cpp) NO llama-server route
+# reads a keep-alive: the embed body, the code-embed container's body and (P4)
+# the chat body all carry none. The one owner of unloading is vct-hub (the idle
+# time from Preferences, the "Keep loaded" list, and the server's own timer
+# off). The former ``caller_keep_alive`` value the legacy Ollama-API GENERATE
+# body sent went with that body when the chat client moved to llama.cpp (P4);
+# ``ollama_model_lifetime.toml`` now declares only the hub's idle bounds. The
+# env override that used to change it (``VCO_OLLAMA_KEEP_ALIVE``) is RETIRED,
+# with no alias: the Preferences "Keep loaded" list replaced it.
 
 
 def embed_request_body(

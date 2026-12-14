@@ -20,14 +20,15 @@
 #   * launcher/src-tauri/vct-launcher-core/src/services/ollama_lifetime.rs
 #     embeds this file (include_str!) for the hub's unloader and the
 #     launcher's Preferences field: `default_idle`, `max_idle`.
-#   * vco_lib/ollama_embed_body.py reads `caller_keep_alive` — since v0.2.111
-#     only the legacy Ollama-API GENERATE body still carries it
-#     (vco_lib/ollama_generate.py, until the chat client moves to llama.cpp).
-#     No llama-server route reads a keep-alive: the embed body and the
-#     code-embed container's body carry none. `VCO_OLLAMA_KEEP_ALIVE` is retired
-#     (it was that value's override) — the Keep loaded list replaced it.
+#
+# No request body carries a keep-alive: no llama-server route reads one. The
+# embed body, the code-embed container's body and (v0.2.111 P4) the chat body
+# all carry none — the former `caller_keep_alive` value the legacy Ollama-API
+# GENERATE body sent went with that body when the chat client moved to
+# llama.cpp, superseded by the hub's idle unload above.
+# `VCO_OLLAMA_KEEP_ALIVE` is retired (it was that value's override) — the Keep
+# loaded list replaced it.
 #
 # Durations use whole h/m/s units ("45m", "1m30s"); "0" means zero.
-caller_keep_alive = "45m"
 default_idle = "10m"
 max_idle = "30m"
