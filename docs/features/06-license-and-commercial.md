@@ -257,19 +257,19 @@ No client `INSERT` policy exists on `profiles`. Row creation is handled by a `SE
 
 ## Telemetry System
 
-Default off. Opt-in by category, never global. The collection layer enforces what can and can't be sent; the schema of the local SQLite queue is the second line of defence (it stores only fields the `collect_*` helpers pass in — there's no path for a stray prompt or file path to make it into the queue). Source code, file contents, license keys, prompt text, and command outputs are explicitly excluded by both layers.
+Default off. Opt-in by category, never global. What an upload may carry is decided where the event is built: the `collect_*` helpers pass only the fields they name, and the RL writer (`claude_mcp_servers/rl_client/telemetry_writer.py`) builds a leaner upload payload than its local event — no query or answer text (the query's length only), only allow-listed numeric/flag `extras` (`UPLOAD_EXTRAS`), and nothing at all from a code search (`_is_code_task`: code retrievals and their citations are never queued, because their titles are the user's qualified names and file paths). Knowledge-graph entry titles are uploaded as written. Source code, file contents, license keys, prompt text and command outputs are never in a payload. The full list of what an upload carries is in `docs/TELEMETRY.md`.
 
 ### Default-OFF policy
-`VIBECODED_TELEMETRY` env var must be explicitly set to `"true"`, `"1"`, `"yes"`, or `"on"` for any upload to happen. Both `collector.telemetry_enabled()` and `uploader._disabled()` enforce this independently (defense-in-depth).
+`VCT_TELEMETRY` (alias `VIBECODED_TELEMETRY`; written to the orchestrator's `.env` by `install.py`, then changed by the launcher's Telemetry toggle or `vct-cli telemetry on|off` through `vco_lib/telemetry_switch.py`) must say `"true"`, `"1"`, `"yes"`, or `"on"` for any upload to happen, and an explicit off in the process environment or the `.env` wins over any on. The Stop hook checks it in shell before starting Python, and `uploader._disabled()` checks it again (defense-in-depth). Per-category consent in `~/.vibecoded/config.json` is the second switch: it is checked when an event is queued and again before upload, and only events of an opt-in category are ever uploaded. Both switches are documented in `docs/TELEMETRY.md`.
 
-### First-launch consent prompt
-`prompt_consent_if_needed()` in `VCThelpers/telemetry/consent.py`. Binary prompt: accept-all or deny-all opt-in categories. Non-interactive runs (CI, cron, piped stdin) default to always-on-only with no opt-in. Consent persisted to `~/.vibecoded/config.json` with `consent_version`.
+### Consent writer and the old terminal prompt
+`set_categories()` in `VCThelpers/telemetry/consent.py` is the one writer of the category flags (the launcher's toggles run it as `python -m VCThelpers.telemetry consent set`): a grant records its time in `granted_at_by_category` (the uploader never sends an event queued before its category's current grant; a pre-v0.2.111 grant without a time counts from the start), and a withdrawal discards that category's queued events at once. `prompt_consent_if_needed()` is an older terminal prompt that nothing calls (default answer No); the live consent surfaces are the installer's telemetry question and the launcher.
 
 ### Opt-in categories
-Four categories: `rl_data`, `routing_data`, `instinct_data`, `hardware`. Each collector checks `telemetry_enabled(category)` before enqueuing. Users can edit per-category flags directly in `~/.vibecoded/config.json`.
+Four categories: `rl_data`, `routing_data`, `instinct_data`, `hardware`. Each collector checks `telemetry_enabled(category)` before enqueuing. Change them in the launcher (Preferences → Privacy, the Telemetry page).
 
-### Always-on baseline: `collect_session_start()`
-Collects: OS name/version, Python version, orchestrator version, machine hash (sha256 of the platform-stable host id; v0.2.36+ — was sha256 of MAC pre-v0.2.36), license tier and validity status (NOT the key itself), hashed session ID.
+### Local only: `collect_session_start()`
+Collects: license tier and validity status (NOT the key itself), hashed session ID, plus the envelope every event carries: OS name/version, Python version, orchestrator version, machine hash (a keyed hash: `HMAC-SHA256(per-install random salt, network hardware address)` — stable per install, not recoverable by trying candidate addresses, and not the licence validator's v0.2.36+ host-id hash, so telemetry cannot be joined to licence activations). It has no consent category, so it is never uploaded (the uploader removes such a row with a warning). No part of VCO calls `collect_session_start()` today.
 
 ### Opt-in: `collect_rl_retrieval()` — embedding similarity data
 Collects query/node embeddings (rounded to 4 decimal places) + similarity scores + latency_ms + result count. Never any query text, code, or file paths.
@@ -289,20 +289,26 @@ Detects CPU model/arch/cores, RAM GB and speed, NVIDIA/AMD/Apple GPU names. Cach
 ### SQLite local queue — `~/.vibecoded/telemetry.db`
 WAL mode. Schema: `events(id, event_type, payload_json, created_at, uploaded_at)`. Cap at 1000 events; overflow drops oldest uploaded rows first, then oldest pending. Thread-safe via `threading.Lock`.
 
-### Batch uploader — `upload_pending(endpoint, batch_size, queue)`
-Pulls up to 100 oldest un-uploaded events. Retries 3× with exponential backoff (1s, 4s, 16s) on network errors, 5xx, and 429. 4xx (non-429) → permanent failure, events left in queue for inspection.
+### Envelope — `collector.enqueue_event(event_type, payload)`
+The one way an event enters the queue: wraps the payload in the envelope the `/telemetry` edge function requires (machine hash, orchestrator / OS / Python versions, timestamp). Used by the `collect_*` helpers and the RL writer (`claude_mcp_servers/rl_client/telemetry_writer.py`, event types `rl_retrieval` and `rl_citations`). Every event type a client can queue must be in the function's `KNOWN_EVENT_TYPES` (`launcher/supabase/functions/telemetry/index.ts`); `tests/test_telemetry_upload_e2e.py` pins the pair.
 
-### Diversion to `telemetry_pending.jsonl`
-When no upload endpoint is configured, opted-in events are written to `~/.vibecoded/telemetry_pending.jsonl` (one JSON object per line) instead of POSTed. `UploadResult.error == "endpoint_pending_deployment"` signals this path.
+### Batch uploader — `upload_pending(endpoint, batch_size, queue, max_batch_bytes)`
+Pulls up to 100 oldest un-uploaded events and packs as many as fit in 4 MiB (`MAX_BATCH_BYTES`, below the function's 5 MiB `MAX_BODY_BYTES`) into one strict-JSON POST to the deployed `/telemetry` edge function. Retries 3× with exponential backoff (1s, 4s, 16s) on network errors, 5xx, and 429 (`Retry-After` honoured, clamped to 16 s). A 2xx counts only when the function's JSON reply has `accepted + rejected` equal to the batch size; any other 2xx is a warning and the rows stay pending. A verified 2xx with `rejected > 0` is logged as a warning with the counts; those events are marked uploaded (a retry cannot help). Removed from the queue with a warning, never left at its head: an event of no opt-in category, of a withdrawn category or queued before its category's current grant; one without the envelope; one not serializable as strict JSON (NaN); one too large for any batch; one the server refuses on its own (413, a 400 other than `batch_too_large`, a 500 whose database refused the row) — a refused batch is halved until that event is found, and a lone 400 also ends the run. Other 4xx → permanent failure, events left in queue for inspection.
+
+### Trigger — Stop hook `session-stop-telemetry-upload.{sh,ps1}`
+After each Claude reply the hook resolves `VCT_TELEMETRY` in shell (the process env and the orchestrator's `.env`; an explicit off in either wins — an environment off over a `.env` on is recorded in `~/.vibecoded/telemetry_upload.status` for the launcher) and checks the pending marker `~/.vibecoded/telemetry.pending`, then spawns `python -m VCThelpers.telemetry` detached, holding none of the hook's stdio (`uploader.main`): batches until the queue is empty or a batch fails, no new batch after 60 s, single-flight via `~/.vibecoded/telemetry_upload.lock` (owner token; only this run's lock is removed), pending marker removed once the queue is empty. Log: `.claude/logs/telemetry_upload.log`.
+
+### 404 fallback to `telemetry_pending.jsonl`
+When the endpoint answers 404 (a mistyped `VIBECODED_TELEMETRY_URL`, or a removed function), the batch is written to `~/.vibecoded/telemetry_pending.jsonl` (one JSON object per line, wire shape) and marked uploaded instead of retrying forever. `UploadResult.error == "endpoint_not_found"` signals this path; `vct-cli telemetry pending` reads the file.
 
 ### `VIBECODED_TELEMETRY_URL` — endpoint override
-Set to any live endpoint to bypass the pre-launch diversion and post events normally. Allows staging/custom deployments without code changes.
+Points the uploader at another endpoint (staging, a self-hosted copy of the function) without code changes. Unset → the production function.
 
 ### `dashboard.py` CLI — inspect and control local telemetry
 Subcommands: `show` (table of recent events), `show --all` (include uploaded), `clear` (delete all events), `status` (consent + pending count). Plain stdlib, no dependencies.
 
-### Telemetry never collects: source code, file paths, prompt content, KG node bodies, command outputs, or license keys
-Enforced by the collection layer; the queue schema stores only what the `collect_*` helpers pass in. `docs/TELEMETRY.md` documents the guarantee.
+### Telemetry never uploads: source code, anything from a code search, prompt or answer text, KG node bodies, command outputs, or license keys
+Enforced where each payload is built (the `collect_*` helpers' named fields; the RL writer's upload payload builders and `_is_code_task`), pinned by `tests/test_telemetry_upload_e2e.py`, which lists every string field an upload carries. `docs/TELEMETRY.md` documents the guarantee.
 
 ---
 

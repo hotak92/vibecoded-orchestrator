@@ -4,7 +4,8 @@
 -- /telemetry edge function inserts into. Consumed by:
 --   - VCThelpers/telemetry/uploader.py::upload_pending() (client)
 --   - launcher/supabase/functions/telemetry/index.ts (edge function)
---   - .claude/hooks/session-stop-telemetry-upload.sh (trigger)
+--   - .claude/hooks/session-stop-telemetry-upload.sh / .ps1 (trigger, Stop
+--     hook; shipped from templates/hooks/ since v0.2.111)
 --
 -- =====================================================================
 -- V52-G REWRITE (2026-06-09) — DRIFT-TOLERANT IDEMPOTENT VARIANT
@@ -172,6 +173,11 @@ alter table public.telemetry_events enable row level security;
 comment on table public.telemetry_events is
   'Opt-in telemetry events from VCT orchestrator + launcher clients. '
   'Service-role-only writes via the /telemetry edge function. '
+  'machine_hash is HMAC-SHA256(per-install random salt, hardware address): '
+  'stable per install, not reversible, not joinable to licence activations. '
+  'rl_* payloads carry embeddings, knowledge-graph titles, project name, '
+  'session and task ids and unsalted answer-chunk hashes; never query or '
+  'answer text, nothing from a code search (docs/TELEMETRY.md). '
   'user_id_sha256 is SHA256(license_key) for GDPR data-deletion support.';
 -- (Adjacent string literals, not `||`: COMMENT ON … IS takes a string
 -- literal only — v0.2.111 fixed this, the `||` form is a syntax error.)

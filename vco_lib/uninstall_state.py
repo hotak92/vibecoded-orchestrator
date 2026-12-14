@@ -72,7 +72,7 @@ VCO_OWNED_NAMES = frozenset({
     "model-gateway.pid", "model-gateway.port", "model-gateway.last-port", "keyring.pace",
     "install.py.lock", "install-manifest.json", "update.lock.json", "update.log",
     "summary_backend_breaker.json", "summary-cli-isolation-cache.json", "codegraph-parsers.json",
-    "license.key", "telemetry.json", "rl_archive", "bundled_manifests", "wait_guard",
+    "license.key", "rl_archive", "bundled_manifests", "wait_guard",
     "diagrams.token", "rl_project_identity_cache.json", "orchestrator.json", "projects.json",
 })
 #: Derived names VCO writes beside those entries, as EXACT shapes — never an

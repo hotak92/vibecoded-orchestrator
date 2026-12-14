@@ -261,21 +261,23 @@ The Free tier is the whole repository — no source-level dual licensing, no fea
 
 ## Telemetry
 
-**Telemetry is OPT-IN.** Nothing is sent unless you explicitly enable it during install (or later via Settings → Telemetry). When opted in, we collect ONE thing only:
+**Telemetry is OPT-IN.** Nothing is sent unless two switches are both on: the **Telemetry** master switch (the installer asks, default No; change it any time in the launcher, Preferences → Privacy, or with `vct-cli telemetry on|off` — it is the `VCT_TELEMETRY` line of the orchestrator's `.env`) and the launcher's **Upload retrieval data** toggle beside it. When both are on, after each Claude reply VCO uploads retrieval training data in the background:
 
-- **Retrieval-chunk embeddings** — dense vectors (~2–8 sentences per chunk) produced by the local embedder when it indexes your KG / code graph, paired with which chunks were retrieved and which the user/agent actually used.
+- **Per knowledge-graph search** — the query embedding and the query's length, and for each knowledge-graph entry found: its title (as you wrote it), its embedding and those of its linked context, its scores and rank.
+- **Per answer** — which of those titles the reply cited, their similarity to the answer, and the answer-chunk embeddings with an unsalted hash of each chunk (a hash someone holding a guessed chunk text could confirm).
+- **With every event** — the project name, session and task ids, the embedding model used, a keyed hash of a hardware identifier (salted per install, so it cannot be traced back to the hardware or matched with a licence activation), and your OS, Python and VCO versions.
 
-These are used **exclusively** to refine the RL reranker. The training pipeline is open source (`claude_mcp_servers/` + `state/rl_*`).
+These are used **exclusively** to refine the RL reranker. The training pipeline is open source (`claude_mcp_servers/` + `state/rl_*`). The server deletes events after 30 days.
 
-**Never collected, even with telemetry on:**
-- Raw text of your KG nodes, code, files, or queries
-- File paths, project names, repo identifiers
+**Never sent, even with telemetry on:**
+- Raw text of your queries, of Claude's answers, or of your KG nodes' bodies, code or files
+- Anything from a code search (`query_code_structure`, `search_code_graph`, the code-graph hooks) — its symbol names and file paths stay on your computer
 - API keys, secrets, environment variables
-- Personal info, IP, hostname, machine identifiers
+- Your licence key, account or e-mail
 
-Embeddings are aggregated, irreversible representations — we can't reconstruct the source text from the vectors we receive.
+Embeddings are derived from your text and are not anonymous by construction: approximate reconstruction of content from an embedding is possible in principle. Treat the upload as content-reduced, not content-free. Full details: [docs/TELEMETRY.md](docs/TELEMETRY.md).
 
-**Toggle off anytime**: Settings → Telemetry → Disable, or `VCT_TELEMETRY=0` in `.env`. Disabling stops collection immediately; previously-collected data isn't deleted retroactively unless you email `team@vibecodedtools.com`.
+**Toggle off anytime**: turn off the launcher's upload toggle or its Telemetry switch (Preferences → Privacy). Either stops uploads from the next Claude reply on. Turning the upload toggle off discards everything it queued at once, unsent, and turning it on again never sends anything queued before; data queued while the Telemetry switch is off stays on your computer, unsent (the Telemetry page's Clear queue deletes it). An explicit off wins anywhere: `VCT_TELEMETRY=false` (or `VIBECODED_TELEMETRY=false`) in your shell turns telemetry off even when the switch is on, and the launcher then says "Telemetry is turned off by your shell environment". Data already uploaded isn't deleted retroactively unless you email `team@vibecodedtools.com`.
 
 Telemetry is separate from the model traffic: the prompts you send (and any note or code excerpts injected into them) reach whichever model vendor answers them. See the [Privacy notice](docs/PRIVACY-NOTICE.md) for which vendors receive prompts and what stays local.
 

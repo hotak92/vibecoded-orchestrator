@@ -138,9 +138,18 @@ a GUI binary: started from a console it inherits it and asks there; started
 with no console at all (a shortcut, `start /b`) and without `--yes` it opens
 a console window to ask in, so the question is never invisible.
 
+`telemetry status|on|off` read and turn the telemetry master switch — the
+`VCT_TELEMETRY` line of the orchestrator's `.env`, the same switch as the
+launcher's Preferences → Privacy toggle and the one the upload hook reads.
+`status` prints `{on, source, env_file}`; `on` / `off` print that plus
+`action` (`set`, or `unchanged` when it already read so). Off stops uploads
+from the next Claude reply on; queued events stay on this computer, unsent.
+On uploads only the kinds of data also allowed in the launcher.
+
 `telemetry pending` is the one command that does not talk to the hub: it
-reads `~/.vibecoded/telemetry_pending.jsonl` (where opted-in telemetry waits
-while no upload endpoint is deployed — see `docs/TELEMETRY.md`) and prints
+reads `~/.vibecoded/telemetry_pending.jsonl` (where the uploader parks a batch
+when the telemetry endpoint answers 404, e.g. a mistyped
+`VIBECODED_TELEMETRY_URL` — see `docs/TELEMETRY.md`) and prints
 `{path, exists, count, unparsed_lines, events}`, so it works with the
 launcher closed.
 

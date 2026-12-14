@@ -35,6 +35,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (for every service). The automatic restart and heal of the local model server never restart a
   container that still runs the `ollama/ollama` image.
 
+- **Consented telemetry is now actually uploaded.** If you opted in, the retrieval data you agreed
+  to share is sent to VCO's telemetry server in the background after each Claude reply; until now it
+  was only collected on your machine and never sent. What is sent, per knowledge-graph search: the
+  query embedding, the titles, embeddings and scores of the entries found, the query length, the
+  project name and session / task ids; per answer: the cited titles, the answer-chunk embeddings and
+  an unsalted hash of each answer chunk — plus, on every event, a keyed hash of a hardware identifier
+  (salted per install, so it cannot be traced back to the hardware or matched with a licence
+  activation) and your OS, Python and VCO versions. Query and answer text are never sent, and
+  nothing from a code search is ever sent (its symbol names and file paths stay on your computer).
+  Two switches must both be on: telemetry for the install (`VCT_TELEMETRY=true` in the
+  orchestrator's `.env`, which the installer asks about, default off) and the launcher's "Upload
+  retrieval data" toggle. With either off nothing is sent. Turning the toggle off discards its
+  queued data at once, unsent, and turning it on again never sends data queued before; a consent granted before this
+  release counts from the start, and rows queued before this release are never sent (they
+  lack what the server requires). The chat never waits for the upload; if it fails, the data waits for the next reply,
+  and an event the server refuses is removed (with a warning in the upload log) instead of holding
+  up the rest. Details: `docs/TELEMETRY.md`.
+- **The telemetry master switch is in the launcher.** Preferences → Privacy (and Local data
+  collection) now has a **Telemetry (master switch)** toggle beside the upload toggle; when the upload
+  is allowed but telemetry is off, a notice says nothing is uploaded and its **Turn telemetry on**
+  button turns it on. The Telemetry page shows the real state ("Telemetry is off — nothing is
+  uploaded") with the same action. Before, turning telemetry on after declining it at install meant
+  editing the orchestrator's `.env` by hand, and the Telemetry page's "disabled by env var" banner
+  read a variable the launcher never has. `vct-cli telemetry on|off|status` now drive this same
+  switch; they used to read and write a `telemetry.json` that nothing else read. The toggles and the
+  command change only the `VCT_TELEMETRY` line of the `.env` the installer wrote, leaving every other
+  line as it was. Turning telemetry off stops uploads from the next Claude reply on; events
+  already queued stay on your computer, unsent. An explicit off anywhere wins: `VCT_TELEMETRY=false`
+  (or `VIBECODED_TELEMETRY=false`) exported in the shell that starts Claude Code turns telemetry off
+  even when the switch is on, and the launcher then says "Telemetry is turned off by your shell
+  environment".
 - **Local model files are placed by their sha256.** A new command,
   `python -m vco_lib.local_model_server.provision`, puts the files of the local model server into a
   directory and checks each one against the digest its table row pins. A file that is already there

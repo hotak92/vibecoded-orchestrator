@@ -326,12 +326,13 @@ LAUNCHER_INFRA_ENV_KEYS: frozenset[str] = frozenset({"VCT_VOLUMES_PATH"})
 
 def set_infrastructure_env_key(infra_dir: Path, key: str, value: str) -> str:
     """Set ``key=value`` in ``<infra_dir>/.env``: the first line assigning
-    ``key`` (THE line grammar, :func:`vco_lib.envfile.parse_env_line` — so
-    ``export KEY=`` counts, and keeps its ``export``) is replaced in place,
-    else the line is appended. Every other byte is kept: each line keeps its
-    own ending (a CRLF file stays CRLF — review R6 F52), a file with no
-    trailing newline still has none, and an existing file keeps its mode
-    (:func:`vco_lib.atomic.atomic_rewrite_text`). A new file is ``KEY=V\\n``.
+    ``key`` is replaced in place, else the line is appended — the one
+    line-setter, :func:`vco_lib.envfile.set_assignment` (``export KEY=``
+    counts and keeps its ``export``). Every other byte is kept: each line
+    keeps its own ending (a CRLF file stays CRLF — review R6 F52), a file
+    with no trailing newline still has none, and an existing file keeps its
+    mode (:func:`vco_lib.atomic.atomic_rewrite_text`). A new file is
+    ``KEY=V\\n``.
     Returns ``"set"`` / ``"unchanged"``. The launcher's volumes page used to
     do this with its own Rust read-modify-write — a second writer of this
     file the single-writer lint could not see until it learned the shape.
@@ -340,7 +341,7 @@ def set_infrastructure_env_key(infra_dir: Path, key: str, value: str) -> str:
     or a value with a line break, ``OSError`` on a failed write.
     """
     from vco_lib.atomic import atomic_rewrite_text
-    from vco_lib.envfile import parse_env_line
+    from vco_lib.envfile import set_assignment
 
     if key not in LAUNCHER_INFRA_ENV_KEYS:
         raise ValueError(f"{key} is not a launcher-owned infrastructure/.env key")
@@ -351,25 +352,7 @@ def set_infrastructure_env_key(infra_dir: Path, key: str, value: str) -> str:
     if infra_env.is_file():
         with infra_env.open(encoding="utf-8", newline="") as handle:
             prior = handle.read()
-    lines = prior.splitlines(keepends=True)
-    for i, line in enumerate(lines):
-        pair = parse_env_line(line)
-        if pair is not None and pair[0] == key:
-            body = line.rstrip("\r\n")
-            ending = line[len(body):]
-            indent = body[: len(body) - len(body.lstrip())]
-            export = "export " if body.lstrip().startswith("export ") else ""
-            lines[i] = f"{indent}{export}{key}={value}{ending}"
-            break
-    else:
-        eol = "\r\n" if "\r\n" in prior else "\n"
-        if not prior:
-            lines.append(f"{key}={value}\n")
-        elif prior.endswith("\n"):
-            lines.append(f"{key}={value}{eol}")
-        else:
-            lines.append(f"{eol}{key}={value}")
-    text = "".join(lines)
+    text = set_assignment(prior, key, value)
     if text == prior:
         return "unchanged"
     infra_dir.mkdir(parents=True, exist_ok=True)

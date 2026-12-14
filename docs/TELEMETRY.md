@@ -1,43 +1,125 @@
 # Telemetry
 
-Telemetry is **opt-in, off by default, and never sends data without an
-explicit `VCT_TELEMETRY=true` environment variable** (`VIBECODED_TELEMETRY`
-is accepted as a back-compat alias; the canonical key wins when both are
-set).
+Telemetry is **opt-in and off by default. Nothing is sent unless both
+switches below are on.**
 
-## Endpoint configuration
+## The two switches (both required)
 
-The upload endpoint is configured via `VIBECODED_TELEMETRY_URL`. When unset, opted-in events are written to `~/.vibecoded/telemetry_pending.jsonl` instead of POSTed. Users who turn telemetry on can inspect exactly what the orchestrator would have shipped — every line is one JSON event in the same shape as the upload body.
+| Switch | Where it lives | Who sets it | Checked |
+|--------|----------------|-------------|---------|
+| `VCT_TELEMETRY` (the **Telemetry** master switch) | the `VCT_TELEMETRY` line of the orchestrator's `.env`; an explicit off in the process environment (`VCT_TELEMETRY` or its alias `VIBECODED_TELEMETRY`) also turns it off | `install.py` asks once ("Enable telemetry uploads? [y/N]", default No; `--telemetry on/off`); afterwards the launcher's **Telemetry (master switch)** toggle (Preferences → Privacy, and Local data collection; the Telemetry page) or `vct-cli telemetry on/off` | before any upload: by the Stop hook in shell, before Python starts, and again by the uploader (`uploader._disabled`) |
+| Per-category consent | `~/.vibecoded/config.json` (`rl_data` for retrieval training data) | the launcher's **Upload retrieval data…** toggle (Preferences → Privacy, and Local data collection; the Telemetry page's Consent rows) | when an event is created (only events of a consented category are ever queued), and again before upload |
 
-To point the uploader at a deployed endpoint:
+The master switch has one resolver and one writer, `vco_lib/telemetry_switch.py`
+(the launcher and `vct-cli` both run it; nothing needs a hand edit of the
+`.env`). Its rule has three sources — `VCT_TELEMETRY` in the process
+environment, the back-compat alias `VIBECODED_TELEMETRY`, and the LAST
+`VCT_TELEMETRY=` line of the orchestrator's `.env` (an `export ` prefix and one
+pair of quotes are allowed). Each says **on** (`true` / `1` / `yes` / `on`, any
+case), **nothing** (absent, empty or blank) or **off** (anything else). An
+explicit off anywhere wins: telemetry is on only when at least one source says
+on and none says off. The writer changes only that one line (or appends it)
+and keeps every other byte of the file.
+
+The launcher cannot see the environment of the shell that starts Claude Code.
+When the Stop hook finds `VCT_TELEMETRY` (or the alias) turning telemetry off
+there while the `.env` turns it on, it records that in
+`~/.vibecoded/telemetry_upload.status` (one line, `environment_off <variable>`;
+no interpreter is started for it), and the Telemetry page and Preferences say
+"Telemetry is turned off by your shell environment". The hook removes the file
+in every other case, and an upload run removes it too.
+
+The two are kept as defence in depth: the category consent decides what is
+recorded for upload, the master switch decides whether anything leaves the
+machine at all. Turning either off stops uploads. Events already queued stay
+in `~/.vibecoded/telemetry.db` and are not sent while `VCT_TELEMETRY` is off.
+Turning a category off deletes its queued events at once, unsent. Each grant
+of a category records its time (`granted_at_by_category` in `config.json`),
+and the uploader never sends an event queued before its category's current
+grant: turning a category off and on again — or a backlog queued while the
+master switch was off, before a re-grant — sends nothing from before.
+**Installs upgraded from before v0.2.111**: a category granted without a recorded
+time counts as granted from the start, and events queued after the update are
+sent from the first upload. Rows queued before v0.2.111 are removed unsent: they
+lack the envelope the server requires. Only events of an opt-in category are
+ever uploaded: an event with no category (`session_start`) is removed with a
+warning, whatever `VCT_TELEMETRY` says.
+
+## When and how it is sent
+
+After each Claude reply, the Stop hook `session-stop-telemetry-upload`
+(`.sh` / `.ps1`) checks `VCT_TELEMETRY` without starting any Python. When it
+is on and something is pending (the queue touches
+`~/.vibecoded/telemetry.pending` on every enqueue; the upload removes it once
+the queue is empty), it starts `python -m VCThelpers.telemetry` in the
+background, holding none of the hook's input or output (the chat never waits
+for it). That run posts the queued events in batches (at most 100 events and
+4 MiB per request) to VCO's telemetry endpoint,
+`https://ovpdtijpdchzlxbojhsg.supabase.co/functions/v1/telemetry`, retries a
+failed request up to three times, starts no new batch after 60 seconds, and
+never runs twice at once. What did not go out stays queued for the next
+reply. Its log is `.claude/logs/telemetry_upload.log` in the project.
+
+A batch counts as sent only when the server's reply confirms every event in
+it (`accepted + rejected` equals the batch size); any other 2xx — a captive
+portal's page, a redirect — is logged as a warning and the events stay
+queued. Events the server receives but refuses (an unknown event type) are
+reported in the log as a warning with the counts; they are not retried.
+Nothing blocks the queue: an event too large for any request, one that is not
+valid JSON (NaN), or one the server refuses on its own (413, a 400, or a row
+its database refuses) is removed from the queue with a warning in that log —
+a refused batch is halved until that event is found, and a run that removes
+one on a 400 stops there, so a server fault costs at most one event per reply.
+The server keeps events for 30 days, then deletes them.
+
+Known limits: a computer suspended mid-upload for more than ten minutes lets a
+second run start, and both may send the same events; and events carry no id
+the server could deduplicate on, so a batch whose success reply arrives but
+cannot be recorded locally is sent again.
+
+To send to a different endpoint (for example a self-hosted copy of
+`launcher/supabase/functions/telemetry`):
 
 ```bash
 export VIBECODED_TELEMETRY_URL=https://my-staging.example/telemetry
 ```
 
-When `VIBECODED_TELEMETRY_URL` is set to anything other than the default,
-the uploader posts to it normally — no diversion through the pending file.
+If the endpoint answers 404 (a wrong URL), the batch is written to
+`~/.vibecoded/telemetry_pending.jsonl` instead of being retried forever.
 
-## What's collected (when opted-in)
+## What is sent
 
-Canonical schema lives in `VCThelpers/telemetry/collector.py`. Events are
-categorised:
+Today one producer queues events: the RL retrieval writer
+(`claude_mcp_servers/rl_client/telemetry_writer.py`), and only with `rl_data`
+consent. It queues two event types — `rl_retrieval` and `rl_citations`; their
+contents are described in [RL retrieval telemetry](#rl-retrieval-telemetry--what-is-collected-and-what-it-means)
+below. (`VCThelpers/telemetry/collector.py` also defines session, routing,
+tool-usage and hardware events, each behind its own consent category; no
+part of VCO records them today.)
 
-| Category | Examples | Why |
-|----------|----------|-----|
-| Install events | install start/finish, errors | Diagnose first-run failures |
-| Hardware profile | OS, CPU class, GPU presence | Right-size default models |
-| Embedding mode | gpu / cpu / openai / low_resource | Track which configs are popular |
-| Hook firings | counts only — never bodies | Detect broken hooks across users |
+Every event carries the same envelope, attached when it is queued:
 
-The collector does NOT collect source code, file paths inside user
-projects, prompt content, KG node bodies, command outputs, or any
-user-identifying information beyond an installer-generated UUID hash.
+- `machine_hash` — a keyed hash of a hardware identifier:
+  `HMAC-SHA256(salt, network hardware address)`, where the salt is 32 random
+  bytes generated once per install and kept in `~/.vibecoded/config.json`
+  (`machine_hash_salt`, never uploaded). It is stable for this install, the
+  address cannot be recovered from it by trying candidate addresses (as it
+  could from the bare SHA-256 used before v0.2.111), and it cannot be matched
+  with the machine id the licence check sends;
+- `orchestrator_version`, `os_name`, `os_version`, `python_version`;
+- `timestamp` / `created_at` — when the event happened and was queued.
 
-## Inspecting pending events
+No account, licence key, e-mail, query text, answer text or file content is
+in an event, and nothing from a code search (`query_code_structure`,
+`search_code_graph`, the code-graph hooks and CLI) is ever queued for upload —
+their symbol names and file paths stay on your computer. Knowledge-graph entry
+titles ARE sent, as you wrote them. Like any web request, the upload reaches
+the server from your IP address; the telemetry table does not store it.
+
+## Inspecting what is queued or parked
 
 ```bash
-# Default location:
+# Events parked after a 404:
 cat ~/.vibecoded/telemetry_pending.jsonl | jq .
 
 # Or via the launcher CLI (built from launcher/tools/vct-cli/); works with
@@ -45,35 +127,33 @@ cat ~/.vibecoded/telemetry_pending.jsonl | jq .
 vct-cli telemetry pending
 ```
 
-`vct-cli telemetry status` shows the launcher's telemetry consent, not the
-pending events.
+`vct-cli telemetry status` shows the master switch (`{on, source, env_file}`),
+not the pending events. The queue itself is the SQLite file
+`~/.vibecoded/telemetry.db`.
 
-Each line is one event. Safe to delete or hand-edit at any time.
+Each line of the pending file is one event. Safe to delete or hand-edit at
+any time.
 
 ## Disabling telemetry
 
-The `.env` written by `install.py` defaults to `VCT_TELEMETRY=false`
-(the canonical key; `VIBECODED_TELEMETRY` is read as a back-compat
-alias). To turn it back off after opting in:
-
-```bash
-echo "VCT_TELEMETRY=false" >> .env
-```
-
-Or simply unset the variable. Both the collector and uploader fail-closed
-on anything other than `"true" / "1" / "yes" / "on"`.
-
-## When the endpoint goes live
-
-Self-host: deploy your own Supabase / equivalent edge function with a compatible request shape, set `VIBECODED_TELEMETRY_URL` to its URL, and the uploader will POST events there instead of writing to the pending file.
-
-Until then telemetry stays local, on disk, and visible.
+The `.env` written by `install.py` defaults to `VCT_TELEMETRY=false`.
+To turn telemetry off after opting in, turn off **Telemetry (master switch)**
+in the launcher (Preferences → Privacy, or the Telemetry page) or run
+`vct-cli telemetry off`; either rewrites the `VCT_TELEMETRY` line of the
+orchestrator's `.env`, and nothing is uploaded from the next Claude reply on.
+Events already queued stay in `~/.vibecoded/telemetry.db`, unsent (the
+Telemetry page's **Clear queue** deletes them). Turning off the upload toggle
+also stops uploads, and deletes its queued events at once, unsent.
+`VCT_TELEMETRY=false` (or `VIBECODED_TELEMETRY=false`) exported in your shell
+turns telemetry off for the Claude Code sessions it starts, whatever the
+`.env` says. Both the hook and the uploader fail closed: any value other than
+`"true" / "1" / "yes" / "on"` is an explicit off.
 
 ## RL retrieval telemetry — what is collected and what it means
 
-The RL retrieval reranker (`claude_mcp_servers/rl_reranker`, part of the orchestrator since v0.2.106) keeps a **separate** telemetry path from the install/hardware collector above. This section documents its current-state data posture. Read it before enabling any upload endpoint — no Supabase-side upload path for this data is live.
+The RL retrieval reranker (`claude_mcp_servers/rl_reranker`, part of the orchestrator since v0.2.106) records retrieval events locally (below) and, with upload consent, also queues them for the upload described above. This section documents its data posture.
 
-**What is uploaded on consent.** When RL online training is enabled, an upload carries the **query embedding** (`query_emb`) plus a per-retrieved-node **embedding vector** (`emb`). The raw query **text is stripped** — it is not uploaded. What ships are the numeric vectors and the retrieval outcome labels used to train the reranker.
+**What is uploaded on consent.** With `rl_data` consent and `VCT_TELEMETRY` on (see [the two switches](#the-two-switches-both-required)), each knowledge-graph search queues an `rl_retrieval` event and each scored answer an `rl_citations` event; a code search and its citations are never queued (`telemetry_writer._is_code_task` — by task type and source collection). A retrieval event carries the **query embedding** (`query_emb`), the query's length, and per returned knowledge-graph entry: its **title**, its node and linked-context type names, its **embedding vector** (`emb`) and those of its linked context (`linked_embs`), and its scores and rank; of the event's diagnostics only the allow-listed numbers and flags (`telemetry_writer.UPLOAD_EXTRAS`) — never a string the user wrote. A citation event carries, per title, whether the answer cited it and its cosine similarity to the answer, plus the answer-chunk embeddings and an unsalted hash of each chunk (a hash someone holding a guessed chunk text could confirm) and the reason the monitor fired. Both carry the project's name, the session and task ids, the task type, and which embedding model produced the vectors. The raw query **text and the answer text are not uploaded**. What ships are the numeric vectors, the titles and the outcome labels used to train the reranker, plus the envelope above.
 
 **Why "no text" is not the same as "no content".** Embeddings are mathematically derived from your text; approximate reconstruction of content is possible in principle (embedding inversion). So this doc does not claim the upload is content-free. It is content-*reduced* — the exact wording, code, and node bodies never leave the machine — but a vector is a lossy projection of the text it came from, not a random token.
 
@@ -86,7 +166,7 @@ The RL retrieval reranker (`claude_mcp_servers/rl_reranker`, part of the orchest
 - **Global** — launcher **Preferences** (global RL prefs). Applies to every project unless a project overrides it.
 - **Per-project** — the project's settings. Overrides the global default for that one project.
 
-The **local-logging opt-out also skips the embedding COMPUTE**, not just the write — when local logging is off, the embedding is never computed in the first place, so there is no vector on disk and no CPU/GPU spent producing one. Turning training off (while leaving local logging on) keeps the local corpus for your own inspection but uploads nothing.
+The **local-logging opt-out also skips the embedding COMPUTE**, not just the write — when local logging is off, the embedding is never computed in the first place, so there is no vector on disk and no CPU/GPU spent producing one. Turning online training off (while leaving local logging on) keeps the local corpus for your own inspection. Neither of these controls uploads: those are governed by the two switches at the top of this page.
 
 Local logging is **opt-out**, gated by `RL_LOCAL_LOGGING_DISABLED` (per-project) and `RL_LOCAL_LOGGING_DISABLED_GLOBAL` (machine-wide) — either truthy disables collection for the scope.
 

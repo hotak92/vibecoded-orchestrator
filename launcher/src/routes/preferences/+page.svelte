@@ -105,7 +105,9 @@
     ModelChoice,
     DefaultEmbeddingModels,
   } from '$lib/types/embedding-catalog';
-  import type { TelemetryStatus, ConsentFlags } from '$lib/types/project-state';
+  import type { TelemetryStatus, ConsentFlags, TelemetryMaster } from '$lib/types/project-state';
+  import TelemetryMasterSwitch from '$lib/preferences/TelemetryMasterSwitch.svelte';
+  import { RL_UPLOAD_CONTENTS } from '$lib/telemetry-master';
 
   // ── Window behaviour (v0.2.91 WP-F2, user decisions #2 / #3) ────────
   //
@@ -990,7 +992,9 @@
   //      RL_LOCAL_LOGGING_DISABLED=true to <project>/.claude/env when
   //      OFF. Default ON (telemetry-on-by-default for free tier).
   //   2. "Upload anonymized data" toggle → telemetry_set_consent
-  //      flips ConsentFlags.rl_data.
+  //      flips ConsentFlags.rl_data. Beside it (v0.2.111) the telemetry
+  //      master switch (TelemetryMasterSwitch → telemetry_set_master), which
+  //      must also be on for anything to be uploaded.
   //   3. "Clear local cache" button → telemetry_clear_rl_local_cache.
   // All three carry mouseover tooltips explaining the data flow.
   // (RL_LOCAL_OFF_KEY is imported from `$lib/preferences/loaders` — one home
@@ -1019,6 +1023,13 @@
   let rlUploadConsent = $state(false);
   let rlUploadSaving = $state(false);
   let rlConsentFlags = $state<ConsentFlags | null>(null);
+  // v0.2.111: the telemetry master switch (VCT_TELEMETRY in the orchestrator's
+  // .env), loaded with the consent; both surfaces bind it, so they agree.
+  let telemetryMaster = $state<TelemetryMaster | null>(null);
+  let telemetryMasterError = $state<string | null>(null);
+  // The shell variable that turns telemetry off although the .env turns it
+  // on (the upload hook's status; the launcher cannot see a shell's env).
+  let telemetryEnvironmentOff = $state<string | null>(null);
   // Clear-cache button state.
   let rlCacheClearing = $state(false);
 
@@ -1043,6 +1054,9 @@
       if (status) {
         rlConsentFlags = status.consent;
         rlUploadConsent = !!status.consent.rl_data;
+        telemetryMaster = status.master;
+        telemetryMasterError = status.master_error;
+        telemetryEnvironmentOff = status.environment_off;
       }
     } catch (e) {
       console.debug('loadRlUploadConsent failed', e);
@@ -1193,9 +1207,11 @@
       rlConsentFlags = updated;
       rlUploadConsent = !!updated.rl_data;
       toast.success(
-        next
-          ? 'Upload consent granted — anonymized retrieval data will be uploaded'
-          : 'Upload consent withdrawn — uploads stopped, local data unchanged',
+        !next
+          ? 'Upload consent withdrawn — uploads stopped, queued uploads discarded, local data unchanged'
+          : telemetryMaster?.on
+            ? 'Upload consent granted — retrieval data is uploaded after each Claude reply'
+            : 'Upload consent granted — nothing is uploaded until Telemetry (the master switch) is on',
       );
     } catch (e) {
       toast.error(e);
@@ -2914,20 +2930,21 @@
         <h2 class="pr-section-title" id="pr-privacy-title">Privacy</h2>
         <p class="pr-plain">What VCO may send off this computer, and which version is installed.</p>
 
+        <TelemetryMasterSwitch bind:master={telemetryMaster} masterError={telemetryMasterError} environmentOff={telemetryEnvironmentOff} uploadOn={rlUploadConsent}>
         <div class="pr-rl-row">
           <label class="pr-rl-toggle"
-                 title="When ON, locally-collected events are also published (anonymized) to the central training queue and uploaded under the upload-consent telemetry flag (consent.rl_data). When OFF (default), nothing leaves your machine.">
+                 title="When ON (consent.rl_data), each knowledge-graph search's retrieval event and each answer's citation event are queued in ~/.vibecoded/telemetry.db and uploaded to VCO's telemetry server after each Claude reply — only while the Telemetry master switch above is also on. Code searches are never queued. When OFF (default), nothing is queued and everything still queued is discarded at once, not sent; turning it ON again never sends events queued before.">
             <input type="checkbox" data-testid="privacy-telemetry-consent" checked={rlUploadConsent}
               disabled={rlUploadSaving}
               onchange={() => void toggleRlUploadConsent()} />
-            <strong>Upload anonymized retrieval data to improve the global model</strong>
+            <strong>Upload retrieval data to improve the global model</strong>
             <small>
-              OFF (default): no upload. ON: events also publish to
-              <code>~/.vibecoded/telemetry.db</code> and ship to the hub under
-              <code>consent.rl_data</code>. Query text is omitted from the upload payload.
+              OFF (default): no upload. ON, while Telemetry (above) is also on:
+              {RL_UPLOAD_CONTENTS}
             </small>
           </label>
         </div>
+        </TelemetryMasterSwitch>
 
         <div class="pr-about-card">
           <div class="pr-about-row">
@@ -3698,20 +3715,21 @@
             </label>
           </div>
 
+          <TelemetryMasterSwitch bind:master={telemetryMaster} masterError={telemetryMasterError} environmentOff={telemetryEnvironmentOff} uploadOn={rlUploadConsent}>
           <div class="pr-rl-row">
             <label class="pr-rl-toggle"
-                   title="When ON, locally-collected events are also published (anonymized) to the central training queue and uploaded under the upload-consent telemetry flag (consent.rl_data). When OFF (default), nothing leaves your machine.">
+                   title="When ON (consent.rl_data), each knowledge-graph search's retrieval event and each answer's citation event are queued in ~/.vibecoded/telemetry.db and uploaded to VCO's telemetry server after each Claude reply — only while the Telemetry master switch above is also on. Code searches are never queued. When OFF (default), nothing is queued and everything still queued is discarded at once, not sent; turning it ON again never sends events queued before.">
               <input type="checkbox" checked={rlUploadConsent}
                 disabled={rlUploadSaving}
                 onchange={() => void toggleRlUploadConsent()} />
-              <strong>Upload anonymized retrieval data to improve the global model</strong>
+              <strong>Upload retrieval data to improve the global model</strong>
               <small>
-                OFF (default): no upload. ON: events also publish to
-                <code>~/.vibecoded/telemetry.db</code> and ship to the hub under
-                <code>consent.rl_data</code>. Query text is omitted from the upload payload.
+                OFF (default): no upload. ON, while Telemetry (above) is also on:
+                {RL_UPLOAD_CONTENTS}
               </small>
             </label>
           </div>
+          </TelemetryMasterSwitch>
 
           <div class="pr-rl-row">
             <button

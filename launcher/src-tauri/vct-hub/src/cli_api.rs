@@ -40,8 +40,10 @@
 //!                                       through vco_lib.hooks_settings, so the
 //!                                       owning project must be known; see
 //!                                       `crate::hooks_enforcement`)
-//!   GET    /cli/telemetry             — telemetry status
-//!   POST   /cli/telemetry/consent     — set consent on/off
+//!   GET    /cli/telemetry             — the telemetry master switch (VCT_TELEMETRY
+//!                                       in the orchestrator's .env) on/off
+//!   POST   /cli/telemetry/consent     — turn the master switch on/off
+//!                                       (vco_lib.telemetry_switch, its one writer)
 //!   GET    /cli/kg/collections        — auto-detected orchestrator KG collections
 //!   POST   /cli/kg/search             — semantic search across one or more KG collections
 //!   GET    /cli/codegraph/collections — canonical code-graph collection set
@@ -1068,45 +1070,131 @@ async fn set_hook_enabled(
 
 // ─── Telemetry ──────────────────────────────────────────────────────────
 
+// `vct-cli telemetry status|on|off` is the telemetry MASTER switch (v0.2.111):
+// the `VCT_TELEMETRY` line of the orchestrator's `.env`, the line the Stop
+// hook `session-stop-telemetry-upload` reads. Read and written only through
+// its one home, `python -m vco_lib.telemetry_switch` — the same verb the
+// launcher's Preferences / Telemetry page runs
+// (`services::vco_lib_bridge::telemetry_master`), so the two cannot disagree.
+
+/// Wall-clock cap for one `vco_lib.telemetry_switch` verb: an interpreter
+/// start, one small file read or rewrite (see the launcher's
+/// `VCO_LIB_SHORT_VERB_TIMEOUT` for why a cold start may take long).
+const TELEMETRY_SWITCH_TIMEOUT_SECS: u64 = 120;
+
+/// Run `python -m vco_lib.telemetry_switch <args> --root <root>` from `cwd`
+/// (where `vco_lib` imports: the orchestrator root) and return its JSON
+/// reply. The child does not inherit `VCT_TELEMETRY` / `VIBECODED_TELEMETRY`:
+/// what is reported is the `.env` switch, as in the launcher, never the hub
+/// daemon's own environment.
+async fn run_telemetry_switch(
+    python: &std::path::Path,
+    cwd: &std::path::Path,
+    root: &std::path::Path,
+    args: &[&str],
+) -> Result<serde_json::Value, String> {
+    use vct_launcher_core::process::CommandExt as _;
+    let mut cmd = tokio::process::Command::new(python).silent();
+    cmd.arg("-m").arg("vco_lib.telemetry_switch").args(args).arg("--root").arg(root);
+    cmd.env_remove("VCT_TELEMETRY").env_remove("VIBECODED_TELEMETRY");
+    cmd.current_dir(cwd);
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let out = match tokio::time::timeout(
+        std::time::Duration::from_secs(TELEMETRY_SWITCH_TIMEOUT_SECS),
+        cmd.output(),
+    )
+    .await
+    {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => return Err(format!("cannot run the telemetry switch ({}): {}", python.display(), e)),
+        Err(_) => {
+            return Err(format!(
+                "the telemetry switch did not finish within {TELEMETRY_SWITCH_TIMEOUT_SECS} s"
+            ))
+        }
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let reply: serde_json::Value = serde_json::from_str(stdout.trim()).map_err(|e| {
+        format!(
+            "the telemetry switch produced unreadable output ({}). stdout: {} stderr: {}",
+            e,
+            stdout.trim(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )
+    })?;
+    if reply.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Ok(reply);
+    }
+    Err(format!(
+        "{} ({})",
+        reply.get("message").and_then(serde_json::Value::as_str).unwrap_or("the telemetry switch refused"),
+        reply.get("error").and_then(serde_json::Value::as_str).unwrap_or("unknown")
+    ))
+}
+
+/// The orchestrator root and its Python, or why the switch cannot be reached.
+fn telemetry_switch_home() -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let root = vct_launcher_core::orchestrator_manifest::orchestrator_install_root().ok_or_else(|| {
+        "cannot locate the orchestrator clone (vct-module.json) from the running hub binary — \
+         the telemetry switch is the VCT_TELEMETRY line of its .env"
+            .to_string()
+    })?;
+    let python = vct_launcher_core::python_resolve::resolve_python_for_vco_lib()
+        .ok_or_else(|| "no Python interpreter found for vco_lib — the telemetry switch cannot run".to_string())?;
+    Ok((root, python))
+}
+
+/// `{"on", "source", "env_file"}` of the master switch, as the Stop hook
+/// reads it from the orchestrator's `.env`.
 async fn telemetry_status(_state: State<LauncherDbHandle>) -> impl IntoResponse {
-    // Read consent from <VCT_STATE_DIR>/telemetry.json — cheap, no DB call.
-    // Path resolves through Bug 14's vct_root_dir() so dev/prod don't share
-    // a single consent file.
-    let path = vct_launcher_core::paths::vct_root_dir().join("telemetry.json");
-    let consent = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| v.get("consent").and_then(|c| c.as_bool()))
-        .unwrap_or(false);
-    Json(serde_json::json!({ "consent": consent })).into_response()
+    let reply = match telemetry_switch_home() {
+        Ok((root, python)) => run_telemetry_switch(&python, &root, &root, &["status"]).await,
+        Err(e) => Err(e),
+    };
+    match reply {
+        Ok(v) => Json(serde_json::json!({
+            "on": v["on"],
+            "source": v["source"],
+            "env_file": v["env_file"],
+        }))
+        .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
 }
 
 #[derive(Deserialize)]
 struct TelemetryConsentReq {
+    /// `vct-cli telemetry on` / `off`: the master switch's new value.
     consent: bool,
 }
 
+/// Turn the master switch on / off through its one writer; answers
+/// `{"ok": true, "on", "source", "env_file", "action": "set"|"unchanged"}`.
 async fn set_telemetry_consent(
     State(h): State<LauncherDbHandle>,
     Json(req): Json<TelemetryConsentReq>,
 ) -> impl IntoResponse {
-    // Path resolves through Bug 14's vct_root_dir() — dev launcher writes
-    // to ~/.vct-dev/, prod writes to ~/.vct/.
-    let path = vct_launcher_core::paths::vct_root_dir().join("telemetry.json");
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).ok();
+    // Literal token arrays: tests/test_v0297_vco_lib_argv_contract.py parses
+    // each with the module's real parser.
+    let reply = match (telemetry_switch_home(), req.consent) {
+        (Ok((root, python)), true) => run_telemetry_switch(&python, &root, &root, &["set", "--on"]).await,
+        (Ok((root, python)), false) => run_telemetry_switch(&python, &root, &root, &["set", "--off"]).await,
+        (Err(e), _) => Err(e),
+    };
+    match reply {
+        Ok(v) => {
+            let _ = h.0.audit(
+                "telemetry_master_set",
+                None,
+                None,
+                &serde_json::json!({ "on": req.consent, "action": v["action"], "via": "cli" }),
+            );
+            Json(v).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
-    let body = serde_json::json!({ "consent": req.consent });
-    if let Err(e) = std::fs::write(&path, body.to_string()) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, format!("write telemetry.json: {}", e)).into_response();
-    }
-    let _ = h.0.audit(
-        "telemetry_consent",
-        None,
-        None,
-        &serde_json::json!({ "consent": req.consent, "via": "cli" }),
-    );
-    Json(serde_json::json!({ "ok": true, "consent": req.consent })).into_response()
 }
 
 // ─── KG / Code-Graph search (CLI proxy to Weaviate) ─────────────────────
@@ -1777,6 +1865,56 @@ fn is_valid_class_name(s: &str) -> bool {
         return false;
     }
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// v0.2.111: `vct-cli telemetry on|off|status` drive the real master switch (the
+/// `VCT_TELEMETRY` line of the orchestrator's `.env`) through its one Python
+/// home — before, they read and wrote a `telemetry.json` nothing else read.
+#[cfg(test)]
+mod cli_telemetry_tests {
+    use super::*;
+
+    fn checkout() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+    }
+
+    fn python() -> std::path::PathBuf {
+        vct_launcher_core::python_resolve::resolve_python_for_vco_lib()
+            .expect("a Python for vco_lib (the telemetry switch's home)")
+    }
+
+    #[tokio::test]
+    async fn on_sets_the_env_line_status_reads_it_and_a_second_on_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "OPENAI_API_KEY=sk-canary-not-real\nVCT_TELEMETRY=false\n").unwrap();
+
+        let v = run_telemetry_switch(&python(), &checkout(), dir.path(), &["status"]).await.unwrap();
+        assert_eq!((v["on"].as_bool(), v["source"].as_str()), (Some(false), Some("env_file")));
+
+        let v = run_telemetry_switch(&python(), &checkout(), dir.path(), &["set", "--on"]).await.unwrap();
+        assert_eq!((v["on"].as_bool(), v["action"].as_str()), (Some(true), Some("set")));
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "OPENAI_API_KEY=sk-canary-not-real\nVCT_TELEMETRY=true\n"
+        );
+        assert!(!v.to_string().contains("sk-canary"), "the reply never carries the file's content");
+
+        let v = run_telemetry_switch(&python(), &checkout(), dir.path(), &["set", "--on"]).await.unwrap();
+        assert_eq!(v["action"].as_str(), Some("unchanged"));
+        let v = run_telemetry_switch(&python(), &checkout(), dir.path(), &["set", "--off"]).await.unwrap();
+        assert_eq!((v["on"].as_bool(), v["action"].as_str()), (Some(false), Some("set")));
+    }
+
+    #[tokio::test]
+    async fn without_an_env_file_the_switch_refuses_and_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = run_telemetry_switch(&python(), &checkout(), dir.path(), &["set", "--on"])
+            .await
+            .unwrap_err();
+        assert!(err.contains("set_failed") && err.contains("installer"), "{err}");
+        assert!(!dir.path().join(".env").exists());
+    }
 }
 
 #[cfg(test)]

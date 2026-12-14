@@ -2,48 +2,69 @@
 // orchestrator clients and persist them to the `telemetry_events` table.
 //
 // Called by VCThelpers/telemetry/uploader.py::upload_pending() after each
-// Claude turn (via .claude/hooks/session-stop-telemetry-upload.sh).
+// Claude reply, when the user opted in: the Stop hook
+// .claude/hooks/session-stop-telemetry-upload.sh/.ps1 runs the one-shot
+// `python -m VCThelpers.telemetry` detached. Deployed in production; the
+// uploader's DEFAULT_URL points here.
 //
-// Phase 2B (2026-05-16): launcher already POSTs here; until this function
-// is deployed the uploader falls through to ~/.vibecoded/telemetry_pending.jsonl
-// (the local fallback). Once this function is live the uploader switches
-// to direct POST automatically — same DEFAULT_URL on the client side.
-//
-// Wire contract (matches VCThelpers/telemetry/uploader.py:211-220):
+// Wire contract (VCThelpers/telemetry/uploader.py::_wire_event):
 //
 //   POST /functions/v1/telemetry
 //   Content-Type: application/json
 //   User-Agent: vibecoded-telemetry/1.0
 //   { "events": [
 //       {
-//         "event_type": "rl_retrieval" | "session_start" | ...,
-//         "created_at": "<iso-8601>",
-//         // ↓ spread of TelemetryEvent envelope (collector.py:52-72)
+//         "event_type": "rl_retrieval" | "rl_citations" | ...,
+//         "created_at": "<iso-8601>",   // when the event was queued
+//         // ↓ TelemetryEvent envelope, attached at enqueue
+//         //   (VCThelpers/telemetry/collector.py::enqueue_event)
 //         "timestamp": "<iso-8601>",
-//         "machine_hash": "<sha256-hex>",
+//         "machine_hash": "<hex>",   // HMAC-SHA256(per-install salt, hardware address)
 //         "orchestrator_version": "...",
 //         "os_name": "Linux" | "Darwin" | "Windows",
 //         "os_version": "...",
 //         "python_version": "...",
-//         "user_id_sha256": "<sha256-hex or empty>",  // Phase 2C
 //         "payload": { ... event-specific }
 //       }, ...
 //     ] }
+//   `user_id_sha256` (Phase 2C) is accepted but no client sends it yet; the
+//   column defaults to "".
 //
 // Response (200):
-//   { "ok": true, "accepted": N }
+//   { "ok": true, "accepted": N, "rejected": M }
+//   Invalid events (see isValidEvent) are dropped and counted in `rejected`;
+//   the uploader logs a warning when M > 0. The uploader marks a batch sent
+//   only when N + M equals its size; any other 2xx keeps the batch queued.
 //
 // Response (400):
 //   { "ok": false, "error": "invalid_json_body" | "events_required" | ... }
+//   The uploader halves a refused batch until the refused event is found and
+//   removes it ("batch_too_large" is only halved).
+//
+// Response (413):
+//   { "ok": false, "error": "body_too_large", "limit_bytes": MAX_BODY_BYTES }
+//   The uploader packs batches under its own MAX_BATCH_BYTES (4 MiB), which
+//   must stay below MAX_BODY_BYTES (tests/test_telemetry_upload_e2e.py).
 //
 // Response (500):
 //   { "ok": false, "error": "service_misconfigured" | "db_insert_failed" }
+//   The uploader retries a 500, except db_insert_failed with a `pg_4xx`
+//   detail (the database refused the rows), which it halves like a 400.
 //
 // Anti-abuse posture:
-//   - verify_jwt = false (clients have no JWT; auth is opaque-key + machine binding)
+//   - verify_jwt = false (clients have no JWT). No per-client key either: any
+//     caller may POST; only the body is validated (allowlist, machine_hash,
+//     size and count caps below)
 //   - Body size cap: 5MB (reasonable for batches up to BATCH_SIZE=100 events)
-//   - No PII in payloads (collector enforces — query text, paths, tokens all
-//     scrubbed before enqueue)
+//   - What a payload may carry is decided by the client where it is built
+//     (docs/TELEMETRY.md lists it): never query or answer text, nothing from
+//     a code search, only allow-listed extras; knowledge-graph titles, the
+//     project name, session / task ids, embeddings, scores and unsalted
+//     answer-chunk hashes ARE in rl_* payloads. This function does not
+//     inspect payloads.
+//   - machine_hash is a keyed hash (HMAC-SHA256 with a per-install random
+//     salt the client never sends): stable per install, not reversible by
+//     enumerating hardware addresses, not joinable to licence activations
 //   - user_id_sha256 is opaque (cannot reverse without license-key DB)
 //   - Rate limiting deferred to Supabase platform defaults for now;
 //     production should add Hub-token rate-limiting per machine_hash.
@@ -54,7 +75,20 @@ const CORS_HEADERS = buildCorsHeaders({ methods: "POST, OPTIONS" });
 const jsonResponse = makeJsonResponse(CORS_HEADERS);
 
 const MAX_BODY_BYTES = 5 * 1024 * 1024; // 5MB
-const MAX_EVENTS_PER_BATCH = 200; // collector caps at 100; defense in depth
+const MAX_EVENTS_PER_BATCH = 200; // uploader BATCH_SIZE is 100; defense in depth
+
+// event_type allowlist — paranoia. Every type a client can queue must be
+// here or its events are dropped: the collector's collect_* helpers and the
+// RL writer (claude_mcp_servers/rl_client/telemetry_writer.py). Pinned by
+// tests/test_telemetry_upload_e2e.py, which reads this list.
+const KNOWN_EVENT_TYPES = new Set([
+  "session_start",
+  "rl_retrieval",
+  "rl_citations",
+  "qlearning_routing",
+  "instinct_event",
+  "hardware",
+]);
 
 interface IncomingEvent {
   event_type?: string;
@@ -67,8 +101,9 @@ interface IncomingEvent {
   python_version?: string;
   user_id_sha256?: string;
   payload?: Record<string, unknown>;
-  // The uploader spreads payload contents at the top level too, so we
-  // accept extra keys via index signature.
+  // The uploader sends exactly the fields above (uploader._wire_event); the
+  // index signature only tolerates an older or foreign client's extra keys,
+  // which are never stored.
   [k: string]: unknown;
 }
 
@@ -79,14 +114,6 @@ interface IncomingBatch {
 function isValidEvent(e: IncomingEvent): boolean {
   if (typeof e !== "object" || e === null) return false;
   if (typeof e.event_type !== "string" || e.event_type.length === 0) return false;
-  // event_type allowlist — paranoia. Add new types here as collectors land.
-  const KNOWN_EVENT_TYPES = new Set([
-    "session_start",
-    "rl_retrieval",
-    "qlearning_routing",
-    "instinct_event",
-    "hardware",
-  ]);
   if (!KNOWN_EVENT_TYPES.has(e.event_type)) return false;
   // Light shape checks — server-side schema enforcement happens at the
   // DB layer (column types). We just want to reject the obvious garbage

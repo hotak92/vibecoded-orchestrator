@@ -28,7 +28,9 @@ const status = (over: Partial<TelemetryStatus> = {}): TelemetryStatus => ({
   queue_size: 0,
   last_upload_at: null,
   last_upload_error: null,
-  disabled_via_env: false,
+  master: { on: true, source: 'env_file', env_file: '/opt/vco/.env' },
+  master_error: null,
+  environment_off: null,
   ...over,
 });
 
@@ -78,10 +80,22 @@ describe('telemetryStats', () => {
     expect(s[2].value).toBe(NONE);
     expect(s[3].value).toBe(NONE);
   });
-  it('env kill switch and upload error are surfaced', () => {
-    const s = telemetryStats(status({ disabled_via_env: true, last_upload_error: 'boom', last_upload_at: 1 }), []);
-    expect(s[0]).toMatchObject({ value: 'Off (env)', tone: 'warn' });
+  it('the master switch off and an upload error are surfaced', () => {
+    const s = telemetryStats(
+      status({
+        consent: consent({ rl_data: true }),
+        master: { on: false, source: 'env_file', env_file: '/opt/vco/.env' },
+        last_upload_error: 'boom',
+        last_upload_at: 1,
+      }),
+      [],
+    );
+    expect(s[0]).toMatchObject({ value: 'Off', label: 'Telemetry · nothing is uploaded', tone: 'warn' });
     expect(s[3]).toMatchObject({ label: 'Last send · failed', tone: 'error' });
+  });
+  it('a master switch that could not be read is unknown, not on', () => {
+    const s = telemetryStats(status({ master: null, master_error: 'no python' }), []);
+    expect(s[0]).toMatchObject({ value: NONE, label: 'Telemetry · state unknown', tone: 'warn' });
   });
   it('consentOnCount counts every true flag', () => {
     expect(consentOnCount(consent({ hardware: true, routing_data: true }))).toBe(3);

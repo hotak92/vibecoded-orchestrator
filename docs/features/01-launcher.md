@@ -483,13 +483,16 @@ Returns online team members + recent activity for the Coordination tab.
 
 ## Telemetry Dashboard (`commands/telemetry_cmd.rs`)
 
-Four Tauri commands back the `/telemetry` consent + dashboard view, mirroring the Python telemetry primitives in `VCThelpers/telemetry/`.
+Five Tauri commands back the `/telemetry` consent + dashboard view and the Preferences telemetry toggles, mirroring the Python telemetry primitives in `VCThelpers/telemetry/`.
 
 ### `telemetry_status()`
-Returns `{enabled, consent_categories, queue_size, pending_uploads, last_upload_at}` for the consent banner.
+Returns `{consent, queue_size, last_upload_at, last_upload_error, master, master_error, environment_off}`. `master` is the telemetry master switch `VCT_TELEMETRY` — `{on, source, env_file}`, read from the orchestrator's `.env` by `python -m vco_lib.telemetry_switch status`; `null` with `master_error` when it could not be read. `environment_off` is `VCT_TELEMETRY` / `VIBECODED_TELEMETRY` when the last Stop hook found that variable turning telemetry off in the user's shell while the `.env` turns it on (`~/.vibecoded/telemetry_upload.status`; an explicit off anywhere wins, and the launcher cannot see a shell's environment), else `null` — the Telemetry page and Preferences then say "Telemetry is turned off by your shell environment".
 
-### `telemetry_set_consent(categories)`
-Writes consent flags to `~/.vibecoded/config.json` and updates the local SQLite queue accordingly.
+### `telemetry_set_consent(flags)`
+Grants or withdraws the per-category consent flags through their one writer, `python -m VCThelpers.telemetry consent set` (`services::vco_lib_bridge::telemetry_consent`), which keeps every other key of `~/.vibecoded/config.json`. A grant records its time (the uploader never sends an event queued before it); a withdrawal discards that category's queued events before the command returns. Returns the consent as written; audits the change with the discarded counts.
+
+### `telemetry_set_master(on)`
+Turns the master switch on or off — the `VCT_TELEMETRY` line of the orchestrator's `.env`, through its one writer (`python -m vco_lib.telemetry_switch set`). Returns the switch as resolved afterwards. Audits the change (`telemetry_master_set`).
 
 ### `telemetry_recent_events(limit)`
 Returns the most recent N events from `~/.vibecoded/telemetry.db` for the audit-style table view.
@@ -623,8 +626,8 @@ Mirror of Tauri commands so the headless `vct-cli` can drive the launcher withou
 - `POST /api/v1/cli/license/deactivate` — clear license.
 - `GET /api/v1/cli/hooks/{project_id}` — list hooks for a project, one row per hook as the Hooks tab shows them: a hook registered under several matchers (the hub's session-start hook: `startup` and `resume|clear|compact`) is one row whose `unit_matchers` names the other registrations.
 - `PATCH /api/v1/cli/hooks/{hook_id}/enabled` — toggle hook enabled (edits `.claude/settings.json`); on either id of such a hook it turns the whole hook off or on.
-- `GET /api/v1/cli/telemetry` — telemetry status.
-- `POST /api/v1/cli/telemetry/consent` — set telemetry consent.
+- `GET /api/v1/cli/telemetry` — the telemetry master switch (`VCT_TELEMETRY` in the orchestrator's `.env`): `{on, source, env_file}`.
+- `POST /api/v1/cli/telemetry/consent` — turn the master switch on/off (`{"consent": bool}`), through `vco_lib.telemetry_switch`.
 - `GET /api/v1/cli/kg/collections` — list KG collections + per-project access for CLI consumers.
 - `POST /api/v1/cli/kg/search` — KG hybrid search (mirrors `kg_search` Tauri command).
 - `GET /api/v1/cli/codegraph/collections` — list code-graph collections per project.

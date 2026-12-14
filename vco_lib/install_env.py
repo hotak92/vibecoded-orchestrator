@@ -12,7 +12,10 @@ One writer per concern:
     model / dims / backend, ``CODE_EMBED_*`` service settings,
     ``EMBEDDING_PROVIDER``, ``VCT_TELEMETRY``) are rendered HERE, by
     :func:`render_install_env_tail`, as the text a NEW file starts with.
-    They are user-owned lines from then on: nothing rewrites them.
+    They are user-owned lines from then on: nothing rewrites them, except
+    ``VCT_TELEMETRY``, the telemetry master switch, whose one writer is
+    :func:`vco_lib.telemetry_switch.set_master` (the launcher,
+    ``vct-cli telemetry on|off``).
 
 Before v0.2.97 ``install.py`` wrote the whole file itself on a fresh
 install, appended a managed block with placeholder values

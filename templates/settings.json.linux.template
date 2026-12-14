@@ -447,6 +447,12 @@
             "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/stop-codegraph-drain.sh\"",
             "timeout": 15,
             "async": true
+          },
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/session-stop-telemetry-upload.sh\"",
+            "timeout": 5,
+            "async": true
           }
         ]
       }
