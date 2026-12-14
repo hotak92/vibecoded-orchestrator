@@ -147,6 +147,7 @@ from typing import Optional
 
 from vco_lib.env_values import env_float, env_int
 from vco_lib.gateway_accounts import accounts_path
+from vco_lib.gateway_vendor_keys import vendor_keys_path
 from vco_lib.intfile import read_int_line
 from vco_lib.paths import claude_user_dir, vct_root_dir
 
@@ -674,6 +675,10 @@ class GatewayConfig:
     #: (``vco_lib.gateway_accounts.accounts_path`` — one home for the path and
     #: the format). Absent is the normal single-account state.
     accounts_file: Path = field(default_factory=accounts_path)
+    #: v0.2.111: the per-vendor key-NAME choice the launcher exports
+    #: (``vco_lib.gateway_vendor_keys.vendor_keys_path``). Absent = every
+    #: vendor uses its declared ``secret_keys``, exactly as before.
+    vendor_keys_file: Path = field(default_factory=vendor_keys_path)
     seed_context_table: Path | None = None
     static_catalog_file: Path | None = None
     catalog_ttl_s: int = DEFAULT_CATALOG_TTL_S
@@ -768,6 +773,7 @@ class GatewayConfig:
             credentials_file=credentials_path(),
             context_table_file=export_path(),
             accounts_file=accounts_path(),
+            vendor_keys_file=vendor_keys_path(),
             # Positive ints; 0, negatives and garbage keep the default.
             catalog_ttl_s=env_int(
                 "VCT_MODEL_GATEWAY_CATALOG_TTL", DEFAULT_CATALOG_TTL_S, minimum=1,
@@ -858,6 +864,7 @@ __all__ = [
     "GatewayConfig",
     "HostNotLoopbackError",
     "accounts_path",
+    "vendor_keys_path",
     "context_guard_margin",
     "credentials_path",
     "explicit_port",

@@ -163,6 +163,14 @@ ScopeProber = Callable[[str], str]
 #: standing up a real clone on disk.
 InstallRootResolver = Callable[[], Optional[str]]
 
+#: v0.2.111: the user's per-vendor choice of key NAMES —
+#: ``vendor_id -> (names in order, fallback)``, or ``None`` for "no entry"
+#: (the vendor's declared ``secret_keys``, exactly as before). The daemon
+#: passes :meth:`model_router.vendor_keys.VendorKeysLoader.plan`, which costs
+#: one stat of the contract file; ``None`` (every test and embedder that does
+#: not ask for it) keeps the declared names.
+KeyPlanSource = Callable[[str], Optional[tuple[tuple[str, ...], bool]]]
+
 #: Env var that pins the scope, named in every message that asks the user to
 #: change it. Spelled once here; ``vco_lib.boot_service`` holds the same name
 #: for the RENDER side (``GATEWAY_SECRET_PROJECT_ENV``).
@@ -338,8 +346,18 @@ class VendorKeyResolver:
         serve_stale_max_age_s: int = DEFAULT_SERVE_STALE_MAX_AGE_S,
         miss_log_level: int = logging.WARNING,
         hub_reviver: Optional[HubReviver] = None,
+        key_plan: Optional[KeyPlanSource] = None,
     ) -> None:
         self._project = project
+        #: v0.2.111: the per-vendor key-name choice (see :data:`KeyPlanSource`)
+        #: and what it last said per vendor. ``_names_in_force`` is what
+        #: resolution tries; a change in it is the LIVE SWITCH
+        #: (:meth:`_sync_plan`). ``_generation`` is bumped on every switch so
+        #: a resolution that started before it cannot cache the old answer.
+        self._key_plan = key_plan
+        self._plans: dict[str, Optional[tuple[tuple[str, ...], bool]]] = {}
+        self._names_in_force: dict[str, tuple[str, ...]] = {}
+        self._generation: dict[str, int] = {}
         #: v0.2.105: started when a key read finds the hub refusing
         #: connections, so vendor keys come back without a human. ``None`` (the
         #: library default — every test and embedder) starts nothing; the
@@ -775,8 +793,86 @@ class VendorKeyResolver:
                 else " after answering failures",
             )
 
+    # ── v0.2.111: which key NAMES a vendor uses ─────────────────────────
+    def candidate_names(self, vendor: Vendor) -> tuple[str, ...]:
+        """The names resolution tries for ``vendor``, in order.
+
+        With no entry (or no plan source) these are ``vendor.secret_keys``,
+        exactly as before. With an entry: its names when fallback is allowed,
+        else its PRIMARY only — "fallback off" means the other names are not
+        tried even when the primary is not in any store."""
+        return self._names_in_force.get(vendor.vendor_id) or tuple(vendor.secret_keys)
+
+    def plan_of(self, vendor_id: str) -> Optional[tuple[tuple[str, ...], bool]]:
+        """The entry last read for ``vendor_id`` (``None`` = no entry)."""
+        return self._plans.get(vendor_id)
+
+    def _names_for(self, vendor: Vendor) -> tuple[str, ...]:
+        plan = self._plans.get(vendor.vendor_id)
+        if plan is None:
+            return tuple(vendor.secret_keys)
+        names, fallback = plan
+        return tuple(names) if fallback else tuple(names[:1])
+
+    def _sync_plan(self, vendor: Vendor) -> None:
+        """Read the vendor's entry (one stat of the contract file) and apply
+        a change at once — the LIVE SWITCH. Called once per lookup, before
+        the cache is consulted, so the request after the file changed is the
+        first one served by the new name. No plan source: nothing happens."""
+        if self._key_plan is None:
+            return
+        vendor_id = vendor.vendor_id
+        try:
+            plan = self._key_plan(vendor_id)
+        except Exception as exc:  # noqa: BLE001 — a reader bug must never fail a chat
+            logger.error(
+                "model-gateway: reading the key-name choice for vendor %s failed: %s; "
+                "keeping the names in force", vendor_id, exc,
+            )
+            return
+        self._plans[vendor_id] = plan
+        names = self._names_for(vendor)
+        previous = self._names_in_force.get(vendor_id)
+        self._names_in_force[vendor_id] = names
+        if previous is not None and previous != names:
+            self._switch_names(vendor, previous, names)
+
+    def _switch_names(
+        self, vendor: Vendor, previous: tuple[str, ...], names: tuple[str, ...],
+    ) -> None:
+        """Drop what was resolved under the old names.
+
+        The ordinary cache slot goes, so the next lookup resolves the new
+        names. The last-known-good key is kept ONLY when the name it came from
+        is still one of the new names: then serving it through a hub outage
+        serves a key the user still allows, and the first successful
+        resolution replaces it with the new primary. A key whose name was
+        removed is never served again — not even stale.
+        """
+        vendor_id = vendor.vendor_id
+        self._generation[vendor_id] = self._generation.get(vendor_id, 0) + 1
+        self._cache.pop(vendor_id, None)
+        good = self._last_good.get(vendor_id)
+        if good is not None and good.result.resolved_from not in names:
+            self._last_good.pop(vendor_id, None)
+            self._serving_stale.discard(vendor_id)
+            self._past_stale_bound.discard(vendor_id)
+        self._no_key_logged.discard(vendor_id)
+        self._transient_logged.discard(vendor_id)
+        self._hub_down_logged.discard(vendor_id)
+        logger.info(
+            "model-gateway: vendor %s key names changed to %s (were %s); the "
+            "next request resolves %r — no restart",
+            vendor_id, ", ".join(names), ", ".join(previous), names[0],
+        )
+
     def resolve(self, vendor: Vendor) -> KeyResult:
         """Blocking resolution. Callers on the event loop use :meth:`aresolve`."""
+        self._sync_plan(vendor)
+        return self._resolve_synced(vendor)
+
+    def _resolve_synced(self, vendor: Vendor) -> KeyResult:
+        """:meth:`resolve` once the key-name choice has been read."""
         now = self._clock()
         entry = self._cache.get(vendor.vendor_id)
         if entry is not None:
@@ -801,7 +897,14 @@ class VendorKeyResolver:
                     return stale
                 return entry.result
 
+        generation = self._generation.get(vendor.vendor_id, 0)
         result = self._resolve_uncached(vendor)
+        if self._generation.get(vendor.vendor_id, 0) != generation:
+            # The key names changed WHILE this resolution ran (a background
+            # refresh racing a live switch): its answer is about names no
+            # longer in force, so it is returned to its own caller and never
+            # cached, never made last-known-good.
+            return result
         self._cache[vendor.vendor_id] = _CacheEntry(result=result, fetched_at=now)
         if result.key:
             self._last_good[vendor.vendor_id] = _CacheEntry(result=result, fetched_at=now)
@@ -816,8 +919,12 @@ class VendorKeyResolver:
         """Resolve off the event loop.
 
         A cache hit is answered inline (no thread hop) so the common path
-        costs nothing; only a real store lookup is offloaded.
+        costs nothing; only a real store lookup is offloaded. The key-name
+        choice is read first (v0.2.111 — one stat of the contract file when
+        the daemon supplies it), so a changed choice is never answered from
+        the cache.
         """
+        self._sync_plan(vendor)
         now = self._clock()
         entry = self._cache.get(vendor.vendor_id)
         if entry is not None and entry.result.key:
@@ -855,7 +962,7 @@ class VendorKeyResolver:
                 state="cached",
                 resolved_from=good.result.resolved_from,
             )
-        return await asyncio.to_thread(self.resolve, vendor)
+        return await asyncio.to_thread(self._resolve_synced, vendor)
 
     def _start_refresh(self, vendor: Vendor) -> None:
         """Start (at most one) background re-resolution for ``vendor``."""
@@ -863,7 +970,7 @@ class VendorKeyResolver:
         if task is not None and not task.done():
             return
         task = asyncio.get_running_loop().create_task(
-            asyncio.to_thread(self.resolve, vendor),
+            asyncio.to_thread(self._resolve_synced, vendor),
             name=f"model-gateway-key-refresh-{vendor.vendor_id}",
         )
         self._refreshing[vendor.vendor_id] = task
@@ -922,7 +1029,10 @@ class VendorKeyResolver:
         unavailable: list[str] = []
         hub_down: list[str] = []
         revive_asked = False
-        for key_name in vendor.secret_keys:
+        # v0.2.111: the names IN FORCE — the user's choice for this vendor
+        # when there is one, else its declared `secret_keys` (unchanged).
+        names = self.candidate_names(vendor)
+        for key_name in names:
             try:
                 value = getter(key_name, project=scope_arg)
             except Exception as exc:  # noqa: BLE001 — every resolver error is a miss
@@ -991,10 +1101,10 @@ class VendorKeyResolver:
         # per-project override comes last because it is the exception.
         problem = (
             f"no key found for vendor {vendor.vendor_id!r}. Tried "
-            f"{', '.join(repr(k) for k in vendor.secret_keys)} in {scope}. "
+            f"{', '.join(repr(k) for k in names)} in {scope}. "
             "Put it in the SHARED scope: the launcher's Secrets panel with "
             "scope 'shared' (OS keychain), or `vct set --shared --key "
-            f"{vendor.secret_keys[0]}` (file store, ~/.vct-secrets/shared/). "
+            f"{names[0]}` (file store, ~/.vct-secrets/shared/). "
             f"To use one project's OWN key instead, set {SCOPE_ENV}=<that "
             "project's path> for the gateway — a project key outranks the "
             "shared one. The gateway picks any of these up "
@@ -1009,7 +1119,7 @@ class VendorKeyResolver:
                 "model-gateway: no key for vendor %s (tried %s). Said once "
                 "per vendor until it resolves again, not once per attempt.",
                 vendor.vendor_id,
-                ", ".join(vendor.secret_keys),
+                ", ".join(names),
             )
         return KeyResult(problem=problem)
 
@@ -1107,9 +1217,9 @@ class VendorKeyResolver:
                 "the gateway answers within seconds, with no restart. Said "
                 "once per vendor until the hub answers again.",
                 vendor.vendor_id,
-                ", ".join(vendor.secret_keys),
+                ", ".join(self.candidate_names(vendor)),
             )
-        first_key = vendor.secret_keys[0]
+        first_key = self.candidate_names(vendor)[0]
         return KeyResult(
             problem=(
                 f"vendor {vendor.vendor_id!r} key: vct-hub is NOT RUNNING — "
@@ -1141,6 +1251,7 @@ __all__ = [
     "HubReviver",
     "default_hub_reviver",
     "InstallRootResolver",
+    "KeyPlanSource",
     "KeyResult",
     "NEGATIVE_TTL_CAP_S",
     "SCOPE_ENV",

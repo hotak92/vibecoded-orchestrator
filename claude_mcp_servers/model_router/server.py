@@ -206,6 +206,7 @@ from .routing import (
 )
 from .secrets import TRANSIENT_RETRY_S, VendorKeyResolver, default_hub_reviver
 from .source_identity import source_sha as _package_source_sha
+from .vendor_keys import VendorKeysLoader
 from .usage_windows import (
     UsageWindows,
     label_suffixes,
@@ -735,6 +736,12 @@ class Gateway:
         #: The background login keeper (:mod:`model_router.account_refresh`),
         #: attached by the DAEMON only — ``create_app`` starts nothing.
         self.account_refresher: Optional[Any] = None
+        #: v0.2.111: the user's per-vendor key-NAME choice
+        #: (``vendor-keys.json``, exported by the launcher). Read by the
+        #: resolver on every vendor key lookup — one stat, re-parsed only on a
+        #: changed stamp — which is what makes a switch take effect on the
+        #: next request. An injected resolver does not read it.
+        self.vendor_keys = VendorKeysLoader(config.vendor_keys_file)
         self.keys = key_resolver or VendorKeyResolver(
             project=config.secret_project,
             ttl_s=config.key_ttl_s,
@@ -753,6 +760,7 @@ class Gateway:
             # vendor keys come back without a human. An injected resolver
             # starts nothing.
             hub_reviver=default_hub_reviver,
+            key_plan=self.vendor_keys.plan,
         )
         self.context = ContextTableLoader(config.context_table_file)
         self.token_permissions = token_permissions
