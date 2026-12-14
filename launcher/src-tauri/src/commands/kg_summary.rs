@@ -30,7 +30,7 @@
 //!      `skipped` with an actionable error_message, and stop early (no
 //!      point invoking the same script 49 more times).
 //!   5. Env vars (KG_PROJECT_ROOT + KG_COLLECTION + WEAVIATE_URL +
-//!      KG_SUMMARY_OLLAMA_URL + OLLAMA_URL) are passed via Command::env
+//!      KG_SUMMARY_OLLAMA_URL + LOCAL_MODELS_URL) are passed via Command::env
 //!      from a `ProjectEnvSettings::populate(...)` snapshot — the script
 //!      reads `KG_PROJECT_ROOT` to scope its `.node_formats.json` write
 //!      to the launcher-managed project rather than the orchestrator's
@@ -1216,12 +1216,11 @@ async fn invoke_summariser_once(
         .env("PROJECT_NAME", &env_settings.project_name)
         .env("KG_COLLECTION", &env_settings.kg_collection)
         .env("WEAVIATE_URL", &env_settings.weaviate_url)
-        // The summariser reads OLLAMA_URL as a fallback when
-        // KG_SUMMARY_OLLAMA_URL is unset. Pass both so the env-override
-        // path matches the .claude/env block the launcher writes for
-        // the on-edit hook.
+        // The summariser's local tier reads KG_SUMMARY_OLLAMA_URL; the
+        // projected transport name rides along so the child's env matches
+        // the .claude/env block the launcher writes for the on-edit hook.
         .env("KG_SUMMARY_OLLAMA_URL", &env_settings.ollama_url)
-        .env("OLLAMA_URL", &env_settings.ollama_url)
+        .env("LOCAL_MODELS_URL", &env_settings.ollama_url)
         // Suppress Claude Code's auto-memory injection if the summariser
         // falls through to the `claude` CLI backend. Matches the env the
         // PostToolUse hook passes (kg-summary-generator.sh).

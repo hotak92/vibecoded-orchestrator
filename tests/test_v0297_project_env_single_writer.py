@@ -144,7 +144,7 @@ def test_existing_project_with_legacy_lines_ends_with_one_set(tmp_path: Path) ->
     assert _assignments(text, "OPENAI_API_KEY") == ["sk-user-filled-this-in"]
     # ONE assignment per managed key; the bogus placeholder is gone.
     for key in ("KG_COLLECTION", "DEVELOPMENT_COLLECTION", "SHARED_KG_COLLECTION",
-                "PROJECT_NAME", "ACTIVE_EMBEDDING", "WEAVIATE_URL", "OLLAMA_URL",
+                "PROJECT_NAME", "ACTIVE_EMBEDDING", "WEAVIATE_URL", "LOCAL_MODELS_URL",
                 "CODE_EMBED_URL", "CODE_GRAPH_PROJECT"):
         assert len(_assignments(text, key)) == 1, (key, text)
     assert "<project>\n" not in text

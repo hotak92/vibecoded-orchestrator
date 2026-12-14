@@ -887,11 +887,13 @@ def code_embed_state(url: Optional[str], **kwargs: Any) -> Optional[str]:
 # rate limit and a 3-attempt budget. The EVIDENCE they read (the probe body,
 # the answer classification, the progress snapshot, the unload request) is
 # the local model server's, from its one home
-# :mod:`vco_lib.local_model_server.health`. The names keep the ``ollama``
-# prefix because the hub's spawn (``python -m vco_lib.ollama_pull
-# ollama-health``), the heal marker, the watchdog pause marker
-# (``watchdog-paused/ollama``) and the state files a user's install already
-# has are keyed on it.
+# :mod:`vco_lib.local_model_server.health`. The Python identifiers keep the
+# ``ollama`` prefix (the identifier sweep follows), and so does the hub's
+# spawn verb (``python -m vco_lib.ollama_pull ollama-health``, which a hub
+# binary older than this checkout still calls). The PAUSE MARKER file keeps
+# its ``ollama`` name (the shared mapping, pinned by
+# ``tests/fixtures/pause_marker_names.json``); the heal marker and the state
+# files carry runtime-neutral names since v0.2.111 (P7).
 
 OLLAMA_READY = _health.READY
 OLLAMA_UNAVAILABLE = _health.UNAVAILABLE
@@ -904,7 +906,14 @@ OLLAMA_DRIVER_MISMATCH = _health.DRIVER_MISMATCH
 OLLAMA_MISCONFIGURED = _health.MISCONFIGURED
 OLLAMA_UNKNOWN = _health.UNKNOWN
 OLLAMA_RESTART_GAVE_UP_CID = "ollama_restart_gave_up"
-OLLAMA_HEAL_MARKER_REL = Path("state") / "ollama-heal.request"
+OLLAMA_HEAL_MARKER_REL = Path("state") / "local-models-heal.request"
+#: The health/heal state, its lock and its log (v0.2.111 P7: runtime-neutral
+#: names). Transient — the rate limit and the attempt budget restart from zero
+#: once under the new name; nothing is migrated from the ``ollama-health.*``
+#: files an older install left behind.
+LOCAL_MODELS_HEALTH_STATE_REL = Path("state") / "local-models-health.json"
+LOCAL_MODELS_HEALTH_LOCK_REL = Path("state") / "local-models-health.lock"
+LOCAL_MODELS_HEALTH_LOG_REL = Path("logs") / "local-models-health.log"
 OLLAMA_WARMING_MAX_S = 30 * 60
 OLLAMA_RESTART_MIN_INTERVAL_S = 10 * 60
 OLLAMA_RESTART_MAX_ATTEMPTS = 3
@@ -919,6 +928,9 @@ OLLAMA_UNLOAD_TIMEOUT_S = 30.0
 # src/services/watchdog_pause.rs), relative to the vct root. Locked by
 # tests/test_v02111_ollama_embed_health.py::test_pause_dir_matches_the_rust_home.
 WATCHDOG_PAUSE_DIR_REL = Path("state") / "watchdog-paused"
+#: The marker file that pauses the local model server keeps its ``ollama`` name
+#: (a stored-state name; the shared mapping is pinned by
+#: ``tests/fixtures/pause_marker_names.json``).
 APP_STATE_WATCHER_ENABLED = "launcher.services_watcher_enabled"
 
 
@@ -1131,7 +1143,7 @@ def ollama_paused(vct_root: Optional[Path] = None) -> bool:
 
 
 def _heal_state_path(vct_root: Optional[Path]) -> Path:
-    return _vct_root(vct_root) / "state" / "ollama-health.json"
+    return _vct_root(vct_root) / LOCAL_MODELS_HEALTH_STATE_REL
 
 
 def _read_heal_state(vct_root: Optional[Path]) -> dict[str, Any]:
@@ -1154,7 +1166,7 @@ def _log_ollama_health(vct_root: Optional[Path], verdict: str, why: str,
                        action: str, detail: str) -> None:
     from datetime import datetime, timezone
 
-    path = _vct_root(vct_root) / "logs" / "ollama-health.log"
+    path = _vct_root(vct_root) / LOCAL_MODELS_HEALTH_LOG_REL
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as fh:
@@ -1202,7 +1214,7 @@ def _clear_stall_strikes(vct_root: Optional[Path]) -> None:
     """Any answer from the server breaks a STALLED chain. Best effort, never raises."""
     from vco_lib.atomic import LockTimeout, exclusive_file_lock
 
-    lock = _vct_root(vct_root) / "state" / "ollama-health.lock"
+    lock = _vct_root(vct_root) / LOCAL_MODELS_HEALTH_LOCK_REL
     try:
         with exclusive_file_lock(lock, timeout_s=1.0):
             state = _read_heal_state(vct_root)
@@ -1284,7 +1296,7 @@ def heal_owned_ollama(
 
     from vco_lib.atomic import LockTimeout, exclusive_file_lock
 
-    lock = _vct_root(vct_root) / "state" / "ollama-health.lock"
+    lock = _vct_root(vct_root) / LOCAL_MODELS_HEALTH_LOCK_REL
     try:
         # The hub and the session-start probe are separate processes. Serialize
         # the strike count + rate read + ownership check + state write +

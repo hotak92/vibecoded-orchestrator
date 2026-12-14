@@ -63,7 +63,8 @@ Environment variables:
                           treated as successful without measuring freed bytes (a
                           cpu/mps model or a test mock holds no real VRAM, so there
                           is nothing to OOM on reload). Default: 64.
-  OLLAMA_URL              Local model server URL (default: http://localhost:11435)
+  LOCAL_MODELS_URL        Local model server URL (default: http://localhost:11435;
+                          the pre-v0.2.111 OLLAMA_URL is read until v0.2.112)
   CODE_EMBED_INSTRUCTION  OVERRIDE for the query-side instruction prefix.
                           Default "" — when unset, the service resolves the
                           LOADED model's prefix from the shared table
@@ -337,7 +338,23 @@ QUEUE_WAIT_SECS = _resolve_queue_wait_secs()
 #: than discard it and allocate a second copy on the next request.
 _UNLOAD_FREED_RATIO = 0.5
 
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11435")
+def local_models_url(environ=None) -> str:
+    """The local model server URL: ``LOCAL_MODELS_URL``, else the pre-v0.2.111
+    ``OLLAMA_URL`` (one-release fallback for an image env written before the
+    rename; v0.2.112 deletes it), else ``http://localhost:11435``. Empty /
+    whitespace = unset. The container twin of
+    ``vco_lib.local_model_server.endpoint.base_url`` (this image carries no
+    ``vco_lib``); ``tests/test_v02111_local_models_env.py`` runs both on one
+    case table."""
+    env = os.environ if environ is None else environ
+    for name in ("LOCAL_MODELS_URL", "OLLAMA_URL"):
+        value = (env.get(name) or "").strip()
+        if value:
+            return value
+    return "http://localhost:11435"
+
+
+OLLAMA_URL = local_models_url()
 INSTRUCTION = os.getenv("CODE_EMBED_INSTRUCTION", "")
 MAX_SEQ_LEN = os.getenv("CODE_EMBED_MAX_SEQ_LEN", "")
 TRUST_REMOTE = os.getenv("CODE_EMBED_TRUST_REMOTE", "true").lower() == "true"

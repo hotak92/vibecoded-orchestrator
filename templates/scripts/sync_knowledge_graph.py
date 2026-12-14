@@ -441,6 +441,7 @@ from vco_lib import progress_event as _progress_event  # noqa: E402 — same imp
 # at all; `WeaviateWrapper.__init__` already reaches this same module lazily
 # for `connect_v4`.
 from vco_lib.weaviate_helpers import weaviate_url_default  # noqa: E402 — same import-order constraint as the group above
+from vco_lib.local_model_server.endpoint import base_url as _local_models_base_url  # noqa: E402 — same import-order constraint as the group above
 # v0.2.106: no create while a delete of a case-variant of the name is still replayable.
 from vco_lib.weaviate_case_history import guard_create as _no_case_twin  # noqa: E402 — same import-order constraint as the group above
 from vco_lib.containers import runtime_command_hint as _runtime_command_hint  # noqa: E402 — same import-order constraint as the group above
@@ -510,7 +511,9 @@ except Exception:
 # Keeping the env names in `_redacted_env_snapshot()` failure log helps
 # diagnose drift.
 WEAVIATE_URL = weaviate_url_default()
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11435")
+# The local model server through the ONE reader (LOCAL_MODELS_URL, else the
+# pre-v0.2.111 OLLAMA_URL until v0.2.112, else localhost:11435).
+OLLAMA_URL = _local_models_base_url()
 GRPC_PORT = int(os.getenv("GRPC_PORT", "50052"))
 
 

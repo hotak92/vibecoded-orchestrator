@@ -27,6 +27,9 @@ def test_the_grpc_transport_is_pinned_to_the_discard_port() -> None:
 
 
 def test_ollama_url_is_pinned_to_the_discard_sentinel() -> None:
+    # v0.2.111 P7: both legs of the one reader (the projected name and the
+    # pre-v0.2.111 fallback) are pinned.
+    assert os.environ.get("LOCAL_MODELS_URL") == UNROUTABLE_SENTINEL_URL
     assert os.environ.get("OLLAMA_URL") == UNROUTABLE_SENTINEL_URL
 
 

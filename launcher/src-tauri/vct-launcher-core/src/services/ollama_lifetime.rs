@@ -13,7 +13,7 @@
 //! whatever the hub does and releases the weights, so it would unload a model
 //! the user said to keep. This module is what the hub and the launcher share:
 //!
-//! * the numbers in `vco_lib/ollama_model_lifetime.toml` — the default idle
+//! * the numbers in `vco_lib/local_model_lifetime.toml` — the default idle
 //!   time and the largest one the hub accepts;
 //! * the `app_state` key the preference lives in, and its "never" value;
 //! * the ONE duration parser (Preferences validates with it, the hub resolves
@@ -33,11 +33,11 @@ pub const IDLE_APP_STATE_KEY: &str = "local_models.idle_unload";
 /// The stored idle time that means the hub never unloads a model for being idle.
 pub const NEVER: &str = "never";
 
-/// The shared table, compiled in. MUST be the file
-/// `vco_lib/ollama_embed_body.py` reads (`_LIFETIME_TABLE`).
-const LIFETIME_TOML: &str = include_str!("../../../../../vco_lib/ollama_model_lifetime.toml");
+/// The shared table, compiled in (path pinned by
+/// `tests/test_v02106_ollama_hub_lifetime.py`).
+const LIFETIME_TOML: &str = include_str!("../../../../../vco_lib/local_model_lifetime.toml");
 
-/// The parsed numbers of `vco_lib/ollama_model_lifetime.toml`, in seconds.
+/// The parsed numbers of `vco_lib/local_model_lifetime.toml`, in seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LifetimeTable {
     /// The hub's idle time when Preferences holds no value.
@@ -47,20 +47,20 @@ pub struct LifetimeTable {
 }
 
 fn parse_table(text: &str) -> Result<LifetimeTable, String> {
-    let doc: toml::Table = text.parse().map_err(|e| format!("ollama_model_lifetime.toml: {e}"))?;
+    let doc: toml::Table = text.parse().map_err(|e| format!("local_model_lifetime.toml: {e}"))?;
     let get = |key: &str| -> Result<u64, String> {
         let raw = doc
             .get(key)
             .and_then(|v| v.as_str())
-            .ok_or_else(|| format!("ollama_model_lifetime.toml: `{key}` missing or not a string"))?;
-        parse_duration_secs(raw).map_err(|e| format!("ollama_model_lifetime.toml: `{key}`: {e}"))
+            .ok_or_else(|| format!("local_model_lifetime.toml: `{key}` missing or not a string"))?;
+        parse_duration_secs(raw).map_err(|e| format!("local_model_lifetime.toml: `{key}`: {e}"))
     };
     let table = LifetimeTable {
         default_idle_secs: get("default_idle")?,
         max_idle_secs: get("max_idle")?,
     };
     if table.default_idle_secs > table.max_idle_secs {
-        return Err("ollama_model_lifetime.toml: default_idle exceeds max_idle".into());
+        return Err("local_model_lifetime.toml: default_idle exceeds max_idle".into());
     }
     Ok(table)
 }
@@ -69,7 +69,7 @@ fn parse_table(text: &str) -> Result<LifetimeTable, String> {
 /// by tests, so a parse failure is a build defect, not a runtime condition.
 pub fn table() -> LifetimeTable {
     static TABLE: OnceLock<LifetimeTable> = OnceLock::new();
-    *TABLE.get_or_init(|| parse_table(LIFETIME_TOML).expect("vco_lib/ollama_model_lifetime.toml"))
+    *TABLE.get_or_init(|| parse_table(LIFETIME_TOML).expect("vco_lib/local_model_lifetime.toml"))
 }
 
 /// Parse a duration: `"0"`, a whole number of seconds (`"90"`), or whole

@@ -592,7 +592,7 @@ pub async fn send_unload(base: &str, model: &str) -> Result<(), String> {
 
 // MUST MATCH vco_lib.ollama_pull.OLLAMA_HEAL_MARKER_REL. Rust only checks for
 // the marker; the functional probe and every heal decision stay in Python (A).
-const OLLAMA_HEALTH_MARKER_REL: &str = "state/ollama-heal.request";
+const OLLAMA_HEALTH_MARKER_REL: &str = "state/local-models-heal.request";
 // The Python verb may run a cold-load probe (180 s), unload the resident
 // models, probe again and restart the container: bound it generously (owner
 // rule: timeouts are very long by design; dev-GPU speed must not set them).

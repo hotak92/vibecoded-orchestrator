@@ -91,7 +91,7 @@ def _num_ctx_for_model(model: str) -> int:
 # time from Preferences, the "Keep loaded" list, and the server's own timer
 # off). The former ``caller_keep_alive`` value the legacy Ollama-API GENERATE
 # body sent went with that body when the chat client moved to llama.cpp (P4);
-# ``ollama_model_lifetime.toml`` now declares only the hub's idle bounds. The
+# ``local_model_lifetime.toml`` now declares only the hub's idle bounds. The
 # env override that used to change it (``VCO_OLLAMA_KEEP_ALIVE``) is RETIRED,
 # with no alias: the Preferences "Keep loaded" list replaced it.
 

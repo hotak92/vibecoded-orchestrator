@@ -5151,8 +5151,8 @@ pub(crate) const CANONICAL_INSTALL_ENV_KEYS: &[&str] = &[
     "ACTIVE_EMBEDDING",
     "WEAVIATE_URL",
     "WEAVIATE_PORT",
-    "OLLAMA_URL",
-    "OLLAMA_PORT",
+    "LOCAL_MODELS_URL",
+    "LOCAL_MODELS_PORT",
     "CODE_EMBED_URL",
     "CODE_EMBED_PORT",
     // Portability keys (merged from the former
@@ -7122,7 +7122,7 @@ mod tests {
         let env = b12_tmp_env(
             "# project env\n\
              KG_COLLECTION=KnowledgeGraph\n\
-             OLLAMA_URL=http://localhost:11435\n",
+             LOCAL_MODELS_URL=http://localhost:11435\n",
         );
         let out = b12(&env, "My Test");
         match out {
@@ -7139,7 +7139,7 @@ mod tests {
             rewritten
         );
         // Other lines preserved verbatim.
-        assert!(rewritten.contains("OLLAMA_URL=http://localhost:11435"));
+        assert!(rewritten.contains("LOCAL_MODELS_URL=http://localhost:11435"));
         assert!(rewritten.starts_with("# project env\n"));
         let _ = std::fs::remove_file(&env);
     }
@@ -7188,7 +7188,7 @@ mod tests {
 
     #[test]
     fn b12_repair_no_change_when_no_kg_collection_line() {
-        let env = b12_tmp_env("OLLAMA_URL=http://localhost:11435\n");
+        let env = b12_tmp_env("LOCAL_MODELS_URL=http://localhost:11435\n");
         let before = std::fs::read_to_string(&env).unwrap();
         let out = b12(&env, "My Test");
         assert_eq!(out, B12Outcome::NoChangeNeeded);
@@ -9864,8 +9864,8 @@ PROJECT_NAME=MyProj\n\
 ACTIVE_EMBEDDING=qwen3\n\
 WEAVIATE_URL=http://localhost:8081\n\
 WEAVIATE_PORT=8081\n\
-OLLAMA_URL=http://localhost:11435\n\
-OLLAMA_PORT=11435\n\
+LOCAL_MODELS_URL=http://localhost:11435\n\
+LOCAL_MODELS_PORT=11435\n\
 CODE_EMBED_URL=http://localhost:11440\n\
 CODE_EMBED_PORT=11440\n\
 SHARED_KG_WRITE_DISABLED=false\n\
@@ -9912,7 +9912,7 @@ SHARED_KG_OPT_OUT=false\n"),
         // The reported keys list contains exactly the canonical keys
         // that were in the fixture.
         for k in &["KG_COLLECTION", "PROJECT_NAME", "DEVELOPMENT_COLLECTION",
-                   "ACTIVE_EMBEDDING", "WEAVIATE_URL", "OLLAMA_URL"] {
+                   "ACTIVE_EMBEDDING", "WEAVIATE_URL", "LOCAL_MODELS_URL"] {
             assert!(
                 keys.contains(&(*k).to_string()),
                 "reported keys missing {}: {:?}", k, keys,

@@ -365,7 +365,7 @@ def test_one_selected_card_feeds_both_install_and_the_resolver(
 
 
 def test_the_suite_pins_the_install_record_rung_to_none(monkeypatch, tmp_path):
-    """R41 L1: rung 3b reads the MACHINE's ``ollama_pull_profile.json`` by
+    """R41 L1: rung 3b reads the MACHINE's ``local_models_profile.json`` by
     default (``VCT_INSTALL_ROOT`` is pinned to the checkout, whose
     ``summary_model._orchestrator_roots`` ladder is consulted) — on an
     installed checkout that record would answer for every test instead of

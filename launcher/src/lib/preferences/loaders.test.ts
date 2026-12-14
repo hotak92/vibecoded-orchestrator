@@ -19,9 +19,12 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const calls: string[] = [];
+/** What the mocked `services_status` answers (null = no snapshot). */
+let servicesSnapshot: unknown = null;
 vi.mock('$lib/tauri', () => ({
   invoke: vi.fn(async (cmd: string) => {
     calls.push(cmd);
+    if (cmd === 'services_status') return servicesSnapshot;
     return cmd === 'get_embedding_catalog' ? { text_models: [], code_models: [], errors: [] } : null;
   }),
   safeInvoke: vi.fn(async (cmd: string) => {
@@ -41,7 +44,7 @@ vi.mock('@tauri-apps/api/app', () => ({
 }));
 
 import {
-  LOCAL_MODEL_LIST_UNSUPPORTED,
+  LOCAL_MODELS_URL,
   PREF_EAGER_IPC_BUDGET,
   PREF_LOADERS,
   PREF_LOADER_KEYS,
@@ -95,16 +98,37 @@ describe('mount budget', () => {
     ]);
   });
 
-  it('the local-model picker names llama.cpp, never a bare HTTP 404 (v0.2.111 L1-M1)', async () => {
+  it('the local-model picker lists /v1/models at the service row URL, never the Ollama /api/tags (v0.2.111 P7)', async () => {
     const real = globalThis.fetch;
-    globalThis.fetch = vi.fn(async () => new Response('File Not Found', { status: 404 })) as typeof fetch;
+    const asked: string[] = [];
+    const listing = { object: 'list', data: [{ id: 'qwen3.5-9b' }, { id: 'gemma4-e4b' }, { id: '' }, {}] };
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      asked.push(String(input));
+      return new Response(JSON.stringify(listing), { status: 200 });
+    }) as typeof fetch;
     try {
-      expect(LOCAL_MODEL_LIST_UNSUPPORTED).toMatch(/runs llama\.cpp since v0\.2\.111/);
-      await expect(PREF_LOADERS.ollamaModels.load()).rejects.toThrow(/runs llama\.cpp since v0\.2\.111/);
+      // A moved / adopted server: the row's URL from `services_status` is asked.
+      servicesSnapshot = {
+        services: [{ name: 'local_models', url: 'http://gpu.lan:21435/' }],
+        runtime: null,
+        needs_podman_machine_start: false,
+        endpoints_missing: false,
+      };
+      await expect(PREF_LOADERS.ollamaModels.load()).resolves.toEqual({
+        url: 'http://gpu.lan:21435',
+        models: ['gemma4-e4b', 'qwen3.5-9b'],
+      });
+      // No snapshot: the compiled default.
+      servicesSnapshot = null;
+      await expect(PREF_LOADERS.ollamaModels.load()).resolves.toMatchObject({ url: LOCAL_MODELS_URL });
+      expect(LOCAL_MODELS_URL).toBe('http://localhost:11435');
+      expect(asked).toEqual(['http://gpu.lan:21435/v1/models', 'http://localhost:11435/v1/models']);
+      expect(asked.some((u) => u.includes('/api/tags'))).toBe(false);
       globalThis.fetch = vi.fn(async () => new Response('', { status: 500 })) as typeof fetch;
       await expect(PREF_LOADERS.ollamaModels.load()).rejects.toThrow('HTTP 500');
     } finally {
       globalThis.fetch = real;
+      servicesSnapshot = null;
     }
   });
 

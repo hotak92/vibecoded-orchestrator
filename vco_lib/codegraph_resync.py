@@ -2715,9 +2715,9 @@ def _code_backend_down_service(
             continue
         else:
             from vco_lib import ollama_pull
-            from vco_lib.embedding_service import DEFAULT_OLLAMA_URL
+            from vco_lib.local_model_server.endpoint import base_url
 
-            base = (os.environ.get("OLLAMA_URL") or "").strip() or DEFAULT_OLLAMA_URL
+            base = base_url()
             try:
                 _present, missing = ollama_pull.verify_present(base, [model])
             except Exception:  # noqa: BLE001 — Ollama down / bad body

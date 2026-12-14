@@ -537,7 +537,7 @@ if ($ToolName -eq "WebFetch") {
                 if (-not $ssrfPairs) { $ssrfPairs = "none" }
                 [Console]::Error.WriteLine("SSRF guard: '$url' targets a private/internal network address (or one the guard cannot read).")
                 [Console]::Error.WriteLine("   Allowed local services on this machine: $ssrfPairs")
-                [Console]::Error.WriteLine("   They follow WEAVIATE_URL / OLLAMA_URL / CODE_EMBED_SERVICE_URL and the hub port - a moved service is")
+                [Console]::Error.WriteLine("   They follow WEAVIATE_URL / LOCAL_MODELS_URL / CODE_EMBED_SERVICE_URL and the hub port - a moved service is")
                 [Console]::Error.WriteLine("   changed with the launcher's Services page or ``python -m vco_lib.service_endpoints move``, never by editing this hook.")
             } else {
                 [Console]::Error.WriteLine("SSRF guard: '$url' was blocked because $ssrfWhy.")

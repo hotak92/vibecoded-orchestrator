@@ -45,7 +45,7 @@ Target precedence (first hit wins):
 3. the install default — ``app_state[default_code_embedding]`` (install.py's
    hardware ladder; the "Default code embedding" dropdown).
 3b. the install RECORD — the code model of the profile install wrote at step 7
-   (``<orchestrator>/.claude/state/ollama_pull_profile.json``, the same value
+   (``<orchestrator>/.claude/state/local_models_profile.json``, the same value
    the pull plan and compose derive from; v0.2.103 F1).
 4. ``CODE_EMBED_BACKEND`` env — the code_embed CONTAINER's selector, which
    install.py projects into the root's settings env: a default only, never an
@@ -372,7 +372,7 @@ _SOURCE_LABEL = {
     SOURCE_PROJECT: "this project's Codegraph-tab selection",
     SOURCE_PREFERENCES: f"the Preferences pin ({APP_STATE_KEY_CODE_EMBED_OVERRIDE})",
     SOURCE_DEFAULT: f"the install default ({APP_STATE_KEY_DEFAULT_CODE_EMBED})",
-    SOURCE_INSTALL_RECORD: "the recorded install profile (ollama_pull_profile.json)",
+    SOURCE_INSTALL_RECORD: "the recorded install profile (local_models_profile.json)",
     SOURCE_INSTALL_ENV: "the install-projected CODE_EMBED_BACKEND",
     SOURCE_HARDWARE: "the hardware ladder (vco_lib.embedding_selection)",
     SOURCE_RECORDED: "this project's recorded code-graph model",

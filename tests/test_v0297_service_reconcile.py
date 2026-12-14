@@ -340,10 +340,11 @@ def test_h_install_pins_reach_settings_defaults_and_registration(tmp_path, monke
     assert "service_registry_unavailable" in added
     defaults = install._build_vco_settings_defaults(
         {"text_model": "qwen3-embedding:0.6b", "active_embedding": "qwen3", "code_backend": "ollama"})
-    assert defaults["env"]["OLLAMA_URL"] == "http://localhost:11434"
+    assert defaults["env"]["LOCAL_MODELS_URL"] == "http://localhost:11434"
+    assert "OLLAMA_URL" not in defaults["env"]
     assert install._service_endpoint_urls()["ollama_port"] == 11434
     import os
-    assert os.environ["OLLAMA_PORT"] == "11434"  # the run's own clients follow the pins
+    assert os.environ["LOCAL_MODELS_PORT"] == "11434"  # the run's own clients follow the pins
 
 
 def test_i_compatibility_gate():
@@ -928,14 +929,15 @@ def test_the_confirmation_probe_is_the_parity_rule(tmp_path):
 
 def test_install_takes_no_port_from_env(monkeypatch):
     """Rows (or step [5b]'s pins) are the only port source in install.py:
-    exported WEAVIATE_PORT / OLLAMA_PORT / CODE_EMBED_PORT change nothing."""
+    exported WEAVIATE_PORT / LOCAL_MODELS_PORT (or the pre-v0.2.111
+    OLLAMA_PORT) / CODE_EMBED_PORT change nothing."""
     import install
 
     rows = {"weaviate": se.EndpointRow("weaviate", "vco_managed", 18081, "user_cli", grpc_port=51081),
             "local_models": se.EndpointRow("local_models", "adopted_external", 11434, "user_cli"),
             "code_embed": se.EndpointRow("code_embed", "vco_managed", 11441, "user_cli")}
     monkeypatch.setattr(install, "_SERVICE_ENDPOINTS", {"rows": rows, "pinned": True, "weaviate_pending": False})
-    for key, val in (("WEAVIATE_PORT", "1"), ("OLLAMA_PORT", "2"), ("CODE_EMBED_PORT", "3"),
+    for key, val in (("WEAVIATE_PORT", "1"), ("LOCAL_MODELS_PORT", "2"), ("OLLAMA_PORT", "5"), ("CODE_EMBED_PORT", "3"),
                      ("WEAVIATE_GRPC_PORT", "4")):
         monkeypatch.setenv(key, val)
     class Stop(Exception):

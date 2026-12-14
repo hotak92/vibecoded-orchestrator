@@ -264,7 +264,7 @@ def test_owned_load_crash_restarts_once_by_name_and_logs(tmp_path):
     assert rt.calls[-1] == ["podman", "restart", "vco_local_models"]
     assert _verbs(rt).count("restart") == 1
     assert "never recreate" not in detail  # the action itself is the evidence
-    lines = (tmp_path / "vct" / "logs" / "ollama-health.log").read_text().splitlines()
+    lines = (tmp_path / "vct" / "logs" / "local-models-health.log").read_text().splitlines()
     record = json.loads(lines[-1])
     assert record["verdict"] == op.OLLAMA_LOAD_CRASHED
     assert record["action"] == op.RESTARTED
@@ -303,7 +303,7 @@ def test_second_crash_inside_ten_minutes_is_rate_limited(tmp_path):
 def test_an_overlapping_health_worker_never_races_a_second_restart(tmp_path):
     from vco_lib.atomic import exclusive_file_lock
 
-    lock = tmp_path / "vct" / "state" / "ollama-health.lock"
+    lock = tmp_path / "vct" / "state" / "local-models-health.lock"
     with exclusive_file_lock(lock):
         (action, _), rt = _owned(tmp_path)
     assert action == "busy"
@@ -348,7 +348,7 @@ def test_failed_restart_is_reported_and_logged_without_a_retry_loop(tmp_path):
     (action, _), rt = _owned(tmp_path, rt=Runtime(restart_rc=1))
     assert action == op.RESTART_FAILED
     assert _verbs(rt).count("restart") == 1
-    assert json.loads((tmp_path / "vct" / "logs" / "ollama-health.log").read_text())[
+    assert json.loads((tmp_path / "vct" / "logs" / "local-models-health.log").read_text())[
         "action"
     ] == op.RESTART_FAILED
 
@@ -378,7 +378,7 @@ def test_query_path_writes_only_a_heal_marker_and_never_restarts(monkeypatch, tm
     svc = SimpleNamespace(text_model_id=QWEN, ollama_url=BASE)
     exc = Http500(CRASH)
     result = eo.query_unavailable("kg", svc, exc)
-    marker = tmp_path / "state" / "ollama-heal.request"
+    marker = tmp_path / "state" / "local-models-heal.request"
     assert marker.is_file()
     assert "load_crashed" in marker.read_text()
     assert "restart vco_local_models" in str(result)
@@ -531,7 +531,7 @@ def test_zero_vector_query_is_loud_load_crash_and_writes_only_a_marker(
     with pytest.raises(eo.EmbeddingBackendUnavailable) as caught:
         eo.embed_query_or_raise("kg", svc, "query that must never use a zero vector")
     assert "podman restart vco_local_models" in str(caught.value)
-    assert (tmp_path / "state" / "ollama-heal.request").is_file()
+    assert (tmp_path / "state" / "local-models-heal.request").is_file()
 
 
 def _hook_tail(path: Path, start: str, end: str) -> str:
@@ -618,8 +618,20 @@ def test_sh_session_start_tail_really_spawns_the_probe(tmp_path):
 
 def test_rust_marker_path_matches_the_python_writer():
     rust = (REPO_ROOT / "launcher/src-tauri/vct-hub/src/ollama_lifetime.rs").read_text()
-    assert 'OLLAMA_HEALTH_MARKER_REL: &str = "state/ollama-heal.request"' in rust
-    assert op.OLLAMA_HEAL_MARKER_REL.as_posix() == "state/ollama-heal.request"
+    assert 'OLLAMA_HEALTH_MARKER_REL: &str = "state/local-models-heal.request"' in rust
+    assert op.OLLAMA_HEAL_MARKER_REL.as_posix() == "state/local-models-heal.request"
+
+
+def test_state_file_names_are_runtime_neutral():
+    """v0.2.111 P7 (§1.5): the transient health files no longer carry the
+    pre-v0.2.111 runtime name."""
+    names = [op.OLLAMA_HEAL_MARKER_REL, op.LOCAL_MODELS_HEALTH_STATE_REL,
+             op.LOCAL_MODELS_HEALTH_LOCK_REL, op.LOCAL_MODELS_HEALTH_LOG_REL]
+    assert [p.as_posix() for p in names] == [
+        "state/local-models-heal.request", "state/local-models-health.json",
+        "state/local-models-health.lock", "logs/local-models-health.log",
+    ]
+    assert not any("ollama" in p.as_posix() for p in names)
 
 
 def test_pause_dir_matches_the_rust_home():
@@ -755,7 +767,7 @@ def test_confirmed_wedge_unloads_first_and_skips_the_restart_when_that_clears_it
     assert heal.events == ["unload", "reprobe"]
     assert "restart" not in _verbs(heal.rt)
     record = json.loads(
-        (tmp_path / "vct" / "logs" / "ollama-health.log").read_text().splitlines()[-1]
+        (tmp_path / "vct" / "logs" / "local-models-health.log").read_text().splitlines()[-1]
     )
     assert record["verdict"] == op.OLLAMA_WEDGED and record["action"] == "unloaded"
     # The chain is cleared: the next stall starts again from one.

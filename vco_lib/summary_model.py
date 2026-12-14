@@ -23,7 +23,7 @@ rung answered):
    (``app_state[kg_summary_local_model]``; empty = Auto-select). The
    launcher has written this key since v0.2.23; until W5-D nothing read it.
 3. what install RECORDED: the text-generation model of the install profile
-   (``<orchestrator>/.claude/state/ollama_pull_profile.json`` — the profile
+   (``<orchestrator>/.claude/state/local_models_profile.json`` — the profile
    cap, else the hardware tier; first entry, exactly the model install pulled,
    :mod:`vco_lib.embedding_pull_plan`).
 4. the hardware-tier probe (:mod:`vco_lib.host_probe`) through the same

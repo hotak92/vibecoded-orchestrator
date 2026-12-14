@@ -3130,7 +3130,7 @@ mod tests {
                 "weaviate-kg": {
                     "command": "/usr/bin/python3",
                     "args": ["-m", "weaviate_mcp.server"],
-                    "env": {"OLLAMA_URL": "http://localhost:11435"}
+                    "env": {"LOCAL_MODELS_URL": "http://localhost:11435"}
                 },
                 "ecosystem-app-1-live": {
                     "command": "/usr/local/bin/ecosystem-app-1-live",

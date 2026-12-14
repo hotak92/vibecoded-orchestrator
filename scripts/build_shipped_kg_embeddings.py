@@ -89,8 +89,9 @@ Usage
     # counts. Non-zero exit on any gap → wire this into the pre-tag battery:
     python scripts/build_shipped_kg_embeddings.py --verify
 
-Env: ``OLLAMA_URL`` overrides the backend URL (default
-``http://localhost:11435``).
+Env: ``LOCAL_MODELS_URL`` overrides the backend URL (default
+``http://localhost:11435``; the pre-v0.2.111 ``OLLAMA_URL`` is read as a
+fallback until v0.2.112).
 """
 
 from __future__ import annotations
@@ -401,12 +402,12 @@ def _build_embedding_service(slot: str, model_id: str):
     """
     from vco_lib.embedding_service import (
         DEFAULT_CODE_EMBED_URL,
-        DEFAULT_OLLAMA_URL,
         DEFAULT_TEXT_MODEL,
         EmbeddingService,
     )
+    from vco_lib.local_model_server.endpoint import base_url
 
-    ollama_url = os.environ.get("OLLAMA_URL", DEFAULT_OLLAMA_URL).strip() or DEFAULT_OLLAMA_URL
+    ollama_url = base_url()
     svc = EmbeddingService(
         project_root=REPO_ROOT,
         ollama_url=ollama_url,

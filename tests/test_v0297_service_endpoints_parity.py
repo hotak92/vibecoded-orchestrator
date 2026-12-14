@@ -425,7 +425,7 @@ def _env(db: Path, root: Path, **kw) -> dict:
 def test_projection_without_rows_is_the_compiled_default(project_db) -> None:
     env = _env(*project_db)
     assert (env["WEAVIATE_URL"], env["WEAVIATE_PORT"]) == ("http://localhost:8081", "8081")
-    assert (env["OLLAMA_URL"], env["OLLAMA_PORT"]) == ("http://localhost:11435", "11435")
+    assert (env["LOCAL_MODELS_URL"], env["LOCAL_MODELS_PORT"]) == ("http://localhost:11435", "11435")
     assert env["CODE_EMBED_SERVICE_URL"] == env["CODE_EMBED_URL"] == "http://localhost:11440"
 
 
@@ -446,7 +446,7 @@ def test_projection_emits_code_embed_service_url_from_the_row(project_db) -> Non
     assert env["CODE_EMBED_SERVICE_URL"] == env["CODE_EMBED_URL"] == "http://127.0.0.1:21440"
     assert env["CODE_EMBED_PORT"] == "21440"
     assert (env["WEAVIATE_URL"], env["WEAVIATE_PORT"]) == ("http://weaviate.lan:8090", "8090")
-    assert (env["OLLAMA_URL"], env["OLLAMA_PORT"]) == ("http://gpu.lan:11434", "11434")
+    assert (env["LOCAL_MODELS_URL"], env["LOCAL_MODELS_PORT"]) == ("http://gpu.lan:11434", "11434")
 
 
 def test_projection_ignores_retired_inputs(project_db, monkeypatch) -> None:
@@ -464,7 +464,7 @@ def test_a_pinned_port_replaces_only_the_absent_rows_default(project_db) -> None
                                   port=8090, grpc_port=50051, source="user_cli")], db_path=db)
     env = _env(db, root, weaviate_port_default=18081, ollama_port_default=21435)
     assert (env["WEAVIATE_URL"], env["WEAVIATE_PORT"]) == ("http://weaviate.lan:8090", "8090")
-    assert (env["OLLAMA_URL"], env["OLLAMA_PORT"]) == ("http://localhost:21435", "21435")
+    assert (env["LOCAL_MODELS_URL"], env["LOCAL_MODELS_PORT"]) == ("http://localhost:21435", "21435")
 
 
 def test_a_pinned_url_is_used_as_given(project_db) -> None:
@@ -495,7 +495,7 @@ def test_standalone_env_uses_the_machine_resolver(tmp_path: Path, monkeypatch) -
         (folder / ".claude" / "settings.json").read_text())["env"]
     assert env["WEAVIATE_URL"] == "http://weaviate.lan:8090"
     assert env["WEAVIATE_PORT"] == "8090"
-    assert env["OLLAMA_URL"] == "http://localhost:11434"
+    assert env["LOCAL_MODELS_URL"] == "http://localhost:11434"
     assert env["CODE_EMBED_URL"] == env["CODE_EMBED_SERVICE_URL"] == "http://localhost:21440"
     assert env["CODE_EMBED_PORT"] == "21440"
 

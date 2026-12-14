@@ -346,6 +346,9 @@ def _env_statements(env: Mapping[str, str]) -> list[Statement]:
         ("VCT_OLLAMA_URL", "local_models", True),
         ("WEAVIATE_URL", "weaviate", True),
         ("WEAVIATE_PORT", "weaviate", False),
+        ("LOCAL_MODELS_URL", "local_models", True),
+        ("LOCAL_MODELS_PORT", "local_models", False),
+        # The pre-v0.2.111 names, read for one release (v0.2.112 deletes them).
         ("OLLAMA_URL", "local_models", True),
         ("OLLAMA_PORT", "local_models", False),
         ("CODE_EMBED_PORT", "code_embed", False),
@@ -378,7 +381,7 @@ def _read_env_file(path: Path) -> dict[str, str]:
 #: The endpoint keys :func:`_continuity` reads (the settings layer when it
 #: carries any of them, else ``.claude/env``).
 _CONTINUITY_URL_KEYS: tuple[str, ...] = (
-    "WEAVIATE_URL", "OLLAMA_URL", "CODE_EMBED_SERVICE_URL", "CODE_EMBED_URL",
+    "WEAVIATE_URL", "LOCAL_MODELS_URL", "OLLAMA_URL", "CODE_EMBED_SERVICE_URL", "CODE_EMBED_URL",
 )
 
 
@@ -407,7 +410,9 @@ def _continuity(orchestrator_root: Path) -> dict[str, Statement]:
     out: dict[str, Statement] = {}
     for service, keys in (
         ("weaviate", ("WEAVIATE_URL",)),
-        ("local_models", ("OLLAMA_URL",)),
+        # LOCAL_MODELS_URL, else the pre-v0.2.111 OLLAMA_URL (one release) —
+        # the order of vco_lib.local_model_server.endpoint.base_url.
+        ("local_models", ("LOCAL_MODELS_URL", "OLLAMA_URL")),
         ("code_embed", ("CODE_EMBED_SERVICE_URL", "CODE_EMBED_URL")),
     ):
         for key in keys:

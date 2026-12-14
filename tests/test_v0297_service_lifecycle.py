@@ -255,7 +255,7 @@ class WriteServiceKeysTests(unittest.TestCase):
         self.assertEqual(got["CODE_EMBED_PORT"], "11440")
         self.assertEqual(got["VCT_CODE_EMBED_CACHE_SOURCE"], "/srv/hf cache")
         self.assertNotIn("VCT_CODE_EMBED_VOLUME_NAME", got)
-        self.assertNotIn("OLLAMA_PORT", got)  # no ollama row: no statement
+        self.assertNotIn("LOCAL_MODELS_PORT", got)  # no ollama row: no statement
 
     def test_a_named_volume_cache_projects_the_volume_name(self):
         rows = {"code_embed": _row("code_embed", data_mount={
@@ -268,36 +268,36 @@ class WriteServiceKeysTests(unittest.TestCase):
     def test_adopted_rows_state_no_port_or_data_keys(self):
         compose_env.write_service_keys(self.tmp, ADOPTED_ROWS, runtime="podman")
         got = self.keys()
-        for key in ("WEAVIATE_PORT", "WEAVIATE_GRPC_PORT", "OLLAMA_PORT",
+        for key in ("WEAVIATE_PORT", "WEAVIATE_GRPC_PORT", "LOCAL_MODELS_PORT",
                     "VCT_WEAVIATE_DATA_SOURCE", "VCT_OLLAMA_DATA_SOURCE"):
             self.assertNotIn(key, got)
 
     def test_adopted_ollama_url_uses_the_runtime_host_alias(self):
         compose_env.write_service_keys(self.tmp, ADOPTED_ROWS, runtime="podman")
-        self.assertEqual(self.keys()["CODE_EMBED_OLLAMA_URL"],
+        self.assertEqual(self.keys()["CODE_EMBED_LOCAL_MODELS_URL"],
                          "http://host.containers.internal:11435")
         self.assertNotIn("VCT_CODE_EMBED_HOST_GATEWAY", self.keys())
         compose_env.write_service_keys(self.tmp, ADOPTED_ROWS, runtime="docker")
         got = self.keys()
-        self.assertEqual(got["CODE_EMBED_OLLAMA_URL"], "http://vco-host-gateway:11435")
+        self.assertEqual(got["CODE_EMBED_LOCAL_MODELS_URL"], "http://vco-host-gateway:11435")
         self.assertEqual(got["VCT_CODE_EMBED_HOST_GATEWAY"], "host-gateway")
 
     def test_an_unknown_runtime_writes_no_guess(self):
         with mock.patch.object(containers, "resolve",
                                return_value=SimpleNamespace(runtime=None)):
             result = compose_env.write_service_keys(self.tmp, ADOPTED_ROWS)
-        self.assertNotIn("CODE_EMBED_OLLAMA_URL", result.values)
+        self.assertNotIn("CODE_EMBED_LOCAL_MODELS_URL", result.values)
         self.assertTrue(result.notes)
 
     def test_remote_external_ollama_url_is_its_own(self):
         rows = {"local_models": _row("local_models", "adopted_external", host="gpu-box.lan", port=11434)}
         compose_env.write_service_keys(self.tmp, rows, runtime="podman")
-        self.assertEqual(self.keys()["CODE_EMBED_OLLAMA_URL"], "http://gpu-box.lan:11434")
+        self.assertEqual(self.keys()["CODE_EMBED_LOCAL_MODELS_URL"], "http://gpu-box.lan:11434")
 
     def test_user_lines_survive_and_a_stated_key_supersedes_its_user_line(self):
         self.env.write_text(
             "# mine\nVCT_VOLUMES_PATH=/data/vols\nWEAVIATE_PORT=9999\n"
-            "CODE_EMBED_OLLAMA_URL=http://my-host:1\n"
+            "CODE_EMBED_LOCAL_MODELS_URL=http://my-host:1\n"
             "# Managed-by-install.py: header\nCODE_EMBED_BACKEND=gpu\n",
             encoding="utf-8")
         result = compose_env.write_service_keys(
@@ -308,16 +308,16 @@ class WriteServiceKeysTests(unittest.TestCase):
         self.assertEqual(got["VCT_VOLUMES_PATH"], "/data/vols")
         self.assertEqual(got["CODE_EMBED_BACKEND"], "gpu")
         # Ollama is VCO's: the documented power-user override is not ours to touch.
-        self.assertEqual(got["CODE_EMBED_OLLAMA_URL"], "http://my-host:1")
+        self.assertEqual(got["CODE_EMBED_LOCAL_MODELS_URL"], "http://my-host:1")
         self.assertEqual(self.env.read_text(encoding="utf-8").count("WEAVIATE_PORT="), 1)
 
     def test_a_no_longer_stated_block_key_leaves_the_block(self):
         compose_env.write_service_keys(self.tmp, ADOPTED_ROWS, runtime="podman")
-        self.assertIn("CODE_EMBED_OLLAMA_URL", self.keys())
+        self.assertIn("CODE_EMBED_LOCAL_MODELS_URL", self.keys())
         rows = dict(ADOPTED_ROWS, local_models=_row("local_models"))
         compose_env.write_service_keys(self.tmp, rows, runtime="podman")
-        self.assertNotIn("CODE_EMBED_OLLAMA_URL", self.keys())
-        self.assertEqual(self.keys()["OLLAMA_PORT"], "11435")
+        self.assertNotIn("CODE_EMBED_LOCAL_MODELS_URL", self.keys())
+        self.assertEqual(self.keys()["LOCAL_MODELS_PORT"], "11435")
 
     def test_a_managed_row_without_an_observed_mount_leaves_a_user_knob(self):
         self.env.write_text("VCT_OLLAMA_DATA_SOURCE=/srv/models\n", encoding="utf-8")

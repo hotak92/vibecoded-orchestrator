@@ -31,6 +31,11 @@
 // a missing handler a type error), one `use:lazySection` on the section.
 
 import { invoke, safeInvoke, listen } from '$lib/tauri';
+import {
+  DEFAULT_LOCAL_MODELS_URL,
+  getServicesStatus,
+  localModelsUrl,
+} from '$lib/api/service_endpoints';
 import { getVersion } from '@tauri-apps/api/app';
 import { getModuleUpdateAutoCheckEnabled } from '$lib/api/module_updates';
 import type { KgReviewerModelInfo } from './kg_reviewer_model';
@@ -66,18 +71,20 @@ export const APP_STATE_KEY_ACTIVE_EMBEDDING = 'embedding.active_profile';
 export const APP_STATE_KEY_GATEWAY_API_KEY_FALLBACK = 'model_gateway.api_key_fallback';
 export const APP_STATE_KEY_HARDWARE_SNAPSHOT = 'launcher.hardware_snapshot';
 
-/** Default Ollama URL. The launcher pins this to 11435 (not 11434) to avoid
- *  collisions with users' pre-existing Ollama installs — see CLAUDE.md
- *  "Default ports". */
-export const OLLAMA_URL = 'http://localhost:11435';
+/** The local model server's compiled-default URL (11435, not 11434, so it
+ *  never collides with a user's own Ollama — see CLAUDE.md "Default ports").
+ *  Shown until the probe has resolved the service's real URL. */
+export const LOCAL_MODELS_URL = DEFAULT_LOCAL_MODELS_URL;
 
-/** Why the local-model picker is empty against VCO's llama.cpp server: this
- *  build's picker reads the Ollama model list (`/api/tags`), which llama.cpp's
- *  server does not offer; the local summary client moves to it in a later
- *  step of the migration. */
-export const LOCAL_MODEL_LIST_UNSUPPORTED =
-  "The local model server runs llama.cpp since v0.2.111 and has no Ollama model list; " +
-  'choosing the local summary model here is not available in this build.';
+/** The local model server's model listing (llama.cpp router, OpenAI shape). */
+export const LOCAL_MODELS_LIST_PATH = '/v1/models';
+
+/** What the local-model probe returns: the URL it asked (the service's
+ *  resolved endpoint) and the router model names it lists, sorted. */
+export interface LocalModelList {
+  url: string;
+  models: string[];
+}
 
 /** `app_state_get`'s row shape. */
 export interface AppStateRow {
@@ -213,17 +220,28 @@ export const PREF_LOADERS = {
   ollamaModels: {
     eager: false,
     slow: true,
-    section: 'KG Summaries + Code Graph Embeddings (shared Ollama tags probe)',
-    /** Plain HTTP to the local Ollama, not IPC — but it can hang for the
-     *  connect timeout when Ollama is down, so it is lazy. */
-    load: async (): Promise<string[]> => {
-      const resp = await fetch(`${OLLAMA_URL}/api/tags`);
-      // v0.2.111 review round 2 (L1-M1): VCO's local model server runs
-      // llama.cpp and answers no Ollama route — say so instead of "HTTP 404".
-      if (resp.status === 404) throw new Error(LOCAL_MODEL_LIST_UNSUPPORTED);
+    section: 'KG Summaries + Code Graph Embeddings (shared local model list probe)',
+    /** v0.2.111 P7: the service's resolved URL (one `services_status` IPC —
+     *  the launcher.db row, so a moved or adopted server is asked where it
+     *  is), then plain HTTP `GET /v1/models` — the llama.cpp router's listing;
+     *  the Ollama-only `/api/tags` this probed before answers 404 there. Lazy:
+     *  the fetch can hang for the connect timeout while the server is down. */
+    load: async (): Promise<LocalModelList> => {
+      let url = DEFAULT_LOCAL_MODELS_URL;
+      try {
+        url = localModelsUrl(await getServicesStatus());
+      } catch {
+        // No snapshot (launcher state unreadable): the compiled default, as
+        // the Rust resolver answers for an absent row.
+      }
+      const resp = await fetch(`${url}${LOCAL_MODELS_LIST_PATH}`);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const data: { models?: Array<{ name: string }> } = await resp.json();
-      return (data.models ?? []).map((m) => m.name).sort();
+      const data: { data?: Array<{ id?: unknown }> } = await resp.json();
+      const models = (data.data ?? [])
+        .map((m) => m.id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+        .sort();
+      return { url, models };
     },
   },
   stateDir: {

@@ -275,7 +275,7 @@ services:
       - "4"
       - "--no-webui"
     ports:
-      - "${OLLAMA_PORT:-11435}:11434"
+      - "${LOCAL_MODELS_PORT:-11435}:11434"
     volumes:
       # The model files the embedders read are the Ollama store's blobs of the
       # SAME bytes (owner ruling 2026-12-10: same model files, different
@@ -393,26 +393,28 @@ services:
       CODE_EMBED_QUEUE_WAIT_SECS: "${CODE_EMBED_QUEUE_WAIT_SECS:-600}"
       # CPU-fallback (CODE_EMBED_BACKEND=ollama) endpoint: the local model
       # server (llama-server since v0.2.111; the `local_models` service above).
-      # server.py defaults OLLAMA_URL to http://localhost:11435, but inside
+      # server.py defaults LOCAL_MODELS_URL to http://localhost:11435, but inside
       # this container `localhost` is the container ITSELF, not the model
       # container — so the ollama backend's /health probe would fail with
       # "Connection refused localhost:11435". code_embed and vco_local_models share
       # the default compose network (infrastructure_default), so we reach the
       # model server by its in-network DNS name on its IN-CONTAINER port
       # (11434, NOT the host-mapped 11435). The gpu/codesage default backend
-      # never reads OLLAMA_URL, so this is a no-op there. Power users can
-      # override (e.g. a server running on the host) via CODE_EMBED_OLLAMA_URL.
+      # never reads LOCAL_MODELS_URL, so this is a no-op there. Power users can
+      # override (e.g. a server running on the host) via
+      # CODE_EMBED_LOCAL_MODELS_URL (v0.2.111: renamed from
+      # CODE_EMBED_OLLAMA_URL; `compose_env` renames an old line in .env).
       # v0.2.97: when the model server is NOT VCO's compose service (an
       # adopted container or a native/remote server — launcher.db
       # service_endpoints), vco_local_models does not exist on this network;
-      # `compose_env.write_service_keys` then writes CODE_EMBED_OLLAMA_URL
+      # `compose_env.write_service_keys` then writes CODE_EMBED_LOCAL_MODELS_URL
       # into infrastructure/.env from the `local_models` row.
-      OLLAMA_URL: "${CODE_EMBED_OLLAMA_URL:-http://vco_local_models:11434}"
+      LOCAL_MODELS_URL: "${CODE_EMBED_LOCAL_MODELS_URL:-http://vco_local_models:11434}"
       HF_HOME: "/cache"
       HF_HUB_CACHE: "/cache"
       TRANSFORMERS_CACHE: "/cache"
     # v0.2.97: the name an adopted model server ON THIS HOST is reached by under
-    # Docker (CODE_EMBED_OLLAMA_URL=http://vco-host-gateway:<port>). Docker
+    # Docker (CODE_EMBED_LOCAL_MODELS_URL=http://vco-host-gateway:<port>). Docker
     # resolves the literal `host-gateway` to the host; `compose_env` writes
     # VCT_CODE_EMBED_HOST_GATEWAY=host-gateway only for Docker. Podman reaches
     # the host as `host.containers.internal` natively and podman 4.x rejects
@@ -489,7 +491,7 @@ services:
       RL_BIND_HOST: "0.0.0.0"
       RL_PROJECT_ROOT: "/data"
       RL_WEIGHTS_DIR: "/app/weights"
-      # No OLLAMA_URL: the server scores client-sent vectors
+      # No LOCAL_MODELS_URL: the server scores client-sent vectors
       # (rl_client/rerank_wire.py, protocol v2) and embeds nothing.
     # No volume: a standalone run keeps its state inside the container and
     # loses it with the container (the launcher-managed module mounts host

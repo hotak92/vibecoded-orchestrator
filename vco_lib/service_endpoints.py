@@ -154,6 +154,8 @@ RETIRED_ENV_INPUTS: tuple[str, ...] = (
     "VCT_GRPC_PORT",
     "OLLAMA_URL",
     "OLLAMA_PORT",
+    "LOCAL_MODELS_URL",
+    "LOCAL_MODELS_PORT",
     "CODE_EMBED_URL",
     "CODE_EMBED_PORT",
     "CODE_EMBED_SERVICE_URL",
@@ -519,12 +521,15 @@ def urls_from_rows(rows: Mapping[str, EndpointRow]) -> dict[str, Any]:
     w, o, c = rows.get("weaviate"), rows.get("local_models"), rows.get("code_embed")
     return {
         "weaviate_url": render_url("weaviate", w),
-        # The transport/manifest keys are renamed separately; their values now
-        # come from the runtime-neutral service row.
+        "local_models_url": render_url("local_models", o),
+        # The ``ollama_*`` pair carries the same values under the keys the
+        # internal callers (install.py, the hub-shaped ``/config`` mirror) still
+        # name; renaming those identifiers is the later identifier sweep.
         "ollama_url": render_url("local_models", o),
         "code_embed_url": render_url("code_embed", c),
         "weaviate_port": render_port("weaviate", w),
         "weaviate_grpc_port": render_grpc_port(w),
+        "local_models_port": render_port("local_models", o),
         "ollama_port": render_port("local_models", o),
         "code_embed_port": render_port("code_embed", c),
     }
@@ -541,8 +546,8 @@ def transport_env(rows: Mapping[str, EndpointRow]) -> dict[str, str]:
         "WEAVIATE_PORT": str(u["weaviate_port"]),
         "WEAVIATE_GRPC_PORT": str(u["weaviate_grpc_port"]),
         "GRPC_PORT": str(u["weaviate_grpc_port"]),
-        "OLLAMA_URL": u["ollama_url"],
-        "OLLAMA_PORT": str(u["ollama_port"]),
+        "LOCAL_MODELS_URL": u["local_models_url"],
+        "LOCAL_MODELS_PORT": str(u["local_models_port"]),
         "CODE_EMBED_URL": u["code_embed_url"],
         "CODE_EMBED_PORT": str(u["code_embed_port"]),
         "CODE_EMBED_SERVICE_URL": u["code_embed_url"],
@@ -799,7 +804,7 @@ class ApplyChangeReport:
 
 def _default_infra_env_writer(infra_dir: Path, rows: Mapping[str, EndpointRow]) -> None:
     # compose_env stays the ONE writer of infrastructure/.env; the managed
-    # service keys (ports, data-mount knobs, CODE_EMBED_OLLAMA_URL) are its
+    # service keys (ports, data-mount knobs, CODE_EMBED_LOCAL_MODELS_URL) are its
     # `write_service_keys`. Resolved at call time: a missing function is an
     # AttributeError here, loud, never a silent skip.
     from vco_lib import compose_env  # noqa: PLC0415
@@ -815,7 +820,7 @@ def _default_reprojector(db_path: Optional[Path]) -> Any:
 
 def _default_root_rerenderer(orchestrator_root: Path, db_path: Optional[Path]) -> Any:
     """Review R18-12: the orchestrator ``CLAUDE.md`` AUTO block bakes
-    ``{{WEAVIATE_URL}}`` / ``{{OLLAMA_URL}}`` / ``{{CODE_EMBED_URL}}`` /
+    ``{{WEAVIATE_URL}}`` / ``{{LOCAL_MODELS_URL}}`` / ``{{CODE_EMBED_URL}}`` /
     ``{{WEAVIATE_GRPC_PORT}}`` from these rows, so a row change re-renders it
     HERE — the one place every row change already passes — instead of leaving
     a stale endpoint in the file until the next ``install.py --update``.

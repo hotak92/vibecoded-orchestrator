@@ -366,7 +366,7 @@ function Test-VcoReservedPorts {
     $onWindows = (-not (Test-Path Variable:\IsWindows)) -or $IsWindows
     if (-not $onWindows) { return }
 
-    $ollamaPort = if ($env:OLLAMA_PORT) { [int]$env:OLLAMA_PORT } else { 11435 }
+    $ollamaPort = if ($env:LOCAL_MODELS_PORT) { [int]$env:LOCAL_MODELS_PORT } else { 11435 }
     $codeEmbedPort = if ($env:CODE_EMBED_PORT) { [int]$env:CODE_EMBED_PORT } else { 11440 }
     $weaviatePort = if ($env:WEAVIATE_PORT) { [int]$env:WEAVIATE_PORT } else { 8081 }
     $targets = @(

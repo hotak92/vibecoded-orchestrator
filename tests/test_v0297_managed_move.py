@@ -51,7 +51,7 @@ SPECS = {
                  "port_key": "WEAVIATE_PORT", "port": 8081, "grpc_key": "WEAVIATE_GRPC_PORT",
                  "grpc": 50052, "volume_key": "weaviate_data", "volume": "vco_weaviate_data"},
     "local_models": {"container": "vco_local_models", "dest": "/root/.ollama", "http": "11434",
-               "port_key": "OLLAMA_PORT", "port": 11435, "volume_key": "ollama_data",
+               "port_key": "LOCAL_MODELS_PORT", "port": 11435, "volume_key": "ollama_data",
                "volume": "vco_ollama_data"},
 }
 
@@ -375,7 +375,7 @@ class OllamaMoveTests(_Base):
         ups = w.ups()
         self.assertEqual(len(ups), 2, ups)
         self.assertIn("--force-recreate", ups[1])  # the port moved: come back to it
-        self.assertEqual(w.env_keys()["OLLAMA_PORT"], "11435")
+        self.assertEqual(w.env_keys()["LOCAL_MODELS_PORT"], "11435")
         self.assertEqual(w.port, 11435)
         self.assertEqual(w.visible_models, ["qwen3-embedding:0.6b"])  # the rollback restored them
         self.assertFalse([r for r in self.committed if r.port == 11500])
@@ -397,7 +397,7 @@ class OllamaMoveTests(_Base):
         ups = w.ups()
         self.assertEqual(len(ups), 2, ups)
         self.assertIn("--force-recreate", ups[1])
-        self.assertEqual(w.env_keys()["OLLAMA_PORT"], "11435")
+        self.assertEqual(w.env_keys()["LOCAL_MODELS_PORT"], "11435")
         self.assertEqual((w.port, w.mount), (11435, {"kind": "bind", "source": str(self.models)}))
         self.assertFalse([r for r in self.committed if r.port == 11500])
 

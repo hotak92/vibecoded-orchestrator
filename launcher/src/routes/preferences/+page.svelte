@@ -22,7 +22,7 @@
     APP_STATE_KEY_OPENAI_EMBEDDINGS_CONSENT,
     APP_STATE_KEY_ACTIVE_EMBEDDING,
     APP_STATE_KEY_GATEWAY_API_KEY_FALLBACK,
-    OLLAMA_URL,
+    LOCAL_MODELS_URL,
   } from '$lib/preferences/loaders';
   import { parseSummaryTiers, type SummaryTier } from '$lib/preferences/summary_tiers';
   import {
@@ -1240,7 +1240,7 @@
   // v0.2.23 F3: also `kg_summary_local_model` (string; `kg_summary_ollama_model`
   // before migration 055, v0.2.111) — when the
   // override is `ollama` (or auto-detect picks Ollama), this names the
-  // local model. Populated from `http://localhost:11435/api/tags`.
+  // local model. Populated from the local model server's `/v1/models`.
   //
   // The OpenAI consent gate is shared with the F4 Code Graph Embeddings
   // section below — one consent decision unlocks both surfaces.
@@ -1296,17 +1296,20 @@
   let kgSummaryError = $state<string | null>(null);
   let kgSummarySaved = $state(false);
 
-  // Locally-installed Ollama models, fetched once per page load from
-  // http://localhost:11435/api/tags. Soft-fail: an empty list means
+  // The local model server's models, fetched once per page load from its
+  // `/v1/models` at the service's resolved URL. Soft-fail: an empty list means
   // Ollama isn't running or has no models pulled; the dropdown then
   // shows a hint instead of options.
   let ollamaModels = $state<string[]>([]);
   let ollamaModelsLoading = $state(false);
   let ollamaModelsError = $state<string | null>(null);
+  /** The URL the last probe asked — the service's resolved endpoint; the
+   *  compiled default until the first probe returns. */
+  let localModelsUrl = $state<string>(LOCAL_MODELS_URL);
 
-  // The Ollama URL (11435, not 11434 — see CLAUDE.md "Default ports") and
-  // the probe itself live in `PREF_LOADERS.ollamaModels` (lazy: slow when
-  // Ollama is down).
+  // The URL resolution (the `local_models` service row, else 11435 — see
+  // CLAUDE.md "Default ports") and the probe itself live in
+  // `PREF_LOADERS.ollamaModels` (lazy: slow when the server is down).
 
   /**
    * Fetch the list of locally-installed Ollama models. Returns just
@@ -1320,7 +1323,9 @@
     ollamaModelsLoading = true;
     ollamaModelsError = null;
     try {
-      ollamaModels = await PREF_LOADERS.ollamaModels.load();
+      const list = await PREF_LOADERS.ollamaModels.load();
+      localModelsUrl = list.url;
+      ollamaModels = list.models;
     } catch (e) {
       // Soft-fail — Ollama not running or unreachable. The UI shows a
       // hint and the dropdowns become disabled.
@@ -3267,10 +3272,10 @@
                 Local Ollama model
               </label>
               {#if ollamaModelsLoading}
-                <p class="pr-hint">Probing Ollama at {OLLAMA_URL}…</p>
+                <p class="pr-hint">Probing Ollama at {localModelsUrl}…</p>
               {:else if ollamaModelsError}
                 <p class="pr-hint pr-kgsum-warn">
-                  Couldn't reach Ollama at <code>{OLLAMA_URL}</code> ({ollamaModelsError}).
+                  Couldn't reach Ollama at <code>{localModelsUrl}</code> ({ollamaModelsError}).
                   Start the Ollama container from the Services page, then
                   <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
                 </p>
@@ -3547,10 +3552,10 @@
                   Ollama model
                 </label>
                 {#if ollamaModelsLoading}
-                  <p class="pr-hint">Probing Ollama at {OLLAMA_URL}…</p>
+                  <p class="pr-hint">Probing Ollama at {localModelsUrl}…</p>
                 {:else if ollamaModelsError}
                   <p class="pr-hint pr-kgsum-warn">
-                    Couldn't reach Ollama at <code>{OLLAMA_URL}</code> ({ollamaModelsError}).
+                    Couldn't reach Ollama at <code>{localModelsUrl}</code> ({ollamaModelsError}).
                     <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
                   </p>
                 {:else if ollamaModels.length === 0}

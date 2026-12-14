@@ -56,7 +56,7 @@ def orchestrator_env_template_keys(
     than none — every shell that sources the file would carry it.
     """
     weaviate_port = environ.get("WEAVIATE_PORT", str(default_weaviate_port))
-    ollama_port = environ.get("OLLAMA_PORT", str(default_ollama_port))
+    ollama_port = environ.get("LOCAL_MODELS_PORT", str(default_ollama_port))
     code_embed_port = environ.get("CODE_EMBED_PORT", str(default_code_embed_port))
     keys: dict[str, str] = {}
     name = (project_name or "").strip()
@@ -75,8 +75,8 @@ def orchestrator_env_template_keys(
         "ACTIVE_EMBEDDING": active_embedding or environ.get("ACTIVE_EMBEDDING", "qwen3"),
         "WEAVIATE_URL": f"http://localhost:{weaviate_port}",
         "WEAVIATE_PORT": weaviate_port,
-        "OLLAMA_URL": f"http://localhost:{ollama_port}",
-        "OLLAMA_PORT": ollama_port,
+        "LOCAL_MODELS_URL": f"http://localhost:{ollama_port}",
+        "LOCAL_MODELS_PORT": ollama_port,
         "CODE_EMBED_URL": f"http://localhost:{code_embed_port}",
         "CODE_EMBED_PORT": code_embed_port,
     })

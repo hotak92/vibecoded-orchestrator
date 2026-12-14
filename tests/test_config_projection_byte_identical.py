@@ -53,7 +53,7 @@ def _my_test_bundle(project_root: Path) -> dict:
       * CODE_GRAPH_PROJECT = "MyTest"
       * ACTIVE_EMBEDDING = "qwen3"
       * WEAVIATE_URL = "http://localhost:8081"
-      * OLLAMA_URL = "http://localhost:11435"
+      * LOCAL_MODELS_URL = "http://localhost:11435"
       * CODE_EMBED_URL = "http://localhost:11440"
     """
     return {
@@ -68,8 +68,8 @@ def _my_test_bundle(project_root: Path) -> dict:
             "ACTIVE_EMBEDDING": "qwen3",
             "WEAVIATE_URL": "http://localhost:8081",
             "WEAVIATE_PORT": "8081",
-            "OLLAMA_URL": "http://localhost:11435",
-            "OLLAMA_PORT": "11435",
+            "LOCAL_MODELS_URL": "http://localhost:11435",
+            "LOCAL_MODELS_PORT": "11435",
             "CODE_EMBED_URL": "http://localhost:11440",
             "CODE_EMBED_PORT": "11440",
         },
