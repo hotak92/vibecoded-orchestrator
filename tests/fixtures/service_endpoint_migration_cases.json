@@ -4,7 +4,7 @@
   "cases": [
     {
       "id": "a_dogfood_shape",
-      "doc": "Legacy-compose VCO containers (adopt x3 in services.toml), Weaviate on its named volume, Ollama + code_embed on binds, other projects' stopped containers on 8080/8082/11434 that must NOT be picked.",
+      "doc": "Legacy-compose VCO containers, Weaviate on its named volume, Ollama + code_embed on binds. The Ollama-era row becomes VCO-managed on a free port with its store kept; the old Ollama is left alone.",
       "phase": "update",
       "has_gpu": true,
       "services_toml": [
@@ -45,13 +45,13 @@
           "weaviate": {"mode": "adopted_container", "container_name": "vco_weaviate", "port": 8081, "grpc_port": 50052,
                        "data_mount": {"kind": "volume", "source": "vco_weaviate_data", "destination": "/var/lib/weaviate"},
                        "source": "migrated:legacy_compose", "confirmed_by_user": true},
-          "local_models": {"mode": "adopted_container", "container_name": "vco_ollama", "port": 11435,
+          "local_models": {"mode": "vco_managed", "container_name": "vco_local_models", "port": 11436,
                      "data_mount": {"kind": "bind", "source": "/home/u/volumes/ollama/models", "destination": "/root/.ollama"}},
           "code_embed": {"mode": "vco_managed", "port": 11440, "container_name": "vco_code_embed", "enabled": true,
                          "data_mount": {"kind": "bind", "source": "/home/u/volumes/code_embed_cache", "destination": "/cache"}}
         },
         "migrate_code_embed": true,
-        "disposition": {"weaviate": "skip", "local_models": "skip", "code_embed": "skip"},
+        "disposition": {"weaviate": "skip", "local_models": "start", "code_embed": "skip"},
         "entries": ["service_endpoints_migrated", "adopted_service_config_drift"],
         "entries_absent": ["services_foreign_compose_identity", "service_endpoint_ambiguous", "service_adoption_confirmation_required", "legacy_service_statement_unimported", "service_endpoint_unreachable"],
         "services_toml_renamed": true
@@ -59,20 +59,18 @@
     },
     {
       "id": "b_native_ollama_on_upstream_port",
-      "doc": "Fresh install, non-interactive: a native Ollama answers on 11434, nothing on 11435. Adopt it; never start a second one.",
+      "doc": "Fresh install, non-interactive: a native Ollama on upstream 11434 is not probed as VCO's endpoint. VCO starts its own local model server on 11435.",
       "phase": "install",
       "has_gpu": true,
       "http": {"localhost:11434": {"service": "local_models", "models": ["llama3:8b"]}},
       "expect": {
         "rows": {
-          "local_models": {"mode": "adopted_external", "host": "localhost", "port": 11434, "confirmed_by_user": false},
+          "local_models": {"mode": "vco_managed", "host": "localhost", "port": 11435, "confirmed_by_user": false},
           "weaviate": {"mode": "vco_managed", "port": 8081, "grpc_port": 50052, "enabled": true},
           "code_embed": {"mode": "vco_managed", "port": 11440}
         },
-        "disposition": {"local_models": "skip", "weaviate": "start", "code_embed": "start"},
-        "managed_services_absent": ["local_models"],
-        "entries": ["service_adopted_without_prompt"],
-        "entries_absent": ["service_endpoints_migrated"]
+        "disposition": {"local_models": "start", "weaviate": "start", "code_embed": "start"},
+        "entries_absent": ["service_adopted_without_prompt", "service_endpoints_migrated"]
       }
     },
     {
@@ -244,7 +242,7 @@
     },
     {
       "id": "stopped_vco_ollama_and_live_native_ollama",
-      "doc": "R7a F1: after a reboot VCO's legacy-compose Ollama (the models bind) is STOPPED and the Ollama desktop app answers on 11434 with no VCO models. VCO's own container outranks the live third-party one: kept and started by name; the app is left alone and nothing is adopted without a prompt.",
+      "doc": "After a reboot VCO's legacy-compose Ollama (the models bind) is STOPPED. Its store passes to VCO's own local_models row on a free port; neither the old container nor the native Ollama on 11434 is started or adopted.",
       "phase": "update",
       "has_gpu": false,
       "containers": [
@@ -252,10 +250,8 @@
       ],
       "http": {"localhost:11434": {"service": "local_models", "models": ["llama3:8b"]}},
       "expect": {
-        "rows": {"local_models": {"mode": "adopted_container", "container_name": "vco_ollama", "port": 11435, "data_mount": {"kind": "bind", "source": "/home/u/volumes/ollama/models", "destination": "/root/.ollama"}}},
-        "started": ["vco_ollama"],
-        "disposition": {"local_models": "skip"},
-        "managed_services_absent": ["local_models"],
+        "rows": {"local_models": {"mode": "vco_managed", "container_name": "vco_local_models", "port": 11436, "data_mount": {"kind": "bind", "source": "/home/u/volumes/ollama/models", "destination": "/root/.ollama"}}},
+        "disposition": {"local_models": "start"},
         "entries_absent": ["service_adopted_without_prompt", "service_endpoint_ambiguous"]
       }
     },

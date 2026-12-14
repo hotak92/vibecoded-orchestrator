@@ -254,10 +254,10 @@ def test_hand_to_vco_passes_the_rows_container_to_the_adoption(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("rows,containers,why", [
-    ([], [], "no row"),
-    ([se.EndpointRow("local_models", "adopted_external", 11434, "user_cli")], [], "by URL"),
+    ([], [], "cannot be handed"),
+    ([se.EndpointRow("local_models", "adopted_external", 11434, "user_cli")], [], "cannot be handed"),
     ([se.EndpointRow("local_models", "adopted_container", 11435, "user_cli", container_name="vco_local_models")],
-     [], "does not exist"),
+     [], "cannot be handed"),
 ])
 def test_hand_to_vco_refuses_without_a_container_to_hand_over(tmp_path, rows, containers, why):
     db = make_launcher_db(tmp_path / "launcher.db")
@@ -350,30 +350,32 @@ _VCO_O_STOPPED = {"name": "vco_local_models", "image": "ollama/ollama:0.20.2", "
 _NATIVE_O = {"localhost:11435": {"service": "local_models", "models": ["llama3:8b"]}}
 
 
-def test_a_foreign_ollama_on_the_port_of_vcos_stopped_one_is_reported_not_adopted(tmp_path):
+def test_a_foreign_ollama_on_the_port_of_vcos_stopped_one_is_left_alone_and_vco_moves(tmp_path):
     db = _seed(tmp_path, [_MANAGED_O])
     result, *_ = run_case(tmp_path, _existing_case(phase="session"), db=db,
-                          machine=FakeMachine([_VCO_O_STOPPED], _NATIVE_O))
+                          machine=FakeMachine([_VCO_O_STOPPED], _NATIVE_O, busy_ports=[11435]))
     row = se.load_rows(db)["local_models"]
-    assert (row.mode, row.port, row.verified_at) == ("vco_managed", 11435, None)
-    assert "service_endpoint_unreachable" in _cids(result)
+    assert (row.mode, row.port, row.verified_at) == ("vco_managed", 11436, None)
+    assert "service_adopted_without_prompt" not in _cids(result)
+    assert any("left alone" in line and "11436" in line for line in result.lines)
 
 
-def test_with_vcos_ollama_gone_the_one_on_its_port_is_adopted_with_a_record(tmp_path):
+def test_with_vcos_ollama_gone_the_one_on_its_port_is_never_adopted(tmp_path):
     db = _seed(tmp_path, [_MANAGED_O])
     machine = FakeMachine([dict(_VCO_O_STOPPED, name="unrelated", service_label="x",
                                 image="busybox", ports={})], _NATIVE_O)
-    # vco_local_models does not exist; the answer on 11435 has no container: with
-    # the row's own container not known stopped, nothing is concluded …
+    # vco_local_models is absent from a complete runtime listing; the Ollama
+    # answer on 11435 is foreign evidence, never an adoption.
     result, *_ = run_case(tmp_path, _existing_case(), db=db, machine=machine)
-    assert se.load_rows(db)["local_models"].mode == "vco_managed"
-    # … but a third-party CONTAINER publishing 11435 is positive evidence.
+    row = se.load_rows(db)["local_models"]
+    assert (row.mode, row.container_name, row.port) == ("vco_managed", "vco_local_models", 11436)
+    # A third-party CONTAINER publishing 11435 gets the same leave-alone answer.
     machine = FakeMachine([{"name": "their_ollama", "image": "ollama/ollama:latest", "state": "running",
                             "project": "theirs", "ports": {"11434": 11435}}], _NATIVE_O)
     result, *_ = run_case(tmp_path, _existing_case(), db=db, machine=machine)
     row = se.load_rows(db)["local_models"]
-    assert (row.mode, row.container_name, row.port) == ("adopted_container", "their_ollama", 11435)
-    assert "service_adopted_without_prompt" in _cids(result)
+    assert (row.mode, row.container_name, row.port) == ("vco_managed", "vco_local_models", 11436)
+    assert "service_adopted_without_prompt" not in _cids(result)
 
 
 # ─── F11: a stopped foreign code_embed is migrated on EVERY run ─────────
@@ -402,11 +404,13 @@ def test_the_session_reconcile_looks_only_at_the_recorded_rows(tmp_path):
     second, *_ = run_case(tmp_path, case, db=db, machine=logged, recorder=rec, phase="session")
     assert second.abort is None
     ports = {u.split("://", 1)[1].split("/", 1)[0] for u in logged.urls}
-    assert ports <= {"localhost:8081", "localhost:11435", "localhost:11440"}, ports
+    assert ports <= {"localhost:8081", "localhost:11436", "localhost:11440"}, ports
     assert not [u for u in logged.urls if u.endswith("/v1/schema")], logged.urls
     inspected = {n for argv in logged.argv_log if argv[1] == "inspect" for n in argv[2:]
                  if not n.startswith("--") and n != "container"}
-    assert inspected == {"vco_weaviate", "vco_ollama", "vco_code_embed"}, inspected
+    # The converted row names vco_local_models; the old vco_ollama is not a
+    # session-side lifecycle target and is not inspected for one.
+    assert inspected == {"vco_weaviate", "vco_code_embed"}, inspected
 
 
 def test_the_session_reconcile_never_settles_a_parked_weaviate(tmp_path):

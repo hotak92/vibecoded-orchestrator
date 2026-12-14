@@ -88,6 +88,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   install is found rather than duplicated. Port 11435 and the Ollama-era data-location names stay
   unchanged. **A build older than v0.2.111 must not be run against an updated launcher.db.**
 
+- **A foreign Ollama is left alone, and VCO's local model server is never an adopted one.** An Ollama you
+  installed yourself is described by the installer and never adopted, stopped, renamed or written to: v0.2.111
+  clients talk only to the local model server. The adopt and hand-over commands refuse `local_models`
+  before probing anything. On update, a row that still records an adopted Ollama as this service becomes
+  VCO's own managed server: same machine, port 11435 when it is free (a foreign Ollama may keep it — then
+  VCO takes the next free port and the entry names both), and the model store the row already names, so
+  the embedding files are read from where they are.
+
 - **Local summaries now talk to the llama.cpp local model server.** The knowledge-graph, node-format,
   document and code summaries reach the local model through its OpenAI-compatible chat endpoint
   (`/v1/chat/completions`) instead of Ollama's generate API, from one shared client built on the model

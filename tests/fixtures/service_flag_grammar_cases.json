@@ -15,7 +15,7 @@
     "Grammar notes locked by the boundary cases: adopt:url is at most 512 characters, carries no",
     "whitespace or control characters, needs an http(s) scheme (case-insensitive), a host and a",
     "usable port; vco:<port> is ASCII digits in 1..=65535; the service name tolerates surrounding",
-    "whitespace; code_embed accepts the vco form only."
+    "whitespace; code_embed and local_models accept the vco form only (a foreign Ollama is never adopted)."
   ],
   "accept": [
     {
@@ -27,14 +27,6 @@
       }
     },
     {
-      "input": "local_models=adopt:container:aihive-ollama",
-      "expect": {
-        "service": "local_models",
-        "kind": "adopt_container",
-        "value": "aihive-ollama"
-      }
-    },
-    {
       "input": "weaviate=adopt:url:http://weaviate.lan:8081",
       "expect": {
         "service": "weaviate",
@@ -43,27 +35,11 @@
       }
     },
     {
-      "input": "local_models=adopt:url:https://ollama.example.com",
-      "expect": {
-        "service": "local_models",
-        "kind": "adopt_url",
-        "value": "https://ollama.example.com"
-      }
-    },
-    {
       "input": "weaviate=adopt:url:http://h:1/x",
       "expect": {
         "service": "weaviate",
         "kind": "adopt_url",
         "value": "http://h:1/x"
-      }
-    },
-    {
-      "input": "local_models=adopt:url:HTTP://localhost:11435",
-      "expect": {
-        "service": "local_models",
-        "kind": "adopt_url",
-        "value": "HTTP://localhost:11435"
       }
     },
     {
@@ -179,6 +155,18 @@
     {
       "input": "weaviate=vco:0",
       "why": "port 0 is out of range"
+    },
+    {
+      "input": "local_models=adopt:container:aihive-ollama",
+      "why": "a foreign Ollama is never adopted; local_models accepts vco only"
+    },
+    {
+      "input": "local_models=adopt:url:https://ollama.example.com",
+      "why": "a foreign Ollama is never adopted; local_models accepts vco only"
+    },
+    {
+      "input": "local_models=adopt:url:HTTP://localhost:11435",
+      "why": "URL scheme case does not reopen local_models adoption"
     },
     {
       "input": "code_embed=adopt:container:c",

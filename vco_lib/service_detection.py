@@ -26,9 +26,10 @@ What it does, read-only:
 * **Fingerprints** — one marker list per service (below).
 * **Compatibility** — a Weaviate is adoptable only at version >=
   :data:`MIN_WEAVIATE_VERSION`, with anonymous access, and with a reachable
-  gRPC port (VCO's v4 client needs it). A local model server is adoptable
-  when its model listing (``/v1/models``) answers; a llama.cpp server counts
-  as one only when it serves VCO's model preset (v0.2.111 review round 2). code-embed is never adopted (it is always VCO's).
+  gRPC port (VCO's v4 client needs it). A probed Ollama daemon is described
+  but is never an endpoint VCO can use; a llama.cpp server counts as VCO's
+  local model server only when it serves VCO's model preset. code-embed is
+  never adopted (it is always VCO's).
 
 Every subprocess goes through ``run``, every HTTP GET through ``fetch``, every
 TCP check through ``tcp_open`` — tests drive the whole detector with fakes and
@@ -86,11 +87,12 @@ SERVICES: tuple[str, ...] = ("weaviate", "local_models", "code_embed")
 CONTAINER_PORTS: dict[str, int] = {"weaviate": 8080, "local_models": 11434, "code_embed": 11440}
 WEAVIATE_CONTAINER_GRPC_PORT = 50051
 
-#: Host ports probed on localhost even when no container publishes them: VCO's
-#: defaults first, then upstream's (a native Ollama app answers on 11434).
+#: Host ports probed on localhost even when no container publishes them. The
+#: local model server has only VCO's port: upstream Ollama's 11434 is not an
+#: endpoint VCO can use.
 PROBE_PORTS: dict[str, tuple[int, ...]] = {
     "weaviate": (8081, 8080),
-    "local_models": (11435, 11434),
+    "local_models": (11435,),
     "code_embed": (11440,),
 }
 
@@ -143,12 +145,13 @@ _CODE_EMBED_BODY_MARKERS: tuple[str, ...] = ("codesage", "code_embed")
 #: image reference, so registry prefixes and tags do not matter).
 _IMAGE_REPOS: dict[str, tuple[str, ...]] = {
     "weaviate": ("semitechnologies/weaviate",),
-    # v0.2.111: VCO's own `ollama` service runs llama.cpp's llama-server, but
-    # that image is NOT matched here (review round 2, L1-L2): a user's own
-    # llama.cpp container is not VCO's local model server. VCO's container is
-    # recognised by its compose label / known names; a llama.cpp server on a
-    # probed port counts only when it serves VCO's preset (probe_endpoint).
-    "local_models": ("ollama/ollama",),
+    # v0.2.111: VCO's local model server runs llama.cpp's llama-server. Its
+    # image is deliberately NOT matched: a user's llama.cpp container is not
+    # VCO's. An Ollama image is not an identity match either — a foreign
+    # Ollama is described from its endpoint answer, never adopted. VCO's own
+    # current and historical containers are recognised by compose labels and
+    # known names below.
+    "local_models": (),
 }
 _COMPOSE_SERVICE_LABELS: tuple[str, ...] = (
     "com.docker.compose.service", "io.podman.compose.service",
@@ -497,6 +500,9 @@ class Probe:
     #: whether it holds VCO data is UNKNOWN, so it is not usable either way.
     schema_unread: bool = False
     detail: str = ""
+    #: The model-listing runtime, when the endpoint identifies one. An Ollama
+    #: answer remains visible evidence but is not a usable local_models row.
+    runtime: Optional[str] = None
 
 
 def _json(resp: Optional[HttpResponse]) -> Any:
@@ -547,20 +553,27 @@ def probe_endpoint(service: str, base_url: str, *, fetch: FetchFn, timeout: floa
         if not isinstance(data, list):
             return Probe(service, base, answered=answered,
                          detail="answers, but not as a local model server")
-        from vco_lib.local_model_server.health import RUNTIME_LLAMACPP, listing_runtime
+        from vco_lib.local_model_server.health import (
+            RUNTIME_FOREIGN,
+            RUNTIME_LLAMACPP,
+            listing_runtime,
+        )
 
         entries = [m for m in data if isinstance(m, dict) and isinstance(m.get("id"), str)]
-        llama = listing_runtime(listing) == RUNTIME_LLAMACPP
+        runtime = listing_runtime(listing)
+        llama = runtime == RUNTIME_LLAMACPP
         # A served name maps back to VCO's model id; an Ollama id already is one.
         models = [model_id_for_served_name(m["id"]) for m in entries]
         markers = ollama_vco_markers(models)
         if llama and not markers:
             # Review round 2 (L1-L2): a llama.cpp server is VCO-shaped only
             # when it serves VCO's preset (the table's served names).
-            return Probe(service, base, answered=answered,
+            return Probe(service, base, answered=answered, runtime=runtime,
                          detail=f"a llama.cpp server without VCO's model preset; {len(models)} model(s)")
         return Probe(service, base, answered=True, is_service=True, vco_markers=markers,
-                     detail=f"{'llama-server' if llama else 'ollama'}; {len(models)} model(s)")
+                     runtime=runtime,
+                     detail=f"{'llama-server' if llama else 'ollama'}; {len(models)} model(s)"
+                            + ("; foreign, left alone" if runtime == RUNTIME_FOREIGN else ""))
     body = (health.body or "").lower()
     ours = answered and any(m in body for m in _CODE_EMBED_BODY_MARKERS)
     return Probe(service, base, answered=answered, is_service=ours,
@@ -632,6 +645,10 @@ def compatibility(service: str, probe: Optional[Probe], grpc_port: Optional[int]
     if service == "code_embed":
         return True, ""
     if service == "local_models":
+        from vco_lib.local_model_server.health import RUNTIME_FOREIGN  # noqa: PLC0415
+
+        if probe.runtime == RUNTIME_FOREIGN:
+            return False, "an Ollama daemon VCO does not own; it is left alone and is never adopted"
         return True, ""
     if probe.auth_required:
         return False, "requires authentication (VCO needs anonymous access)"

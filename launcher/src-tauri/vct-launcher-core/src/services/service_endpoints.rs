@@ -402,6 +402,9 @@ pub fn canonical_container_name(service: CoreService) -> &'static str {
 /// MUST MATCH `vco_lib.service_reconcile.hand_to_vco_refusal(...) is None`;
 /// both run the `hand_to_vco_cases` of `tests/fixtures/service_endpoint_parity.json`.
 pub fn hand_to_vco_allowed(service: CoreService, row: Option<&ServiceEndpointRow>) -> bool {
+    if service == CoreService::LocalModels {
+        return false; // A foreign Ollama is never adopted or handed over.
+    }
     let Some(row) = row else { return false };
     row.mode != EndpointMode::AdoptedExternal
         && row
@@ -411,9 +414,9 @@ pub fn hand_to_vco_allowed(service: CoreService, row: Option<&ServiceEndpointRow
 }
 
 /// Whether the Services page offers "Let VCO manage it" for `service`: an
-/// ADOPTED container of Weaviate or Ollama (code-embed is always VCO's own;
-/// a `vco_managed` row is VCO's already) that [`hand_to_vco_allowed`]
-/// admits. The one home of the page's gate — it reads
+/// ADOPTED Weaviate container that [`hand_to_vco_allowed`] admits. Local models
+/// and code-embed are always VCO's own; a `vco_managed` row is VCO's already.
+/// The one home of the page's gate — it reads
 /// `ServiceRuntimeState::hand_to_vco_offered`, never a copy of the rule.
 pub fn hand_to_vco_offered(service: CoreService, row: Option<&ServiceEndpointRow>) -> bool {
     service != CoreService::CodeEmbed
@@ -498,10 +501,13 @@ pub fn zombie_action_given(
     }
 }
 
-/// The container VCO starts BY NAME for an adopted service whose row asks
-/// for it (`adopted_container` + `autostart`); `None` otherwise.
+/// The container VCO starts BY NAME for an adopted Weaviate whose row asks
+/// for it (`adopted_container` + `autostart`); `None` otherwise. A legacy
+/// adopted local_models row names a foreign Ollama and is never started.
 pub fn adopted_autostart_container(row: Option<&ServiceEndpointRow>) -> Option<&str> {
-    row.filter(|r| r.mode == EndpointMode::AdoptedContainer && r.autostart)
+    row.filter(|r| {
+        r.service != "local_models" && r.mode == EndpointMode::AdoptedContainer && r.autostart
+    })
         .and_then(|r| r.container_name.as_deref())
         .filter(|n| !n.is_empty())
 }
@@ -1237,7 +1243,8 @@ mod tests {
             r
         };
         assert!(hand_to_vco_offered(CoreService::Weaviate, Some(&adopted("weaviate", "vco_weaviate"))));
-        assert!(hand_to_vco_offered(CoreService::LocalModels, Some(&adopted("local_models", "vco_local_models"))));
+        assert!(!hand_to_vco_offered(CoreService::LocalModels, Some(&adopted("local_models", "vco_local_models"))),
+                "a foreign Ollama is never handed over");
         assert!(!hand_to_vco_offered(CoreService::Weaviate, Some(&adopted("weaviate", "their_weaviate"))));
         assert!(!hand_to_vco_offered(CoreService::CodeEmbed, Some(&adopted("code_embed", "vco_code_embed"))));
         let mut ours = ServiceEndpointRow::new("weaviate", EndpointMode::VcoManaged, "localhost", 8081);

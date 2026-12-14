@@ -534,6 +534,14 @@ pub(crate) fn lifecycle_route(service: CoreService, row: Option<&ServiceEndpoint
     if is_compose_managed(row) {
         return LifecycleRoute::Compose { service: service.name() };
     }
+    if service == CoreService::LocalModels
+        && row.is_some_and(|r| r.mode != EndpointMode::VcoManaged)
+    {
+        return LifecycleRoute::NoLifecycle {
+            reason: "a legacy adopted local_models row names a foreign Ollama; VCO leaves it alone \
+                     and `python install.py --update` records VCO's own local model server".into(),
+        };
+    }
     match row.map(|r| r.mode) {
         Some(EndpointMode::AdoptedContainer) => match lifecycle_container(service, row) {
             Some(name) => LifecycleRoute::Container { name },
@@ -569,6 +577,11 @@ pub(crate) fn lifecycle_route(service: CoreService, row: Option<&ServiceEndpoint
 /// MUST MATCH `vco_lib.service_lifecycle.zombie_action` (the parity table's
 /// `expect_on_zombie`). Pure.
 pub(crate) fn zombie_route(service: CoreService, row: Option<&ServiceEndpointRow>) -> LifecycleRoute {
+    if service == CoreService::LocalModels
+        && row.is_some_and(|r| r.mode != EndpointMode::VcoManaged)
+    {
+        return lifecycle_route(service, row);
+    }
     match zombie_action(row) {
         ZombieAction::Recreate => LifecycleRoute::Compose { service: service.name() },
         ZombieAction::Start => match lifecycle_container(service, row) {
@@ -1031,8 +1044,9 @@ pub enum EndpointAction {
         accept_empty_kg: bool,
     },
     /// "Let VCO manage this container" — the opt-in ownership transfer of
-    /// an adopted Weaviate/Ollama container, with mount verification and
-    /// rollback (owner ruling Q2). The page shows the data mount first.
+    /// an adopted Weaviate container, with mount verification and rollback
+    /// (owner ruling Q2). The page shows the data mount first. A foreign
+    /// Ollama is never handed over.
     HandToVco { service: String },
     /// "Move to another port…" (R7b F22) — re-create one of VCO's OWN
     /// (`vco_managed`) services on another host port with the SAME data
@@ -1064,6 +1078,9 @@ pub(crate) fn endpoint_action_argv(action: &EndpointAction) -> Result<Vec<String
         validate_service_name(s)?;
         if s == "code_embed" {
             return Err("code_embed is always VCO's own service; it cannot be adopted".into());
+        }
+        if s == "local_models" {
+            return Err("local_models cannot be adopted or handed over: a foreign Ollama is left alone".into());
         }
         Ok(())
     };
@@ -1204,8 +1221,8 @@ pub struct LifecycleProgress {
 
 /// The services whose endpoint is waiting for the user's choice
 /// ([`awaits_choice`]: no row yet, or the Weaviate confirmation-pending row
-/// — owner ruling Q1: a third-party Weaviate is never adopted silently). An
-/// unattended Ollama adoption is not a question. Pure.
+/// — owner ruling Q1: a third-party Weaviate is never adopted silently). Local
+/// models never join that question: a foreign Ollama is left alone. Pure.
 pub(crate) fn pending_choices(rows: &[(CoreService, Option<ServiceEndpointRow>)]) -> Vec<&'static str> {
     rows.iter()
         .filter(|(svc, row)| awaits_choice(*svc, row.as_ref()))
@@ -1667,6 +1684,12 @@ mod services_lifecycle_tests {
             lifecycle_route(CoreService::Weaviate, Some(&w)),
             LifecycleRoute::Container { name: "their_weaviate".into() }
         );
+        let mut legacy_ollama = row("local_models", EndpointMode::AdoptedContainer, 11435);
+        legacy_ollama.container_name = Some("their_ollama".into());
+        assert!(matches!(
+            lifecycle_route(CoreService::LocalModels, Some(&legacy_ollama)),
+            LifecycleRoute::NoLifecycle { .. }
+        ));
         assert!(matches!(
             lifecycle_route(CoreService::LocalModels, Some(&row("local_models", EndpointMode::AdoptedExternal, 11434))),
             LifecycleRoute::NoLifecycle { .. }
@@ -1702,6 +1725,12 @@ mod services_lifecycle_tests {
         let mut parked = row("weaviate", EndpointMode::VcoManaged, 8082);
         parked.enabled = false;
         assert!(matches!(zombie_route(CoreService::Weaviate, Some(&parked)), LifecycleRoute::NoLifecycle { .. }));
+        let mut legacy_ollama = row("local_models", EndpointMode::AdoptedContainer, 11435);
+        legacy_ollama.container_name = Some("their_ollama".into());
+        assert!(matches!(
+            zombie_route(CoreService::LocalModels, Some(&legacy_ollama)),
+            LifecycleRoute::NoLifecycle { .. }
+        ));
         assert!(matches!(
             zombie_route(CoreService::LocalModels, Some(&row("local_models", EndpointMode::AdoptedExternal, 11434))),
             LifecycleRoute::NoLifecycle { .. }
@@ -1816,15 +1845,6 @@ mod services_lifecycle_tests {
             ),
             (
                 EndpointAction::Adopt {
-                    service: "local_models".into(),
-                    container: None,
-                    url: Some("http://localhost:11434".into()),
-                    accept_empty_kg: false,
-                },
-                vec!["adopt", "--service", "local_models", "--url", "http://localhost:11434"],
-            ),
-            (
-                EndpointAction::Adopt {
                     service: "weaviate".into(),
                     container: Some("w".into()),
                     url: None,
@@ -1835,10 +1855,6 @@ mod services_lifecycle_tests {
             (
                 EndpointAction::UseVcoCopy { service: "weaviate".into(), port: Some(18081), accept_empty_kg: true },
                 vec!["use-vco-copy", "--service", "weaviate", "--port", "18081", "--accept-empty-kg"],
-            ),
-            (
-                EndpointAction::HandToVco { service: "local_models".into() },
-                vec!["hand-to-vco", "--service", "local_models"],
             ),
             (
                 EndpointAction::Move { service: "code_embed".into(), port: 11441, grpc_port: None },
@@ -1890,6 +1906,14 @@ mod services_lifecycle_tests {
     fn endpoint_action_argv_refusals() {
         let refused = [
             EndpointAction::Adopt { service: "code_embed".into(), container: Some("x".into()), url: None, accept_empty_kg: false },
+            EndpointAction::Adopt {
+                service: "local_models".into(), container: None,
+                url: Some("http://localhost:11434".into()), accept_empty_kg: false,
+            },
+            EndpointAction::Adopt {
+                service: "local_models".into(), container: Some("their_ollama".into()),
+                url: None, accept_empty_kg: false,
+            },
             EndpointAction::Adopt { service: "weaviate".into(), container: None, url: None, accept_empty_kg: false },
             EndpointAction::Adopt {
                 service: "weaviate".into(),
@@ -1908,6 +1932,7 @@ mod services_lifecycle_tests {
             EndpointAction::UseVcoCopy { service: "weaviate".into(), port: Some(80), accept_empty_kg: false },
             EndpointAction::UseVcoCopy { service: "postgres".into(), port: None, accept_empty_kg: false },
             EndpointAction::HandToVco { service: "code_embed".into() },
+            EndpointAction::HandToVco { service: "local_models".into() },
             EndpointAction::Move { service: "postgres".into(), port: 9000, grpc_port: None },
             EndpointAction::Move { service: "weaviate; id".into(), port: 9000, grpc_port: None },
             EndpointAction::Move { service: "local_models".into(), port: 80, grpc_port: None },

@@ -155,12 +155,12 @@ pub use vct_launcher_core::services::service_status::{
 /// The services `/services/status` reports, before any probe.
 ///
 /// The three core services come from their `service_endpoints` rows (the
-/// ONE machine resolver): port, health URL (the row's host and port — an
-/// adopted remote Ollama is probed where it is), mode and container. Until
-/// v0.2.97 they were the literals 8081 / 11435 / 11440 under the premise
-/// that container ports are "fixed by the compose file, with no fallback
-/// chain" — false even then (compose ports are env-substituted, and
-/// adopted/parallel endpoints existed).
+/// ONE machine resolver): port, health URL (the row's host and port), mode and
+/// container. Until v0.2.97 they were the literals 8081 / 11435 / 11440 under
+/// the premise that container ports are "fixed by the compose file, with no
+/// fallback chain" — false even then (compose ports are env-substituted, and
+/// adopted/parallel endpoints existed). Local models are always VCO-managed;
+/// an Ollama-era adopted row is converted by the update's Python reconcile.
 ///
 /// This list is a SUPERSET of the launcher's services table: it also
 /// answers "what runs on this machine?" for the model gateway, which is a
@@ -649,7 +649,7 @@ mod tests {
         // (name, port, url, mode, container, externally_managed)
         for (name, port, url, mode, container, external) in [
             ("weaviate", 18081u64, "http://localhost:18081/v1/meta", Some("adopted_container"), Some("their_weaviate"), true),
-            ("local_models", 11434, "http://gpu.lan:11434/v1/models", Some("adopted_external"), None, true),
+            ("local_models", 11436, "http://localhost:11436/v1/models", Some("vco_managed"), Some("vco_local_models"), false),
             ("code_embed", 21440, "http://127.0.0.1:21440/health", Some("vco_managed"), Some("vco_code_embed"), false),
             ("model_gateway", 11436, "http://127.0.0.1:11436/health", None, None, false),
         ] {
@@ -660,6 +660,7 @@ mod tests {
             assert_eq!(s.get("mode").and_then(|v| v.as_str()), mode, "{name}");
             assert_eq!(s.get("container_name").and_then(|v| v.as_str()), container, "{name}");
             assert_eq!(s.get("externally_managed").and_then(|v| v.as_bool()), Some(external), "{name}");
+            assert_eq!(s.get("hand_to_vco_offered").and_then(|v| v.as_bool()), Some(false), "{name}");
             assert_eq!(s.get("zombie").and_then(|v| v.as_bool()), Some(false), "{name}");
         }
     }
@@ -673,9 +674,9 @@ mod tests {
         db.service_endpoint_seed_for_tests(&w).unwrap();
         db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
             "local_models",
-            EndpointMode::AdoptedExternal,
-            "gpu.lan",
-            11434,
+            EndpointMode::VcoManaged,
+            "localhost",
+            11436,
         ))
         .unwrap();
         db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
@@ -697,7 +698,7 @@ mod tests {
         seed_distinct_rows(&db);
         let rows = canonical_service_skeletons(&db);
         let port = |n: &str| rows.iter().find(|s| s.name == n).unwrap().port;
-        assert_eq!((port("weaviate"), port("local_models"), port("code_embed")), (18081, 11434, 21440));
+        assert_eq!((port("weaviate"), port("local_models"), port("code_embed")), (18081, 11436, 21440));
         let s = services_status_endpoints_missing(&db);
         assert!(!s, "every core service has a row");
     }
