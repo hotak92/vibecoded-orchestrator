@@ -7,7 +7,7 @@
 //
 //   * Preferences → Ollama model unloading: the ONE machine-wide idle time
 //     (`get_ollama_idle_unload` / `set_ollama_idle_unload`, stored in
-//     launcher.db `app_state[ollama.idle_unload]`, read by the hub on every
+//     launcher.db `app_state[local_models.idle_unload]`, read by the hub on every
 //     check), and Keep loaded — the models the hub never unloads for being
 //     idle and loads once the server is up (`get_local_models_keep_loaded` /
 //     `set_local_models_keep_loaded`, `app_state[local_models.keep_loaded]`,

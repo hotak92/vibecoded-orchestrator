@@ -222,7 +222,7 @@ def test_deferral_entry_only_for_missing_and_recipe_resolves():
     for v in (gv.GPUVerdict(gv.GPU_OK), gv.GPUVerdict(gv.GPU_UNKNOWN, "x"),
               gv.GPUVerdict(gv.GPU_SKIP)):
         assert gv.deferral_entry(v, runtime="podman") is None
-    entry = gv.deferral_entry(gv.GPUVerdict(gv.GPU_MISSING, "vco_ollama exposes no nvidia GPU device"),
+    entry = gv.deferral_entry(gv.GPUVerdict(gv.GPU_MISSING, "vco_local_models exposes no nvidia GPU device"),
                               runtime="podman", infra_dir=Path("/infra"), rerun_cmd="python install.py --update")
     assert entry is not None
     assert entry.condition_id == gv.CID_COMPOSE_GPU_DEVICE_MISSING
@@ -233,7 +233,12 @@ def test_deferral_entry_only_for_missing_and_recipe_resolves():
     assert "podman-compose" in recipe
     assert "nvidia-ctk cdi generate" in recipe
     assert "nvidia-cdi-refresh.path" in recipe
-    assert "up -d --force-recreate ollama" in recipe
+    # The recreate names a service the base compose file defines (v0.2.111:
+    # `local_models`; a recipe naming `ollama` fails with "no such service").
+    import yaml
+    recreated = recipe.split("up -d --force-recreate ", 1)[1].split()[0]
+    base = yaml.safe_load((REPO_ROOT / "infrastructure" / "docker-compose.yml").read_text(encoding="utf-8"))
+    assert recreated in base["services"], recreated
     assert "cd /infra" in recipe
     assert "python install.py --update" in recipe
     # docker hosts get the toolkit-into-daemon recipe instead of CDI.
@@ -274,7 +279,7 @@ class Step5World:
         self.entries: list = []
         self.plan = isu.Step5Plan(
             runtime="podman", has_gpu=has_gpu, gpu_vendor=gpu_vendor, infra_dir=self.infra,
-            compose_file=self.compose_file, embed_config={}, services_to_start=["ollama"],
+            compose_file=self.compose_file, embed_config={}, services_to_start=["local_models"],
             services_to_recreate=[], recreate_for_rebuild=[], build_services=[],
             args=argparse.Namespace(update=True), detected={}, deferral_report=self,
             install_root=tmp)
@@ -295,7 +300,7 @@ class Step5World:
         a = list(argv)
         if a[-1] == "version":
             return _cp(argv, 0, "", self.banner)
-        if a[1] == "inspect" and "vco_ollama" in a:
+        if a[1] == "inspect" and "vco_local_models" in a:
             self.inspect_devices_calls.append(a)
             rc = 0 if isinstance(self.devices, str) else self.devices[0]
             out = self.devices if isinstance(self.devices, str) else self.devices[1]

@@ -188,7 +188,7 @@ pub struct InstallConfig {
     /// v0.2.97 (lane Y, owner ruling Q1): the wizard's explicit per-service
     /// endpoint answers, forwarded to install.py's repeatable
     /// `--service SVC=CHOICE` flag (`weaviate=adopt:container:<name>`,
-    /// `ollama=adopt:url:<url>`, `weaviate=vco[:<port>]`, …). Each value is
+    /// `local_models=adopt:url:<url>`, `weaviate=vco[:<port>]`, …). Each value is
     /// validated by [`service_choice_args`] against the grammar install.py's
     /// `parse_service_flag` enforces — a malformed one would abort the whole
     /// install (strict argparse), so the GUI can never send one.
@@ -700,7 +700,7 @@ fn detect_probe_urls() -> (String, String, String) {
     use vct_launcher_core::services::service_endpoints::{machine_row_from_disk, CoreService};
     use vct_launcher_core::services::service_status::health_url;
     let url = |s: CoreService| health_url(s, machine_row_from_disk(s).as_ref());
-    (url(CoreService::Weaviate), url(CoreService::Ollama), url(CoreService::CodeEmbed))
+    (url(CoreService::Weaviate), url(CoreService::LocalModels), url(CoreService::CodeEmbed))
 }
 
 #[command]
@@ -2512,9 +2512,9 @@ pub async fn preflight_install_safety_check(
         services_to_start.push("weaviate".to_string());
     }
     if services.ollama_url.is_some() {
-        services_running.push("ollama".to_string());
+        services_running.push("local_models".to_string());
     } else {
-        services_to_start.push("ollama".to_string());
+        services_to_start.push("local_models".to_string());
     }
     // code_embed is GPU-only and started conditionally — surface it only
     // if it's actively running. We don't predict whether install would
@@ -3093,11 +3093,13 @@ fn parse_service_choice(choice: &str) -> Result<(&str, &str, Option<&str>), Stri
     let bad = |why: &str| format!("service choice {:?}: {}", choice, why);
     let (service, rest) = match choice.split_once('=') {
         Some((s, r)) => (s.trim(), r),
-        None => return Err(bad("expected <weaviate|ollama|code_embed>=<choice>")),
+        None => return Err(bad("expected <weaviate|local_models|code_embed>=<choice>")),
     };
-    if !matches!(service, "weaviate" | "ollama" | "code_embed") {
-        return Err(bad("expected <weaviate|ollama|code_embed>=<choice>"));
-    }
+    // `ollama` (the pre-v0.2.111 key) is an input alias; the parse names the current key.
+    let service = match vct_launcher_core::services::service_endpoints::CoreService::from_input(service) {
+        Some(s) => s.name(),
+        None => return Err(bad("expected <weaviate|local_models|code_embed>=<choice>")),
+    };
     let kind = if let Some(name) = rest.strip_prefix("adopt:container:") {
         if name.is_empty() {
             return Err(bad("adopt:container: needs a container name"));
@@ -8805,7 +8807,7 @@ mod tests {
         assert_eq!(w, "http://localhost:18081/v1/meta");
         // An adopted external Ollama is probed at its host.
         db.service_endpoint_seed_for_tests(&vct_launcher_core::db::service_endpoints::ServiceEndpointRow::new(
-            "ollama",
+            "local_models",
             vct_launcher_core::db::service_endpoints::EndpointMode::AdoptedExternal,
             "gpu.lan",
             11434,
@@ -10604,7 +10606,7 @@ MemAvailable:   23456789 kB
             r#"{"ts":"2026-04-27T22:00:10Z","actor":"install.py","step":"3/10","phase":"ok","detail":"venv"}"#,
             r#"{"ts":"2026-04-27T22:00:20Z","actor":"install.py","step":"4/10","phase":"ok","detail":"deps"}"#,
             r#"{"ts":"2026-04-27T22:00:30Z","actor":"install.py","step":"5/10","phase":"ok","detail":"compose"}"#,
-            r#"{"ts":"2026-04-27T22:00:40Z","actor":"install.py","step":"6/10","phase":"ok","detail":"ollama"}"#,
+            r#"{"ts":"2026-04-27T22:00:40Z","actor":"install.py","step":"6/10","phase":"ok","detail":"local_models"}"#,
             r#"{"ts":"2026-04-27T22:00:50Z","actor":"install.py","step":"7/10","phase":"ok","detail":"models"}"#,
             r#"{"ts":"2026-04-27T22:00:55Z","actor":"install.py","step":"7b/10","phase":"ok","detail":"collections"}"#,
             r#"{"ts":"2026-04-27T22:00:58Z","actor":"install.py","step":"7c/10","phase":"ok","detail":"seed"}"#,
@@ -13565,12 +13567,12 @@ MemAvailable:   23456789 kB
                 "openai_key": null,
                 "container_runtime": null,
                 "skip_containers": false,
-                "service_choices": ["weaviate=vco", "ollama=adopt:url:http://ollama.lan:11434"],
+                "service_choices": ["weaviate=vco", "local_models=adopt:url:http://ollama.lan:11434"],
             });
             let cfg: InstallConfig = serde_json::from_value(json_full).unwrap();
             assert_eq!(
                 cfg.service_choices.as_deref().unwrap_or(&[]),
-                &["weaviate=vco".to_string(), "ollama=adopt:url:http://ollama.lan:11434".to_string()],
+                &["weaviate=vco".to_string(), "local_models=adopt:url:http://ollama.lan:11434".to_string()],
             );
         }
 
@@ -13584,7 +13586,7 @@ MemAvailable:   23456789 kB
             // adopt-by-url, vco and vco-with-port all pass through verbatim.
             let argv = service_choice_args(&[
                 "weaviate=adopt:container:their_weaviate".to_string(),
-                "ollama=adopt:url:http://ollama.lan:11434".to_string(),
+                "local_models=adopt:url:http://ollama.lan:11434".to_string(),
                 "weaviate=vco".to_string(),
                 "code_embed=vco:21440".to_string(),
             ])
@@ -13595,7 +13597,7 @@ MemAvailable:   23456789 kB
                     "--service".to_string(),
                     "weaviate=adopt:container:their_weaviate".to_string(),
                     "--service".to_string(),
-                    "ollama=adopt:url:http://ollama.lan:11434".to_string(),
+                    "local_models=adopt:url:http://ollama.lan:11434".to_string(),
                     "--service".to_string(),
                     "weaviate=vco".to_string(),
                     "--service".to_string(),

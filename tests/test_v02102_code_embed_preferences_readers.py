@@ -188,7 +188,7 @@ class TestTarget:
 
     def test_ollama_and_openai_pins_use_their_model_rows(self):
         assert pick(state={"code_embed_backend_override": "ollama",
-                           "code_embed_ollama_model": "my-code:latest"}) == ("my-code:latest", "preferences")
+                           "code_embed_local_model": "my-code:latest"}) == ("my-code:latest", "preferences")
         # v0.2.103 F1: a pin "ollama" with no model is ignored and the tail
         # answers (was: the codesage "builtin"; now: install record → ladder).
         assert pick(state={"code_embed_backend_override": "ollama"},

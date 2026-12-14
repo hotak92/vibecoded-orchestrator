@@ -77,7 +77,7 @@ LOCAL_MODELS_SOURCE_KEY = "VCT_LOCAL_MODELS_SOURCE"
 #: The compose default when the knob is unset: a named volume nothing on the
 #: host writes, so the router serves the embedders and lists the ``hf`` rows
 #: without a file until install has run (which sets the knob).
-LOCAL_MODELS_VOLUME = "vco_local_models"
+LOCAL_MODELS_VOLUME = "vco_local_models_data"
 #: The compose knob of the Ollama store mount's SOURCE (``/root/.ollama``).
 OLLAMA_DATA_SOURCE_KEY = "VCT_OLLAMA_DATA_SOURCE"
 

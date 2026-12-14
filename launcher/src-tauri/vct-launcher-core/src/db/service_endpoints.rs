@@ -279,7 +279,7 @@ impl Db {
     /// resolver's harness guard; seeding makes a harness say so itself.)
     #[cfg(any(test, debug_assertions))]
     pub fn seed_sentinel_service_endpoints_for_tests(&self) -> Result<(), String> {
-        for service in ["weaviate", "ollama", "code_embed"] {
+        for service in ["weaviate", "local_models", "code_embed"] {
             let mut row = ServiceEndpointRow::new(service, EndpointMode::VcoManaged, "127.0.0.1", 9);
             if service == "weaviate" {
                 row.grpc_port = Some(9);
@@ -372,13 +372,13 @@ mod tests {
         let mut no_grpc = weaviate_row();
         no_grpc.grpc_port = None;
         assert!(db.service_endpoint_seed_for_tests(&no_grpc).is_err(), "weaviate needs grpc_port");
-        let mut remote_managed = ServiceEndpointRow::new("ollama", EndpointMode::VcoManaged, "gpu.lan", 11435);
+        let mut remote_managed = ServiceEndpointRow::new("local_models", EndpointMode::VcoManaged, "gpu.lan", 11435);
         assert!(db.service_endpoint_seed_for_tests(&remote_managed).is_err(), "vco_managed is local");
         remote_managed.host = "127.0.0.1".into();
         assert!(db.service_endpoint_seed_for_tests(&remote_managed).is_ok());
         let adopted_embed = ServiceEndpointRow::new("code_embed", EndpointMode::AdoptedExternal, "x", 1);
         assert!(db.service_endpoint_seed_for_tests(&adopted_embed).is_err(), "code_embed is vco_managed");
-        let nameless = ServiceEndpointRow::new("ollama", EndpointMode::AdoptedContainer, "localhost", 11434);
+        let nameless = ServiceEndpointRow::new("local_models", EndpointMode::AdoptedContainer, "localhost", 11434);
         assert!(db.service_endpoint_seed_for_tests(&nameless).is_err(), "adopted_container is named");
     }
 
@@ -402,7 +402,7 @@ mod tests {
         for case in cases {
             let name = case["name"].as_str().unwrap();
             let db = Db::open_in_memory().unwrap();
-            let mut row = ServiceEndpointRow::new("ollama", EndpointMode::VcoManaged, "localhost", 11435);
+            let mut row = ServiceEndpointRow::new("local_models", EndpointMode::VcoManaged, "localhost", 11435);
             if let Some(prior) = case.get("prior") {
                 if !prior.is_null() {
                     row.data_mount_json = mount(&prior["data_mount"]);
@@ -412,7 +412,7 @@ mod tests {
             row.data_mount_json = mount(&case["write"]);
             row.source = "live_reconcile".into();
             db.service_endpoint_seed_for_tests(&row).unwrap();
-            let stored = db.service_endpoint_get("ollama").unwrap().unwrap().data_mount_json;
+            let stored = db.service_endpoint_get("local_models").unwrap().unwrap().data_mount_json;
             let stored: Option<serde_json::Value> =
                 stored.map(|s| serde_json::from_str(&s).unwrap());
             let expect = if case["expect"].is_null() { None } else { Some(case["expect"].clone()) };

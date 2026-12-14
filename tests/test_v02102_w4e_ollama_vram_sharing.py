@@ -102,7 +102,7 @@ def test_canonical_env_targets_not_24h():
     from vco_lib import service_adoption
 
     assert (
-        service_adoption.CANONICAL_ENV_TARGETS.get("ollama", {}).get(
+        service_adoption.CANONICAL_ENV_TARGETS.get("local_models", {}).get(
             "OLLAMA_KEEP_ALIVE"
         )
         == "10m"
@@ -667,7 +667,7 @@ def test_canonical_env_targets_carry_max_queue():
     surface (both compose files pin ``OLLAMA_MAX_QUEUE: "1000"``)."""
     from vco_lib import service_adoption
 
-    targets = service_adoption.CANONICAL_ENV_TARGETS.get("ollama", {})
+    targets = service_adoption.CANONICAL_ENV_TARGETS.get("local_models", {})
     assert targets.get("OLLAMA_KEEP_ALIVE") == "10m"
     assert targets.get("OLLAMA_MAX_QUEUE") == "1000"
     # the reconcile loop visits only BEHAVIOR_CRITICAL_ENV_KEYS — the queue
@@ -694,7 +694,7 @@ def test_reconcile_writes_max_queue_fragment_when_installer_lacks_it():
         "environment": {"OLLAMA_KEEP_ALIVE": "10m"},  # no MAX_QUEUE here
         "volumes": ["ollama_data:/root/.ollama"],
     }
-    fragments, refusals = reconcile_service("ollama", live, cfg_service, {})
+    fragments, refusals = reconcile_service("local_models", live, cfg_service, {})
     assert not refusals
     assert fragments["environment"].get("OLLAMA_MAX_QUEUE") == "1000"
     # keep-alive needs NO fragment: the installer's effective value already
@@ -709,11 +709,11 @@ def test_config_drift_flags_adopted_ollama_on_default_queue():
     from vco_lib.service_detection import ContainerInfo
 
     container = ContainerInfo(
-        name="vco_ollama", image="ollama/ollama:0.5.7", state="running",
+        name="vco_local_models", image="ollama/ollama:0.5.7", state="running",
         env={"OLLAMA_KEEP_ALIVE": "10m"},  # drift-fixed on keep-alive only
     )
     drift = service_reconcile.config_drift(
-        "ollama", container, _REPO_ROOT
+        "local_models", container, _REPO_ROOT
     )
     assert "OLLAMA_MAX_QUEUE" in drift, (
         "an adopted container without the 1000 queue cap must be flagged"

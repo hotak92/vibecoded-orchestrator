@@ -5,7 +5,7 @@ v0.2.111 llama.cpp runtime).
 
 Moved out of ``install.py`` (``_wait_for_ollama`` / ``_pull_ollama_models``,
 which keeps thin shims) and made honest. v0.2.111: VCO's local model container
-(the ``ollama`` service row, container ``vco_ollama``, host port 11435 — names
+(the ``local_models`` service row, container ``vco_local_models``, host port 11435 — names
 kept so stored rows, ledgers and user settings keep their keys) runs upstream
 llama.cpp ``llama-server`` in router mode instead of Ollama:
 
@@ -98,7 +98,7 @@ class OllamaNotReadyError(OllamaStepError):
             ),
             command_to_apply=(
                 f"Nothing to do if the server comes back. Otherwise check VCO's local model "
-                f"container (`{runtime_command_hint('logs vco_ollama')}`) and that {self.url} "
+                f"container (`{runtime_command_hint('logs vco_local_models')}`) and that {self.url} "
                 "answers; to run the owed retry now (from the install root):\n"
                 "python -m vco_lib.deferral_retry --folder ."
             ),
@@ -701,7 +701,7 @@ def restart_owned_ollama(install_root: Path, runtime: str, row: Any, *,
     never a compose recreate. Anything else is reported."""
     import subprocess
 
-    outcome, name, detail = service_container(install_root, runtime, "ollama", row,
+    outcome, name, detail = service_container(install_root, runtime, "local_models", row,
                                               run=run, find=find, identity=identity)
     if outcome == NOT_OWNED:
         if not name:
@@ -785,7 +785,7 @@ def _machine_ollama_row(launcher_db: Optional[Path]) -> Any:
     from vco_lib.paths import launcher_db_path
 
     try:
-        return service_endpoints.load_rows(Path(launcher_db) if launcher_db else launcher_db_path()).get("ollama")
+        return service_endpoints.load_rows(Path(launcher_db) if launcher_db else launcher_db_path()).get("local_models")
     except Exception:  # noqa: BLE001 — an unreadable registry is "no row" (VCO's default)
         return None
 
@@ -879,18 +879,19 @@ def code_embed_state(url: Optional[str], **kwargs: Any) -> Optional[str]:
 
 # ── functional health of the local model server + conservative healing ────
 #
-# v0.2.111: VCO's local model container (``vco_ollama``, the ``ollama``
-# service row) runs upstream llama.cpp ``llama-server`` in router mode. The
-# DECISIONS below are the Ollama-era ones, unchanged — one bounded real embed,
+# v0.2.111: VCO's local model container (``vco_local_models``, the
+# ``local_models`` service row) runs upstream llama.cpp ``llama-server`` in
+# router mode. The DECISIONS below are the Ollama-era ones, unchanged — one bounded real embed,
 # BUSY while a young container loads, a STALLED strike chain before WEDGED,
 # unload before any restart, ownership re-proved, a file lock, a 10-minute
 # rate limit and a 3-attempt budget. The EVIDENCE they read (the probe body,
 # the answer classification, the progress snapshot, the unload request) is
 # the local model server's, from its one home
 # :mod:`vco_lib.local_model_server.health`. The names keep the ``ollama``
-# prefix because the service row, the container, the hub's spawn
-# (``python -m vco_lib.ollama_pull ollama-health``), the heal marker and the
-# state files a user's install already has are keyed on it.
+# prefix because the hub's spawn (``python -m vco_lib.ollama_pull
+# ollama-health``), the heal marker, the watchdog pause marker
+# (``watchdog-paused/ollama``) and the state files a user's install already
+# has are keyed on it.
 
 OLLAMA_READY = _health.READY
 OLLAMA_UNAVAILABLE = _health.UNAVAILABLE
@@ -1123,7 +1124,9 @@ def auto_restart_enabled(launcher_db: Optional[Path] = None) -> bool:
 
 
 def ollama_paused(vct_root: Optional[Path] = None) -> bool:
-    """The SAME pause marker the hub and launcher watchdogs consume."""
+    """The SAME pause marker the hub and launcher watchdogs consume. Its file
+    name stays ``ollama`` (``CoreService::pause_marker_name``; the names are
+    pinned by ``tests/fixtures/pause_marker_names.json``)."""
     return (_vct_root(vct_root) / WATCHDOG_PAUSE_DIR_REL / "ollama").exists()
 
 
@@ -1173,15 +1176,15 @@ def ollama_restart_gave_up_entry(attempts: int, why: str) -> Any:
         condition_id=OLLAMA_RESTART_GAVE_UP_CID,
         title="The local model server still cannot embed after automatic restarts",
         detected=(f"VCO made {attempts} bounded restart attempts for its own local model "
-                  f"container (vco_ollama), but the functional embed probe still fails: "
+                  f"container (vco_local_models), but the functional embed probe still fails: "
                   f"{why[:500]}"),
         why_deferred=(
             "The container answers liveness probes but does not produce a usable "
             "embedding. VCO stopped automatic attempts rather than restart-looping."
         ),
         command_to_apply=(
-            f"Inspect `{runtime_command_hint('logs --tail 50 vco_ollama')}`. If the model "
-            f"runner crashed or wedged, run `{runtime_command_hint('restart vco_ollama')}` "
+            f"Inspect `{runtime_command_hint('logs --tail 50 vco_local_models')}`. If the model "
+            f"runner crashed or wedged, run `{runtime_command_hint('restart vco_local_models')}` "
             "once and check the next embedding request (a model the server cannot load "
             "never leads here: `python -m vco_lib.embedding_pull_plan ensure` names a "
             "missing or unloadable model file). For an NVIDIA driver/library "
@@ -1325,7 +1328,7 @@ def heal_owned_ollama(
                 return done("rate_limited", f"another restart is allowed in about {remaining}s")
 
             ownership, name, ownership_detail = service_container(
-                install_root, runtime, "ollama", row, run=run, find=find, identity=identity,
+                install_root, runtime, "local_models", row, run=run, find=find, identity=identity,
             )
             if ownership != OWNED:
                 return done(ownership, ownership_detail)
@@ -1384,12 +1387,12 @@ def ollama_health_for_machine(
                 or Path(__file__).resolve().parents[1])
     db = Path(launcher_db) if launcher_db else launcher_db_path()
     rows = service_endpoints.load_rows(db)
-    row = rows.get("ollama")
-    base = service_endpoints.render_url("ollama", row)
+    row = rows.get("local_models")
+    base = service_endpoints.render_url("local_models", row)
     model = marker_model or resolve_active_text_model_id()
     resolution = containers.resolve(install_root=root, probe_compose=False)
     runtime = resolution.runtime or ""
-    run = lambda: service_container_run(root, runtime, "ollama", row)  # noqa: E731
+    run = lambda: service_container_run(root, runtime, "local_models", row)  # noqa: E731
     def probe() -> tuple[str, str]:
         return ollama_embed_verdict(
             base, model, timeout_s=timeout_s, http=http, container=run,

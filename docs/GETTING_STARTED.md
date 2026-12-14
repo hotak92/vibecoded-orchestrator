@@ -209,8 +209,10 @@ Each service's resolved state — mode (`vco_managed` / `adopted_container` / `a
 python -m vco_lib.service_endpoints show         # every service's endpoint (and its row)
 python -m vco_lib.service_endpoints candidates   # every Weaviate/Ollama/code-embed found
 python -m vco_lib.service_endpoints adopt --service weaviate --url http://localhost:8081
-python -m vco_lib.service_endpoints use-vco-copy --service ollama
+python -m vco_lib.service_endpoints use-vco-copy --service local_models
 ```
+
+(Since v0.2.111 the local model server's service key is `local_models`; `ollama` is still accepted as an alias.)
 
 (The predecessor of these rows, the `~/.vct/services.toml` lock file with its `unresolved | adopt | parallel | refuse` modes, was retired in v0.2.97: its content was imported into the rows on the first update and the file renamed `services.toml.migrated-v0297`.)
 

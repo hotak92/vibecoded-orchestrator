@@ -649,7 +649,7 @@ mod tests {
         // (name, port, url, mode, container, externally_managed)
         for (name, port, url, mode, container, external) in [
             ("weaviate", 18081u64, "http://localhost:18081/v1/meta", Some("adopted_container"), Some("their_weaviate"), true),
-            ("ollama", 11434, "http://gpu.lan:11434/v1/models", Some("adopted_external"), None, true),
+            ("local_models", 11434, "http://gpu.lan:11434/v1/models", Some("adopted_external"), None, true),
             ("code_embed", 21440, "http://127.0.0.1:21440/health", Some("vco_managed"), Some("vco_code_embed"), false),
             ("model_gateway", 11436, "http://127.0.0.1:11436/health", None, None, false),
         ] {
@@ -672,7 +672,7 @@ mod tests {
         w.container_name = Some("their_weaviate".into());
         db.service_endpoint_seed_for_tests(&w).unwrap();
         db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
-            "ollama",
+            "local_models",
             EndpointMode::AdoptedExternal,
             "gpu.lan",
             11434,
@@ -697,7 +697,7 @@ mod tests {
         seed_distinct_rows(&db);
         let rows = canonical_service_skeletons(&db);
         let port = |n: &str| rows.iter().find(|s| s.name == n).unwrap().port;
-        assert_eq!((port("weaviate"), port("ollama"), port("code_embed")), (18081, 11434, 21440));
+        assert_eq!((port("weaviate"), port("local_models"), port("code_embed")), (18081, 11434, 21440));
         let s = services_status_endpoints_missing(&db);
         assert!(!s, "every core service has a row");
     }
@@ -939,7 +939,7 @@ mod tests {
             vct_launcher_core::services::model_gateway_port::DEFAULT_GATEWAY_PORT,
         );
         assert_eq!(by_name("weaviate").port, 8081);
-        assert_eq!(by_name("ollama").port, 11435);
+        assert_eq!(by_name("local_models").port, 11435);
         assert_eq!(by_name("code_embed").port, 11440);
         assert!(
             by_name("model_gateway").url.starts_with("http://127.0.0.1:"),

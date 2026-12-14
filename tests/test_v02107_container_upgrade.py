@@ -702,8 +702,9 @@ def test_the_session_check_never_reclassifies(root):
 
 def test_the_installer_mounts_are_read_from_the_shipped_compose(root):
     mounts = sr.installer_data_mounts(root)
+    assert mounts is not None
     assert mounts["weaviate"] == VOLUME.to_row()
-    assert mounts["ollama"]["source"] == "vco_ollama_data"
+    assert mounts["local_models"]["source"] == "vco_ollama_data"
     assert sr.installer_data_mounts(root / "missing") == dict.fromkeys(sr.SERVICES)
 
 

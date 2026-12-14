@@ -55,7 +55,8 @@ $script:LogRecovery = [System.Collections.ArrayList]::new()
 function Get-VcoServiceOf {
     param([string]$Name)
     if ($Name -like "*weaviate*") { return "weaviate" }
-    if ($Name -like "*ollama*") { return "ollama" }
+    if ($Name -like "*local_models*") { return "local_models" }
+    if ($Name -like "*ollama*") { return "local_models" }
     if ($Name -like "*code_embed*") { return "code_embed" }
     return ""
 }
@@ -73,7 +74,7 @@ function Write-VcoPortCheckLog {
         # The per-service summary: the most telling state of the service's
         # watched containers (zombie > slow > healthy); absent when none runs.
         $services = [ordered]@{}
-        foreach ($svc in @("weaviate", "ollama", "code_embed")) {
+        foreach ($svc in @("weaviate", "local_models", "code_embed")) {
             $best = $null
             $rank = 0
             foreach ($c in $script:LogContainers) {
@@ -227,16 +228,17 @@ function Get-VcoProbePort {
 # them together.
 function Get-VcoWatchList {
     $wv = Get-VcoProbePort -Service "weaviate" -Default 8081
-    $ol = Get-VcoProbePort -Service "ollama" -Default 11435
+    $ol = Get-VcoProbePort -Service "local_models" -Default 11435
     $ce = Get-VcoProbePort -Service "code_embed" -Default 11440
     return @(
     # Weaviate — canonical first
     @{ Name = "vco_weaviate";        Port = $wv; Kind = "http"; Endpoint = "/v1/meta" }
     @{ Name = "weaviate";            Port = $wv; Kind = "http"; Endpoint = "/v1/meta" }
     @{ Name = "weaviate_claude";     Port = $wv; Kind = "http"; Endpoint = "/v1/meta" }
-    # Local model server (`ollama` service; llama-server since v0.2.111).
+    # Local model server (`local_models` service; llama-server since v0.2.111).
     # /v1/models: the one listing it AND an adopted Ollama answer — MUST
-    # MATCH vco_lib.service_adoption.HEALTH_PATHS["ollama"].
+    # MATCH vco_lib.service_adoption.HEALTH_PATHS["local_models"].
+    @{ Name = "vco_local_models";    Port = $ol; Kind = "http"; Endpoint = "/v1/models" }
     @{ Name = "vco_ollama";          Port = $ol; Kind = "http"; Endpoint = "/v1/models" }
     @{ Name = "ollama";              Port = $ol; Kind = "http"; Endpoint = "/v1/models" }
     @{ Name = "ollama_claude";       Port = $ol; Kind = "http"; Endpoint = "/v1/models" }

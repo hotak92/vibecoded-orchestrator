@@ -34,49 +34,49 @@
    "kind": "function",
    "name": "service_of",
    "start": 106,
-   "end": 113,
+   "end": 114,
    "full_name": "verify-container-ports.sh.service_of"
   },
   {
    "kind": "function",
    "name": "log_container",
-   "start": 114,
-   "end": 114,
+   "start": 115,
+   "end": 115,
    "full_name": "verify-container-ports.sh.log_container"
   },
   {
    "kind": "function",
    "name": "log_recovered",
-   "start": 115,
-   "end": 115,
+   "start": 116,
+   "end": 116,
    "full_name": "verify-container-ports.sh.log_recovered"
   },
   {
    "kind": "function",
    "name": "probe_port",
-   "start": 280,
-   "end": 291,
+   "start": 282,
+   "end": 293,
    "full_name": "verify-container-ports.sh.probe_port"
   },
   {
    "kind": "function",
    "name": "container_running",
-   "start": 293,
-   "end": 297,
+   "start": 295,
+   "end": 299,
    "full_name": "verify-container-ports.sh.container_running"
   },
   {
    "kind": "function",
    "name": "container_pid_alive",
-   "start": 304,
-   "end": 312,
+   "start": 306,
+   "end": 314,
    "full_name": "verify-container-ports.sh.container_pid_alive"
   },
   {
    "kind": "function",
    "name": "zombie_policy",
-   "start": 380,
-   "end": 389,
+   "start": 382,
+   "end": 391,
    "full_name": "verify-container-ports.sh.zombie_policy"
   }
  ]

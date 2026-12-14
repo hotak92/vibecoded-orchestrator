@@ -57,11 +57,11 @@ class Runtime:
         return SimpleNamespace(returncode=self.rc, stdout="", stderr="boom" if self.rc else "")
 
 
-def _row(mode="vco_managed", name="vco_ollama"):
+def _row(mode="vco_managed", name="vco_local_models"):
     return SimpleNamespace(mode=mode, container_name=name, url="")
 
 
-def _restart(tmp_path, row, *, project=OWN, found="vco_ollama", rt=None):
+def _restart(tmp_path, row, *, project=OWN, found="vco_local_models", rt=None):
     rt = rt or Runtime()
     (tmp_path / "infrastructure").mkdir(exist_ok=True)
     (tmp_path / "infrastructure" / "docker-compose.yml").write_text("services: {}\n")
@@ -80,16 +80,16 @@ def _verbs(rt):
 
 def test_owned_container_is_restarted_by_name(tmp_path):
     (outcome, detail), rt = _restart(tmp_path, _row())
-    assert outcome == op.RESTARTED and rt.calls[-1] == ["podman", "restart", "vco_ollama"]
+    assert outcome == op.RESTARTED and rt.calls[-1] == ["podman", "restart", "vco_local_models"]
     assert set(_verbs(rt)) <= {"inspect", "restart"}, rt.calls  # read, then restart by name
 
 
 def test_the_rows_container_is_the_target_not_a_canonical_leftover(tmp_path):
-    """W4R-11: the row names `my_ollama`; a stale canonical `vco_ollama` beside
+    """W4R-11: the row names `my_ollama`; a stale canonical `vco_local_models` beside
     it is not the service and must not be the one restarted."""
-    (outcome, _d), rt = _restart(tmp_path, _row(name="my_ollama"), found="vco_ollama")
+    (outcome, _d), rt = _restart(tmp_path, _row(name="my_ollama"), found="vco_local_models")
     assert outcome == op.RESTARTED and rt.calls[-1] == ["podman", "restart", "my_ollama"]
-    assert not any("vco_ollama" in c for c in rt.calls), rt.calls
+    assert not any("vco_local_models" in c for c in rt.calls), rt.calls
 
 
 def test_a_row_naming_a_missing_container_restarts_nothing(tmp_path):
@@ -100,7 +100,7 @@ def test_a_row_naming_a_missing_container_restarts_nothing(tmp_path):
                                    stderr="Error: no such container my_ollama")
 
     rt = Missing()
-    (outcome, detail), rt = _restart(tmp_path, _row(name="my_ollama"), found="vco_ollama", rt=rt)
+    (outcome, detail), rt = _restart(tmp_path, _row(name="my_ollama"), found="vco_local_models", rt=rt)
     assert outcome == op.NO_CONTAINER and "my_ollama" in detail
     assert "restart" not in _verbs(rt)
 
@@ -128,7 +128,7 @@ def test_restart_then_rewait_recovers_the_step(monkeypatch):
 
     def recover():
         fake.ready = True
-        return op.RESTARTED, "restarted VCO's own container vco_ollama"
+        return op.RESTARTED, "restarted VCO's own container vco_local_models"
 
     buf = io.StringIO()
     with redirect_stdout(buf):
@@ -150,7 +150,7 @@ def down_env(monkeypatch):
                         lambda: {"ollama_url": BASE, "code_embed_url": None})
     monkeypatch.setattr(install, "_log_install_event", lambda *a, **k: None)
     monkeypatch.setitem(install._SERVICE_ENDPOINTS, "rows",
-                        {"ollama": _row(mode="adopted_container", name="their_ollama")})
+                        {"local_models": _row(mode="adopted_container", name="their_ollama")})
     monkeypatch.setitem(install._SERVICE_ENDPOINTS, "weaviate_pending", False)
     # FIX AT THE SOURCE (v0.2.101 lane 2A follow-up; the leak is documented
     # in test_install_ci10_seed_diff_gate.py::_isolate_service_endpoints):

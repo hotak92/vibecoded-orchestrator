@@ -102,6 +102,7 @@ from vco_lib import compose_mounts as _compose_mounts
 from vco_lib import compose_provider as _compose_provider
 from vco_lib import compose_recovery as _compose_recovery
 from vco_lib import gpu_verify as _gpu_verify
+from vco_lib import service_endpoints as _se
 from vco_lib.atomic import atomic_write_text
 from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH
 from vco_lib.console_text import console_print as _console_print
@@ -128,13 +129,13 @@ __all__ = [
 
 #: Adoption order — constraint #14: sequence per service, never parallel,
 #: weaviate first (identical named volume = safest, highest value).
-ADOPTION_ORDER: tuple[str, ...] = ("weaviate", "ollama", "code_embed")
+ADOPTION_ORDER: tuple[str, ...] = ("weaviate", "local_models", "code_embed")
 
 #: Container-side mount target per service (mirrors storage_ux.rs's
 #: ``container_mount_for`` and the base compose files).
 CONTAINER_MOUNT_TARGETS: dict[str, str] = {
     "weaviate": "/var/lib/weaviate",
-    "ollama": "/root/.ollama",
+    "local_models": "/root/.ollama",
     "code_embed": "/cache",
 }
 
@@ -144,7 +145,7 @@ CONTAINER_MOUNT_TARGETS: dict[str, str] = {
 #: before ``8080/tcp``.
 HTTP_CONTAINER_PORTS: dict[str, str] = {
     "weaviate": "8080",
-    "ollama": "11434",
+    "local_models": "11434",
     "code_embed": "11440",
 }
 WEAVIATE_GRPC_CONTAINER_PORT = "50051"
@@ -154,7 +155,7 @@ WEAVIATE_GRPC_CONTAINER_PORT = "50051"
 #: ``canonical_volume_for``).
 CANONICAL_VOLUME_KEYS: dict[str, str] = {
     "weaviate": "weaviate_data",
-    "ollama": "ollama_data",
+    "local_models": "ollama_data",
     "code_embed": "code_embed_cache",
 }
 
@@ -223,7 +224,7 @@ CANONICAL_ENV_TARGETS: dict[str, dict[str, str]] = {
     # OLLAMA_MAX_QUEUE so this table agrees with the compose surface
     # (both compose files pin "1000" — owner: never lower) and the drift
     # detector flags an adopted container on Ollama's 512 default.
-    "ollama": {"OLLAMA_KEEP_ALIVE": "10m", "OLLAMA_MAX_QUEUE": "1000"},
+    "local_models": {"OLLAMA_KEEP_ALIVE": "10m", "OLLAMA_MAX_QUEUE": "1000"},
 }
 
 #: Marker both override generators use (storage_ux.rs
@@ -1041,17 +1042,25 @@ def render_adoption_override(plans: Sequence[ServicePlan], *,
     if isinstance(preserve, dict):
         replaced = set(replacing)
         replaced_keys = {CANONICAL_VOLUME_KEYS[s] for s in replaced if s in CANONICAL_VOLUME_KEYS}
+        # A stanza or adopted volume written under a service's old name
+        # (`ollama`, before v0.2.111) belongs to its current service.
+        replaced_prefixes = tuple(
+            f"adopted_{s}_" for s in replaced | {
+                old for old, new in _se.SERVICE_INPUT_ALIASES.items() if new in replaced})
         kept_services: dict[str, Any] = preserve.get("services") or {}
         kept_networks: dict[str, Any] = preserve.get("networks") or {}
         kept_volumes: dict[str, Any] = preserve.get("volumes") or {}
         for kept_name, stanza in kept_services.items():
-            if kept_name not in replaced and isinstance(stanza, dict) and stanza:
-                services_block[str(kept_name)] = stanza
+            name = _se.current_service_name(str(kept_name))
+            if name in replaced or not (isinstance(stanza, dict) and stanza):
+                continue
+            if name != str(kept_name) and name in kept_services:
+                continue  # the stanza already under the current name wins
+            services_block[name] = stanza
         for net, spec in kept_networks.items():
             networks_block[str(net)] = spec
         for key, spec in kept_volumes.items():
-            if key not in replaced_keys and not str(key).startswith(
-                    tuple(f"adopted_{s}_" for s in replaced)):
+            if key not in replaced_keys and not str(key).startswith(replaced_prefixes):
                 volumes_block[key] = spec
     for plan in plans:
         if not plan.adoptable or plan.live is None:
@@ -1145,6 +1154,134 @@ def write_adoption_override(infra_dir: Path, body: str) -> Optional[str]:
     return None
 
 
+#: Every file name compose auto-loads as an override beside the base file
+#: (the managed pair is :data:`_OVERRIDE_FILES`; a user may have written any).
+_AUTOLOAD_OVERRIDE_NAMES: tuple[str, ...] = (
+    *_OVERRIDE_FILES, "compose.override.yml", "docker-compose.override.yaml",
+)
+_SERVICES_LINE_RE = re.compile(r"services:[ \t]*(#.*)?")
+_BLOCK_KEY_RE = re.compile(r"(?P<indent> +)(?P<q>[\"']?)(?P<key>[A-Za-z0-9_.-]+)(?P=q):(?P<rest>(?:[ \t].*)?)")
+
+
+@dataclass(frozen=True)
+class OverrideServiceRename:
+    """What :func:`rename_override_services` did in one compose directory."""
+
+    #: Managed override files whose old service stanza now has its current name.
+    renamed: tuple[Path, ...] = ()
+    #: Files VCO must not rewrite that still name an old service, each with the
+    #: action the user has to take (compose rejects the merged project).
+    needs_action: tuple[tuple[Path, str], ...] = ()
+
+
+def _rename_service_keys(text: str) -> tuple[str, list[str], list[str]]:
+    """Rename every old service key (:data:`vco_lib.service_endpoints.
+    SERVICE_INPUT_ALIASES`) that is a direct child of the top-level block
+    ``services:`` — the key alone; every other byte, comment and line ending
+    stays. Returns ``(text, renamed_old_names, conflicting_old_names)``; an
+    old name whose current name is ALSO a key is a conflict and is left."""
+    lines = text.splitlines(keepends=True)
+    keys: dict[str, tuple[int, "re.Match[str]"]] = {}
+    in_services = False
+    child_indent: Optional[int] = None
+    for i, raw in enumerate(lines):
+        line = raw.rstrip("\r\n")
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == 0:
+            in_services = bool(_SERVICES_LINE_RE.fullmatch(line))
+            child_indent = None
+            continue
+        if not in_services:
+            continue
+        if child_indent is None:
+            child_indent = indent
+        if indent == child_indent and (m := _BLOCK_KEY_RE.fullmatch(line)):
+            keys.setdefault(m.group("key"), (i, m))
+    renamed: list[str] = []
+    conflicts: list[str] = []
+    for old, new in _se.SERVICE_INPUT_ALIASES.items():
+        if old not in keys:
+            continue
+        if new in keys:
+            conflicts.append(old)
+            continue
+        i, m = keys[old]
+        ending = lines[i][len(lines[i].rstrip("\r\n")):]
+        q = m.group("q")
+        lines[i] = f"{m.group('indent')}{q}{new}{q}:{m.group('rest')}{ending}"
+        renamed.append(old)
+    return "".join(lines), renamed, conflicts
+
+
+def rename_override_services(compose_dir: Path) -> OverrideServiceRename:
+    """v0.2.111: give a pre-rename override's service stanza its current
+    name (``services.ollama`` → ``services.local_models``) so compose can
+    merge it with the base file, which defines only ``local_models``.
+
+    Rewrites ONLY the managed pair (:data:`_OVERRIDE_FILES` carrying
+    :data:`_OVERRIDE_MANAGED_MARKER` — the bind-mode storage override and the
+    adoption override); only the key changes, byte for byte. Idempotent: a
+    file already on the current name is not touched. An override VCO did not
+    write that names an old service, or a managed file naming BOTH names, is
+    never rewritten — it is reported with the edit the user has to make.
+    Volume keys (``ollama_data``) are data-location names and stay."""
+    renamed: list[Path] = []
+    needs_action: list[tuple[Path, str]] = []
+    for name in _AUTOLOAD_OVERRIDE_NAMES:
+        target = compose_dir / name
+        if not target.is_file():
+            continue
+        try:
+            raw = target.read_bytes()
+            text = raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        new_text, old_names, conflicts = _rename_service_keys(text)
+        if conflicts:
+            needs_action.append((target, "it names both " + ", ".join(
+                f"`{o}:` and `{_se.SERVICE_INPUT_ALIASES[o]}:`" for o in conflicts)
+                + " under services: — merge the old stanza into the new one and delete it"))
+            continue
+        if not old_names:
+            continue
+        if name in _OVERRIDE_FILES and _OVERRIDE_MANAGED_MARKER in text:
+            atomic_write_text(target, new_text, mode=target.stat().st_mode & 0o777)
+            renamed.append(target)
+        else:
+            needs_action.append((target, "rename the service key " + ", ".join(
+                f"`{o}:` to `{_se.SERVICE_INPUT_ALIASES[o]}:`" for o in old_names)
+                + " under services: (the base compose file no longer defines it)"))
+    return OverrideServiceRename(renamed=tuple(renamed), needs_action=tuple(needs_action))
+
+
+def report_override_renames(root: Path, *, log_event: Optional[Callable[..., Any]] = None,
+                            out: LogFn = print) -> list[OverrideServiceRename]:
+    """:func:`rename_override_services` for every compose directory of the
+    install at *root* (``compose_override_pair.SEARCH_SUBDIRS``), each change
+    and each needed user action printed. ``install.py`` calls it at the top of
+    step [5b], before anything in the run loads the compose project."""
+    from vco_lib.compose_override_pair import SEARCH_SUBDIRS  # noqa: PLC0415
+
+    results: list[OverrideServiceRename] = []
+    for sub in SEARCH_SUBDIRS:
+        result = rename_override_services(root / sub)
+        results.append(result)
+        for path in result.renamed:
+            out(f"  compose override: renamed the service `ollama:` to `local_models:` in {path}")
+        for path, action in result.needs_action:
+            out(f"  ACTION NEEDED — {path}: {action}. Until then compose rejects the whole "
+                "project (\"service has neither an image nor a build context\").")
+        if log_event is not None and (result.renamed or result.needs_action):
+            log_event("5b/10", "warn" if result.needs_action else "info",
+                      "compose override service rename",
+                      data={"renamed": [str(p) for p in result.renamed],
+                            "needs_action": [str(p) for p, _ in result.needs_action]})
+    return results
+
+
 # ===========================================================================
 # Health probes
 # ===========================================================================
@@ -1153,7 +1290,7 @@ FetchFn = Callable[[str, float], Optional[int]]
 
 HEALTH_PATHS: dict[str, str] = {
     "weaviate": "/v1/.well-known/ready",
-    "ollama": MODELS_LIST_PATH,  # v0.2.111: llama-server and Ollama both answer it
+    "local_models": MODELS_LIST_PATH,  # v0.2.111: llama-server and Ollama both answer it
     "code_embed": "/health",
 }
 
@@ -1193,7 +1330,7 @@ def host_port_for(service: str, plans: Sequence[ServicePlan],
             port = live_http_host_port(service, plan.live)
             if port:
                 return port
-    defaults = defaults or {"weaviate": 8081, "ollama": 11435, "code_embed": 11440}
+    defaults = defaults or {"weaviate": 8081, "local_models": 11435, "code_embed": 11440}
     return str(defaults.get(service, 0))
 
 
@@ -1602,8 +1739,6 @@ def adopted_row(service: str, plan: ServicePlan, own_project: str, *,
     the container it now owns, the installer's compose project, the live
     data mount, and the ports the container keeps. A prior row keeps its
     scheme/enabled/autostart/confirmation."""
-    from vco_lib import service_endpoints as _se  # noqa: PLC0415
-
     live = plan.live
     port_text = live_http_host_port(service, live)
     port = int(port_text) if port_text.isdigit() else (
@@ -1637,8 +1772,6 @@ def _record_adopted_rows(root: Path, plans: Sequence[ServicePlan], adopted: Sequ
     registry that is not there is a WARNING, never a failed adoption: the
     containers are already moved and verified, and the next install run
     re-derives the rows from them."""
-    from vco_lib import service_endpoints as _se  # noqa: PLC0415
-
     try:
         prior = _se.load_rows(db_path)
     except Exception:  # noqa: BLE001 — unreadable ⇒ no prior row
@@ -1989,7 +2122,7 @@ def _derive_embed_config(install_code_model: Optional[str] = None) -> dict:
 # CLI
 # ===========================================================================
 
-def _main(argv: Optional[list[str]] = None) -> int:  # pragma: no cover — CLI
+def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m vco_lib.service_adoption",
         description=(
@@ -2005,9 +2138,13 @@ def _main(argv: Optional[list[str]] = None) -> int:  # pragma: no cover — CLI
     parser.add_argument("--dry-run", action="store_true",
                         help="print the plan + override, touch nothing")
     parser.add_argument("--service", action="append", choices=list(ADOPTION_ORDER),
-                        default=None,
+                        default=None, type=_se.current_service_name,
                         help="adopt only this service (repeatable; default: all three)")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def _main(argv: Optional[list[str]] = None) -> int:  # pragma: no cover — CLI
+    args = _build_arg_parser().parse_args(argv)
 
     root = Path(args.root) if args.root else Path(__file__).resolve().parent.parent
     from vco_lib import containers as _c

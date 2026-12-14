@@ -56,7 +56,7 @@ def _identity(labels) -> "containers.ComposeIdentity | None":
 def _row(service: str, spec) -> "se.EndpointRow | None":
     if spec is None:
         return None
-    defaults = {"weaviate": 8081, "ollama": 11435, "code_embed": 11440}
+    defaults = {"weaviate": 8081, "local_models": 11435, "code_embed": 11440}
     return se.EndpointRow(
         service=service,
         mode=spec["mode"],

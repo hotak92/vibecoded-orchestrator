@@ -373,7 +373,7 @@ impl Default for ServicePorts {
 pub fn machine_service_ports() -> ServicePorts {
     use vct_launcher_core::services::service_endpoints::{machine_row_from_disk, CoreService};
     let w = machine_row_from_disk(CoreService::Weaviate);
-    let o = machine_row_from_disk(CoreService::Ollama);
+    let o = machine_row_from_disk(CoreService::LocalModels);
     let c = machine_row_from_disk(CoreService::CodeEmbed);
     service_ports_from_rows(w.as_ref(), o.as_ref(), c.as_ref())
 }
@@ -394,11 +394,11 @@ pub fn service_ports_from_rows(
     };
     ServicePorts {
         weaviate_port: render_port(CoreService::Weaviate, w),
-        ollama_port: render_port(CoreService::Ollama, o),
+        ollama_port: render_port(CoreService::LocalModels, o),
         grpc_port: render_grpc_port(w),
         code_embed_port: render_port(CoreService::CodeEmbed, c),
         weaviate_url: render_url(CoreService::Weaviate, w),
-        ollama_url: render_url(CoreService::Ollama, o),
+        ollama_url: render_url(CoreService::LocalModels, o),
         code_embed_url: render_url(CoreService::CodeEmbed, c),
     }
 }
@@ -1144,7 +1144,7 @@ mod tests {
         row.grpc_port = Some(50061);
         db.service_endpoint_seed_for_tests(&row).unwrap();
         db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
-            "ollama",
+            "local_models",
             EndpointMode::AdoptedExternal,
             "gpu.lan",
             21435,
@@ -1212,7 +1212,7 @@ mod tests {
             let name = case["name"].as_str().unwrap();
             let rows = &case["rows"];
             let w = row_of("weaviate", &rows["weaviate"]);
-            let o = row_of("ollama", &rows["ollama"]);
+            let o = row_of("local_models", &rows["local_models"]);
             let c = row_of("code_embed", &rows["code_embed"]);
             let ports = service_ports_from_rows(w.as_ref(), o.as_ref(), c.as_ref());
             let entries = build_default_mcp_entries(root.path(), &py, ports);

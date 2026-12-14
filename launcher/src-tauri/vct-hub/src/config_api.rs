@@ -1253,7 +1253,7 @@ async fn project_config(
     // No endpoint env var is read (see the header).
     let weaviate_url = probe_weaviate_url.clone();
     let ollama_url =
-        vct_launcher_core::services::service_endpoints::machine_ollama_url(&h.0);
+        vct_launcher_core::services::service_endpoints::machine_local_models_url(&h.0);
     let code_embed_url =
         vct_launcher_core::services::service_endpoints::machine_code_embed_url(&h.0);
     let grpc_port = vct_launcher_core::services::service_endpoints::machine_grpc_port(&h.0);
@@ -4851,7 +4851,7 @@ kg_tier_full = 0.8
         let (base, h) = spawn_config_api_hub().await;
         seed_weaviate_row(&h.0, "http://127.0.0.1:9");
         h.0.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
-            "ollama",
+            "local_models",
             EndpointMode::AdoptedExternal,
             "ollama.lan",
             11439,
@@ -4872,7 +4872,7 @@ kg_tier_full = 0.8
         );
         assert_eq!(
             body.get("ollama_url").and_then(|v| v.as_str()).unwrap(),
-            vct_launcher_core::services::service_endpoints::machine_ollama_url(&h.0),
+            vct_launcher_core::services::service_endpoints::machine_local_models_url(&h.0),
             "the hub and the project env projection answer one resolver"
         );
     }

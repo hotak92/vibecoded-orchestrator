@@ -30,7 +30,7 @@ export interface WizardServiceQuestion {
 
 export interface WizardServiceQuestions {
   weaviate: WizardServiceQuestion | null;
-  ollama: WizardServiceQuestion | null;
+  local_models: WizardServiceQuestion | null;
 }
 
 export const SERVICE_FLAG = '--service';
@@ -82,10 +82,10 @@ function thirdPartyCandidate(
 /** The questions the wizard shows from a detector reply. Pure. */
 export function wizardServiceQuestions(detection: DetectionReport | null): WizardServiceQuestions {
   const weaviate = thirdPartyCandidate(detection, 'weaviate', true);
-  const ollama = thirdPartyCandidate(detection, 'ollama', false);
+  const local_models = thirdPartyCandidate(detection, 'local_models', false);
   return {
     weaviate: weaviate ? toQuestion('weaviate', weaviate) : null,
-    ollama: ollama ? toQuestion('ollama', ollama) : null,
+    local_models: local_models ? toQuestion('local_models', local_models) : null,
   };
 }
 
@@ -104,7 +104,7 @@ export function wizardServiceChoiceValues(
   if (questions.weaviate) {
     out.push(weaviateChoice === 'use_this' ? `weaviate=${questions.weaviate.adoptValue}` : 'weaviate=vco');
   }
-  if (questions.ollama) out.push(`ollama=${questions.ollama.adoptValue}`);
+  if (questions.local_models) out.push(`local_models=${questions.local_models.adoptValue}`);
   return out;
 }
 

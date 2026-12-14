@@ -99,7 +99,7 @@ export function findService(
 
 const SERVICE_BLURBS: Record<string, string> = {
   weaviate: 'Vector database for the Knowledge Graph, the code graph and project docs.',
-  ollama: 'Runs the local models for embeddings and KG summaries.',
+  local_models: 'Runs the local models for embeddings and KG summaries.',
   code_embed: 'Turns source code into vectors for the code graph.',
 };
 
@@ -110,7 +110,7 @@ export function serviceBlurb(name: string): string {
 
 const SERVICE_KEYWORDS: Record<string, string[]> = {
   weaviate: ['vector', 'database', 'schema', 'grpc', 'port', 'container'],
-  ollama: ['models', 'embeddings', 'unload', 'memory', 'vram', 'container'],
+  local_models: ['models', 'embeddings', 'unload', 'memory', 'vram', 'container'],
   code_embed: ['code', 'embedding', 'codesage', 'container'],
 };
 

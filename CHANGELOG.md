@@ -81,6 +81,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The local-model service has runtime-neutral stored identity.**
+  - **Renamed:** the service key `ollama` → `local_models` (compose service, `service_endpoints` row,
+    the Python/Rust/TypeScript registries, the hooks) and the container `vco_ollama` →
+    `vco_local_models`. Launcher.db migration 055 renames the endpoint row (mode, host, port, container
+    and data mount unchanged) and three app_state keys: `ollama.idle_unload` →
+    `local_models.idle_unload`, `kg_summary_ollama_model` → `kg_summary_local_model`,
+    `code_embed_ollama_model` → `code_embed_local_model` (a value already under the new key wins).
+    `vco_ollama` stays a historical container alias, so an existing container is found, not duplicated.
+  - **Deliberately not renamed** (they name stored data or data locations): port 11435; the model-store
+    volume `vco_ollama_data` / compose key `ollama_data` and its mount `/root/.ollama`;
+    `VCT_OLLAMA_DATA_SOURCE` / `VCT_OLLAMA_VOLUME_NAME`; the storage role `ollama` (the `ollama/`
+    folder of a custom data location and `per_service_paths.ollama` in `~/.vct/storage.toml`); the
+    watchdog pause marker `~/.vct/state/watchdog-paused/ollama` (a service stopped before the update
+    stays stopped); the retired `ollama.port_override` app_state key; the `ollama_*` ledger ids.
+  - **Old commands keep working:** `ollama` is accepted as an input alias of `local_models` by
+    `install.py --service ollama=…`, every `python -m vco_lib.service_endpoints … --service ollama`
+    verb (so `use-vco-copy --service ollama` lines written into `UPDATE_DEFERRED.md` before the update
+    still run), `python -m vco_lib.service_adoption --service ollama` and the launcher. Output always
+    uses `local_models`. For one release the hook plan also exports the old `VCO_OLLAMA_*` variables,
+    for the hook copies a project carries until its bundle is updated.
+  - **Compose overrides:** `install.py --update` renames the `ollama:` service stanza to
+    `local_models:` in the override files VCO wrote (`infrastructure/compose.override.yaml` and
+    `docker-compose.override.yml`, from Settings → Storage or a service adoption); only that key
+    changes. **An override you wrote yourself is never rewritten:** if it still names `ollama:` under
+    `services:`, the update prints `ACTION NEEDED` with the file, and compose refuses the whole stack
+    until you rename that key to `local_models:` yourself.
+  - **No way back: do not run a build older than v0.2.111 against an updated launcher.db.** An old
+    launcher or hub finds no `ollama` row and falls back to its compiled defaults, so a project it
+    re-projects can point at `localhost:11435` instead of an adopted remote endpoint; and the old
+    Python writer's `ollama` row is refused by the new CHECK, so its write of that row fails. The
+    reverse fails too: v0.2.111's Python against a launcher.db that an out-of-date hub binary never
+    migrated fails on every `local_models` write. During `install.py --update` the database is migrated
+    at step [5b], while a launcher and background hub from the previous release that are already running
+    keep running until the hub is replaced at step [8]; for that window they act on the migrated
+    database as described above. Quitting the launcher before the update shortens it; the hub is only
+    stopped at step [8].
+
 - **Local summaries now talk to the llama.cpp local model server.** The knowledge-graph, node-format,
   document and code summaries reach the local model through its OpenAI-compatible chat endpoint
   (`/v1/chat/completions`) instead of Ollama's generate API, from one shared client built on the model

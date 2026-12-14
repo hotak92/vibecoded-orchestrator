@@ -4252,7 +4252,7 @@ mod tests {
         crate::db::Db::open()
             .unwrap()
             .service_endpoint_seed_for_tests(&vct_launcher_core::db::service_endpoints::ServiceEndpointRow::new(
-                "ollama",
+                "local_models",
                 vct_launcher_core::db::service_endpoints::EndpointMode::VcoManaged,
                 "localhost",
                 21435,

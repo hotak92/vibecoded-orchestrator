@@ -5,7 +5,7 @@
 //! adds which models it keeps loaded for good.
 //!
 //! * Preferences → **Ollama model unloading**: one machine-wide idle time in
-//!   `app_state[ollama.idle_unload]`, or `never`. The hub
+//!   `app_state[local_models.idle_unload]`, or `never`. The hub
 //!   (`vct_hub::ollama_lifetime`) reads it on every check (every 5–30 s), so
 //!   a change takes effect on the hub's next check — no project refresh, no
 //!   MCP restart.

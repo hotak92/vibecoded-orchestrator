@@ -432,7 +432,7 @@ def service_urls() -> list[str]:
 
     urls = [
         weaviate_url_default(),
-        _env("OLLAMA_URL") or f"http://localhost:{DEFAULT_PORTS['ollama']}",
+        _env("OLLAMA_URL") or f"http://localhost:{DEFAULT_PORTS['local_models']}",
         _env("CODE_EMBED_SERVICE_URL") or f"http://localhost:{DEFAULT_PORTS['code_embed']}",
         f"http://localhost:{resolve_hub_port()}",
     ]

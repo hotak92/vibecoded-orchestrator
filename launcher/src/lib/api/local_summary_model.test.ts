@@ -43,7 +43,7 @@ function st(over: Partial<LocalSummaryStatus> = {}): LocalSummaryStatus {
     approx_size_bytes: Math.round(6.1 * GB),
     ollama_url: 'http://localhost:11435',
     vco_owns_ollama: true,
-    owner_detail: "VCO's own container vco_ollama",
+    owner_detail: "VCO's own container vco_local_models",
     ...over,
   };
 }

@@ -41,7 +41,7 @@
 #   nvidia-smi is probed before rocm-smi).
 
 services:
-  ollama:
+  local_models:
     image: ghcr.io/ggml-org/llama.cpp:server-rocm@sha256:d7040f60a566068c334a51eda2dacf7942ebd5f807f6fd4cc43930d9bef60aa7
     devices:
       - /dev/kfd

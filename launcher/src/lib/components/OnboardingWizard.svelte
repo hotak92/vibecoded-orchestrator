@@ -1413,9 +1413,9 @@
               {/if}
             </div>
           {/if}
-          {#if serviceQuestions.ollama}
+          {#if serviceQuestions.local_models}
             <p class="ow-secondary">
-              Ollama found at <code class="ow-mono">{serviceQuestions.ollama.url}</code> —
+              Ollama found at <code class="ow-mono">{serviceQuestions.local_models.url}</code> —
               this install will use it. VCO starts and stops it by name;
               nothing else about it changes.
             </p>

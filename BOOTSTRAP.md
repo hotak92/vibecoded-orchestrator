@@ -150,7 +150,7 @@ The orchestrator uses three local services — **Weaviate**, **Ollama**, and an 
 Verify what's running:
 ```bash
 podman ps   # or `docker ps`
-# Should show vco_weaviate, vco_ollama and, on a CodeSage (GPU) install, vco_code_embed.
+# Should show vco_weaviate, vco_local_models and, on a CodeSage (GPU) install, vco_code_embed.
 ```
 
 **Advanced**: set `VCT_FORCE_SEPARATE_CONTAINERS=1` and override `WEAVIATE_PORT` / `OLLAMA_PORT` / `CODE_EMBED_PORT` to give an install its own containers. Useful for hard isolation between (e.g.) work and personal setups, but it costs extra disk and RAM per install.

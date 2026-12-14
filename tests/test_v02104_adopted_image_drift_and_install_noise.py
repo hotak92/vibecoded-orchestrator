@@ -43,9 +43,9 @@ REPO = Path(__file__).resolve().parents[1]
 
 PIN_COMPOSE = """\
 services:
-  ollama:
+  local_models:
     image: docker.io/ollama/ollama:0.40.5
-    container_name: vco_ollama
+    container_name: vco_local_models
 """
 
 
@@ -60,7 +60,7 @@ _CANON_ENV = {"OLLAMA_KEEP_ALIVE": "10m", "OLLAMA_MAX_QUEUE": "1000"}
 
 
 def _ollama(image: str, env: dict | None = None) -> det.ContainerInfo:
-    return det.ContainerInfo("vco_ollama", image, "running",
+    return det.ContainerInfo("vco_local_models", image, "running",
                              env=dict(_CANON_ENV if env is None else env))
 
 
@@ -94,42 +94,42 @@ def test_image_drift_is_an_older_version_of_the_same_repository(live, pinned, ex
 
 def test_the_pinned_image_is_read_from_the_shipped_compose():
     # v0.2.111: the local model server, llama.cpp's CPU build pinned by digest.
-    assert (sa.pinned_image("ollama", REPO) or "").startswith("ghcr.io/ggml-org/llama.cpp:server@sha256:")
+    assert (sa.pinned_image("local_models", REPO) or "").startswith("ghcr.io/ggml-org/llama.cpp:server@sha256:")
     assert (sa.pinned_image("weaviate", REPO) or "").startswith("cr.weaviate.io/semitechnologies/weaviate:")
 
 
 def test_an_override_image_is_the_pin_a_hand_over_would_run(tmp_path):
     root = _root(tmp_path)
     (root / "infrastructure" / "compose.override.yaml").write_text(
-        "services:\n  ollama:\n    image: docker.io/ollama/ollama:0.50.0\n", encoding="utf-8")
-    assert sa.pinned_image("ollama", root) == "docker.io/ollama/ollama:0.50.0"
+        "services:\n  local_models:\n    image: docker.io/ollama/ollama:0.50.0\n", encoding="utf-8")
+    assert sa.pinned_image("local_models", root) == "docker.io/ollama/ollama:0.50.0"
 
 
 # ─── config_drift + the ledger entry ─────────────────────────────────────
 
 
 def test_an_older_adopted_image_is_listed(tmp_path):
-    drift = sr.config_drift("ollama", _ollama("docker.io/ollama/ollama:0.20.2"), _root(tmp_path))
+    drift = sr.config_drift("local_models", _ollama("docker.io/ollama/ollama:0.20.2"), _root(tmp_path))
     assert drift == {sr.IMAGE_DRIFT_KEY: ("docker.io/ollama/ollama:0.20.2", "0.40.5")}
 
 
 @pytest.mark.parametrize("image", ["ollama/ollama:0.40.5", "docker.io/ollama/ollama:0.40.5",
                                    "docker.io/ollama/ollama:0.40.5-rocm"])
 def test_the_same_image_is_not_listed(tmp_path, image):
-    assert sr.config_drift("ollama", _ollama(image), _root(tmp_path)) == {}
+    assert sr.config_drift("local_models", _ollama(image), _root(tmp_path)) == {}
 
 
 def test_the_entry_names_the_image_and_why_and_keeps_the_remedies(tmp_path):
     result = sr.ReconcileResult(
-        rows={"ollama": se.EndpointRow("ollama", "adopted_container", 11435, "user_cli",
-                                       container_name="vco_ollama")},
+        rows={"local_models": se.EndpointRow("local_models", "adopted_container", 11435, "user_cli",
+                                       container_name="vco_local_models")},
         detection=det.Detection(containers=[_ollama("docker.io/ollama/ollama:0.20.2", env={})]))
     entry = next(e for e in sr._outcome_entries(result, _root(tmp_path))
                  if e.condition_id == sr.CID_CONFIG_DRIFT)
-    assert ("ollama (vco_ollama): image docker.io/ollama/ollama:0.20.2, VCO pins 0.40.5 — "
+    assert ("local_models (vco_local_models): image docker.io/ollama/ollama:0.20.2, VCO pins 0.40.5 — "
             "the newer summary models need it") in entry.detected
     assert "OLLAMA_KEEP_ALIVE=None (VCO sets '10m')" in entry.detected
-    assert "python -m vco_lib.service_endpoints hand-to-vco --service ollama" in entry.command_to_apply
+    assert "python -m vco_lib.service_endpoints hand-to-vco --service local_models" in entry.command_to_apply
     assert "dismiss this entry" in entry.command_to_apply
     assert "image" in entry.dismiss_fields["drift_keys"].split(",")
 
@@ -152,22 +152,22 @@ def _machine(ollama: det.ContainerInfo, *, transient_vanishes: bool = True):
         argv = list(argv)
         calls.append(argv)
         if argv[1] == "ps":
-            return subprocess.CompletedProcess(argv, 0, "vco_ollama\nsomeones_test_run\n", "")
+            return subprocess.CompletedProcess(argv, 0, "vco_local_models\nsomeones_test_run\n", "")
         names = argv[argv.index("container") + 1:]
         if transient_vanishes and "someones_test_run" in names:
             return subprocess.CompletedProcess(argv, 125, "", "no such container someones_test_run")
         return subprocess.CompletedProcess(argv, 0, json.dumps(
-            [_inspect_obj(ollama)] if "vco_ollama" in names else []), "")
+            [_inspect_obj(ollama)] if "vco_local_models" in names else []), "")
 
     return run, calls
 
 
-def _probe(tmp_path, run, *, services="ollama"):
+def _probe(tmp_path, run, *, services="local_models"):
     db = tmp_path / "launcher.db"
     from tests.common.launcher_db_fixture import make_launcher_db
     make_launcher_db(db)
-    se.write_rows([se.EndpointRow("ollama", "adopted_container", 11435, "user_cli",
-                                  container_name="vco_ollama")], db_path=db)
+    se.write_rows([se.EndpointRow("local_models", "adopted_container", 11435, "user_cli",
+                                  container_name="vco_local_models")], db_path=db)
     entry = SimpleNamespace(dismiss_fields={"service": services, "drift_keys": "image"})
     return sr.probe_config_drift(entry, orchestrator_root=_root(tmp_path), runtime="podman",
                                  run=run, db_path=db)
@@ -223,19 +223,19 @@ def test_hand_to_vco_recreates_an_adopted_row_container_already_under_vcos_proje
             return subprocess.CompletedProcess(argv, 0, json.dumps([{"Id": "abc123"}]), "")
         return world.run(argv, **kw)
 
-    result, _ = world.adopt(run=run, services=("ollama",), container_refs={"ollama": "vco_ollama"},
+    result, _ = world.adopt(run=run, services=("local_models",), container_refs={"local_models": "vco_local_models"},
                             commit_rows=lambda rows: None)
     assert result.refused == {}
-    assert result.adopted == ["ollama"]
+    assert result.adopted == ["local_models"]
     ups = [a for a in world.all_argv if "compose" in a and "up" in a]
-    assert ups and ups[0][-1] == "ollama"
+    assert ups and ups[0][-1] == "local_models"
 
 
 def test_bulk_adoption_still_leaves_vcos_own_containers_alone(tmp_path):
     world = _own_project_world(tmp_path)
-    result, _ = world.adopt(services=("ollama",))
+    result, _ = world.adopt(services=("local_models",))
     assert result.adopted == []
-    assert result.refused["ollama"] == "already owned by this install's compose project"
+    assert result.refused["local_models"] == "already owned by this install's compose project"
 
 
 # ─── §B (1): no false "run install.py --update" before step [5b] ─────────
@@ -267,8 +267,8 @@ def test_a_machine_with_rows_gets_no_grace(tmp_path, monkeypatch):
     from tests.common.launcher_db_fixture import make_launcher_db
     monkeypatch.delenv(se.ROWS_PENDING_ENV, raising=False)
     db = make_launcher_db(tmp_path / "launcher.db")
-    se.write_rows([se.EndpointRow("ollama", "vco_managed", 11435, "install_probe",
-                                  container_name="vco_ollama")], db_path=db)
+    se.write_rows([se.EndpointRow("local_models", "vco_managed", 11435, "install_probe",
+                                  container_name="vco_local_models")], db_path=db)
     assert se.mark_rows_pending(db) is False
     rows_pending_leaked = se.ROWS_PENDING_ENV in os.environ
     assert not rows_pending_leaked
@@ -380,14 +380,14 @@ def _gpu_own_world(tmp_path, devices, owning_files):
     for name in ("docker-compose.gpu.yml", "docker-compose.rocm.yml"):
         (world.infra / name).write_text(
             (_REPO_INFRA / name).read_text(encoding="utf-8"), encoding="utf-8")
-    world.config_files["vco_ollama"] = owning_files
+    world.config_files["vco_local_models"] = owning_files
 
     def run(argv, **kw):
         argv = list(argv)
         if argv[1:2] == ["inspect"] and "--format" not in argv:  # template-free id lookup (v0.2.105)
             return subprocess.CompletedProcess(argv, 0, json.dumps([{"Id": "abc123"}]), "")
         if argv[1:2] == ["inspect"] and "{{json .HostConfig.Devices}}" in argv \
-                and argv[-1] == "vco_ollama":
+                and argv[-1] == "vco_local_models":
             world.all_argv.append(argv)
             return subprocess.CompletedProcess(argv, 0, json.dumps(devices), "")
         return world.run(argv, **kw)
@@ -397,8 +397,8 @@ def _gpu_own_world(tmp_path, devices, owning_files):
 def _hand_over_ollama(world, run):
     with mock.patch.object(sa, "_host_gpu_vendor",
                            side_effect=AssertionError("host probe not expected")):
-        result, _ = world.adopt(run=run, services=("ollama",),
-                                container_refs={"ollama": "vco_ollama"},
+        result, _ = world.adopt(run=run, services=("local_models",),
+                                container_refs={"local_models": "vco_local_models"},
                                 commit_rows=lambda rows: None)
     ups = [a for a in world.all_argv if "compose" in a and "up" in a]
     files = [up[i + 1] for up in ups for i, tok in enumerate(up) if tok == "-f"]
@@ -411,7 +411,7 @@ def _merged_ollama_image(files):
     for f in files:
         doc = sa.load_compose_doc(Path(f), env) or {}
         cfg = sa.merge_compose(cfg, doc) if cfg else doc
-    return cfg["services"]["ollama"]["image"]
+    return cfg["services"]["local_models"]["image"]
 
 
 _ROCM_DEVICES = [{"PathOnHost": "/dev/kfd", "PathInContainer": "/dev/kfd"},
@@ -423,7 +423,7 @@ def test_a_rocm_container_is_handed_over_under_the_rocm_overlay_and_image(tmp_pa
                                 "docker-compose.yml,docker-compose.rocm.yml")
     result, files = _hand_over_ollama(world, run)
     assert result.refused == {}
-    assert result.adopted == ["ollama"]
+    assert result.adopted == ["local_models"]
     names = [Path(f).name for f in files]
     assert "docker-compose.rocm.yml" in names
     assert "docker-compose.gpu.yml" not in names
@@ -435,7 +435,7 @@ def test_an_nvidia_container_is_still_handed_over_under_the_nvidia_overlay(tmp_p
         tmp_path, [{"PathOnHost": "/dev/nvidia0", "PathInContainer": "/dev/nvidia0"}],
         "docker-compose.yml,docker-compose.gpu.yml")
     result, files = _hand_over_ollama(world, run)
-    assert result.adopted == ["ollama"]
+    assert result.adopted == ["local_models"]
     names = [Path(f).name for f in files]
     assert "docker-compose.gpu.yml" in names
     assert "docker-compose.rocm.yml" not in names
@@ -445,7 +445,7 @@ def test_an_nvidia_container_is_still_handed_over_under_the_nvidia_overlay(tmp_p
 def test_a_cpu_container_is_handed_over_with_no_gpu_overlay(tmp_path):
     world, run = _gpu_own_world(tmp_path, [], "docker-compose.yml")
     result, files = _hand_over_ollama(world, run)
-    assert result.adopted == ["ollama"]
+    assert result.adopted == ["local_models"]
     names = [Path(f).name for f in files]
     assert not any(n in names for n in ("docker-compose.gpu.yml", "docker-compose.rocm.yml"))
 
@@ -498,7 +498,7 @@ def test_mixed_vendor_gpu_services_are_refused_not_guessed(tmp_path):
     assert "nvidia" in gpu_doc
     result, files = _hand_over_ollama(world, run)
     assert result.adopted == []
-    assert "names both GPU vendors" in result.refused["ollama"]
+    assert "names both GPU vendors" in result.refused["local_models"]
     assert files == []
 
 
@@ -525,7 +525,7 @@ def test_a_live_container_holding_both_vendors_devices_is_refused_on_hand_over(t
     world, run = _gpu_own_world(tmp_path, both, "docker-compose.yml")
     result, files = _hand_over_ollama(world, run)
     assert result.adopted == []
-    assert "names both GPU vendors" in result.refused["ollama"]
+    assert "names both GPU vendors" in result.refused["local_models"]
     assert files == []
 
 

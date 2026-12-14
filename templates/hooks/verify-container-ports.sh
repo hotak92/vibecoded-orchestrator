@@ -74,7 +74,7 @@ LOG_RECOVERY=""   # "container|service|action|detail" lines
 # containers (zombie > slow > healthy); absent when none of them runs.
 log_services_json() {
     local out="" svc best bc bp rank line s c p r rk
-    for svc in weaviate ollama code_embed; do
+    for svc in weaviate local_models code_embed; do
         best="absent"; bc=""; bp=""; rank=0
         while IFS='|' read -r s c p r; do
             [ "$s" = "$svc" ] || continue
@@ -108,7 +108,8 @@ log_run() {  # $1 = action, $2 = reason ("" = none)
 service_of() {
     case "$1" in
         *weaviate*) echo weaviate ;;
-        *ollama*) echo ollama ;;
+        *local_models*) echo local_models ;;
+        *ollama*) echo local_models ;;
         *code_embed*) echo code_embed ;;
         *) echo "" ;;
     esac
@@ -229,13 +230,13 @@ fi
 
 # The lifecycle plan: which container is which service's, its port (the
 # row's, not a literal), and what may be done to it. Read-only.
-unset VCO_WEAVIATE_PORT VCO_OLLAMA_PORT VCO_CODE_EMBED_PORT
+unset VCO_WEAVIATE_PORT VCO_LOCAL_MODELS_PORT VCO_CODE_EMBED_PORT
 __vcp_plan="$("$RUN_PY" -m vco_lib.service_lifecycle plan --shell 2>/dev/null)" || __vcp_plan=""
 [ -n "$__vcp_plan" ] && eval "$__vcp_plan"
 # Where each service answers: the row's port (VCO_<SERVICE>_PORT from the
 # plan), else the compiled default when no plan could be read.
 WEAVIATE_PROBE_PORT="${VCO_WEAVIATE_PORT:-8081}"
-OLLAMA_PROBE_PORT="${VCO_OLLAMA_PORT:-11435}"
+LOCAL_MODELS_PROBE_PORT="${VCO_LOCAL_MODELS_PORT:-11435}"
 CODE_EMBED_PROBE_PORT="${VCO_CODE_EMBED_PORT:-11440}"
 
 # Container | host_port | probe_kind | probe_endpoint
@@ -259,12 +260,13 @@ WATCH=(
     "vco_weaviate|$WEAVIATE_PROBE_PORT|http|/v1/meta"
     "weaviate|$WEAVIATE_PROBE_PORT|http|/v1/meta"
     "weaviate_claude|$WEAVIATE_PROBE_PORT|http|/v1/meta"
-    # Local model server (`ollama` service; llama-server since v0.2.111).
+    # Local model server (`local_models` service; llama-server since v0.2.111).
     # /v1/models: the one listing it AND an adopted Ollama answer — MUST
-    # MATCH vco_lib.service_adoption.HEALTH_PATHS["ollama"].
-    "vco_ollama|$OLLAMA_PROBE_PORT|http|/v1/models"
-    "ollama|$OLLAMA_PROBE_PORT|http|/v1/models"
-    "ollama_claude|$OLLAMA_PROBE_PORT|http|/v1/models"
+    # MATCH vco_lib.service_adoption.HEALTH_PATHS["local_models"].
+    "vco_local_models|$LOCAL_MODELS_PROBE_PORT|http|/v1/models"
+    "vco_ollama|$LOCAL_MODELS_PROBE_PORT|http|/v1/models"
+    "ollama|$LOCAL_MODELS_PROBE_PORT|http|/v1/models"
+    "ollama_claude|$LOCAL_MODELS_PROBE_PORT|http|/v1/models"
     # Code-embedding service
     "vco_code_embed|$CODE_EMBED_PROBE_PORT|tcp|"
     "vct_code_embed|$CODE_EMBED_PROBE_PORT|tcp|"

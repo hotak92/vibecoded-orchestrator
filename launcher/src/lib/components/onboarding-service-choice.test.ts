@@ -43,14 +43,14 @@ describe('wizardServiceQuestions (ruling Q1)', () => {
       containerName: 'their_weaviate',
       adoptValue: 'adopt:container:their_weaviate',
     });
-    expect(q.ollama).toBeNull();
+    expect(q.local_models).toBeNull();
   });
 
   it('adopts a third-party Ollama without asking (info line)', () => {
     const q = wizardServiceQuestions(
-      report({ ollama: [cand({ service: 'ollama', url: 'http://ollama.lan:11434', host: 'ollama.lan', port: 11434 })] }),
+      report({ local_models: [cand({ service: 'local_models', url: 'http://ollama.lan:11434', host: 'ollama.lan', port: 11434 })] }),
     );
-    expect(q.ollama).toMatchObject({ url: 'http://ollama.lan:11434', adoptValue: 'adopt:url:http://ollama.lan:11434' });
+    expect(q.local_models).toMatchObject({ url: 'http://ollama.lan:11434', adoptValue: 'adopt:url:http://ollama.lan:11434' });
     expect(q.weaviate).toBeNull();
   });
 
@@ -62,27 +62,27 @@ describe('wizardServiceQuestions (ruling Q1)', () => {
         cand({ compatible: false }),
         cand({ live: false }),
       ],
-      ollama: [
-        cand({ service: 'ollama', ownership: 'installer' }),
-        cand({ service: 'ollama', has_vco_data: true }),
+      local_models: [
+        cand({ service: 'local_models', ownership: 'installer' }),
+        cand({ service: 'local_models', has_vco_data: true }),
       ],
     });
-    expect(wizardServiceQuestions(detection)).toEqual({ weaviate: null, ollama: null });
+    expect(wizardServiceQuestions(detection)).toEqual({ weaviate: null, local_models: null });
   });
 
   it('asks about an unknown-ownership Weaviate but never auto-adopts an unknown Ollama', () => {
     const detection = report({
       weaviate: [cand({ ownership: 'unknown' })],
-      ollama: [cand({ service: 'ollama', ownership: 'unknown' })],
+      local_models: [cand({ service: 'local_models', ownership: 'unknown' })],
     });
     const q = wizardServiceQuestions(detection);
     expect(q.weaviate).not.toBeNull();
-    expect(q.ollama).toBeNull();
+    expect(q.local_models).toBeNull();
   });
 
   it('asks nothing when detection failed (install.py runs its own flow)', () => {
-    expect(wizardServiceQuestions({ error: 'podman not found' })).toEqual({ weaviate: null, ollama: null });
-    expect(wizardServiceQuestions(null)).toEqual({ weaviate: null, ollama: null });
+    expect(wizardServiceQuestions({ error: 'podman not found' })).toEqual({ weaviate: null, local_models: null });
+    expect(wizardServiceQuestions(null)).toEqual({ weaviate: null, local_models: null });
   });
 });
 
@@ -90,7 +90,7 @@ describe('the exact --service argv (both choices)', () => {
   const questions = wizardServiceQuestions(
     report({
       weaviate: [cand({ container: { name: 'their_weaviate' } })],
-      ollama: [cand({ service: 'ollama', url: 'http://ollama.lan:11434', host: 'ollama.lan', port: 11434 })],
+      local_models: [cand({ service: 'local_models', url: 'http://ollama.lan:11434', host: 'ollama.lan', port: 11434 })],
     }),
   );
 
@@ -99,7 +99,7 @@ describe('the exact --service argv (both choices)', () => {
       '--service',
       'weaviate=adopt:container:their_weaviate',
       '--service',
-      'ollama=adopt:url:http://ollama.lan:11434',
+      'local_models=adopt:url:http://ollama.lan:11434',
     ]);
   });
 
@@ -108,7 +108,7 @@ describe('the exact --service argv (both choices)', () => {
       '--service',
       'weaviate=vco',
       '--service',
-      'ollama=adopt:url:http://ollama.lan:11434',
+      'local_models=adopt:url:http://ollama.lan:11434',
     ]);
   });
 
@@ -123,7 +123,7 @@ describe('the exact --service argv (both choices)', () => {
   });
 
   it('no questions means no flags at all', () => {
-    expect(wizardServiceChoiceValues({ weaviate: null, ollama: null }, 'use_this')).toEqual([]);
+    expect(wizardServiceChoiceValues({ weaviate: null, local_models: null }, 'use_this')).toEqual([]);
     expect(serviceChoiceArgv([])).toEqual([]);
   });
 });

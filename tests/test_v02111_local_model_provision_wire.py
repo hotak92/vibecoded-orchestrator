@@ -153,7 +153,7 @@ def _qwen() -> registry.ModelSpec:
 
 
 def test_the_service_mounts_models_read_only_beside_the_read_only_store():
-    svc = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["ollama"]
+    svc = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["local_models"]
     assert f"${{{KEY}:-local_models}}:{ps.MODELS_MOUNT}:ro" in svc["volumes"]
     assert f"${{{pw.OLLAMA_DATA_SOURCE_KEY}:-ollama_data}}:{ps.OLLAMA_STORE_MOUNT}:ro" in svc["volumes"]
     top = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["volumes"]
@@ -172,11 +172,11 @@ def test_every_rows_container_path_sits_under_the_mount_that_holds_it():
 def test_the_models_mount_renders_a_named_volume_by_default_and_a_bind_from_install():
     doc = load_compose_doc(COMPOSE, {})
     assert doc is not None
-    mounts = config_mounts(doc["services"]["ollama"], doc.get("volumes") or {})
+    mounts = config_mounts(doc["services"]["local_models"], doc.get("volumes") or {})
     assert (mounts[ps.MODELS_MOUNT].kind, mounts[ps.MODELS_MOUNT].source) == ("volume", pw.LOCAL_MODELS_VOLUME)
     doc = load_compose_doc(COMPOSE, {KEY: "/srv/vco/local-models"})
     assert doc is not None
-    m = config_mounts(doc["services"]["ollama"], doc.get("volumes") or {})[ps.MODELS_MOUNT]
+    m = config_mounts(doc["services"]["local_models"], doc.get("volumes") or {})[ps.MODELS_MOUNT]
     assert (m.kind, m.source) == ("bind", "/srv/vco/local-models")
 
 

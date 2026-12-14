@@ -288,6 +288,11 @@ const MIGRATIONS: &[Migration] = &[
         description: "clear the per-project RL reranker port rows a global RL install left behind, once (v0.2.111). Until v0.2.48 each project ran its own RL container on a launcher-allocated module_ports row (module_id 'vct-rl-reranker'); v0.2.49's boot migration to ONE global container deleted the per-project install rows but not their ports, and nothing reads those for a global install (hub /config, finetune and dashboard all answer GLOBAL_RL_PORT). Deletes the vct-rl-reranker module_ports rows only when the GLOBAL vct-rl-reranker install row exists and no per-project vct-rl-reranker install row is left; a machine with any per-project install row (alone or beside a global one) keeps them, and every other module's ports, every install row, RL event and setting are untouched. The boot migration now deletes them as it migrates (module_service.rs). Plain DELETE — not self-transactional. LAUNCHER_DB_TABLE_SET_VERSION bumps 53->54 atomically with this migration.",
         sql: include_str!("migrations/054_rl_per_project_ports_clear_once.sql"),
     },
+    Migration {
+        version: 55,
+        description: "rename the Ollama-era local-model service identity to local_models (v0.2.111 P7). Rebuilds service_endpoints because its service PRIMARY KEY carries a CHECK; copies every row with only service renamed and preserves mode, endpoint, container and mount for the install-time switch. Renames ollama.idle_unload, kg_summary_ollama_model and code_embed_ollama_model to their runtime-neutral keys, with an already-present new value winning; ollama.port_override is kept (old data its importers read under that name). Self-transactional like 034; a crash between content COMMIT and version recording converges on re-run. LAUNCHER_DB_TABLE_SET_VERSION bumps 54->55 atomically with this migration.",
+        sql: include_str!("migrations/055_local_models_service_rename.sql"),
+    },
 ];
 
 /// Migrations whose .sql manages its OWN `BEGIN`/`COMMIT` boundary.
@@ -299,7 +304,7 @@ const MIGRATIONS: &[Migration] = &[
 /// the runner's outer transaction would (a) error with "cannot start a
 /// transaction within a transaction" and (b) neuter the pragma.
 ///
-/// Crash-safety for these three: the .sql's own BEGIN/COMMIT makes the
+/// Crash-safety for these four: the .sql's own BEGIN/COMMIT makes the
 /// CONTENT atomic (journal rollback on crash). The version record is a
 /// separate statement; a crash in the millisecond window between
 /// content-COMMIT and version-INSERT re-runs the migration on next
@@ -308,7 +313,7 @@ const MIGRATIONS: &[Migration] = &[
 /// `self_transactional_list_matches_sql` in the test module pins the
 /// list against the .sql contents so a future BEGIN-containing
 /// migration can't silently land outside it.
-const SELF_TRANSACTIONAL_MIGRATIONS: &[u32] = &[13, 27, 34];
+const SELF_TRANSACTIONAL_MIGRATIONS: &[u32] = &[13, 27, 34, 55];
 
 fn is_self_transactional(version: u32) -> bool {
     SELF_TRANSACTIONAL_MIGRATIONS.contains(&version)
@@ -3985,5 +3990,137 @@ mod tests {
                 ("p2".into(), "vct-rl-reranker".into(), 11810),
             ]
         );
+    }
+
+    // ----- migration 055 (v0.2.111 P7): `ollama` → `local_models` -----
+
+    /// The four app_state keys a pre-v0.2.111 install can hold.
+    const OLD_055_STATE: [(&str, &str); 4] = [
+        ("ollama.port_override", "11436"),
+        ("ollama.idle_unload", "10m"),
+        ("kg_summary_ollama_model", "summary-old"),
+        ("code_embed_ollama_model", "embed-old"),
+    ];
+
+    /// A DB at version 54 holding one `ollama` row in `mode` and the four keys.
+    fn db_at_54_with_ollama(mode: &str, host: &str, port: i64, container: Option<&str>) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        apply_up_to(&conn, 54).expect("apply through v54");
+        conn.execute(
+            "INSERT INTO service_endpoints (service, mode, host, port, container_name, source, updated_at) \
+             VALUES ('ollama', ?1, ?2, ?3, ?4, 'install_probe', 1)",
+            rusqlite::params![mode, host, port, container],
+        )
+        .unwrap();
+        for (k, v) in OLD_055_STATE {
+            conn.execute("INSERT INTO app_state (key, value, updated_at) VALUES (?1, ?2, 1)", rusqlite::params![k, v])
+                .unwrap();
+        }
+        conn
+    }
+
+    fn endpoint_rows(conn: &Connection) -> Vec<(String, String, String, i64, Option<String>)> {
+        let mut stmt = conn
+            .prepare("SELECT service, mode, host, port, container_name FROM service_endpoints ORDER BY service")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    fn app_state(conn: &Connection) -> std::collections::BTreeMap<String, String> {
+        let mut stmt = conn.prepare("SELECT key, value FROM app_state").unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    fn assert_055_state(conn: &Connection) {
+        let state = app_state(conn);
+        assert_eq!(state.get("ollama.port_override").map(String::as_str), Some("11436"), "kept: {state:?}");
+        assert!(!state.contains_key("local_models.port_override"), "{state:?}");
+        for (old, new, value) in [
+            ("ollama.idle_unload", "local_models.idle_unload", "10m"),
+            ("kg_summary_ollama_model", "kg_summary_local_model", "summary-old"),
+            ("code_embed_ollama_model", "code_embed_local_model", "embed-old"),
+        ] {
+            assert_eq!(state.get(new).map(String::as_str), Some(value), "{new}: {state:?}");
+            assert!(!state.contains_key(old), "{old}: {state:?}");
+        }
+        let recorded: i64 = conn
+            .query_row("SELECT COUNT(*) FROM _schema_migrations WHERE version = 55", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(recorded, 1);
+    }
+
+    /// M5: through the real runner, each mode's row keeps everything but its
+    /// key, and the CHECK now refuses the old key.
+    #[test]
+    fn migration_055_renames_the_row_in_every_mode_through_the_runner() {
+        for (mode, host, port, container) in [
+            ("vco_managed", "localhost", 11435, Some("vco_ollama")),
+            ("adopted_container", "localhost", 11436, Some("their_ollama")),
+            ("adopted_external", "gpu.lan", 11434, None),
+        ] {
+            let conn = db_at_54_with_ollama(mode, host, port, container);
+            apply(&conn).expect("apply v55");
+            assert_eq!(
+                endpoint_rows(&conn),
+                vec![("local_models".into(), mode.into(), host.into(), port, container.map(String::from))],
+                "{mode}"
+            );
+            assert_055_state(&conn);
+            let old_key = conn.execute(
+                "INSERT INTO service_endpoints (service, mode, host, port, source, updated_at) \
+                 VALUES ('ollama', 'vco_managed', 'localhost', 11435, 'x', 1)",
+                [],
+            );
+            assert!(old_key.is_err(), "the new CHECK refuses the old key ({mode})");
+            let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+            assert_eq!(fk, 1, "the migration turns foreign keys back on");
+        }
+    }
+
+    /// M5: a value already under a new key wins; the old row goes.
+    #[test]
+    fn migration_055_keeps_a_value_already_under_the_new_key() {
+        let conn = db_at_54_with_ollama("vco_managed", "localhost", 11435, Some("vco_ollama"));
+        for new in ["local_models.idle_unload", "kg_summary_local_model", "code_embed_local_model"] {
+            conn.execute("INSERT INTO app_state (key, value, updated_at) VALUES (?1, 'user-new', 2)", [new]).unwrap();
+        }
+        apply(&conn).expect("apply v55");
+        let state = app_state(&conn);
+        for (old, new) in [
+            ("ollama.idle_unload", "local_models.idle_unload"),
+            ("kg_summary_ollama_model", "kg_summary_local_model"),
+            ("code_embed_ollama_model", "code_embed_local_model"),
+        ] {
+            assert_eq!(state.get(new).map(String::as_str), Some("user-new"), "{new}");
+            assert!(!state.contains_key(old), "{old}");
+        }
+        assert_eq!(state.get("ollama.port_override").map(String::as_str), Some("11436"));
+    }
+
+    /// M5 (the self-transactional crash window, as for 013/027/034): the
+    /// SQL's own COMMIT landed but the runner died before recording 55. The
+    /// next open re-runs 055 over the migrated content and converges.
+    #[test]
+    fn migration_055_rerun_after_commit_before_version_record_converges() {
+        let conn = db_at_54_with_ollama("vco_managed", "localhost", 11435, Some("vco_ollama"));
+        let m055 = MIGRATIONS.iter().find(|m| m.version == 55).expect("055 registered");
+        assert!(is_self_transactional(55));
+        conn.execute_batch(m055.sql).expect("content commit");
+        let recorded: i64 = conn
+            .query_row("SELECT COUNT(*) FROM _schema_migrations WHERE version = 55", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(recorded, 0, "the crash window: content committed, version not recorded");
+        apply(&conn).expect("re-run converges");
+        assert_eq!(
+            endpoint_rows(&conn),
+            vec![("local_models".into(), "vco_managed".into(), "localhost".into(), 11435, Some("vco_ollama".into()))]
+        );
+        assert_055_state(&conn);
+        apply(&conn).expect("a third open is a no-op");
+        assert_055_state(&conn);
     }
 }

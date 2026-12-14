@@ -30,10 +30,10 @@ READERS: dict[str, str] = {
     "kg_summary_openai_consent": "test_summary_consent_value_drives_the_gate",
     "kg_summary_openai_model": "test_summary_openai_model_value_is_the_model",
     "kg_summary_backend_override": "test_summary_backend_override_value_is_the_pinned_tier",
-    "kg_summary_ollama_model": "test_summary_ollama_model_value_is_the_model",
+    "kg_summary_local_model": "test_summary_ollama_model_value_is_the_model",
     "code_embed_backend_override": "tests/test_v02102_code_embed_preferences_readers.py::TestTarget::test_pins",
     "code_embed_openai_model": "tests/test_v02102_code_embed_preferences_readers.py::TestTarget::test_ollama_and_openai_pins_use_their_model_rows",
-    "code_embed_ollama_model": "tests/test_v02102_code_embed_preferences_readers.py::TestTarget::test_ollama_and_openai_pins_use_their_model_rows",
+    "code_embed_local_model": "tests/test_v02102_code_embed_preferences_readers.py::TestTarget::test_ollama_and_openai_pins_use_their_model_rows",
     "openai_embeddings_consent": "test_embeddings_consent_value_drives_the_gate",
     "embedding.active_profile": "test_active_profile_value_drives_the_text_model",
     "launcher.hardware_snapshot": "rust:hardware_snapshot_key_value_drives_the_read_gpu_mode",
@@ -125,7 +125,7 @@ def test_summary_ollama_model_value_is_the_model(db):
     from vco_lib import summary_model
 
     for model in ("gemma4:e4b", "qwen3.5:9b"):
-        set_app_state(db, "kg_summary_ollama_model", model)
+        set_app_state(db, "kg_summary_local_model", model)
         assert summary_model._preferences_model() == model
 
 

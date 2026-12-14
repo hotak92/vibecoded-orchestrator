@@ -19,7 +19,7 @@ from typing import Optional
 #: The hub watchdog's give-up deferral (``infra_watchdog.rs`` GaveUpLedger).
 WATCHDOG_GAVE_UP_CID = "watchdog_gave_up"
 CODE_EMBED_CONTAINER = "vco_code_embed"
-OLLAMA_CONTAINER = "vco_ollama"
+OLLAMA_CONTAINER = "vco_local_models"
 
 #: The one-line hook-injection notice (a hook must not print a paragraph).
 #: Every such line starts with this prefix; the hook router never caches it.
@@ -78,9 +78,10 @@ def _hint(args: str) -> str:
 
 def ollama_remedy(model: str, *, state: Optional[str] = None,
                   exc: Optional[BaseException] = None) -> str:
-    """The state-correct remedy for VCO's local model server (the ``ollama``
-    service, container ``vco_ollama``: llama-server since v0.2.111), shared by
-    every failure surface. Worded for the runtime-neutral verdicts of
+    """The state-correct remedy for VCO's local model server (the
+    ``local_models`` service, container ``vco_local_models``: llama-server since
+    v0.2.111), shared by every failure surface. Worded for the runtime-neutral
+    verdicts of
     :mod:`vco_lib.local_model_server.health`."""
     if state is None:
         if exc is not None:
@@ -121,7 +122,7 @@ def ollama_remedy(model: str, *, state: Optional[str] = None,
         return ("Remedy: the local model server VCO is pointed at is not VCO's own (an adopted "
                 "server such as an Ollama) and does not serve the model names VCO sends; VCO "
                 "leaves it and its models alone. Let VCO run its own local model server "
-                "instead: `python -m vco_lib.service_endpoints use-vco-copy --service ollama "
+                "instead: `python -m vco_lib.service_endpoints use-vco-copy --service local_models "
                 "--accept-empty`.")
     if state == op.OLLAMA_MISCONFIGURED:
         return ("Remedy: the local model server's model settings do not match VCO's model "

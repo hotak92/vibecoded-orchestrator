@@ -49,9 +49,9 @@ def _cp(argv, rc=0, out="", err=""):
 
 
 def _ollama_row(mount: Optional[dict] = None, **kw) -> se.EndpointRow:
-    kw.setdefault("container_name", "vco_ollama")
+    kw.setdefault("container_name", "vco_local_models")
     kw.setdefault("source", "install_probe")
-    return se.EndpointRow(service="ollama", mode="vco_managed", port=11435, data_mount=mount, **kw)
+    return se.EndpointRow(service="local_models", mode="vco_managed", port=11435, data_mount=mount, **kw)
 
 
 def _adopted_ollama_row(mount: Optional[dict] = None, **kw) -> se.EndpointRow:
@@ -61,9 +61,9 @@ def _adopted_ollama_row(mount: Optional[dict] = None, **kw) -> se.EndpointRow:
     that matters: the guard's ``infrastructure/.env`` projection was gated on
     ``vco_managed``, so an ADOPTED container's bind was never projected.
     """
-    kw.setdefault("container_name", "vco_ollama")
+    kw.setdefault("container_name", "vco_local_models")
     kw.setdefault("source", "live_reconcile")
-    return se.EndpointRow(service="ollama", mode="adopted_container", port=11435,
+    return se.EndpointRow(service="local_models", mode="adopted_container", port=11435,
                           data_mount=mount, **kw)
 
 
@@ -75,7 +75,7 @@ VOLUME = {"kind": "volume", "source": DEFAULT_VOLUME, "destination": OLLAMA_DEST
 
 
 class Box:
-    """A fake runtime + compose for the Ollama container ``vco_ollama``."""
+    """A fake runtime + compose for the Ollama container ``vco_local_models``."""
 
     def __init__(self, infra: Path, *, live: Optional[list] = None, exists: bool = True,
                  inspect_error: str = "", config_ignores_env: bool = False):
@@ -100,7 +100,7 @@ class Box:
         name = env.get("VCT_OLLAMA_VOLUME_NAME") or DEFAULT_VOLUME
         import yaml
 
-        return yaml.safe_dump({"services": {"ollama": {"volumes": [vol]}},
+        return yaml.safe_dump({"services": {"local_models": {"volumes": [vol]}},
                                "volumes": {"ollama_data": {"name": name}}})
 
     def run(self, argv, **_kw):
@@ -116,7 +116,7 @@ class Box:
             if self.inspect_error:
                 return _cp(argv, 125, "", self.inspect_error)
             name = argv[-1]
-            if not self.exists or name != "vco_ollama":
+            if not self.exists or name != "vco_local_models":
                 return _cp(argv, 125, "", f"Error: no such container {name}")
             if "--format" not in argv:  # the template-free id lookup (v0.2.105)
                 return _cp(argv, 0, json.dumps([{"Id": "abc123"}]))
@@ -155,7 +155,7 @@ def _live_bind(models) -> list:
 
 def _guard(box: Box, infra: Path, db: Path, row: Optional[se.EndpointRow]):
     rows = se.load_rows(db)
-    return di.guard_recreate("ollama", runtime="podman", infra_dir=infra,
+    return di.guard_recreate("local_models", runtime="podman", infra_dir=infra,
                              compose_argv=["podman", "compose"], row=row, rows=rows,
                              db_path=db, run=box.run)
 
@@ -172,7 +172,7 @@ def test_owners_ollama_on_a_bind_is_preserved_and_projected_never_the_default_vo
     assert g.verdict == di.PRESERVES, g.reason
     # recorded BEFORE PRESERVES was answered
     assert g.recorded
-    assert se.load_rows(db)["ollama"].data_mount == _bind(models)
+    assert se.load_rows(db)["local_models"].data_mount == _bind(models)
     env = box.env_file()
     assert env["VCT_OLLAMA_DATA_SOURCE"] == str(models)
     volume_name_leaked = "VCT_OLLAMA_VOLUME_NAME" in env
@@ -211,16 +211,16 @@ def test_the_up_verb_removes_the_zombie_only_after_the_proof_and_composes_it_alo
     se.write_rows([_ollama_row()], db_path=db)
     box = Box(infra, live=_live_bind(models))
     out: list[str] = []
-    res = sl.up_services(["ollama"], recreate=["ollama"], compose_dir=infra,
+    res = sl.up_services(["local_models"], recreate=["local_models"], compose_dir=infra,
                          compose_argv=["podman", "compose"], runtime="podman", db_path=db,
                          run=box.run, out=out.append)
     assert res.returncode == 0, out
-    assert res.removed == ["vco_ollama"]
+    assert res.removed == ["vco_local_models"]
     order = [a[1] if a[1] in ("rm", "inspect") else ("config" if a[-1] == "config" else "up")
              for a in box.argv if a[1:3] != ["compose", "version"]]
     assert order.index("config") < order.index("rm") < order.index("up"), order
     up = box.calls("up")[0]
-    assert up[up.index("--no-deps") + 1:] == ["ollama"]
+    assert up[up.index("--no-deps") + 1:] == ["local_models"]
     assert box.env_file()["VCT_OLLAMA_DATA_SOURCE"] == str(models)
 
 
@@ -231,27 +231,27 @@ def test_recorded_mount_differing_from_the_live_one_refuses_with_no_compose_call
     root, infra, models, db = world
     se.write_rows([_ollama_row(VOLUME)], db_path=db)
     box = Box(infra, live=_live_bind(models))
-    g = _guard(box, infra, db, se.load_rows(db)["ollama"])
+    g = _guard(box, infra, db, se.load_rows(db)["local_models"])
     assert g.verdict == di.REFUSE_DIFFERENT, g.reason
     assert box.calls("config") == []
-    res = sl.up_services(["ollama"], recreate=["ollama"], compose_dir=infra,
+    res = sl.up_services(["local_models"], recreate=["local_models"], compose_dir=infra,
                          compose_argv=["podman", "compose"], runtime="podman", db_path=db,
                          run=box.run, out=lambda _l: None)
-    assert res.refused == ["ollama"] and res.returncode == 3
+    assert res.refused == ["local_models"] and res.returncode == 3
     assert box.calls("rm") == [] and box.calls("up") == [] and box.calls("config") == []
     assert [e.condition_id for e in res.entries] == [di.CID_RECREATE_REFUSED]
     # the recorded mount was not overwritten by the refusal
-    assert se.load_rows(db)["ollama"].data_mount == VOLUME
+    assert se.load_rows(db)["local_models"].data_mount == VOLUME
 
 
 def test_a_compose_that_would_mount_the_default_volume_refuses(world):
     root, infra, models, db = world
     se.write_rows([_ollama_row()], db_path=db)
     box = Box(infra, live=_live_bind(models), config_ignores_env=True)
-    res = sl.up_services(["ollama"], recreate=["ollama"], compose_dir=infra,
+    res = sl.up_services(["local_models"], recreate=["local_models"], compose_dir=infra,
                          compose_argv=["podman", "compose"], runtime="podman", db_path=db,
                          run=box.run, out=lambda _l: None)
-    assert res.refused == ["ollama"]
+    assert res.refused == ["local_models"]
     assert box.calls("rm") == [] and box.calls("up") == []
 
 
@@ -260,7 +260,7 @@ def test_an_uninspectable_container_refuses_unknown(world, error):
     root, infra, models, db = world
     se.write_rows([_ollama_row()], db_path=db)
     box = Box(infra, live=_live_bind(models), inspect_error=error)
-    g = _guard(box, infra, db, se.load_rows(db)["ollama"])
+    g = _guard(box, infra, db, se.load_rows(db)["local_models"])
     assert g.verdict == di.REFUSE_UNKNOWN
     assert box.calls("config") == []
     # v0.2.105 review LOW: the refusal keeps the probe's own stderr tail
@@ -273,7 +273,7 @@ def test_a_container_without_a_data_mount_refuses(world):
     root, infra, models, db = world
     se.write_rows([_ollama_row()], db_path=db)
     box = Box(infra, live=[])
-    g = _guard(box, infra, db, se.load_rows(db)["ollama"])
+    g = _guard(box, infra, db, se.load_rows(db)["local_models"])
     assert g.verdict == di.REFUSE_UNKNOWN and "inside the container" in g.reason
 
 
@@ -284,9 +284,9 @@ def test_no_container_and_no_recorded_mount_is_nothing_to_lose(world):
     root, infra, models, db = world
     se.write_rows([_ollama_row()], db_path=db)
     box = Box(infra, exists=False)
-    res = sl.up_services(["ollama"], compose_dir=infra, compose_argv=["podman", "compose"],
+    res = sl.up_services(["local_models"], compose_dir=infra, compose_argv=["podman", "compose"],
                          runtime="podman", db_path=db, run=box.run, out=lambda _l: None)
-    assert res.cleared == ["ollama"] and res.returncode == 0
+    assert res.cleared == ["local_models"] and res.returncode == 0
     assert box.calls("config") == [] and len(box.calls("up")) == 1
 
 
@@ -294,23 +294,23 @@ def test_a_missing_container_with_a_recorded_bind_is_recreated_on_that_bind(worl
     root, infra, models, db = world
     se.write_rows([_ollama_row(_bind(models))], db_path=db)
     box = Box(infra, exists=False)
-    g = _guard(box, infra, db, se.load_rows(db)["ollama"])
+    g = _guard(box, infra, db, se.load_rows(db)["local_models"])
     assert g.verdict == di.PRESERVES, g.reason
     assert box.env_file()["VCT_OLLAMA_DATA_SOURCE"] == str(models)
 
 
 def test_the_pure_verdict_table():
-    live = di.LiveMount(di.LIVE_PRESENT, "vco_ollama", _bind("/m"))
+    live = di.LiveMount(di.LIVE_PRESENT, "vco_local_models", _bind("/m"))
     same = di.Effective(_bind("/m"))
     other = di.Effective(VOLUME)
-    assert di.recreate_preserves_data("ollama", _ollama_row(), live, same)[0] == di.PRESERVES
-    assert di.recreate_preserves_data("ollama", _ollama_row(), live, other)[0] == di.REFUSE_DIFFERENT
-    assert di.recreate_preserves_data("ollama", _ollama_row(), live, di.Effective(error="x"))[0] \
+    assert di.recreate_preserves_data("local_models", _ollama_row(), live, same)[0] == di.PRESERVES
+    assert di.recreate_preserves_data("local_models", _ollama_row(), live, other)[0] == di.REFUSE_DIFFERENT
+    assert di.recreate_preserves_data("local_models", _ollama_row(), live, di.Effective(error="x"))[0] \
         == di.REFUSE_UNKNOWN
-    assert di.recreate_preserves_data("ollama", _ollama_row(VOLUME), live, same)[0] == di.REFUSE_DIFFERENT
+    assert di.recreate_preserves_data("local_models", _ollama_row(VOLUME), live, same)[0] == di.REFUSE_DIFFERENT
     absent = di.LiveMount(di.LIVE_ABSENT)
-    assert di.recreate_preserves_data("ollama", _ollama_row(), absent, None)[0] == di.NOTHING_TO_LOSE
-    assert di.recreate_preserves_data("ollama", _ollama_row(VOLUME), absent, di.Effective(VOLUME))[0] \
+    assert di.recreate_preserves_data("local_models", _ollama_row(), absent, None)[0] == di.NOTHING_TO_LOSE
+    assert di.recreate_preserves_data("local_models", _ollama_row(VOLUME), absent, di.Effective(VOLUME))[0] \
         == di.PRESERVES
 
 
@@ -323,16 +323,16 @@ def test_mount_write_cases(tmp_path, case):
     if case["prior"] is not None:
         se.write_rows([_ollama_row(case["prior"]["data_mount"])], db_path=db)
     se.write_rows([_ollama_row(case["write"], source="live_reconcile")], db_path=db)
-    assert se.load_rows(db)["ollama"].data_mount == case["expect"]
+    assert se.load_rows(db)["local_models"].data_mount == case["expect"]
 
 
 def test_only_an_explicit_clear_stores_null_over_a_recorded_mount(tmp_path):
     db = make_launcher_db(tmp_path / "launcher.db")
     se.write_rows([_ollama_row(VOLUME)], db_path=db)
     se.write_rows([_ollama_row(None, source="user_cli")], db_path=db, clear_mount=["weaviate"])
-    assert se.load_rows(db)["ollama"].data_mount == VOLUME
+    assert se.load_rows(db)["local_models"].data_mount == VOLUME
     se.write_rows([_ollama_row(None, source="user_cli")], db_path=db, clear_mount=True)
-    assert se.load_rows(db)["ollama"].data_mount is None
+    assert se.load_rows(db)["local_models"].data_mount is None
 
 
 def test_u12_replay_no_null_mount_reaches_the_store(tmp_path):
@@ -351,12 +351,12 @@ def test_u12_replay_no_null_mount_reaches_the_store(tmp_path):
 
     def spy(rows, **kw):
         rows = list(rows)
-        handed.extend(r for r in rows if r.service == "ollama")
+        handed.extend(r for r in rows if r.service == "local_models")
         return real(rows, **kw)
 
     with mock.patch.object(se, "write_rows", spy):
         # run 1: the container is there, on the bind, VCO's project
-        container = {"name": "vco_ollama", "image": "docker.io/ollama/ollama:latest",
+        container = {"name": "vco_local_models", "image": "docker.io/ollama/ollama:latest",
                      "project": "infrastructure", "ports": {11434: 11435},
                      "mounts": [{"Type": "bind", "Source": str(models), "Destination": OLLAMA_DEST}]}
         run_case(tmp_path, {}, db=db, machine=FakeMachine([container]))
@@ -365,7 +365,7 @@ def test_u12_replay_no_null_mount_reaches_the_store(tmp_path):
         run_case(tmp_path, {"phase": "session"}, db=db, machine=FakeMachine([]))
     assert handed, "the reconcile wrote no ollama row"
     assert all(r.data_mount == project_mount for r in handed), [r.data_mount for r in handed]
-    assert se.load_rows(db)["ollama"].data_mount == project_mount
+    assert se.load_rows(db)["local_models"].data_mount == project_mount
 
 
 # ─── the reconcile keeps VCO's own rows current (U19, L1-F08) ───────────
@@ -373,7 +373,7 @@ def test_u12_replay_no_null_mount_reaches_the_store(tmp_path):
 
 def _container(project: str, mount_source: str, **kw) -> det.ContainerInfo:
     return det.ContainerInfo(
-        name="vco_ollama", image="ollama/ollama", state=kw.pop("state", "running"),
+        name="vco_local_models", image="ollama/ollama", state=kw.pop("state", "running"),
         labels={"com.docker.compose.project": project},
         host_ports={11434: 11435},
         mounts=(det.Mount("bind", mount_source, OLLAMA_DEST),))
@@ -382,7 +382,7 @@ def _container(project: str, mount_source: str, **kw) -> det.ContainerInfo:
 @pytest.mark.parametrize("session", [False, True])
 def test_container_drift_refreshes_a_vco_managed_row_project_and_mount(session):
     row = _ollama_row(VOLUME, compose_project="vibecoded")
-    inp = sr.ServiceInputs(service="ollama", existing=row,
+    inp = sr.ServiceInputs(service="local_models", existing=row,
                            containers=[_container("infrastructure", "/some/models")],
                            containers_listed=True, session=session)
     out = sr.decide(inp)
@@ -394,11 +394,11 @@ def test_container_drift_refreshes_a_vco_managed_row_project_and_mount(session):
 
 def test_a_vco_managed_row_is_not_moved_to_the_containers_port():
     row = _ollama_row(_bind("/m"))
-    c = det.ContainerInfo(name="vco_ollama", image="ollama/ollama", state="running",
+    c = det.ContainerInfo(name="vco_local_models", image="ollama/ollama", state="running",
                           labels={"com.docker.compose.project": "infrastructure"},
                           host_ports={11434: 19999},
                           mounts=(det.Mount("bind", "/m", OLLAMA_DEST),))
-    out = sr.decide(sr.ServiceInputs(service="ollama", existing=row, containers=[c],
+    out = sr.decide(sr.ServiceInputs(service="local_models", existing=row, containers=[c],
                                      containers_listed=True))
     assert out.row is not None
     assert out.row.port == 11435
@@ -409,8 +409,8 @@ def test_a_vco_managed_row_is_not_moved_to_the_containers_port():
 
 def test_service_flag_vco_keeps_the_recorded_mount():
     row = _ollama_row(_bind("/some/models"))
-    out = sr.decide(sr.ServiceInputs(service="ollama", existing=row,
-                                     choice=sr.Choice("ollama", "vco", None),
+    out = sr.decide(sr.ServiceInputs(service="local_models", existing=row,
+                                     choice=sr.Choice("local_models", "vco", None),
                                      port_free=lambda _p: True))
     assert out.row is not None
     assert out.row.data_mount == _bind("/some/models")
@@ -418,18 +418,18 @@ def test_service_flag_vco_keeps_the_recorded_mount():
 
 
 def test_vco_copy_never_inherits_an_adopted_containers_mount(tmp_path):
-    adopted = se.EndpointRow(service="ollama", mode="adopted_container", port=11434,
+    adopted = se.EndpointRow(service="local_models", mode="adopted_container", port=11434,
                              source="user_cli", container_name="their_ollama",
                              data_mount=_bind("/their/models"))
-    out = sr.decide(sr.ServiceInputs(service="ollama", existing=adopted,
-                                     choice=sr.Choice("ollama", "vco", None),
+    out = sr.decide(sr.ServiceInputs(service="local_models", existing=adopted,
+                                     choice=sr.Choice("local_models", "vco", None),
                                      taken_ports=frozenset({11434}), port_free=lambda _p: True))
     assert out.row is not None
     assert out.row.data_mount is None and out.clear_mount
     db = make_launcher_db(tmp_path / "launcher.db")
     se.write_rows([adopted], db_path=db)
-    se.write_rows([out.row], db_path=db, clear_mount=[s for s in ["ollama"] if out.clear_mount])
-    assert se.load_rows(db)["ollama"].data_mount is None
+    se.write_rows([out.row], db_path=db, clear_mount=[s for s in ["local_models"] if out.clear_mount])
+    assert se.load_rows(db)["local_models"].data_mount is None
 
 
 # ─── the Ollama holds-models guard (L1-F20) ─────────────────────────────
@@ -458,23 +458,23 @@ def test_vcos_llama_server_holds_data_only_for_files_it_can_read():
     preset_only = [{"id": "qwen3.5-9b", "owned_by": "llamacpp", "status": {"value": "unloaded"}}]
     with_file = preset_only + [{"id": "qwen3-embedding-0.6b", "owned_by": "llamacpp",
                                 "context_length": 32768}]
-    assert sr._holds_data("ollama", "http://localhost:11435", listing(preset_only)) is False
-    assert sr._holds_data("ollama", "http://localhost:11435", listing(with_file)) is True
+    assert sr._holds_data("local_models", "http://localhost:11435", listing(preset_only)) is False
+    assert sr._holds_data("local_models", "http://localhost:11435", listing(with_file)) is True
 
 
 def _adopted_ollama(port=11434) -> se.EndpointRow:
-    return se.EndpointRow(service="ollama", mode="adopted_external", port=port, source="user_cli")
+    return se.EndpointRow(service="local_models", mode="adopted_external", port=port, source="user_cli")
 
 
 def test_use_vco_copy_refuses_leaving_an_ollama_that_holds_models(tmp_path):
     db = make_launcher_db(tmp_path / "launcher.db")
     se.write_rows([_adopted_ollama()], db_path=db)
     out: list[str] = []
-    rc = sr.use_vco_copy("ollama", orchestrator_root=tmp_path, db_path=db,
+    rc = sr.use_vco_copy("local_models", orchestrator_root=tmp_path, db_path=db,
                          fetch=_Tags({11434: ["llama3:70b"]}), port_free=lambda _p: True,
                          out=out.append, apply_kwargs={})
     assert rc == 1 and "--accept-empty" in out[-1]
-    assert se.load_rows(db)["ollama"].mode == "adopted_external"
+    assert se.load_rows(db)["local_models"].mode == "adopted_external"
 
 
 def test_use_vco_copy_with_accept_empty_switches(tmp_path):
@@ -482,10 +482,10 @@ def test_use_vco_copy_with_accept_empty_switches(tmp_path):
     se.write_rows([_adopted_ollama()], db_path=db)
     kw = {"write_infra_env": lambda *_a: None, "reproject": lambda _d: None,
           "register_mcps": lambda _r: True}
-    rc = sr.use_vco_copy("ollama", orchestrator_root=tmp_path, db_path=db, accept_empty_kg=True,
+    rc = sr.use_vco_copy("local_models", orchestrator_root=tmp_path, db_path=db, accept_empty_kg=True,
                          fetch=_Tags({11434: ["llama3:70b"]}), port_free=lambda _p: True,
                          out=lambda _l: None, apply_kwargs=kw)
-    assert rc == 0 and se.load_rows(db)["ollama"].mode == "vco_managed"
+    assert rc == 0 and se.load_rows(db)["local_models"].mode == "vco_managed"
 
 
 def test_use_vco_copy_on_vcos_own_ollama_is_not_a_switch_away(tmp_path):
@@ -493,15 +493,15 @@ def test_use_vco_copy_on_vcos_own_ollama_is_not_a_switch_away(tmp_path):
     se.write_rows([_ollama_row(_bind("/some/models"))], db_path=db)
     kw = {"write_infra_env": lambda *_a: None, "reproject": lambda _d: None,
           "register_mcps": lambda _r: True}
-    rc = sr.use_vco_copy("ollama", orchestrator_root=tmp_path, db_path=db,
+    rc = sr.use_vco_copy("local_models", orchestrator_root=tmp_path, db_path=db,
                          fetch=_Tags({11435: ["qwen3-embedding:0.6b"]}), port_free=lambda _p: True,
                          out=lambda _l: None, apply_kwargs=kw)
     assert rc == 0
-    assert se.load_rows(db)["ollama"].data_mount == _bind("/some/models")
+    assert se.load_rows(db)["local_models"].data_mount == _bind("/some/models")
 
 
 def test_the_cli_accepts_accept_empty():
-    ns = se._build_arg_parser().parse_args(["use-vco-copy", "--service", "ollama", "--accept-empty"])
+    ns = se._build_arg_parser().parse_args(["use-vco-copy", "--service", "local_models", "--accept-empty"])
     assert ns.accept_empty_kg is True
 
 
@@ -524,7 +524,7 @@ def test_step5_drops_a_refused_service_from_the_compose_call(monkeypatch):
 
     def fake_guard(services, **kw):
         calls["services"] = list(services)
-        return {"ollama"}
+        return {"local_models"}
 
     sysinfo = mock.Mock(container_cmd="podman", has_gpu=False, gpu_vendor=None)
     with mock.patch.object(install, "_detect_existing_services",
@@ -536,7 +536,7 @@ def test_step5_drops_a_refused_service_from_the_compose_call(monkeypatch):
          mock.patch.object(di, "guard_compose_set", side_effect=fake_guard), \
          mock.patch.object(install.subprocess, "run", side_effect=fake_run):
         install._start_services(sysinfo, argparse.Namespace(update=True), {}, decisions=None)
-    assert calls["services"] == ["weaviate", "ollama"]
+    assert calls["services"] == ["weaviate", "local_models"]
     up = seen["cmd"][seen["cmd"].index("--no-deps") + 1:]
     assert up == ["weaviate"]
 
@@ -553,13 +553,13 @@ def test_guard_compose_set_ledgers_and_prints_a_refusal(world):
             self.entries.append(e)
 
     ledger, printed = Ledger(), []
-    refused = di.guard_compose_set(["ollama"], runtime="podman", infra_dir=infra,
+    refused = di.guard_compose_set(["local_models"], runtime="podman", infra_dir=infra,
                                    compose_argv=lambda: ["podman", "compose"],
                                    rows=se.load_rows(db), deferral_report=ledger,
                                    run=box.run, out=printed.append, db_path=db)
-    assert refused == {"ollama"}
+    assert refused == {"local_models"}
     assert [e.condition_id for e in ledger.entries] == [di.CID_RECREATE_REFUSED]
-    assert any("[refuse-recreate] ollama" in p for p in printed)
+    assert any("[refuse-recreate] local_models" in p for p in printed)
     assert box.calls("rm") == [] and box.calls("up") == []
 
 
@@ -573,11 +573,11 @@ def test_the_callers_row_and_rows_are_not_mutated_but_the_result_carries_the_rec
     rows = dict(se.load_rows(db))
     before = dict(rows)
     box = Box(infra, live=_live_bind(models))
-    g = di.guard_recreate("ollama", runtime="podman", infra_dir=infra,
+    g = di.guard_recreate("local_models", runtime="podman", infra_dir=infra,
                           compose_argv=["podman", "compose"], row=row, rows=rows,
                           db_path=db, run=box.run)
     assert g.ok and row.data_mount is None and replace(row) == row
-    assert rows == before and rows["ollama"].data_mount is None
+    assert rows == before and rows["local_models"].data_mount is None
     assert g.row is not None and g.row.data_mount == _bind(models)
     assert replace(g.row, data_mount=None) == row
 
@@ -585,7 +585,7 @@ def test_the_callers_row_and_rows_are_not_mutated_but_the_result_carries_the_rec
 def test_a_refused_guard_returns_the_callers_row_unchanged(world):
     root, infra, models, db = world
     se.write_rows([_ollama_row(VOLUME)], db_path=db)
-    row = se.load_rows(db)["ollama"]
+    row = se.load_rows(db)["local_models"]
     g = _guard(Box(infra, live=_live_bind(models)), infra, db, row)
     assert g.verdict == di.REFUSE_DIFFERENT and g.row == row
 
@@ -596,20 +596,20 @@ EMBED_DEST = "/cache"
 
 
 class TwoBox:
-    """A fake runtime + compose for ``vco_ollama`` AND ``vco_code_embed``.
+    """A fake runtime + compose for ``vco_local_models`` AND ``vco_code_embed``.
     ``compose config`` renders BOTH services from the ``infrastructure/.env``
     on disk exactly like the base file's knobs (docker compose v2 long
     syntax); ``compose up`` snapshots that ``.env`` — what the one up really
     ran with."""
 
-    KNOBS = {"ollama": ("VCT_OLLAMA_DATA_SOURCE", "ollama_data", "vco_ollama_data", OLLAMA_DEST),
+    KNOBS = {"local_models": ("VCT_OLLAMA_DATA_SOURCE", "ollama_data", "vco_ollama_data", OLLAMA_DEST),
              "code_embed": ("VCT_CODE_EMBED_CACHE_SOURCE", "code_embed_cache",
                             "vco_code_embed_cache", EMBED_DEST)}
 
     def __init__(self, infra: Path, live: dict, names: Optional[dict] = None):
         self.infra = infra
         self.live = live                       # service -> [inspect .Mounts entries]
-        self.names = names or {"ollama": "vco_ollama", "code_embed": "vco_code_embed"}
+        self.names = names or {"local_models": "vco_local_models", "code_embed": "vco_code_embed"}
         self.argv: list[list[str]] = []
         self.configs: list[dict] = []          # parsed renders, in call order
         self.env_at_up: list[dict] = []
@@ -673,7 +673,7 @@ def two(world, tmp_path):
     root, infra, models, db = world
     cache = tmp_path / "hf-cache"
     (cache / "models--x").mkdir(parents=True)
-    live = {"ollama": _live_bind(models),
+    live = {"local_models": _live_bind(models),
             "code_embed": [{"Type": "bind", "Source": str(cache), "Destination": EMBED_DEST}]}
     return infra, models, cache, db, TwoBox(infra, live)
 
@@ -694,16 +694,16 @@ def test_a_two_service_up_batch_on_null_rows_keeps_both_knobs_for_the_one_compos
     infra, models, cache, db, box = two
     se.write_rows([_ollama_row(), _embed_row()], db_path=db)
     out: list[str] = []
-    res = sl.up_services(["ollama", "code_embed"], compose_dir=infra,
+    res = sl.up_services(["local_models", "code_embed"], compose_dir=infra,
                          compose_argv=["podman", "compose"], runtime="podman", db_path=db,
                          run=box.run, out=out.append)
-    assert res.cleared == ["ollama", "code_embed"] and res.returncode == 0, out
+    assert res.cleared == ["local_models", "code_embed"] and res.returncode == 0, out
     assert len(box.env_at_up) == 1 and _both_knobs(box.env_at_up[0], models, cache), box.env_at_up
     # the render read for the LAST service shows BOTH binds
-    assert _render_binds(box.configs[-1]) == {"ollama": ("bind", str(models)),
+    assert _render_binds(box.configs[-1]) == {"local_models": ("bind", str(models)),
                                               "code_embed": ("bind", str(cache))}
     rows = se.load_rows(db)
-    assert rows["ollama"].data_mount == _bind(models)
+    assert rows["local_models"].data_mount == _bind(models)
     assert rows["code_embed"].data_mount == {"kind": "bind", "source": str(cache),
                                              "destination": EMBED_DEST}
 
@@ -713,13 +713,13 @@ def test_a_two_service_step5_batch_on_null_rows_keeps_both_knobs(two):
     infra, models, cache, db, box = two
     se.write_rows([_ollama_row(), _embed_row()], db_path=db)
     rows = se.load_rows(db)
-    refused = di.guard_compose_set(["ollama", "code_embed"], runtime="podman", infra_dir=infra,
+    refused = di.guard_compose_set(["local_models", "code_embed"], runtime="podman", infra_dir=infra,
                                    compose_argv=["podman", "compose"], rows=rows, run=box.run,
                                    out=lambda _l: None, db_path=db)
     assert refused == set()
     assert _both_knobs(box.env_file(), models, cache), box.env_file()
-    assert _render_binds(box.configs[-1])["ollama"] == ("bind", str(models))
-    assert rows["ollama"].data_mount is None  # the caller's mapping is not mutated
+    assert _render_binds(box.configs[-1])["local_models"] == ("bind", str(models))
+    assert rows["local_models"].data_mount is None  # the caller's mapping is not mutated
 
 
 def test_a_two_service_batch_on_recorded_rows_leaves_the_file_as_it_is(two):
@@ -733,7 +733,7 @@ def test_a_two_service_batch_on_recorded_rows_leaves_the_file_as_it_is(two):
     compose_env.write_service_keys(infra, se.load_rows(db), runtime="podman")
     before = (infra / ".env").read_bytes()
     out: list[str] = []
-    res = sl.up_services(["ollama", "code_embed"], compose_dir=infra,
+    res = sl.up_services(["local_models", "code_embed"], compose_dir=infra,
                          compose_argv=["podman", "compose"], runtime="podman", db_path=db,
                          run=box.run, out=out.append)
     assert res.returncode == 0 and not any("recorded" in line for line in out), out
@@ -754,15 +754,15 @@ def test_the_second_guard_of_a_batch_projects_the_first_guards_record(two):
         return real(service, **kw)
 
     with mock.patch.object(di, "guard_recreate", spy):
-        sl.up_services(["ollama", "code_embed"], compose_dir=infra,
+        sl.up_services(["local_models", "code_embed"], compose_dir=infra,
                        compose_argv=["podman", "compose"], runtime="podman", db_path=db,
                        run=box.run, out=lambda _l: None)
-        di.guard_compose_set(["ollama", "code_embed"], runtime="podman", infra_dir=infra,
+        di.guard_compose_set(["local_models", "code_embed"], runtime="podman", infra_dir=infra,
                              compose_argv=["podman", "compose"],
-                             rows={"ollama": _ollama_row(), "code_embed": _embed_row()},
+                             rows={"local_models": _ollama_row(), "code_embed": _embed_row()},
                              run=box.run, out=lambda _l: None, db_path=db)
-    by_call = [(svc, rows["ollama"].data_mount) for svc, rows in seen]
-    assert by_call == [("ollama", None), ("code_embed", _bind(models))] * 2, by_call
+    by_call = [(svc, rows["local_models"].data_mount) for svc, rows in seen]
+    assert by_call == [("local_models", None), ("code_embed", _bind(models))] * 2, by_call
 
 
 def test_a_sibling_outside_the_batch_keeps_its_knob(two):
@@ -772,7 +772,7 @@ def test_a_sibling_outside_the_batch_keeps_its_knob(two):
     infra, models, cache, db, box = two
     from vco_lib import compose_env
 
-    compose_env.write_service_keys(infra, {"ollama": _ollama_row(_bind(models))}, runtime="podman")
+    compose_env.write_service_keys(infra, {"local_models": _ollama_row(_bind(models))}, runtime="podman")
     se.write_rows([_ollama_row(), _embed_row()], db_path=db)
     res = sl.up_services(["code_embed"], compose_dir=infra, compose_argv=["podman", "compose"],
                          runtime="podman", db_path=db, run=box.run, out=lambda _l: None)
@@ -790,18 +790,18 @@ def _keys(infra: Path) -> dict:
 @pytest.mark.parametrize("sibling", [
     pytest.param(lambda: _ollama_row(), id="vco_managed-without-a-mount"),
     pytest.param(lambda: None, id="no-row"),
-    pytest.param(lambda: se.EndpointRow(service="ollama", mode="adopted_external", port=11434,
+    pytest.param(lambda: se.EndpointRow(service="local_models", mode="adopted_external", port=11434,
                                         source="user_cli"), id="not-vco_managed"),
 ])
 def test_an_in_block_data_knob_survives_a_row_that_states_none(tmp_path, sibling):
     from vco_lib import compose_env
 
-    compose_env.write_service_keys(tmp_path, {"ollama": _ollama_row(_bind("/srv/my models"))},
+    compose_env.write_service_keys(tmp_path, {"local_models": _ollama_row(_bind("/srv/my models"))},
                                    runtime="podman")
     rows = {"code_embed": _embed_row()}
     row = sibling()
     if row is not None:
-        rows["ollama"] = row
+        rows["local_models"] = row
     result = compose_env.write_service_keys(tmp_path, rows, runtime="podman")
     got = _keys(tmp_path)
     assert got["VCT_OLLAMA_DATA_SOURCE"] == "/srv/my models"
@@ -813,9 +813,9 @@ def test_a_stated_mount_replaces_the_knob_pair(tmp_path):
     """Act: the row states the OTHER half (a volume) → the bind knob leaves."""
     from vco_lib import compose_env
 
-    compose_env.write_service_keys(tmp_path, {"ollama": _ollama_row(_bind("/srv/m"))},
+    compose_env.write_service_keys(tmp_path, {"local_models": _ollama_row(_bind("/srv/m"))},
                                    runtime="podman")
-    result = compose_env.write_service_keys(tmp_path, {"ollama": _ollama_row(VOLUME)},
+    result = compose_env.write_service_keys(tmp_path, {"local_models": _ollama_row(VOLUME)},
                                             runtime="podman")
     got = _keys(tmp_path)
     assert got["VCT_OLLAMA_VOLUME_NAME"] == DEFAULT_VOLUME
@@ -827,9 +827,9 @@ def test_a_row_less_service_keeps_its_port_keys_and_a_present_rows_unstated_port
 
     weav = se.EndpointRow(service="weaviate", mode="vco_managed", port=18081, grpc_port=15052,
                           source="user_cli")
-    compose_env.write_service_keys(tmp_path, {"weaviate": weav, "ollama": _ollama_row()},
+    compose_env.write_service_keys(tmp_path, {"weaviate": weav, "local_models": _ollama_row()},
                                    runtime="podman")
-    compose_env.write_service_keys(tmp_path, {"ollama": _ollama_row()}, runtime="podman")
+    compose_env.write_service_keys(tmp_path, {"local_models": _ollama_row()}, runtime="podman")
     got = _keys(tmp_path)
     assert (got["WEAVIATE_PORT"], got["WEAVIATE_GRPC_PORT"]) == ("18081", "15052")
     adopted = se.EndpointRow(service="weaviate", mode="adopted_external", port=8080,
@@ -841,11 +841,11 @@ def test_a_row_less_service_keeps_its_port_keys_and_a_present_rows_unstated_port
 def test_a_carried_knob_never_duplicates_an_outside_line(tmp_path):
     from vco_lib import compose_env
 
-    compose_env.write_service_keys(tmp_path, {"ollama": _ollama_row(_bind("/srv/block"))},
+    compose_env.write_service_keys(tmp_path, {"local_models": _ollama_row(_bind("/srv/block"))},
                                    runtime="podman")
     env = tmp_path / ".env"
     env.write_text(env.read_text() + "VCT_OLLAMA_DATA_SOURCE=/srv/outside\n", encoding="utf-8")
-    result = compose_env.write_service_keys(tmp_path, {"ollama": _ollama_row()}, runtime="podman")
+    result = compose_env.write_service_keys(tmp_path, {"local_models": _ollama_row()}, runtime="podman")
     text = env.read_text()
     assert text.count("VCT_OLLAMA_DATA_SOURCE=") == 1 and "/srv/outside" in text
     assert "VCT_OLLAMA_DATA_SOURCE" not in result.carried
@@ -953,31 +953,34 @@ def test_an_alias_named_container_is_present_never_nothing_to_lose(two):
     infra, models, cache, db, box = two
     from vco_lib import containers
 
-    alias = containers.all_known_names("ollama")[1]
-    box.names = {"ollama": alias, "code_embed": "vco_code_embed"}
-    live = di.capture_live_mount("ollama", "podman", run=box.run,
-                                 names=di.container_names("ollama", _ollama_row(container_name=None)))
+    alias = containers.all_known_names("local_models")[1]
+    box.names = {"local_models": alias, "code_embed": "vco_code_embed"}
+    live = di.capture_live_mount("local_models", "podman", run=box.run,
+                                 names=di.container_names("local_models", _ollama_row(container_name=None)))
     assert live.state == di.LIVE_PRESENT and live.ref == alias
     se.write_rows([_ollama_row(container_name=None)], db_path=db)
-    # not being removed: composing vco_ollama beside it is refused, nothing touched
-    res = sl.up_services(["ollama"], compose_dir=infra, compose_argv=["podman", "compose"],
+    # not being removed: composing vco_local_models beside the Ollama-era alias is refused, nothing touched
+    res = sl.up_services(["local_models"], compose_dir=infra, compose_argv=["podman", "compose"],
                          runtime="podman", db_path=db, run=box.run, out=lambda _l: None)
-    assert res.refused == ["ollama"] and box.calls("rm") == [] and box.calls("up") == []
+    assert res.refused == ["local_models"] and box.calls("rm") == [] and box.calls("up") == []
     assert "two containers on one data location" in res.entries[0].detected
-    refused = di.guard_compose_set(["ollama"], runtime="podman", infra_dir=infra,
+    refused = di.guard_compose_set(["local_models"], runtime="podman", infra_dir=infra,
                                    compose_argv=["podman", "compose"], rows=se.load_rows(db),
                                    run=box.run, out=lambda _l: None, db_path=db)
-    assert refused == {"ollama"}
+    assert refused == {"local_models"}
 
 
 def test_an_alias_named_zombie_is_removed_then_recreated_on_its_data(two):
     infra, models, cache, db, box = two
     from vco_lib import containers
 
-    alias = containers.all_known_names("ollama")[1]
-    box.names = {"ollama": alias, "code_embed": "vco_code_embed"}
+    # The generic pre-PR-7 alias, named explicitly (an index into the alias
+    # list moved when v0.2.111 put `vco_ollama` in front of it).
+    alias = "ollama"
+    assert alias in containers.all_known_names("local_models")
+    box.names = {"local_models": alias, "code_embed": "vco_code_embed"}
     se.write_rows([_ollama_row(container_name=None)], db_path=db)
-    res = sl.up_services(["ollama"], recreate=["ollama"], compose_dir=infra,
+    res = sl.up_services(["local_models"], recreate=["local_models"], compose_dir=infra,
                          compose_argv=["podman", "compose"], runtime="podman", db_path=db,
                          run=box.run, out=lambda _l: None)
     assert res.returncode == 0 and res.removed == [alias]
@@ -995,10 +998,10 @@ def test_an_unreadable_registry_refuses_a_live_container(world):
     box = Box(infra, live=_live_bind(models))
     out: list[str] = []
     with mock.patch.object(se, "load_rows", side_effect=se.ServiceRegistryUnavailable("locked")):
-        res = sl.up_services(["ollama"], recreate=["ollama"], compose_dir=infra,
+        res = sl.up_services(["local_models"], recreate=["local_models"], compose_dir=infra,
                              compose_argv=["podman", "compose"], runtime="podman", run=box.run,
                              out=out.append)
-    assert res.refused == ["ollama"] and res.returncode == 3
+    assert res.refused == ["local_models"] and res.returncode == 3
     assert box.calls("rm") == [] and box.calls("up") == []
     assert any("could not be read" in line and "locked" in line for line in out), out
 
@@ -1007,9 +1010,9 @@ def test_an_unreadable_registry_still_creates_a_missing_container(world):
     root, infra, models, db = world
     box = Box(infra, exists=False)
     with mock.patch.object(se, "load_rows", side_effect=se.ServiceRegistryUnavailable("locked")):
-        res = sl.up_services(["ollama"], compose_dir=infra, compose_argv=["podman", "compose"],
+        res = sl.up_services(["local_models"], compose_dir=infra, compose_argv=["podman", "compose"],
                              runtime="podman", run=box.run, out=lambda _l: None)
-    assert res.cleared == ["ollama"] and res.returncode == 0 and len(box.calls("up")) == 1
+    assert res.cleared == ["local_models"] and res.returncode == 0 and len(box.calls("up")) == 1
 
 
 # ─── W2R-10: the printed inspect recipe names the runtime asked ─────────
@@ -1020,8 +1023,8 @@ def test_the_refusal_recipe_names_the_guards_runtime(world, runtime):
     root, infra, models, db = world
     se.write_rows([_ollama_row(VOLUME)], db_path=db)
     box = Box(infra, live=_live_bind(models))
-    g = di.guard_recreate("ollama", runtime=runtime, infra_dir=infra,
-                          compose_argv=[runtime, "compose"], row=se.load_rows(db)["ollama"],
+    g = di.guard_recreate("local_models", runtime=runtime, infra_dir=infra,
+                          compose_argv=[runtime, "compose"], row=se.load_rows(db)["local_models"],
                           db_path=db, run=box.run)
     cmd = g.deferral_entry().command_to_apply
     other = "docker" if runtime == "podman" else "podman"
@@ -1029,6 +1032,6 @@ def test_the_refusal_recipe_names_the_guards_runtime(world, runtime):
 
 
 def test_a_result_that_never_learned_its_runtime_prints_no_guess():
-    g = di.GuardResult("ollama", di.REFUSE_UNKNOWN, "x")
+    g = di.GuardResult("local_models", di.REFUSE_UNKNOWN, "x")
     assert "<podman|docker> inspect" in g.deferral_entry().command_to_apply
     assert "docker inspect" in g.deferral_entry(runtime="docker").command_to_apply

@@ -55,14 +55,14 @@ from vco_lib.service_adoption import (  # noqa: E402
 #: service -> (container destination, volume key, resolved volume name)
 DEFAULTS = {
     "weaviate": ("/var/lib/weaviate", "weaviate_data", "vco_weaviate_data"),
-    "ollama": ("/root/.ollama", "ollama_data", "vco_ollama_data"),
+    "local_models": ("/root/.ollama", "ollama_data", "vco_ollama_data"),
     "code_embed": ("/cache", "code_embed_cache", "vco_code_embed_cache"),
 }
 
 #: (service, source-override var, volume-name-override var) per service.
 OVERRIDE_VARS = {
     "weaviate": ("VCT_WEAVIATE_DATA_SOURCE", "VCT_WEAVIATE_VOLUME_NAME"),
-    "ollama": ("VCT_OLLAMA_DATA_SOURCE", "VCT_OLLAMA_VOLUME_NAME"),
+    "local_models": ("VCT_OLLAMA_DATA_SOURCE", "VCT_OLLAMA_VOLUME_NAME"),
     "code_embed": ("VCT_CODE_EMBED_CACHE_SOURCE", "VCT_CODE_EMBED_VOLUME_NAME"),
 }
 
@@ -83,8 +83,8 @@ class ComposeVolumeOverrideTests(unittest.TestCase):
             # router preset (read-only config, not data) and mounts /models,
             # the provisioned model files (re-obtainable by sha256, not data;
             # a named volume until install points it at a host directory).
-            extra = {"/etc/vco/local-models.ini"} if service == "ollama" else set()
-            models = {"/models"} if service == "ollama" else set()
+            extra = {"/etc/vco/local-models.ini"} if service == "local_models" else set()
+            models = {"/models"} if service == "local_models" else set()
             self.assertEqual(
                 set(mounts), {dest} | extra | models,
                 f"{service}: default mount destinations changed",
@@ -93,7 +93,7 @@ class ComposeVolumeOverrideTests(unittest.TestCase):
                 self.assertEqual(mounts[path].kind, "bind")
             for path in models:
                 self.assertEqual((mounts[path].kind, mounts[path].source),
-                                 ("volume", "vco_local_models"))
+                                 ("volume", "vco_local_models_data"))
             m = mounts[dest]
             self.assertEqual(m.kind, "volume")
             self.assertEqual(m.source, resolved)
@@ -106,7 +106,7 @@ class ComposeVolumeOverrideTests(unittest.TestCase):
     def test_source_override_makes_the_mount_a_bind_at_that_path(self) -> None:
         doc = _effective({"VCT_OLLAMA_DATA_SOURCE": "/srv/ollama/models"})
         mounts = config_mounts(
-            doc["services"]["ollama"], doc.get("volumes") or {}
+            doc["services"]["local_models"], doc.get("volumes") or {}
         )
         m = mounts["/root/.ollama"]
         self.assertEqual(m.kind, "bind")

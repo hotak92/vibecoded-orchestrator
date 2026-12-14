@@ -20,7 +20,7 @@ rung answered):
 
 1. ``KG_SUMMARY_OLLAMA_MODEL`` — the operator's env override.
 2. launcher Preferences → KG Summaries → "Ollama model"
-   (``app_state[kg_summary_ollama_model]``; empty = Auto-select). The
+   (``app_state[kg_summary_local_model]``; empty = Auto-select). The
    launcher has written this key since v0.2.23; until W5-D nothing read it.
 3. what install RECORDED: the text-generation model of the install profile
    (``<orchestrator>/.claude/state/ollama_pull_profile.json`` — the profile
@@ -63,7 +63,7 @@ __all__ = [
 ENV_OLLAMA_MODEL = "KG_SUMMARY_OLLAMA_MODEL"
 #: Written by the launcher's Preferences page (``preferences/loaders.ts``,
 #: ``APP_STATE_KEY_KG_SUMMARY_OLLAMA_MODEL`` — MUST MATCH).
-APP_STATE_KEY_OLLAMA_MODEL = "kg_summary_ollama_model"
+APP_STATE_KEY_OLLAMA_MODEL = "kg_summary_local_model"
 
 SOURCE_ENV = "env"
 SOURCE_PREFERENCES = "preferences"

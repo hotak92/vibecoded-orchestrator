@@ -28,7 +28,7 @@ use crate::db::Db;
 
 /// `app_state` key holding the idle time (a duration string, e.g. `"10m"`).
 /// Absent = [`LifetimeTable::default_idle_secs`].
-pub const IDLE_APP_STATE_KEY: &str = "ollama.idle_unload";
+pub const IDLE_APP_STATE_KEY: &str = "local_models.idle_unload";
 
 /// The stored idle time that means the hub never unloads a model for being idle.
 pub const NEVER: &str = "never";

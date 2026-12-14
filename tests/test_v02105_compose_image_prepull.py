@@ -15,7 +15,7 @@ from vco_lib import compose_image_prepull as pp
 from vco_lib import install_services_up as isu
 
 PINS = {"weaviate": "cr.weaviate.io/semitechnologies/weaviate:1.37.18",
-        "ollama": "docker.io/ollama/ollama:0.40.5"}
+        "local_models": "docker.io/ollama/ollama:0.40.5"}
 
 
 def _pinned(svc, root, gpu_overlay=None):
@@ -40,9 +40,9 @@ class FakeRuntime:
 
 def test_present_image_is_recreated_without_a_pull():
     rt = FakeRuntime(present=PINS.values())
-    keep, refused = pp.split_recreates(["weaviate", "ollama"], runtime="podman", root=Path("/r"),
+    keep, refused = pp.split_recreates(["weaviate", "local_models"], runtime="podman", root=Path("/r"),
                                        run=rt, pinned=_pinned)
-    assert keep == ["weaviate", "ollama"] and refused == []
+    assert keep == ["weaviate", "local_models"] and refused == []
     assert not [c for c in rt.calls if c[1] == "pull"]
 
 
@@ -55,10 +55,10 @@ def test_missing_image_is_pulled_then_recreated():
 
 
 def test_unpullable_image_keeps_the_running_container():
-    rt = FakeRuntime(present={PINS["ollama"]})
-    keep, refused = pp.split_recreates(["weaviate", "ollama", "code_embed"], runtime="podman",
+    rt = FakeRuntime(present={PINS["local_models"]})
+    keep, refused = pp.split_recreates(["weaviate", "local_models", "code_embed"], runtime="podman",
                                        root=Path("/r"), run=rt, pinned=_pinned)
-    assert keep == ["ollama", "code_embed"]
+    assert keep == ["local_models", "code_embed"]
     # v0.2.106: a rate limit is retried from mirror.gcr.io first; this fake
     # refuses that too, so the row keeps the original refusal and names both.
     ((svc, image, err),) = refused
@@ -162,9 +162,9 @@ def test_step5_checks_the_image_of_the_overlay_compose_runs(tmp_path, monkeypatc
 
     monkeypatch.setattr("vco_lib.service_adoption.pinned_image", pinned)
     w = World(tmp_path)
-    w.plan.services_to_recreate = ["ollama"]
+    w.plan.services_to_recreate = ["local_models"]
     world_run = w.run
-    fake = FakeRuntime(present={PINS["ollama"]})
+    fake = FakeRuntime(present={PINS["local_models"]})
 
     def run(argv, **kw):
         if argv[1:3] == ["image", "inspect"] or argv[1] == "pull":

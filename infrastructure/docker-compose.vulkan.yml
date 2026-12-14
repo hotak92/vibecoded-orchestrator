@@ -17,7 +17,7 @@
 # The local model server's Vulkan build is the SAME llama.cpp build (b13119)
 # as the base file's CPU image, pinned by digest. Runtime UNVERIFIED on AMD
 # hardware (the P0 spike machine is NVIDIA-only); verify on an AMD host before
-# relying on it — `podman logs vco_ollama` must list a Vulkan device when a
+# relying on it — `podman logs vco_local_models` must list a Vulkan device when a
 # model loads, otherwise the model runs on the CPU.
 #
 # References:
@@ -25,7 +25,7 @@
 #   - Docker device access: https://docs.docker.com/reference/compose-file/services/#devices
 
 services:
-  ollama:
+  local_models:
     image: ghcr.io/ggml-org/llama.cpp:server-vulkan@sha256:3056c94574162f99d1d7e77f49366575bed481388d0ef56348e9b7409597dd4f
     devices:
       - /dev/dri

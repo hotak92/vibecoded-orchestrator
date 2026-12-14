@@ -51,7 +51,7 @@ def _compose(name: str) -> dict:
 
 
 def _service(name: str) -> dict:
-    return _compose(name)["services"]["ollama"]
+    return _compose(name)["services"]["local_models"]
 
 
 # ── the preset: generated from the registry, committed, never hand-written ──
@@ -150,7 +150,7 @@ def test_the_service_runs_the_pinned_router_with_the_preset_and_a_read_only_stor
     svc = _service("docker-compose.yml")
     m = DIGEST.match(svc["image"])
     assert m and m.group(1) == "server", svc["image"]
-    assert svc["container_name"] == "vco_ollama"
+    assert svc["container_name"] == "vco_local_models"
     cmd = svc["command"]
     assert cmd[cmd.index("--models-preset") + 1] == ps.PRESET_CONTAINER_PATH
     assert cmd[cmd.index("--port") + 1] == str(ps.CONTAINER_PORT)
@@ -158,8 +158,20 @@ def test_the_service_runs_the_pinned_router_with_the_preset_and_a_read_only_stor
     assert f"${{VCT_OLLAMA_DATA_SOURCE:-ollama_data}}:{ps.OLLAMA_STORE_MOUNT}:ro" in svc["volumes"]
     assert f"./local-models.ini:{ps.PRESET_CONTAINER_PATH}:ro" in svc["volumes"]
     assert not any(str(k).startswith("OLLAMA_") for k in (svc.get("environment") or {}))
-    assert sa.CONTAINER_MOUNT_TARGETS["ollama"] == ps.OLLAMA_STORE_MOUNT
-    assert sd.CONTAINER_PORTS["ollama"] == ps.CONTAINER_PORT
+    assert sa.CONTAINER_MOUNT_TARGETS["local_models"] == ps.OLLAMA_STORE_MOUNT
+    assert sd.CONTAINER_PORTS["local_models"] == ps.CONTAINER_PORT
+
+
+def test_legacy_compose_uses_the_same_identity_and_models_mount():
+    doc = yaml.safe_load(
+        (REPO_ROOT / "claude_mcp_servers" / "compose.yaml").read_text(encoding="utf-8")
+    )
+    svc = doc["services"]["local_models"]
+    assert svc["container_name"] == "vco_local_models"
+    assert "${VCT_LOCAL_MODELS_SOURCE:-local_models}:/models:ro" in svc["volumes"]
+    assert "ollama_models:/root/.ollama:ro" in svc["volumes"]
+    assert doc["volumes"]["local_models"]["name"] == "vco_local_models_data"
+    assert doc["volumes"]["ollama_models"]["name"] == "vco_ollama_models"
 
 
 @pytest.mark.parametrize(("overlay", "variant"), [
@@ -189,7 +201,7 @@ def test_no_compose_file_still_runs_ollama_and_every_pin_has_a_disk_size():
     for path in sorted(INFRA.glob("*compose*.yml")):
         text = path.read_text(encoding="utf-8")
         assert "ollama/ollama" not in text, path.name
-        svc = ((yaml.safe_load(text) or {}).get("services") or {}).get("ollama") or {}
+        svc = ((yaml.safe_load(text) or {}).get("services") or {}).get("local_models") or {}
         if "image" in svc:
             pins.add(svc["image"].split("@", 1)[0])
     assert pins == set(prepull.NOMINAL_IMAGE_BYTES), pins
@@ -197,9 +209,9 @@ def test_no_compose_file_still_runs_ollama_and_every_pin_has_a_disk_size():
 
 def test_the_liveness_path_is_one_value_in_python_and_rust():
     rust = (REPO_ROOT / "launcher/src-tauri/vct-launcher-core/src/services/service_status.rs").read_text()
-    m = re.search(r'CoreService::Ollama => "([^"]+)"', rust)
+    m = re.search(r'CoreService::LocalModels => "([^"]+)"', rust)
     assert m is not None
-    assert sd._HEALTH_PATHS["ollama"] == sa.HEALTH_PATHS["ollama"] == m.group(1) == op.MODELS_LIST_PATH
+    assert sd._HEALTH_PATHS["local_models"] == sa.HEALTH_PATHS["local_models"] == m.group(1) == op.MODELS_LIST_PATH
 
 
 # ── AMD: ROCm with the compute node, Vulkan without it ──────────────────────
@@ -242,9 +254,9 @@ def test_an_amd_host_without_any_gpu_node_gets_no_overlay(tmp_path, capsys, monk
 
 
 def test_the_pin_read_for_a_gpu_chain_is_the_overlays_image():
-    base = sa.pinned_image("ollama", REPO_ROOT) or ""
-    cuda = sa.pinned_image("ollama", REPO_ROOT, gpu_overlay="docker-compose.gpu.yml") or ""
-    vulkan = prepull.pinned_for_overlay("podman-compose.vulkan.yml")("ollama", REPO_ROOT) or ""
+    base = sa.pinned_image("local_models", REPO_ROOT) or ""
+    cuda = sa.pinned_image("local_models", REPO_ROOT, gpu_overlay="docker-compose.gpu.yml") or ""
+    vulkan = prepull.pinned_for_overlay("podman-compose.vulkan.yml")("local_models", REPO_ROOT) or ""
     assert base.split("@")[0].endswith(":server")
     assert cuda.split("@")[0].endswith(":server-cuda")
     assert vulkan.split("@")[0].endswith(":server-vulkan")
@@ -260,10 +272,10 @@ def test_a_first_pull_of_the_new_repository_is_sized_from_the_recorded_size(tmp_
             return SimpleNamespace(returncode=0, stdout=str(tmp_path), stderr="")
         return SimpleNamespace(returncode=0, stdout="10700000000", stderr="")
 
-    short = prepull.pull_space_shortfall("ollama", "podman", cuda, run=run,
+    short = prepull.pull_space_shortfall("local_models", "podman", cuda, run=run,
                                          free=lambda _p: 3 * 1024 ** 3)
     assert short is not None and short.need_bytes > prepull.NOMINAL_IMAGE_BYTES[cuda.split("@")[0]]
-    assert prepull.pull_space_shortfall("ollama", "podman", cuda, run=run,
+    assert prepull.pull_space_shortfall("local_models", "podman", cuda, run=run,
                                         free=lambda _p: 50 * 1024 ** 3) is None
 
 
@@ -330,7 +342,7 @@ def test_detection_recognises_vcos_llama_server_and_maps_served_names():
         assert url.endswith("/v1/models")
         return sd.HttpResponse(200, body)
 
-    probe = sd.probe_endpoint("ollama", "http://localhost:11435", fetch=fetch)
+    probe = sd.probe_endpoint("local_models", "http://localhost:11435", fetch=fetch)
     assert probe.is_service and probe.vco_markers == (QWEN,)
     assert "llama-server" in probe.detail
     # Review round 2 (L1-L2): a user's own llama.cpp container or server is
@@ -340,10 +352,10 @@ def test_detection_recognises_vcos_llama_server_and_maps_served_names():
     assert sd.service_of_container(llama_container) is None  # type: ignore[arg-type]
     vco_named = SimpleNamespace(labels={}, image="ghcr.io/ggml-org/llama.cpp:server-cuda",
                                 name="vco_ollama")
-    assert sd.service_of_container(vco_named) == "ollama"  # type: ignore[arg-type]
+    assert sd.service_of_container(vco_named) == "local_models"  # type: ignore[arg-type]
     own_body = json.dumps({"data": [{"id": "my-llama-3", "owned_by": "llamacpp",
                                      "context_length": 8192}]})
-    other = sd.probe_endpoint("ollama", "http://localhost:8080",
+    other = sd.probe_endpoint("local_models", "http://localhost:8080",
                               fetch=lambda _u, _t: sd.HttpResponse(200, own_body))
     assert not other.is_service and "without VCO's model preset" in other.detail
 
@@ -618,7 +630,7 @@ def test_the_unloadable_remedy_offers_no_restart_for_a_model_the_table_marks(unl
     from vco_lib import embed_outage as eo
 
     text = eo.ollama_remedy(UNLOADABLE, state=health.MODEL_UNLOADABLE)
-    assert "restart cannot fix it" in text and "restart vco_ollama" not in text
+    assert "restart cannot fix it" in text and "restart vco_local_models" not in text
     assert "choose another embedding model" in text.lower()
     assert "GPU memory" not in text
     why = health.unloadable_text(UNLOADABLE)
@@ -643,7 +655,7 @@ def test_an_unexplained_load_failure_names_both_causes_and_one_manual_restart(
     assert "one restart of the server can clear it" in why
 
     text = eo.ollama_remedy(QWEN, state=health.MODEL_UNLOADABLE)
-    assert text.count("restart vco_ollama") == 1, text
+    assert text.count("restart vco_local_models") == 1, text
     assert "if this model loaded before" in text
     assert "embedding_pull_plan ensure" in text
     assert "never restarts the server over it itself" in text
@@ -671,10 +683,10 @@ def test_the_watchdog_probes_the_one_listing_in_both_siblings():
     hooks = REPO_ROOT / "templates" / "hooks"
     sh = (hooks / "verify-container-ports.sh").read_text(encoding="utf-8")
     ps1 = (hooks / "verify-container-ports.ps1").read_text(encoding="utf-8")
-    want = sa.HEALTH_PATHS["ollama"]
+    want = sa.HEALTH_PATHS["local_models"]
     assert want == op.MODELS_LIST_PATH == sl._MODELS_LIST_PATH  # one constant (L1-L3)
-    for name in ("vco_ollama", "ollama", "ollama_claude"):
-        assert f'"{name}|$OLLAMA_PROBE_PORT|http|{want}"' in sh
+    for name in ("vco_local_models", "vco_ollama", "ollama", "ollama_claude"):
+        assert f'"{name}|$LOCAL_MODELS_PROBE_PORT|http|{want}"' in sh
         assert re.search(rf'Name = "{name}";\s+Port = \$ol; Kind = "http"; Endpoint = "{want}"', ps1)
     assert "|/api/" not in sh and "Endpoint = \"/api/" not in ps1
 
@@ -724,4 +736,4 @@ def test_the_probe_reports_an_adopted_ollama_as_foreign_and_never_restarts(tmp_p
     assert _heal(state, why, tmp_path)[0] == "not_restartable"
     from vco_lib import embed_outage as eo
 
-    assert "use-vco-copy --service ollama" in eo.ollama_remedy(QWEN, state=state)
+    assert "use-vco-copy --service local_models" in eo.ollama_remedy(QWEN, state=state)

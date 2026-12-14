@@ -19,6 +19,8 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'svelte/compiler';
 import { describe, expect, it } from 'vitest';
+import { CORE_SERVICES } from '$lib/api/service_endpoints';
+import { serviceFromSection, serviceNames, serviceSectionId } from '$lib/services/service-sections';
 
 type Node = Record<string, unknown>;
 
@@ -197,6 +199,27 @@ describe('Gateway upstream-wait wiring (v0.2.105)', () => {
     const props = members.map((m) => ((m.property as Node).name as string));
     expect(props).toContain('text');
     expect(props).toContain('tone');
+  });
+});
+
+describe('Services page per-service extras (v0.2.111 M2)', () => {
+  /** The literal `name === '<x>'` of the {#if} branch that renders `child`. */
+  function branchServiceFor(child: string): unknown {
+    const block = [...walk(PAGE.fragment)].find(
+      (n) => n.type === 'IfBlock' && component(n.consequent, child) !== undefined
+        && (n.test as Node | undefined)?.type === 'BinaryExpression'
+        && isIdent((n.test as Node).left, 'name'),
+    );
+    expect(block, `an {#if name === …} branch rendering <${child}>`).toBeDefined();
+    return ((block!.test as Node).right as Node).value;
+  }
+
+  it('renders the models card in a section the menu really has (a snapshot service name)', () => {
+    const names = serviceNames(null);
+    const svc = branchServiceFor('OllamaModelsCard');
+    expect(names).toContain(svc);
+    expect(svc).toBe(CORE_SERVICES[1]);
+    expect(serviceFromSection(serviceSectionId(String(svc)))).toBe(svc);
   });
 });
 

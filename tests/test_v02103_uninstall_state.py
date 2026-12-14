@@ -427,6 +427,8 @@ def _ident(rows):
 def test_vco_prefixed_names_come_from_the_ssot_and_skip_generic_names():
     names = dict(containers.vco_prefixed_container_names())
     assert names["vct_code_embed"] == "code_embed"
+    assert names["vco_local_models"] == "local_models"
+    assert names["vco_ollama"] == "local_models"
     assert {"vco_weaviate", "vco_ollama", "vco_code_embed"} <= set(names)
     assert not {"weaviate", "ollama", "code_embed", "ollama_claude"} & set(names)
 
@@ -1152,7 +1154,7 @@ def test_a_current_stack_container_with_a_blank_working_dir_label_is_step_1s(tmp
     compose_dir = tmp_path / "vco" / "infrastructure"
     compose_dir.mkdir(parents=True)
     (compose_dir / "docker-compose.yml").write_text("services: {}\n")
-    canon = containers.canonical_name("ollama")
+    canon = containers.canonical_name("local_models")
     read, _ = _ident({canon: ("infrastructure", "", "ollama")})
     found, left = uc.find("docker", current_compose_dir=compose_dir, identity=read)
     assert canon not in [c.name for c in found] and not left

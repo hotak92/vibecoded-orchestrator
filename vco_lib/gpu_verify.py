@@ -6,7 +6,7 @@ v0.2.101 (plan items 1 + 5). Every hardware-spec choice (GPU overlay,
 embedding tier, low-resource, ROCm) was proven only up to the compose argv
 or the ``.env`` write — never at the RUNNING container. On 2026-09-29 an
 external docker-compose provider silently dropped the podman CDI device
-``nvidia.com/gpu=all`` from the GPU overlay: ``vco_ollama`` started
+``nvidia.com/gpu=all`` from the GPU overlay: ``vco_local_models`` started
 CPU-only ("offloaded 0/29 layers to GPU"), ``install.py`` exited 0, and
 nothing said so for days.
 
@@ -69,8 +69,8 @@ __all__ = [
 CID_COMPOSE_GPU_DEVICE_MISSING = "compose_gpu_device_missing"
 
 #: The container the check inspects — the compose files pin
-#: ``container_name: vco_ollama``, so the name is runtime-stable.
-OLLAMA_CONTAINER = "vco_ollama"
+#: ``container_name: vco_local_models``, so the name is runtime-stable.
+OLLAMA_CONTAINER = "vco_local_models"
 
 GPU_OK = "ok"
 GPU_MISSING = "missing"
@@ -443,7 +443,7 @@ def _recipe(runtime: str, container: str, gpu_vendor: Optional[str],
         f"{prep}"
         f"# 3. recreate the stack with the GPU overlay (run inside {infra}):\n"
         f"cd {infra}\n"
-        f"{tool} -f docker-compose.yml -f {overlay} --profile gpu up -d --force-recreate ollama\n"
+        f"{tool} -f docker-compose.yml -f {overlay} --profile gpu up -d --force-recreate local_models\n"
         f"# 4. verify the device reached the container, then re-run:\n"
         f"{runtime} inspect --format '{{{{json .HostConfig.Devices}}}}' {container}   "
         f"# must list a {vendor} device\n"

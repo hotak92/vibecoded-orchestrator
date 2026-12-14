@@ -20,7 +20,7 @@
 //!   each slot's `id_task` and `is_processing`. A task id that changed between
 //!   two readings means the model served a request; a slot processing, or a
 //!   model still loading, is busy. When no request used a model for the idle
-//!   time from Preferences (`app_state[ollama.idle_unload]`, 10 min when
+//!   time from Preferences (`app_state[local_models.idle_unload]`, 10 min when
 //!   unset; `never` = never) the hub unloads it with `POST /models/unload`
 //!   and logs it.
 //! * **The Keep loaded list wins.** A model on
@@ -428,7 +428,7 @@ impl OllamaLifetimeApi {
     fn base_url(&self) -> String {
         self.ollama_url
             .clone()
-            .unwrap_or_else(|| service_endpoints::machine_ollama_url(&self.db.0))
+            .unwrap_or_else(|| service_endpoints::machine_local_models_url(&self.db.0))
             .trim_end_matches('/')
             .to_string()
     }
@@ -603,6 +603,12 @@ fn ollama_health_should_run(marker: bool, watcher: bool, paused: bool) -> bool {
     marker && watcher && !paused
 }
 
+/// The shared watchdog pause marker of the local model server, by its
+/// service key (the shared helper maps it to the marker file name).
+fn local_models_paused() -> bool {
+    crate::infra_watchdog::is_service_paused(service_endpoints::CoreService::LocalModels.name())
+}
+
 fn ollama_health_command(python: &Path, root: &Path) -> Command {
     let mut cmd = Command::new(python).silent();
     cmd.arg("-m")
@@ -637,7 +643,7 @@ fn spawn_ollama_health(api: &OllamaLifetimeApi) {
     if !ollama_health_should_run(
         marker.exists(),
         crate::infra_watchdog::watcher_enabled(&api.db),
-        crate::infra_watchdog::is_service_paused("ollama"),
+        local_models_paused(),
     ) {
         return;
     }
@@ -1095,7 +1101,7 @@ mod tests {
     #[test]
     fn the_ollama_health_probe_does_not_load_a_model() {
         use vct_launcher_core::services::service_endpoints::CoreService;
-        let path = vct_launcher_core::services::service_status::health_path(CoreService::Ollama);
+        let path = vct_launcher_core::services::service_status::health_path(CoreService::LocalModels);
         assert!(
             ![
                 "/api/generate",
@@ -1117,6 +1123,23 @@ mod tests {
         assert!(!ollama_health_should_run(false, true, false), "no marker, no subprocess");
         assert!(!ollama_health_should_run(true, false, false), "user disabled auto-restart");
         assert!(!ollama_health_should_run(true, true, true), "shared pause marker");
+    }
+
+    /// The health gate sees both a marker the launcher's Stop writes (the
+    /// shared writer, by service key) and one left on disk before v0.2.111.
+    #[test]
+    #[serial_test::serial]
+    fn functional_health_gate_reads_the_launcher_written_and_the_kept_marker() {
+        use vct_launcher_core::services::watchdog_pause;
+        let _g = vct_launcher_core::test_env::state_dir_guard();
+        assert!(!local_models_paused());
+        watchdog_pause::create_pause_marker(service_endpoints::CoreService::LocalModels.name()).unwrap();
+        assert!(local_models_paused(), "a Stop after the update");
+        watchdog_pause::remove_pause_marker(service_endpoints::CoreService::LocalModels.name()).unwrap();
+        assert!(!local_models_paused());
+        std::fs::create_dir_all(watchdog_pause::pause_dir()).unwrap();
+        std::fs::write(watchdog_pause::pause_dir().join("ollama"), b"").unwrap();
+        assert!(local_models_paused(), "a marker written before the update");
     }
 
     #[test]
