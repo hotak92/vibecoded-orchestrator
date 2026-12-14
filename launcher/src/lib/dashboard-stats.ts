@@ -74,11 +74,15 @@ export function telemetryStats(status: TelemetryStatus | null, events: readonly 
   }
   const on = consentOnCount(status.consent);
   const sent = events.filter((e) => e.uploaded_at !== null && e.uploaded_at !== undefined).length;
+  // The master switch (VCT_TELEMETRY) gates every category: while it is off,
+  // the consent count would overstate what leaves the machine.
   let consent: Stat;
-  if (status.disabled_via_env) {
-    consent = { value: 'Off (env)', label: 'Consent · VIBECODED_TELEMETRY=false', tone: 'warn' };
+  if (!status.master) {
+    consent = { value: NONE, label: 'Telemetry · state unknown', tone: 'warn' };
+  } else if (!status.master.on) {
+    consent = { value: 'Off', label: 'Telemetry · nothing is uploaded', tone: 'warn' };
   } else {
-    consent = { value: `${on} of ${CONSENT_KEYS.length} on`, label: 'Consent', tone: 'ok' };
+    consent = { value: `${on} of ${CONSENT_KEYS.length} on`, label: 'Consent · telemetry on', tone: 'ok' };
   }
   return [
     consent,

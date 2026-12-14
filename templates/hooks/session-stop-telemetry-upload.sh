@@ -10,10 +10,11 @@
 # one-shot VCThelpers/telemetry/uploader.py::main).
 #
 # Two switches, both required (defence in depth; docs/TELEMETRY.md):
-#   1. VCT_TELEMETRY (alias VIBECODED_TELEMETRY) -- the installer's telemetry
-#      consent. Checked HERE, before any Python starts: the process env wins
+#   1. VCT_TELEMETRY (alias VIBECODED_TELEMETRY) -- the telemetry master
+#      switch. Checked HERE, before any Python starts: the process env wins
 #      (an explicit value, on or off), else the VCT_TELEMETRY line of the
-#      orchestrator's .env, where install.py writes it. Only true/1/yes/on
+#      orchestrator's .env, which install.py writes and the launcher /
+#      `vct-cli telemetry on|off` change (vco_lib.telemetry_switch). Only true/1/yes/on
 #      (any case) is on -- the same rule as uploader._disabled(), which
 #      checks it again: the resolved value is handed to the child.
 #   2. Per-category consent in ~/.vibecoded/config.json (rl_data: the
@@ -54,16 +55,22 @@ command -v resolve_vco_orchestrator_script >/dev/null 2>&1 || exit 0
 # value counts as unset, as in uploader._disabled()) ...
 TELEMETRY="${VCT_TELEMETRY:-${VIBECODED_TELEMETRY:-}}"
 if [ -z "$TELEMETRY" ]; then
-    # ... else the orchestrator's .env. The line rule is
-    # `vco_lib.envfile.env_value(..., last_wins=True)`: an optional `export `
-    # prefix, LAST match wins, one matching pair of quotes stripped.
+    # ... else the orchestrator's .env. The rule is the resolver's,
+    # `vco_lib.telemetry_switch.resolve` (its line rule
+    # `vco_lib.envfile.env_value(..., last_wins=True)`): an optional `export `
+    # prefix, blanks around the key, LAST match wins, one matching pair of
+    # quotes stripped. Locked to it, and to the .ps1, by the shared case table
+    # tests/fixtures/telemetry_master_switch_cases.json.
     # MUST MATCH session-stop-telemetry-upload.ps1.
     resolve_vco_orchestrator_script "$SCRIPT_DIR" ".env"
     if [ -n "${VCO_ORCHESTRATOR_SCRIPT:-}" ]; then
-        TELEMETRY=$(grep -E '^[[:space:]]*(export[[:space:]]+)?VCT_TELEMETRY=' "$VCO_ORCHESTRATOR_SCRIPT" 2>/dev/null \
+        TELEMETRY=$(grep -E '^[[:space:]]*(export [[:space:]]*)?VCT_TELEMETRY[[:space:]]*=' "$VCO_ORCHESTRATOR_SCRIPT" 2>/dev/null \
             | tail -n 1 | tr -d '\r' \
-            | sed -E -e 's/^[[:space:]]*(export[[:space:]]+)?VCT_TELEMETRY=[[:space:]]*//' -e 's/[[:space:]]+$//' \
-                     -e 's/^"(.*)"$/\1/' -e "s/^'(.*)'\$/\\1/")
+            | sed -E -e 's/^[[:space:]]*(export [[:space:]]*)?VCT_TELEMETRY[[:space:]]*=[[:space:]]*//' -e 's/[[:space:]]+$//')
+        # ONE matching pair of quotes, never a second one inside it.
+        case "$TELEMETRY" in
+            \"*\"|\'*\') TELEMETRY="${TELEMETRY:1:${#TELEMETRY}-2}" ;;
+        esac
     fi
 fi
 TELEMETRY=$(printf '%s' "$TELEMETRY" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')

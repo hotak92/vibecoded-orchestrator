@@ -14,6 +14,7 @@
   import BoardColumn from '$lib/layout/BoardColumn.svelte';
   import Switch from '$lib/layout/Switch.svelte';
   import { telemetryStats } from '$lib/dashboard-stats';
+  import { masterChangedMessage, setTelemetryMaster } from '$lib/telemetry-master';
   import type { TelemetryStatus, TelemetryEventView, ConsentFlags } from '$lib/types/project-state';
 
   const project = $derived($selectedProject);
@@ -64,6 +65,23 @@
     }
   }
 
+  // v0.2.111: the master switch (VCT_TELEMETRY in the orchestrator's .env,
+  // what the upload hook reads), through its one writer.
+  let masterSaving = $state(false);
+  async function setMaster(on: boolean) {
+    if (!status) return;
+    masterSaving = true;
+    try {
+      const next = await setTelemetryMaster(on);
+      status = { ...status, master: next, master_error: null };
+      toast.success(masterChangedMessage(next));
+    } catch (e) {
+      toast.error(e);
+    } finally {
+      masterSaving = false;
+    }
+  }
+
   async function clearQueue() {
     if (!confirm('Clear queued telemetry events? They will be deleted before being sent.')) return;
     try {
@@ -104,11 +122,18 @@
     <p class="loading">Loading…</p>
   {/if}
 
-  {#if status?.disabled_via_env}
-    <div class="warn">
-      Telemetry is currently disabled by the <code>VIBECODED_TELEMETRY=false</code> env var.
-      Local consent settings are ignored until you unset it.
+  {#if status?.master && !status.master.on}
+    <div class="warn with-action" data-testid="telemetry-off-banner">
+      <span>
+        Telemetry is off — nothing is uploaded. Turning it on uploads only the data
+        allowed under Consent.
+      </span>
+      <button class="btn-3d btn-3d-sm" onclick={() => setMaster(true)} disabled={masterSaving}>
+        Turn telemetry on
+      </button>
     </div>
+  {:else if status && !status.master && status.master_error}
+    <div class="warn">Telemetry state unknown: {status.master_error}</div>
   {/if}
 
   <StatRow {stats} />
@@ -123,6 +148,15 @@
         rates and cannot be disabled. Everything else below is opt-in.
       </p>
       {#if status}
+        <div class="row" title="The master switch: the VCT_TELEMETRY line of the orchestrator's .env, read by the upload hook after each Claude reply. Off: nothing is uploaded. Turning it off leaves events already queued on this computer, unsent.">
+          <div><strong>Telemetry (master switch)</strong><small>Off: nothing is uploaded. On: the data allowed below is uploaded.</small></div>
+          <Switch
+            checked={status.master?.on ?? false}
+            disabled={!status.master || masterSaving}
+            label="Telemetry (master switch)"
+            onChange={(v) => setMaster(v)}
+          />
+        </div>
         <div class="row" title="Always-on: license + error rates. Cannot be disabled.">
           <div><strong>Always-on (locked)</strong><small>License + error rates.</small></div>
           <Switch checked={status.consent.always_on} disabled label="Always-on (locked)" />
@@ -208,13 +242,14 @@
     background: rgba(255,159,64,0.08); border: 1px solid rgba(255,159,64,0.2);
     border-radius: 10px; color: #ffb066; font-size: 12px;
   }
-  .placeholder code, .warn code { font-family: ui-monospace, monospace; color: #c4b3ff; font-size: 11px; }
+  .placeholder code { font-family: ui-monospace, monospace; color: #c4b3ff; font-size: 11px; }
   .loading { color: var(--color-mid); font-size: 13px; }
   .warn {
     margin: 0 0 14px; padding: 10px 14px;
     background: rgba(255,170,68,0.1); border: 1px solid rgba(255,170,68,0.3);
     border-radius: 10px; color: #fc6; font-size: 12px;
   }
+  .warn.with-action { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .hint { font-size: 12px; color: var(--color-mid); margin: 0 0 8px; line-height: 1.5; }
   .row {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;

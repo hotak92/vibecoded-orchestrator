@@ -4,12 +4,16 @@
 //! (telemetry subsystem). The launcher owns the consent UI
 //! surface and the dashboard view. Consent flags are stored in
 //! `~/.vibecoded/config.json` so Python and Rust both read the same file.
+//! The master switch `VCT_TELEMETRY` (v0.2.111) lives in the orchestrator's
+//! `.env`; it is read and written only through `vco_lib.telemetry_switch`
+//! (`services::vco_lib_bridge::telemetry_master`).
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tauri::{command, State};
 
 use crate::db::Db;
+use crate::services::vco_lib_bridge::TelemetryMaster;
 
 fn consent_path() -> PathBuf {
     directories::UserDirs::new()
@@ -67,15 +71,33 @@ pub struct TelemetryStatus {
     pub queue_size: u32,
     pub last_upload_at: Option<i64>,
     pub last_upload_error: Option<String>,
-    pub disabled_via_env: bool,
+    /// The master switch `VCT_TELEMETRY` (the line of the orchestrator's
+    /// `.env` the Stop hook reads), resolved by `vco_lib.telemetry_switch`.
+    /// `None` when it could not be read; `master_error` then says why.
+    pub master: Option<TelemetryMaster>,
+    pub master_error: Option<String>,
+}
+
+/// Run the master-switch verb off the async executor (the child is blocking).
+async fn run_master_verb(db: &Db, set: Option<bool>) -> Result<TelemetryMaster, String> {
+    let root = crate::services::vco_lib_bridge::resolve_orchestrator_root(db);
+    tokio::task::spawn_blocking(move || crate::services::vco_lib_bridge::telemetry_master(root.as_deref(), set))
+        .await
+        .map_err(|e| format!("telemetry switch task join failed: {}", e))?
+}
+
+/// `telemetry_status`'s master fields: the state, or why it is unknown.
+fn master_fields(result: Result<TelemetryMaster, String>) -> (Option<TelemetryMaster>, Option<String>) {
+    match result {
+        Ok(state) => (Some(state), None),
+        Err(e) => (None, Some(e)),
+    }
 }
 
 #[command]
-pub async fn telemetry_status() -> Result<TelemetryStatus, String> {
+pub async fn telemetry_status(db: State<'_, Db>) -> Result<TelemetryStatus, String> {
     let consent = read_consent().unwrap_or_default();
-    let disabled_via_env = std::env::var("VIBECODED_TELEMETRY")
-        .map(|v| matches!(v.to_lowercase().as_str(), "false" | "0" | "no" | "off"))
-        .unwrap_or(false);
+    let (master, master_error) = master_fields(run_master_verb(db.inner(), None).await);
 
     // Queue size: open the SQLite queue readonly if it exists.
     let queue_size = queue_row_count().unwrap_or(0);
@@ -87,8 +109,27 @@ pub async fn telemetry_status() -> Result<TelemetryStatus, String> {
         queue_size,
         last_upload_at,
         last_upload_error,
-        disabled_via_env,
+        master,
+        master_error,
     })
+}
+
+/// Turn the telemetry master switch on or off: the `VCT_TELEMETRY` line of
+/// the orchestrator's `.env`, through its one writer
+/// (`vco_lib.telemetry_switch set`). Off stops every upload from the next
+/// Claude reply on (the Stop hook reads the line); events already queued stay
+/// in `~/.vibecoded/telemetry.db`, unsent, until telemetry is on again or the
+/// queue is cleared. Returns the switch as resolved after the write.
+#[command]
+pub async fn telemetry_set_master(on: bool, db: State<'_, Db>) -> Result<TelemetryMaster, String> {
+    let state = run_master_verb(db.inner(), Some(on)).await?;
+    db.audit(
+        "telemetry_master_set",
+        None,
+        None,
+        &serde_json::json!({ "on": on, "action": state.action }),
+    )?;
+    Ok(state)
 }
 
 #[command]
@@ -347,5 +388,35 @@ mod tests {
             !dir.components().any(|c| c.as_os_str() == ".claude"),
             "{dir:?} is under a .claude folder"
         );
+    }
+
+    /// v0.2.111: the status carries the master switch the frontend reads
+    /// (`launcher/src/lib/types/project-state.ts`, `TelemetryStatus.master`),
+    /// or why it is unknown — never a guess from the launcher's own env.
+    #[test]
+    fn the_status_reports_the_master_switch_or_why_it_is_unknown() {
+        let state = TelemetryMaster {
+            on: false,
+            source: "env_file".into(),
+            env_file: "/opt/vco/.env".into(),
+            action: None,
+        };
+        let (master, error) = master_fields(Ok(state.clone()));
+        let status = TelemetryStatus {
+            consent: ConsentFlags::default(),
+            queue_size: 0,
+            last_upload_at: None,
+            last_upload_error: None,
+            master,
+            master_error: error,
+        };
+        let v = serde_json::to_value(&status).unwrap();
+        assert_eq!(v["master"]["on"], false);
+        assert_eq!(v["master"]["source"], "env_file");
+        assert!(v["master_error"].is_null());
+        assert!(v.get("disabled_via_env").is_none());
+
+        let (master, error) = master_fields(Err("no python".into()));
+        assert_eq!((master, error.as_deref()), (None, Some("no python")));
     }
 }

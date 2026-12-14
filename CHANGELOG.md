@@ -19,6 +19,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   asks about, default off) and the launcher's "Upload retrieval data" toggle. With either off nothing
   is sent, and data collected before you turn the toggle off is dropped, not sent. The chat never waits
   for the upload; if it fails, the data waits for the next reply. Details: `docs/TELEMETRY.md`.
+- **The telemetry master switch is in the launcher.** Preferences → Privacy (and Local data
+  collection) now has a **Telemetry (master switch)** toggle beside the upload toggle; when the upload
+  is allowed but telemetry is off, a notice says nothing is uploaded and its **Turn telemetry on**
+  button turns it on. The Telemetry page shows the real state ("Telemetry is off — nothing is
+  uploaded") with the same action. Before, turning telemetry on after declining it at install meant
+  editing the orchestrator's `.env` by hand, and the Telemetry page's "disabled by env var" banner
+  read a variable the launcher never has. `vct-cli telemetry on|off|status` now drive this same
+  switch; they used to read and write a `telemetry.json` that nothing else read. The toggles and the
+  command change only the `VCT_TELEMETRY` line of the `.env` the installer wrote, leaving every other
+  line as it was. Turning telemetry off stops uploads from the next Claude reply on; events
+  already queued stay on your computer, unsent.
 - **Local model files are placed by their sha256.** A new command,
   `python -m vco_lib.local_model_server.provision`, puts the files of the local model server into a
   directory and checks each one against the digest its table row pins. A file that is already there

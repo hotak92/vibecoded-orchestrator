@@ -3539,6 +3539,7 @@ pub fn run() {
             // Telemetry consent + dashboard
             commands::telemetry_cmd::telemetry_status,
             commands::telemetry_cmd::telemetry_set_consent,
+            commands::telemetry_cmd::telemetry_set_master,
             commands::telemetry_cmd::telemetry_recent_events,
             commands::telemetry_cmd::telemetry_clear_queue,
             commands::telemetry_cmd::telemetry_clear_rl_local_cache,

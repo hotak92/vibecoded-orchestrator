@@ -77,7 +77,7 @@ enum TopCommand {
         #[command(subcommand)]
         cmd: HooksCmd,
     },
-    /// Telemetry consent.
+    /// The telemetry master switch, and the events parked after a 404.
     Telemetry {
         #[command(subcommand)]
         cmd: TelemetryCmd,
@@ -207,11 +207,15 @@ enum HooksCmd {
 
 #[derive(Subcommand)]
 enum TelemetryCmd {
-    /// Show current consent state.
+    /// Show the telemetry master switch (VCT_TELEMETRY in the orchestrator's
+    /// .env): on or off.
     Status,
-    /// Grant telemetry consent.
+    /// Turn the telemetry master switch on. Data is uploaded only for the
+    /// kinds you also allowed in the launcher (Preferences → Privacy).
     On,
-    /// Revoke telemetry consent.
+    /// Turn the telemetry master switch off: nothing is uploaded from the
+    /// next Claude reply on. Events already queued stay on this computer,
+    /// unsent.
     Off,
     /// Print the events parked in ~/.vibecoded/telemetry_pending.jsonl —
     /// batches the uploader could not deliver because the endpoint answered

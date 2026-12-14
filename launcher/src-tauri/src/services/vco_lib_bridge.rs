@@ -65,6 +65,9 @@
 //!     [`read_project_env_assignment`];
 //!   * `vco_lib.compose_env` — [`set_infrastructure_env_key`] (the one writer
 //!     of `infrastructure/.env`);
+//!   * `vco_lib.telemetry_switch` — [`telemetry_master`] (v0.2.111: the
+//!     telemetry master switch, the `VCT_TELEMETRY` line of the orchestrator's
+//!     `.env` — its one resolver and one writer);
 //!   * `vco_lib.service_endpoints` — [`service_endpoint_candidates`] and
 //!     [`service_endpoint_verb`] (v0.2.97: candidate detection and the
 //!     `adopt` / `use-vco-copy` / `hand-to-vco` verbs — the
@@ -961,6 +964,53 @@ pub fn set_infrastructure_env_key(
     Ok(reply.get("action").and_then(serde_json::Value::as_str).unwrap_or("set").to_string())
 }
 
+/// The telemetry master switch `VCT_TELEMETRY` (v0.2.111), as
+/// `vco_lib.telemetry_switch` resolves it — the reply of its `status` / `set`
+/// verbs.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TelemetryMaster {
+    /// Whether the Stop hook uploads (with category consent) under this value.
+    pub on: bool,
+    /// Where the deciding value was found: `"env_file"` (the `VCT_TELEMETRY`
+    /// line of the orchestrator's `.env`), `"default"` (no such line: off) or
+    /// `"environment"` (the child's own environment; never here: the
+    /// launcher's spawns get a cleared environment, and the hub's drop the
+    /// two keys, so both report the `.env` switch).
+    pub source: String,
+    /// The `.env` holding the switch (its path, never its content).
+    pub env_file: String,
+    /// `set` only: `"set"`, or `"unchanged"` when the line already read so.
+    #[serde(default)]
+    pub action: Option<String>,
+}
+
+/// v0.2.111: read (`set: None`) or turn on / off (`Some(on)`) the telemetry
+/// master switch — `python -m vco_lib.telemetry_switch status|set --root R`,
+/// its one resolver and one writer (the `VCT_TELEMETRY` line of `<root>/.env`,
+/// replaced in place by an atomic same-directory rewrite, every other byte
+/// kept). The Stop hook `session-stop-telemetry-upload` reads the same line.
+pub fn telemetry_master(root: Option<&Path>, set: Option<bool>) -> Result<TelemetryMaster, String> {
+    let root = root.ok_or_else(|| {
+        "the orchestrator clone could not be located, so the telemetry switch \
+         (the VCT_TELEMETRY line of its .env) cannot be read or changed — check the install"
+            .to_string()
+    })?;
+    let python = vco_lib_python()?;
+    let mut cmd = Command::new(&python).silent();
+    // Literal chains, so tests/test_v0297_vco_lib_argv_contract.py parses
+    // each one with the module's real parser.
+    match set {
+        None => cmd.arg("-m").arg("vco_lib.telemetry_switch").arg("status"),
+        Some(true) => cmd.arg("-m").arg("vco_lib.telemetry_switch").arg("set").arg("--on"),
+        Some(false) => cmd.arg("-m").arg("vco_lib.telemetry_switch").arg("set").arg("--off"),
+    };
+    cmd.arg("--root").arg(root);
+    let reply = run_vco_lib_json(cmd, &python, Some(root), root, "", |out, err| {
+        parse_ok_reply_named("the telemetry switch", out, err)
+    })?;
+    serde_json::from_value(reply).map_err(|e| format!("the telemetry switch answered an unexpected reply: {}", e))
+}
+
 /// Wall-clock cap for a `vco_lib.service_endpoints` verb. A detection pass
 /// lists containers and probes a handful of ports (seconds); a
 /// `hand-to-vco` ownership transfer stops, recreates and health-waits a
@@ -1784,5 +1834,55 @@ mod env_template_tests {
         let err = apply_project_env_template(None, &folder, "ghost-id", PORTS).unwrap_err();
         assert!(err.contains("project_not_found"), "{err}");
         assert!(!folder.join(".env").exists());
+    }
+}
+
+/// v0.2.111: the telemetry master switch through its one Python home — the
+/// verb the launcher's Preferences / Telemetry page controls call. The rule
+/// and the writer's byte contract are pinned in Python
+/// (`tests/test_v0111_telemetry_master_switch.py`); these pin the bridge.
+#[cfg(test)]
+mod telemetry_master_tests {
+    use super::*;
+
+    #[test]
+    fn reads_then_turns_on_the_env_line_keeping_every_other_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "OPENAI_API_KEY=sk-canary-not-real\r\nVCT_TELEMETRY=false\r\n").unwrap();
+
+        let state = telemetry_master(Some(dir.path()), None).unwrap();
+        assert_eq!((state.on, state.source.as_str(), state.action.as_deref()), (false, "env_file", None));
+
+        let state = telemetry_master(Some(dir.path()), Some(true)).unwrap();
+        assert_eq!((state.on, state.action.as_deref()), (true, Some("set")));
+        assert_eq!(
+            std::fs::read(&env).unwrap(),
+            b"OPENAI_API_KEY=sk-canary-not-real\r\nVCT_TELEMETRY=true\r\n"
+        );
+    }
+
+    #[test]
+    fn turning_it_to_what_it_already_reads_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "VCT_TELEMETRY=\"TRUE\"\n").unwrap();
+        let state = telemetry_master(Some(dir.path()), Some(true)).unwrap();
+        assert_eq!((state.on, state.action.as_deref()), (true, Some("unchanged")));
+        assert_eq!(std::fs::read(&env).unwrap(), b"VCT_TELEMETRY=\"TRUE\"\n");
+
+        let state = telemetry_master(Some(dir.path()), Some(false)).unwrap();
+        assert_eq!((state.on, state.action.as_deref()), (false, Some("set")));
+        assert_eq!(std::fs::read(&env).unwrap(), b"VCT_TELEMETRY=false\n");
+    }
+
+    #[test]
+    fn a_missing_env_or_root_is_an_error_and_nothing_is_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = telemetry_master(Some(dir.path()), Some(true)).unwrap_err();
+        assert!(err.contains("installer") && err.contains("set_failed"), "{err}");
+        assert!(!dir.path().join(".env").exists());
+        let err = telemetry_master(None, None).unwrap_err();
+        assert!(err.contains("orchestrator clone"), "{err}");
     }
 }

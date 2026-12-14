@@ -261,7 +261,7 @@ The Free tier is the whole repository — no source-level dual licensing, no fea
 
 ## Telemetry
 
-**Telemetry is OPT-IN.** Nothing is sent unless two switches are both on: telemetry for the install (`VCT_TELEMETRY=true` in the orchestrator's `.env` — the installer asks, default No) and the launcher's **Upload retrieval data** toggle (Preferences → Privacy). When both are on, after each Claude reply VCO uploads retrieval training data in the background:
+**Telemetry is OPT-IN.** Nothing is sent unless two switches are both on: the **Telemetry** master switch (the installer asks, default No; change it any time in the launcher, Preferences → Privacy, or with `vct-cli telemetry on|off` — it is the `VCT_TELEMETRY` line of the orchestrator's `.env`) and the launcher's **Upload retrieval data** toggle beside it. When both are on, after each Claude reply VCO uploads retrieval training data in the background:
 
 - **Per search** — the query embedding, and for each knowledge-graph entry found: its title, its embedding and those of its linked context, its scores and rank.
 - **Per answer** — which of those titles the reply cited, their similarity to the answer, and the answer-chunk embeddings with a hash of each chunk.
@@ -276,7 +276,7 @@ These are used **exclusively** to refine the RL reranker. The training pipeline 
 
 Embeddings are derived from your text and are not anonymous by construction: approximate reconstruction of content from an embedding is possible in principle. Treat the upload as content-reduced, not content-free. Full details: [docs/TELEMETRY.md](docs/TELEMETRY.md).
 
-**Toggle off anytime**: turn off the launcher's upload toggle, or set `VCT_TELEMETRY=false` in the orchestrator's `.env`. Either stops uploads at once, and data queued under a toggle you turn off is dropped, not sent; data already uploaded isn't deleted retroactively unless you email `team@vibecodedtools.com`.
+**Toggle off anytime**: turn off the launcher's upload toggle or its Telemetry switch (Preferences → Privacy). Either stops uploads from the next Claude reply on; data queued under an upload toggle you turn off is dropped, not sent, and data queued while the Telemetry switch is off stays on your computer, unsent (the Telemetry page's Clear queue deletes it); data already uploaded isn't deleted retroactively unless you email `team@vibecodedtools.com`.
 
 Telemetry is separate from the model traffic: the prompts you send (and any note or code excerpts injected into them) reach whichever model vendor answers them. See the [Privacy notice](docs/PRIVACY-NOTICE.md) for which vendors receive prompts and what stays local.
 

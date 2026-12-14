@@ -43,8 +43,8 @@ OPTIN_CATEGORIES = ("rl_data", "routing_data", "instinct_data", "hardware")
 # docs/TELEMETRY.md.
 _PROMPT_TEXT = """\
 VibeCoded Tools can upload usage data to help improve it. Nothing is sent
-unless telemetry is on (VCT_TELEMETRY=true; the installer asks, default
-off) AND you accept below.
+unless telemetry is on (the installer asks, default off; the launcher's
+Preferences -> Privacy turns it on or off) AND you accept below.
 
 Every uploaded event carries a hashed machine ID (SHA-256 of a network
 hardware address) and your OS, Python and VibeCoded Tools versions.
@@ -62,7 +62,7 @@ Opt-in items:
   (Today only the RL training data is recorded.)
 
 Full details: docs/TELEMETRY.md and vibecodedtools.com/privacy
-Opt out entirely: set VCT_TELEMETRY=false in your environment
+Opt out entirely: turn Telemetry off in the launcher (Preferences -> Privacy)
 
 Accept opt-in items? [Y/n]: """
 

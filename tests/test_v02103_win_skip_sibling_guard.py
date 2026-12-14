@@ -136,7 +136,12 @@ SAME_TEST_PS1 = "this test's [ps1] param"
 #:   .sh leg there). The skip is conditioned on the TOOL being absent, not on the
 #:   platform, so it is no bash-leg skip with a sibling to name; the .sh legs of
 #:   the same scenarios run everywhere POSIX.
-NON_CONVENTION_BASELINE = 201
+#: 201 -> 203 (v0.2.111 telemetry master switch): tests/test_v0111_telemetry_master_switch.py
+#:   runs the shared VCT_TELEMETRY case table through the bash hook (POSIX only: the
+#:   sandbox's fake venv is a ``#!/bin/sh`` stub) and through the .ps1 under pwsh
+#:   (skipped where pwsh is absent and on Windows, as the two legs above). Neither
+#:   has a running Windows sibling to name; the table's resolver leg runs everywhere.
+NON_CONVENTION_BASELINE = 203
 
 
 # -- which conditions skip on Windows --------------------------------------

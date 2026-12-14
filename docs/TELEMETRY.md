@@ -7,12 +7,20 @@ switches below are on.**
 
 | Switch | Where it lives | Who sets it | Checked |
 |--------|----------------|-------------|---------|
-| `VCT_TELEMETRY` (installer consent) | the orchestrator's `.env` (`VCT_TELEMETRY=true`), or the process environment, which wins when set | `install.py` asks once ("Enable anonymous telemetry?", default No; `--telemetry on/off`) | before any upload: by the Stop hook in shell, before Python starts, and again by the uploader (`uploader._disabled`) |
+| `VCT_TELEMETRY` (the **Telemetry** master switch) | the `VCT_TELEMETRY` line of the orchestrator's `.env`, or the process environment, which wins when set | `install.py` asks once ("Help improve the orchestrator…", default No; `--telemetry on/off`); afterwards the launcher's **Telemetry (master switch)** toggle (Preferences → Privacy, and Local data collection; the Telemetry page) or `vct-cli telemetry on/off` | before any upload: by the Stop hook in shell, before Python starts, and again by the uploader (`uploader._disabled`) |
 | Per-category consent | `~/.vibecoded/config.json` (`rl_data` for retrieval training data) | the launcher's **Upload retrieval data…** toggle (Preferences → Privacy, and Local data collection) | when an event is created (only events of a consented category are ever queued), and again before upload |
 
-`VIBECODED_TELEMETRY` is accepted as a back-compat alias of `VCT_TELEMETRY`;
-the canonical key wins when both are set. Only `true` / `1` / `yes` / `on`
-(any case) turn it on; anything else, or nothing, is off.
+The master switch has one resolver and one writer, `vco_lib/telemetry_switch.py`
+(the launcher and `vct-cli` both run it; nothing needs a hand edit of the
+`.env`). Its rule: a non-empty `VCT_TELEMETRY` in the process environment
+decides, else the back-compat alias `VIBECODED_TELEMETRY`, else the LAST
+`VCT_TELEMETRY=` line of the orchestrator's `.env` (an `export ` prefix and one
+pair of quotes are allowed), else off. Only `true` / `1` / `yes` / `on` (any
+case) turn it on; anything else, or nothing, is off. The writer changes only
+that one line (or appends it) and keeps every other byte of the file. The
+launcher and `vct-cli` report and change the `.env` line; a `VCT_TELEMETRY`
+exported in the shell that starts Claude Code still overrides it for those
+sessions.
 
 The two are kept as defence in depth: the category consent decides what is
 recorded for upload, the installer switch decides whether anything leaves the
@@ -82,8 +90,8 @@ cat ~/.vibecoded/telemetry_pending.jsonl | jq .
 vct-cli telemetry pending
 ```
 
-`vct-cli telemetry status` shows the launcher's telemetry consent, not the
-pending events. The queue itself is the SQLite file
+`vct-cli telemetry status` shows the master switch (`{on, source, env_file}`),
+not the pending events. The queue itself is the SQLite file
 `~/.vibecoded/telemetry.db`.
 
 Each line of the pending file is one event. Safe to delete or hand-edit at
@@ -92,10 +100,15 @@ any time.
 ## Disabling telemetry
 
 The `.env` written by `install.py` defaults to `VCT_TELEMETRY=false`.
-To turn it back off after opting in, set `VCT_TELEMETRY=false` in the
-orchestrator's `.env` (or in your environment, which wins), or turn off the
-upload toggle in the launcher. Both the hook and the uploader fail closed on
-anything other than `"true" / "1" / "yes" / "on"`.
+To turn telemetry off after opting in, turn off **Telemetry (master switch)**
+in the launcher (Preferences → Privacy, or the Telemetry page) or run
+`vct-cli telemetry off`; either rewrites the `VCT_TELEMETRY` line of the
+orchestrator's `.env`, and nothing is uploaded from the next Claude reply on.
+Events already queued stay in `~/.vibecoded/telemetry.db`, unsent (the
+Telemetry page's **Clear queue** deletes them). Turning off the upload toggle
+also stops uploads, and its queued events are deleted unsent at the next
+upload run. Both the hook and the uploader fail closed on anything other than
+`"true" / "1" / "yes" / "on"`.
 
 ## RL retrieval telemetry — what is collected and what it means
 

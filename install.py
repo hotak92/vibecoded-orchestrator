@@ -20272,7 +20272,8 @@ def _telemetry_consent(args: argparse.Namespace) -> bool:
     print("  launcher's upload toggle). An upload carries a hashed machine ID,")
     print("  OS / Python / orchestrator versions and, for retrieval data,")
     print("  embeddings and knowledge-graph titles - never query or answer")
-    print("  text. Details: docs/TELEMETRY.md. Default: No.")
+    print("  text. You can change it later in the launcher (Preferences ->")
+    print("  Privacy). Details: docs/TELEMETRY.md. Default: No.")
     print()
     try:
         ans = input("  Enable telemetry uploads? [y/N]: ").strip().lower()

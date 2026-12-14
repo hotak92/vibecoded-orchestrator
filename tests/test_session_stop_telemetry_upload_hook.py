@@ -70,14 +70,16 @@ def test_registered_on_stop_async_in_both_templates(flavour, needle):
 @pytest.mark.parametrize("path", [HOOK_SH, HOOK_PS1])
 def test_pair_makes_the_same_decisions(path):
     """Structural parity: both siblings gate on the same switch, the same
-    truthy set, the same .env line rule, the queue file, and spawn the same
-    one-shot with the resolved value and the orchestrator root."""
+    truthy set, the same .env line rule (run case by case against the
+    resolver by tests/test_v0111_telemetry_master_switch.py), the queue file,
+    and spawn the same one-shot with the resolved value and the orchestrator
+    root."""
     text = path.read_text(encoding="utf-8")
     sibling = HOOK_PS1.name if path == HOOK_SH else HOOK_SH.name
     assert f"Parity: kept in step with {sibling}" in text
     for needle in (
         "VCT_DISABLE_HOOKS", "VCT_TELEMETRY", "VIBECODED_TELEMETRY",
-        "VCT_TELEMETRY=", '".env"', "last_wins=True",
+        "telemetry_master_switch_cases.json", '".env"', "last_wins=True",
         "telemetry.db", "VCThelpers/telemetry/__main__.py", "VCThelpers.telemetry",
         "PYTHONPATH", "telemetry_upload.log", "exit 0",
     ):

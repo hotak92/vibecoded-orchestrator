@@ -22,7 +22,7 @@ exhaustive as of this writing — derived by greping for `db.audit(` across
 | `commands/codegraph.rs` | `codegraph_grant_access` |
 | `commands/coordination.rs` | `coordination_set_config`, `coordination_apply_schema` |
 | `commands/mcp_reg.rs` | `mcp_register_module`, `mcp_deregister_module` |
-| `commands/telemetry_cmd.rs` | `telemetry_set_consent`, `telemetry_clear_queue` |
+| `commands/telemetry_cmd.rs` | `telemetry_set_consent`, `telemetry_master_set`, `telemetry_clear_queue` |
 | `commands/project_state_cmd.rs` | agent/skill/hook register, enable, disable, unregister; permission add/delete; secret-ref set/delete; KG/codegraph binding set |
 | `hub/cli_api.rs` | mirror of the above when invoked via the hub CLI (`cli_*` variants tagged with `via: cli`); plus `cli.kg.search`, `cli.codegraph.search` for read-only search calls (query truncated to 200 chars in `detail`) |
 

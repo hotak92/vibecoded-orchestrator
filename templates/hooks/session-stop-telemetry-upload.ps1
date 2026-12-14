@@ -9,10 +9,11 @@
 # `python -m VCThelpers.telemetry` DETACHED (uploader.py::main).
 #
 # Two switches, both required (defence in depth; docs/TELEMETRY.md):
-#   1. VCT_TELEMETRY (alias VIBECODED_TELEMETRY) -- the installer's telemetry
-#      consent. Checked HERE, before any Python starts: the process env wins
+#   1. VCT_TELEMETRY (alias VIBECODED_TELEMETRY) -- the telemetry master
+#      switch. Checked HERE, before any Python starts: the process env wins
 #      (an explicit value, on or off), else the VCT_TELEMETRY line of the
-#      orchestrator's .env, where install.py writes it. Only true/1/yes/on
+#      orchestrator's .env, which install.py writes and the launcher /
+#      `vct-cli telemetry on|off` change (vco_lib.telemetry_switch). Only true/1/yes/on
 #      (any case) is on -- the same rule as uploader._disabled(), which
 #      checks it again: the resolved value is handed to the child.
 #   2. Per-category consent in ~/.vibecoded/config.json (rl_data: the
@@ -48,16 +49,19 @@ $ProjectRoot = if ($env:CLAUDE_PROJECT_DIR) {
 # value counts as unset, as in uploader._disabled()) ...
 $Telemetry = if ($env:VCT_TELEMETRY) { $env:VCT_TELEMETRY } elseif ($env:VIBECODED_TELEMETRY) { $env:VIBECODED_TELEMETRY } else { "" }
 if (-not $Telemetry) {
-    # ... else the orchestrator's .env. The line rule is
-    # `vco_lib.envfile.env_value(..., last_wins=True)`: an optional `export `
-    # prefix, LAST match wins, one matching pair of quotes stripped.
+    # ... else the orchestrator's .env. The rule is the resolver's,
+    # `vco_lib.telemetry_switch.resolve` (its line rule
+    # `vco_lib.envfile.env_value(..., last_wins=True)`): an optional `export `
+    # prefix, blanks around the key, LAST match wins, one matching pair of
+    # quotes stripped. Locked to it, and to the .sh, by the shared case table
+    # tests/fixtures/telemetry_master_switch_cases.json.
     # -cmatch: the key is case-sensitive, as grep is in the .sh.
     # MUST MATCH session-stop-telemetry-upload.sh.
     $EnvFile = Resolve-VcoOrchestratorScript -ScriptDir $ScriptDir -RelPath ".env"
     if ($EnvFile) {
         try {
             foreach ($line in (Get-Content -LiteralPath $EnvFile -ErrorAction Stop)) {
-                if ($line -cmatch '^\s*(?:export\s+)?VCT_TELEMETRY=(.*)$') {
+                if ($line -cmatch '^\s*(?:export \s*)?VCT_TELEMETRY\s*=(.*)$') {
                     $v = $Matches[1].Trim()
                     if ($v.Length -ge 2 -and $v[0] -eq $v[$v.Length - 1] -and ($v[0] -eq '"' -or $v[0] -eq "'")) {
                         $v = $v.Substring(1, $v.Length - 2)
