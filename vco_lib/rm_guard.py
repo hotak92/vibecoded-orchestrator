@@ -51,12 +51,32 @@ the decision depends on session, agent, command and state dir, never on how
 the clock rounded in between. Any state error refuses (fail-closed) and
 says why.
 
-Known limits: targets a program computes (``xargs rm`` fed from stdin,
-``find -delete``) and rm inside a script FILE the command runs are not
-judged; a ``$VAR`` or relative target is judged as far as the command
-itself makes it determinable and is confirm-once otherwise (see the CONFIRM
-tier). On the PowerShell tool only the flat backstop and the PowerShell
-rule set run.
+Function bodies and pipe-fed rm (v0.2.111 r4 reader gaps, owner 2026-12-14):
+
+* A shell function's ``rm`` is judged at the CALL, with the call's arguments
+  bound to ``$1..$n`` / ``$@`` / ``$*``. A body target that is literal is
+  judged as written; a parameter with no argument at the call (or an
+  unresolved one) is indeterminable -> confirm-once with NO hand-off; a
+  bound ``~`` / ``$HOME`` / system path is HARD. A parameter-bound target is
+  an indirection, so a recursive delete of it is confirm-once even when it
+  resolves outside home (hand-off only for a resolved literal, Rule H). A
+  definition that is never called runs nothing and is not judged at the
+  call; nested calls are bounded by ``bash_command_walk.MAX_NESTING_DEPTH``
+  (beyond it, an rm-bearing body is confirm-once, no hand-off).
+* ``… | xargs rm -rf`` with NO operands (or an ``xargs -I{}`` placeholder):
+  the targets come from the pipe. When the producer's own literal words are
+  determinable home/system paths (``printf "~\\n"``, ``echo /etc``,
+  ``echo "$HOME"``) the delete is HARD; a listing producer's argument names
+  the PARENT of what is deleted (``ls ~`` deletes home's contents ->
+  confirm-once; ``ls /etc`` deletes system contents -> HARD). Otherwise the
+  list is indeterminable -> confirm-once with NO hand-off, never allowed.
+
+Known limits: ``find … -delete`` and rm inside a script FILE the command
+runs are still not judged; a ``$VAR`` or relative target is judged as far as
+the command itself makes it determinable and is confirm-once otherwise (see
+the CONFIRM tier). On the PowerShell tool only the flat backstop and the
+PowerShell rule set run (the function / pipe reader gaps above are Bash
+syntax and do not apply there).
 """
 from __future__ import annotations
 
@@ -64,6 +84,7 @@ import hashlib
 import os
 import posixpath
 import re
+import shlex
 import time
 from typing import List, NamedTuple, Optional, Tuple
 
@@ -117,6 +138,16 @@ _RM_WORD = r"(?<![\w.-])rm\s"
 _UNPARSED_HOME_RM = re.compile(
     _RM_WORD + r"(?:(?!" + _RM_WORD + r")[^;&|\n])*"
     r"(?:~|\$\{?HOME|/home/|/users/)", re.IGNORECASE)
+
+#: A positional-parameter reference in a function body's target word:
+#: ``$1``..``$n``, ``${1}``, ``$@`` / ``$*`` (and braced). ``$#`` / ``$0``
+#: are not paths and are left alone.
+_POS_REF = re.compile(r"\$(\{)?([0-9]+|[@*])(?(1)\})")
+#: The confirm target shown when rm's operands come from a pipe (the list is
+#: indeterminable, so the refusal names the pipe and carries no command).
+PIPE_TARGET = "the paths a pipe feeds to rm (indeterminable)"
+#: A function call nested past the walk budget whose body runs an rm.
+DEEP_CALL_TARGET = "(a function call nested too deep to judge)"
 
 
 class Finding(NamedTuple):
@@ -228,12 +259,146 @@ def _rm_operands(args: List[str]) -> Tuple[bool, List[str]]:
     return recursive, targets
 
 
+def _rm_force(args: List[str]) -> bool:
+    """True when an rm argument list carries ``-f`` / ``--force`` (GNU rm
+    permutes options until ``--``). Only the pipe-fed branch needs it."""
+    opts_done = False
+    for a in args:
+        if not opts_done and a == "--":
+            opts_done = True
+            continue
+        if not opts_done and a == "--force":
+            return True
+        if not opts_done and a.startswith("--"):
+            continue
+        if not opts_done and a.startswith("-") and len(a) > 1 and "f" in a[1:]:
+            return True
+    return False
+
+
+def _xargs_replace(tokens: List[str]) -> bool:
+    """True when the segment runs ``xargs -I{}`` / ``-i`` / ``--replace`` —
+    the rm operand is a placeholder the pipe's lines substitute, so the
+    targets come from the pipe even though an operand token is present."""
+    for k, t in enumerate(tokens):
+        if bcw.command_basename(t) != "xargs":
+            continue
+        for o in tokens[k + 1:]:
+            if o == "--":
+                break
+            if o in ("-I", "-i", "--replace") or o.startswith(("-I", "-i", "--replace=")):
+                return True
+            if not o.startswith("-"):
+                break  # reached the wrapped command
+        return False
+    return False
+
+
+def _expand_positional(word: str, posmap: dict) -> Tuple[str, bool]:
+    """``(word with the call's positional arguments substituted, had_ref)``.
+    An unbound parameter is left AS WRITTEN (indeterminable, never a guess)."""
+    had = False
+
+    def sub(m: "re.Match[str]") -> str:
+        nonlocal had
+        had = True
+        return posmap.get(m.group(2), m.group(0))
+
+    return _POS_REF.sub(sub, word), had
+
+
+def _posmap(args: List[str]) -> dict:
+    """The positional bindings of a function call: ``$1..$n`` and ``$@`` /
+    ``$*`` (the whole argument list, space-joined)."""
+    m = {str(i + 1): a for i, a in enumerate(args)}
+    m["@"] = " ".join(args)
+    m["*"] = " ".join(args)
+    return m
+
+
+def _echo_printf_words(args: List[str], verb: str) -> List[str]:
+    """The literal words an ``echo`` / ``printf`` producer prints — these ARE
+    the targets a pipe-fed rm deletes. printf's ``\\n`` / ``\\t`` escapes and
+    ``%s``-style format specifiers are removed; echo prints its operands."""
+    i = 0
+    while i < len(args) and args[i].startswith("-") and args[i] != "-":
+        i += 1
+    words: List[str] = []
+    for op in args[i:]:
+        s = op
+        if verb == "printf":
+            s = s.replace("\\n", " ").replace("\\t", " ")
+            s = re.sub(r"%[-+ #0]*[\d.*]*[sdqfxXobeEgGaAcsp%]", " ", s)
+        words.extend(s.split())
+    return words
+
+
+def _is_system_or_root(word: str, home: Optional[str]) -> bool:
+    """True when a resolved path is ``/``, a system directory, or a
+    home-PARENT root (``/home``) — so a listing of its CONTENTS is a delete
+    of system / every-home paths (never-delete), not a home-deep confirm."""
+    resolved = _absolute(word, _home_dir(home))
+    if resolved is None:
+        return False
+    comps = [c for c in resolved[0].split("/") if c]
+    if not comps:
+        return True  # /
+    first = comps[0].lower()
+    if first in SYSTEM_DIRS:
+        return True
+    if first in HOME_PARENTS and len(comps) <= 1:
+        return True  # /home itself: its contents are every user's home
+    return False
+
+
+def _pipe_rm_findings(producer: Tuple[str, ...], home: Optional[str],
+                      varmap: Optional[dict]) -> List[Finding]:
+    """Judge a pipe-fed rm whose operands come from the producer segment.
+    HARD only when the producer's literal words positively name a protected
+    root; otherwise the list is indeterminable -> confirm-once, no hand-off
+    (never allowed, never HARD by guessing)."""
+    peeled = bcw.peel_to_command(list(producer))
+    if peeled is None:
+        return [Finding(CONFIRM, PIPE_TARGET, True)]
+    toks, _via = peeled
+    verb = bcw.command_basename(toks[0])
+    if verb.endswith(".exe"):
+        verb = verb[:-4]
+    if verb in ("echo", "printf"):
+        hard: List[str] = []
+        for w in _echo_printf_words(toks[1:], verb):
+            word, shown, _placed, _fc, unresolved = _resolve_word(
+                w, home, None, varmap)
+            if unresolved:
+                continue  # indeterminable word: falls through to confirm
+            if classify_target(word, home) == HARD:
+                hard.append(shown)
+        if hard:
+            return [Finding(HARD, t, True) for t in hard]
+        return [Finding(CONFIRM, PIPE_TARGET, True)]
+    # A listing producer (ls, dir, ...): its argument names the PARENT of the
+    # deleted entries. System / root contents are never-delete; home contents
+    # are a home-deep confirm; anything else is an indeterminable confirm.
+    for a in toks[1:]:
+        if a.startswith("-"):
+            continue
+        word, shown, _placed, _fc, unresolved = _resolve_word(
+            a, home, None, varmap)
+        if unresolved:
+            continue
+        if classify_target(word, home) == HARD and _is_system_or_root(word, home):
+            return [Finding(HARD, shown, True)]
+    return [Finding(CONFIRM, PIPE_TARGET, True)]
+
+
 def _segment_findings(tokens: List[str], home: Optional[str],
                       cwd: Optional[str] = None,
                       varmap: Optional[dict] = None,
                       cwd_proven: bool = True,
                       loop_vars: Optional[dict] = None,
-                      cd_seen: bool = False) -> List[Finding]:
+                      cd_seen: bool = False,
+                      posmap: Optional[dict] = None,
+                      piped_from: Tuple[str, ...] = ()) -> List[Finding]:
     peeled = bcw.peel_to_command(list(tokens))
     if peeled is None:
         return []
@@ -244,6 +409,11 @@ def _segment_findings(tokens: List[str], home: Optional[str],
     if verb != "rm":
         return []
     recursive, targets = _rm_operands(toks[1:])
+    # Gap 2: a recursive/force rm with no operands (or an xargs -I{}
+    # placeholder) fed by a pipe — the targets come from the producer.
+    if piped_from and (recursive or _rm_force(toks[1:])) \
+            and (not targets or _xargs_replace(tokens)):
+        return _pipe_rm_findings(piped_from, home, varmap)
     out: List[Finding] = []
     home_dir = _home_dir(home)
     # Rule N: a command substitution (``$(…)`` / backticks) whose own text
@@ -256,6 +426,9 @@ def _segment_findings(tokens: List[str], home: Optional[str],
             out.append(Finding(HARD, operand_text, True))
             break
     for t in targets:
+        had_pos = False
+        if posmap:
+            t, had_pos = _expand_positional(t, posmap)
         words = _loop_expansions(t, loop_vars or {})
         for target_word in words:
             # Rule N: a whole-dot relative target (``.`` / ``..``) after a
@@ -272,7 +445,7 @@ def _segment_findings(tokens: List[str], home: Optional[str],
             # Rule N: a list-valued variable expansion (``L="$HOME /tmp";
             # rm -rf $L``) carries SEVERAL targets — classify EACH word, so
             # any home/system word makes the whole command never-delete.
-            if _VAR_REF.search(target_word) and word \
+            if (_VAR_REF.search(target_word) or had_pos) and word \
                     and len(word.split()) > 1:
                 for part in word.split():
                     tier = classify_target(part, home)
@@ -301,7 +474,8 @@ def _segment_findings(tokens: List[str], home: Optional[str],
                                           or _GLOB_CHARS.search(word)
                                           or _GLOB_CHARS.search(target_word)):
                 out.append(Finding(CONFIRM, shown, no_handoff))
-            elif tier is None and (not placed or _VAR_REF.search(t)) \
+            elif tier is None and (not placed or _VAR_REF.search(t)
+                                   or had_pos) \
                     and (recursive or _GLOB_CHARS.search(word)):
                 # A delete the guard cannot place never slips through silently.
                 # A variable indirection stays confirm-once even when its value
@@ -440,33 +614,180 @@ def _cd_target(toks: List[str], home: Optional[str],
 _UNKNOWN = "\0unknown-cwd\0"
 
 
-def scan(cmd: str, home: Optional[str] = None) -> List[Finding]:
-    """Every protected target of every rm the Bash command runs. A command
-    the walk cannot parse (or too large to) that runs ``rm`` on a home-ish
-    path yields one CONFIRM finding for the whole command (conservative).
+def _seg_words(seg: "bcw.ChainSegment") -> List[str]:
+    """A body segment's words: its tokens, or its re-joined assignment when
+    it is an assignment-ONLY statement (``x=5`` emits empty tokens)."""
+    return list(seg.tokens) if seg.tokens else list(seg.assignments)
 
-    A target the command makes determinable is judged at its real place:
-    ``$VAR`` references assigned earlier in the same command are expanded,
-    and a relative target is resolved against the cwd a ``cd`` in the same
-    command (or an enclosing ``bash -c`` of it) established. A target that
-    stays indeterminable never slips past silently: a recursive or glob
-    delete of it is confirm-once (owner ruling, review R-2)."""
-    if not isinstance(cmd, str) or not cmd.strip():
-        return []
-    if len(cmd) > SCAN_MAX_CHARS or bcw.tokenize(cmd) is None:
-        if _UNPARSED_HOME_RM.search(cmd):
-            return [Finding(CONFIRM, "(a command too large or malformed to "
-                                     "parse, which runs rm on a home path)")]
-        return []
+
+def _trim_paren(tokens: List[str], depth: int) -> Tuple[List[str], int]:
+    """Trim a subshell-bodied function's tokens at the ``)`` that closes the
+    body (mirrors the walker's subshell layout); returns the kept tokens and
+    the remaining paren depth."""
+    trimmed: List[str] = []
+    for tok in tokens:
+        if depth == 0:
+            break
+        opens = tok.count("(")
+        closes = tok.count(")")
+        if closes == 0 or depth + opens - closes > 0:
+            trimmed.append(tok)
+            depth += opens - closes
+        else:
+            keep: List[str] = []
+            d = depth
+            for ch in tok:
+                if ch == "(":
+                    d += 1
+                elif ch == ")":
+                    d -= 1
+                    if d == 0:
+                        break
+                keep.append(ch)
+            if keep:
+                trimmed.append("".join(keep))
+            depth = 0
+    return trimmed, depth
+
+
+def _looks_like_def(seg: "bcw.ChainSegment") -> bool:
+    """Cheap pre-filter so :func:`_collect_functions` does not run the
+    header regexes on every segment of a huge rm chain."""
+    ht = seg.tokens
+    if not ht:
+        return False
+    return ht[0] == "function" or "()" in ht[0] \
+        or (len(ht) >= 2 and ht[1] == "()")
+
+
+def _fn_body(segs: List["bcw.ChainSegment"], i: int):
+    """``(name, body_segments, end_index)`` when segment *i* opens a function
+    definition, else None. ``end_index`` is the last segment of the definition
+    (the ``}`` closer, or the subshell segment that closes the body) so the
+    caller can suppress the whole span — a definition runs nothing by itself;
+    its rm is judged at the CALL. The body is re-walked from its re-quoted
+    command text, so a ``bash -c`` / ``eval`` / substitution inside the body is
+    walked exactly as the top-level command is (one home:
+    :func:`bcw.walk_segments`)."""
+    ht = segs[i].tokens
+    hdr = bcw.function_header(ht)
+    if hdr is None:
+        return None
+    name, hlen = hdr
+    subshell = ht[hlen - 1].endswith("(")
+    tail = ht[hlen:]
+    d = segs[i].depth
+    n = len(segs)
+    parts: List[List[str]] = []
+    if not subshell:
+        brace = 1 + sum(t.count("{") for t in tail)
+        if tail:
+            parts.append(tail)
+        closer = None
+        for j in range(i + 1, n):
+            if segs[j].depth != d:
+                continue
+            tj = segs[j].tokens
+            if tj and tj[0] == "}":
+                brace -= 1
+                if brace == 0:
+                    closer = j
+                    break
+            brace += sum(t.count("{") for t in tj)
+        if closer is None:
+            return None  # unterminated body: leave it to the plain walk
+        for j in range(i + 1, closer):
+            if segs[j].depth == d:
+                w = _seg_words(segs[j])
+                if w:
+                    parts.append(w)
+        end = closer
+    else:
+        depth = 1
+        tt, depth = _trim_paren(tail, depth)
+        if tt:
+            parts.append(tt)
+        end = i
+        if depth != 0:
+            closer = None
+            for j in range(i + 1, n):
+                if segs[j].depth != d:
+                    continue
+                tj, depth = _trim_paren(segs[j].tokens, depth)
+                if tj:
+                    parts.append(tj)
+                if depth == 0:
+                    closer = j
+                    break
+            if closer is None:
+                return None
+            end = closer
+    text = "; ".join(" ".join(shlex.quote(w) for w in p) for p in parts if p)
+    body = bcw.walk_segments(text, _with_substitutions=True,
+                             _with_assignments=True) if text.strip() else []
+    return name, body, end
+
+
+def _collect_functions(segs: List["bcw.ChainSegment"]) -> Tuple[dict, set]:
+    """``(funcs, suppressed)``: name -> body segments for every function
+    definition the walk exposes, plus the segment indices of the definition
+    spans (header + body + closer). The spans are suppressed in the top-level
+    judgment so a body is judged ONLY at its call (a definition alone runs
+    nothing); a definition nested inside another body is registered when that
+    body is re-walked at the call (see :func:`_judge_segments`)."""
+    funcs: dict = {}
+    suppressed: set = set()
+    for i, seg in enumerate(segs):
+        if not _looks_like_def(seg):
+            continue
+        r = _fn_body(segs, i)
+        if r is not None:
+            name, body, end = r
+            funcs[name] = body
+            suppressed.update(range(i, end + 1))
+    return funcs, suppressed
+
+
+def _segs_have_rm(segs: List["bcw.ChainSegment"],
+                  funcs: Optional[dict] = None) -> bool:
+    """True when a body runs an rm directly OR calls a defined function (which
+    may itself run an rm) — used past the nesting budget, where the safe
+    outcome is confirm-once rather than a silent allow."""
+    for s in segs:
+        p = bcw.peel_to_command(list(s.tokens))
+        if p:
+            verb = bcw.command_basename(p[0][0])
+            if verb.endswith(".exe"):
+                verb = verb[:-4]
+            if verb == "rm" or (funcs and verb in funcs):
+                return True
+    return False
+
+
+def _judge_segments(segs: List["bcw.ChainSegment"], home: Optional[str],
+                    funcs: dict, posmap: Optional[dict] = None,
+                    call_depth: int = 0, varmap0: Optional[dict] = None,
+                    loop_vars0: Optional[dict] = None,
+                    cwd0: Optional[str] = None,
+                    cd_seen0: bool = False,
+                    suppressed: Optional[set] = None) -> List[Finding]:
+    """The per-segment judgment loop (the body of the old :func:`scan`),
+    reusable for a called function's body: it inherits the caller's varmap /
+    cwd / for-loop context and binds the call's positional arguments. A call
+    of a defined function is judged by recursing into its body (bounded by
+    ``bcw.MAX_NESTING_DEPTH``). ``suppressed`` (top level only) holds the
+    definition-span indices whose rm is judged at the call instead, so a
+    definition that is never called runs nothing and is not judged."""
     out: List[Finding] = []
-    varmap: dict = {}
-    loop_vars: dict = {}
-    cwd: Optional[str] = None          # the established cwd, or _UNKNOWN
+    varmap: dict = dict(varmap0 or {})
+    loop_vars: dict = dict(loop_vars0 or {})
+    cwd: Optional[str] = cwd0          # the established cwd, or _UNKNOWN
     cwd_depth: Optional[int] = None    # the walk depth it was set at
     cwd_pos: int = -1                  # last position seen at that depth
-    cd_seen: bool = False              # Rule H: a cd/pushd before the delete
-    for seg in bcw.walk_segments(cmd, _with_substitutions=True,
-                                 _with_assignments=True):
+    cd_seen: bool = cd_seen0           # Rule H: a cd/pushd before the delete
+    for idx, seg in enumerate(segs):
+        if suppressed is not None and idx in suppressed:
+            continue
         if cwd_depth is not None:
             if seg.depth < cwd_depth:
                 # Left the sub-chain that cd'd: its cwd does not reach the
@@ -524,11 +845,89 @@ def scan(cmd: str, home: Optional[str] = None) -> List[Finding]:
                 cwd_depth = seg.depth
                 cwd_pos = seg.position
                 continue
+            if verb in ("local", "declare", "typeset"):
+                # A body-local assignment (``local x="$1"``): bind the name
+                # in the body's varmap so a later ``rm -rf "$x"`` resolves.
+                rest = toks[1:]
+                while rest and rest[0].startswith("-"):
+                    rest = rest[1:]
+                for a in rest:
+                    name, eq, value = a.partition("=")
+                    if not (eq and name.isidentifier()):
+                        continue
+                    if posmap:
+                        value, _ = _expand_positional(value, posmap)
+                    known = dict(varmap)
+                    real_home = _home_dir(home)
+                    if real_home:
+                        known.setdefault("HOME", real_home)
+                    expanded = _expand_vars(value, known) if "$" in value else value
+                    if expanded is None:
+                        varmap.pop(name, None)
+                    else:
+                        varmap[name] = expanded
+                continue
+            if verb == "shift" and posmap is not None:
+                # ``shift`` / ``shift N`` renumbers the positional bindings.
+                n = 1
+                if len(toks) > 1 and toks[1].lstrip("-").isdigit():
+                    n = int(toks[1])
+                nums = sorted(int(k) for k in posmap if k.isdigit())
+                args = [posmap[str(i)] for i in nums]
+                posmap = _posmap(args[max(n, 0):])
+                continue
+            if verb in funcs:
+                # Gap 1: a CALL of a defined function — judge its body with
+                # the call's arguments bound to $1..$n / $@ / $*.
+                args = toks[1:]
+                if posmap:
+                    args = [_expand_positional(a, posmap)[0] for a in args]
+                body = funcs[verb]
+                if call_depth + 1 <= bcw.MAX_NESTING_DEPTH:
+                    body_funcs, body_suppressed = _collect_functions(body)
+                    local_funcs = dict(funcs)
+                    local_funcs.update(body_funcs)
+                    out.extend(_judge_segments(
+                        body, home, local_funcs, posmap=_posmap(args),
+                        call_depth=call_depth + 1, varmap0=varmap,
+                        loop_vars0=loop_vars, cwd0=cwd, cd_seen0=cd_seen,
+                        suppressed=body_suppressed))
+                elif _segs_have_rm(body, funcs):
+                    out.append(Finding(CONFIRM, DEEP_CALL_TARGET, True))
+                continue
         out.extend(_segment_findings(
             seg.tokens, home, cwd, varmap,
             cwd_proven=(cwd_depth == 0 or seg.depth > (cwd_depth or 0)),
-            loop_vars=loop_vars, cd_seen=cd_seen))
+            loop_vars=loop_vars, cd_seen=cd_seen, posmap=posmap,
+            piped_from=seg.piped_from))
     return out
+
+
+def scan(cmd: str, home: Optional[str] = None) -> List[Finding]:
+    """Every protected target of every rm the Bash command runs. A command
+    the walk cannot parse (or too large to) that runs ``rm`` on a home-ish
+    path yields one CONFIRM finding for the whole command (conservative).
+
+    A target the command makes determinable is judged at its real place:
+    ``$VAR`` references assigned earlier in the same command are expanded,
+    and a relative target is resolved against the cwd a ``cd`` in the same
+    command (or an enclosing ``bash -c`` of it) established. A target that
+    stays indeterminable never slips past silently: a recursive or glob
+    delete of it is confirm-once (owner ruling, review R-2). A called
+    function's rm is judged with the call's arguments bound (Gap 1), and a
+    pipe-fed ``xargs rm`` with no operands is judged from its producer
+    (Gap 2)."""
+    if not isinstance(cmd, str) or not cmd.strip():
+        return []
+    if len(cmd) > SCAN_MAX_CHARS or bcw.tokenize(cmd) is None:
+        if _UNPARSED_HOME_RM.search(cmd):
+            return [Finding(CONFIRM, "(a command too large or malformed to "
+                                     "parse, which runs rm on a home path)")]
+        return []
+    segs = bcw.walk_segments(cmd, _with_substitutions=True,
+                             _with_assignments=True)
+    funcs, suppressed = _collect_functions(segs)
+    return _judge_segments(segs, home, funcs, suppressed=suppressed)
 
 
 # ═══════════════════════════════════════════════════════════════════════
