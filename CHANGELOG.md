@@ -237,6 +237,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   While the hub is not running nothing is unloaded, and Services → Ollama models says so. `VCO_OLLAMA_KEEP_ALIVE` is retired and no longer read: use the Keep loaded list instead.
 
 ### Fixed
+- **The delete guard refuses more home/system shapes, and never hands over a command it cannot vouch for.**
+  A recursive delete is now refused (with no command for the user) when its target comes from a function body,
+  an indirect call, a pipe-fed `xargs`, a brace expansion, a variable with more than one writer, or a `cd` the
+  guard cannot place; `~user` resolves through the password database; the system-directory set is wider
+  (`/bin /lib /sbin /opt /srv /proc /sys /run` …, and `/proc/self/root/…` resolves to the real path); `/tmp`
+  itself asks once while a path under it stays free; PowerShell normalises `..` and sees pipeline-fed and
+  block-nested removes. The guard is a best-effort seatbelt, not a sandbox: Bash cannot be fully parsed, so some
+  shapes (a non-literal `eval`, `find -exec`, brace sequences, array assignments, PowerShell `-Path:`/admin
+  shares) can still reach a protected target — the limits are documented in the `rm_guard` docstring and the
+  security feature doc. The hand-off rule holds regardless: a refusal never prints a destructive command for a
+  target it cannot positively resolve.
 - **Model provisioning fails one row at a time, and never leaves a partial download behind.** A model
   directory that cannot be created or written (a read-only disk, a path under a regular file) now fails
   that row with its reason while the other rows still run, instead of stopping the whole run. The default

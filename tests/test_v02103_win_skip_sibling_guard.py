@@ -125,7 +125,12 @@ SAME_TEST_PS1 = "this test's [ps1] param"
 #:   to prove fail-open, a mode-bit primitive that has no effect on Windows; the
 #:   prefilter's ps1 reader is covered by the same test's ``ps1`` param (which
 #:   runs on Windows), so there is no sibling to name for the skip.
-NON_CONVENTION_BASELINE = 198
+#: 198 -> 199 (v0.2.111 FINAL fix round): tests/test_v02111_local_model_provision.py's
+#:   ``test_the_copy_never_writes_through_a_name_planted_after_the_link_attempt``
+#:   skips off POSIX — it plants an unprivileged symlink in the freed temp name to
+#:   prove the O_EXCL|O_NOFOLLOW copy fallback refuses it, a POSIX-only primitive
+#:   with no Windows counterpart and no .ps1 sibling to name.
+NON_CONVENTION_BASELINE = 199
 
 
 # -- which conditions skip on Windows --------------------------------------

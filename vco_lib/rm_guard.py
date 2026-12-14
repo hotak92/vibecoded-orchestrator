@@ -20,8 +20,9 @@ ONCE with "are you sure", and the identical retry is allowed.
 Tiers, per target of every ``rm`` the command runs (chains, ``bash -c``,
 ``eval``, substitutions, wrapper verbs, ``xargs``):
 
-* HARD (never confirmable): ``/``, anything at or under ``/etc /usr /var
-  /boot /dev /root``, ``/home`` / ``/Users``, ``/home/<user>`` (alone,
+* HARD (never confirmable): ``/``, anything at or under a system directory
+  (``SYSTEM_DIRS``: ``/etc /usr /var /boot /dev /root /bin /lib /sbin /opt
+  /srv /proc /sys /run`` …), ``/home`` / ``/Users``, ``/home/<user>`` (alone,
   trailing slash, ``/*``), ``~`` / ``~user`` / ``$HOME`` / ``${HOME}``
   alone or with ``/`` or ``/*``, the real home directory, a glob in a
   root-level name (``/h*``), and a dot-matching wildcard component
@@ -71,12 +72,35 @@ Function bodies and pipe-fed rm (v0.2.111 r4 reader gaps, owner 2026-12-14):
   confirm-once; ``ls /etc`` deletes system contents -> HARD). Otherwise the
   list is indeterminable -> confirm-once with NO hand-off, never allowed.
 
-Known limits: ``find … -delete`` and rm inside a script FILE the command
-runs are still not judged; a ``$VAR`` or relative target is judged as far as
-the command itself makes it determinable and is confirm-once otherwise (see
-the CONFIRM tier). On the PowerShell tool only the flat backstop and the
-PowerShell rule set run (the function / pipe reader gaps above are Bash
-syntax and do not apply there).
+Known limits — this guard is a SEATBELT for the agent's own commands, not a
+sandbox (owner ruling 2026-12-14: accept best-effort and document the limits,
+rather than chase every Bash shape). Bash cannot be fully parsed, so a
+determined or unlucky command can still reach a protected target. The
+following classes are NOT fully judged and may run (confirmed by probe,
+``.claude/state/scratch/v02111-r4-apireview/probe_check.out``):
+
+* ``find … -delete`` / ``find … -exec rm …`` and rm inside a script FILE the
+  command runs (``bash k.sh``, a here-doc body executed later).
+* a non-literal ``eval``/``source`` body (``T=~; eval "rm -rf $T"``); only a
+  literal eval body is walked.
+* a recursive rm whose target the parser cannot fully resolve to a safe
+  literal: a function body's pipe (``f(){ echo ~ | xargs rm -rf; }; f``), a
+  ``cd`` through a tainted/second-writer variable or inside a called function,
+  ``NAME+=`` / ``declare -n`` / array assignments, brace SEQUENCES
+  (``/{d..f}tc``) and oversized brace expansions, an indirect call through an
+  array or multi-word value (``a=(f); "${a[@]}"``), ``xargs -I % sh -c '… %'``,
+  and a wildcard child of a scratch root (``/tmp/*``, ``cd /tmp && rm -rf *``).
+* PowerShell ``-Path:<value>`` (parsed as a switch) and an admin share
+  (``\\\\localhost\\C$\\Users\\me``); ``foreach``/``switch`` loop variables.
+* ``~user`` for a user whose home is outside ``/home`` and ``/Users`` (the
+  passwd lookup is best-effort).
+
+The HAND-OFF rule is the part that holds regardless: a refusal never prints a
+destructive command for a target it cannot positively resolve (Rule H), so even
+an unjudged shape that IS caught never hands the user a wrong "safe" command. A
+``$VAR`` or relative target is judged as far as the command itself makes it
+determinable and is confirm-once otherwise (see the CONFIRM tier). On the
+PowerShell tool only the flat backstop and the PowerShell rule set run.
 """
 from __future__ import annotations
 
@@ -1733,8 +1757,9 @@ def scan_powershell(cmd: str, home: Optional[str] = None) -> List[Finding]:
 def hard_message(targets: List[str]) -> str:
     return ("[rm_root] Destructive rm targeting system/home directories (%s). "
             "The home directory itself, /home, / and the system directories "
-            "(/etc /usr /var /boot /dev /root) are never deleted by an agent; "
-            "name the deeper path you mean." % ", ".join(targets))
+            "(/etc /usr /var /boot /dev /root /bin /lib /sbin /opt /srv /proc "
+            "/sys /run and the rest of SYSTEM_DIRS) are never deleted by an "
+            "agent; name the deeper path you mean." % ", ".join(targets))
 
 
 #: Closing line of a confirm-once refusal whose target is not fully resolved.
