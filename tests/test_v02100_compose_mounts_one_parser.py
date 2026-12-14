@@ -66,7 +66,7 @@ def test_the_legacy_external_name_form_resolves_in_the_adoption_reader_too() -> 
 def test_an_unreadable_entry_is_skipped_by_the_lenient_reader_and_refused_by_the_strict() -> None:
     svc = {"volumes": [42, "/srv/models:/root/.ollama"]}
     assert set(sa.config_mounts(svc, {})) == {"/root/.ollama"}
-    _mount, error = di.render_mount({"services": {"ollama": svc}}, "ollama")
+    _mount, error = di.render_mount({"services": {"local_models": svc}}, "local_models")
     assert "neither" not in error and "not a mount string or mapping" in error
 
 

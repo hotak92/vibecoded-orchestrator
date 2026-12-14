@@ -108,7 +108,7 @@ def test_gpu_default_backend_unchanged():
     )
 
 
-def test_code_embed_starts_after_ollama():
+def test_code_embed_starts_after_local_models():
     """code_embed must depend on ollama so the DNS name resolves on probe."""
     svc = _code_embed_service()
     depends = svc.get("depends_on")
@@ -123,7 +123,7 @@ def test_code_embed_starts_after_ollama():
     )
 
 
-def test_ollama_service_is_named_vco_ollama_on_11434():
+def test_local_models_service_is_named_vco_local_models_on_11434():
     """Pin the assumptions the OLLAMA_URL default relies on.
 
     The injected default (vco_local_models:11434) is only correct if the ollama

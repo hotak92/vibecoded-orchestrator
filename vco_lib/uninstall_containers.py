@@ -91,7 +91,13 @@ def find(
         ident = read(name, runtime, run=run)
         if ident is None:
             continue  # absent, or not compose-created: not provably ours
-        if ident.service != service:
+        # An Ollama-era compose label is the same service as local_models.
+        # Other mismatches (including a same-named foreign service) stay left.
+        label_service = (
+            "local_models" if service == "local_models" and ident.service == "ollama"
+            else ident.service
+        )
+        if label_service != service:
             shown = ident.service or "(none)"
             left.append((name, f"compose service label is {shown!r}, not VCO's {service!r}"))
             continue

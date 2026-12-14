@@ -641,7 +641,7 @@ mod tests {
         Db::open()
             .unwrap()
             .service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
-                "ollama",
+                "local_models",
                 EndpointMode::AdoptedExternal,
                 "192.168.7.9",
                 11434,

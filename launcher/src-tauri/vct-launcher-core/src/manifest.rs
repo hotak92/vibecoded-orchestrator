@@ -4084,7 +4084,7 @@ mod tests {
         ))
         .unwrap();
         db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
-            "ollama",
+            "local_models",
             EndpointMode::AdoptedExternal,
             "localhost",
             11436,

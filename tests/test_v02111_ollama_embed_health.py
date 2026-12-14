@@ -93,7 +93,7 @@ class Runtime:
         )
 
 
-def _row(mode="vco_managed", name="vco_ollama"):
+def _row(mode="vco_managed", name="vco_local_models"):
     return SimpleNamespace(mode=mode, container_name=name, url=BASE)
 
 
@@ -109,7 +109,7 @@ def _owned(tmp_path, **kwargs):
         "podman",
         kwargs.pop("row", _row()),
         run=rt,
-        find=lambda _s, runtime: "vco_ollama",
+        find=lambda _s, runtime: "vco_local_models",
         identity=lambda _n, _r: _c.ComposeIdentity(project="infrastructure"),
         vct_root=tmp_path / "vct",
         now=lambda: 1_000.0,
@@ -261,7 +261,7 @@ def test_host_driver_mismatch_is_detected_without_a_container_restart_hint():
 def test_owned_load_crash_restarts_once_by_name_and_logs(tmp_path):
     (action, detail), rt = _owned(tmp_path)
     assert action == op.RESTARTED
-    assert rt.calls[-1] == ["podman", "restart", "vco_ollama"]
+    assert rt.calls[-1] == ["podman", "restart", "vco_local_models"]
     assert _verbs(rt).count("restart") == 1
     assert "never recreate" not in detail  # the action itself is the evidence
     lines = (tmp_path / "vct" / "logs" / "ollama-health.log").read_text().splitlines()
@@ -322,7 +322,7 @@ def test_repeated_crashes_give_up_with_a_declared_deferral_and_ready_clears(tmp_
             "podman",
             _row(),
             run=Runtime(),
-            find=lambda _s, runtime: "vco_ollama",
+            find=lambda _s, runtime: "vco_local_models",
             identity=lambda _n, _r: _c.ComposeIdentity(project="infrastructure"),
             vct_root=root,
             now=lambda: clock[0],
@@ -381,7 +381,7 @@ def test_query_path_writes_only_a_heal_marker_and_never_restarts(monkeypatch, tm
     marker = tmp_path / "state" / "ollama-heal.request"
     assert marker.is_file()
     assert "load_crashed" in marker.read_text()
-    assert "restart vco_ollama" in str(result)
+    assert "restart vco_local_models" in str(result)
 
 
 def test_hub_cli_probes_the_markers_failing_model_and_consumes_the_marker(
@@ -391,7 +391,7 @@ def test_hub_cli_probes_the_markers_failing_model_and_consumes_the_marker(
     vct = tmp_path / "vct"
     op.request_ollama_heal(Http500(CRASH), vct_root=vct, model=code_model)
     row = SimpleNamespace(scheme="http", host="127.0.0.1", port=11435)
-    monkeypatch.setattr("vco_lib.service_endpoints.load_rows", lambda _db: {"ollama": row})
+    monkeypatch.setattr("vco_lib.service_endpoints.load_rows", lambda _db: {"local_models": row})
     monkeypatch.setattr(
         "vco_lib.containers.resolve", lambda **_k: SimpleNamespace(runtime="podman")
     )
@@ -427,8 +427,8 @@ def test_running_ollama_http_500_gets_restart_not_start_only_remedy(monkeypatch)
     monkeypatch.setattr(eo, "watchdog_state", lambda _c: "watchdog running")
     svc = SimpleNamespace(text_model_id=QWEN, ollama_url=BASE)
     msg = str(eo.query_unavailable("kg", svc, Http500(CRASH)))
-    assert "podman restart vco_ollama" in msg
-    assert "podman start vco_ollama" not in msg
+    assert "podman restart vco_local_models" in msg
+    assert "podman start vco_local_models" not in msg
     assert eo.NO_SWITCH_MARK in msg
     assert "automatically" in msg
 
@@ -439,10 +439,10 @@ def test_running_ollama_http_500_gets_restart_not_start_only_remedy(monkeypatch)
         ("driver_mismatch", "reboot the machine", "podman restart"),
         ("model_missing", "embedding_pull_plan ensure", "podman start"),
         ("busy", "retry shortly", "podman restart"),
-        ("unavailable", "podman start vco_ollama", "podman restart"),
+        ("unavailable", "podman start vco_local_models", "podman restart"),
         ("model_unloadable", "if this model loaded before, restart the server once",
          "podman start"),
-        ("foreign_server", "use-vco-copy --service ollama", "podman restart"),
+        ("foreign_server", "use-vco-copy --service local_models", "podman restart"),
     ],
 )
 def test_remedy_is_split_by_verdict(monkeypatch, state, required, forbidden):
@@ -530,7 +530,7 @@ def test_zero_vector_query_is_loud_load_crash_and_writes_only_a_marker(
     svc = _service_with_adapter(adapter)
     with pytest.raises(eo.EmbeddingBackendUnavailable) as caught:
         eo.embed_query_or_raise("kg", svc, "query that must never use a zero vector")
-    assert "podman restart vco_ollama" in str(caught.value)
+    assert "podman restart vco_local_models" in str(caught.value)
     assert (tmp_path / "state" / "ollama-heal.request").is_file()
 
 
@@ -678,7 +678,7 @@ class _Heal:
         return op.heal_owned_ollama(
             verdict, "probe said so", self.tmp, "podman", _row(),
             run=self.rt,
-            find=lambda _s, runtime: "vco_ollama",
+            find=lambda _s, runtime: "vco_local_models",
             identity=lambda _n, _r: _c.ComposeIdentity(project="infrastructure"),
             vct_root=self.tmp / "vct",
             now=lambda: self.clock,

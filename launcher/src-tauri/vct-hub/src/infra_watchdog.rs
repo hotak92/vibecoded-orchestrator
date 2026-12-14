@@ -9,7 +9,7 @@
 //! launcher GUI. Until v0.2.62 it supervised only PAID-MODULE containers
 //! (`module_supervisor.rs`), never the infra stack. The infra containers
 //! — `weaviate` / `ollama` / `code_embed` (container names
-//! `vco_weaviate` / `vco_ollama` / `vco_code_embed`, see
+//! `vco_weaviate` / `vco_local_models` / `vco_code_embed`, see
 //! `infrastructure/docker-compose.yml`) — are brought up only at launcher
 //! startup and by the `SessionStart` hook `ensure-containers.sh`. So when
 //! an infra container died or was stopped mid-session, NOTHING restarted
@@ -221,7 +221,7 @@ pub const ENV_INTERVAL: &str = "VCT_HUB_INFRA_WATCHDOG_INTERVAL_SECS";
 /// `(compose_service_name, container_name)`.
 pub const CANONICAL_INFRA_SERVICES: [(&str, &str); 3] = [
     ("weaviate", "vco_weaviate"),
-    ("ollama", "vco_ollama"),
+    ("local_models", "vco_local_models"),
     ("code_embed", "vco_code_embed"),
 ];
 
@@ -1060,8 +1060,9 @@ async fn create_missing(runtime: &RuntimeInfo, infra_dir: &Path, service: &str) 
 pub fn watchdog_up_request<'a>(infra_dir: &'a Path, service: &'a str, runtime: &'a str) -> UpRequest<'a> {
     let services: &'a [&'a str] = match service {
         "weaviate" => &["weaviate"],
-        "ollama" => &["ollama"],
-        _ => &["code_embed"],
+        "local_models" => &["local_models"],
+        "code_embed" => &["code_embed"],
+        _ => &[],
     };
     UpRequest { services, recreate: &[], guard_only: false, build: false, compose_dir: infra_dir, runtime: Some(runtime) }
 }
@@ -1840,7 +1841,7 @@ mod tests {
         w.container_name = Some("their_weaviate".into());
         db.service_endpoint_seed_for_tests(&w).unwrap();
         db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
-            "ollama",
+            "local_models",
             EndpointMode::AdoptedExternal,
             "localhost",
             11434,
@@ -1851,7 +1852,7 @@ mod tests {
         db.service_endpoint_seed_for_tests(&c).unwrap();
 
         let weaviate = supervision_for(&db, "weaviate", "vco_weaviate");
-        let ollama = supervision_for(&db, "ollama", "vco_ollama");
+        let ollama = supervision_for(&db, "local_models", "vco_local_models");
         let code_embed = supervision_for(&db, "code_embed", "vco_code_embed");
         assert!(!weaviate.compose_managed, "an adopted container is its owner's");
         assert!(!ollama.compose_managed, "an adopted URL has no lifecycle");
@@ -1875,10 +1876,10 @@ mod tests {
         // test harness answers a sentinel row for an empty in-memory DB.
         let _allow = vct_launcher_core::services::service_endpoints::allow_compiled_default_on_this_thread();
         let db = Db::open_in_memory().unwrap();
-        let none = supervision_for(&db, "ollama", "vco_ollama");
+        let none = supervision_for(&db, "local_models", "vco_local_models");
         assert!(none.compose_managed, "a missing container may still be created");
         assert!(none.row.is_none());
-        assert_eq!(none.container, "vco_ollama");
+        assert_eq!(none.container, "vco_local_models");
     }
 
     /// Owner ruling Q1: the Weaviate "waiting for your choice" row
@@ -1909,7 +1910,7 @@ mod tests {
         db.service_endpoint_seed_for_tests(&w).unwrap();
         assert_eq!(supervision_for(&db, "weaviate", "vco_weaviate").container, "vco_weaviate_alt");
         // No row on a harness DB: the sentinel row (vco_managed, unnamed).
-        assert_eq!(supervision_for(&db, "ollama", "vco_ollama").container, "vco_ollama");
+        assert_eq!(supervision_for(&db, "local_models", "vco_local_models").container, "vco_local_models");
     }
 
     // ----- backoff schedule -----
@@ -2022,7 +2023,7 @@ mod tests {
         }
         // Exactly the three infra services, in the documented order.
         let names: Vec<&str> = CANONICAL_INFRA_SERVICES.iter().map(|(s, _)| *s).collect();
-        assert_eq!(names, vec!["weaviate", "ollama", "code_embed"]);
+        assert_eq!(names, vec!["weaviate", "local_models", "code_embed"]);
     }
 
     /// v0.2.92 (WP-12) LEAVE-ALONE: the model gateway is a PROCESS, and THIS
@@ -2109,7 +2110,7 @@ mod tests {
             ContainerProbe::NotRunning
         );
         assert_eq!(
-            classify_probe(false, "", "Error response from daemon: No such object: vco_ollama"),
+            classify_probe(false, "", "Error response from daemon: No such object: vco_local_models"),
             ContainerProbe::NotRunning
         );
     }
@@ -2156,7 +2157,7 @@ mod tests {
             assert!(!service_in_stack("code_embed", None));
             // weaviate / ollama are always in stack regardless.
             assert!(service_in_stack("weaviate", None));
-            assert!(service_in_stack("ollama", None));
+            assert!(service_in_stack("local_models", None));
         }
         match prev {
             Some(p) => std::env::set_var(ENV_CODE_EMBED_BACKEND, p),
@@ -2202,7 +2203,7 @@ mod tests {
             std::fs::write(&env_file, format!("CODE_EMBED_IN_STACK={marker}\n")).unwrap();
             assert!(!code_embed_in_stack(Some(dir.path())), "marker={marker}");
             assert!(!service_in_stack("code_embed", Some(dir.path())));
-            assert!(service_in_stack("ollama", Some(dir.path())));
+            assert!(service_in_stack("local_models", Some(dir.path())));
         }
         // Unreadable / unrecognised marker → the legacy env rule.
         std::fs::write(&env_file, "CODE_EMBED_IN_STACK=maybe\n").unwrap();
@@ -2298,7 +2299,7 @@ mod tests {
     #[test]
     fn the_create_request_names_only_the_healed_service_and_removes_nothing() {
         let infra = Path::new("/opt/vco/infrastructure");
-        for svc in ["weaviate", "ollama", "code_embed"] {
+        for svc in ["weaviate", "local_models", "code_embed"] {
             let req = watchdog_up_request(infra, svc, "podman");
             assert_eq!(req.services, &[svc]);
             assert!(req.recreate.is_empty(), "the watchdog never removes");
@@ -2309,15 +2310,28 @@ mod tests {
     }
 
     #[test]
+    fn the_create_request_has_no_unknown_service_fallthrough() {
+        let infra = Path::new("/opt/vco/infrastructure");
+        for svc in ["weaviate", "local_models", "code_embed"] {
+            let req = watchdog_up_request(infra, svc, "podman");
+            assert_eq!(req.services, &[svc]);
+            assert!(req.recreate.is_empty());
+        }
+        for svc in ["ollama", "model_gateway", "anything_else"] {
+            assert_eq!(watchdog_up_request(infra, svc, "podman").services, &[] as &[&str]);
+        }
+    }
+
+    #[test]
     fn the_verbs_reply_is_success_only_when_it_cleared_and_composed() {
-        let ok = UpReply { code: Some(0), cleared: vec!["ollama".into()], ..UpReply::default() };
-        assert!(up_reply_result("ollama", &ok).is_ok());
-        let refused = UpReply { code: Some(3), refused: vec!["ollama".into()], output: "  [ollama] recreate refused — data".into(), ..UpReply::default() };
-        assert!(up_reply_result("ollama", &refused).unwrap_err().contains("refused"));
-        let failed = UpReply { code: Some(1), cleared: vec!["ollama".into()], ..UpReply::default() };
-        assert!(up_reply_result("ollama", &failed).is_err());
+        let ok = UpReply { code: Some(0), cleared: vec!["local_models".into()], ..UpReply::default() };
+        assert!(up_reply_result("local_models", &ok).is_ok());
+        let refused = UpReply { code: Some(3), refused: vec!["local_models".into()], output: "  [ollama] recreate refused — data".into(), ..UpReply::default() };
+        assert!(up_reply_result("local_models", &refused).unwrap_err().contains("refused"));
+        let failed = UpReply { code: Some(1), cleared: vec!["local_models".into()], ..UpReply::default() };
+        assert!(up_reply_result("local_models", &failed).is_err());
         let nothing = UpReply { code: Some(0), ..UpReply::default() };
-        assert!(up_reply_result("ollama", &nothing).is_err(), "exit 0 with nothing cleared is not a create");
+        assert!(up_reply_result("local_models", &nothing).is_err(), "exit 0 with nothing cleared is not a create");
     }
 
     // ----- v0.2.100 WP-06 (AD-5): heal_service over a scripted runtime -----
@@ -2394,8 +2408,8 @@ mod tests {
         r.on("inspect", ok(&inspect_line("exited", &compose_labels("infrastructure"))));
         r.on("inspect", ok(&inspect_line("running", &compose_labels("infrastructure"))));
         r.on("start", ok(""));
-        let row = managed_row("ollama");
-        let out = heal_service(&r, Some(&row), "vco_ollama", Some("infrastructure"), None, || async {
+        let row = managed_row("local_models");
+        let out = heal_service(&r, Some(&row), "vco_local_models", Some("infrastructure"), None, || async {
             panic!("an existing container is never composed")
         }, QUICK)
         .await;
@@ -2414,7 +2428,7 @@ mod tests {
         r.on("inspect", ok(&inspect_line("exited", &compose_labels("infrastructure"))));
         r.on("inspect", ok(&inspect_line("running", &compose_labels("infrastructure"))));
         r.on("start", ok(""));
-        let out = heal_service(&r, None, "vco_ollama", Some("infrastructure"), None, || async {
+        let out = heal_service(&r, None, "vco_local_models", Some("infrastructure"), None, || async {
             panic!("an existing container is never composed")
         }, QUICK)
         .await;
@@ -2422,7 +2436,7 @@ mod tests {
 
         let r = FakeRunner::new("podman");
         r.on("inspect", ok(&inspect_line("exited", &compose_labels("vibecoded"))));
-        let out = heal_service(&r, None, "vco_ollama", Some("infrastructure"), None, || async {
+        let out = heal_service(&r, None, "vco_local_models", Some("infrastructure"), None, || async {
             panic!("never composed")
         }, QUICK)
         .await;
@@ -2452,8 +2466,8 @@ mod tests {
         let r = FakeRunner::new("podman");
         r.on("inspect", ok(&inspect_line("exited", &compose_labels("infrastructure"))));
         r.on("start", ok(""));
-        let row = managed_row("ollama");
-        let out = heal_service(&r, Some(&row), "vco_ollama", Some("infrastructure"), None, || async { Ok(()) }, QUICK).await;
+        let row = managed_row("local_models");
+        let out = heal_service(&r, Some(&row), "vco_local_models", Some("infrastructure"), None, || async { Ok(()) }, QUICK).await;
         assert!(matches!(out, HealOutcome::Failed(_)), "{out:?}");
     }
 
@@ -2549,13 +2563,13 @@ mod tests {
     async fn a_declared_unmanaged_container_is_never_touched_and_an_undeclared_one_is_healed() {
         for runtime in ["podman", "docker"] {
             let mut declared = BTreeMap::new();
-            declared.insert("vco_ollama".to_string(), "declared unmanaged by project 'peer-project'".to_string());
+            declared.insert("vco_local_models".to_string(), "declared unmanaged by project 'peer-project'".to_string());
             let declared: Result<BTreeMap<String, String>, String> = Ok(declared);
-            let row = managed_row("ollama");
+            let row = managed_row("local_models");
 
             let r = FakeRunner::new(runtime);
-            let why = declared_unmanaged_why(&declared, "vco_ollama");
-            let out = heal_service(&r, Some(&row), "vco_ollama", Some("infrastructure"), why.as_deref(), || async {
+            let why = declared_unmanaged_why(&declared, "vco_local_models");
+            let out = heal_service(&r, Some(&row), "vco_local_models", Some("infrastructure"), why.as_deref(), || async {
                 panic!("a declared container is never created")
             }, QUICK)
             .await;
@@ -2592,7 +2606,7 @@ mod tests {
     /// the service seen healthy again resolves it.
     #[tokio::test]
     async fn repeated_failed_heals_write_the_gave_up_entry_and_recovery_clears_it() {
-        let row = managed_row("ollama");
+        let row = managed_row("local_models");
         let mut backoff = Backoff::default();
         let mut gave_up: BTreeMap<String, GaveUp> = BTreeMap::new();
         let mut crossings = 0;
@@ -2600,19 +2614,19 @@ mod tests {
             let r = FakeRunner::new("podman");
             r.on("inspect", ok(&inspect_line("exited", &compose_labels("infrastructure"))));
             r.on("start", ok(""));
-            let out = heal_service(&r, Some(&row), "vco_ollama", Some("infrastructure"), None, || async { Ok(()) }, QUICK).await;
+            let out = heal_service(&r, Some(&row), "vco_local_models", Some("infrastructure"), None, || async { Ok(()) }, QUICK).await;
             assert!(matches!(out, HealOutcome::Failed(_)), "{out:?}");
-            if apply_heal_outcome("ollama", "vco_ollama", &out, &mut backoff, &mut gave_up) {
+            if apply_heal_outcome("local_models", "vco_local_models", &out, &mut backoff, &mut gave_up) {
                 crossings += 1;
             }
         }
         assert_eq!(crossings, 1, "the crossing is reported exactly once");
-        let g = gave_up.get("ollama").expect("given up");
+        let g = gave_up.get("local_models").expect("given up");
         assert_eq!(g.attempts, MAX_CONSECUTIVE_FAILURES);
         assert!(g.last_error.contains("not running"), "{g:?}");
         match gave_up_ledger_change(None, &gave_up) {
             GaveUpLedger::Emit { detected, command } => {
-                assert!(detected.contains("ollama") && detected.contains("vco_ollama"), "{detected}");
+                assert!(detected.contains("local_models") && detected.contains("vco_local_models"), "{detected}");
                 assert!(detected.contains(&format!("{} failed heal", MAX_CONSECUTIVE_FAILURES)), "{detected}");
                 assert!(command.contains("install.py --update"), "{command}");
             }
@@ -2626,8 +2640,8 @@ mod tests {
         r.on("inspect", ok(&inspect_line("exited", &compose_labels("infrastructure"))));
         r.on("inspect", ok(&inspect_line("running", &compose_labels("infrastructure"))));
         r.on("start", ok(""));
-        let out = heal_service(&r, Some(&row), "vco_ollama", Some("infrastructure"), None, || async { Ok(()) }, QUICK).await;
-        assert!(!apply_heal_outcome("ollama", "vco_ollama", &out, &mut backoff, &mut gave_up));
+        let out = heal_service(&r, Some(&row), "vco_local_models", Some("infrastructure"), None, || async { Ok(()) }, QUICK).await;
+        assert!(!apply_heal_outcome("local_models", "vco_local_models", &out, &mut backoff, &mut gave_up));
         assert!(gave_up.is_empty() && !backoff.is_given_up());
         assert_eq!(gave_up_ledger_change(Some(&recorded), &gave_up), GaveUpLedger::Resolve);
     }
@@ -2652,7 +2666,7 @@ mod tests {
     #[test]
     fn the_foreign_record_is_written_on_change_and_resolved_when_gone() {
         let mut a = BTreeMap::new();
-        a.insert("ollama".to_string(), "x".to_string());
+        a.insert("local_models".to_string(), "x".to_string());
         assert!(matches!(foreign_ledger_change(None, &a), ForeignLedger::Emit { .. }));
         assert_eq!(foreign_ledger_change(Some(&a), &a), ForeignLedger::Unchanged);
         assert_eq!(foreign_ledger_change(Some(&a), &BTreeMap::new()), ForeignLedger::Resolve);
@@ -2722,7 +2736,7 @@ mod tests {
         r.on("inspect", ok(&inspect_line("exited", &compose_labels("infrastructure"))));
         r.on("inspect", ok(&inspect_line("running", &compose_labels("infrastructure"))));
         r.on("start", ok(""));
-        let out = heal_adopted_by_name(&r, "vco_ollama", Some("infrastructure"), QUICK).await;
+        let out = heal_adopted_by_name(&r, "vco_local_models", Some("infrastructure"), QUICK).await;
         assert_eq!(out, HealOutcome::Verified { action: "start" });
         assert!(!r.verbs().iter().any(|v| v == "rm" || v == "up"), "{:?}", r.verbs());
     }
@@ -2770,7 +2784,7 @@ mod tests {
         let mut w = adopted_row("weaviate", "vco_weaviate", "infrastructure", true);
         w.grpc_port = Some(50052);
         db.service_endpoint_seed_for_tests(&w).unwrap();
-        db.service_endpoint_seed_for_tests(&adopted_row("ollama", "vco_ollama", "infrastructure", false))
+        db.service_endpoint_seed_for_tests(&adopted_row("local_models", "vco_local_models", "infrastructure", false))
             .unwrap();
         let mut c = ServiceEndpointRow::new("code_embed", EndpointMode::VcoManaged, "localhost", 11440);
         c.container_name = Some("vco_code_embed".into());
@@ -2779,18 +2793,18 @@ mod tests {
         let weaviate = supervision_for(&db, "weaviate", "vco_weaviate");
         assert!(!weaviate.compose_managed && weaviate.by_name_only && weaviate.may_heal());
         assert_eq!(weaviate.container, "vco_weaviate");
-        let ollama = supervision_for(&db, "ollama", "vco_ollama");
+        let ollama = supervision_for(&db, "local_models", "vco_local_models");
         assert!(!ollama.may_heal(), "an adopted row without autostart is its owner's to start");
         let code_embed = supervision_for(&db, "code_embed", "vco_code_embed");
         assert!(code_embed.compose_managed && !code_embed.by_name_only);
 
         db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
-            "ollama",
+            "local_models",
             EndpointMode::AdoptedExternal,
             "localhost",
             11434,
         ))
         .unwrap();
-        assert!(!supervision_for(&db, "ollama", "vco_ollama").may_heal(), "an adopted URL has no lifecycle");
+        assert!(!supervision_for(&db, "local_models", "vco_local_models").may_heal(), "an adopted URL has no lifecycle");
     }
 }

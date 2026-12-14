@@ -17,7 +17,7 @@
 # The local model server's Vulkan build is the SAME llama.cpp build (b13119)
 # as the base file's CPU image, pinned by digest. Runtime UNVERIFIED on AMD
 # hardware (the P0 spike machine is NVIDIA-only); verify on an AMD host before
-# relying on it — `podman logs vco_ollama` must list a Vulkan device when a
+# relying on it — `podman logs vco_local_models` must list a Vulkan device when a
 # model loads, otherwise the model runs on the CPU.
 #
 # References:

@@ -121,8 +121,8 @@ class ComposeDirLibTests(unittest.TestCase):
 class EnsureContainersRootSentinelTests(_TmpCase, _Shells):
     """Act + leave-alone on the real hook, both shells."""
 
-    ROWS = [_row("weaviate"), _row("ollama"), _row("code_embed")]
-    STATES = {"vco_weaviate": "missing", "vco_ollama": "running", "vco_code_embed": "running"}
+    ROWS = [_row("weaviate"), _row("local_models"), _row("code_embed")]
+    STATES = {"vco_weaviate": "missing", "vco_local_models": "running", "vco_code_embed": "running"}
 
     def test_a_project_copy_of_the_compose_files_creates_nothing(self):
         for shell in self.shells():
@@ -156,7 +156,7 @@ class EnsureContainersGuardedZombieTests(_TmpCase, _Shells):
                                                "destination": "/cache"})]
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine(rows, {"vco_weaviate": "running", "vco_ollama": "running",
+                m = self.machine(rows, {"vco_weaviate": "running", "vco_local_models": "running",
                                         "vco_code_embed": "zombie"})
                 proc = _run_hook(m, shell)
                 rt = m.runtime_calls()

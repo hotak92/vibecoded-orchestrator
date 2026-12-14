@@ -210,13 +210,13 @@ pub struct StorageConfigView {
 /// The three orchestrator services that own named volumes. Order matters
 /// for stable test output and for the order in which the UI renders the
 /// per-service rows.
-pub const LOGICAL_SERVICES: &[&str] = &["weaviate", "ollama", "code_embed"];
+pub const LOGICAL_SERVICES: &[&str] = &["weaviate", "local_models", "code_embed"];
 
 /// Canonical (compose) volume key for a logical service.
 fn canonical_volume_for(service: &str) -> Option<&'static str> {
     match service {
         "weaviate" => Some("weaviate_data"),
-        "ollama" => Some("ollama_data"),
+        "local_models" => Some("ollama_data"),
         "code_embed" => Some("code_embed_cache"),
         _ => None,
     }
@@ -227,7 +227,7 @@ fn canonical_volume_for(service: &str) -> Option<&'static str> {
 fn container_mount_for(service: &str) -> Option<&'static str> {
     match service {
         "weaviate" => Some("/var/lib/weaviate"),
-        "ollama" => Some("/root/.ollama"),
+        "local_models" => Some("/root/.ollama"),
         "code_embed" => Some("/cache"),
         _ => None,
     }
@@ -238,8 +238,8 @@ fn infer_role(volume_name: &str) -> String {
     let n = volume_name.to_ascii_lowercase();
     if n.contains("weaviate") {
         "weaviate".to_string()
-    } else if n.contains("ollama") {
-        "ollama".to_string()
+    } else if n.contains("local_models") || n.contains("ollama") {
+        "local_models".to_string()
     } else if n.contains("code_embed") || n.contains("code-embed") {
         "code_embed".to_string()
     } else if n.contains("searxng") {
@@ -446,7 +446,10 @@ pub fn render_override_yaml(cfg: &StorageConfig) -> String {
                     if bind_root.is_empty() {
                         None
                     } else {
-                        let joined = PathBuf::from(bind_root).join(svc);
+                        // The service rename must not re-point existing data:
+                        // local_models keeps the Ollama-era bind directory.
+                        let dir = if *svc == "local_models" { "ollama" } else { svc };
+                        let joined = PathBuf::from(bind_root).join(dir);
                         Some(yaml_path_str(&joined))
                     }
                 });
@@ -1058,7 +1061,7 @@ pub async fn get_resolved_vct_root_dir() -> Result<String, String> {
 ///                   `bind_paths` is ignored.
 ///   - `"bind"`   — bind-mount per-service paths. `bind_paths` is the list
 ///                  of `(logical_service, host_path)` tuples (e.g.
-///                  `("ollama", "/home/<user>/podman_volumes/ollama/models")`).
+///                  `("local_models", "/home/<user>/podman_volumes/ollama/models")`).
 ///                  Unknown service keys are silently dropped by the
 ///                  normalizer (matches the Tauri-command surface).
 ///   - `"deferred"` — caller signalled "configure later via the GUI".
@@ -1179,7 +1182,7 @@ pub fn set_storage_config_from_cli(
 #[serde(rename_all = "snake_case")]
 pub enum MigratePhase {
     StoppingContainers,
-    /// `volume_role` is "weaviate" / "ollama" / "code_embed" — frontend
+    /// `volume_role` is "weaviate" / "local_models" / "code_embed" — frontend
     /// can show "Copying weaviate..." dynamically.
     CopyingVolume { volume_role: String, index: u32, total: u32 },
     WritingOverride,
@@ -1238,7 +1241,7 @@ pub struct LegacyVolumeMapping {
     /// Filesystem path the runtime bind-mounts inside the container.
     pub mountpoint: String,
     /// Logical role: which compose service this volume serves.
-    /// One of `"weaviate"` | `"ollama"` | `"code_embed"`.
+    /// One of `"weaviate"` | `"local_models"` | `"code_embed"`.
     pub role: String,
 }
 
@@ -1348,8 +1351,8 @@ pub fn write_launcher_config(cfg: &LauncherConfig) -> Result<(), String> {
 pub fn volume_role(name: &str) -> &'static str {
     if name.starts_with("weaviate") {
         "weaviate"
-    } else if name.starts_with("ollama") {
-        "ollama"
+    } else if name.starts_with("local_models") || name.starts_with("ollama") {
+        "local_models"
     } else if name == "code_embed_cache" || name == "vct_code_embed" {
         "code_embed"
     } else {
@@ -1362,7 +1365,7 @@ pub fn volume_role(name: &str) -> &'static str {
 fn canonical_for_role(role: &str) -> Option<&'static str> {
     match role {
         "weaviate" => Some("weaviate_data"),
-        "ollama" => Some("ollama_data"),
+        "local_models" => Some("ollama_data"),
         "code_embed" => Some("code_embed_cache"),
         _ => None,
     }
@@ -1813,7 +1816,7 @@ pub async fn set_volumes_config_for_install(
     let validated = validate_custom_volumes_path(trimmed)?;
     // Create the leaf folder + the three role subfolders so podman doesn't
     // refuse to bind-mount missing dirs.
-    for sub in &["weaviate", "ollama", "code_embed"] {
+    for sub in &["weaviate", "local_models", "code_embed"] {
         let p = validated.join(sub);
         std::fs::create_dir_all(&p)
             .map_err(|e| format!("create {}: {}", p.display(), e))?;
@@ -2387,7 +2390,7 @@ mod cli_helper_tests {
         with_state_dir(|dir| {
             let cfg_path = dir.join("storage.toml");
             let bind_paths = vec![
-                ("ollama".to_string(), PathBuf::from("/foo/bar/ollama")),
+                ("local_models".to_string(), PathBuf::from("/foo/bar/ollama")),
                 (
                     "weaviate".to_string(),
                     PathBuf::from("/foo/bar/weaviate"),
@@ -2434,7 +2437,7 @@ mod cli_helper_tests {
             // still succeed.
             let bind_paths = vec![
                 ("foozle".to_string(), PathBuf::from("/tmp/junk")),
-                ("ollama".to_string(), PathBuf::from("/foo/bar/ollama")),
+                ("local_models".to_string(), PathBuf::from("/foo/bar/ollama")),
             ];
             set_storage_config_from_cli("bind", bind_paths).unwrap();
             let body = std::fs::read_to_string(dir.join("storage.toml")).unwrap();
@@ -3103,7 +3106,7 @@ mod tests {
             "accounts_db",
             // Bare ollama — historically a bind-mount target, not a
             // named volume we own.
-            "ollama",
+            "local_models",
             // Empty / whitespace
             "",
             "   ",
@@ -3206,7 +3209,7 @@ mod tests {
     fn role_inference_handles_known_substrings() {
         assert_eq!(infer_role("weaviate_data"), "weaviate");
         assert_eq!(infer_role("vco_weaviate_data"), "weaviate");
-        assert_eq!(infer_role("ollama_claude"), "ollama");
+        assert_eq!(infer_role("ollama_claude"), "local_models");
         assert_eq!(infer_role("code_embed_cache"), "code_embed");
         assert_eq!(infer_role("vco_searxng_settings"), "searxng");
         assert_eq!(infer_role("vco_neo4j_data"), "neo4j");
@@ -3327,7 +3330,7 @@ mod tests {
     #[test]
     fn override_render_is_idempotent() {
         let mut per_service = BTreeMap::new();
-        per_service.insert("ollama".into(), "/mnt/big-disk/ollama".into());
+        per_service.insert("local_models".into(), "/mnt/big-disk/ollama".into());
         per_service.insert("weaviate".into(), "/mnt/big-disk/weaviate".into());
         let cfg = StorageConfig {
             mode: "bind".into(),
@@ -3912,7 +3915,7 @@ mod volumes_tests {
                 LegacyVolumeMapping {
                     volume_name: "ollama_claude".to_string(),
                     mountpoint: mp_oll,
-                    role: "ollama".to_string(),
+                    role: "local_models".to_string(),
                 },
             ],
         };
@@ -4021,8 +4024,8 @@ mod volumes_tests {
         assert_eq!(volume_role("weaviate_data"), "weaviate");
         assert_eq!(volume_role("weaviate_claude"), "weaviate");
         assert_eq!(volume_role("weaviate_legacy"), "weaviate");
-        assert_eq!(volume_role("ollama_data"), "ollama");
-        assert_eq!(volume_role("ollama_claude"), "ollama");
+        assert_eq!(volume_role("ollama_data"), "local_models");
+        assert_eq!(volume_role("ollama_claude"), "local_models");
         assert_eq!(volume_role("code_embed_cache"), "code_embed");
         assert_eq!(volume_role("vct_code_embed"), "code_embed");
         assert_eq!(volume_role("random_garbage"), "unknown");
@@ -4188,7 +4191,7 @@ mod volumes_tests {
         w.grpc_port = Some(50052);
         db.service_endpoint_seed_for_tests(&w).unwrap();
         db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
-            "ollama",
+            "local_models",
             EndpointMode::VcoManaged,
             "127.0.0.1",
             ollama_port,

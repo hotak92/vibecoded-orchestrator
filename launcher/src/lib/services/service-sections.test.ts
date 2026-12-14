@@ -40,8 +40,8 @@ describe('serviceDot', () => {
     expect(serviceDot(svc('weaviate', { running: false }))).toBe('error');
   });
   it('a stuck container or a pending choice -> warn, even when the probe says down', () => {
-    expect(serviceDot(svc('ollama', { running: false, zombie: true }))).toBe('warn');
-    expect(serviceDot(svc('ollama', { running: true, pending_choice: true }))).toBe('warn');
+    expect(serviceDot(svc('local_models', { running: false, zombie: true }))).toBe('warn');
+    expect(serviceDot(svc('local_models', { running: true, pending_choice: true }))).toBe('warn');
   });
   it('no state -> no dot (never a guessed colour)', () => {
     expect(serviceDot(null)).toBeNull();
@@ -77,14 +77,14 @@ describe('section ids', () => {
 
 describe('serviceNames / findService', () => {
   it('lists the three core services before the snapshot arrives', () => {
-    expect(serviceNames(null)).toEqual(['weaviate', 'ollama', 'code_embed']);
+    expect(serviceNames(null)).toEqual(['weaviate', 'local_models', 'code_embed']);
   });
   it('appends anything else the snapshot lists, without duplicates', () => {
-    expect(serviceNames(snap([svc('ollama'), svc('extra')]))).toEqual(['weaviate', 'ollama', 'code_embed', 'extra']);
+    expect(serviceNames(snap([svc('local_models'), svc('extra')]))).toEqual(['weaviate', 'local_models', 'code_embed', 'extra']);
   });
   it('finds a service by name', () => {
-    const s = snap([svc('ollama', { port: 11435 })]);
-    expect(findService(s, 'ollama')?.port).toBe(11435);
+    const s = snap([svc('local_models', { port: 11435 })]);
+    expect(findService(s, 'local_models')?.port).toBe(11435);
     expect(findService(s, 'weaviate')).toBeNull();
     expect(findService(null, 'weaviate')).toBeNull();
   });
@@ -93,14 +93,14 @@ describe('serviceNames / findService', () => {
 describe('buildServiceGroups', () => {
   it('has Overview, one entry per service with its dot, and the four gateway sections', () => {
     const groups = buildServiceGroups(
-      snap([svc('weaviate'), svc('ollama', { running: false }), svc('code_embed', { zombie: true, running: false })]),
+      snap([svc('weaviate'), svc('local_models', { running: false }), svc('code_embed', { zombie: true, running: false })]),
       'down',
     );
     expect(groups.map((g) => g.label)).toEqual(['Services', 'Containers', 'Model gateway']);
     expect(groups[0].items.map((i) => i.id)).toEqual(['overview']);
     expect(groups[1].items.map((i) => [i.id, i.label, i.dot])).toEqual([
       ['svc-weaviate', 'Weaviate', 'ok'],
-      ['svc-ollama', 'Ollama', 'error'],
+      ['svc-local_models', 'Ollama', 'error'],
       ['svc-code_embed', 'Code embedding', 'warn'],
     ]);
     expect(groups[2].items.map((i) => i.id)).toEqual([

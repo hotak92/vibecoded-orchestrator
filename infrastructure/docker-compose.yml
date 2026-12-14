@@ -238,7 +238,7 @@ services:
   # write` regenerates it, a test fails when the two disagree). It replaces the
   # Ollama daemon this service ran until v0.2.110.
   #
-  # The service key (`ollama`), the container name (`vco_ollama`), the host
+  # The service key (`ollama`), the container name (`vco_local_models`), the host
   # port (11435) and the in-container port (11434) are KEPT on purpose: the
   # launcher's service_endpoints row, the watchdog, the code_embed container's
   # in-network URL, the hooks' container list and every user's stored settings

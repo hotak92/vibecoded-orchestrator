@@ -24,7 +24,7 @@ GIB = 1024 ** 3
 
 
 def _pinned(svc, _root, gpu_overlay=None):
-    return {"ollama": OLLAMA_NEW}.get(svc)
+    return {"local_models": OLLAMA_NEW}.get(svc)
 
 
 class Engine:
@@ -88,7 +88,7 @@ def test_gate_decision_table():
 def test_free_below_need_refuses_without_a_pull_and_records_both_numbers(tmp_path, drop):
     engine = Engine(str(tmp_path))
     report = Report()
-    services = ["ollama"]
+    services = ["local_models"]
     drop(services, engine, int(11.4 * GIB), report)
 
     assert services == [], "the service is not recreated: its container is kept"
@@ -104,26 +104,26 @@ def test_free_below_need_refuses_without_a_pull_and_records_both_numbers(tmp_pat
 def test_free_above_need_pulls(tmp_path, drop):
     engine = Engine(str(tmp_path))
     report = Report()
-    services = ["ollama"]
+    services = ["local_models"]
     drop(services, engine, 100 * GIB, report)
-    assert services == ["ollama"] and engine.pulled() and report.entries == []
+    assert services == ["local_models"] and engine.pulled() and report.entries == []
 
 
 def test_unknown_size_pulls_as_before(tmp_path, drop):
     engine = Engine(str(tmp_path), installed=False)  # no image of the repository
     report = Report()
-    services = ["ollama"]
+    services = ["local_models"]
     drop(services, engine, 1, report)  # even with ~no free space
-    assert services == ["ollama"] and engine.pulled() and report.entries == []
+    assert services == ["local_models"] and engine.pulled() and report.entries == []
 
 
 def test_unknown_storage_path_pulls_as_before(tmp_path, monkeypatch, drop):
     engine = Engine(str(tmp_path / "not-on-this-host"))
     monkeypatch.setattr(pp, "_desktop_vm_dirs", lambda _is_podman: [])
     report = Report()
-    services = ["ollama"]
+    services = ["local_models"]
     drop(services, engine, 1, report)
-    assert services == ["ollama"] and engine.pulled() and report.entries == []
+    assert services == ["local_models"] and engine.pulled() and report.entries == []
 
 
 def test_present_image_is_never_checked(tmp_path, drop):
@@ -135,9 +135,9 @@ def test_present_image_is_never_checked(tmp_path, drop):
             return super().__call__(argv, **kw)
 
     engine = Present(str(tmp_path))
-    services = ["ollama"]
+    services = ["local_models"]
     drop(services, engine, 1, Report())
-    assert services == ["ollama"]
+    assert services == ["local_models"]
     assert not [c for c in engine.calls if c[1] in ("info", "pull") or c[1:3] == ["image", "ls"]]
 
 

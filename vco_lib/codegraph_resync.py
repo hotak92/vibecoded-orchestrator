@@ -2722,7 +2722,7 @@ def _code_backend_down_service(
                 _present, missing = ollama_pull.verify_present(base, [model])
             except Exception:  # noqa: BLE001 — Ollama down / bad body
                 return (f"the local model server at {base} (serving {model})",
-                        container_used, "ollama")
+                        container_used, "local_models")
             if missing:
                 return (f"the local model server at {base} (model {model} not present)",
                         container_used, None)

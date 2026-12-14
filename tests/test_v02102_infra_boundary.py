@@ -398,7 +398,7 @@ def test_a_declared_local_port_is_never_probed():
         return None
 
     det.detect(runtime=None, containers=[], fetch=fetch, tcp_open=lambda *a: False,
-               services=("ollama",), unmanaged=(), declared_ports=(11435,))
+               services=("local_models",), unmanaged=(), declared_ports=(11435,))
     assert not any(":11435" in u for u in probed), probed
     assert any(":11434" in u for u in probed), "undeclared default ports are still probed"
 
@@ -407,7 +407,7 @@ def _storage_failure():
     from vco_lib import compose_recovery as cr
 
     return cr.ComposeFailure(cause=cr.NAME_CONFLICT_STORAGE_LEFTOVER, evidence="name in use", remedy="",
-                             healable=True, subject="vco_ollama")
+                             healable=True, subject="vco_local_models")
 
 
 def test_storage_heal_refuses_a_declared_container_and_an_unreadable_list():
@@ -420,7 +420,7 @@ def test_storage_heal_refuses_a_declared_container_and_an_unreadable_list():
         return subprocess.CompletedProcess(argv, 1, "", "unreachable in this test")
 
     res = cr.heal(_storage_failure(), runtime="podman", run=run, log=lambda m: None,
-                  unmanaged={"vco_ollama": f"declared unmanaged by project '{PEER}'"})
+                  unmanaged={"vco_local_models": f"declared unmanaged by project '{PEER}'"})
     assert not res.healed and PEER in res.reason and calls == []
     # Undeclared: the guard lets it through to the next (read-only) check.
     res = cr.heal(_storage_failure(), runtime="podman", run=run, log=lambda m: None, unmanaged={})
@@ -440,7 +440,7 @@ def test_storage_heal_refuses_when_the_declarations_cannot_be_read(tmp_path, mon
 def test_storage_heal_on_docker_is_not_applicable_either_way():
     from vco_lib import compose_recovery as cr
 
-    for unmanaged in ({}, {"vco_ollama": "declared"}):
+    for unmanaged in ({}, {"vco_local_models": "declared"}):
         res = cr.heal(_storage_failure(), runtime="docker", run=lambda *a, **k: pytest.fail("no call"),
                       log=lambda m: None, unmanaged=unmanaged)
         assert not res.healed

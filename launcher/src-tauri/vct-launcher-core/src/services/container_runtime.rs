@@ -227,7 +227,8 @@ pub async fn runtime_daemon_responsive(cmd: &str) -> bool {
 /// set built in `vco_lib.runtime_reconcile.vco_data_under`.
 pub const VCO_OUR_CONTAINER_NAMES: &[&str] = &[
     "vco_weaviate",
-    "vco_ollama",
+    "vco_local_models",
+    "vco_ollama", // Ollama-era alias: existing installs still hold VCO data here.
     "vco_code_embed",
     "vct_code_embed",
 ];
@@ -4083,7 +4084,7 @@ mod tests {
         crate::db::Db::open()
             .unwrap()
             .service_endpoint_seed_for_tests(&crate::db::service_endpoints::ServiceEndpointRow::new(
-                "ollama", mode, host, port,
+                "local_models", mode, host, port,
             ))
             .unwrap();
     }
@@ -6940,7 +6941,7 @@ mod tests {
         assert!(module_name_matches(&ids, "vct-rl"));
         assert!(module_name_matches(&ids, "vct-rl-proj"));
         assert!(!module_name_matches(&ids, "vct-rlx"));
-        assert!(!module_name_matches(&ids, "vco_ollama"));
+        assert!(!module_name_matches(&ids, "vco_local_models"));
     }
 
     /// Module containers carry the launcher label from creation.

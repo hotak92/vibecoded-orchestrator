@@ -981,7 +981,7 @@ pub(crate) fn structured_err(kind: &str, msg: impl AsRef<str>) -> String {
 /// string reaches `compose <verb> <name>`.
 fn validate_service_name(name: &str) -> Result<(), String> {
     match name {
-        "weaviate" | "ollama" | "code_embed" => Ok(()),
+        "weaviate" | "local_models" | "code_embed" => Ok(()),
         _ => Err(format!("unknown service '{}'; expected weaviate | ollama | code_embed", name)),
     }
 }
@@ -1495,7 +1495,7 @@ mod services_lifecycle_tests {
         w.container_name = Some("their_weaviate".into());
         let rows = vec![
             (CoreService::Weaviate, Some(w)),
-            (CoreService::LocalModels, Some(row("ollama", EndpointMode::AdoptedExternal, 11434))),
+            (CoreService::LocalModels, Some(row("local_models", EndpointMode::AdoptedExternal, 11434))),
             (CoreService::CodeEmbed, Some(row("code_embed", EndpointMode::VcoManaged, 11440))),
         ];
         let services = start_all_compose_services(&rows);
@@ -1509,9 +1509,9 @@ mod services_lifecycle_tests {
         assert_eq!(argv[at + 1], "code_embed");
         // A zombie recovery removes only after the guard, then the wrapper composes.
         let argv = vct_launcher_core::services::container_ownership::guarded_up_args(&start_request(
-            infra, "podman", &["ollama"], &["ollama"], false, true,
+            infra, "podman", &["local_models"], &["local_models"], false, true,
         ));
-        assert!(argv.windows(2).any(|w| w == ["--recreate", "ollama"]));
+        assert!(argv.windows(2).any(|w| w == ["--recreate", "local_models"]));
         assert!(argv.iter().any(|a| a == "--guard-only"));
     }
 
@@ -1519,13 +1519,13 @@ mod services_lifecycle_tests {
 
     #[test]
     fn wrapper_exit_6_is_the_guards_refusal_and_names_the_services() {
-        let out = "2026-10-01T00:00:00Z [launch-claude-mcp-stack] the data-identity guard refused: ollama code_embed (left exactly as it is; see UPDATE_DEFERRED.md)\n";
+        let out = "2026-10-01T00:00:00Z [launch-claude-mcp-stack] the data-identity guard refused: local_models code_embed (left exactly as it is; see UPDATE_DEFERRED.md)\n";
         match classify_wrapper_exit("start", Some(6), "exit status: 6", out, "") {
-            WrapperRun::GuardRefused { refused, .. } => assert_eq!(refused, vec!["ollama", "code_embed"]),
+            WrapperRun::GuardRefused { refused, .. } => assert_eq!(refused, vec!["local_models", "code_embed"]),
             other => panic!("exit 6 must be the refusal, got {other:?}"),
         }
-        let err = wrapper_refusal_error(&["ollama".into()], "x").unwrap_err();
-        assert!(err.contains("refused ollama") && err.contains("nothing was removed"), "{err}");
+        let err = wrapper_refusal_error(&["local_models".into()], "x").unwrap_err();
+        assert!(err.contains("refused local_models") && err.contains("nothing was removed"), "{err}");
     }
 
     #[test]
@@ -1557,11 +1557,11 @@ mod services_lifecycle_tests {
 
     #[test]
     fn the_label_verdict_line_names_the_by_name_rule_and_warns_unless_owned() {
-        let (warn, line) = label_verdict_line("stop (quit)", "vco_ollama", &Ownership::Owned);
+        let (warn, line) = label_verdict_line("stop (quit)", "vco_local_models", &Ownership::Owned);
         assert!(!warn);
         assert!(line.contains("by the row's name") && line.contains("labels not consulted"), "{line}");
         let foreign = Ownership::Foreign { why: "was created by compose project 'other', not by project 'infrastructure'".into() };
-        let (warn, line) = label_verdict_line("restart", "vco_ollama", &foreign);
+        let (warn, line) = label_verdict_line("restart", "vco_local_models", &foreign);
         assert!(warn, "a foreign-labelled by-name action must be a warning");
         assert!(line.contains("NOT VCO's") && line.contains("'other'"), "{line}");
         let (warn, line) = label_verdict_line("stop", "x", &Ownership::Unknown { why: "daemon down".into() });
@@ -1573,15 +1573,15 @@ mod services_lifecycle_tests {
     /// `other` is foreign; the same container under `infrastructure` is owned.
     #[tokio::test]
     async fn log_label_verdict_reads_the_containers_own_labels() {
-        let mut r = row("ollama", EndpointMode::VcoManaged, 11435);
+        let mut r = row("local_models", EndpointMode::VcoManaged, 11435);
         r.compose_project = Some("infrastructure".into());
         let fake = FakeRunner::new("podman");
         fake.on("inspect", ok(&inspect_line("running", r#"{"com.docker.compose.project":"other"}"#)));
-        let own = log_label_verdict(&fake, Some(&r), "stop", "vco_ollama").await;
+        let own = log_label_verdict(&fake, Some(&r), "stop", "vco_local_models").await;
         assert!(matches!(own, Ownership::Foreign { .. }), "{own:?}");
         let fake = FakeRunner::new("podman");
         fake.on("inspect", ok(&inspect_line("running", r#"{"com.docker.compose.project":"infrastructure"}"#)));
-        let own = log_label_verdict(&fake, Some(&r), "stop", "vco_ollama").await;
+        let own = log_label_verdict(&fake, Some(&r), "stop", "vco_local_models").await;
         assert_eq!(own, Ownership::Owned);
     }
 
@@ -1607,12 +1607,12 @@ mod services_lifecycle_tests {
         r.on("stop", ok(""));
         let targets = vec![
             ("weaviate", "vco_weaviate".to_string()),
-            ("ollama", "vco_ollama".to_string()),
+            ("local_models", "vco_local_models".to_string()),
             ("code_embed", "vco_code_embed".to_string()),
         ];
         let failures = stop_all_verified(&r, &targets).await;
         use vct_launcher_core::services::watchdog_pause::is_service_paused;
-        assert!(["weaviate", "ollama", "code_embed"].iter().all(|s| is_service_paused(s)), "every marker written");
+        assert!(["weaviate", "local_models", "code_embed"].iter().all(|s| is_service_paused(s)), "every marker written");
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert!(failures[0].starts_with("vco_weaviate"), "{failures:?}");
         let stops: Vec<Vec<String>> = r.calls.borrow().iter().filter(|c| c[0] == "stop").cloned().collect();
@@ -1628,14 +1628,14 @@ mod services_lifecycle_tests {
         let r = FakeRunner::new("podman");
         r.on("inspect", ok(&inspect_line("running", "null")));
         r.on("stop", ok(""));
-        assert!(stop_verified(&r, "vco_ollama").await.unwrap_err().contains("still"));
+        assert!(stop_verified(&r, "vco_local_models").await.unwrap_err().contains("still"));
         let r = FakeRunner::new("docker");
         r.on("inspect", fail("Cannot connect to the Docker daemon"));
-        assert!(stop_verified(&r, "vco_ollama").await.unwrap_err().contains("unreadable"));
+        assert!(stop_verified(&r, "vco_local_models").await.unwrap_err().contains("unreadable"));
         assert!(!r.verbs().iter().any(|v| v == "stop"));
         let r = FakeRunner::new("docker");
-        r.on("inspect", fail("Error: No such container: vco_ollama"));
-        assert!(stop_verified(&r, "vco_ollama").await.is_ok(), "nothing to stop");
+        r.on("inspect", fail("Error: No such container: vco_local_models"));
+        assert!(stop_verified(&r, "vco_local_models").await.is_ok(), "nothing to stop");
         let r = FakeRunner::new("docker");
         r.on("inspect", fail("boom"));
         assert_eq!(container_presence(&r, "x").await, Presence::Unknown("inspect x failed: boom".into()));
@@ -1660,7 +1660,7 @@ mod services_lifecycle_tests {
             lifecycle_route(CoreService::CodeEmbed, Some(&row("code_embed", EndpointMode::VcoManaged, 11440))),
             LifecycleRoute::Compose { service: "code_embed" }
         );
-        assert_eq!(lifecycle_route(CoreService::LocalModels, None), LifecycleRoute::Compose { service: "ollama" });
+        assert_eq!(lifecycle_route(CoreService::LocalModels, None), LifecycleRoute::Compose { service: "local_models" });
         let mut w = row("weaviate", EndpointMode::AdoptedContainer, 8081);
         w.container_name = Some("their_weaviate".into());
         assert_eq!(
@@ -1668,7 +1668,7 @@ mod services_lifecycle_tests {
             LifecycleRoute::Container { name: "their_weaviate".into() }
         );
         assert!(matches!(
-            lifecycle_route(CoreService::LocalModels, Some(&row("ollama", EndpointMode::AdoptedExternal, 11434))),
+            lifecycle_route(CoreService::LocalModels, Some(&row("local_models", EndpointMode::AdoptedExternal, 11434))),
             LifecycleRoute::NoLifecycle { .. }
         ));
         let mut disabled = row("code_embed", EndpointMode::VcoManaged, 11440);
@@ -1687,7 +1687,7 @@ mod services_lifecycle_tests {
     fn zombie_recovery_never_recreates_a_service_without_a_row() {
         assert_eq!(
             zombie_route(CoreService::LocalModels, None),
-            LifecycleRoute::Container { name: "vco_ollama".into() }
+            LifecycleRoute::Container { name: "vco_local_models".into() }
         );
         assert_eq!(
             zombie_route(CoreService::Weaviate, Some(&row("weaviate", EndpointMode::VcoManaged, 8081))),
@@ -1703,7 +1703,7 @@ mod services_lifecycle_tests {
         parked.enabled = false;
         assert!(matches!(zombie_route(CoreService::Weaviate, Some(&parked)), LifecycleRoute::NoLifecycle { .. }));
         assert!(matches!(
-            zombie_route(CoreService::LocalModels, Some(&row("ollama", EndpointMode::AdoptedExternal, 11434))),
+            zombie_route(CoreService::LocalModels, Some(&row("local_models", EndpointMode::AdoptedExternal, 11434))),
             LifecycleRoute::NoLifecycle { .. }
         ));
     }
@@ -1718,17 +1718,17 @@ mod services_lifecycle_tests {
         w.enabled = false;
         let rows = vec![
             (CoreService::Weaviate, Some(w.clone())),
-            (CoreService::LocalModels, Some(row("ollama", EndpointMode::VcoManaged, 11435))),
+            (CoreService::LocalModels, Some(row("local_models", EndpointMode::VcoManaged, 11435))),
             (CoreService::CodeEmbed, Some(row("code_embed", EndpointMode::VcoManaged, 11440))),
         ];
-        assert_eq!(start_all_compose_services(&rows), vec!["ollama", "code_embed"]);
+        assert_eq!(start_all_compose_services(&rows), vec!["local_models", "code_embed"]);
         assert!(matches!(lifecycle_route(CoreService::Weaviate, Some(&w)), LifecycleRoute::NoLifecycle { .. }));
         assert_eq!(pending_choices(&rows), vec!["weaviate"]);
     }
 
     #[test]
     fn validate_service_name_accepts_canonical_and_rejects_the_rest() {
-        for ok in ["weaviate", "ollama", "code_embed"] {
+        for ok in ["weaviate", "local_models", "code_embed"] {
             assert!(validate_service_name(ok).is_ok());
         }
         for bad in ["postgres", "", "weaviate; rm -rf /", "../etc/passwd"] {
@@ -1759,7 +1759,7 @@ mod services_lifecycle_tests {
         let _g = vct_launcher_core::test_env::state_dir_guard();
         let db = crate::db::Db::open().unwrap();
         db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
-            "ollama",
+            "local_models",
             EndpointMode::AdoptedExternal,
             "gpu.lan",
             11434,
@@ -1767,7 +1767,7 @@ mod services_lifecycle_tests {
         .unwrap();
         let states: Vec<ServiceRuntimeState> =
             machine_rows_from_disk().into_iter().map(|(s, r)| service_state(s, r)).collect();
-        let ollama = states.iter().find(|s| s.name == "ollama").unwrap();
+        let ollama = states.iter().find(|s| s.name == "local_models").unwrap();
         assert_eq!(ollama.url, "http://gpu.lan:11434/v1/models");
         assert!(ollama.externally_managed);
         // No row on this harness state dir → the sentinel, never 8081.
@@ -1816,12 +1816,12 @@ mod services_lifecycle_tests {
             ),
             (
                 EndpointAction::Adopt {
-                    service: "ollama".into(),
+                    service: "local_models".into(),
                     container: None,
                     url: Some("http://localhost:11434".into()),
                     accept_empty_kg: false,
                 },
-                vec!["adopt", "--service", "ollama", "--url", "http://localhost:11434"],
+                vec!["adopt", "--service", "local_models", "--url", "http://localhost:11434"],
             ),
             (
                 EndpointAction::Adopt {
@@ -1837,8 +1837,8 @@ mod services_lifecycle_tests {
                 vec!["use-vco-copy", "--service", "weaviate", "--port", "18081", "--accept-empty-kg"],
             ),
             (
-                EndpointAction::HandToVco { service: "ollama".into() },
-                vec!["hand-to-vco", "--service", "ollama"],
+                EndpointAction::HandToVco { service: "local_models".into() },
+                vec!["hand-to-vco", "--service", "local_models"],
             ),
             (
                 EndpointAction::Move { service: "code_embed".into(), port: 11441, grpc_port: None },
@@ -1849,12 +1849,12 @@ mod services_lifecycle_tests {
                 vec!["move", "--service", "weaviate", "--port", "8091", "--grpc-port", "50062"],
             ),
             (
-                EndpointAction::Move { service: "ollama".into(), port: 65535, grpc_port: None },
-                vec!["move", "--service", "ollama", "--port", "65535"],
+                EndpointAction::Move { service: "local_models".into(), port: 65535, grpc_port: None },
+                vec!["move", "--service", "local_models", "--port", "65535"],
             ),
             (
-                EndpointAction::Move { service: "ollama".into(), port: MIN_SERVICE_PORT, grpc_port: None },
-                vec!["move", "--service", "ollama", "--port", "1024"],
+                EndpointAction::Move { service: "local_models".into(), port: MIN_SERVICE_PORT, grpc_port: None },
+                vec!["move", "--service", "local_models", "--port", "1024"],
             ),
         ]
     }
@@ -1899,20 +1899,20 @@ mod services_lifecycle_tests {
             },
             EndpointAction::Adopt { service: "weaviate".into(), container: Some("$(id)".into()), url: None, accept_empty_kg: false },
             EndpointAction::Adopt {
-                service: "ollama".into(),
+                service: "local_models".into(),
                 container: None,
                 url: Some("file:///etc/passwd".into()),
                 accept_empty_kg: false,
             },
-            EndpointAction::Adopt { service: "ollama".into(), container: None, url: Some("http://a b".into()), accept_empty_kg: false },
+            EndpointAction::Adopt { service: "local_models".into(), container: None, url: Some("http://a b".into()), accept_empty_kg: false },
             EndpointAction::UseVcoCopy { service: "weaviate".into(), port: Some(80), accept_empty_kg: false },
             EndpointAction::UseVcoCopy { service: "postgres".into(), port: None, accept_empty_kg: false },
             EndpointAction::HandToVco { service: "code_embed".into() },
             EndpointAction::Move { service: "postgres".into(), port: 9000, grpc_port: None },
             EndpointAction::Move { service: "weaviate; id".into(), port: 9000, grpc_port: None },
-            EndpointAction::Move { service: "ollama".into(), port: 80, grpc_port: None },
-            EndpointAction::Move { service: "ollama".into(), port: 1023, grpc_port: None },
-            EndpointAction::Move { service: "ollama".into(), port: 12000, grpc_port: Some(12001) },
+            EndpointAction::Move { service: "local_models".into(), port: 80, grpc_port: None },
+            EndpointAction::Move { service: "local_models".into(), port: 1023, grpc_port: None },
+            EndpointAction::Move { service: "local_models".into(), port: 12000, grpc_port: Some(12001) },
             EndpointAction::Move { service: "weaviate".into(), port: 8091, grpc_port: Some(80) },
             EndpointAction::Move { service: "weaviate".into(), port: 8091, grpc_port: Some(8091) },
         ];
@@ -1935,10 +1935,10 @@ mod services_lifecycle_tests {
         .unwrap();
         assert_eq!(m, EndpointAction::Move { service: "weaviate".into(), port: 8091, grpc_port: Some(50062) });
         let m: EndpointAction = serde_json::from_value(
-            serde_json::json!({"action": "move", "service": "ollama", "port": 12000, "grpc_port": null}),
+            serde_json::json!({"action": "move", "service": "local_models", "port": 12000, "grpc_port": null}),
         )
         .unwrap();
-        assert_eq!(m, EndpointAction::Move { service: "ollama".into(), port: 12000, grpc_port: None });
+        assert_eq!(m, EndpointAction::Move { service: "local_models".into(), port: 12000, grpc_port: None });
     }
 
     // ---- boot ----------------------------------------------------------
@@ -1956,7 +1956,7 @@ mod services_lifecycle_tests {
         let mut pending_w = row("weaviate", EndpointMode::VcoManaged, 8081);
         pending_w.enabled = false;
         assert_eq!(
-            pending_choices(&rows(Some(pending_w), Some(row("ollama", EndpointMode::AdoptedExternal, 11434)), Some(code_embed.clone()))),
+            pending_choices(&rows(Some(pending_w), Some(row("local_models", EndpointMode::AdoptedExternal, 11434)), Some(code_embed.clone()))),
             vec!["weaviate"]
         );
         let mut ours = row("weaviate", EndpointMode::AdoptedContainer, 8081);
@@ -1965,20 +1965,20 @@ mod services_lifecycle_tests {
         cpu.enabled = false;
         assert!(pending_choices(&rows(
             Some(ours.clone()),
-            Some(row("ollama", EndpointMode::AdoptedExternal, 11434)),
+            Some(row("local_models", EndpointMode::AdoptedExternal, 11434)),
             Some(cpu)
         ))
         .is_empty());
-        assert_eq!(pending_choices(&rows(Some(ours), None, Some(code_embed))), vec!["ollama"]);
+        assert_eq!(pending_choices(&rows(Some(ours), None, Some(code_embed))), vec!["local_models"]);
     }
 
     #[test]
     fn the_choice_event_carries_pending_rows_and_detection() {
-        let rows = vec![(CoreService::Weaviate, None), (CoreService::LocalModels, Some(row("ollama", EndpointMode::AdoptedExternal, 11434)))];
+        let rows = vec![(CoreService::Weaviate, None), (CoreService::LocalModels, Some(row("local_models", EndpointMode::AdoptedExternal, 11434)))];
         let p = choice_event_payload(&["weaviate"], &rows, serde_json::json!({"schema": 1, "candidates": {}}));
         assert_eq!(p["pending"], serde_json::json!(["weaviate"]));
         assert!(p["rows"]["weaviate"].is_null());
-        assert_eq!(p["rows"]["ollama"]["mode"], "adopted_external");
+        assert_eq!(p["rows"]["local_models"]["mode"], "adopted_external");
         assert_eq!(p["detection"]["schema"], 1);
     }
 
@@ -2005,16 +2005,16 @@ mod services_lifecycle_tests {
     fn pause_marker_not_produced_for_an_adopted_service() {
         let _g = vct_launcher_core::test_env::state_dir_guard();
         let db = crate::db::Db::open().unwrap();
-        db.service_endpoint_seed_for_tests(&row("ollama", EndpointMode::AdoptedExternal, 11434)).unwrap();
-        set_pause_marker_for_service("ollama", true);
-        assert!(!is_service_paused("ollama"));
+        db.service_endpoint_seed_for_tests(&row("local_models", EndpointMode::AdoptedExternal, 11434)).unwrap();
+        set_pause_marker_for_service("local_models", true);
+        assert!(!is_service_paused("local_models"));
     }
 
     #[test]
     #[serial_test::serial]
     fn pause_markers_round_trip() {
         let _g = vct_launcher_core::test_env::state_dir_guard();
-        let all = ["weaviate", "ollama", "code_embed"];
+        let all = ["weaviate", "local_models", "code_embed"];
         set_pause_markers(&all, true);
         assert!(all.iter().all(|s| is_service_paused(s)));
         set_pause_markers(&all, false);

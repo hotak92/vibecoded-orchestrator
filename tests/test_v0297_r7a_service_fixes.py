@@ -146,7 +146,7 @@ def test_the_detector_probe_does_not_follow_a_redirect(redirector):
     got = det.default_fetch(f"{redirector}/api/tags", 3.0)
     assert got is not None and got.status == 302
     assert _Redirector.landed == 0
-    probe = det.probe_endpoint("ollama", redirector, fetch=det.default_fetch)
+    probe = det.probe_endpoint("local_models", redirector, fetch=det.default_fetch)
     assert not probe.is_service and not probe.vco_markers  # "answers, but not as the service"
 
 
@@ -255,8 +255,8 @@ def test_hand_to_vco_passes_the_rows_container_to_the_adoption(tmp_path, monkeyp
 
 @pytest.mark.parametrize("rows,containers,why", [
     ([], [], "no row"),
-    ([se.EndpointRow("ollama", "adopted_external", 11434, "user_cli")], [], "by URL"),
-    ([se.EndpointRow("ollama", "adopted_container", 11435, "user_cli", container_name="vco_ollama")],
+    ([se.EndpointRow("local_models", "adopted_external", 11434, "user_cli")], [], "by URL"),
+    ([se.EndpointRow("local_models", "adopted_container", 11435, "user_cli", container_name="vco_local_models")],
      [], "does not exist"),
 ])
 def test_hand_to_vco_refuses_without_a_container_to_hand_over(tmp_path, rows, containers, why):
@@ -264,7 +264,7 @@ def test_hand_to_vco_refuses_without_a_container_to_hand_over(tmp_path, rows, co
     if rows:
         se.write_rows(rows, db_path=db)
     spy = _AdoptSpy()
-    rc, lines = _hand(tmp_path, db, _Formatted(containers), spy, service="ollama")
+    rc, lines = _hand(tmp_path, db, _Formatted(containers), spy, service="local_models")
     assert rc == 1 and spy.calls == [] and why in lines[-1], lines
 
 
@@ -344,17 +344,17 @@ def test_vcos_own_weaviate_holding_the_data_on_its_port_is_kept(tmp_path):
     assert "service_adoption_confirmation_required" not in _cids(result)
 
 
-_MANAGED_O = se.EndpointRow("ollama", "vco_managed", 11435, "install_probe", container_name="vco_ollama")
-_VCO_O_STOPPED = {"name": "vco_ollama", "image": "ollama/ollama:0.20.2", "state": "exited",
-                  "project": "infrastructure", "service_label": "ollama", "ports": {"11434": 11435}}
-_NATIVE_O = {"localhost:11435": {"service": "ollama", "models": ["llama3:8b"]}}
+_MANAGED_O = se.EndpointRow("local_models", "vco_managed", 11435, "install_probe", container_name="vco_local_models")
+_VCO_O_STOPPED = {"name": "vco_local_models", "image": "ollama/ollama:0.20.2", "state": "exited",
+                  "project": "infrastructure", "service_label": "local_models", "ports": {"11434": 11435}}
+_NATIVE_O = {"localhost:11435": {"service": "local_models", "models": ["llama3:8b"]}}
 
 
 def test_a_foreign_ollama_on_the_port_of_vcos_stopped_one_is_reported_not_adopted(tmp_path):
     db = _seed(tmp_path, [_MANAGED_O])
     result, *_ = run_case(tmp_path, _existing_case(phase="session"), db=db,
                           machine=FakeMachine([_VCO_O_STOPPED], _NATIVE_O))
-    row = se.load_rows(db)["ollama"]
+    row = se.load_rows(db)["local_models"]
     assert (row.mode, row.port, row.verified_at) == ("vco_managed", 11435, None)
     assert "service_endpoint_unreachable" in _cids(result)
 
@@ -363,15 +363,15 @@ def test_with_vcos_ollama_gone_the_one_on_its_port_is_adopted_with_a_record(tmp_
     db = _seed(tmp_path, [_MANAGED_O])
     machine = FakeMachine([dict(_VCO_O_STOPPED, name="unrelated", service_label="x",
                                 image="busybox", ports={})], _NATIVE_O)
-    # vco_ollama does not exist; the answer on 11435 has no container: with
+    # vco_local_models does not exist; the answer on 11435 has no container: with
     # the row's own container not known stopped, nothing is concluded …
     result, *_ = run_case(tmp_path, _existing_case(), db=db, machine=machine)
-    assert se.load_rows(db)["ollama"].mode == "vco_managed"
+    assert se.load_rows(db)["local_models"].mode == "vco_managed"
     # … but a third-party CONTAINER publishing 11435 is positive evidence.
     machine = FakeMachine([{"name": "their_ollama", "image": "ollama/ollama:latest", "state": "running",
                             "project": "theirs", "ports": {"11434": 11435}}], _NATIVE_O)
     result, *_ = run_case(tmp_path, _existing_case(), db=db, machine=machine)
-    row = se.load_rows(db)["ollama"]
+    row = se.load_rows(db)["local_models"]
     assert (row.mode, row.container_name, row.port) == ("adopted_container", "their_ollama", 11435)
     assert "service_adopted_without_prompt" in _cids(result)
 

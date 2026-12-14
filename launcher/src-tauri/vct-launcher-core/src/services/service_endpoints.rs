@@ -324,7 +324,7 @@ pub fn machine_weaviate_url(db: &Db) -> String {
     machine_url(db, CoreService::Weaviate)
 }
 
-/// This machine's Ollama URL.
+/// This machine's local-model service URL.
 pub fn machine_local_models_url(db: &Db) -> String {
     machine_url(db, CoreService::LocalModels)
 }
@@ -1237,7 +1237,7 @@ mod tests {
             r
         };
         assert!(hand_to_vco_offered(CoreService::Weaviate, Some(&adopted("weaviate", "vco_weaviate"))));
-        assert!(hand_to_vco_offered(CoreService::LocalModels, Some(&adopted("local_models", "vco_ollama"))));
+        assert!(hand_to_vco_offered(CoreService::LocalModels, Some(&adopted("local_models", "vco_local_models"))));
         assert!(!hand_to_vco_offered(CoreService::Weaviate, Some(&adopted("weaviate", "their_weaviate"))));
         assert!(!hand_to_vco_offered(CoreService::CodeEmbed, Some(&adopted("code_embed", "vco_code_embed"))));
         let mut ours = ServiceEndpointRow::new("weaviate", EndpointMode::VcoManaged, "localhost", 8081);

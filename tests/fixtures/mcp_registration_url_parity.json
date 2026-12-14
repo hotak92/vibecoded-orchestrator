@@ -12,7 +12,7 @@
   "cases": [
     {
       "name": "no rows: the compiled defaults on localhost",
-      "rows": {"weaviate": null, "ollama": null, "code_embed": null},
+      "rows": {"weaviate": null, "local_models": null, "code_embed": null},
       "expect_weaviate_kg_env": {
         "WEAVIATE_URL": "http://localhost:8081",
         "OLLAMA_URL": "http://localhost:11435",
@@ -24,7 +24,7 @@
       "name": "VCO-managed on moved ports via 127.0.0.1",
       "rows": {
         "weaviate": {"mode": "vco_managed", "host": "127.0.0.1", "port": 18081, "grpc_port": 50061},
-        "ollama": {"mode": "vco_managed", "host": "127.0.0.1", "port": 21435},
+        "local_models": {"mode": "vco_managed", "host": "127.0.0.1", "port": 21435},
         "code_embed": {"mode": "vco_managed", "host": "127.0.0.1", "port": 21440}
       },
       "expect_weaviate_kg_env": {
@@ -38,7 +38,7 @@
       "name": "adopted remote Ollama keeps its host; https Weaviate on its default port drops the port",
       "rows": {
         "weaviate": {"mode": "adopted_external", "scheme": "https", "host": "weaviate.example.com", "port": 443, "grpc_port": 443},
-        "ollama": {"mode": "adopted_external", "host": "gpu.lan", "port": 11434},
+        "local_models": {"mode": "adopted_external", "host": "gpu.lan", "port": 11434},
         "code_embed": null
       },
       "expect_weaviate_kg_env": {
@@ -52,7 +52,7 @@
       "name": "IPv6 loopback Weaviate and an http code-embed on port 80",
       "rows": {
         "weaviate": {"mode": "adopted_external", "host": "[::1]", "port": 8090, "grpc_port": 50051},
-        "ollama": {"mode": "adopted_container", "port": 11435, "container_name": "vco_ollama"},
+        "local_models": {"mode": "adopted_container", "port": 11435, "container_name": "vco_ollama"},
         "code_embed": {"mode": "adopted_external", "host": "embed.lan", "port": 80}
       },
       "expect_weaviate_kg_env": {

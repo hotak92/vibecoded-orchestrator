@@ -93,7 +93,7 @@ def test_weaviate_and_ollama_services_still_present():
     """The compose simplification dropped SearXNG only; core services stay."""
     data = _load_compose()
     services = data.get("services") or {}
-    for required_service in ("weaviate", "ollama"):
+    for required_service in ("weaviate", "local_models"):
         assert required_service in services, (
             f"core service '{required_service}' missing — only SearXNG "
             f"was supposed to be removed. services={sorted(services.keys())}"

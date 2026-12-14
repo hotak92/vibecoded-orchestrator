@@ -8,7 +8,7 @@ WORKS on podman 4.9 too (verified live) — and the ``{{json .Id}}`` form
 ``service_adoption._plan_all`` used, which podman 4.9 refuses with exit
 125 (``can't evaluate field Id in type interface {}``) while Docker
 accepts it. That one form was the whole pre-fix bug (field 2026-10-23:
-``hand-to-vco --service ollama`` refused a running ``vco_ollama``). The
+``hand-to-vco --service ollama`` refused a running ``vco_local_models``). The
 fix inspects WITHOUT a template everywhere — the JSON array both runtimes
 print carries the id under the same ``"Id"`` key — so no template-field
 spelling can differ between the engines again.
@@ -39,7 +39,7 @@ def _cp(argv, rc=0, out="", err=""):
     # docker's container-inspect JSON and podman's are the SAME shape for
     # this question: an array whose object carries "Id". (Only the
     # Go-template FIELD spelling differed, never the JSON key.)
-    json.dumps([{"Id": CID, "Name": "/vco_ollama"}]),
+    json.dumps([{"Id": CID, "Name": "/vco_local_models"}]),
 ])
 def test_template_free_inspect_returns_the_id(payload):
     seen = {}
@@ -48,19 +48,19 @@ def test_template_free_inspect_returns_the_id(payload):
         seen["argv"] = list(argv)
         return _cp(argv, 0, payload)
 
-    assert c.container_id("vco_ollama", "podman", run=run) == CID
+    assert c.container_id("vco_local_models", "podman", run=run) == CID
     # NO Go template anywhere in the probe — no template-field spelling
     # can differ between the engines again.
     assert seen["argv"] == ["podman", "inspect", "--type", "container",
-                            "vco_ollama"]
+                            "vco_local_models"]
 
 
 def test_a_missing_container_is_none_and_positively_not_found():
     def run(argv, **kw):
-        return _cp(argv, 125, "", "Error: no such container vco_ollama")
+        return _cp(argv, 125, "", "Error: no such container vco_local_models")
 
-    assert c.container_id("vco_ollama", "podman", run=run) is None
-    _entry, verdict, _detail = c.inspect_container_entry("vco_ollama", "podman", run=run)
+    assert c.container_id("vco_local_models", "podman", run=run) is None
+    _entry, verdict, _detail = c.inspect_container_entry("vco_local_models", "podman", run=run)
     assert verdict == "not_found"
 
 
@@ -71,8 +71,8 @@ def test_a_probe_error_is_none_and_stays_error_never_not_found():
     def run(argv, **kw):
         return _cp(argv, 1, "", "Error: cannot connect to the podman socket")
 
-    assert c.container_id("vco_ollama", "podman", run=run) is None
-    _entry, verdict, detail = c.inspect_container_entry("vco_ollama", "podman", run=run)
+    assert c.container_id("vco_local_models", "podman", run=run) is None
+    _entry, verdict, detail = c.inspect_container_entry("vco_local_models", "podman", run=run)
     assert verdict == "error"
     # v0.2.105 review LOW: the diagnostic tail (daemon down, permission
     # denied) rides along, so UNKNOWN surfaces need not say just "error".
@@ -86,7 +86,7 @@ def test_exit_zero_with_an_empty_payload_reads_as_not_found():
     def run(argv, **kw):
         return _cp(argv, 0, "", "")
 
-    _entry, verdict, _detail = c.inspect_container_entry("vco_ollama", "podman", run=run)
+    _entry, verdict, _detail = c.inspect_container_entry("vco_local_models", "podman", run=run)
     assert verdict == "not_found"
 
 
@@ -94,7 +94,7 @@ def test_unparseable_payload_is_an_error():
     def run(argv, **kw):
         return _cp(argv, 0, "not json", "")
 
-    _entry, verdict, _detail = c.inspect_container_entry("vco_ollama", "podman", run=run)
+    _entry, verdict, _detail = c.inspect_container_entry("vco_local_models", "podman", run=run)
     assert verdict == "error"
 
 
@@ -104,13 +104,13 @@ def test_unparseable_payload_is_an_error():
 def test_cli_prints_the_id_and_exits_zero(monkeypatch):
     monkeypatch.setattr(
         c, "container_id",
-        lambda name, runtime, *, run=None: CID if name == "vco_ollama" else None)
+        lambda name, runtime, *, run=None: CID if name == "vco_local_models" else None)
     import io
     import contextlib
 
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        assert c.main(["container-id", "vco_ollama", "--runtime", "podman"]) == 0
+        assert c.main(["container-id", "vco_local_models", "--runtime", "podman"]) == 0
     assert out.getvalue().strip() == CID
 
 
@@ -164,19 +164,19 @@ def test_the_product_lookup_resolves_the_id_on_the_podman_49_shape():
     template-free — so it resolves the id where the old json form died."""
     m = _Podman49()
     # THE ACT, through product code:
-    assert c.container_id("vco_ollama", "podman", run=m.run) == CID
+    assert c.container_id("vco_local_models", "podman", run=m.run) == CID
     _entry, verdict, _detail = c.inspect_container_entry(
-        "vco_ollama", "podman", run=m.run)
+        "vco_local_models", "podman", run=m.run)
     assert verdict == "exists"
     # Anti-vacuity: the machine really does refuse the pre-fix template
     # form, so the product's survival above is a property of its
     # template-free probe, not of a fake that answers everything.
     jsoned = m.run(["podman", "inspect", "--type", "container",
-                    "--format", "{{json .Id}}", "vco_ollama"])
+                    "--format", "{{json .Id}}", "vco_local_models"])
     assert jsoned.returncode == 125
     assert "can't evaluate field Id" in jsoned.stderr
     plain = m.run(["podman", "inspect", "--type", "container",
-                   "--format", "{{.Id}}", "vco_ollama"])
+                   "--format", "{{.Id}}", "vco_local_models"])
     assert plain.returncode == 0 and plain.stdout.strip() == CID
 
 
@@ -205,19 +205,19 @@ def test_hand_to_vco_container_ref_lookup_survives_podman(tmp_path,
 
 def test_live_podman_returns_the_running_vco_ollama_id():
     """Read-only live probe against this machine's runtime: the helper must
-    resolve the RUNNING ``vco_ollama`` container's id — the same question
+    resolve the RUNNING ``vco_local_models`` container's id — the same question
     the one podman-broken template form (``{{json .Id}}``, service_adoption)
     used to answer with exit 125."""
     if shutil.which("podman") is None:
         pytest.skip("no podman on this machine")
     live = subprocess.run(
-        ["podman", "inspect", "--type", "container", "vco_ollama"],
+        ["podman", "inspect", "--type", "container", "vco_local_models"],
         capture_output=True, text=True, timeout=15)
     if live.returncode != 0:
-        pytest.skip(f"no vco_ollama container here: "
+        pytest.skip(f"no vco_local_models container here: "
                     f"{(live.stderr or '').strip()[:120]}")
-    cid = c.container_id("vco_ollama", "podman")
-    assert cid is not None, "the running vco_ollama resolved to no id"
+    cid = c.container_id("vco_local_models", "podman")
+    assert cid is not None, "the running vco_local_models resolved to no id"
     assert len(cid) == 64 and all(ch in "0123456789abcdef" for ch in cid)
 
 

@@ -1018,8 +1018,8 @@ def runtime_command_hint(
     env: Optional[Mapping[str, str]] = None, which: Optional[WhichFn] = None,
     install_root: object = _DEFAULT_ROOT,
 ) -> str:
-    """``"<runtime> <args>"`` — e.g. ``runtime_command_hint("start vco_ollama")``
-    → ``"docker start vco_ollama"`` on a docker machine. *runtime* overrides
+    """``"<runtime> <args>"`` — e.g. ``runtime_command_hint("start vco_local_models")``
+    → ``"docker start vco_local_models"`` on a docker machine. *runtime* overrides
     the detection (a caller that already resolved it)."""
     rt = runtime or hint_runtime(env=env, which=which, install_root=install_root)
     return f"{rt} {args}"

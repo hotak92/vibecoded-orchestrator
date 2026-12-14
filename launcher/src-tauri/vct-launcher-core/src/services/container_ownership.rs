@@ -892,7 +892,7 @@ mod tests {
 
     #[test]
     fn unreadable_or_absent_containers_are_never_owned() {
-        let row = ServiceEndpointRow::new("ollama", EndpointMode::VcoManaged, "localhost", 1);
+        let row = ServiceEndpointRow::new("local_models", EndpointMode::VcoManaged, "localhost", 1);
         for state in [ContainerState::Unknown("daemon down".into()), ContainerState::Missing, ContainerState::StorageOnly] {
             let own = ownership(Some(&row), &Identity::bare(state.clone()), Some("infrastructure"));
             assert_eq!(own.as_str(), "unknown", "{state:?}");
@@ -913,8 +913,8 @@ mod tests {
 
     #[test]
     fn missing_is_only_the_runtimes_exact_phrasing() {
-        assert!(inspect_says_missing("Error: no such container vco_ollama"));
-        assert!(inspect_says_missing("Error response from daemon: No such object: vco_ollama"));
+        assert!(inspect_says_missing("Error: no such container vco_local_models"));
+        assert!(inspect_says_missing("Error response from daemon: No such object: vco_local_models"));
         assert!(!inspect_says_missing("crun: executable file `x` not found in $PATH"));
         assert!(!inspect_says_missing("Error: image not found"));
         assert!(!inspect_says_missing("Cannot connect to the Docker daemon"));
@@ -925,7 +925,7 @@ mod tests {
         let labels = r#"{"com.docker.compose.project":"infrastructure","io.podman.compose.project":"infrastructure"}"#;
         let r = FakeRunner::new("podman");
         r.on("inspect", ok(&inspect_line("paused", labels)));
-        let id = read_identity(&r, "vco_ollama").await;
+        let id = read_identity(&r, "vco_local_models").await;
         assert_eq!(id.state, ContainerState::Paused);
         assert_eq!(id.project.as_deref(), Some("infrastructure"));
         assert_eq!(id.provider, Provider::Podman);
@@ -950,17 +950,17 @@ mod tests {
 
         // docker: missing is final (no --external call).
         let r = FakeRunner::new("docker");
-        r.on("inspect", fail("Error: No such container: vco_ollama"));
-        assert_eq!(read_identity(&r, "vco_ollama").await.state, ContainerState::Missing);
+        r.on("inspect", fail("Error: No such container: vco_local_models"));
+        assert_eq!(read_identity(&r, "vco_local_models").await.state, ContainerState::Missing);
         assert_eq!(r.verbs(), vec!["inspect"]);
 
         // Any other failure → Unknown.
         let r = FakeRunner::new("docker");
         r.on("inspect", fail("permission denied while trying to connect to the Docker daemon socket"));
-        assert!(matches!(read_identity(&r, "vco_ollama").await.state, ContainerState::Unknown(_)));
+        assert!(matches!(read_identity(&r, "vco_local_models").await.state, ContainerState::Unknown(_)));
         let r = FakeRunner::new("docker");
         r.on("inspect", Err("timed out".into()));
-        assert!(matches!(read_identity(&r, "vco_ollama").await.state, ContainerState::Unknown(_)));
+        assert!(matches!(read_identity(&r, "vco_local_models").await.state, ContainerState::Unknown(_)));
     }
 
     #[tokio::test]
@@ -1035,7 +1035,7 @@ mod tests {
         assert_eq!(reply.refused, vec!["code_embed"]);
         assert!(reply.cleared.is_empty());
         assert!(reply.output.contains("recreate refused"));
-        let reply = parse_up_reply("vco_up_cleared='ollama weaviate'\n", Some(0));
-        assert_eq!(reply.cleared, vec!["ollama", "weaviate"]);
+        let reply = parse_up_reply("vco_up_cleared='local_models weaviate'\n", Some(0));
+        assert_eq!(reply.cleared, vec!["local_models", "weaviate"]);
     }
 }

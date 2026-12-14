@@ -58,7 +58,7 @@ pub mod http_error;
 pub mod identity;
 // v0.2.62: continuous infra-container watchdog. Spawned from
 // `server::start_hub_server`; restarts down `vco_weaviate` /
-// `vco_ollama` / `vco_code_embed` that VCO manages (not user-adopted /
+// `vco_local_models` / `vco_code_embed` that VCO manages (not user-adopted /
 // paused), with crash-loop backoff. The launcher-only path used to be
 // the sole restarter (boot-time + SessionStart hook), so a mid-session
 // infra death went unhealed until the launcher restarted.

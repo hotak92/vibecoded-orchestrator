@@ -72,8 +72,8 @@ def _keys(infra: Path) -> dict:
 
 def _adopted_ollama(mount=None) -> se.EndpointRow:
     return se.EndpointRow(
-        service="ollama", mode="adopted_container", port=11435,
-        source="live_reconcile", container_name="vco_ollama", data_mount=mount,
+        service="local_models", mode="adopted_container", port=11435,
+        source="live_reconcile", container_name="vco_local_models", data_mount=mount,
     )
 
 
@@ -88,7 +88,7 @@ def _bind(path=MODELS_BIND) -> dict:
 
 def test_adopted_ollama_bind_projects_its_data_knob(tmp_path):
     """The real-machine shape: Ollama adopted, live container binds a host dir."""
-    compose_env.write_service_keys(tmp_path, {"ollama": _adopted_ollama(_bind())},
+    compose_env.write_service_keys(tmp_path, {"local_models": _adopted_ollama(_bind())},
                                     runtime="podman")
     got = _keys(tmp_path)
     assert got["VCT_OLLAMA_DATA_SOURCE"] == MODELS_BIND
@@ -99,7 +99,7 @@ def test_adopted_ollama_volume_projects_the_volume_name(tmp_path):
     """The half-pair semantics survive: a volume states VOLUME_NAME, SOURCE=''."""
     row = _adopted_ollama(
         {"kind": "volume", "source": "legacy_ollama_data", "destination": OLLAMA_DEST})
-    compose_env.write_service_keys(tmp_path, {"ollama": row}, runtime="podman")
+    compose_env.write_service_keys(tmp_path, {"local_models": row}, runtime="podman")
     got = _keys(tmp_path)
     assert got["VCT_OLLAMA_VOLUME_NAME"] == "legacy_ollama_data"
     assert got.get("VCT_OLLAMA_DATA_SOURCE", "") == ""
@@ -113,7 +113,7 @@ def test_adopted_ports_stay_gated_but_the_knob_is_projected(tmp_path):
     by the user's own compose reads the knob. The two halves of this decision
     are asserted TOGETHER so a later edit cannot quietly flip either.
     """
-    compose_env.write_service_keys(tmp_path, {"ollama": _adopted_ollama(_bind())},
+    compose_env.write_service_keys(tmp_path, {"local_models": _adopted_ollama(_bind())},
                                     runtime="podman")
     got = _keys(tmp_path)
     assert "OLLAMA_PORT" not in got
@@ -123,7 +123,7 @@ def test_adopted_ports_stay_gated_but_the_knob_is_projected(tmp_path):
 def test_adopted_row_without_a_mount_states_no_knob_and_keeps_a_user_line(tmp_path):
     """No mount ⇒ no statement, and an outside user line still survives."""
     (tmp_path / ".env").write_text(f"VCT_OLLAMA_DATA_SOURCE={MODELS_BIND}\n", encoding="utf-8")
-    compose_env.write_service_keys(tmp_path, {"ollama": _adopted_ollama(None)}, runtime="podman")
+    compose_env.write_service_keys(tmp_path, {"local_models": _adopted_ollama(None)}, runtime="podman")
     assert _keys(tmp_path)["VCT_OLLAMA_DATA_SOURCE"] == MODELS_BIND
 
 
@@ -133,12 +133,12 @@ def test_the_printed_recipe_resolves_the_real_bind(tmp_path):
     compose's default (empty) named volume."""
     from vco_lib.service_adoption import config_mounts, load_compose_doc
 
-    compose_env.write_service_keys(tmp_path, {"ollama": _adopted_ollama(_bind())},
+    compose_env.write_service_keys(tmp_path, {"local_models": _adopted_ollama(_bind())},
                                     runtime="podman")
     env = _keys(tmp_path)  # exactly what the printed command would read
     doc = load_compose_doc(COMPOSE_FILE, env)
     assert doc is not None
-    mounts = config_mounts(doc["services"]["ollama"], doc.get("volumes") or {})
+    mounts = config_mounts(doc["services"]["local_models"], doc.get("volumes") or {})
     m = mounts[OLLAMA_DEST]
     assert m.kind == "bind", (
         "the printed recreate command would re-point Ollama at the empty "

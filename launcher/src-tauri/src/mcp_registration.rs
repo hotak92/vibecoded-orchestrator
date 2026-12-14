@@ -1144,7 +1144,7 @@ mod tests {
         row.grpc_port = Some(50061);
         db.service_endpoint_seed_for_tests(&row).unwrap();
         db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
-            "ollama",
+            "local_models",
             EndpointMode::AdoptedExternal,
             "gpu.lan",
             21435,
@@ -1212,7 +1212,7 @@ mod tests {
             let name = case["name"].as_str().unwrap();
             let rows = &case["rows"];
             let w = row_of("weaviate", &rows["weaviate"]);
-            let o = row_of("ollama", &rows["ollama"]);
+            let o = row_of("local_models", &rows["local_models"]);
             let c = row_of("code_embed", &rows["code_embed"]);
             let ports = service_ports_from_rows(w.as_ref(), o.as_ref(), c.as_ref());
             let entries = build_default_mcp_entries(root.path(), &py, ports);

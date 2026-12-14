@@ -235,7 +235,7 @@ def _service_hint(slot: str) -> tuple[str, str]:
     from vco_lib.embed_outage import ollama_remedy
 
     return (
-        "the local model server (vco_ollama container on port 11435)",
+        "the local model server (vco_local_models container on port 11435)",
         ollama_remedy("the configured model"),
     )
 

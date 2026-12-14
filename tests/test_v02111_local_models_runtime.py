@@ -162,6 +162,18 @@ def test_the_service_runs_the_pinned_router_with_the_preset_and_a_read_only_stor
     assert sd.CONTAINER_PORTS["local_models"] == ps.CONTAINER_PORT
 
 
+def test_legacy_compose_uses_the_same_identity_and_models_mount():
+    doc = yaml.safe_load(
+        (REPO_ROOT / "claude_mcp_servers" / "compose.yaml").read_text(encoding="utf-8")
+    )
+    svc = doc["services"]["local_models"]
+    assert svc["container_name"] == "vco_local_models"
+    assert "${VCT_LOCAL_MODELS_SOURCE:-local_models}:/models:ro" in svc["volumes"]
+    assert "ollama_models:/root/.ollama:ro" in svc["volumes"]
+    assert doc["volumes"]["local_models"]["name"] == "vco_local_models_data"
+    assert doc["volumes"]["ollama_models"]["name"] == "vco_ollama_models"
+
+
 @pytest.mark.parametrize(("overlay", "variant"), [
     ("docker-compose.gpu.yml", "server-cuda"),
     ("podman-compose.gpu.yml", "server-cuda"),

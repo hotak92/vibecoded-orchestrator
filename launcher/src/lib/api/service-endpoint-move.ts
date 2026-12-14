@@ -19,7 +19,7 @@ import { runEndpointAction } from '$lib/api/service_endpoints';
 import type { EndpointAction, ServiceRuntimeState } from '$lib/api/service_endpoints';
 
 /** The services the page may move (Rust `CoreService`). */
-export type MovableService = 'weaviate' | 'ollama' | 'code_embed';
+export type MovableService = 'weaviate' | 'local_models' | 'code_embed';
 
 /** Must match `lifecycle::MIN_SERVICE_PORT` (the privileged range is refused). */
 export const MIN_MOVE_PORT = 1024;
@@ -35,7 +35,7 @@ export type MoveOffer =
   | { kind: 'none' };
 
 function asMovable(name: string): MovableService | null {
-  return name === 'weaviate' || name === 'ollama' || name === 'code_embed' ? name : null;
+  return name === 'weaviate' || name === 'local_models' || name === 'code_embed' ? name : null;
 }
 
 /** The move affordance for one Services-page row. */

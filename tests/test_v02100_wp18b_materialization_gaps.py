@@ -436,7 +436,7 @@ def docker_machine(monkeypatch):
 
 
 def test_runtime_command_hint_names_the_detected_runtime(docker_machine) -> None:
-    assert docker_machine.runtime_command_hint("start vco_ollama") == "docker start vco_ollama"
+    assert docker_machine.runtime_command_hint("start vco_local_models") == "docker start vco_local_models"
     assert docker_machine.runtime_command_hint("start x", runtime="podman") == "podman start x"
 
 

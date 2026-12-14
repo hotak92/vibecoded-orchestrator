@@ -81,6 +81,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The local-model service has runtime-neutral stored identity.** The service key is now
+  `local_models` and its container `vco_local_models`, with compose, hooks and the Python/Rust/
+  TypeScript registries using the same names. Launcher.db migration 055 renames the endpoint row and
+  the four Ollama-era app_state keys; `vco_ollama` remains a historical container alias so an existing
+  install is found rather than duplicated. Port 11435 and the Ollama-era data-location names stay
+  unchanged. **A build older than v0.2.111 must not be run against an updated launcher.db.**
+
 - **Local summaries now talk to the llama.cpp local model server.** The knowledge-graph, node-format,
   document and code summaries reach the local model through its OpenAI-compatible chat endpoint
   (`/v1/chat/completions`) instead of Ollama's generate API, from one shared client built on the model

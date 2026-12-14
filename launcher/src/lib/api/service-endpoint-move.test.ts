@@ -64,13 +64,13 @@ beforeEach(() => invokeMock.mockReset());
 
 describe('which rows offer "Move to another port"', () => {
   it('every VCO-managed core service gets the button', () => {
-    for (const name of ['weaviate', 'ollama', 'code_embed']) {
+    for (const name of ['weaviate', 'local_models', 'code_embed']) {
       expect(moveOffer(state(name, row(name, 'vco_managed')))).toEqual({ kind: 'move', service: name });
     }
   });
 
   it('an adopted row gets NO button — it says VCO follows the owner’s port', () => {
-    const container = moveOffer(state('ollama', row('ollama', 'adopted_container', { container_name: 'their-ollama' })));
+    const container = moveOffer(state('local_models', row('local_models', 'adopted_container', { container_name: 'their-ollama' })));
     expect(container.kind).toBe('follows_owner');
     expect(container.kind === 'follows_owner' && container.note).toContain('their-ollama');
     expect(container.kind === 'follows_owner' && container.note).toContain('follows the port');

@@ -4851,7 +4851,7 @@ kg_tier_full = 0.8
         let (base, h) = spawn_config_api_hub().await;
         seed_weaviate_row(&h.0, "http://127.0.0.1:9");
         h.0.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
-            "ollama",
+            "local_models",
             EndpointMode::AdoptedExternal,
             "ollama.lan",
             11439,

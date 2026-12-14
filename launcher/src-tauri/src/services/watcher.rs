@@ -631,7 +631,7 @@ mod tests {
         w.container_name = Some("their_weaviate".into());
         assert!(!watcher_may_restart(&service_state(CoreService::Weaviate, Some(w))));
 
-        let o = ServiceEndpointRow::new("ollama", EndpointMode::AdoptedExternal, "gpu.lan", 11434);
+        let o = ServiceEndpointRow::new("local_models", EndpointMode::AdoptedExternal, "gpu.lan", 11434);
         assert!(!watcher_may_restart(&service_state(CoreService::LocalModels, Some(o))));
 
         let mut c = ServiceEndpointRow::new("code_embed", EndpointMode::VcoManaged, "localhost", 11440);

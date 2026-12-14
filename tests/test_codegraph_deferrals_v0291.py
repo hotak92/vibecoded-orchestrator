@@ -73,7 +73,7 @@ class TenancyTests(unittest.TestCase):
             # `$OPENAI_API_KEY`, which no VCO consumer reads any more — the
             # printed command has to send the user somewhere that works.
             "openai_embed": ("OpenAI", "openai_api_key"),
-            "qwen3_embed": ("local model server", "docker start vco_ollama"),
+            "qwen3_embed": ("local model server", "docker start vco_local_models"),
         }
         for slot, (hint, cmd) in cases.items():
             with self.subTest(slot=slot):

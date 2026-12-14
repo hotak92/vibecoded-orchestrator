@@ -955,7 +955,7 @@ mod tests {
         db.app_state_set(endpoints::APP_STATE_KEY_LOCAL_MODELS_PORT, "21436").unwrap();
         assert_eq!(populate(&db, "Acme", None).ollama_port, DEFAULT_OLLAMA_PORT);
         db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
-            "ollama",
+            "local_models",
             EndpointMode::AdoptedExternal,
             "localhost",
             21435,

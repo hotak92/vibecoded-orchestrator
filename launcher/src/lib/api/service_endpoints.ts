@@ -21,7 +21,7 @@
 
 import { invoke } from '$lib/tauri';
 
-export type CoreServiceName = 'weaviate' | 'ollama' | 'code_embed';
+export type CoreServiceName = 'weaviate' | 'local_models' | 'code_embed';
 export type EndpointMode = 'vco_managed' | 'adopted_container' | 'adopted_external';
 
 /** A `service_endpoints` row as the launcher serializes it. */
@@ -180,11 +180,11 @@ export type EndpointAction =
   /** "Move to another port…" — built by `moveAction` in `service-endpoint-move.ts`. */
   | { action: 'move'; service: CoreServiceName; port: number; grpc_port: number | null };
 
-export const CORE_SERVICES: readonly CoreServiceName[] = ['weaviate', 'ollama', 'code_embed'];
+export const CORE_SERVICES: readonly CoreServiceName[] = ['weaviate', 'local_models', 'code_embed'];
 
 export const SERVICE_LABELS: Record<CoreServiceName, string> = {
   weaviate: 'Weaviate',
-  ollama: 'Ollama',
+  local_models: 'Ollama',
   code_embed: 'Code embedding',
 };
 
@@ -365,7 +365,7 @@ export type ServiceActionId = 'start' | 'stop' | 'restart' | 'recover' | 'change
 export function serviceActions(s: ServiceRuntimeState): ServiceActionId[] {
   const out: ServiceActionId[] = [];
   const mode: EndpointMode = s.endpoint?.mode ?? s.mode ?? 'vco_managed';
-  const adoptable = s.name === 'weaviate' || s.name === 'ollama';
+  const adoptable = s.name === 'weaviate' || s.name === 'local_models';
   // Waiting for the user's choice (the disabled Weaviate row, owner ruling
   // Q1): nothing runs yet, so the one thing to do is choose — use that
   // instance (`adopt`) or run VCO's own copy (`use-vco-copy`).
@@ -461,7 +461,7 @@ export function candidateFacts(c: EndpointCandidate): string[] {
 export function vcoDataLine(service: CoreServiceName, c: EndpointCandidate): string {
   if (!c.vco_data) return 'VCO data: not checked';
   if (!c.vco_data.found) {
-    return service === 'weaviate' ? 'No VCO collections yet' : service === 'ollama' ? 'No VCO models yet' : 'No VCO data';
+    return service === 'weaviate' ? 'No VCO collections yet' : service === 'local_models' ? 'No VCO models yet' : 'No VCO data';
   }
   return c.vco_data.summary ? `VCO data: ${c.vco_data.summary}` : 'Holds VCO data';
 }
@@ -471,7 +471,7 @@ export function vcoDataLine(service: CoreServiceName, c: EndpointCandidate): str
 /** Where each service keeps its data inside the container. */
 const DATA_DESTINATIONS: Record<CoreServiceName, string> = {
   weaviate: '/var/lib/weaviate',
-  ollama: '/root/.ollama',
+  local_models: '/root/.ollama',
   code_embed: '/cache',
 };
 

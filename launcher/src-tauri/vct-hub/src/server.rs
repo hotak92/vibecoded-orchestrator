@@ -421,7 +421,7 @@ pub async fn start_hub_server() -> Result<u16, String> {
 
     // v0.2.62: continuous infra-container watchdog. Distinct from the
     // module supervisor above (paid modules) — this one keeps the shared
-    // infra stack (vco_weaviate / vco_ollama / vco_code_embed) alive when
+    // infra stack (vco_weaviate / vco_local_models / vco_code_embed) alive when
     // a container dies or is stopped mid-session, which previously went
     // unhealed until the launcher was restarted. Self-spawns a detached
     // task (or logs + no-ops when disabled via VCT_HUB_INFRA_WATCHDOG=0),

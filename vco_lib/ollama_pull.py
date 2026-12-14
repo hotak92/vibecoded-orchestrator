@@ -5,7 +5,7 @@ v0.2.111 llama.cpp runtime).
 
 Moved out of ``install.py`` (``_wait_for_ollama`` / ``_pull_ollama_models``,
 which keeps thin shims) and made honest. v0.2.111: VCO's local model container
-(the ``ollama`` service row, container ``vco_ollama``, host port 11435 — names
+(the ``local_models`` service row, container ``vco_local_models``, host port 11435 — names
 kept so stored rows, ledgers and user settings keep their keys) runs upstream
 llama.cpp ``llama-server`` in router mode instead of Ollama:
 
@@ -98,7 +98,7 @@ class OllamaNotReadyError(OllamaStepError):
             ),
             command_to_apply=(
                 f"Nothing to do if the server comes back. Otherwise check VCO's local model "
-                f"container (`{runtime_command_hint('logs vco_ollama')}`) and that {self.url} "
+                f"container (`{runtime_command_hint('logs vco_local_models')}`) and that {self.url} "
                 "answers; to run the owed retry now (from the install root):\n"
                 "python -m vco_lib.deferral_retry --folder ."
             ),
@@ -879,7 +879,7 @@ def code_embed_state(url: Optional[str], **kwargs: Any) -> Optional[str]:
 
 # ── functional health of the local model server + conservative healing ────
 #
-# v0.2.111: VCO's local model container (``vco_ollama``, the ``ollama``
+# v0.2.111: VCO's local model container (``vco_local_models``, the ``ollama``
 # service row) runs upstream llama.cpp ``llama-server`` in router mode. The
 # DECISIONS below are the Ollama-era ones, unchanged — one bounded real embed,
 # BUSY while a young container loads, a STALLED strike chain before WEDGED,
@@ -1173,15 +1173,15 @@ def ollama_restart_gave_up_entry(attempts: int, why: str) -> Any:
         condition_id=OLLAMA_RESTART_GAVE_UP_CID,
         title="The local model server still cannot embed after automatic restarts",
         detected=(f"VCO made {attempts} bounded restart attempts for its own local model "
-                  f"container (vco_ollama), but the functional embed probe still fails: "
+                  f"container (vco_local_models), but the functional embed probe still fails: "
                   f"{why[:500]}"),
         why_deferred=(
             "The container answers liveness probes but does not produce a usable "
             "embedding. VCO stopped automatic attempts rather than restart-looping."
         ),
         command_to_apply=(
-            f"Inspect `{runtime_command_hint('logs --tail 50 vco_ollama')}`. If the model "
-            f"runner crashed or wedged, run `{runtime_command_hint('restart vco_ollama')}` "
+            f"Inspect `{runtime_command_hint('logs --tail 50 vco_local_models')}`. If the model "
+            f"runner crashed or wedged, run `{runtime_command_hint('restart vco_local_models')}` "
             "once and check the next embedding request (a model the server cannot load "
             "never leads here: `python -m vco_lib.embedding_pull_plan ensure` names a "
             "missing or unloadable model file). For an NVIDIA driver/library "
