@@ -288,6 +288,11 @@ const MIGRATIONS: &[Migration] = &[
         description: "clear the per-project RL reranker port rows a global RL install left behind, once (v0.2.111). Until v0.2.48 each project ran its own RL container on a launcher-allocated module_ports row (module_id 'vct-rl-reranker'); v0.2.49's boot migration to ONE global container deleted the per-project install rows but not their ports, and nothing reads those for a global install (hub /config, finetune and dashboard all answer GLOBAL_RL_PORT). Deletes the vct-rl-reranker module_ports rows only when the GLOBAL vct-rl-reranker install row exists and no per-project vct-rl-reranker install row is left; a machine with any per-project install row (alone or beside a global one) keeps them, and every other module's ports, every install row, RL event and setting are untouched. The boot migration now deletes them as it migrates (module_service.rs). Plain DELETE — not self-transactional. LAUNCHER_DB_TABLE_SET_VERSION bumps 53->54 atomically with this migration.",
         sql: include_str!("migrations/054_rl_per_project_ports_clear_once.sql"),
     },
+    Migration {
+        version: 55,
+        description: "rename the Ollama-era local-model service identity to local_models (v0.2.111 P7). Rebuilds service_endpoints because its service PRIMARY KEY carries a CHECK; copies every row with only service renamed and preserves mode, endpoint, container and mount for the install-time switch. Renames ollama.port_override, ollama.idle_unload, kg_summary_ollama_model and code_embed_ollama_model to their runtime-neutral keys, with an already-present new value winning. Self-transactional like 034; a crash between content COMMIT and version recording converges on re-run. LAUNCHER_DB_TABLE_SET_VERSION bumps 54->55 atomically with this migration.",
+        sql: include_str!("migrations/055_local_models_service_rename.sql"),
+    },
 ];
 
 /// Migrations whose .sql manages its OWN `BEGIN`/`COMMIT` boundary.
@@ -299,7 +304,7 @@ const MIGRATIONS: &[Migration] = &[
 /// the runner's outer transaction would (a) error with "cannot start a
 /// transaction within a transaction" and (b) neuter the pragma.
 ///
-/// Crash-safety for these three: the .sql's own BEGIN/COMMIT makes the
+/// Crash-safety for these four: the .sql's own BEGIN/COMMIT makes the
 /// CONTENT atomic (journal rollback on crash). The version record is a
 /// separate statement; a crash in the millisecond window between
 /// content-COMMIT and version-INSERT re-runs the migration on next
@@ -308,7 +313,7 @@ const MIGRATIONS: &[Migration] = &[
 /// `self_transactional_list_matches_sql` in the test module pins the
 /// list against the .sql contents so a future BEGIN-containing
 /// migration can't silently land outside it.
-const SELF_TRANSACTIONAL_MIGRATIONS: &[u32] = &[13, 27, 34];
+const SELF_TRANSACTIONAL_MIGRATIONS: &[u32] = &[13, 27, 34, 55];
 
 fn is_self_transactional(version: u32) -> bool {
     SELF_TRANSACTIONAL_MIGRATIONS.contains(&version)
