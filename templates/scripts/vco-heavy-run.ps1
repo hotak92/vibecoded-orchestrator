@@ -1,5 +1,5 @@
 ﻿# Run a command under VCO's machine-wide RAM-sized job slots and memory cap.
-# Usage: .claude/scripts/vco-heavy-run.ps1 <cap> <command...>   (for example 4G or 8G)
+# Usage: <project>/.claude/scripts/vco-heavy-run.ps1 <cap> <command...>   (cap with a unit: 512M, 4G, 8G)
 # All policy lives in vco_lib/heavy_run.py. This wrapper only resolves VCO's venv.
 # PARITY: the bash vco-heavy-run must keep the same import gate and forwarding.
 

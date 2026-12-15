@@ -10,14 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Heavy jobs now share RAM-sized slots across every VCO project and session.** Run full test suites,
-  builds, model loads and other memory-heavy commands as `.claude/scripts/vco-heavy-run <cap> <command…>`
-  (`vco-heavy-run.ps1` on Windows). Caps up to 4G use light slots first; larger jobs use heavy slots, with
-  two heavy slots above 8G, and the slot counts scale from the machine's physical RAM. A busy runner waits
-  on the locks without polling. Linux applies the cap and disables swap through a user systemd scope where
-  available, Windows uses a memory-limited Job Object at below-normal priority, and macOS uses niced slots
-  without a per-process cap. A cap above physical RAM is never refused: it takes every heavy slot, warns
-  that it may swap, and still runs. Invalid caps and missing commands exit 2, while the job's own exit code
-  and Ctrl-C/SIGTERM are preserved.
+  builds, model loads and other memory-heavy commands as `<project>/.claude/scripts/vco-heavy-run <cap> <command…>`
+  (`vco-heavy-run.ps1` on Windows; the cap needs a unit, such as `512M` or `8G`). Caps up to 4G use light slots
+  first; larger jobs use heavy slots, with two heavy slots above 8G. Slot counts follow the machine's nominal
+  RAM size (a "64 GB" machine that reports 61.9 GiB gets the 64 GB row). A busy runner waits on the locks
+  without polling, and a job that needs several heavy slots goes first: new jobs no longer take the slots it
+  waits for. A slot stays taken for as long as the job runs, even if the runner itself is killed. Linux applies
+  the cap and disables swap through a user systemd scope where the memory controller is available, Windows starts
+  the job suspended inside a memory-limited Job Object at below-normal priority (and finds `npm`, `npx` and
+  `.bat`/`.cmd` commands like a shell does), and macOS uses niced slots without a per-process cap. A job that
+  exceeds its cap is killed. A cap above physical RAM is never refused: it takes every heavy slot, warns that it
+  may swap, and still runs. Missing, unitless or invalid caps exit 2 and an unknown command exits 127; the job's
+  own exit code is returned, and Ctrl-C and SIGTERM reach the job once.
 
 - **Several keys for one AI provider: choose which one the model gateway uses, and let the others
   stand in.** With a second subscription of a provider, store its key as a second shared secret
