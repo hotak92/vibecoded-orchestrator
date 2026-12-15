@@ -255,7 +255,10 @@ describe('a native local-models row (PN-1)', () => {
     expect(b.label).toBe('VCO-managed (native)');
     expect(b.title).toContain('native process supervised by the hub');
     expect(b.title).toContain('not a container');
-    expect(modeBadge(native(false)).label).toBe('VCO-managed (native, disabled)');
+    const off = modeBadge(native(false));
+    expect(off.label).toBe('VCO-managed (native, disabled)');
+    expect(off.title).toContain('disabled');
+    expect(off.title).not.toContain('VCO runs this');
   });
 
   it('a container-backed or pre-PN-1 row keeps its container actions', () => {

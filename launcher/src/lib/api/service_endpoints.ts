@@ -257,9 +257,11 @@ export function modeBadge(s: ServiceRuntimeState): { label: string; tone: BadgeT
         return {
           label: row.enabled ? 'VCO-managed (native)' : 'VCO-managed (native, disabled)',
           tone: 'managed',
-          title:
-            'VCO runs this as a native process supervised by the hub — not a container, so there is ' +
-            'no container to start, stop or restart here.',
+          title: row.enabled
+            ? 'VCO runs this as a native process supervised by the hub — not a container, so there is ' +
+              'no container to start, stop or restart here.'
+            : 'VCO is set up to run this as a native process supervised by the hub, but it is disabled ' +
+              'on this machine. It is not a container: there is nothing to start, stop or restart here.',
         };
       }
       return {

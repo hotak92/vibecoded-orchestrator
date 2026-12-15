@@ -623,5 +623,5 @@ def test_a_native_row_is_never_restarted(tmp_path):
     rt = Owned("ghcr.io/ggml-org/llama.cpp:server")
     outcome, _detail = op.restart_owned_ollama(
         tmp_path, "podman", _native_row(), run=rt, find=lambda *_a, **_k: "vco_ollama",
-        identity=lambda _n, _r: _c.ComposeIdentity(project="root"))
+        identity=lambda _n, _r: _c.ComposeIdentity(project=OWN))
     assert outcome == op.NO_CONTAINER and rt.calls == []

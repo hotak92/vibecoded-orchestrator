@@ -82,6 +82,16 @@ describe('which rows offer "Move to another port"', () => {
     expect(moveOffer(state('local_models', row('local_models', 'adopted_external')))).toEqual({ kind: 'none' });
   });
 
+  it('a native local-models row has no move: the hub supervises its fixed-port process', () => {
+    expect(moveOffer(state('local_models', row('local_models', 'vco_managed', { backend: 'native' })))).toEqual({
+      kind: 'none',
+    });
+    expect(moveOffer(state('local_models', row('local_models', 'vco_managed', { backend: 'container' })))).toEqual({
+      kind: 'move',
+      service: 'local_models',
+    });
+  });
+
   it('nothing for a row not recorded yet, a pending choice, or a non-core service', () => {
     expect(moveOffer(state('weaviate', null))).toEqual({ kind: 'none' });
     expect(moveOffer(state('weaviate', row('weaviate', 'vco_managed'), { pending_choice: true }))).toEqual({
