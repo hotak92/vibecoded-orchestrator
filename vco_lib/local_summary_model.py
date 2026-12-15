@@ -605,6 +605,11 @@ def remove(
     return out
 
 
+#: The statuses llama-server's router reports in ``GET /models`` (verified on
+#: builds b13119 and b13043). Any other value is not evidence of idleness.
+_ROUTER_STATES = frozenset({"loaded", "loading", "unloaded"})
+
+
 def _busy_models(url: str, get_json: Optional[Callable[[str, float], Any]],
                  management: Any) -> tuple[list[str], list[str]]:
     """``(busy, unknown)`` — what a restart of the server would abort, from
@@ -614,6 +619,8 @@ def _busy_models(url: str, get_json: Optional[Callable[[str, float], Any]],
     unreadable activity view, or a loaded model whose slot view failed, was
     not a list, or listed no slot. Removal fails closed on it: no evidence of
     idleness is not idleness (the hub's ``unseen`` reading, same rule)."""
+    from urllib.parse import quote
+
     from vco_lib.local_model_server import health
 
     busy = [f"{name} is loading" for name in health.models_loading(management)]
@@ -625,16 +632,38 @@ def _busy_models(url: str, get_json: Optional[Callable[[str, float], Any]],
             raise OSError(f"{path} did not answer")
         return body
 
-    snapshot = health.activity_snapshot(fetch)
-    if snapshot is None:
+    # A STRICT read, not health.activity_snapshot: that shared reader is
+    # lenient on purpose (pull progress only needs "did anything change") and
+    # drops malformed rows or defaults a missing flag to idle. In front of a
+    # delete + restart, anything not provably idle is unknown (Kimi R2).
+    try:
+        listing = fetch(health.MODELS_PATH)
+    except OSError:
+        listing = None
+    data = listing.get("data") if isinstance(listing, dict) else None
+    if not isinstance(data, list):
         return busy, [f"its {health.MODELS_PATH} activity view could not be read"]
     unknown: list[str] = []
-    for name, (state, slots) in sorted(snapshot.items()):
-        if state != "loaded":
+    for entry in data:
+        name = entry.get("id") if isinstance(entry, dict) else None
+        if not isinstance(name, str):
+            unknown.append(f"an entry of its {health.MODELS_PATH} view is malformed")
             continue
-        if not slots:
+        raw_status = entry.get("status")
+        state = raw_status.get("value") if isinstance(raw_status, dict) else raw_status
+        if state not in _ROUTER_STATES:
+            unknown.append(f"{name}'s status could not be read")
+            continue
+        if state != "loaded":
+            continue  # "loading" is already in busy (models_loading above)
+        try:
+            slots = fetch(f"{health.SLOTS_PATH}?model={quote(name, safe='')}")
+        except OSError:
+            slots = None
+        if not (isinstance(slots, list) and slots and all(
+                isinstance(s, dict) and isinstance(s.get("is_processing"), bool) for s in slots)):
             unknown.append(f"{name}'s request slots could not be read")
-        elif any(processing for _id, _task, processing in slots):
+        elif any(s["is_processing"] for s in slots):
             busy.append(f"{name} is answering a request")
     return busy, unknown
 

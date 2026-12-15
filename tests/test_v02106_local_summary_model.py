@@ -495,6 +495,13 @@ def test_file_removal_refuses_while_another_model_is_loading_or_busy(tmp_path, k
     ({"slots_body": {"error": "not a slot list"}}, "slots could not be read"),
     ({"slots_body": []}, "slots could not be read"),
     ({"management_reads": 1}, "activity view could not be read"),
+    # Kimi R2 residual: PARTIALLY malformed answers are no evidence either.
+    ({"slots_body": [{"id": 0, "id_task": -1, "is_processing": False}, "junk"]},
+     "slots could not be read"),
+    ({"slots_body": [{}]}, "slots could not be read"),
+    ({"slots_body": [{"id": 0, "id_task": -1}]}, "slots could not be read"),
+    ({"slots_body": [{"id": 0, "id_task": -1, "is_processing": "false"}]},
+     "slots could not be read"),
 ])
 def test_file_removal_fails_closed_when_idleness_cannot_be_confirmed(tmp_path, kwargs, what):
     """R1-M1: a loaded model whose ``/slots`` read throws, answers a non-list
@@ -821,3 +828,35 @@ def test_summary_model_json_carries_ok_for_the_launcher_seam():
     with redirect_stdout(buf):
         summary_model.main(["--json"])
     assert json.loads(buf.getvalue())["ok"] is True
+
+
+@pytest.mark.parametrize("entry,what", [
+    ({"id": "m", "owned_by": "llamacpp"}, "status could not be read"),
+    ({"id": "m", "status": {"value": "warming"}}, "status could not be read"),
+    ({"id": "m", "status": {}}, "status could not be read"),
+    ({"status": {"value": "loaded"}}, "malformed"),
+    ("junk", "malformed"),
+])
+def test_busy_models_treats_a_malformed_models_entry_as_unknown(entry, what):
+    """Kimi R2 residual: a ``/models`` entry whose status cannot be read (or
+    that is not an entry at all) is not an idle model — even when its slots
+    would say busy, the removal must not be able to skip it."""
+    def get_json(url, timeout):
+        if "/slots?model=" in url:
+            return [{"id": 0, "id_task": 7, "is_processing": True}]
+        return {"object": "list", "data": [entry]}
+
+    busy, unknown = lsm._busy_models("http://127.0.0.1:9", get_json, {"data": []})
+    assert busy == [] and len(unknown) == 1 and what in unknown[0], (busy, unknown)
+
+
+def test_busy_models_reads_a_well_formed_idle_server_as_idle():
+    def get_json(url, timeout):
+        if "/slots?model=" in url:
+            return [{"id": 0, "id_task": -1, "is_processing": False}]
+        return {"object": "list", "data": [
+            {"id": "a", "status": {"value": "loaded"}},
+            {"id": "b", "status": {"value": "unloaded", "failed": True}},
+            {"id": "c", "status": "unloaded"}]}
+
+    assert lsm._busy_models("http://127.0.0.1:9", get_json, {"data": []}) == ([], [])
