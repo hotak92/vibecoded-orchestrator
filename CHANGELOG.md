@@ -168,8 +168,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same). It deletes that one model file from the folder VCO's local model server reads, then
   restarts the server so it re-reads the folder; the confirmation says so, because every loaded
   model reloads. Whether the model is downloaded is read from the file on disk. The removal is
-  offered and done only when VCO runs that server, and it is refused while any model is loading or
-  answering a request, while this model is loaded, and while it is on the Keep-loaded list. When the
+  offered and done only when VCO runs that server and its /models folder is a host directory (for a
+  container volume the row says why it cannot remove it). It is refused while any model is loading or
+  answering a request — or while the server's activity cannot be read, since unread is not idle —
+  while this model is loaded, and while it is on the Keep-loaded list. When the
   file is also linked from the old Ollama store, it reports that no space was freed. A model in an
   old Ollama store, or on a server VCO does not run, is never deleted; the row says which tool to
   use instead. The page re-reads the model's state after every attempt, a failed one included.

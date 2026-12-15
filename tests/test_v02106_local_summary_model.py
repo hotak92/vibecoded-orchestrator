@@ -293,10 +293,17 @@ def _tags(models: dict):
     return get_json
 
 
+_UNSET = object()
+
+
 def _router(models: dict, *, management: dict[str, str] | None = None,
-            processing: frozenset[str] = frozenset()):
+            processing: frozenset[str] = frozenset(), slots_body=_UNSET,
+            management_reads: int | None = None):
     """VCO's llama-server: its public listing, its ``GET /models`` view and
-    its ``GET /slots`` view (a slot processing for every id in ``processing``)."""
+    its ``GET /slots`` view (a slot processing for every id in ``processing``).
+
+    ``slots_body``: every ``/slots`` answer instead (an exception is raised).
+    ``management_reads``: ``GET /models`` answers that many times, then fails."""
     from urllib.parse import unquote
 
     from vco_lib.local_model_server.registry import load_registry, lookup, served_name
@@ -305,6 +312,8 @@ def _router(models: dict, *, management: dict[str, str] | None = None,
     states = management or {}
     busy = {spec.served_as for spec in map(lookup, processing) if spec is not None}
 
+    reads = [0]
+
     def get_json(url, timeout):
         if url.endswith("/v1/models"):
             return {"object": "list", "data": [
@@ -312,9 +321,16 @@ def _router(models: dict, *, management: dict[str, str] | None = None,
                  **({"context_length": s.context} if s.served_as in held else {})}
                 for s in load_registry()]}
         if "/slots?model=" in url:
+            if slots_body is not _UNSET:
+                if isinstance(slots_body, BaseException):
+                    raise slots_body
+                return slots_body
             name = unquote(url.split("/slots?model=", 1)[1])
             return [{"id": 0, "id_task": 7 if name in busy else -1, "is_processing": name in busy}]
         assert url.endswith("/models"), url
+        reads[0] += 1
+        if management_reads is not None and reads[0] > management_reads:
+            raise OSError("/models stopped answering")
         return {"object": "list", "data": [
             {"id": s.served_as, "owned_by": "llamacpp",
              "status": {"value": states.get(s.id, "unloaded")}}
@@ -371,7 +387,8 @@ def _file_remove(tmp_path, *, confirmed=True, env=None, owns=True, plan=(EMBED,)
                  held=None, management=None, file_bytes: bytes | None = b"model-bytes",
                  dest: Path | None | _DefaultDest = _DEFAULT_DEST,
                  keep_loaded=(), reload_error=None, listing=None,
-                 processing: frozenset[str] = frozenset()):
+                 processing: frozenset[str] = frozenset(), slots_body=_UNSET,
+                 management_reads: int | None = None):
     """A file-backed removal against a temp /models dir and fake HTTP/settings."""
     from vco_lib.local_model_server.registry import lookup
 
@@ -394,7 +411,8 @@ def _file_remove(tmp_path, *, confirmed=True, env=None, owns=True, plan=(EMBED,)
 
     models = {TIER: None} if held is None else held
     get_json = listing(models) if listing is not None else _router(
-        models, management=management, processing=processing)
+        models, management=management, processing=processing, slots_body=slots_body,
+        management_reads=management_reads)
     res = lsm.remove(
         tmp_path, confirmed=confirmed, launcher_db=tmp_path / "absent.db",
         env={"VCT_LOCAL_SUMMARY_MODEL": "off"} if env is None else env,
@@ -470,6 +488,22 @@ def test_file_removal_refuses_while_another_model_is_loading_or_busy(tmp_path, k
     res, target, reloads = _file_remove(tmp_path, **kwargs)
     assert not res["ok"] and res["reason"] == "server_busy" and what in res["error"]
     assert target.read_bytes() == b"model-bytes" and reloads == []
+
+
+@pytest.mark.parametrize("kwargs,what", [
+    ({"slots_body": OSError("slots view unavailable")}, "slots could not be read"),
+    ({"slots_body": {"error": "not a slot list"}}, "slots could not be read"),
+    ({"slots_body": []}, "slots could not be read"),
+    ({"management_reads": 1}, "activity view could not be read"),
+])
+def test_file_removal_fails_closed_when_idleness_cannot_be_confirmed(tmp_path, kwargs, what):
+    """R1-M1: a loaded model whose ``/slots`` read throws, answers a non-list
+    body or lists no slot — or an activity ``/models`` read that fails — is
+    no evidence of idleness: the file stays and the server is not reloaded."""
+    res, target, reloads = _file_remove(tmp_path, management={EMBED: "loaded"}, **kwargs)
+    assert not res["ok"] and res["reason"] == res["code"] == "server_busy_unknown"
+    assert what in res["error"] and "file stays" in res["error"]
+    assert target.read_bytes() == b"model-bytes" and reloads == [] and not res["removed"]
 
 
 def test_file_removal_goes_ahead_beside_an_idle_loaded_model(tmp_path):
@@ -705,6 +739,24 @@ def test_status_presence_of_a_file_model_comes_from_the_disk(tmp_path, held, on_
     assert st["store"] == "file" and st["present"] is present and st["in_store"] is present
     if present:
         assert st["size_bytes"] == on_disk
+
+
+def test_status_of_a_named_volume_models_dir_says_removal_is_unavailable(tmp_path, monkeypatch):
+    """R1-L1: when ``/models`` is a container volume the host cannot read,
+    status names why VCO cannot remove the model (the launcher's canRemove
+    keys on it), while presence still comes from the server's list."""
+    monkeypatch.delenv("VCT_LOCAL_MODELS_SOURCE", raising=False)
+    _record(tmp_path)
+    (tmp_path / "infrastructure").mkdir()
+    st = lsm.status(tmp_path, launcher_db=tmp_path / "absent.db", env={lsm.ENV_SWITCH: "off"},
+                    base_url="http://127.0.0.1:9", get_json=_router({TIER: None}),
+                    owner=lambda: (True, "VCO's own container"))
+    assert st["store"] == "file" and st["present"] is True and st["in_store"] is True
+    assert st["store_unreachable"] and "install.py --update" in st["store_unreachable"]
+    line = lsm.describe(st)
+    assert "VCO cannot remove it from here" in line and "remove it from launcher" not in line
+    # A host directory leaves nothing unreachable.
+    assert _status(tmp_path, {lsm.ENV_SWITCH: "off"}, {TIER: None}, on_disk=10)["store_unreachable"] is None
 
 
 def test_status_of_a_server_vco_does_not_run_offers_no_removal(tmp_path):

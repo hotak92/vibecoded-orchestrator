@@ -43,6 +43,7 @@ function st(over: Partial<LocalSummaryStatus> = {}): LocalSummaryStatus {
     model_source: 'install-record',
     present: true,
     in_store: true,
+    store_unreachable: null,
     size_bytes: Math.round(6.1 * GB),
     approx_size_bytes: Math.round(6.1 * GB),
     ollama_url: 'http://localhost:11435',
@@ -121,6 +122,21 @@ describe('remove (file-store only, guarded by switch OFF + confirm)', () => {
     expect(canRemove(st({ enabled: false, store: 'ollama', present: false }))).toBe(false);
     expect(canRemove(st({ enabled: false, store: 'foreign', present: false, vco_owns_ollama: false }))).toBe(false);
     expect(removeLabel(off)).toContain('/models');
+  });
+
+  it('is not offered when /models is a container volume, and says why (R1-L1)', () => {
+    const volume = st({
+      enabled: false,
+      store_unreachable: 'VCT_LOCAL_MODELS_SOURCE=vco_team_models names a container volume, not a host directory',
+    });
+    expect(canRemove(volume)).toBe(false);
+    expect(removeUnavailableNote(volume)).toBe(
+      'VCO cannot remove qwen3.5:9b from here: VCT_LOCAL_MODELS_SOURCE=vco_team_models names a ' +
+        'container volume, not a host directory.',
+    );
+    // A server VCO does not run keeps its own, stronger reason.
+    expect(removeUnavailableNote({ ...volume, vco_owns_ollama: false })).toContain('not run by VCO');
+    expect(removeUnavailableNote({ ...volume, enabled: true })).toBeNull();
   });
 
   // The shapes `vco_lib.local_summary_model.status` really produces (L1-L4):

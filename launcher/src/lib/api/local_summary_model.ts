@@ -41,6 +41,9 @@ export interface LocalSummaryStatus {
    *  `file`; for an old (`ollama`) or `foreign` store, that server lists the
    *  model's tag (VCO cannot use it there, the user may want it deleted). */
   in_store: boolean | null;
+  /** Why VCO cannot remove a `file`-store model from this host — `/models`
+   *  is a container volume, not a host directory — else `null`. */
+  store_unreachable: string | null;
   size_bytes: number | null;
   approx_size_bytes: number | null;
   ollama_url: string;
@@ -173,11 +176,18 @@ export function presenceLine(st: LocalSummaryStatus): string {
 }
 
 /** Removal is offered only for a downloaded file in VCO's /models folder
- *  while the switch is OFF, and only when VCO runs the local model server
- *  that reads it. Servers VCO does not run, and old Ollama stores, remain the
+ *  while the switch is OFF, only when VCO runs the local model server that
+ *  reads it, and only when that folder is a host directory VCO can reach
+ *  (`store_unreachable` is `null`; the backend refuses the other case too). Servers VCO does not run, and old Ollama stores, remain the
  *  user's to manage with their own tools. */
 export function canRemove(st: LocalSummaryStatus): boolean {
-  return !st.enabled && st.present === true && st.store === 'file' && st.vco_owns_ollama === true;
+  return (
+    !st.enabled &&
+    st.present === true &&
+    st.store === 'file' &&
+    st.vco_owns_ollama === true &&
+    !st.store_unreachable
+  );
 }
 
 /** Why removal is not offered while the store still holds the model and the
@@ -185,11 +195,16 @@ export function canRemove(st: LocalSummaryStatus): boolean {
 export function removeUnavailableNote(st: LocalSummaryStatus): string | null {
   if (st.enabled || st.in_store !== true) return null;
   if (st.store === 'file') {
-    if (st.vco_owns_ollama !== false) return null;
-    return (
-      `This local model server is not run by VCO (${st.owner_detail}), so VCO does not delete ` +
-      `the model files it reads — remove ${st.model} with the tools of whoever runs it.`
-    );
+    if (st.vco_owns_ollama === false) {
+      return (
+        `This local model server is not run by VCO (${st.owner_detail}), so VCO does not delete ` +
+        `the model files it reads — remove ${st.model} with the tools of whoever runs it.`
+      );
+    }
+    if (st.store_unreachable) {
+      return `VCO cannot remove ${st.model} from here: ${st.store_unreachable}.`;
+    }
+    return null;
   }
   if (st.store === 'ollama') {
     return (

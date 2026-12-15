@@ -275,21 +275,30 @@ def _models_dir(root: Path, dest: Optional[Path]) -> Path:
     return Path(dest) if dest is not None else provision_wire.local_models_dir(root / "infrastructure")
 
 
-def _file_on_disk(root: Path, model: str, dest: Optional[Path]) -> Optional[tuple[bool, Optional[int]]]:
+def _models_dir_or_reason(root: Path, dest: Optional[Path]) -> tuple[Optional[Path], Optional[str]]:
+    """``(the host /models directory, None)``, or ``(None, why it is not a
+    host directory)`` — a named volume the host cannot read."""
+    from vco_lib.local_model_server import provision
+
+    try:
+        return _models_dir(root, dest), None
+    except provision.ProvisionError as exc:
+        return None, str(exc)
+
+
+def _file_on_disk(models_dir: Optional[Path], model: str) -> Optional[tuple[bool, Optional[int]]]:
     """``(the registry file is a regular file in /models, its size)`` read
     from the disk; ``None`` when the disk cannot tell (an unregistered model,
-    or ``/models`` is not a host directory)."""
+    or ``/models`` is not a host directory: ``models_dir`` is ``None``)."""
     import stat as _stat
 
-    from vco_lib.local_model_server import provision, registry
+    from vco_lib.local_model_server import registry
 
     spec = registry.lookup(model)
-    if spec is None:
+    if spec is None or models_dir is None:
         return None
     try:
-        info = (_models_dir(root, dest) / spec.file).lstat()
-    except provision.ProvisionError:
-        return None
+        info = (models_dir / spec.file).lstat()
     except FileNotFoundError:
         return False, None
     except OSError:
@@ -333,7 +342,11 @@ def status(
     directory. ``in_store`` is "the store named by ``store`` holds it": the
     same as ``present`` for ``file``; for an old (``ollama``) or foreign
     store, whether that server lists the model's tag, which VCO cannot use
-    but the user may want to delete with that server's own tools."""
+    but the user may want to delete with that server's own tools.
+
+    ``store_unreachable`` is why VCO cannot remove a ``file``-store model from
+    this host (``/models`` is a container volume, not a host directory), else
+    ``None``: removal is not offered then, and :func:`remove` refuses it too."""
     root = Path(root) if root is not None else _install_root()
     setting = resolve(env, db_path=launcher_db)
     model, model_source = target_model(root)
@@ -345,8 +358,10 @@ def status(
 
     runtime = health.listing_runtime(listing)
     store = "file" if runtime == health.RUNTIME_LLAMACPP else "ollama" if owns else "foreign"
+    store_unreachable: Optional[str] = None
     if store == "file":
-        on_disk = _file_on_disk(root, model, dest)
+        models_dir, store_unreachable = _models_dir_or_reason(root, dest)
+        on_disk = _file_on_disk(models_dir, model)
         if on_disk is not None:
             present, size = on_disk
         in_store = present
@@ -365,6 +380,7 @@ def status(
         "store": store,
         "present": present,
         "in_store": in_store,
+        "store_unreachable": store_unreachable,
         "size_bytes": size,
         "approx_size_bytes": approx_size_bytes(model),
         "ollama_url": url,
@@ -540,10 +556,9 @@ def remove(
             f"VCO does not run this local model server ({detail}), so it does not delete the "
             f"model files that server reads — remove {spec.file} with the tools of whoever runs it"))
 
-    try:
-        model_dir = _models_dir(root, dest)
-    except provision.ProvisionError as exc:
-        return refuse("store_unreachable", str(exc))
+    model_dir, unreachable = _models_dir_or_reason(root, dest)
+    if model_dir is None:
+        return refuse("store_unreachable", unreachable or "/models is not a host directory")
 
     management = _listing(url, get_json, path=health.MODELS_PATH)
     if health.listed_models(management) is None:
@@ -554,7 +569,12 @@ def remove(
         return refuse("in_use", (
             f"{model} is loaded or loading — use Services → Ollama models → Unload now first; "
             "the file stays where it is"))
-    busy = _busy_models(url, get_json, management)
+    busy, unknown = _busy_models(url, get_json, management)
+    if unknown:
+        return refuse("server_busy_unknown", (
+            f"VCO could not confirm the local model server is idle ({', '.join(unknown)}); "
+            f"removing {model} restarts that server, which would abort any request in flight — "
+            "try again in a moment; the file stays where it is"))
     if busy:
         return refuse("server_busy", (
             f"the local model server is busy ({', '.join(busy)}); removing {model} restarts that "
@@ -586,11 +606,14 @@ def remove(
 
 
 def _busy_models(url: str, get_json: Optional[Callable[[str, float], Any]],
-                 management: Any) -> list[str]:
-    """What a restart of the server would abort, from the health data the
-    server gives: every model still loading (``GET /models``), and every
-    loaded model with a slot processing a request (``GET /slots``; a slot
-    view that cannot be read is no evidence either way)."""
+                 management: Any) -> tuple[list[str], list[str]]:
+    """``(busy, unknown)`` — what a restart of the server would abort, from
+    the health data the server gives: every model still loading (``GET
+    /models``), and every loaded model with a slot processing a request
+    (``GET /slots``). ``unknown`` names what could not be confirmed idle — an
+    unreadable activity view, or a loaded model whose slot view failed, was
+    not a list, or listed no slot. Removal fails closed on it: no evidence of
+    idleness is not idleness (the hub's ``unseen`` reading, same rule)."""
     from vco_lib.local_model_server import health
 
     busy = [f"{name} is loading" for name in health.models_loading(management)]
@@ -602,11 +625,18 @@ def _busy_models(url: str, get_json: Optional[Callable[[str, float], Any]],
             raise OSError(f"{path} did not answer")
         return body
 
-    snapshot = health.activity_snapshot(fetch) or {}
+    snapshot = health.activity_snapshot(fetch)
+    if snapshot is None:
+        return busy, [f"its {health.MODELS_PATH} activity view could not be read"]
+    unknown: list[str] = []
     for name, (state, slots) in sorted(snapshot.items()):
-        if state == "loaded" and slots and any(processing for _id, _task, processing in slots):
+        if state != "loaded":
+            continue
+        if not slots:
+            unknown.append(f"{name}'s request slots could not be read")
+        elif any(processing for _id, _task, processing in slots):
             busy.append(f"{name} is answering a request")
-    return busy
+    return busy, unknown
 
 
 # ── vco doctor ──────────────────────────────────────────────────────────────
@@ -663,6 +693,8 @@ def describe(st: Mapping[str, Any]) -> str:
         if st.get("vco_owns_ollama") is False:
             line += ("; still on disk, read by a local model server VCO does not run — VCO does "
                      "not delete its files")
+        elif st.get("store_unreachable"):
+            line += (f"; VCO cannot remove it from here — {st['store_unreachable']}")
         else:
             line += ("; still on disk — remove it from launcher Preferences → KG Summaries "
                      "(VCO never deletes it on its own)")
