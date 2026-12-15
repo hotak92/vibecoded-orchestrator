@@ -2,9 +2,11 @@
 -- Copyright (c) 2026 VibeCoded Tools
 -- Migration 055 (v0.2.111 P7): the `ollama` service becomes `local_models`.
 --
--- Pure rename of service_endpoints.service and three app_state keys. Mode,
--- port, container_name and data_mount stay unchanged: install.py's switch-over
--- owns the managed container rename, and adopted rows name foreign endpoints.
+-- Rename service_endpoints.service and three app_state keys, and mark every
+-- pre-existing endpoint container-backed. Mode, port, container_name and
+-- data_mount stay unchanged: install.py's switch-over owns the managed
+-- container rename, and adopted rows name foreign endpoints. A native backend
+-- is valid only for a vco_managed local_models row.
 -- `ollama.port_override` is NOT renamed: it is the name of old data, and the
 -- importers that fold and delete it (service_endpoints.py / .rs,
 -- service_reconcile.py) read it under that name.
@@ -22,6 +24,7 @@ BEGIN;
 CREATE TABLE service_endpoints_v2 (
   service           TEXT PRIMARY KEY CHECK (service IN ('weaviate','local_models','code_embed')),
   mode              TEXT NOT NULL CHECK (mode IN ('vco_managed','adopted_container','adopted_external')),
+  backend           TEXT NOT NULL DEFAULT 'container' CHECK (backend IN ('container','native')),
   scheme            TEXT NOT NULL DEFAULT 'http' CHECK (scheme IN ('http','https')),
   host              TEXT NOT NULL DEFAULT 'localhost',
   port              INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
@@ -38,7 +41,8 @@ CREATE TABLE service_endpoints_v2 (
   CHECK (mode <> 'adopted_container' OR container_name IS NOT NULL),
   CHECK (mode <> 'vco_managed' OR host IN ('localhost','127.0.0.1')),
   CHECK (service <> 'weaviate' OR grpc_port IS NOT NULL),
-  CHECK (service <> 'code_embed' OR mode = 'vco_managed')
+  CHECK (service <> 'code_embed' OR mode = 'vco_managed'),
+  CHECK (backend <> 'native' OR (service = 'local_models' AND mode = 'vco_managed'))
 );
 
 INSERT INTO service_endpoints_v2

@@ -15,7 +15,7 @@
 // Every decision is a pure function here so vitest can pin it; the page
 // (`routes/services/+page.svelte`) is markup and wiring.
 
-import { runEndpointAction } from '$lib/api/service_endpoints';
+import { isNative, runEndpointAction } from '$lib/api/service_endpoints';
 import type { EndpointAction, ServiceRuntimeState } from '$lib/api/service_endpoints';
 
 /** The services the page may move (Rust `CoreService`). */
@@ -48,6 +48,9 @@ export function moveOffer(svc: ServiceRuntimeState): MoveOffer {
     // legacy row to VCO-managed; until then there is no endpoint action.
     return { kind: 'none' };
   }
+  // A native endpoint is a hub-supervised process on a fixed port; the
+  // backend refuses to move it, so no button is offered.
+  if (isNative(row)) return { kind: 'none' };
   switch (row.mode) {
     case 'vco_managed':
       return { kind: 'move', service };

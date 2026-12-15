@@ -642,6 +642,11 @@ def migrate_managed_service(
        ``apply_change`` follow-up chain (infra ``.env``, re-projection, MCP
        registration).
     """
+    if row.backend == "native":
+        raise ValueError(
+            "migrate_managed_service takes a container-backed vco_managed row; "
+            "native local_models has no container lifecycle"
+        )
     from vco_lib import compose_env as _compose_env  # noqa: PLC0415
     from vco_lib import compose_provider as _cp  # noqa: PLC0415
     from vco_lib import compose_recovery as _cr  # noqa: PLC0415
@@ -1052,6 +1057,10 @@ def up_services(
     current: dict[str, "_se.EndpointRow"] = dict(rows)
     for service in dict.fromkeys(services):
         row = current.get(service)
+        if row is not None and row.backend == "native":
+            out(f"  [{service}] native endpoint — never composed or container-policed")
+            result.refused.append(service)
+            continue
         if row is not None and row.mode != "vco_managed":
             out(f"  [{service}] not VCO-managed ({row.mode}) — never composed")
             result.refused.append(service)

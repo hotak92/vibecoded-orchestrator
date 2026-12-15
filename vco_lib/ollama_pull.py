@@ -635,6 +635,11 @@ def inspect_container_run(runtime: str, name: str, *,
                         started_at=parse_started_at(started))
 
 
+def _is_native(row: Any) -> bool:
+    """True for a native service row (no ``backend`` reads as container)."""
+    return row is not None and getattr(row, "backend", "container") == "native"
+
+
 def _row_container(service: str, runtime: str, row: Any,
                    find: Optional[Callable[..., Optional[str]]]) -> str:
     """The container a service row names: the ROW's ``container_name`` when it
@@ -657,9 +662,14 @@ def service_container(install_root: Path, runtime: str, service: str, row: Any, 
     ``service_endpoints`` row is ``vco_managed`` (no row reads as VCO's
     default) AND the container's compose project label is VCO's own project
     (the recreate guard's predicate, :func:`vco_lib.containers.foreign_compose_identity`).
-    Read-only."""
+    A native row (``backend='native'``: a process the hub supervises) is
+    ``NO_CONTAINER`` with no name, before any lookup or ``inspect`` — a stale
+    historical ``container_name`` it still carries is never read. Read-only."""
     from vco_lib import containers as _c
 
+    if _is_native(row):
+        return NO_CONTAINER, "", (f"{service} is a native process the hub supervises — no "
+                                  "container to start or restart")
     mode = getattr(row, "mode", None) if row is not None else "vco_managed"
     if mode != "vco_managed":
         who = getattr(row, "container_name", "") or getattr(row, "url", "") or "it"
@@ -685,7 +695,10 @@ def service_container_run(install_root: Path, runtime: str, service: str, row: A
                           run: Optional[Callable[..., Any]] = None,
                           find: Optional[Callable[..., Optional[str]]] = None) -> Optional[ContainerRun]:
     """``inspect`` facts of the container the service row names (``None``:
-    could not tell; ``exists=False``: there is none)."""
+    could not tell; ``exists=False``: there is none — always for a native
+    row, which is never looked up or inspected)."""
+    if _is_native(row):
+        return ContainerRun(exists=False)
     if not runtime:
         return None
     name = _row_container(service, runtime, row, find)

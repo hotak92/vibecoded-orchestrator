@@ -1139,6 +1139,12 @@ def _decide_existing(inp: ServiceInputs) -> Outcome:
         return _convert_adopted_local_models(inp, out)
     live_at_row = next((c for c in inp.candidates if c.live and c.port == row.port
                         and _norm_host(c.host) == _norm_host(row.host)), None)
+    if row.backend == "native":
+        # A native managed endpoint is not container evidence: preserve it
+        # verbatim and never reclassify, migrate or start a stale container.
+        if live_at_row is None:
+            out.unreachable = f"{_se.render_url(svc, row)} does not answer"
+        return out
     # A full run only: the session check never changes what VCO may do to a
     # container (a managed one is composed and re-created by the hooks).
     own = reclassify_own(inp, row) if not inp.session else None
@@ -1552,7 +1558,8 @@ class ReconcileResult:
         to the pinned image was not made — ``container_upgrade``)."""
         row = self.rows.get(service)
         o = self.outcomes.get(service)
-        if row is None or row.mode != "vco_managed" or not row.enabled or o is None:
+        if (row is None or row.mode != "vco_managed" or row.backend == "native"
+                or not row.enabled or o is None):
             return "skip"
         if o.migrate_code_embed:
             return "skip"
@@ -1872,7 +1879,10 @@ def _session_detection(existing: Mapping[str, _se.EndpointRow], *, runtime: Opti
     changed: something answers there while the row's own container is
     stopped (whether it holds VCO data decides what VCO does,
     ``_foreign_at_managed_port``)."""
-    wanted = {r.container_name for r in existing.values() if r.container_name}
+    wanted = {
+        r.container_name for r in existing.values()
+        if r.container_name and r.backend != "native"
+    }
     listed = _det.list_containers_or_none(runtime, run=run, names=wanted)
     containers = listed or []
     by_name = {c.name: c for c in containers}
@@ -2640,6 +2650,9 @@ def _move_managed(row: _se.EndpointRow, rows: Mapping[str, _se.EndpointRow], *,
     the new port(s) with the SAME data mount
     (``service_lifecycle.migrate_managed_service``)."""
     service = row.service
+    if row.backend == "native":
+        out(f"{service} is native, not container-backed: there is no managed container to move")
+        return 1
     weaviate = service == "weaviate"
     usage = f"`move --service {service} --port <N>`" + (" [--grpc-port <N>]" if weaviate else "")
     if url or (port is None and not (weaviate and grpc_port is not None)):

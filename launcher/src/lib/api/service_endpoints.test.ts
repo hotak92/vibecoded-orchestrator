@@ -240,6 +240,38 @@ describe('row actions', () => {
   });
 });
 
+describe('a native local-models row (PN-1)', () => {
+  const native = (enabled = true) =>
+    state(
+      'local_models',
+      row('local_models', 'vco_managed', { backend: 'native', enabled, container_name: 'vco_ollama' }),
+    );
+
+  it('has no container lifecycle action, ownership or container wording', () => {
+    expect(serviceActions(native())).toEqual([]);
+    expect(serviceActions({ ...native(), zombie: true })).toEqual([]);
+    expect(containerOwnership(native())).toBeNull();
+    const b = modeBadge(native());
+    expect(b.label).toBe('VCO-managed (native)');
+    expect(b.title).toContain('native process supervised by the hub');
+    expect(b.title).toContain('not a container');
+    const off = modeBadge(native(false));
+    expect(off.label).toBe('VCO-managed (native, disabled)');
+    expect(off.title).toContain('disabled');
+    expect(off.title).not.toContain('VCO runs this');
+  });
+
+  it('a container-backed or pre-PN-1 row keeps its container actions', () => {
+    const container = state('local_models', row('local_models', 'vco_managed', { backend: 'container' }));
+    const legacy = state('local_models', row('local_models', 'vco_managed'));
+    for (const s of [container, legacy]) {
+      expect(serviceActions(s)).toContain('restart');
+      expect(containerOwnership(s)).toBe('managed');
+      expect(modeBadge(s).label).toBe('VCO-managed');
+    }
+  });
+});
+
 describe('data mounts', () => {
   it('parses and describes bind and volume mounts; refuses garbage', () => {
     const vol = parseDataMount('{"kind":"volume","source":"vco_weaviate_data","destination":"/var/lib/weaviate"}');

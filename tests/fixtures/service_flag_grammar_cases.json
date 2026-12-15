@@ -182,6 +182,10 @@
       "why": "port 0 is out of range"
     },
     {
+      "input": " ollama =adopt:url:http://gpu.lan:11434",
+      "why": "the service alias does not reopen foreign-Ollama adoption"
+    },
+    {
       "input": "local_models=adopt:container:aihive-ollama",
       "why": "a foreign Ollama is never adopted; local_models accepts vco only"
     },

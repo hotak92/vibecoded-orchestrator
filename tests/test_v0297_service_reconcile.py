@@ -735,6 +735,25 @@ _OLLAMA_C = {"name": "their_ollama", "image": "ollama/ollama:latest", "state": "
              "project": "theirs", "ports": {"11434": 11500}}
 
 
+def test_reconcile_preserves_a_native_row_without_container_reclassification(tmp_path):
+    native = se.EndpointRow(
+        "local_models", "vco_managed", 11435, "install_probe",
+        backend="native", container_name="stale_container_name",
+    )
+    db = _seed(tmp_path, [native])
+    case = {
+        "phase": "update", "has_gpu": False,
+        "http": {"localhost:11435": {"service": "local_models", "models": ["qwen3-embedding:0.6b"]}},
+    }
+    result, db, machine, _rec, _root = run_case(tmp_path, case, db=db)
+    row = se.load_rows(db)["local_models"]
+    assert (row.backend, row.mode, row.port) == ("native", "vco_managed", 11435)
+    assert result.disposition("local_models") == "skip"
+    assert se.plan(se.load_rows(db))["native_services"] == ["local_models"]
+    assert machine.started == []
+    assert all(a[1] in ("ps", "inspect") for a in machine.argv_log)
+
+
 def test_move_refuses_a_legacy_adopted_local_models_container_without_touching_it(tmp_path):
     db = _seed(tmp_path, [se.EndpointRow("local_models", "adopted_container", 11434, "user_cli",
                                          container_name="their_ollama")])
@@ -828,6 +847,21 @@ class _FakeMigrate:
         if self.status != "not_needed":
             commit([row])
         return mock.Mock(status=self.status, reason=self.reason)
+
+
+def test_move_of_native_local_models_never_calls_the_container_recreator(tmp_path):
+    native = se.EndpointRow(
+        "local_models", "vco_managed", 11435, "install_probe", backend="native",
+    )
+    db = _seed(tmp_path, [native])
+    before = se.load_rows(db)["local_models"]
+    migrate = _FakeMigrate("migrated")
+    rc, lines = _move(
+        tmp_path, db, FakeMachine(), Recorder(), "local_models", port=11500, migrate=migrate,
+    )
+    assert rc == 1 and "native" in lines[-1]
+    assert migrate.calls == []
+    assert se.load_rows(db)["local_models"] == before
 
 
 def _code_embed_db(tmp_path):

@@ -552,9 +552,9 @@ def service_key_values(
     notes for keys it could not decide.
 
     A service with NO row states nothing, because the absence of a row is
-    not a statement. PORT keys come from ``vco_managed`` rows only. A DATA
-    knob comes from ANY row that carries an observed mount, whatever its
-    mode: the mount is a fact about the data location, not about who owns
+    not a statement. PORT keys come from container-backed ``vco_managed`` rows
+    only. A DATA knob comes from ANY container-backed row that carries an
+    observed mount, whatever its mode: the mount is a fact about the data location, not about who owns
     the container, and compose substitutes ``${VCT_*_DATA_SOURCE:-<empty
     volume>}`` for ANY recreate — install step 5 and the deferral's printed
     command both. On a real machine Ollama is often ``adopted_container``
@@ -564,9 +564,9 @@ def service_key_values(
     KEEPS the knob the file already carries (in its block or outside it): a
     missing mount never re-points the service at compose's default
     (possibly empty) volume (v0.2.100 W2R-01; the v0.2.98 knob loss).
-    ``CODE_EMBED_LOCAL_MODELS_URL`` is stated when the Ollama row is NOT
-    ``vco_managed``; *runtime* picks the host alias for an adopted Ollama
-    on this machine (``podman``/``docker``)."""
+    ``CODE_EMBED_LOCAL_MODELS_URL`` is stated when the local-models row is
+    native or NOT ``vco_managed``; *runtime* picks the host alias for a local
+    native server or an adopted Ollama on this machine (``podman``/``docker``)."""
     from vco_lib.containers import canonical_name  # noqa: PLC0415
     from vco_lib.service_endpoints import managed_container, render_grpc_port, render_url  # noqa: PLC0415
 
@@ -576,11 +576,12 @@ def service_key_values(
         row = rows.get(service)
         if row is None:
             continue
-        if row.mode == "vco_managed":
+        native = getattr(row, "backend", "container") == "native"
+        if row.mode == "vco_managed" and not native:
             values[port_key] = str(int(row.port))
             if service == "weaviate":
                 values[WEAVIATE_GRPC_PORT_KEY] = str(render_grpc_port(row))
-        mount = row.data_mount
+        mount = None if native else row.data_mount
         if mount:
             source_key, volume_key = DATA_KNOBS[service]
             kind, source = mount.get("kind"), str(mount.get("source") or "")
@@ -591,7 +592,8 @@ def service_key_values(
                 values[volume_key] = source
                 values[source_key] = ""
     ollama = rows.get("local_models")
-    if ollama is not None and ollama.mode != "vco_managed":
+    if ollama is not None and (ollama.mode != "vco_managed"
+                               or getattr(ollama, "backend", "container") == "native"):
         if ollama.host in _LOCAL_HOSTS:
             alias = _host_alias_for(runtime)
             if alias is None:
@@ -607,11 +609,12 @@ def service_key_values(
             values[CODE_EMBED_LOCAL_MODELS_URL_KEY] = render_url("local_models", ollama)
             values[CODE_EMBED_HOST_GATEWAY_KEY] = ""
     elif ollama is not None and managed_container("local_models", ollama) != canonical_name("local_models"):
-        # VCO's compose service, but its row names another container: before
-        # install's v0.2.111 switch-over that is the Ollama-era `vco_ollama`
-        # (same compose network, same in-container port) and the compose
-        # default's `vco_local_models` does not exist yet. The switch rewrites
-        # the row, and this key leaves with the next block rewrite.
+        # VCO's container-backed compose service, but its row names another
+        # container: before install's v0.2.111 switch-over that is the
+        # Ollama-era `vco_ollama` (same compose network, same in-container
+        # port) and the compose default's `vco_local_models` does not exist
+        # yet. The switch rewrites the row, and this key leaves with the next
+        # block rewrite. (A native row never reaches here: the branch above.)
         name = managed_container("local_models", ollama)
         values[CODE_EMBED_LOCAL_MODELS_URL_KEY] = (
             f"http://{name}:{IN_NETWORK_LOCAL_MODELS_PORT}")
@@ -625,11 +628,15 @@ def service_key_values(
 
 def _carried_keys(rows: "Mapping[str, Any]", stated: Mapping[str, str]) -> list[str]:
     """The block keys :func:`write_service_keys` keeps although *rows* do
-    not state them (its docstring): the data knobs of every service whose
-    row states neither half of its pair, and every key of a service with no
-    row at all."""
+    not state them (its docstring): the data knobs of every container-backed
+    service whose row states neither half of its pair, and every key of a
+    service with no row at all. A native row carries neither."""
     keys: list[str] = []
     for service, pair in DATA_KNOBS.items():
+        row = rows.get(service)
+        if row is not None and getattr(row, "backend", "container") == "native":
+            # A native endpoint has no compose port or data mount to carry.
+            continue
         if not any(k in stated for k in pair):
             keys.extend(pair)
         if rows.get(service) is None:
@@ -657,8 +664,10 @@ def write_service_keys(
     not a statement that it is absent:
 
     * a DATA KNOB (:data:`DATA_KNOBS`) whose service's row states neither
-      half of the pair — no row, or a row (of any mode) that records no
-      mount. A data knob leaves the block only when the row states the other
+      half of the pair — no row, or a CONTAINER-BACKED row (of any mode)
+      that records no mount. A native row has no compose data mount, so its
+      knobs are never carried; a row with no ``backend`` attribute (the
+      duck-typed row contract) counts as container-backed. A data knob leaves the block only when the row states the other
       half (a bind replaces a volume name and vice versa).
       Dropping it would make the next compose run recreate the service onto
       its default volume — v0.2.100 W2R-01: a batch that projected service
@@ -674,8 +683,8 @@ def write_service_keys(
     outside line for a key the rows do NOT state is left exactly as it is.
     Every other byte of the file is kept.
 
-    *runtime* (``podman``/``docker``) is needed only for an adopted Ollama on
-    this machine; ``None`` resolves it (``vco_lib.containers.resolve``) only
+    *runtime* (``podman``/``docker``) is needed only for a native or adopted
+    Ollama on this machine; ``None`` resolves it (``vco_lib.containers.resolve``) only
     in that case. Raises ``ValueError`` for an unwritable value, ``OSError``
     on a failed write.
     """
@@ -683,7 +692,9 @@ def write_service_keys(
     from vco_lib.envfile import parse_env_line  # noqa: PLC0415
 
     ollama = rows.get("local_models")
-    if (runtime is None and ollama is not None and ollama.mode != "vco_managed"
+    if (runtime is None and ollama is not None
+            and (ollama.mode != "vco_managed"
+                 or getattr(ollama, "backend", "container") == "native")
             and ollama.host in _LOCAL_HOSTS):
         try:
             from vco_lib import containers as _containers  # noqa: PLC0415

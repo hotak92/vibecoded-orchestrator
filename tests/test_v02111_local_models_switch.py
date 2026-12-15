@@ -619,3 +619,88 @@ def test_the_step_hands_the_clients_the_root_venv_interpreter(tmp_path, monkeypa
     venv_py.write_text("")
     step()
     assert seen[-1] == str(venv_py)
+
+
+# ─── PN-1 M1: a native local_models row has no container lifecycle ──────
+
+
+def _native_row() -> se.EndpointRow:
+    """A native row still carrying the stale historical container name."""
+    return se.EndpointRow(service="local_models", mode="vco_managed", backend="native",
+                          port=PORT, source="install_probe", container_name="vco_ollama")
+
+
+def test_a_native_row_switch_is_not_needed_before_any_container_call(world):
+    world.row = _native_row()
+    locks: list = []
+    res = lms.switch_over(
+        world.root, runtime="podman", rows={"local_models": world.row},
+        compose_argv=["podman", "compose"],
+        plan=SimpleNamespace(embedding=(EMBED.id,), inference=(CHAT.id,)),
+        clients=world.clients(), ready_timeout_s=0, run=world.engine, db_path=world.db,
+        vct_root=world.vct, commit=world.commit, guard=world.guard, compose=world.compose,
+        provisioner=world.provision,
+        lock=lambda: locks.append(1) or contextlib.nullcontext("acquired"),
+        out=lambda _l: None)
+    assert res.outcome == lms.NOT_NEEDED and res.entries == [] and res.row is None
+    assert "native" in res.detail and "container" in res.detail
+    assert world.engine.calls == [] and locks == [] and world.committed == []
+    assert world.app_state(lms.SWITCHED_FROM_KEY) is None
+    _untouched(world)
+
+
+def test_a_native_row_install_step_touches_no_container_and_defers_nothing(world):
+    rows = {"local_models": _native_row()}
+    events: list = []
+    report = SimpleNamespace(add_entry=lambda e: pytest.fail(f"deferred {e}"))
+
+    def resumed(_verifier):
+        raise AssertionError("the resume verifier would inspect vco_ollama")
+
+    res = lms.install_step(
+        world.root, runtime="podman", compose_argv=["podman", "compose"], rows=rows,
+        report=report, log_event=lambda *a, **k: events.append(a), resumed=resumed,
+        python=sys.executable, env={}, kg_collection=lambda: "kg", ready_timeout_s=0,
+        run=world.engine, out=lambda _l: None)
+    assert res.outcome == lms.NOT_NEEDED and res.entries == []
+    assert world.engine.calls == [] and rows == {"local_models": _native_row()}
+    assert [a[:2] for a in events] == [(lms.STEP, "ok")]
+    _untouched(world)
+
+
+def test_a_native_row_has_no_service_container(tmp_path):
+    rt = Owned("ghcr.io/ggml-org/llama.cpp:server")
+    found: list = []
+    outcome, name, detail = op.service_container(
+        tmp_path, "podman", "local_models", _native_row(), run=rt,
+        find=lambda *a, **k: found.append(a) or "vco_local_models",
+        identity=lambda *_a: pytest.fail("compose identity read for a native row"))
+    assert (outcome, name) == (op.NO_CONTAINER, "") and "native" in detail
+    assert rt.calls == [] and found == []
+
+
+def test_a_native_row_service_container_run_inspects_nothing(tmp_path):
+    rt = Owned("ghcr.io/ggml-org/llama.cpp:server")
+    found: list = []
+    state = op.service_container_run(tmp_path, "podman", "local_models", _native_row(), run=rt,
+                                     find=lambda *a, **k: found.append(a) or "vco_local_models")
+    assert state is not None and state.exists is False
+    assert rt.calls == [] and found == []
+
+
+def test_a_native_row_is_never_restarted(tmp_path):
+    rt = Owned("ghcr.io/ggml-org/llama.cpp:server")
+    outcome, _detail = op.restart_owned_ollama(
+        tmp_path, "podman", _native_row(), run=rt, find=lambda *_a, **_k: "vco_ollama",
+        identity=lambda _n, _r: _c.ComposeIdentity(project=OWN))
+    assert outcome == op.NO_CONTAINER and rt.calls == []
+
+
+def test_managed_container_never_returns_a_native_rows_stale_name():
+    """Merge of PN-1 with the integration helper: gpu_verify and compose_env
+    resolve the local-models container through ``managed_container``; a native
+    row's leftover ``vco_ollama`` must never be what they inspect or reach."""
+    assert se.managed_container("local_models", _native_row()) == "vco_local_models"
+    container_row = se.EndpointRow(service="local_models", mode="vco_managed", port=PORT,
+                                   source="install_probe", container_name="vco_ollama")
+    assert se.managed_container("local_models", container_row) == "vco_ollama"

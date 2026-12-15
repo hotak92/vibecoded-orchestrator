@@ -47,6 +47,40 @@ impl EndpointMode {
     }
 }
 
+/// `service_endpoints.backend`. MUST MATCH migration 055 and
+/// `vco_lib/service_endpoints.py::BACKENDS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndpointBackend {
+    /// A container endpoint, including a VCO-managed container.
+    Container,
+    /// VCO's native local model server; no container lifecycle.
+    Native,
+}
+
+impl Default for EndpointBackend {
+    fn default() -> Self {
+        EndpointBackend::Container
+    }
+}
+
+impl EndpointBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EndpointBackend::Container => "container",
+            EndpointBackend::Native => "native",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "container" => Some(EndpointBackend::Container),
+            "native" => Some(EndpointBackend::Native),
+            _ => None,
+        }
+    }
+}
+
 /// One `service_endpoints` row, as stored. `Deserialize` so a wire type that
 /// carries it (the launcher's and the hub's `/services/status` snapshot) can
 /// round-trip.
@@ -54,6 +88,8 @@ impl EndpointMode {
 pub struct ServiceEndpointRow {
     pub service: String,
     pub mode: EndpointMode,
+    #[serde(default)]
+    pub backend: EndpointBackend,
     pub scheme: String,
     pub host: String,
     pub port: u16,
@@ -78,6 +114,7 @@ impl ServiceEndpointRow {
         ServiceEndpointRow {
             service: service.to_string(),
             mode,
+            backend: EndpointBackend::Container,
             scheme: "http".to_string(),
             host: host.to_string(),
             port,
@@ -95,7 +132,8 @@ impl ServiceEndpointRow {
     }
 }
 
-const SELECT_COLUMNS: &str = "service, mode, scheme, host, port, grpc_port, container_name, \
+const SELECT_COLUMNS: &str =
+    "service, mode, backend, scheme, host, port, grpc_port, container_name, \
      compose_project, data_mount_json, enabled, autostart, source, confirmed_by_user, \
      verified_at, updated_at";
 
@@ -133,6 +171,7 @@ type RawRow = (
     String,
     String,
     String,
+    String,
     i64,
     Option<i64>,
     Option<String>,
@@ -163,6 +202,7 @@ fn raw_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawRow> {
         r.get(12)?,
         r.get(13)?,
         r.get(14)?,
+        r.get(15)?,
     ))
 }
 
@@ -170,6 +210,7 @@ fn row_from_raw(raw: RawRow) -> Result<ServiceEndpointRow, RowReadError> {
     let (
         service,
         mode,
+        backend,
         scheme,
         host,
         port,
@@ -186,11 +227,14 @@ fn row_from_raw(raw: RawRow) -> Result<ServiceEndpointRow, RowReadError> {
     ) = raw;
     let mode = EndpointMode::parse(&mode)
         .ok_or_else(|| RowReadError::Malformed(format!("mode {:?}", mode)))?;
+    let backend = EndpointBackend::parse(&backend)
+        .ok_or_else(|| RowReadError::Malformed(format!("backend {:?}", backend)))?;
     Ok(ServiceEndpointRow {
         port: port_from(port, "port")?,
         grpc_port: grpc_port.map(|g| port_from(g, "grpc_port")).transpose()?,
         service,
         mode,
+        backend,
         scheme,
         host,
         container_name,
@@ -313,11 +357,12 @@ impl Db {
         let guard = self.lock();
         guard
             .execute(
-                "INSERT INTO service_endpoints (service, mode, scheme, host, port, grpc_port, \
+                "INSERT INTO service_endpoints (service, mode, backend, scheme, host, port, grpc_port, \
                  container_name, compose_project, data_mount_json, enabled, autostart, source, \
                  confirmed_by_user, verified_at, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
                  ON CONFLICT(service) DO UPDATE SET mode = excluded.mode, \
+                 backend = excluded.backend, \
                  scheme = excluded.scheme, host = excluded.host, port = excluded.port, \
                  grpc_port = excluded.grpc_port, container_name = excluded.container_name, \
                  compose_project = excluded.compose_project, \
@@ -329,6 +374,7 @@ impl Db {
                 params![
                     row.service,
                     row.mode.as_str(),
+                    row.backend.as_str(),
                     row.scheme,
                     row.host,
                     row.port as i64,
@@ -381,6 +427,33 @@ mod tests {
             Some(row.clone())
         );
         assert_eq!(db.service_endpoints_all().unwrap(), vec![row]);
+    }
+
+    #[test]
+    fn native_backend_is_managed_local_models_only() {
+        let db = Db::open_in_memory().unwrap();
+        let mut native =
+            ServiceEndpointRow::new("local_models", EndpointMode::VcoManaged, "localhost", 11435);
+        native.backend = EndpointBackend::Native;
+        db.service_endpoint_seed_for_tests(&native).unwrap();
+        assert_eq!(
+            db.service_endpoint_get("local_models").unwrap(),
+            Some(native)
+        );
+
+        let mut native_weaviate = weaviate_row();
+        native_weaviate.backend = EndpointBackend::Native;
+        assert!(db
+            .service_endpoint_seed_for_tests(&native_weaviate)
+            .is_err());
+        let mut native_adopted = ServiceEndpointRow::new(
+            "local_models",
+            EndpointMode::AdoptedExternal,
+            "localhost",
+            11434,
+        );
+        native_adopted.backend = EndpointBackend::Native;
+        assert!(db.service_endpoint_seed_for_tests(&native_adopted).is_err());
     }
 
     /// The migration's CHECKs are the schema's guarantee; the seed goes

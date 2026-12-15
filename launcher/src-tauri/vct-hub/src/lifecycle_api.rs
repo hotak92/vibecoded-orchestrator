@@ -761,6 +761,29 @@ mod tests {
         .unwrap();
     }
 
+    /// PN-1: the native local-models endpoint is still VCO-managed, but no
+    /// container verb or stale recorded container name may leak into status.
+    #[test]
+    fn native_local_models_status_has_no_container() {
+        use vct_launcher_core::db::service_endpoints::{
+            EndpointBackend, EndpointMode, ServiceEndpointRow,
+        };
+        let db = Db::open_in_memory().unwrap();
+        let mut row =
+            ServiceEndpointRow::new("local_models", EndpointMode::VcoManaged, "localhost", 11435);
+        row.backend = EndpointBackend::Native;
+        row.container_name = Some("stale_container_name".into());
+        db.service_endpoint_seed_for_tests(&row).unwrap();
+
+        let rows = canonical_service_skeletons(&db);
+        let local = rows.iter().find(|s| s.name == "local_models").unwrap();
+        assert_eq!(local.container_name, None);
+        assert_eq!(
+            local.endpoint.as_ref().unwrap().backend,
+            EndpointBackend::Native
+        );
+    }
+
     /// SE-4 red-proof (4): the skeleton's ports and health URLs are the
     /// ROWS', not the literals 8081 / 11435 / 11440 it carried until
     /// v0.2.97. Red against the literal skeleton.
