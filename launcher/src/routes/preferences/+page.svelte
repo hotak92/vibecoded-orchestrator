@@ -76,6 +76,8 @@
   import CoreModuleSettingsPanel from '$lib/components/CoreModuleSettingsPanel.svelte';
   // Every Preferences style rule (shared with the section components).
   import '$lib/preferences/prefs.css';
+  import VolumeLocationList from '$lib/preferences/VolumeLocationList.svelte';
+  import type { VolumeWithSize } from '$lib/volume-roles';
   import PrefsHelp from '$lib/preferences/PrefsHelp.svelte';
   import ModelProvidersCard from '$lib/components/ModelProvidersCard.svelte';
   import SubscriptionUsageCard from '$lib/components/SubscriptionUsageCard.svelte';
@@ -2193,19 +2195,14 @@
   // verifies health, removes legacy volumes. Phase progress streams via
   // `volumes://migrate-progress` events from the Rust side (see
   // commands/storage_ux.rs::MigratePhase).
-  interface VolumeWithSize {
-    name: string;
-    mountpoint: string;
-    size_bytes: number | null;
-    size_human: string | null;
-    role: string;
-  }
   interface VolumesConfig {
     volumes_path: string;
     mode: string;
     legacy_mapping: { volume_name: string; mountpoint: string; role: string }[];
     total_size_human: string | null;
     volumes: VolumeWithSize[];
+    /** v0.2.111: why the local model files could not be located. */
+    local_models_error?: string | null;
   }
   interface MigrationPlan {
     from_mode: string;
@@ -4101,17 +4098,10 @@
           {:else if volumesError}
             <p class="pr-error">Couldn't probe: {volumesError}</p>
           {:else if volumesConfig}
-            <ul class="pr-volumes-list">
-              {#each volumesConfig.volumes as v}
-                <li>
-                  <span class="pr-volumes-role">{v.role}</span>
-                  <code class="pr-volumes-mount">{v.mountpoint}</code>
-                  {#if v.size_human}
-                    <span class="pr-volumes-size">{v.size_human}</span>
-                  {/if}
-                </li>
-              {/each}
-            </ul>
+            <VolumeLocationList
+              volumes={volumesConfig.volumes}
+              localModelsError={volumesConfig.local_models_error ?? null}
+            />
             <p class="pr-hint">
               Mode: <strong>{volumesConfig.mode}</strong>
               {#if volumesConfig.total_size_human}

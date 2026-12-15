@@ -4660,42 +4660,14 @@ def _prompt_storage_location(
 
 
 def _persist_storage_choice(choice: dict, install_root: Path) -> str:
-    """Persist the user's storage choice. Returns a short description of
-    which path was used ('launcher-cli' or 'python-fallback' or 'deferred').
-    Soft-fail throughout — never abort install over a missed write."""
-    if choice.get("mode") == "deferred":
-        return "deferred"
+    """Persist the Step 3b storage choice (runs BEFORE the venv exists) —
+    :func:`vco_lib.install_storage.persist_storage_choice`; this module's
+    binary resolver, TOML fallback and ``subprocess.run`` are its seams."""
+    from vco_lib import install_storage as _install_storage
 
-    # Storage-config is an interactive prompt context: skip tiers 2-3
-    # (GitHub download, cargo rebuild) so we never block the user mid-
-    # prompt. Falls back to _write_storage_toml_direct when no bundled
-    # binary is on disk. PR-36 unified this with the MCP-registration
-    # resolver — see `_ensure_launcher_binary`.
-    binary = _ensure_launcher_binary(install_root, prefer_only_bundled=True)
-    if binary is not None:
-        cmd: list[str] = [str(binary), "--set-storage-config", choice["mode"]]
-        for service, path in (choice.get("bind_paths") or {}).items():
-            cmd.extend(["--bind-path", f"{service}={path}"])
-        try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-            if result.returncode == 0:
-                return "launcher-cli"
-            print(
-                f"  [storage] warning: launcher CLI exited {result.returncode}: "
-                f"{(result.stderr or '').strip()}"
-            )
-            # Fall through to Python fallback so we still record the user's
-            # decision even if the launcher binary is broken.
-        except (subprocess.SubprocessError, OSError) as e:
-            print(f"  [storage] warning: launcher CLI failed: {e}")
-
-    try:
-        target = _write_storage_toml_direct(choice)
-        print(f"  [storage] wrote {target}")
-        return "python-fallback"
-    except (OSError, ValueError) as e:
-        print(f"  [storage] warning: could not write storage.toml: {e}")
-        return "failed"
+    return _install_storage.persist_storage_choice(
+        choice, install_root, ensure_binary=_ensure_launcher_binary,
+        write_direct=_write_storage_toml_direct, run=subprocess.run)
 
 
 # ---------------------------------------------------------------------------

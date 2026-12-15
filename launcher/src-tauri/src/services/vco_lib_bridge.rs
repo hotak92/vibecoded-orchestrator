@@ -63,7 +63,7 @@
 //!     [`repair_project_env_kg`], [`sentinel_project_env_keys`] (the project
 //!     `.env`'s one writer) and the read-only
 //!     [`read_project_env_assignment`];
-//!   * `vco_lib.compose_env` — [`set_infrastructure_env_key`] (the one writer
+//!   * `vco_lib.compose_env` — [`set_infrastructure_env_key_using`] (the one writer
 //!     of `infrastructure/.env`);
 //!   * `vco_lib.telemetry_switch` — [`telemetry_master`] (v0.2.111: the
 //!     telemetry master switch, the `VCT_TELEMETRY` line of the orchestrator's
@@ -685,6 +685,79 @@ pub fn weaviate_upgrade_prepare(root: &Path) -> Result<serde_json::Value, String
     parse_ok_reply_named("weaviate snapshot check", &done.stdout, &done.stderr)
 }
 
+/// v0.2.111: where the local model server's `/models` comes from —
+/// `python -m vco_lib.local_model_server.provision_wire models-mount
+/// --infra-dir <root>/infrastructure [--as-installed] [--check PATH]... --json`,
+/// the ONE rule (rule A: the same `VCT_LOCAL_MODELS_SOURCE` resolution the
+/// provisioner places files with, and the same overlap rule install and the
+/// env writer apply). Returns the `ok: true` reply: `kind` `bind` + `path` (a
+/// host directory) or `kind` `volume` + `volume_key` (the compose key) +
+/// `volume` (the real volume name), plus one `checks` row per `--check`
+/// folder (`path`, `relation`, `refusal`). Read-only: storage callers use the
+/// answer to label the row and refuse every adopt/move/write that would
+/// repurpose or overlap the real models store.
+///
+/// `python` is chosen by the caller (`storage_models_guard::models_python`):
+/// the venv interpreter, or — before install has created it — the
+/// interpreter running install, which imports this checkout's `vco_lib`
+/// (the `--as-installed` answer for a host directory needs only the
+/// standard library).
+///
+/// Unlike the sandboxed spawns this child INHERITS the launcher's
+/// environment: compose, which the launcher runs with that same environment,
+/// lets an exported `VCT_LOCAL_MODELS_SOURCE` win over `infrastructure/.env`,
+/// and the answer must name the mount compose uses. Unit tests sandbox it so
+/// a developer's shell cannot leak in.
+pub fn local_models_mount(
+    root: &Path,
+    python: &Path,
+    as_installed: bool,
+    checks: &[String],
+) -> Result<serde_json::Value, String> {
+    let what = "local model files location";
+    let mut cmd = Command::new(python).silent();
+    cmd.arg("-m")
+        .arg("vco_lib.local_model_server.provision_wire")
+        .arg("models-mount")
+        .arg("--infra-dir")
+        .arg(root.join("infrastructure"))
+        .arg("--json");
+    if as_installed {
+        cmd.arg("--as-installed");
+    }
+    for path in checks {
+        // `--check=<path>`: a folder that starts with `-` stays a value.
+        cmd.arg(format!("--check={path}"));
+    }
+    #[cfg(test)]
+    reinject_minimal_env(&mut cmd);
+    cmd.current_dir(vco_lib_cwd(Some(root), root));
+    let done = match vct_launcher_core::process::output_bounded(
+        &mut cmd,
+        None,
+        VCO_LIB_SHORT_VERB_TIMEOUT,
+    ) {
+        Ok(done) => done,
+        Err(vct_launcher_core::process::BoundedError::Spawn(e)) => {
+            return Err(format!(
+                "{what}: spawn failed (python={}): {e}",
+                python.display()
+            ))
+        }
+        Err(vct_launcher_core::process::BoundedError::TimedOut { after, stderr, .. }) => {
+            return Err(format!(
+                "{what}: timed out after {} s. stderr: {}",
+                after.as_secs(),
+                String::from_utf8_lossy(&stderr).trim()
+            ))
+        }
+        Err(vct_launcher_core::process::BoundedError::Wait(e)) => {
+            return Err(format!("{what}: wait failed: {e}"))
+        }
+    };
+    parse_ok_reply_named(what, &done.stdout, &done.stderr)
+}
+
 /// v0.2.102 W6-CGD (D-4): classify `extra` against the project's own folder —
 /// `python -m vco_lib.codegraph_extra_overlap --extra … --project-folder … --json`,
 /// the ONE overlap rule (rule A: the Python implementation, called from here).
@@ -980,16 +1053,25 @@ pub fn strip_project_env_keys(
     })
 }
 
-/// v0.2.97 (review R5 F40): set one launcher-owned key (e.g.
-/// `VCT_VOLUMES_PATH`) in `<infra_dir>/.env` through that file's one writer,
-/// `python -m vco_lib.compose_env set`. Returns `"set"` / `"unchanged"`.
-pub fn set_infrastructure_env_key(
+/// v0.2.97 (review R5 F40): set one launcher-owned key (e.g. `VCT_VOLUMES_PATH`)
+/// in `<infra_dir>/.env` through that file's one writer, `python -m
+/// vco_lib.compose_env set`; returns `"set"` / `"unchanged"`. With an
+/// explicit interpreter: `python` is
+/// the one install will run under, for a caller that runs BEFORE the venv
+/// exists (the onboarding wizard's Volume location). `vco_lib.compose_env`
+/// imports only the standard library, so that interpreter can run it. `None`
+/// takes the venv one, as every post-install caller does.
+pub fn set_infrastructure_env_key_using(
+    python: Option<&Path>,
     root: Option<&Path>,
     infra_dir: &Path,
     key: &str,
     value: &str,
 ) -> Result<String, String> {
-    let python = vco_lib_python()?;
+    let python = match python {
+        Some(p) => p.to_path_buf(),
+        None => vco_lib_python()?,
+    };
     let mut cmd = Command::new(&python).silent();
     cmd.arg("-m")
         .arg("vco_lib.compose_env")
@@ -1235,11 +1317,31 @@ fn child_failure(what: &str, done: &VcoLibRun) -> String {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// This thread runs as on a machine whose venv does not exist yet: the
+    /// resolver fails exactly as production does (no `python3` fallback), so
+    /// a pre-venv path that still reaches the venv-only resolver shows up
+    /// (Kimi R3-H1 — the test fallback hid it).
+    static NO_VENV_FOR_TESTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Set the no-venv mode for this thread; returns the previous value.
+#[cfg(test)]
+pub(crate) fn set_no_venv_for_tests(on: bool) -> bool {
+    NO_VENV_FOR_TESTS.with(|slot| slot.replace(on))
+}
+
 /// The interpreter for an env-block spawn: the shared RT-4 ladder. Under
 /// `cfg(test)` a bare `python3` is accepted as the last resort — the verbs
 /// need only the standard library, and a unit test must not depend on where
 /// `CARGO_TARGET_DIR` puts the test binary (the ladder's walk-up rung).
-fn vco_lib_python() -> Result<std::path::PathBuf, String> {
+pub(crate) fn vco_lib_python() -> Result<std::path::PathBuf, String> {
+    #[cfg(test)]
+    if NO_VENV_FOR_TESTS.with(std::cell::Cell::get) {
+        // As production resolves on a machine with no venv yet: no fallback.
+        return Err("no Python interpreter with vco_lib found (no venv yet)".to_string());
+    }
     #[cfg(test)]
     {
         // An ABSOLUTE interpreter, resolved once. The fallback is the bare

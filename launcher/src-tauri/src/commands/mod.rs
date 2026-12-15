@@ -299,6 +299,7 @@ pub mod services_watcher_pref;
 // and the conflict resolvers that hand it their claim). Lives in its own
 // file rather than inside either 12k-line command module.
 pub mod single_flight;
+pub mod storage_models_guard;
 pub mod storage_ux;
 // v0.2.92: "a child's stdout is a machine contract" helpers — the STRICT
 // parse's diagnostic, shared by every site that reads JSON off a subprocess

@@ -69,14 +69,23 @@ from vco_lib.local_model_server.registry import ModelSpec
 __all__ = [
     "LOCAL_MODELS_SOURCE_KEY",
     "LOCAL_MODELS_VOLUME",
+    "LOCAL_MODELS_VOLUME_KEY",
     "NO_READABLE_STORE",
     "OLLAMA_DATA_SOURCE_KEY",
     "ModelProvisioner",
     "configured_source",
+    "bind_path_refusals",
+    "compose_volume_name",
     "default_local_models_dir",
+    "host_path_overlap",
+    "OVERLAP_UNKNOWN",
+    "installed_source",
     "is_host_path",
     "local_models_dir",
     "machine_provisioner",
+    "models_dir_as_installed",
+    "models_mount",
+    "overlap_refusal",
     "mounted_ollama_store",
     "placed_line",
 ]
@@ -89,6 +98,13 @@ LOCAL_MODELS_SOURCE_KEY = "VCT_LOCAL_MODELS_SOURCE"
 #: host writes, so the router lists the models without a file until install
 #: has run (which sets the knob).
 LOCAL_MODELS_VOLUME = "vco_local_models_data"
+#: The compose file's top-level volume KEY whose ``name:`` is
+#: :data:`LOCAL_MODELS_VOLUME` — the knob's default
+#: (``${VCT_LOCAL_MODELS_SOURCE:-local_models}``). MUST MATCH
+#: ``infrastructure/docker-compose.yml``; the launcher's copy of the volume
+#: name (``storage_ux::LOCAL_MODELS_VOLUME_NAME``) is pinned to both by
+#: ``storage_ux``'s parity test.
+LOCAL_MODELS_VOLUME_KEY = "local_models"
 #: The compose knob of the Ollama store mount's SOURCE (``/root/.ollama``).
 OLLAMA_DATA_SOURCE_KEY = "VCT_OLLAMA_DATA_SOURCE"
 
@@ -159,6 +175,202 @@ def local_models_dir(infra_dir: Path, environ: Optional[Mapping[str, str]] = Non
             f"(for example {default_local_models_dir()}) and re-run `python install.py --update`"
         )
     return _host_path(source, infra_dir)
+
+
+def installed_source(infra_dir: Path, environ: Optional[Mapping[str, str]] = None) -> str:
+    """The ``/models`` source once install has run: the one already
+    configured (:func:`configured_source` — a user's choice is kept), else the
+    directory install states (:func:`default_local_models_dir`). The ONE rule
+    both :func:`vco_lib.compose_env.compose_substitution_env` (which writes
+    the knob) and the launcher's storage guard (``models-mount
+    --as-installed``) follow, so the guard protects the directory install
+    WILL mount even before install has written it (a fresh machine: no
+    ``infrastructure/.env`` and no venv yet)."""
+    return (configured_source(LOCAL_MODELS_SOURCE_KEY, infra_dir, environ)
+            or str(default_local_models_dir()))
+
+
+def models_dir_as_installed(infra_dir: Path,
+                            environ: Optional[Mapping[str, str]] = None) -> Optional[Path]:
+    """The HOST directory ``/models`` is (or, after install, will be) mounted
+    from; ``None`` when the knob names a container volume. Stdlib only: this
+    is what a storage step running BEFORE the venv exists asks."""
+    source = installed_source(infra_dir, environ)
+    return _host_path(source, infra_dir) if is_host_path(source) else None
+
+
+def _substitution_env(infra_dir: Path, environ: Optional[Mapping[str, str]]) -> dict:
+    """What compose substitutes ``${VAR}`` from: ``<infra_dir>/.env`` (the
+    last assignment of a key wins), with the shell environment over it
+    (compose's own precedence)."""
+    from vco_lib.envfile import parse_env_lines
+
+    env: dict[str, str] = {}
+    try:
+        text = (Path(infra_dir) / ".env").read_text(encoding="utf-8")
+    except OSError:
+        text = ""
+    for key, value in parse_env_lines(text):
+        env[key] = value
+    env.update(os.environ if environ is None else environ)
+    return env
+
+
+def compose_volume_name(infra_dir: Path, key: str,
+                        environ: Optional[Mapping[str, str]] = None) -> str:
+    """The real name of the compose volume KEY ``key`` — what the runtime
+    lists and inspects — as VCO's compose chain declares it: the base file
+    plus every override present (:func:`vco_lib.data_identity.compose_files`),
+    ``${VAR}`` substituted, the key's ``name:`` / ``external`` read by
+    :func:`vco_lib.compose_mounts.volume_real_name` (else
+    ``<project>_<key>``). A launcher alias (``<key>: {external: true, name:
+    X}`` in ``compose.override.yaml``) therefore answers ``X``, and
+    ``ollama_data`` answers ``vco_ollama_data``.
+
+    Raises :class:`ProvisionError` when a file of the chain cannot be read
+    (PyYAML missing, invalid YAML) or the key is not declared — compose itself
+    refuses an undeclared volume, and the caller must not guess a name."""
+    from vco_lib import compose_mounts, containers
+    from vco_lib.data_identity import compose_files
+    from vco_lib.service_adoption import load_compose_doc
+
+    infra = Path(infra_dir)
+    env = _substitution_env(infra, environ)
+    volumes: dict = {}
+    for path in compose_files(infra):
+        if not path.is_file():
+            raise ProvisionError(f"{path} does not exist, so the volume {key!r} that "
+                                 f"{LOCAL_MODELS_SOURCE_KEY} names cannot be resolved")
+        doc = load_compose_doc(path, env)
+        if doc is None:
+            raise ProvisionError(f"{path} could not be read (invalid YAML, or PyYAML is not "
+                                 f"importable), so the volume {key!r} that {LOCAL_MODELS_SOURCE_KEY} "
+                                 "names cannot be resolved")
+        declared = doc.get("volumes") or {}
+        if not isinstance(declared, dict):
+            raise ProvisionError(f"{path}: the top-level `volumes` is not a map")
+        for name, spec in declared.items():
+            # compose merges a later file's declaration INTO the earlier one
+            # (an override's `driver_opts` keeps the base file's `name:`).
+            prior = volumes.get(name)
+            if isinstance(prior, dict) and isinstance(spec, dict):
+                volumes[name] = {**prior, **spec}
+            else:
+                volumes[name] = spec
+    try:
+        return compose_mounts.volume_real_name(
+            volumes, key, f"{LOCAL_MODELS_SOURCE_KEY}={key}",
+            containers.own_compose_project(infra.parent) or None)
+    except compose_mounts.MountShapeError as exc:
+        raise ProvisionError(f"the /models mount cannot be resolved: {exc}") from exc
+
+
+def models_mount(infra_dir: Path, environ: Optional[Mapping[str, str]] = None, *,
+                 as_installed: bool = False) -> dict:
+    """Where the container's ``/models`` comes from, as compose resolves it —
+    the ONE answer the launcher's storage pages DISPLAY and guard (they never
+    act on it: no move, no alias, no delete).
+
+    * ``{"kind": "bind", "path": <host dir>}`` when the knob names a host
+      directory (every installed machine: install sets it, default
+      :func:`default_local_models_dir`);
+    * ``{"kind": "volume", "volume_key": <compose key>, "volume": <name>}``
+      otherwise: the knob's value is a compose volume KEY (unset: the
+      default key :data:`LOCAL_MODELS_VOLUME_KEY`), and ``volume`` is the
+      real volume it names (:func:`compose_volume_name`) — the name the
+      runtime lists, which is what a storage guard must compare.
+
+    ``as_installed``: answer for the knob install states
+    (:func:`installed_source`) — what the storage guard protects, so a choice
+    made before install has run cannot land inside the directory install is
+    about to mount. Read-only: nothing is created or checked on disk."""
+    if as_installed:
+        source = installed_source(infra_dir, environ)
+    else:
+        source = configured_source(LOCAL_MODELS_SOURCE_KEY, infra_dir, environ)
+    if is_host_path(source):
+        return {"kind": "bind", "path": str(_host_path(source, infra_dir))}
+    key = source or LOCAL_MODELS_VOLUME_KEY
+    return {"kind": "volume", "volume_key": key,
+            "volume": compose_volume_name(infra_dir, key, environ)}
+
+
+#: :func:`host_path_overlap`'s answers.
+OVERLAP_SAME = "same"
+OVERLAP_INSIDE = "inside"
+OVERLAP_CONTAINS = "contains"
+#: A path that could not be resolved: the overlap cannot be decided — refused.
+OVERLAP_UNKNOWN = "unknown"
+
+
+def _resolved(path: "str | Path") -> Path:
+    """``path`` with every symlink resolved IN ORDER — a ``..`` applies to
+    the link target before it, the kernel's rule (``Path.resolve``), so
+    ``<link>/../x`` is compared where it really lands. A tail that does not
+    exist yet is kept as written. Raises :class:`OSError` when the path
+    cannot be resolved (an unreadable ancestor, a symlink loop): there is no
+    lexical fallback — ``abspath`` would collapse ``<link>/..`` the way the
+    kernel does not (Kimi R3-L1)."""
+    p = Path(os.path.expanduser(str(path)))
+    return p.resolve()
+
+
+def host_path_overlap(candidate: "str | Path", models_dir: "str | Path", *,
+                      platform: Optional[str] = None) -> str:
+    """How a host folder relates to the local model files directory: ``""``
+    (apart), :data:`OVERLAP_SAME`, :data:`OVERLAP_INSIDE` (the candidate lies
+    in it), :data:`OVERLAP_CONTAINS` (the models directory lies in the
+    candidate) or :data:`OVERLAP_UNKNOWN` (a side cannot be resolved — every
+    caller refuses it, fail closed). Both sides resolved (:func:`_resolved`), then compared
+    component-wise with this host's case rule
+    (:func:`vco_lib.project_move.paths_equal` / ``is_ancestor``: Windows and
+    macOS fold case, also for a tail that does not exist yet). ``platform``
+    overrides the host's case rule for tests (``sys.platform`` shape)."""
+    from vco_lib.project_move import is_ancestor, paths_equal
+
+    try:
+        cand, models = _resolved(candidate), _resolved(models_dir)
+    except (OSError, RuntimeError):  # RuntimeError: a symlink loop on older Pythons
+        return OVERLAP_UNKNOWN
+    if paths_equal(cand, models, platform=platform):
+        return OVERLAP_SAME
+    if is_ancestor(models, cand, platform=platform):
+        return OVERLAP_INSIDE
+    if is_ancestor(cand, models, platform=platform):
+        return OVERLAP_CONTAINS
+    return ""
+
+
+def overlap_refusal(candidate: "str | Path", relation: str, models_dir: "str | Path") -> str:
+    """The refusal text for a :func:`host_path_overlap` answer (``""`` when
+    apart) — one wording for the launcher, install and the env writer."""
+    if not relation:
+        return ""
+    how = {
+        OVERLAP_SAME: "is the local model files directory",
+        OVERLAP_INSIDE: "lies inside the local model files directory",
+        OVERLAP_CONTAINS: "contains the local model files directory",
+        OVERLAP_UNKNOWN: "could not be checked against the local model files directory "
+                         "(the path, or one of its parent folders, cannot be resolved)",
+    }[relation]
+    return (f"{candidate} {how} {models_dir}. Service data and the local model files must not "
+            "share a folder: choose a path outside it.")
+
+
+def bind_path_refusals(infra_dir: Path, paths: Sequence["str | Path"],
+                       environ: Optional[Mapping[str, str]] = None) -> list[str]:
+    """One refusal per host folder of ``paths`` that overlaps the models
+    directory install mounts (:func:`models_dir_as_installed`); empty when
+    none does, or when ``/models`` is a container volume. Stdlib only."""
+    models = models_dir_as_installed(infra_dir, environ)
+    if models is None:
+        return []
+    out = []
+    for path in paths:
+        refusal = overlap_refusal(path, host_path_overlap(path, models), models)
+        if refusal:
+            out.append(refusal)
+    return out
 
 
 def mounted_ollama_store(infra_dir: Path,
@@ -303,3 +515,56 @@ def machine_provisioner(install_root: Path,
         dest=lambda: local_models_dir(infra, environ),
         ollama_store=mounted_ollama_store(infra, environ),
     )
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """``python -m vco_lib.local_model_server.provision_wire models-mount
+    --infra-dir DIR [--as-installed] [--check PATH]... --json``: print
+    :func:`models_mount` as ``{"ok": true, ...}`` (the launcher's Preferences
+    -> Volume location and every storage guard read it). Each ``--check``
+    folder gets one ``checks`` row ``{"path", "relation", "refusal"}``
+    (:func:`host_path_overlap`; empty answers when ``/models`` is a volume).
+    A mount that cannot be resolved prints ``{"ok": false, "error":
+    "models_mount_unresolved", "message": ...}`` and exits 1 — the guard then
+    refuses, never guesses.
+
+    Stdlib only while ``/models`` is a host directory, so a storage step that
+    runs before the venv exists can ask it with the interpreter running
+    install."""
+    import argparse
+    import json
+
+    parser = argparse.ArgumentParser(description="Where VCO's local model files live.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    mount = sub.add_parser("models-mount", help="where the container's /models comes from")
+    mount.add_argument("--infra-dir", type=Path, required=True)
+    mount.add_argument("--as-installed", action="store_true",
+                       help="answer for the knob install states (what a storage guard protects)")
+    mount.add_argument("--check", action="append", default=[], metavar="PATH",
+                       help="a host folder to compare with the models directory (repeatable)")
+    mount.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        reply = {"ok": True, **models_mount(args.infra_dir, as_installed=args.as_installed)}
+    except ProvisionError as exc:
+        reply = {"ok": False, "error": "models_mount_unresolved", "message": str(exc)}
+        print(json.dumps(reply) if args.json else reply["message"])
+        return 1
+    if args.check:
+        checks = []
+        for path in args.check:
+            relation = (host_path_overlap(path, reply["path"]) if reply["kind"] == "bind" else "")
+            checks.append({"path": path, "relation": relation,
+                           "refusal": overlap_refusal(path, relation, reply.get("path", ""))})
+        reply["checks"] = checks
+    if args.json:
+        print(json.dumps(reply))
+    elif reply["kind"] == "bind":
+        print(reply["path"])
+    else:
+        print(f"volume {reply['volume']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

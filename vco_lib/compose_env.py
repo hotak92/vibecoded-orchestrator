@@ -207,8 +207,11 @@ def compose_substitution_env(embed_config: dict, *,
 
     key = provision_wire.LOCAL_MODELS_SOURCE_KEY
     if key not in os.environ:
-        current = provision_wire.configured_source(key, infra_dir, {}) if infra_dir is not None else ""
-        env[key] = current or str(provision_wire.default_local_models_dir())
+        # The ONE "as installed" rule the launcher's storage guard also asks
+        # (``provision_wire.installed_source``), so the folder that guard
+        # protects before install is exactly the one written here.
+        env[key] = (provision_wire.installed_source(infra_dir, {}) if infra_dir is not None
+                    else str(provision_wire.default_local_models_dir()))
     return env
 
 
@@ -648,6 +651,28 @@ def _carried_keys(rows: "Mapping[str, Any]", stated: Mapping[str, str]) -> list[
     return [k for k in keys if k not in stated]
 
 
+def _refuse_data_binds_over_models(infra_dir: Path, stated: Mapping[str, str]) -> None:
+    """Raise ``ValueError`` when a data knob *stated* would bind a service's
+    data to a folder that overlaps the local model files directory (the same
+    refusal the launcher's storage settings apply:
+    :func:`vco_lib.local_model_server.provision_wire.bind_path_refusals`).
+
+    Such a mount is an observed fact about a running container, so it is not
+    silently dropped (the next recreate would re-point the service at its
+    empty default volume, W2R-01) nor projected (provisioning would then
+    place model files in that service's data). The caller refuses: the
+    recreate guard reports it and stops nothing, ``apply_change`` records it."""
+    from vco_lib.local_model_server import provision_wire  # noqa: PLC0415
+
+    binds = {source_key: stated[source_key] for source_key, _volume_key in DATA_KNOBS.values()
+             if stated.get(source_key)}
+    problems = []
+    for key, path in sorted(binds.items()):
+        problems += [f"{key}: {why}" for why in provision_wire.bind_path_refusals(infra_dir, [path])]
+    if problems:
+        raise ValueError("; ".join(problems))
+
+
 def write_service_keys(
     infra_dir: Path,
     rows: "Mapping[str, Any]",
@@ -685,8 +710,10 @@ def write_service_keys(
 
     *runtime* (``podman``/``docker``) is needed only for a native or adopted
     Ollama on this machine; ``None`` resolves it (``vco_lib.containers.resolve``) only
-    in that case. Raises ``ValueError`` for an unwritable value, ``OSError``
-    on a failed write.
+    in that case. Raises ``ValueError`` for an unwritable value — including
+    a data bind that overlaps the local model files directory
+    (:func:`_refuse_data_binds_over_models`) — and ``OSError`` on a failed
+    write.
     """
     from vco_lib.atomic import atomic_rewrite_text  # noqa: PLC0415
     from vco_lib.envfile import parse_env_line  # noqa: PLC0415
@@ -703,6 +730,7 @@ def write_service_keys(
         except Exception:  # noqa: BLE001 — unresolved ⇒ noted, never guessed
             runtime = None
     stated, notes = service_key_values(rows, runtime=runtime)
+    _refuse_data_binds_over_models(infra_dir, stated)
     result = ServiceKeysResult()
     result.notes = notes
     written = {k: v for k, v in stated.items() if v != ""}

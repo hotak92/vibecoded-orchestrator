@@ -432,7 +432,11 @@ _MAIN_SPAN_MAX = 1426
 # to `vco_lib.telemetry_switch` (`INSTALL_PROMPT` / `ask_at_install`, beside the
 # switch it explains); `_telemetry_consent` keeps the flag / --yes / TTY rules
 # and one delegating call.
-_TOTAL_LINES_MAX = 21583
+# v0.2.111 P8 storage fix 3 — re-pinned DOWN 21583 -> 21555 (measured with
+# `wc -l`): `_persist_storage_choice` became a shim over
+# `vco_lib.install_storage.persist_storage_choice` (the pre-venv storage step,
+# its CLI-refusal handling and the fallback's models-directory refusal).
+_TOTAL_LINES_MAX = 21555
 
 
 def _measure() -> tuple:

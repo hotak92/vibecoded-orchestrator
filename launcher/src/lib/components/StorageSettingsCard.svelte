@@ -19,6 +19,7 @@
   import { invoke } from '$lib/tauri';
   import { pickDirectory } from '$lib/dialog';
   import { toast } from '$lib/stores/toast';
+  import { storageRoleLabel } from '$lib/volume-roles';
   // v0.2.102 (W5-B): the volume-data migration panel + its confirm modal.
   // Both commands COPY (cp -a) and never delete the source; the modal says
   // so, and the pure copy/validation live in the module.
@@ -46,6 +47,11 @@
     mountpoint: string;
     driver: string;
     role: string;
+    /**
+     * True for a volume shown for information only (the v0.2.111 `/models`
+     * volume): never adopted via "Use this for …".
+     */
+    display_only?: boolean;
   }
 
   interface StorageConfigView {
@@ -53,6 +59,12 @@
     config_path: string;
     legacy_volumes: DetectedLegacyVolume[];
     synthesized_from_defaults: boolean;
+    /**
+     * Why the local model files location could not be resolved (a broken
+     * install). The card still loads; every detected volume is then
+     * display-only until it can be resolved.
+     */
+    local_models_error?: string | null;
   }
 
   // The three orchestrator services that own named volumes. Order
@@ -170,18 +182,6 @@
       toast.error(`Failed to save: ${err}`);
     } finally {
       saving = false;
-    }
-  }
-
-  function roleLabel(role: string): string {
-    switch (role) {
-      case 'weaviate': return 'Weaviate KG';
-      case 'ollama': return 'Ollama models';
-      case 'code_embed': return 'Code-embed cache';
-      case 'searxng': return 'SearXNG';
-      case 'neo4j': return 'Neo4j';
-      case 'model_router': return 'Model router';
-      default: return 'Other';
     }
   }
 
@@ -388,6 +388,12 @@
           show data from unrelated projects). Reuse one by clicking
           "Use this for …" — your existing data stays in place.
         </p>
+        {#if view.local_models_error}
+          <p class="hint mig-error" data-testid="legacy-models-unknown">
+            Where the local model files live could not be determined, so no volume can be
+            reused until it can: {view.local_models_error}
+          </p>
+        {/if}
         <table class="vol-grid">
           <thead>
             <tr>
@@ -401,22 +407,37 @@
             {#each view.legacy_volumes as vol}
               <tr>
                 <td><code>{vol.name}</code></td>
-                <td>{roleLabel(vol.role)}</td>
+                <td>{storageRoleLabel(vol.role)}</td>
                 <td>
                   <code class="path">{vol.mountpoint || '(unavailable)'}</code>
                 </td>
                 <td>
-                  <div class="use-buttons">
-                    {#each SERVICES as svc}
-                      <button
-                        type="button"
-                        class="small"
-                        onclick={() => useVolumeForService(vol, svc.key)}
-                      >
-                        {svc.key}
-                      </button>
-                    {/each}
-                  </div>
+                  {#if vol.display_only && view.local_models_error}
+                    <span class="hint" data-testid="legacy-display-only-unknown"
+                      >Not reusable until the local model files location is known.</span
+                    >
+                  {:else if vol.display_only}
+                    <!-- v0.2.111: shown for information only. This volume
+                         is the local model server's /models stand-in, not
+                         orchestrator data, so it is never aliased to a
+                         service (the backend refuses it too). -->
+                    <span class="hint" data-testid="legacy-display-only"
+                      >Display only — not reusable for a service. Preferences → Volume
+                      location shows where the model files are.</span
+                    >
+                  {:else}
+                    <div class="use-buttons">
+                      {#each SERVICES as svc}
+                        <button
+                          type="button"
+                          class="small"
+                          onclick={() => useVolumeForService(vol, svc.key)}
+                        >
+                          {svc.key}
+                        </button>
+                      {/each}
+                    </div>
+                  {/if}
                 </td>
               </tr>
             {/each}
