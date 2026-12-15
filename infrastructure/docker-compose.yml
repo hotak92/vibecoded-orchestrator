@@ -245,8 +245,11 @@ services:
   # (`ollama_data` / `vco_ollama_data`) and its mount `/root/.ollama` — data
   # locations a user's install already points at.
   #
-  # Pinned by DIGEST (llama.cpp publishes a rolling build per commit; b13119,
-  # 2026-12-09). The tag in front of the digest only names the variant. Bump
+  # Pinned by DIGEST (llama.cpp publishes a rolling build per commit; b13043,
+  # 2026-12-07 — the newest build with BOTH an image tag and a GitHub release,
+  # so the native Windows/macOS assets are the same build; its embeddings are
+  # bit-identical to the earlier b13119 pin, VCO_dev review
+  # V02111-B13043-EMBEDDING-GATE). The tag in front of the digest only names the variant. Bump
   # deliberately: pin the new digest here and in every GPU overlay, and in the
   # nominal-size table of vco_lib/compose_image_prepull.py.
   #
@@ -257,7 +260,7 @@ services:
   #   AMD, no ROCm compute node → *-compose.vulkan.yml              (server-vulkan; /dev/dri)
   # Without an overlay this CPU image runs on the CPU even on a GPU host.
   local_models:
-    image: ghcr.io/ggml-org/llama.cpp:server@sha256:e8da32ac2b1806db0afa27c50874d474cd8576437e452da17173991540b4dd41
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a
     # See vco_weaviate note above — same anti-collision rationale.
     container_name: vco_local_models
     # The image's entrypoint is /app/llama-server; these are its arguments.

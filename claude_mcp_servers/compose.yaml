@@ -153,10 +153,10 @@ services:
   # the SAME pinned image, arguments and preset as the canonical
   # infrastructure/docker-compose.yml — see its `local_models` service for the
   # notes. CPU build; for an NVIDIA GPU use
-  # ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:69767ed034dd325226b3981e1ee5a4a54b74cc7de838b1142afc72eda444c061
+  # ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:6bbf1bd33f7f5e12bbeb6d6f08c1df30367bb03727521bc222e286ee083eb5e3
   # (the canonical NVIDIA overlay's pin) and uncomment a `devices:` block.
   local_models:
-    image: ghcr.io/ggml-org/llama.cpp:server@sha256:e8da32ac2b1806db0afa27c50874d474cd8576437e452da17173991540b4dd41
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a
     # Prefixed name avoids collision with bare `ollama` containers — see
     # weaviate above.
     container_name: vco_local_models

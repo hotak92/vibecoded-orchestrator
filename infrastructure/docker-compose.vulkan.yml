@@ -14,7 +14,7 @@
 #   - the user in the `render` and `video` groups
 #   (only the device nodes are passed in; the Vulkan userspace is the image's)
 #
-# The local model server's Vulkan build is the SAME llama.cpp build (b13119)
+# The local model server's Vulkan build is the SAME llama.cpp build (b13043)
 # as the base file's CPU image, pinned by digest. Runtime UNVERIFIED on AMD
 # hardware (the P0 spike machine is NVIDIA-only); verify on an AMD host before
 # relying on it — `podman logs vco_local_models` must list a Vulkan device when a
@@ -26,7 +26,7 @@
 
 services:
   local_models:
-    image: ghcr.io/ggml-org/llama.cpp:server-vulkan@sha256:3056c94574162f99d1d7e77f49366575bed481388d0ef56348e9b7409597dd4f
+    image: ghcr.io/ggml-org/llama.cpp:server-vulkan@sha256:03f40a5a8ad74c8e6e477db85b7a8688ec8a1d53e3a188fb7751dc0366554e13
     devices:
       - /dev/dri
     # Group access for the DRM render nodes, resolved by the container runtime

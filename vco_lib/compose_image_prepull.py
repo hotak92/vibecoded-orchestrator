@@ -90,7 +90,8 @@ _GIB = 1024 ** 3
 #: unchecked — the exact ~10 GB case A-021 was written for. The estimate is
 #: then the LARGER of this size and any installed image of the repository (a
 #: CPU image present does not size a CUDA pull). Measured on build b13119
-#: (``podman image inspect --format {{.Size}}``) for the CPU and CUDA images;
+#: (``podman image inspect --format {{.Size}}``) for the CPU and CUDA images —
+#: the current pin b13043's CUDA image measures 4_432_846_426, within 0.02%;
 #: the ROCm and Vulkan images were not pulled on the measuring machine, so
 #: their sizes are ESTIMATES from the published compressed layer sizes (7.75 GB
 #: / 0.33 GB) times the measured CPU-image expansion (about 2.9×), rounded up.

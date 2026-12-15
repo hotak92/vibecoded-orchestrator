@@ -25,7 +25,8 @@ and the embed path cannot speak two protocols again:
   ``POST /models/unload`` for every loaded or loading model
   (:func:`models_to_unload` / :data:`UNLOAD_PATH`).
 
-Evidence measured on build b13119 (the pinned image, 2026-12-10):
+Evidence measured on build b13119 (pinned until 2026-12-15; the current pin
+b13043 answers the same shapes, verified 2026-12-15):
 
 ========================================  ===================================
 answer                                     verdict

@@ -4,10 +4,11 @@ v0.2.111 llama.cpp).
 v0.2.103 field case (Windows, 2026-10-16): an old Ollama pin refused a tier
 model, so a fresh install could not pull its own summary model — the lesson
 kept here is "one pin, verified, everywhere". v0.2.111: the `ollama` service
-runs llama.cpp `llama-server`; build b13119 is pinned BY DIGEST (llama.cpp
+runs llama.cpp `llama-server`; build b13043 is pinned BY DIGEST (llama.cpp
 publishes a rolling build per commit), the CPU image in the base files and
-the matching GPU build in each overlay. The digests are the ones the P0 spike
-verified on 2026-12-10.
+the matching GPU build in each overlay. b13043 replaced the P0 spike's b13119
+pin on 2026-12-15: the newest build that also has a GitHub release (native
+assets), with bit-identical embeddings and identical router answers.
 """
 import re
 from pathlib import Path
@@ -25,12 +26,13 @@ COMPOSE_FILES = (
     "infrastructure/podman-compose.vulkan.yml",
     "claude_mcp_servers/compose.yaml",
 )
-#: Build b13119 (2026-12-09), the digests verified in the P0 spike.
+#: Build b13043 (2026-12-07): the four OCI index digests, verified against the
+#: registry's `server*-b13043` tags on 2026-12-15.
 PINNED = {
-    "server": "sha256:e8da32ac2b1806db0afa27c50874d474cd8576437e452da17173991540b4dd41",
-    "server-cuda": "sha256:69767ed034dd325226b3981e1ee5a4a54b74cc7de838b1142afc72eda444c061",
-    "server-rocm": "sha256:d7040f60a566068c334a51eda2dacf7942ebd5f807f6fd4cc43930d9bef60aa7",
-    "server-vulkan": "sha256:3056c94574162f99d1d7e77f49366575bed481388d0ef56348e9b7409597dd4f",
+    "server": "sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a",
+    "server-cuda": "sha256:6bbf1bd33f7f5e12bbeb6d6f08c1df30367bb03727521bc222e286ee083eb5e3",
+    "server-rocm": "sha256:05ab2bf849128d7c1da625a3e4ce32a6033ebe04a724b77d35764f9f7906085e",
+    "server-vulkan": "sha256:03f40a5a8ad74c8e6e477db85b7a8688ec8a1d53e3a188fb7751dc0366554e13",
 }
 _IMAGE = re.compile(r"^\s*image:\s*ghcr\.io/ggml-org/llama\.cpp:(server(?:-[a-z]+)?)@(sha256:[0-9a-f]{64})\s*$",
                     re.M)

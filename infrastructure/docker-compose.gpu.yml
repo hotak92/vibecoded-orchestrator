@@ -30,9 +30,9 @@
 services:
   local_models:
     # v0.2.111: the local model server's CUDA build — the SAME llama.cpp
-    # build (b13119) as the base file's CPU image, pinned by digest. The
+    # build (b13043) as the base file's CPU image, pinned by digest. The
     # CPU image cannot use the GPU, so this overlay must swap the image.
-    image: ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:69767ed034dd325226b3981e1ee5a4a54b74cc7de838b1142afc72eda444c061
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:6bbf1bd33f7f5e12bbeb6d6f08c1df30367bb03727521bc222e286ee083eb5e3
     deploy:
       resources:
         reservations:

@@ -34,10 +34,10 @@
 services:
   local_models:
     # v0.2.111: the local model server's ROCm build — the SAME llama.cpp
-    # build (b13119) as the base file's CPU image, pinned by digest (runtime
+    # build (b13043) as the base file's CPU image, pinned by digest (runtime
     # unverified on AMD hardware: no AMD host in the P0 spike). Bump deliberately when the
     # base compose.yaml's CPU/CUDA image family is bumped.
-    image: ghcr.io/ggml-org/llama.cpp:server-rocm@sha256:d7040f60a566068c334a51eda2dacf7942ebd5f807f6fd4cc43930d9bef60aa7
+    image: ghcr.io/ggml-org/llama.cpp:server-rocm@sha256:05ab2bf849128d7c1da625a3e4ce32a6033ebe04a724b77d35764f9f7906085e
     devices:
       - /dev/kfd
       - /dev/dri

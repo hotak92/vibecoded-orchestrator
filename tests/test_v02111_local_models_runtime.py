@@ -576,7 +576,8 @@ def test_the_unload_asks_the_router_to_unload_loaded_and_loading_models_only():
 
 # ── v0.2.111 (the keep-loaded lane): loading on demand, tolerated end to end ──
 #
-# Measured live on the pinned build (b13119, CUDA image, 2026-12-13): a request
+# Measured live on build b13119 (the pin until 2026-12-15; b13043 answers the
+# same), CUDA image, 2026-12-13: a request
 # for an UNLOADED model loads it on demand (0.6-1.1 s for the KG embedder on the
 # dev machine) and answers 200; the router answers /health 200 while a child
 # loads, and a second request for the loading model WAITS and answers 200 (no
