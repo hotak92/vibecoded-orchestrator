@@ -5,7 +5,7 @@
   // unloads the model. v0.2.111 (owner 2026-12-11: "it is the keep-alive"):
   // Keep loaded — the models the hub never unloads for being idle and loads
   // once the server is up. Every decision lives in
-  // `$lib/api/ollama_lifetime` (vitest-pinned); validation is the Rust parser
+  // `$lib/api/local_models_lifetime` (vitest-pinned); validation is the Rust parser
   // and model table the hub resolves with.
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
@@ -24,7 +24,7 @@
     toggleKeepLoaded,
     type KeepLoadedState,
     type OllamaIdleState,
-  } from '$lib/api/ollama_lifetime';
+  } from '$lib/api/local_models_lifetime';
 
   let idle = $state<OllamaIdleState | null>(null);
   let keep = $state<KeepLoadedState | null>(null);

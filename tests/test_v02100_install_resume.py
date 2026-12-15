@@ -30,9 +30,9 @@ if str(REPO_ROOT) not in sys.path:
 
 import install  # noqa: E402
 from vco_lib import install_resume as ir  # noqa: E402
-from vco_lib import ollama_pull as op  # noqa: E402
+from vco_lib import local_models_ops as op  # noqa: E402
 from vco_lib.embedding_pull_plan import PullPlan  # noqa: E402
-from tests.test_v02100_ollama_pull import BASE, GEMMA, QWEN, FakeOllama  # noqa: E402
+from tests.test_v02100_local_models_ops import BASE, GEMMA, QWEN, FakeOllama  # noqa: E402
 
 V = sys.version_info
 PY = f"{V.major}.{V.minor}.{V.micro}"

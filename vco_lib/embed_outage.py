@@ -87,14 +87,14 @@ def ollama_remedy(model: str, *, state: Optional[str] = None,
     :mod:`vco_lib.local_model_server.health`."""
     if state is None:
         if exc is not None:
-            from vco_lib.ollama_pull import classify_ollama_exception
+            from vco_lib.local_models_ops import classify_ollama_exception
 
             state, _ = classify_ollama_exception(exc)
         else:
-            from vco_lib.ollama_pull import OLLAMA_UNAVAILABLE
+            from vco_lib.local_models_ops import OLLAMA_UNAVAILABLE
 
             state = OLLAMA_UNAVAILABLE
-    from vco_lib import ollama_pull as op
+    from vco_lib import local_models_ops as op
     from vco_lib.local_model_server import health as _health
 
     logs = _hint('logs --tail 50 ' + OLLAMA_CONTAINER)
@@ -265,7 +265,7 @@ def query_unavailable(scheme: str, svc=None, exc: Optional[BaseException] = None
     container = _container_for(scheme, model)
     ollama_state = None
     if container == OLLAMA_CONTAINER and exc is not None:
-        from vco_lib.ollama_pull import classify_ollama_exception, request_ollama_heal
+        from vco_lib.local_models_ops import classify_ollama_exception, request_ollama_heal
 
         ollama_state, _ = classify_ollama_exception(exc)
         # The query path records the need for a functional probe. It never

@@ -25,7 +25,7 @@ remains the ESTIMATE elsewhere.
 
 from __future__ import annotations
 
-from vco_lib.embedding_providers.ollama import OllamaAdapter, _num_ctx_for_model
+from vco_lib.embedding_providers.local_models import OllamaAdapter, _num_ctx_for_model
 
 __all__ = ["TruncationAwareOllamaAdapter"]
 

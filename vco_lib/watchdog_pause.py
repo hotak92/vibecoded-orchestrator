@@ -10,7 +10,7 @@ tests read it). A marker FILE at ``<vct_root>/state/watchdog-paused/<service>``
 no automatic restarter may start it"; its content
 is never read (the writer leaves it empty). Every restarter reads it: the hub
 watchdog, the launcher's services watcher, and
-:func:`vco_lib.ollama_pull.ollama_paused`.
+:func:`vco_lib.local_models_ops.ollama_paused`.
 
 Until v0.2.111 only Rust wrote it. ``install.py --update``'s switch-over of an
 Ollama-era install (:mod:`vco_lib.local_models_switch`) pauses the local model

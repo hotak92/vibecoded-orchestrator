@@ -33,7 +33,7 @@ What each section carries (every flag verified on build b13119, P0 spike):
   ``OLLAMA_KV_CACHE_TYPE`` / ``OLLAMA_FLASH_ATTENTION`` set before), and
   ``fit = off`` so the window never floats with free memory.
 * ``[*]`` — ``sleep-idle-seconds = -1``: the server's OWN idle timer is
-  OFF. The background hub (``launcher/src-tauri/vct-hub/src/ollama_lifetime.rs``)
+  OFF. The background hub (``launcher/src-tauri/vct-hub/src/local_models_lifetime.rs``)
   is the one owner of unloading: it unloads a model after the idle time the
   user picks in Preferences, never unloads one on the "Keep loaded" list, and
   loads a listed model once the server is up. Measured on build b13119

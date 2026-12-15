@@ -100,7 +100,7 @@ from vco_lib.embedding_providers import (
     OllamaAdapter,
     OpenAIAdapter,
 )
-from vco_lib.embedding_providers.ollama import KNOWN_OLLAMA_DIMS
+from vco_lib.embedding_providers.local_models import KNOWN_OLLAMA_DIMS
 from vco_lib.embedding_providers.ollama_truncation import TruncationAwareOllamaAdapter
 from vco_lib.embedding_providers.openai import (
     KNOWN_OPENAI_EMBEDDING_MODELS,
@@ -1242,8 +1242,8 @@ class _SecondarySlotBreaker:
 # to be a faithful training corpus, that is a large self-inflicted loss.
 #
 # Declaring the MEDIAN is safe because a denser-than-median chunk is not lost
-# silently: every embed sends `truncate: false`, so the runner REFUSES it, and
-# a row writer splits the refused chunk into rows for every model until each
+# silently: the server REFUSES an over-window input (the contract Ollama's
+# `truncate: false` gave), and a row writer splits the refused chunk into rows for every model until each
 # piece fits (`_embed_secondary_with_refusal_retry` → `_embed_whole_or_refuse`,
 # v0.2.106; a QUERY still shrinks — the history below is the shrink ladder's).
 #
@@ -1251,13 +1251,13 @@ class _SecondarySlotBreaker:
 # EXACTLY" from `prompt_eval_count` pinning at `num_ctx`, and concluded "so
 # there is no retry". Both halves were wrong:
 #   * a pinned count means the window was FILLED — an exact fit and a
-#     truncation produce the identical number, and under `truncate: false` an
-#     over-window input never returns 200 at all, so the pinned case is almost
-#     always an exact FIT. Reporting it as truncation flagged the inputs that
+#     truncation produce the identical number, and the server refuses an
+#     over-window input (the contract Ollama's `truncate: false` gave), so the
+#     pinned case is almost always an exact FIT. Reporting it as truncation flagged the inputs that
 #     fit best;
-#   * there IS a retry, and there had to be: without one, `truncate: false`
-#     turned an over-window chunk into a refusal that was logged and dropped —
-#     no vector at all, strictly worse than the truncated-and-tagged vector it
+#   * there IS a retry, and there had to be: without one, the server's
+#     over-window refusal (the contract Ollama's `truncate: false` gave) was
+#     logged and dropped — no vector at all, strictly worse than the truncated-and-tagged vector it
 #     replaced.
 # Truncation is now known LOCALLY — we tagged it because we sent less than we
 # were given — not inferred from the response.
@@ -1512,8 +1512,9 @@ def _bounded_for_model(
     be WRONG in the unsafe direction: it is derived from a median chars/token
     ratio, and denser-than-median content (markdown tables 1.41, box-drawing
     1.61, CJK 1.35) overflows the window at a length this budget allows.
-    Such a text is not silently truncated — every embed sends ``truncate:
-    false``, so the runner REFUSES it and ``_embed_secondary_with_refusal_retry``
+    Such a text is not silently truncated — the local model server refuses
+    an input longer than its window (as ``truncate: false`` once made Ollama
+    do), so the request fails and ``_embed_secondary_with_refusal_retry``
     halves until it is accepted, tagging the result truncated because WE sent
     less than we were given. Truncation is known locally, from our own
     bounding; it is not inferred from the response (see the corrected
@@ -1611,9 +1612,9 @@ def _embed_shrinking_on_overflow(
 
     THE one home for this loop (v0.2.92 round-5). Three paths need it and it
     existed as two near-identical copies while the third — the PRIMARY single
-    embed — had none. That gap was a P1 regression: R45 sends
-    ``truncate: false`` on every Ollama embed, which turns a silent tail loss
-    into a hard refusal, and R45's own text credited "the caller catches and
+    embed — had none. That gap was a P1 regression: the server refuses an
+    over-window input (the contract Ollama's ``truncate: false`` gave), and
+    R45's own text credited "the caller catches and
     retries". On the primary, no caller caught: a dense chunk (CJK, a
     box-drawing diagram, a symbolic table — all inside the normal preset range)
     lost its ACTIVE vector entirely, where v0.2.91 had stored a leading-window
@@ -1798,8 +1799,9 @@ def _embed_secondary_with_refusal_retry(
     model actually REFUSES, so it is deterministic per model set and never
     finer than a refusal requires. ``truncated`` is False unless the
     response's own token count proves the text was cut
-    (``_embed_with_exact_truncation`` — the ONE-WAY signal; under
-    ``truncate: false`` it does not fire in practice).
+    (``_embed_with_exact_truncation`` — the ONE-WAY signal; the server refuses
+    an over-window input, as Ollama's ``truncate: false`` did, so it does not
+    fire in practice).
 
     QUERY (``query=True``): one prefixed query vector, the leading-window
     ladder this function always had (``_embed_shrinking_on_overflow``) — see
@@ -1853,9 +1855,9 @@ def _embed_with_exact_truncation(
     the input WHOLE. A count pinned AT the window proves only that the window
     was filled — an exact fit and a truncation produce the identical number —
     so ``_prompt_eval_truncated`` returns ``None`` there rather than guessing,
-    and this function keeps the ratio verdict. (Under ``truncate: false`` an
-    over-window input never returns 200 at all, so a pinned count is in
-    practice an exact FIT; the retired form tagged precisely the inputs that
+    and this function keeps the ratio verdict. (The server refuses an
+    over-window input under the contract Ollama's ``truncate: false`` gave, so
+    a pinned count is in practice an exact FIT; the retired form tagged precisely the inputs that
     used the window best.) The ratio verdict is OR-ed in, never overridden: a
     text this bound already sub-windowed stays truncated even though the
     smaller input fit.
@@ -3445,8 +3447,9 @@ class EmbeddingService:
         # SECONDARY DEGRADATION (no-functionality-loss rule): arctic's num_ctx (4 096) is
         # NARROWER than qwen3's (10 240). Chunks are sized to the ACTIVE model, so
         # on a qwen3-active install an oversized chunk would overflow arctic. It is
-        # never silently truncated (truncate:false) nor cut: inside a row writer
-        # the refusal splits the chunk into rows that BOTH models accept (v0.2.106
+        # never silently truncated (the server refuses an over-window input, the
+        # contract Ollama's truncate:false gave) nor cut: inside a row writer the
+        # refusal splits the chunk into rows that BOTH models accept (v0.2.106
         # "extra rows in both places"), so every row carries a whole arctic
         # vector and the active slot still covers every character.
         if "arctic2_embed" in planned and self.ollama.is_reachable():
@@ -3882,8 +3885,8 @@ class EmbeddingService:
         The Ollama leg attempts the WHOLE text — the primary slot is never
         pre-bounded (R45 primary full coverage; chunks are already sized to
         this model's own preset) — and acts ONLY if the runner refuses it.
-        R45 sends ``truncate: false``, so an over-window input is a hard
-        refusal, never a silent tail loss; what happens next (v0.2.106, owner
+        The server refuses an over-window input (the contract Ollama's
+        ``truncate: false`` gave), never silently dropping its tail; what happens next (v0.2.106, owner
         ruling 2026-11-11 "split on refusal"):
 
         * inside a row writer (``vco_lib.embed_split.row_split_scope`` — kg-sync,
@@ -4079,8 +4082,8 @@ class EmbeddingService:
         explains why a refusal must be caught at all.
 
         The Ollama leg shrank on refusal for the same reason the text leg
-        did (round-6 BLOCKER, the twin of round-5's): `truncate: false` makes
-        an over-window input a hard 400, and this is the path the code-graph
+        did (round-6 BLOCKER, the twin of round-5's): the server's over-window
+        refusal (the contract Ollama's `truncate: false` gave) is a hard 400, and this is the path the code-graph
         analyzer uses PER ENTITY — so without a catcher an entity the runner
         refuses gets no vector at all.
 

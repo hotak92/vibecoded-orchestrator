@@ -502,7 +502,7 @@ See what the server can serve, and why a model does not answer:
 
 ```bash
 curl -s http://localhost:11435/v1/models       # every model it serves; one without a readable file has no "context_length"
-python -m vco_lib.ollama_pull ollama-health    # one real embed probe: names the cause (missing file, unloadable, busy, ...)
+python -m vco_lib.local_models_ops ollama-health    # one real embed probe: names the cause (missing file, unloadable, busy, ...)
 ```
 
 If a file is missing, place it again — each file is checked against the sha256 VCO's model table pins, and a file with the wrong digest is never overwritten unless you pass `--replace`:

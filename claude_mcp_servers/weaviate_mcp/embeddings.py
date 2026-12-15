@@ -149,7 +149,7 @@ async def local_server_embed(model: str, text: str, *, timeout_s: float = 30.0) 
         http_error,
         parse_embeddings_response,
     )
-    from vco_lib.ollama_embed_body import embed_request_body
+    from vco_lib.local_models_embed_body import embed_request_body
 
     async with aiohttp.ClientSession() as session:
         async with session.post(

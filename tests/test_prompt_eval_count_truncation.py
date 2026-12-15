@@ -7,8 +7,8 @@ CORRECTED round-3/4. The original premise was that Ollama pins the count at
 ``num_ctx`` when it truncates, making ``count >= window`` an exact detector.
 Only half of that survives measurement: a pinned count means the window was
 FILLED, and an exact fit produces the identical number, so the positive
-direction is ambiguous. Worse, since every embed now sends ``truncate:
-false``, an over-window input is REFUSED rather than returning 200 — the
+direction is ambiguous. Worse, once over-window input is refused (Ollama's
+``truncate: false`` then, the local model server's own rule now), it is REFUSED rather than returning 200 — the
 pinned case is almost always an exact fit, and tagging it flagged the inputs
 that used the window best. What remains sound is the NEGATIVE direction:
 ``count < window`` proves the runner saw the text whole. Truncation itself is
@@ -145,8 +145,8 @@ def test_count_pinned_at_window_is_AMBIGUOUS_not_truncated():
     Corrected v0.2.92 round-3. An exact fit and a truncation produce the
     identical number, so reporting True here was a false positive on exactly
     the inputs that fit best. And under the shipped configuration it is almost
-    always an exact fit: every embed sends ``truncate: false``, so an
-    over-window input is REFUSED with HTTP 400 rather than returning 200 with
+    always an exact fit: the server refuses an over-window input (the contract
+    Ollama's ``truncate: false`` gave) with HTTP 400 rather than returning 200 with
     a pinned count — meaning a 200 that reaches this point describes an input
     the runner accepted whole.
 
@@ -286,9 +286,9 @@ def test_service_does_not_tag_from_a_pinned_count_alone(monkeypatch):
     slots, truncated = svc.embed_text_all_configured_tagged(text)
     assert "qwen3_embed" in slots and "arctic2_embed" in slots
     # Corrected v0.2.92 round-3: a count pinned at the window no longer tags
-    # the slot. It is ambiguous (exact fit vs truncation), and under
-    # ``truncate: false`` an over-window input is REFUSED rather than
-    # returning 200 — so this response describes text the runner took whole.
+    # the slot. It is ambiguous (exact fit vs truncation), and the server's
+    # over-window refusal (the contract Ollama's ``truncate: false`` gave)
+    # returns no 200 — so this response describes text the runner took whole.
     # Truncation is now established by the caller's own bounding and by the
     # refusal-retry path, not inferred from this number.
     assert truncated == [], (

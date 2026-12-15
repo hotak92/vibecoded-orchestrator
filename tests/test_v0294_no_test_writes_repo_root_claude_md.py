@@ -59,7 +59,7 @@ if str(REPO_ROOT) not in sys.path:
 import vco_lib.embedding_service as embedding_service_mod  # noqa: E402
 from vco_lib.deferral_report import _REMINDER_BEGIN, _REMINDER_END  # noqa: E402
 from vco_lib.embedding_providers.codeembed import CodeEmbedAdapter  # noqa: E402
-from vco_lib.embedding_providers.ollama import OllamaAdapter  # noqa: E402
+from vco_lib.embedding_providers.local_models import OllamaAdapter  # noqa: E402
 from vco_lib.embedding_providers.openai import (  # noqa: E402
     OpenAIAdapter,
     ValidationResult,

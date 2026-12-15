@@ -5,19 +5,19 @@ builds its Ollama embed body WITHOUT vco_lib.
 
 The image ships exactly requirements.txt + image_source.py + server.py — no
 vco_lib, by design. v0.2.102 W4-E made ``_embed_ollama`` import
-``vco_lib.embedding_providers.ollama.embed_request_body``, so in the container
+``vco_lib.embedding_providers.local_models.embed_request_body``, so in the container
 every embed and every ``/health`` (``get_dim`` → a probe embed) died with
 ``No module named 'vco_lib'``; VCO then judged the endpoint "not VCO's
 code-embed" and no code graph could be built.
 
 Fix (A>B>C option B): install resolves the body from the one builder on the
-host (``vco_lib.ollama_embed_body.container_body_template``) and writes it to
+host (``vco_lib.local_models_embed_body.container_body_template``) and writes it to
 ``infrastructure/.env`` as ``CODE_EMBED_OLLAMA_BODY``; compose passes it into
 the container; the service merges the prompt in. These tests run the service
 with vco_lib BLOCKED (a meta-path finder that raises ModuleNotFoundError, the
 exact container failure) from a copy of the image's three files.
 
-RED-PROOF: restoring the bare ``from vco_lib.embedding_providers.ollama import
+RED-PROOF: restoring the bare ``from vco_lib.embedding_providers.local_models import
 embed_request_body`` in ``_embed_ollama`` fails the parity + /health tests
 (ModuleNotFoundError in the subprocess); dropping the compose_env write fails
 ``test_install_writes_the_template_for_an_ollama_backend``.
@@ -131,7 +131,7 @@ def test_container_body_equals_the_builder_for_every_table_model(tmp_path):
     """The container's body, built with vco_lib unimportable from the
     template install writes, is EXACTLY ``embed_request_body`` — for every
     model in chunking.MODEL_TOKEN_LIMITS (so the served name can never differ)."""
-    from vco_lib.ollama_embed_body import container_body_template, embed_request_body
+    from vco_lib.local_models_embed_body import container_body_template, embed_request_body
 
     models = _table_models()
     out = _run_child(tmp_path, {
@@ -148,7 +148,7 @@ def test_container_body_carries_no_keep_alive(tmp_path):
     server's ``/v1/embeddings`` body, which has no keep_alive (unloading is
     the hub's). The body equals the builder's; ``vco_model`` never goes on the
     wire."""
-    from vco_lib.ollama_embed_body import container_body_template, embed_request_body
+    from vco_lib.local_models_embed_body import container_body_template, embed_request_body
 
     m = "unclemusclez/jina-embeddings-v2-base-code:latest"
     sub = tmp_path / "body"
@@ -162,7 +162,7 @@ def test_container_body_carries_no_keep_alive(tmp_path):
 def test_missing_or_other_model_template_is_refused_not_guessed(tmp_path):
     """No template / a template for another model → a refusal naming the key
     and the remedy, never a body with a guessed num_ctx."""
-    from vco_lib.ollama_embed_body import container_body_template
+    from vco_lib.local_models_embed_body import container_body_template
 
     out = _run_child(tmp_path, {
         "text": "t",
@@ -187,7 +187,7 @@ def test_health_on_the_ollama_backend_is_ok_without_vco_lib(tmp_path):
     """The field symptom: /health on the ollama backend returned
     status=error ("No module named 'vco_lib'"). With the template it is ok,
     reports the probed dim, and the probe body is the builder's."""
-    from vco_lib.ollama_embed_body import container_body_template, embed_request_body
+    from vco_lib.local_models_embed_body import container_body_template, embed_request_body
 
     m = "unclemusclez/jina-embeddings-v2-base-code:latest"
     out = _run_child(tmp_path, {
@@ -205,7 +205,7 @@ def test_install_writes_the_template_for_an_ollama_backend():
     """compose_substitution_env (→ infrastructure/.env) carries the template
     for an ollama-backend container, and nothing for the gpu backend."""
     from vco_lib.compose_env import compose_substitution_env
-    from vco_lib.ollama_embed_body import CONTAINER_BODY_ENV_KEY, container_body_template
+    from vco_lib.local_models_embed_body import CONTAINER_BODY_ENV_KEY, container_body_template
 
     m = "unclemusclez/jina-embeddings-v2-base-code:latest"
     env = compose_substitution_env({"code_backend": "ollama", "code_model": m})
@@ -222,7 +222,7 @@ def test_template_value_is_one_literal_dotenv_token():
     """The value survives the .env round trip through VCO's own parser and
     carries nothing a compose/dotenv reader would interpolate or cut."""
     from vco_lib.envfile import parse_env_line
-    from vco_lib.ollama_embed_body import CONTAINER_BODY_ENV_KEY, container_body_template
+    from vco_lib.local_models_embed_body import CONTAINER_BODY_ENV_KEY, container_body_template
 
     for m in _table_models():
         value = container_body_template(m)
@@ -236,14 +236,14 @@ def test_env_key_name_parity_compose_service_and_builder():
     the compose entry passes the .env value through unchanged."""
     import importlib
 
-    from vco_lib.ollama_embed_body import CONTAINER_BODY_ENV_KEY
+    from vco_lib.local_models_embed_body import CONTAINER_BODY_ENV_KEY
 
     server = importlib.import_module("claude_mcp_servers.code_embedding_service.server")
     assert server.OLLAMA_BODY_ENV_KEY == CONTAINER_BODY_ENV_KEY
     # v0.2.111: the container's mirrors of the template model key and the
     # local model server's embeddings path (it ships without vco_lib).
     from vco_lib.local_model_server.llamacpp import EMBEDDINGS_PATH
-    from vco_lib.ollama_embed_body import CONTAINER_TEMPLATE_MODEL_KEY
+    from vco_lib.local_models_embed_body import CONTAINER_TEMPLATE_MODEL_KEY
 
     assert server.TEMPLATE_MODEL_KEY == CONTAINER_TEMPLATE_MODEL_KEY
     assert server.EMBEDDINGS_PATH == EMBEDDINGS_PATH

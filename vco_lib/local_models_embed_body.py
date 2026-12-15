@@ -8,8 +8,8 @@ home, :func:`vco_lib.local_model_server.llamacpp.embeddings_request_body`
 (``{"model": <served name>, "input": ...}``). The window is no longer a
 request option — it is the server preset's ``c`` (registry ``context``) — and
 an over-long input is refused by the server, as ``truncate: false`` made
-Ollama do. The module keeps its name and public functions because many
-importers use them. No llama-server route reads a keep-alive and the idle
+Ollama do. The module was renamed from ``ollama_embed_body`` in the v0.2.111
+identifier sweep; its public functions are unchanged. No llama-server route reads a keep-alive and the idle
 policy is the hub's, so NO request body carries one — the embed body, the
 code-embed container's body and (P4) the chat body
 (``vco_lib.local_model_server.chat``). The legacy Ollama-API GENERATE body's
@@ -18,7 +18,7 @@ llama.cpp (P4). The functional health probe sends the embed path's own body too
 (``vco_lib.local_model_server.health.probe_request``, P2): no Ollama-shaped
 embed body remains.
 
-Split out of ``vco_lib.embedding_providers.ollama`` in v0.2.103 (Windows field
+Split out of ``vco_lib.embedding_providers.local_models`` in v0.2.103 (Windows field
 run, finding F1). The code_embed container's Ollama backend must send the SAME
 body as every other VCO caller (owner ruling 2026-10-08: one runner per model,
 which needs identical load options), but the container ships WITHOUT vco_lib

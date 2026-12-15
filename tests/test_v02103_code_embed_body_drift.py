@@ -48,7 +48,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from vco_lib import code_embed_image, compose_env, compose_image_prepull, containers  # noqa: E402
-from vco_lib.ollama_embed_body import (  # noqa: E402
+from vco_lib.local_models_embed_body import (  # noqa: E402
     CONTAINER_BODY_ENV_KEY,
     container_body_template,
 )

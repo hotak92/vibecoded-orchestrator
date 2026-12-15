@@ -365,9 +365,9 @@ class _RefusingOllamaSession:
     """A ``requests.Session`` look-alike whose ``/v1/embeddings`` REFUSES any
     input longer than ``limit`` with llama-server's own over-window answer.
 
-    This is the field shape of the local model server (v0.2.111; Ollama's
-    ``truncate: false`` before it): the server does not silently drop the
-    tail, it returns HTTP 400 and the caller must shrink.
+    This is the field shape of the local model server (v0.2.111; the same
+    over-window refusal contract Ollama's ``truncate: false`` gave): the server
+    does not silently drop the tail, it returns HTTP 400 and the caller must shrink.
     """
 
     def __init__(self, limit: int, model: str) -> None:

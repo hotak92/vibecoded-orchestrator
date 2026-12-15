@@ -34,11 +34,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import install  # noqa: E402
-from tests.test_v02100_ollama_pull import BASE, GEMMA, QWEN, FakeOllama  # noqa: E402
+from tests.test_v02100_local_models_ops import BASE, GEMMA, QWEN, FakeOllama  # noqa: E402
 from vco_lib import containers as _c  # noqa: E402
 from vco_lib import deferral_retry as dr  # noqa: E402
 from vco_lib import install_weaviate as iw  # noqa: E402
-from vco_lib import ollama_pull as op  # noqa: E402
+from vco_lib import local_models_ops as op  # noqa: E402
 from vco_lib.deferral_report import DeferralReport  # noqa: E402
 from vco_lib.embedding_pull_plan import PullPlan  # noqa: E402
 
@@ -66,7 +66,7 @@ def _restart(tmp_path, row, *, project=OWN, found="vco_local_models", rt=None):
     (tmp_path / "infrastructure").mkdir(exist_ok=True)
     (tmp_path / "infrastructure" / "docker-compose.yml").write_text("services: {}\n")
     ident = (lambda n, r: None) if project is None else (lambda n, r: _c.ComposeIdentity(project=project))
-    out = op.restart_owned_ollama(tmp_path, "podman", row, run=rt,
+    out = op.restart_owned_local_models(tmp_path, "podman", row, run=rt,
                                   find=lambda s, runtime: found, identity=ident)
     return out, rt
 

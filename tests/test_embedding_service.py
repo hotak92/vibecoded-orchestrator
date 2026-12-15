@@ -42,7 +42,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from vco_lib.embedding_providers.codeembed import CodeEmbedAdapter  # noqa: E402 - after the sys.path bootstrap; this file is directly runnable (__main__ tail)
-from vco_lib.embedding_providers.ollama import (  # noqa: E402 - after the sys.path bootstrap; this file is directly runnable (__main__ tail)
+from vco_lib.embedding_providers.local_models import (  # noqa: E402 - after the sys.path bootstrap; this file is directly runnable (__main__ tail)
     OllamaAdapter,
     looks_like_embedding_model,
 )

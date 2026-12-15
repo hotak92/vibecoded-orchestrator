@@ -23,8 +23,8 @@ from unittest import mock
 
 import pytest
 
-from vco_lib import ollama_embed_body as body_mod
-from vco_lib.embedding_providers import ollama as ollama_mod
+from vco_lib import local_models_embed_body as body_mod
+from vco_lib.embedding_providers import local_models as ollama_mod
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -36,7 +36,7 @@ def test_the_legacy_keep_alive_helpers_are_gone_with_the_ollama_generate_body():
     helpers went with that body — no shipped request carries one, and the hub
     owns unloading. RED-PROOF: on the pre-P4 tree these helpers existed and the
     generate body carried ``keep_alive``."""
-    from vco_lib import ollama_embed_body as body_mod
+    from vco_lib import local_models_embed_body as body_mod
     from vco_lib.ollama_generate import generate_request_body
 
     assert not hasattr(ollama_mod, "_keep_alive")

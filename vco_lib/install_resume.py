@@ -37,7 +37,7 @@ step      work skipped                      verifier
           server (v0.2.111 P7,              a rollback leaves it, so the step
           ``vco_lib.local_models_switch``)  repeats)
 7/10      model pulls                       ``/v1/models`` lists every planned model
-                                            (``vco_lib.ollama_pull.ensure``)
+                                            (``vco_lib.local_models_ops.ensure``)
 ========  ================================  ===========================================
 
 Deliberately NOT skipped: 2/10 system detection (it reconciles the container

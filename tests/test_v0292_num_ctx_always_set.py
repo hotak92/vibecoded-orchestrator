@@ -14,7 +14,7 @@ tests/test_v02111_local_model_server.py) and llama-server REFUSES an over-long
 input — it has no truncate mode. The ratchet therefore moves with the wire:
 
 * NO outbound POST to an Ollama ``/api/embed*`` endpoint may remain on the
-  embedding path (the Ollama health probe in ``vco_lib.ollama_pull`` is P6's
+  embedding path (the Ollama health probe in ``vco_lib.local_models_ops`` is P6's
   and uses its own ``post_json`` transport, not an embed call);
 * every ``/v1/embeddings`` POST builds its body through the ONE builder
   (``embed_request_body`` / ``embeddings_request_body``), whose output is
@@ -109,13 +109,13 @@ class EmbedRequestSiteRatchetTests(unittest.TestCase):
         self.assertEqual(
             offenders, [],
             "a /v1/embeddings request builds its own body — build it through "
-            "vco_lib.ollama_embed_body.embed_request_body (the ONE home):\n  "
+            "vco_lib.local_models_embed_body.embed_request_body (the ONE home):\n  "
             + "\n  ".join(offenders),
         )
 
     def test_builder_output_is_the_v1_shape_with_the_served_name(self) -> None:
         """BEHAVIOURAL backing for the builder exemption above."""
-        from vco_lib.embedding_providers.ollama import embed_request_body
+        from vco_lib.embedding_providers.local_models import embed_request_body
         from vco_lib.local_model_server.registry import served_name
 
         body = embed_request_body("qwen3-embedding:0.6b", prompt="x")

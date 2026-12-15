@@ -27,8 +27,8 @@ from install import (
 from vco_lib.embedding_pull_plan import plan
 
 
-def _build_ollama_pull_list(config: dict, sysinfo: SystemInfo) -> list[str]:
-    """v0.2.100: install.py's `_build_ollama_pull_list` was superseded by
+def _build_local_model_pull_list(config: dict, sysinfo: SystemInfo) -> list[str]:
+    """v0.2.100: install.py's retired pull-list builder was superseded by
     `vco_lib.embedding_pull_plan.plan` (AD-6) — the one home for the pull list.
     This helper feeds it the profile exactly as install step 7 does (no dual
     opt-in; the exact-set matrix lives in test_v02100_embedding_pull_plan.py)."""
@@ -57,7 +57,7 @@ def test_gpu_profile_pulls_qwen3_text_embedding():
     """GPU profile uses Ollama for text embeddings (CodeSage on GPU for code)."""
     workstation = _sysinfo(has_gpu=True, vram_gb=24.0, ram_gb=64.0)
     config = dict(EMBEDDING_CONFIGS["gpu"])
-    pull_list = _build_ollama_pull_list(config, workstation)
+    pull_list = _build_local_model_pull_list(config, workstation)
     assert "qwen3-embedding:0.6b" in pull_list, (
         f"qwen3-embedding:0.6b missing from gpu profile pull list: {pull_list}"
     )
@@ -67,7 +67,7 @@ def test_cpu_profile_pulls_both_text_and_code_embeddings():
     """CPU profile serves text + code embeddings via Ollama (no GPU service)."""
     cpu_host = _sysinfo(has_gpu=False, vram_gb=0.0, ram_gb=16.0)
     config = dict(EMBEDDING_CONFIGS["cpu"])
-    pull_list = _build_ollama_pull_list(config, cpu_host)
+    pull_list = _build_local_model_pull_list(config, cpu_host)
     assert "qwen3-embedding:0.6b" in pull_list, (
         f"text embedding missing from cpu profile: {pull_list}"
     )
@@ -80,7 +80,7 @@ def test_openai_profile_pulls_no_embeddings():
     """OpenAI profile handles embeddings via API — no Ollama embedding pulls."""
     workstation = _sysinfo(has_gpu=True, vram_gb=24.0, ram_gb=64.0)
     config = dict(EMBEDDING_CONFIGS["openai"])
-    pull_list = _build_ollama_pull_list(config, workstation)
+    pull_list = _build_local_model_pull_list(config, workstation)
     assert "qwen3-embedding:0.6b" not in pull_list, (
         f"openai profile pulled an embedding model it shouldn't: {pull_list}"
     )
@@ -93,7 +93,7 @@ def test_low_resource_profile_pulls_arctic_and_jina_code_embeddings():
     """low_resource profile uses Snowflake Arctic for text, Jina v2 for code."""
     tight = _sysinfo(has_gpu=False, vram_gb=0.0, ram_gb=8.0)
     config = dict(EMBEDDING_CONFIGS["low_resource"])
-    pull_list = _build_ollama_pull_list(config, tight)
+    pull_list = _build_local_model_pull_list(config, tight)
     assert "snowflake-arctic-embed2:latest" in pull_list, (
         f"arctic embedding missing from low_resource profile: {pull_list}"
     )
@@ -108,7 +108,7 @@ def test_pull_list_is_deduplicated():
     tight = _sysinfo(has_gpu=False, vram_gb=0.0, ram_gb=8.0)
     for profile_name in ("cpu", "gpu", "low_resource", "openai"):
         config = dict(EMBEDDING_CONFIGS[profile_name])
-        pull_list = _build_ollama_pull_list(config, tight)
+        pull_list = _build_local_model_pull_list(config, tight)
         assert len(pull_list) == len(set(pull_list)), (
             f"duplicates in {profile_name} pull list: {pull_list}"
         )

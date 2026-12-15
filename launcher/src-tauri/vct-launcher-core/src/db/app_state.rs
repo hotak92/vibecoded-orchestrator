@@ -63,7 +63,7 @@ impl Db {
     }
 
     /// v0.2.106: poison-tolerant raw string reader, for the hub's Ollama
-    /// unloader task (`vct_hub::ollama_lifetime`), which reads the idle-time
+    /// unloader task (`vct_hub::local_models_lifetime`), which reads the idle-time
     /// preference on every tick and must never panic. Same semantics as
     /// [`Db::app_state_get`]; recovery rationale as in
     /// [`Db::app_state_set_nonpanicking`].

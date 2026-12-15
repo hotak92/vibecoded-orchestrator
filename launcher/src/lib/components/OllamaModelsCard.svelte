@@ -5,7 +5,7 @@
   // (or who else holds it), and "Unload now". v0.2.111: the Keep loaded list,
   // the listed models that are not in memory, and the ones the server could
   // not load. Everything goes through the hub (`/api/v1/ollama/models`), which
-  // owns the unloading; the sentences come from `$lib/api/ollama_lifetime`
+  // owns the unloading; the sentences come from `$lib/api/local_models_lifetime`
   // (vitest-pinned).
   import { onDestroy, onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
@@ -19,7 +19,7 @@
     notResidentKept,
     unloadOllamaModel,
     type OllamaModelsStatus,
-  } from '$lib/api/ollama_lifetime';
+  } from '$lib/api/local_models_lifetime';
 
   let status = $state<OllamaModelsStatus | null>(null);
   let error = $state<string | null>(null);

@@ -78,7 +78,7 @@ use tokio::process::Command;
 
 use vct_launcher_core::process::CommandExt as _;
 use vct_launcher_core::services::local_models_keep_loaded as keep;
-use vct_launcher_core::services::ollama_lifetime as lt;
+use vct_launcher_core::services::local_models_lifetime as lt;
 use vct_launcher_core::services::service_endpoints;
 
 use super::modules_api::LauncherDbHandle;
@@ -636,7 +636,7 @@ pub async fn send_unload(base: &str, model: &str) -> Result<(), String> {
     Ok(())
 }
 
-// MUST MATCH vco_lib.ollama_pull.OLLAMA_HEAL_MARKER_REL. Rust only checks for
+// MUST MATCH vco_lib.local_models_ops.OLLAMA_HEAL_MARKER_REL. Rust only checks for
 // the marker; the functional probe and every heal decision stay in Python (A).
 const OLLAMA_HEALTH_MARKER_REL: &str = "state/local-models-heal.request";
 // The Python verb may run a cold-load probe (180 s), unload the resident
@@ -658,7 +658,7 @@ fn local_models_paused() -> bool {
 fn ollama_health_command(python: &Path, root: &Path) -> Command {
     let mut cmd = Command::new(python).silent();
     cmd.arg("-m")
-        .arg("vco_lib.ollama_pull")
+        .arg("vco_lib.local_models_ops")
         .arg("ollama-health")
         .arg("--consume-marker")
         .arg("--json")
@@ -904,7 +904,7 @@ async fn reconcile(api: &OllamaLifetimeApi, now: i64) -> u64 {
 }
 
 /// Start the unloader. Runs for the hub's lifetime; every failure is soft.
-pub fn spawn_ollama_lifetime(api: OllamaLifetimeApi) {
+pub fn spawn_local_models_lifetime(api: OllamaLifetimeApi) {
     tracing::info!(
         "[vct-hub] local model lifetime: the hub is the one that unloads idle local models (idle \
          time and the Keep loaded list: Preferences → Ollama model unloading); the server's own \
@@ -1285,7 +1285,7 @@ mod tests {
             args,
             [
                 "-m",
-                "vco_lib.ollama_pull",
+                "vco_lib.local_models_ops",
                 "ollama-health",
                 "--consume-marker",
                 "--json"

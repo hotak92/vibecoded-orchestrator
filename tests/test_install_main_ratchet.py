@@ -395,16 +395,16 @@ _MAIN_SPAN_MAX = 1426
 # helpers became thin calls into `compose_provider`. Measured with `wc -l`.
 #
 # v0.2.100 WP-09 — re-pinned DOWN 22671 -> 22512 (-159). The Ollama wait +
-# pull moved to `vco_lib.ollama_pull` (install.py keeps two thin shims and the
+# pull moved to `vco_lib.local_models_ops` (install.py keeps two thin shims and the
 # testable `_ollama_models_step`), the pull list to `vco_lib.embedding_pull_plan`
-# (`_build_ollama_pull_list`, the profiles' static `embedding_models` and
+# (the retired pull-list builder, the profiles' static `embedding_models` and
 # `_OLLAMA_SERVED_EMBEDDING_MODELS` removed). Measured with `wc -l`.
 #
 # v0.2.100 WP-12 — re-pinned DOWN 22512 -> 22153 (-359). The seed phase and
 # the Weaviate write gate moved to `vco_lib.install_weaviate`, the resume/log
 # session parser (three hand copies: resume state, previous choices, state
 # hashes) to `vco_lib.install_resume`, the Ollama step-6/7 flow to
-# `vco_lib.ollama_pull.install_step`, the text-generation tier to one model.
+# `vco_lib.local_models_ops.install_step`, the text-generation tier to one model.
 # Measured with `wc -l`.
 # v0.2.100 WP-15 — re-pinned DOWN 22153 -> 22082: the zero-entry
 # UPDATE_DEFERRED.md stub writer was retired (owner rule F-W2-08(c)).

@@ -6,7 +6,7 @@
 //!
 //! * Preferences → **Ollama model unloading**: one machine-wide idle time in
 //!   `app_state[local_models.idle_unload]`, or `never`. The hub
-//!   (`vct_hub::ollama_lifetime`) reads it on every check (every 5–30 s), so
+//!   (`vct_hub::local_models_lifetime`) reads it on every check (every 5–30 s), so
 //!   a change takes effect on the hub's next check — no project refresh, no
 //!   MCP restart.
 //! * Preferences → **Keep loaded**: the models the hub never unloads for
@@ -22,7 +22,7 @@
 //!   list and the unloader share one tracker.
 //!
 //! The parser, the bounds, the keys and the model table live in
-//! `vct_launcher_core::services::ollama_lifetime` and
+//! `vct_launcher_core::services::local_models_lifetime` and
 //! `vct_launcher_core::services::local_models_keep_loaded` — the hub resolves
 //! with the same code, so a value these commands accept is one the hub
 //! honours.
@@ -34,7 +34,7 @@ use tauri::{command, State};
 use crate::db::Db;
 use vct_launcher_core::services::local_models_keep_loaded as keep;
 use vct_launcher_core::services::local_models_keep_loaded::RegistryModel;
-use vct_launcher_core::services::ollama_lifetime as lt;
+use vct_launcher_core::services::local_models_lifetime as lt;
 
 /// What the Preferences field shows.
 #[derive(Debug, Clone, Serialize, PartialEq)]

@@ -240,7 +240,7 @@ export function canDownload(st: LocalSummaryStatus): boolean {
 }
 
 /** v0.2.111: one line for a model the ensure provisioned, from its
- *  `provisioned` entry (`<status>: <detail>`, `vco_lib.ollama_pull.
+ *  `provisioned` entry (`<status>: <detail>`, `vco_lib.local_models_ops.
  *  provisioned_summary`; status values are `provision.OUTCOMES`). */
 export function provisionedText(model: string, how: string | undefined): string {
   const status = (how ?? '').split(':', 1)[0].trim();

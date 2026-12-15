@@ -145,7 +145,7 @@ def validated_embedding(values: Sequence[Any], model: str) -> list[float]:
     Every host-side adapter that hands a local model's vector to a write or a
     query calls this function: the local model server backend
     (``vco_lib.local_model_server.llamacpp``, behind
-    ``vco_lib.embedding_providers.ollama``) and the code_embed container's
+    ``vco_lib.embedding_providers.local_models``) and the code_embed container's
     adapter (``vco_lib.embedding_providers.codeembed``), which covers the
     container's own backends too (CodeSage fp16, or its llama-server relay —
     the container cannot carry vco_lib, so the host adapter validates what it

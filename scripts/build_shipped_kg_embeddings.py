@@ -50,8 +50,9 @@ backend / missing model / wrong-dim vector aborts with a non-zero exit.
 Refused chunks — split, never cut (v0.2.106)
 --------------------------------------------
 The chunk gate counts tokens at ~4 chars/token, so token-DENSE content (JSON,
-tables, LaTeX, CJK) can pass it yet exceed the model's real window; Ollama
-then refuses the embed (HTTP 400, ``truncate: false``). This tool used to ship
+tables, LaTeX, CJK) can pass it yet exceed the model's real window; the server
+then refuses the over-window embed (HTTP 400, the contract Ollama's
+``truncate: false`` gave). This tool used to ship
 a LEADING-WINDOW vector for such a chunk (34 of 188 arctic chunks at the
 v0.2.106 chunker revision). It now embeds through the SAME row driver as
 kg-sync and the MCP store (``vco_lib.embed_split.embed_rows``): a refused

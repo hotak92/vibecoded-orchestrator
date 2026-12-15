@@ -50,10 +50,10 @@ from vco_lib.local_model_server.provider import (
 from vco_lib.local_model_server.registry import lookup as _registry_lookup
 
 # The embed BODY and the window resolver live in the stdlib-only
-# ``vco_lib.ollama_embed_body`` (install's compose writer projects the body
+# ``vco_lib.local_models_embed_body`` (install's compose writer projects the body
 # into the code_embed container, which ships without vco_lib). Re-exported here
 # so every existing importer keeps one name for them.
-from vco_lib.ollama_embed_body import (  # noqa: F401 — re-export
+from vco_lib.local_models_embed_body import (  # noqa: F401 — re-export
     _NUM_CTX_FALLBACK as _NUM_CTX_FALLBACK,
     _num_ctx_for_model as _num_ctx_for_model,
     embed_request_body as embed_request_body,
@@ -100,7 +100,7 @@ def looks_like_embedding_model(name: str) -> bool:
 
 
 #: The pre-v0.2.111 names of the structured errors, kept importable: the
-#: health classifier (``vco_lib.ollama_pull``) and callers catch these names.
+#: health classifier (``vco_lib.local_models_ops``) and callers catch these names.
 #: They ARE the local-model-server classes, so a status code, the
 #: context-overflow flag and the poisoned-vector verdict travel unchanged.
 OllamaHTTPError = LocalModelHTTPError

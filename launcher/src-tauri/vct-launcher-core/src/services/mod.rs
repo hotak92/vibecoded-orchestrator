@@ -66,8 +66,8 @@ pub mod service_status;
 
 // v0.2.106 (owner ruling 2026-11-11): how long Ollama keeps a model loaded —
 // the shared table, Preferences key and duration parser behind the hub's
-// unloader (`vct_hub::ollama_lifetime`) and the launcher's Preferences field.
-pub mod ollama_lifetime;
+// unloader (`vct_hub::local_models_lifetime`) and the launcher's Preferences field.
+pub mod local_models_lifetime;
 
 // v0.2.111 (llama.cpp migration): the "Keep loaded" list — the models the hub
 // never unloads for being idle — and VCO's model table it names (the rows the

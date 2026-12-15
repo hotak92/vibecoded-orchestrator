@@ -3,7 +3,7 @@
 //! Which local models stay loaded — the **Keep loaded** list (v0.2.111, the
 //! llama.cpp migration; owner 2026-12-11: "it is the keep-alive").
 //!
-//! The hub owns unloading (`vct_hub::ollama_lifetime`) and is the only one
+//! The hub owns unloading (`vct_hub::local_models_lifetime`) and is the only one
 //! that knows this list. One machine-wide list in
 //! `app_state[local_models.keep_loaded]` names the models the hub:
 //!

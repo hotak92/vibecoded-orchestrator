@@ -207,7 +207,7 @@ def code_model_slot(model: str) -> "tuple[str, int]":
     slot, dim = _resolve_code_slot(_to_openai_api_model(model or ""))
     if slot == DEFAULT_CODE_SLOT[0]:
         try:
-            from vco_lib.embedding_providers.ollama import KNOWN_OLLAMA_DIMS
+            from vco_lib.embedding_providers.local_models import KNOWN_OLLAMA_DIMS
 
             dim = int(KNOWN_OLLAMA_DIMS.get(model, dim))
         except Exception:  # noqa: BLE001 — the catalog dim is the fallback

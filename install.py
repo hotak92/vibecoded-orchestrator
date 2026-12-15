@@ -170,7 +170,7 @@ from vco_lib import runtime_reconcile as _runtime_reconcile  # noqa: E402
 from vco_lib import install_services_guard as _svc_guard  # noqa: E402
 from vco_lib import progress_event as _progress_event  # noqa: E402
 from vco_lib import openai_key as _openai_key  # noqa: E402
-from vco_lib import embedding_pull_plan as _embedding_pull_plan, ollama_pull as _ollama_pull  # noqa: E402
+from vco_lib import embedding_pull_plan as _embedding_pull_plan, local_models_ops as _local_models_ops  # noqa: E402
 from vco_lib.deferral_report import (  # noqa: E402
     DeferralEntry,
     DeferralReport,
@@ -11825,9 +11825,9 @@ def _get_compose_command(container_cmd: str) -> list[str]:
 
 
 def _wait_for_ollama(recover=None):
-    """Step 6 — shim over :func:`vco_lib.ollama_pull.wait_ready_step` (bounded;
+    """Step 6 — shim over :func:`vco_lib.local_models_ops.wait_ready_step` (bounded;
     returns the typed ``OllamaNotReadyError`` instead of "TIMEOUT, carry on")."""
-    return _ollama_pull.wait_ready_step(_service_endpoint_urls()["ollama_url"], timeout_s=HEALTH_TIMEOUT,
+    return _local_models_ops.wait_ready_step(_service_endpoint_urls()["ollama_url"], timeout_s=HEALTH_TIMEOUT,
                                         log_event=_log_install_event, recover=recover)
 
 
@@ -11836,15 +11836,15 @@ def _ollama_models_step(embed_config: dict, sysinfo, report) -> int | None:
     plan on the FINAL config; Ollama down → restart it only if VCO owns it, else
     continue with pulls + the KG seed owed to the retry driver; an embedding
     pull failure → deferral + exit 1 (None = carry on)."""
-    provision, after_provision = _ollama_pull.machine_provision(  # v0.2.111 P3: place by sha256, then reload
+    provision, after_provision = _local_models_ops.machine_provision(  # v0.2.111 P3: place by sha256, then reload
         PROJECT_ROOT, str(_service_endpoint_urls()["ollama_url"]).rstrip("/"), runtime=lambda: getattr(
             sysinfo, "container_cmd", "") or "", row=lambda: _SERVICE_ENDPOINTS["rows"].get("local_models"))
-    out = _ollama_pull.install_step(
+    out = _local_models_ops.install_step(
         _service_endpoint_urls(), report, log_event=_log_install_event, timeout_s=HEALTH_TIMEOUT,
         resume=_RESUME_ENABLED, plan=lambda: _embedding_pull_plan.plan_for_install(
             PROJECT_ROOT, embed_config, capability_tier=_inference_models_for_capability(sysinfo),
             code_embed_url=_service_endpoint_urls()["code_embed_url"], runtime=getattr(sysinfo, "container_cmd", "")),
-        provision=provision, after_provision=after_provision, recover=lambda: _ollama_pull.restart_owned_ollama(
+        provision=provision, after_provision=after_provision, recover=lambda: _local_models_ops.restart_owned_local_models(
             PROJECT_ROOT, getattr(sysinfo, "container_cmd", ""), _SERVICE_ENDPOINTS["rows"].get("local_models")))
     _SERVICE_ENDPOINTS["ollama_owed"] = out.owed
     return out.rc
@@ -13496,7 +13496,7 @@ def _seed_weaviate(
     if _weaviate_awaits_confirmation("Weaviate seed"):
         return _install_weaviate.SKIPPED  # explicit — never read as a success (L1-F18)
     if _SERVICE_ENDPOINTS.get("ollama_owed"):  # step 6: Ollama down → the retry driver seeds
-        print(f"[7c/10] Skipping the KG seed: Ollama is down ({_ollama_pull.NOT_READY_CID}).")
+        print(f"[7c/10] Skipping the KG seed: Ollama is down ({_local_models_ops.NOT_READY_CID}).")
         return _install_weaviate.OWED
     try:
         _DUAL_CLONE_DETECTED_THIS_RUN = False

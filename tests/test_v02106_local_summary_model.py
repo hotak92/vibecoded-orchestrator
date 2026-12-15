@@ -157,18 +157,18 @@ def test_launcher_ensure_cli_plan_honours_the_switch(tmp_path, monkeypatch):
 
 def test_the_deferral_retry_pulls_from_the_same_plan(tmp_path, monkeypatch):
     """`retry_owed_model_work` (the heal path) ensures `plan_from_machine`."""
-    from vco_lib import ollama_pull
+    from vco_lib import local_models_ops
 
     _record(tmp_path)
     monkeypatch.setenv(lsm.ENV_SWITCH, "off")
     asked: list = []
-    monkeypatch.setattr(ollama_pull, "wait_ready", lambda *a, **k: None)
-    monkeypatch.setattr(ollama_pull, "ensure", lambda base, models, **k: asked.append(
-        tuple(models)) or ollama_pull.EnsureResult(present=list(models), pulled=[], failed={}))
-    monkeypatch.setattr(ollama_pull, "verify_present", lambda base, models, **k: (list(models), []))
-    outcome, _ = ollama_pull.retry_owed_model_work(
+    monkeypatch.setattr(local_models_ops, "wait_ready", lambda *a, **k: None)
+    monkeypatch.setattr(local_models_ops, "ensure", lambda base, models, **k: asked.append(
+        tuple(models)) or local_models_ops.EnsureResult(present=list(models), pulled=[], failed={}))
+    monkeypatch.setattr(local_models_ops, "verify_present", lambda base, models, **k: (list(models), []))
+    outcome, _ = local_models_ops.retry_owed_model_work(
         tmp_path, seed=lambda: True, launcher_db=tmp_path / "absent.db")
-    assert outcome == ollama_pull.DONE
+    assert outcome == local_models_ops.DONE
     assert asked and TIER not in asked[0] and EMBED in asked[0]
 
 
@@ -622,29 +622,29 @@ def test_file_removal_refuses_an_unreachable_server_without_unlinking(tmp_path):
 
 
 def test_default_file_reload_uses_the_owned_server_reload_helper(monkeypatch, tmp_path):
-    from vco_lib import ollama_pull as op
+    from vco_lib import local_models_ops as op
 
     seen: list[object] = []
     monkeypatch.setattr(op, "_machine_runtime", lambda _root: "podman")
     monkeypatch.setattr(op, "_machine_ollama_row", lambda _db: {"name": "local_models"})
     monkeypatch.setattr(op, "wait_ready", lambda *a, **k: seen.append("waited"))
-    monkeypatch.setattr(op, "restart_owned_ollama",
+    monkeypatch.setattr(op, "restart_owned_local_models",
                         lambda *a: seen.append(a) or (op.RESTARTED, "restarted"))
     lsm._reload_file_server(tmp_path, None, "http://127.0.0.1:9", None)
     assert seen == [(tmp_path, "podman", {"name": "local_models"}), "waited"]
 
-    monkeypatch.setattr(op, "restart_owned_ollama", lambda *a: (op.NOT_OWNED, "adopted, left alone"))
+    monkeypatch.setattr(op, "restart_owned_local_models", lambda *a: (op.NOT_OWNED, "adopted, left alone"))
     with pytest.raises(RuntimeError, match="left alone"):
         lsm._reload_file_server(tmp_path, None, "http://127.0.0.1:9", None)
 
 
-def test_restart_bound_is_the_one_restart_owned_ollama_uses(tmp_path):
+def test_restart_bound_is_the_one_restart_owned_local_models_uses(tmp_path):
     """The removal budget reads the restart bound from where the restart
     takes it — a changed bound changes both."""
     from types import SimpleNamespace
 
     from vco_lib import containers as _c
-    from vco_lib import ollama_pull as op
+    from vco_lib import local_models_ops as op
 
     seen: dict[str, object] = {}
 
@@ -657,7 +657,7 @@ def test_restart_bound_is_the_one_restart_owned_ollama_uses(tmp_path):
     (tmp_path / "infrastructure" / "docker-compose.yml").write_text("services: {}\n")
     own = _c.own_compose_project(tmp_path)
     row = SimpleNamespace(mode="vco_managed", container_name="vco_local_models", url="")
-    outcome, _detail = op.restart_owned_ollama(
+    outcome, _detail = op.restart_owned_local_models(
         tmp_path, "podman", row, run=run, find=lambda *_a, **_k: "vco_local_models",
         identity=lambda *_a, **_k: _c.ComposeIdentity(project=own))
     assert outcome == op.RESTARTED and seen["timeout"] == op.RESTART_TIMEOUT_S
@@ -670,7 +670,7 @@ def test_launcher_removal_timeout_exceeds_the_python_worst_case():
     built from the restart and wait bounds the reload really uses."""
     import re
 
-    from vco_lib import ollama_pull as op
+    from vco_lib import local_models_ops as op
 
     rs = (REPO_ROOT / "launcher/src-tauri/src/commands/local_summary_model.rs").read_text(encoding="utf-8")
     m = re.search(r"pub const REMOVE_TIMEOUT_SECS: u64 = (\d+);", rs)

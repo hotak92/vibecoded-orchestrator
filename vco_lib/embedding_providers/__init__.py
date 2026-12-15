@@ -4,10 +4,10 @@
 
 Each adapter knows how to talk to ONE embedding backend over HTTP:
 
-- :mod:`vco_lib.embedding_providers.ollama` — VCO's local model server
+- :mod:`vco_lib.embedding_providers.local_models` — VCO's local model server
   (v0.2.111: upstream llama.cpp ``llama-server``,
   `http://localhost:11435/v1/embeddings`, through
-  :mod:`vco_lib.local_model_server`; the module keeps its Ollama-era name).
+  :mod:`vco_lib.local_model_server`; the adapter keeps its Ollama-era public names).
   Handles both text models (qwen3-embedding, snowflake-arctic-embed2) and
   the CPU fallback for code (jina / qwen3-embedding when GPU CodeEmbed
   isn't available).
@@ -32,7 +32,7 @@ own the session — the caller is responsible for ``close()``.
 """
 
 from vco_lib.embedding_providers.codeembed import CodeEmbedAdapter
-from vco_lib.embedding_providers.ollama import OllamaAdapter
+from vco_lib.embedding_providers.local_models import OllamaAdapter
 from vco_lib.embedding_providers.openai import OpenAIAdapter
 
 __all__ = ["CodeEmbedAdapter", "OllamaAdapter", "OpenAIAdapter"]

@@ -2714,12 +2714,12 @@ def _code_backend_down_service(
         elif serving == CODE_SERVED_BY_OPENAI:
             continue
         else:
-            from vco_lib import ollama_pull
+            from vco_lib import local_models_ops
             from vco_lib.local_model_server.endpoint import base_url
 
             base = base_url()
             try:
-                _present, missing = ollama_pull.verify_present(base, [model])
+                _present, missing = local_models_ops.verify_present(base, [model])
             except Exception:  # noqa: BLE001 — Ollama down / bad body
                 return (f"the local model server at {base} (serving {model})",
                         container_used, "local_models")
@@ -2751,12 +2751,12 @@ def _backend_container_running(service: str) -> bool:
     The container is the one the machine's ``service_endpoints`` row names
     (W4R-11: an adopted/renamed container is the service, a canonical-named
     leftover beside it is not), through the shared
-    :func:`vco_lib.ollama_pull.service_container_run`; with no row (no
+    :func:`vco_lib.local_models_ops.service_container_run`; with no row (no
     launcher DB, unreadable registry) it falls back to the canonical-first
     lookup."""
     try:
         from vco_lib import containers as _containers
-        from vco_lib.ollama_pull import service_container_run
+        from vco_lib.local_models_ops import service_container_run
 
         runtime = _containers.installed_runtime()
         if not runtime:

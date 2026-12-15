@@ -196,8 +196,8 @@ def test_median_density_text_inside_the_window_is_not_truncated():
     against 40 before — ~300 chunks losing text that fitted comfortably.
 
     Denser-than-median text is no longer handled by pre-emptive truncation but
-    by REFUSAL: every embed request now sends ``truncate: false``, so Ollama
-    returns 400 rather than silently dropping the tail (measured across all
+    by REFUSAL: the server refuses an over-window input (the contract Ollama's
+    ``truncate: false`` gave), returning 400 rather than silently dropping the tail (measured across all
     three shipped models — qwen3 and jina silently truncated by default;
     arctic always refused). The caller retries once at the provable fallback
     budget. Estimation decides what we attempt; the runner decides what fits.
