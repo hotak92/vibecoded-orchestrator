@@ -12,17 +12,17 @@ earlier failures cascade into later ones.
 
 ## 1. Containers running
 
-**Checks**: Weaviate (vector DB), Ollama (embeddings), code-embed
+**Checks**: Weaviate (vector DB), local models (embeddings), code-embed
 service. Everything below depends on these.
 
 **GUI**: launcher → **Services** tab → three green dots next to
-Weaviate, Ollama, Code-embed. Grey/red = click row for last status.
+Weaviate, local models, Code-embed. Grey/red = click row for last status.
 
 **CLI**:
 
 ```bash
 curl -s http://localhost:8081/v1/.well-known/ready && echo " weaviate OK"
-curl -s http://localhost:11435/api/tags >/dev/null && echo "ollama OK"
+curl -s http://localhost:11435/v1/models >/dev/null && echo "local models OK"
 curl -s http://localhost:11440/health >/dev/null && echo "code-embed OK"
 ```
 
@@ -56,8 +56,8 @@ contention → [`CONTAINER-RECOVERY.md`](./CONTAINER-RECOVERY.md).
 (semantic search, paper search).
 
 **GUI**: in a Claude Code session, type `/mcp` — expect
-`weaviate-kg ✓ Connected` and `search ✓ Connected`. Ollama is
-infrastructure, not exposed as an MCP — its absence here is correct.
+`weaviate-kg ✓ Connected` and `search ✓ Connected`. The local model
+server is infrastructure, not exposed as an MCP — its absence here is correct.
 
 **CLI**: `claude mcp list` should show:
 
@@ -177,7 +177,7 @@ Fill in and paste into Claude with the
 
 | # | Item                                    | Status   | Notes |
 |---|-----------------------------------------|----------|-------|
-| 1 | Containers (Weaviate/Ollama/code-embed) | ✅/⚠️/❌ |       |
+| 1 | Containers (Weaviate/local models/code-embed) | ✅/⚠️/❌ |       |
 | 2 | vct-hub reachable                       | ✅/⚠️/❌ |       |
 | 3 | MCPs registered (`claude mcp list`)     | ✅/⚠️/❌ |       |
 | 4 | Weaviate collections + casing           | ✅/⚠️/❌ |       |

@@ -62,7 +62,7 @@ It runs in **both** scopes — `boot` as well as `full` — so launcher boot, th
 
 The comparison is strict: free space exactly *at* the floor is `ok`. A malformed or non-positive `VCT_DISK_SPACE_MIN_FREE_GB` falls back to the 2 GiB default rather than disabling the check (the same policy as `VCO_CG_INJECT_CAP`); fractional values such as `0.5` are legal.
 
-Below the floor the probe emits the `disk_space_low` deferral condition through the locked emitter (`vco_lib.deferral_emit`, never a raw report write), classed **environmental** — a fact about the machine rather than a task — so it renders in the ledger panel's "Records / by-design" group and does not badge. Its `command_to_apply` names `df -h` on the affected mounts, VCO's own reclaimable space (podman prune, `~/.vct/logs`, unused Ollama models), and the env knob. It reaches the user on both surfaces the deferral system already owns: the session-start deferral surface (so Claude sees it at the top of a session, before starting a walk that will fail on write) and the launcher's deferral-ledger panel.
+Below the floor the probe emits the `disk_space_low` deferral condition through the locked emitter (`vco_lib.deferral_emit`, never a raw report write), classed **environmental** — a fact about the machine rather than a task — so it renders in the ledger panel's "Records / by-design" group and does not badge. Its `command_to_apply` names `df -h` on the affected mounts, VCO's own reclaimable space (podman prune, `~/.vct/logs`, unused local-model weights), and the env knob. It reaches the user on both surfaces the deferral system already owns: the session-start deferral surface (so Claude sees it at the top of a session, before starting a walk that will fail on write) and the launcher's deferral-ledger panel.
 
 It **clears itself** on the next VCO run whose space check comes back above the floor — the boot doctor, `vco doctor`, the install/update re-probe pass, or a bundle update. Nothing to dismiss by hand. The doctor-side self-resolve exists because the boot doctor does *not* run the re-probe pass (`run_boot_doctor_and_retries` invokes `--scope boot --json`, which only emits), so a re-probe-only clear would have left the entry standing until the user's next `--update`. The one deliberate exception is install.py's sink path: a resolve landing while `InstallDeferralFlow.finalize()` is pending would be resurrected by that run's own write, so the self-resolve stands down there and the `--update` re-probe pass covers it.
 
@@ -101,7 +101,7 @@ Both `install.sh` and `install.py` enforce Python ≥ 3.11 (`MIN_PYTHON = (3, 11
 ## Install Flags
 
 ### `--gpu` / `--cpu-only` / `--low-resource`
-Three embedding-mode overrides. `--gpu` forces CodeSage-Large-v2 (GPU) for code and qwen3-embedding for text. `--cpu-only` forces both via Ollama. `--low-resource` selects snowflake-arctic-embed2 text + Jina V2 code — both via Ollama. Without any flag: NVIDIA GPU detected → `gpu`; else → `cpu`.
+Three embedding-mode overrides. `--gpu` forces CodeSage-Large-v2 (GPU) for code and qwen3-embedding for text. `--cpu-only` forces both via the local model server. `--low-resource` selects snowflake-arctic-embed2 text + Jina V2 code — both via the local model server. Without any flag: NVIDIA GPU detected → `gpu`; else → `cpu`.
 
 ### `--openai-key KEY`
 Switches the entire embedding stack to OpenAI `text-embedding-3-small` (1536-dim). Skips GPU detection. The key is stored — never written to `.env` (v0.2.97) — in the launcher keychain's shared `openai_api_key` slot when the vct-hub answers (on a first install it does not yet, so the key lands in the file store `~/.vct-secrets/shared/openai_api_key`); every consumer resolves it from there (`vco_lib.openai_key`) — and from nowhere else: since v0.2.98 neither `$OPENAI_API_KEY` nor a per-project `openai_api_key` binding nor the consuming project's own `.env` is a source, because a project shell may export its own key under that name and a project's key must never be spent on VCO. A machine whose VCO embeddings were paid for by an exported `$OPENAI_API_KEY` gets a durable update-ledger entry naming the slot to fill, never a silent stop. Every run that accepts the flag stores it — install, re-install, `--update`, `--lightweight`; runs that store nothing (`--uninstall`, `--desktop-icon-only`, `--adopt-project-dry-run`, `--no-adopt-project`) refuse it with an error. A value given on the command line is visible to other local users and kept in shell history — setting it in the launcher (Preferences → Secrets) avoids that. An older root `.env` whose `OPENAI_API_KEY=` line VCO wrote (under `# OpenAI (for embeddings)`) has that line removed on the next install/update once the stored value provably equals it (the value is read with the one `.env` grammar — `export`, one quote pair, CRLF); a value that does not parse as one clean token, or differs from the store, is left and reported.
@@ -113,7 +113,7 @@ Skips all Docker/Podman service setup. Useful for CI or when services are manage
 Forces a specific container runtime instead of auto-detecting, and records it as your choice (`state/install/runtime.confirmed` — VCO never switches away from a runtime chosen this way). Without it, auto-detection prefers Podman on every OS; Docker is the fallback.
 
 ### `--skip-models`
-Skips pulling Ollama models after containers start. Models can be pulled manually later via `ollama pull`.
+Skips pulling local models after containers start. Models can be provisioned manually later with `python -m vco_lib.embedding_pull_plan ensure`.
 
 ### `--dev`
 Installs `requirements-dev.txt` in addition to `requirements.txt` inside the venv.
@@ -147,7 +147,7 @@ Switches the installer to uninstall mode. Pairs with `--keep-data`, `--remove-pr
 ## Installation Steps
 
 ### Step ordering (1/10 … 10/10)
-install.py runs 10 numbered steps: (1) Python version, (2) system detection, (2b) optional companions, (3) venv creation, (4) dependency install (pip + editable `vco` CLI and `weaviate_mcp`), (5) container services, (5b) orchestrator-root `.claude/` install via the ONE bundle engine (`install-bundle`), (6) Ollama wait, (7) model pull, (7b) Weaviate collection bootstrap, (8) `state/` creation + `vct-hub` deploy/start, (9) configuration write, (10) Claude CLI check. Followed by Step 11 (initial code graph analysis) and an optional Step 11b (bytecode pre-compile, opt-out via `--no-compile`).
+install.py runs 10 numbered steps: (1) Python version, (2) system detection, (2b) optional companions, (3) venv creation, (4) dependency install (pip + editable `vco` CLI and `weaviate_mcp`), (5) container services, (5b) orchestrator-root `.claude/` install via the ONE bundle engine (`install-bundle`), (6) local-model wait, (7) model pull, (7b) Weaviate collection bootstrap, (8) `state/` creation + `vct-hub` deploy/start, (9) configuration write, (10) Claude CLI check. Followed by Step 11 (initial code graph analysis) and an optional Step 11b (bytecode pre-compile, opt-out via `--no-compile`).
 
 ### Idempotency
 Each step checks before acting. Venv creation is skipped if `.venv/bin/python` exists. `.env` write is skipped if `.env` already exists. Agents/skills skip files already present. Weaviate collection creation is skipped per-collection if it already exists (tolerates 422 "already exists" race). Container start probes service ports first and skips services already running.
@@ -166,7 +166,7 @@ Step 9 (`_root_settings_step()`): on a fresh install, `_configure_claude_setting
 ## Container Start
 
 ### Shared-service reuse
-Before starting anything, install.py (through `vco_lib/service_detection.py` and `service_reconcile.py`) probes the VCO ports **and** the upstream defaults (Weaviate 8081/8080, Ollama 11435/11434), content-fingerprints what answers (VCO marker classes / models), and reconciles the launcher.db `service_endpoints` rows against the live evidence. A Weaviate or Ollama that already holds VCO data is adopted. A third-party **Ollama** is adopted without asking (an informational record names it and gives the one command to switch to a VCO copy). A third-party **Weaviate** with no VCO data is never adopted or duplicated unattended: the install waits for an explicit choice — the launcher's adoption dialog, the onboarding wizard, `python -m vco_lib.service_endpoints adopt|use-vco-copy`, or `install.py --service weaviate=…` — and records the `service_adoption_confirmation_required` deferral until then. Compose invocations name only the `vco_managed` services (`--no-deps`); adopted containers are started by name only and never removed or recreated. Multiple installs on the same machine share one Weaviate / Ollama; isolation is by KG collection namespace, not separate containers.
+Before starting anything, install.py (through `vco_lib/service_detection.py` and `service_reconcile.py`) probes the VCO ports **and** the upstream defaults (Weaviate 8081/8080, local models 11435, foreign Ollama 11434), content-fingerprints what answers (VCO marker classes / models), and reconciles the launcher.db `service_endpoints` rows against the live evidence. A Weaviate that already holds VCO data is adopted. A third-party **Ollama** is only described and left running, untouched; VCO starts its own llama.cpp local model server instead. A third-party **Weaviate** with no VCO data is never adopted or duplicated unattended: the install waits for an explicit choice — the launcher's adoption dialog, the onboarding wizard, `python -m vco_lib.service_endpoints adopt|use-vco-copy`, or `install.py --service weaviate=…` — and records the `service_adoption_confirmation_required` deferral until then. Compose invocations name only the `vco_managed` container-backed services (`--no-deps`); adopted containers are started by name only and never removed or recreated. Multiple installs on the same machine share one Weaviate / local model server; isolation is by KG collection namespace, not separate containers.
 
 ### `VCT_FORCE_SEPARATE_CONTAINERS=1` escape hatch
 Bypasses the service-reuse check and brings up every service under this install. Give each stack its own ports through the rows — `install.py --service <svc>=vco:<port>` or `python -m vco_lib.service_endpoints move` — not by hand-editing env files.
@@ -175,16 +175,16 @@ Bypasses the service-reuse check and brings up every service under this install.
 `_get_compose_command()` tries `podman-compose` → `podman compose` → falls back on Podman. For Docker it tries `docker compose` (v2 plugin) → `docker-compose` (standalone).
 
 ### GPU overlay
-When `--gpu` / NVIDIA GPU detected, `docker-compose.gpu.yml` is passed as a second `-f` overlay and `--profile gpu` is added. Adds NVIDIA device reservations to both `ollama` and `code_embed` services.
+When `--gpu` / NVIDIA GPU detected, `docker-compose.gpu.yml` is passed as a second `-f` overlay and `--profile gpu` is added. Adds NVIDIA device reservations to both `local_models` and `code_embed` services.
 
 ### 15-minute container start timeout
 `compose up -d` has a 900s subprocess timeout. On failure, stderr is scanned for "cannot connect" / "daemon" (→ systemd/Desktop hint) and "address already in use" / "bind" (→ VCT_FORCE_SEPARATE_CONTAINERS hint).
 
-### Ollama health wait
-`_wait_for_ollama()` polls `/api/tags` every 2s for up to `HEALTH_TIMEOUT=120s`. Timeout is non-fatal — installer continues and prints a warning.
+### Local-model health wait
+`_wait_for_ollama()` polls `/v1/models` every 2s for up to `HEALTH_TIMEOUT=120s`. Timeout is non-fatal — installer continues and prints a warning.
 
-### Model pull
-`_pull_ollama_models()` POSTs to `/api/pull` for each model in the selected embedding config's `ollama_models` list. Pull failures are WARN-level rather than fatal. 600s per-model timeout.
+### Model provisioning
+The installer provisions exactly the models in the selected configuration through `machine_provision`, reusing an existing model-store blob or trying the registry's ordered Hugging Face sources. Every file is checked against its pinned SHA-256 before use; the local model server is then reloaded and its `/v1/models` readiness is checked. No `/api/pull` call is used.
 
 ### Weaviate collection bootstrap
 `_ensure_collections()` reads the existing schema, then POSTs only the missing collections (`KG_COLLECTION` and `DEVELOPMENT_COLLECTION`). Handles 422 "already exists" race gracefully. Code-graph collections are excluded — they are shared machine-wide and created lazily by the MCP server on first write.
@@ -228,7 +228,7 @@ Each category is confirmed separately (or auto-yes with `--yes`), in this order:
 Prints the full plan and exits without touching anything.
 
 ### `--keep-data`
-Suppresses the volume cleanup step ([2]) entirely: the container volumes — KG vectors, Ollama models, code embeddings — are preserved. It keeps nothing else: step [8] still removes the whole VCO state dir, the RL training data (`retrieval_rl_data/`) and `license.key` included, unless you decline that step (interactively) or run without `--yes` on a non-interactive stdin.
+Suppresses the volume cleanup step ([2]) entirely: the container volumes — KG vectors, local-model weights, code embeddings — are preserved. It keeps nothing else: step [8] still removes the whole VCO state dir, the RL training data (`retrieval_rl_data/`) and `license.key` included, unless you decline that step (interactively) or run without `--yes` on a non-interactive stdin.
 
 ### `~/.vct-secrets/` is never touched
 Both the installer and uninstaller explicitly state this. User's GitHub PAT, Supabase keys, etc. survive uninstall.
@@ -354,28 +354,28 @@ Step-by-step guide for manual migration from flat secrets to the structured layo
 ## Infrastructure / Compose
 
 ### `infrastructure/docker-compose.yml` — base services
-Three services: `weaviate` (pinned `cr.weaviate.io/semitechnologies/weaviate:1.37.18`, ports `8081:8080` + `50052:50051`, named volume `weaviate_data`, healthcheck via `wget --spider`, a host-sized memory limit — see "Weaviate memory and compression" below), `ollama` (pinned `docker.io/ollama/ollama:0.40.5`, port `11435:11434`, named volume `ollama_data`, env `OLLAMA_ORIGINS=*`, `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`), and `code_embed` (custom-built from `claude_mcp_servers/code_embedding_service`, port `11440`, volume `code_embed_cache`, profile `gpu` — only started with `--profile gpu`).
+Three services: `weaviate` (pinned `cr.weaviate.io/semitechnologies/weaviate:1.37.18`, ports `8081:8080` + `50052:50051`, named volume `weaviate_data`, healthcheck via `wget --spider`, a host-sized memory limit — see "Weaviate memory and compression" below), `local_models` (pinned `ghcr.io/ggml-org/llama.cpp:server` by digest — llama.cpp's `llama-server`, port `11435:11434`, named volume `ollama_data` for the read-only Ollama model store at `/root/.ollama` plus the provisioned `/models` directory), and `code_embed` (custom-built from `claude_mcp_servers/code_embedding_service`, port `11440`, volume `code_embed_cache`, profile `gpu` — only started with `--profile gpu`).
 
 
 ### Weaviate memory and compression (v0.2.105)
 
-- **Memory limit.** Install sizes a container memory limit from the host's RAM — 40% of it, at least 2 GiB, at most 32 GiB, rounded down to 256 MiB (8 GB host → 3 GiB, 16 GB → 6.25 GiB, 64 GB → 25.5 GiB) — and writes it to `infrastructure/.env` as `VCT_WEAVIATE_MEM_LIMIT`; the compose file reads it as `mem_limit`. The rest of the RAM is left for Ollama, the code-embedding service and the desktop. The formula lives in `vco_lib/weaviate_memory.py`. To choose your own value, export `VCT_WEAVIATE_MEM_LIMIT` (for example `12288m`, or `0` for no limit) before running the install/update; install then leaves it alone. Without the key (a compose run that never saw install's `.env`) there is no limit, as before.
+- **Memory limit.** Install sizes a container memory limit from the host's RAM — 40% of it, at least 2 GiB, at most 32 GiB, rounded down to 256 MiB (8 GB host → 3 GiB, 16 GB → 6.25 GiB, 64 GB → 25.5 GiB) — and writes it to `infrastructure/.env` as `VCT_WEAVIATE_MEM_LIMIT`; the compose file reads it as `mem_limit`. The rest of the RAM is left for the local model server, the code-embedding service and the desktop. The formula lives in `vco_lib/weaviate_memory.py`. To choose your own value, export `VCT_WEAVIATE_MEM_LIMIT` (for example `12288m`, or `0` for no limit) before running the install/update; install then leaves it alone. Without the key (a compose run that never saw install's `.env`) there is no limit, as before.
 - **Staying below the limit.** `LIMIT_RESOURCES=true` sets Go's soft memory limit to 80% of the container limit and `GOGC=50` collects garbage when the heap grows by half (Go's default lets it double). Near the soft limit Weaviate refuses a write batch with `not enough memory` instead of growing; that write fails and is reported, and because Weaviate never recorded the new content, the next sync of those files writes them again. Without a container limit the soft limit is effectively infinite — Weaviate's own guards never fire — which is why the limit is set. The read-only memory guard stays off (`MEMORY_READONLY_PERCENTAGE=0`): on this Weaviate version it loads every collection when it fires.
 - **Restart after an out-of-memory kill.** `restart: unless-stopped` restarts the container if the kernel kills it at the limit (verified under rootless podman). Writes are on Weaviate's write-ahead log first, so a kill loses no acknowledged data.
 - **Collections load on first use.** `LAZY_LOAD_SHARD_COUNT_THRESHOLD=0` keeps a project's collections out of memory until something reads them (from 1.36.6 Weaviate otherwise loads every collection at startup). Once loaded, a collection stays in memory until Weaviate restarts.
 - **Compression.** Vectors are kept in memory with 8-bit rotational quantization (RQ-8): four times smaller, full vectors stay on disk for re-ranking the top results. Measured on VCO's own vectors before it shipped, recall@10 against exact search was 1.000 for text and 0.997–0.999 for CodeSage code vectors — the same as without compression. New collections get it from `DEFAULT_QUANTIZATION=rq-8`; existing ones are switched by install/update step 7e (`vco_lib/weaviate_vector_index.py`), which only changes index settings — nothing is dropped, copied or re-embedded. It reads one object of each collection it changes first: Weaviate applies the switch to a collection that is not loaded only on that collection's next write (verified on 1.37.18), so loading it makes the compression happen during the update. Those collections then stay loaded, compressed, until Weaviate restarts; the step runs again on later updates but changes, and so loads, nothing that already has the settings. It leaves alone any collection that is not VCO's and any vector that already uses another compression. On a Weaviate older than 1.32 — an adopted one, or VCO's own while its new image could not be downloaded and the old container was kept — the step changes nothing at all, the cache cap included, and the install log and summary say why (`skipped (Weaviate 1.28.4 is older than 1.32.0 …)`): those versions treat a collection's vector configuration as immutable, so VCO does not send them a schema update; the first update that runs on 1.32 or later does the work. If Weaviate cannot be reached or refuses, the run records `weaviate_vector_index_update_failed` and the next update retries. **The first update after the upgrade is the slow one:** it loads and compresses every VCO collection that is not compressed yet, one after another, so Weaviate's memory use rises during that step (bounded by the memory limit above) and, on a small machine with large collections, the step can take minutes or fail for a collection — which is then retried by the next update; later updates find the collections already compressed and load nothing.
 - **Vector cache cap.** Each index keeps at most 500,000 (code collections) or 100,000 (knowledge/docs collections) vectors in memory — above the largest real collections seen, because Weaviate empties a full cache whole and refills it from disk. A cap you set yourself on a collection is kept. The values live in `vco_lib/weaviate_vector_index.toml`, read by both the Python side and the launcher.
-- **Upgrading from 1.28.4.** An existing install's update recreates `vco_weaviate` with the new image, limit and settings on the same data (data-identity checked before the recreate, as for every recreate); a 1.28.4 data folder opens in place on 1.37.18 with objects, vectors and search results unchanged (verified before shipping). Weaviate cannot be downgraded afterwards. Before recreating Weaviate or Ollama the update downloads the pinned image (`vco_lib/compose_image_prepull.py`): a recreate whose download then fails would remove the running container with nothing to replace it, so when the download fails (a registry rate limit, no network) that service keeps running on its current image and the run records `service_image_pull_failed`; the next update retries.
+- **Upgrading from 1.28.4.** An existing install's update recreates `vco_weaviate` with the new image, limit and settings on the same data (data-identity checked before the recreate, as for every recreate); a 1.28.4 data folder opens in place on 1.37.18 with objects, vectors and search results unchanged (verified before shipping). Weaviate cannot be downgraded afterwards. Before recreating Weaviate or the local model server the update downloads the pinned image (`vco_lib/compose_image_prepull.py`): a recreate whose download then fails would remove the running container with nothing to replace it, so when the download fails (a registry rate limit, no network) that service keeps running on its current image and the run records `service_image_pull_failed`; the next update retries.
 
 <details>
 <summary>Details</summary>
 
-All three services use named volumes with default container-engine paths. Host ports come from the `service_endpoints` rows: `vco_lib/compose_env.py` writes them (plus the data-source knobs) into `infrastructure/.env`, which the compose file substitutes — the file is VCO-written, never hand-edited. Move a service with `python -m vco_lib.service_endpoints move` or the launcher's Services page. Image tags: Weaviate and ollama are pinned for supply-chain reproducibility. `check-install.sh` warns on any `:latest` tags it finds in compose files.
+All three services use named volumes with default container-engine paths. Host ports come from the `service_endpoints` rows: `vco_lib/compose_env.py` writes them (plus the data-source knobs) into `infrastructure/.env`, which the compose file substitutes — the file is VCO-written, never hand-edited. Move a service with `python -m vco_lib.service_endpoints move` or the launcher's Services page. Image tags: Weaviate and local models are pinned for supply-chain reproducibility. `check-install.sh` warns on any `:latest` tags it finds in compose files.
 
 </details>
 
 ### `infrastructure/docker-compose.gpu.yml` — GPU overlay
-Compose override that adds NVIDIA device reservations to both `ollama` and `code_embed` services. Applied with `-f docker-compose.gpu.yml --profile gpu`. Requires NVIDIA Container Toolkit.
+Compose override that adds NVIDIA device reservations to both `local_models` and `code_embed` services. Applied with `-f docker-compose.gpu.yml --profile gpu`. Requires NVIDIA Container Toolkit.
 
 ### Port assignments (defaults)
 
@@ -383,7 +383,7 @@ Compose override that adds NVIDIA device reservations to both `ollama` and `code
 |---|---|---|
 | Weaviate HTTP | 8081 | 8080 |
 | Weaviate gRPC | 50052 | 50051 |
-| Ollama | 11435 | 11434 |
+| Local models | 11435 | 11434 |
 | code_embed | 11440 | 11440 |
 
 ---
@@ -414,7 +414,7 @@ Pinned floors: `mcp>=1.0`, `fastmcp>=0.1`, `weaviate-client>=4.9`, `aiohttp>=3.9
 `BOOTSTRAP.md` is the first file read by AI assistants opening the repo. Cleanly separates "you came from VCT Launcher" (Path A — services already running, nothing to do) from "you cloned from GitHub" (Path B — manual install steps).
 
 ### Troubleshooting table
-Documents common failure modes with causes and fixes: `hybrid_search` returns nothing, hooks don't fire (`VCT_DISABLE_HOOKS=1`), GitHub auth errors, code-graph returns nothing (run analyze first), slow/missing Ollama models, container runtime not detected.
+Documents common failure modes with causes and fixes: `hybrid_search` returns nothing, hooks don't fire (`VCT_DISABLE_HOOKS=1`), GitHub auth errors, code-graph returns nothing (run analyze first), slow/missing local models, container runtime not detected.
 
 ### vct-secrets manual setup snippet
 BOOTSTRAP.md shows the exact commands to set up `~/.vct-secrets/` manually (for Path B users): `mkdir -p`, `chmod 700`, `cp vct`, `chmod 755`, `echo "ghp_…" | vct set --project SHARED --key github_pat`.

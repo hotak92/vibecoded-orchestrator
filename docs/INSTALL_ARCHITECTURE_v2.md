@@ -158,10 +158,10 @@ letter suffix, e.g. `5b/10`):
    optional companions like lean-ctx)
 3. Venv creation
 4. Dependency install (editable installs of the `vco` CLI + MCP servers)
-5. Containers (Weaviate, Ollama, code-embed) — probe/adopt/alt-port conflict
+5. Containers (Weaviate, local models, code-embed) — probe/adopt/alt-port conflict
    handling, then compose-up. **Step 5b** installs the orchestrator root's
    own `.claude/` via the ONE bundle engine (§5)
-6. Ollama model pulls
+6. Local-model pulls
 7. Weaviate collections (`7b` bootstrap) + KG seeding (`7c`)
 8. vct-hub binary deployment + hub start
 9. `.env` and config writes

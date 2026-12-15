@@ -26,7 +26,7 @@ Two invariants bound every write: **provenance wins** (a `is_user_added = 1` / `
 
 This replaces the migration-010 follow-up backfill that ran at boot from 2026-05-10 to v0.2.90 and converged nothing: it was gated to projects with zero rows (so stale rows were unreachable) and its only action was to re-run the disk mirror (which inserts nothing once bundled MCPs live in the global `~/.claude.json`). `project_mcp_servers` is the engine's first write-enabled tenant; the other declared tenants (`project_backfill`, `codegraph_bindings`, `module_settings`) are report-only this cycle and keep their own reconcilers until v0.2.92.
 
-**Deliberately NOT MCPs**: Ollama runs as infrastructure only (Weaviate text embeddings + code-embedding CPU fallback) — there is no Ollama MCP; Claude's native reasoning, `Read` tool, and built-in vision serve chat, document-reading, and image use cases at higher quality. Web / academic retrieval is covered by Claude's built-in WebSearch / WebFetch, and no local search proxy runs in the default container stack.
+**Deliberately NOT MCPs**: the local model server runs as infrastructure only (Weaviate text embeddings + code-embedding CPU fallback) — there is no local-model MCP; Claude's native reasoning, `Read` tool, and built-in vision serve chat, document-reading, and image use cases at higher quality. Web / academic retrieval is covered by Claude's built-in WebSearch / WebFetch, and no local search proxy runs in the default container stack.
 
 For agents, skills, and hooks built on top of these MCPs → see [03-agents-skills-hooks.md](03-agents-skills-hooks.md). For the knowledge graph and code graph data layer → see [04-knowledge-and-code-graph.md](04-knowledge-and-code-graph.md).
 
@@ -84,7 +84,7 @@ Semantic search over code entities (functions, classes, modules, APIs, cross-ser
 
 Params: `query`, `scope` (`"all"` | `"code"` | `"interaction"` | `"config"` — config files, sections and their code links only; `"all"` leaves the config link rows out), `limit` (default 8), `expand_hops` (0/1/2 — follow call/interaction edges from seed nodes), `layer` (architectural layer filter: API/Service/Data/UI/Utility), `project` (override workspace default).
 
-Uses CodeSage-Large-v2 embeddings (2048-dim) via the code embedding service (port 11440 by default). Falls back to Ollama jina-v2-base-code when `CODE_EMBED_BACKEND=ollama`. Top 4 results get full details (body + signature); the rest are compact refs. `expand_hops=1` follows outgoing call edges from seeds.
+Uses CodeSage-Large-v2 embeddings (2048-dim) via the code embedding service (port 11440 by default). Falls back to the local model server's jina-v2-base-code when `CODE_EMBED_BACKEND=ollama`. Top 4 results get full details (body + signature); the rest are compact refs. `expand_hops=1` follows outgoing call edges from seeds.
 
 Collections searched: `CodeFunction`, `CodeClass`, `CodeModule`, `CodeAPI`, `CodeInteraction` — all prefixed with the project name when `CODE_GRAPH_PROJECT` is set.
 
@@ -141,30 +141,30 @@ v0.2.53 Track F adds a case-insensitive resolver: `launcher/src-tauri/vct-hub/sr
 | `ACTIVE_EMBEDDING` | `qwen3` | Which embedding model drives search vectors |
 | `RL_SERVER_URL` | unset | Optional pin of the RL reranker endpoint (default: the port vct-hub reports, the global container on 11450) |
 | `WEAVIATE_URL` | `http://localhost:8081` | Weaviate HTTP endpoint |
-| `OLLAMA_URL` | `http://localhost:11435` | Ollama endpoint for embeddings |
+| `OLLAMA_URL` | `http://localhost:11435` | Local model server endpoint for embeddings |
 
 ---
 
-## Ollama — infrastructure, not an MCP
+## Local model server — infrastructure, not an MCP
 
-Ollama runs as infrastructure, not as an MCP server: it serves `qwen3-embedding:0.6b` for Weaviate text embeddings and acts as a fallback backend for the code-embedding service. KG-summary generation (`generate-kg-summary.py`) can target Ollama directly when the Claude CLI is unavailable. There are no Ollama chat/document/image MCP tools — Claude's own reasoning covers analysis and rewriting, the native `Read` tool with `offset`/`limit` covers large-file extraction, and Claude's built-in vision (pass an image path to `Read`) covers image analysis.
+The local model server runs as infrastructure, not as an MCP server: it serves `qwen3-embedding:0.6b` for Weaviate text embeddings and acts as a fallback backend for the code-embedding service. KG-summary generation (`generate-kg-summary.py`) can target the local model server directly when the Claude CLI is unavailable. There are no local-model chat/document/image MCP tools — Claude's own reasoning covers analysis and rewriting, the native `Read` tool with `offset`/`limit` covers large-file extraction, and Claude's built-in vision (pass an image path to `Read`) covers image analysis.
 
-If you need local-LLM inference for a specific use case (e.g., privacy-sensitive processing, offline workflows), Ollama runs at `http://localhost:11435` — interact with it via the standard Ollama REST API or a custom MCP adapter outside of VCO's default stack.
+If you need local-LLM inference for a specific use case (e.g., privacy-sensitive processing, offline workflows), the local model server runs at `http://localhost:11435` — interact with it via its HTTP API or a custom MCP adapter outside of VCO's default stack.
 
 ---
 
 ## Code Embedding Service (`claude_mcp_servers/code_embedding_service/`)
 
-FastAPI service that produces code embeddings via CodeSage-Large-v2 (1.3B params, 2048-dim, Apache 2.0) — preferentially on GPU, with an Ollama fallback for CPU-only users. Used by the Weaviate MCP for `search_code_graph` queries.
+FastAPI service that produces code embeddings via CodeSage-Large-v2 (1.3B params, 2048-dim, Apache 2.0) — preferentially on GPU, with a local-model fallback for CPU-only users. Used by the Weaviate MCP for `search_code_graph` queries.
 
 <details>
 <summary>Details</summary>
 
 API: `POST /embed {"texts": [...], "is_query": false}` → `{"embeddings": [[...]], "dim": 2048}`. `GET /health` returns status, backend, model, and dim.
 
-Two backends: `gpu` (default, sentence-transformers on CUDA/CPU) and `ollama` (delegates to Ollama, e.g. `jina-embeddings-v2-base-code` for CPU-only users). Backend controlled by `CODE_EMBED_BACKEND` env var. Default port: 11440 — the machine's `service_endpoints` row decides the actual host port, and project clients reach the service through the projected `CODE_EMBED_SERVICE_URL` / `CODE_EMBED_URL`.
+Two backends: `gpu` (default, sentence-transformers on CUDA/CPU) and `ollama` (delegates to the local model server, e.g. `jina-embeddings-v2-base-code` for CPU-only users). Backend controlled by `CODE_EMBED_BACKEND` env var. Default port: 11440 — the machine's `service_endpoints` row decides the actual host port, and project clients reach the service through the projected `CODE_EMBED_SERVICE_URL` / `CODE_EMBED_URL`.
 
-The `ensure-code-embed-service.sh` SessionStart hook auto-starts this container if it exists. CPU-only users can leave the `code_embed` service commented out in `compose.yaml` — the MCP falls back to Ollama code embeddings automatically.
+The `ensure-code-embed-service.sh` SessionStart hook auto-starts this container if it exists. CPU-only users can leave the `code_embed` service commented out in `compose.yaml` — the MCP falls back to local-model code embeddings automatically.
 
 Environment vars: `CODE_EMBED_BACKEND`, `CODE_EMBED_MODEL`, `CODE_EMBED_DEVICE`, `CODE_EMBED_DTYPE` (bfloat16 default), `CODE_EMBED_PORT`, `CODE_EMBED_BATCH_SIZE` (32 default), `CODE_EMBED_MAX_CONCURRENT` (4 default — concurrent execution slots; requests beyond them QUEUE FIFO rather than being shed), `CODE_EMBED_QUEUE_WAIT_SECS` (600 default — the queue-wait bound; past it a request gets 503 + `Retry-After`, and client request timeouts must exceed it), `CODE_EMBED_IDLE_UNLOAD_SECS` (300 default — idle window before the GPU weights are unloaded to free VRAM; 0 keeps them resident; the unload measures the freed bytes and keeps the model loaded if a live reference pins it), `CODE_EMBED_LOAD_OOM_RETRIES` / `CODE_EMBED_LOAD_OOM_BACKOFF_SECS` (12 / 30 defaults — a ~6-min CUDA-OOM model-load retry budget, then 503 + `Retry-After` with a fail-fast cooldown shared by queued loaders), `CODE_EMBED_UNLOAD_FREED_MIN_MB` (64 default — freed-VRAM floor for the unload check). Every knob is plumbed through `infrastructure/docker-compose.yml` as `${VAR:-default}`; the per-knob contract lives in the service's `server.py` module docstring and `docs/CONFIGURATION.md` §Embedding configuration.
 
