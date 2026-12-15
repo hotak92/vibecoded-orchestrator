@@ -35,6 +35,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests.common.child_env import child_env
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BASH_SECURITY = REPO_ROOT / "templates" / "scripts" / "bash_security.py"
 
@@ -46,16 +48,15 @@ WEAVIATE_SENTINEL = "http://127.0.0.1:9"
 BLOCKED_COMMAND = "rm -rf " + "/"
 
 
-def _child_env(tmp_path: Path) -> dict[str, str]:
-    from tests.common.child_env import child_env
-
-    return child_env(
-        WEAVIATE_URL=WEAVIATE_SENTINEL,
-        HOME=str(tmp_path / "home"),
-        VCT_STATE_DIR=str(tmp_path / "state"),
+def _env_overrides(tmp_path: Path) -> dict[str, str]:
+    """What every child's :func:`child_env` sets on top of its scrub."""
+    return {
+        "WEAVIATE_URL": WEAVIATE_SENTINEL,
+        "HOME": str(tmp_path / "home"),
+        "VCT_STATE_DIR": str(tmp_path / "state"),
         # Explicitly ON so an inherited 'off' cannot make the deny a no-op.
-        VCO_WAIT_GUARD="on",
-    )
+        "VCO_WAIT_GUARD": "on",
+    }
 
 
 def _run_wait_guard(tmp_path: Path, payload: str, mode: str = "pretooluse"):
@@ -64,7 +65,7 @@ def _run_wait_guard(tmp_path: Path, payload: str, mode: str = "pretooluse"):
         input=payload,
         capture_output=True,
         text=True,
-        env=_child_env(tmp_path),
+        env=child_env(**_env_overrides(tmp_path)),
         timeout=120,
     )
 
@@ -75,7 +76,7 @@ def _run_bash_security(tmp_path: Path, *argv: str, stdin_text: str | None = None
         input=stdin_text if stdin_text is not None else "",
         capture_output=True,
         text=True,
-        env=_child_env(tmp_path),
+        env=child_env(**_env_overrides(tmp_path)),
         timeout=120,
     )
 
@@ -140,7 +141,7 @@ def test_wait_guard_stdin_read_oserror_allows_loudly_and_exits_zero(
     """An OSError from stdin.read() is unreadable input too: allow, loudly, rc0."""
     from vco_lib import wait_guard
 
-    for key, value in _child_env(tmp_path).items():
+    for key, value in child_env(**_env_overrides(tmp_path)).items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(sys, "stdin", _FailingStdin())
 
