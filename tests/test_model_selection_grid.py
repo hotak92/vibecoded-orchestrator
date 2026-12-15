@@ -35,7 +35,9 @@ from vco_lib import materialize, model_selection
 #: the shipped qwen implementers' new pin, re-scored from 2026-11-17
 #: evidence; v0.2.110, 2026-11-27 refresh: GLM-5.4 added (every cell assumed,
 #: carried from GLM-5.3), Qwen4-Max replaces the retired preview id (Cost
-#: 5 -> 6), Kimi K3.1 Pro loses its dagger), transcribed verbatim: row id -> the 11
+#: 5 -> 6), Kimi K3.1 Pro loses its dagger; v0.2.111, owner 2026-12-15: Kimi K3.1 Pro,
+#: GLM-5.4 and Qwen4-Max re-scored from three lane surveys blended with the
+#: owner's sustained use — see the comments above those rows), transcribed verbatim: row id -> the 11
 #: column scores, in the source's row ORDER.
 #: Columns: Code, Debug, Review, Plan, Bulk, Tools, Instr, LongCtx, Docs,
 #: Vision, Cost.
@@ -44,12 +46,12 @@ EXPECTED_SCORES = {
     "fable": ["10", "10", "10", "10", "3", "10", "6", "10", "10", "10", "2"],
     # v0.2.110: the GLM lanes' new pin; no benchmark yet, so every cell is
     # GLM-5.3's as an assumption, Vision 7* (vendor-stated image input).
-    "glm-5.4": ["7*", "5*", "8*", "6*", "6*", "6*", "7*", "7*", "7*", "7*", "8*"],
+    "glm-5.4": ["7", "7", "8", "6", "5", "6", "6", "7", "6", "7*", "6"],
     "glm-5.3": ["7", "5", "8", "6", "6", "6", "7*", "7", "7", "—", "8"],
     # v0.2.106 (owner 2026-11-10): K3.1 Pro replaces K3, re-scored from
     # cited benchmark evidence (Code 7 -> 8, Tools 7 -> 8) — see the comment
     # above the row in model_selection.toml.
-    "kimi-k3.1-pro": ["8", "6", "6", "6*", "3", "8", "7*", "8", "8", "8", "3"],
+    "kimi-k3.1-pro": ["8", "8", "9", "7*", "4", "8", "8", "8", "8", "8", "4"],
     # v0.2.106 (owner 2026-11-10): Tools 6 -> 7 from DeepSeek's own 1017-build
     # figures (vendor-reported); every other cell unchanged.
     "deepseek-v4.1-flash": ["7", "6", "7", "6", "9", "7", "7", "8", "7", "7", "10"],
@@ -57,7 +59,7 @@ EXPECTED_SCORES = {
     # v0.2.110: the production Qwen4-Max id (the preview id is retired);
     # the 2026-11-17 re-score with Cost 5 -> 6 (independent speed
     # re-measure) — see the comment above the row in model_selection.toml.
-    "qwen4-max": ["7", "6", "5", "6*", "3", "7", "8*", "8", "8*", "8", "6"],
+    "qwen4-max": ["7", "5", "5*", "7", "3", "7", "8", "7*", "8", "8", "6"],
     "glm-5.3-flash": ["5", "5", "5", "5", "8", "5", "6*", "7", "6*", "8", "8"],
     "qwen3.8-flash": ["5*", "4", "4*", "4*", "7", "4", "8*", "7", "5*", "7", "9"],
     "haiku": ["4", "4", "3*", "3", "8", "5", "6*", "7", "4*", "6", "9"],
@@ -79,98 +81,108 @@ EXPECTED_COLUMNS = ["Code", "Debug", "Review", "Plan", "Bulk", "Tools",
 #: is an ``all_of`` comparison note: it renders only when every named row
 #: does (v0.2.103 final review L-3).
 EXPECTED_NOTES = [
-    ("opus", "**Opus 5.5** leads at medium on almost every axis and costs less "
-             "per task than Fable 5.2 at medium (≈$2.45 vs ≈$3.80 on the same "
-             "independent index); as a fix-round implementer it converges "
-             "reliably, but its first-pass lanes still need an independent "
-             "review."),
-    ("fable", "**Fable 5.2** — effort decides both the score and the bill: at "
-              "medium it scores above Opus 5.5 at high for about the same cost "
-              "per task (independent index: 56.4 at ≈$3.80/task); at high "
-              "≈$9/task; at max ≈$26.5/task (about twice Fable 5.1, from ~1.7× "
-              "the output tokens). Keep final reviews at high, not max. Its own "
-              "work still needs an independent review; a Fable delta review "
-              "after each fix wave has kept finding issues that every per-lane "
-              "review missed."),
-    ("sonnet", "**Sonnet 5.5** is the most effort-sensitive model: near Opus at "
-               "max, but well behind it on coding at medium. Not a default "
-               "choice."),
-    (("sonnet", "glm-5.3", "deepseek-v4.1-flash"),
-     "At medium, **Sonnet 5.5** also trails GLM-5.3 and DeepSeek V4.1 Flash "
-     "(1017) on coding."),
-    ("haiku", "**Haiku 5.5** — the fastest and cheapest Claude (≈165 tok/s, "
-              "≈$0.05 per task at medium) with a 1M window: good for bulk, "
-              "classification, extraction and routing. Its headline vendor "
-              "scores are at effort max; at medium its code scores are low, so "
-              "keep coding, planning and review on larger models."),
-    (("haiku", "deepseek-v4.1-flash"),
-     "At medium, **Haiku 5.5** sits below the flash-tier vendor lanes on code."),
-    ("deepseek-v4.1-flash", "**DeepSeek V4.1 Flash (1017)** — fastest (≈209 "
-                            "tok/s, ≈1 s to first token) and cheapest per task: "
-                            "default for research, surveys, bulk and bounded "
-                            "implementation. The 1017 build is better on agentic "
-                            "and terminal work and writes shorter answers than "
-                            "the first V4.1 Flash (vendor-reported). "
-                            "Users report fragile tool calls / loops on long runs "
-                            "— keep tasks bounded. Accurate as a read-only "
-                            "verifier of bounded fix deltas: `deepseek-researcher` "
-                            "takes fix-delta verifications and bounded code "
-                            "reviews."),
-    ("glm-5.4",
-     "**GLM-5.4** — Z.ai's first Loop Transformer flagship (image input, "
-     "1M context, about a third fewer plan credits than GLM-5.3) and the "
-     "model the GLM lanes pin. At the time of writing it has no "
-     "per-token API price and no published benchmarks, so every cell is "
-     "carried over from GLM-5.3 as an assumption; the vendor warns of "
-     "long \"marathon thinking\" runs. GLM-5.3 stays routable by name as "
-     "the measured reference."),
-    ("glm-5.3", "**GLM-5.3** — the measured reference row for the GLM family: no "
-                "shipped agent pins it since v0.2.110 (the GLM lanes moved to "
-                "the newer GLM generation), and it stays routable by name on "
-                "the z.ai route and on the QwenCloud route; text-only."),
-    ("glm-5.3", "**GLM-5.3 as implementer** — strong on bounded lanes whose brief "
-                "names the files and the acceptance criteria. Its recurring "
-                "misses are \"every call-site\" coverage claims (check them with "
-                "an independent grep), line-count / ASCII gates, and stray "
-                "working-tree edits while proving a test red — name each in the "
-                "brief. Fixes to install-order or stateful code can pass their "
-                "own tests and still fail in the real order: ask for a real-order "
-                "check, and move a fix that two rounds closed only partly to "
-                "another model family."),
-    ("kimi-k3.1-pro",
-     "**Kimi K3.1 Pro** — a real step up on long-horizon coding "
-     "(Terminal-Bench 4.0 about level with Opus 5.5) and a much lower "
-     "hallucination rate (vendor-reported), but most published results "
-     "are at max effort (a vendor-charted Terminal-Bench 4.0 run at high "
-     "scores 52.8% against 65.7% at max); `medium` maps to high and "
-     "thinking cannot be switched off, so it is slower and more "
-     "token-hungry than K3 (≈37 tok/s, ≈155 s to the first answer token) "
-     "and wrong for bulk. Its efforts are low / high / max, and the 1M "
-     "window needs a higher Kimi Code plan (the Plus plan caps it at "
-     "256K). Give it small, bounded lanes or audits, queue its work, and "
-     "still demand quoted evidence in its reviews. Start a new "
-     "conversation rather than switching an existing one to it."),
-    ("glm-5.3-flash",
-     "**GLM-5.3-Flash** suits bulk / first-pass work behind a verifier — "
-     "tests, a diff review or a stronger second pass; retries help it, "
+    ('opus',
+     "**Opus 5.5** leads at medium on almost every axis and costs less "
+     "per task than Fable 5.2 at medium (≈$2.45 vs ≈$3.80 on the same "
+     "independent index); as a fix-round implementer it converges "
+     "reliably, but its first-pass lanes still need an independent "
+     "review."),
+    ('fable',
+     "**Fable 5.2** — effort decides both the score and the bill: at "
+     "medium it scores above Opus 5.5 at high for about the same cost "
+     "per task (independent index: 56.4 at ≈$3.80/task); at high "
+     "≈$9/task; at max ≈$26.5/task (about twice Fable 5.1, from ~1.7× "
+     "the output tokens). Keep final reviews at high, not max. Its own "
+     "work still needs an independent review; a Fable delta review after"
+     " each fix wave has kept finding issues that every per-lane review "
+     "missed."),
+    ('sonnet',
+     "**Sonnet 5.5** is the most effort-sensitive model: near Opus at "
+     "max, but well behind it on coding at medium. Not a default choice."),
+    (('sonnet', 'glm-5.3', 'deepseek-v4.1-flash'),
+     "At medium, **Sonnet 5.5** also trails GLM-5.3 and DeepSeek V4.1 "
+     "Flash (1017) on coding."),
+    ('haiku',
+     "**Haiku 5.5** — the fastest and cheapest Claude (≈165 tok/s, "
+     "≈$0.05 per task at medium) with a 1M window: good for bulk, "
+     "classification, extraction and routing. Its headline vendor scores"
+     " are at effort max; at medium its code scores are low, so keep "
+     "coding, planning and review on larger models."),
+    (('haiku', 'deepseek-v4.1-flash'),
+     "At medium, **Haiku 5.5** sits below the flash-tier vendor lanes on"
+     " code."),
+    ('deepseek-v4.1-flash',
+     "**DeepSeek V4.1 Flash (1017)** — fastest (≈209 tok/s, ≈1 s to "
+     "first token) and cheapest per task: default for research, surveys,"
+     " bulk and bounded implementation. The 1017 build is better on "
+     "agentic and terminal work and writes shorter answers than the "
+     "first V4.1 Flash (vendor-reported). Users report fragile tool "
+     "calls / loops on long runs — keep tasks bounded. Accurate as a "
+     "read-only verifier of bounded fix deltas: `deepseek-researcher` "
+     "takes fix-delta verifications and bounded code reviews."),
+    ('glm-5.4',
+     "**GLM-5.4** — Z.ai's first Loop Transformer flagship (image input,"
+     " 1M context, about a third fewer plan credits than GLM-5.3) and "
+     "the model the GLM lanes pin. In sustained use it is a strong "
+     "verifier (it reproduces what it reports, with its own simulations)"
+     " and competent on bounded implementation, a step below Opus 5.5, "
+     "but verbose: it says and reasons more than the task needs, which "
+     "costs tokens and reading time — ask for terse output in the brief."
+     " Name the project's hard rules (no network, no private names in "
+     "tests) in every brief: it has slipped on both. It still has no "
+     "published benchmarks or per-token API price; Vision stays an "
+     "assumption (vendor-stated image input). GLM-5.3 stays routable by "
+     "name as the measured reference."),
+    ('glm-5.3',
+     "**GLM-5.3** — the measured reference row for the GLM family: no "
+     "shipped agent pins it since v0.2.110 (the GLM lanes moved to the "
+     "newer GLM generation), and it stays routable by name on the z.ai "
+     "route and on the QwenCloud route; text-only."),
+    ('glm-5.3',
+     "**GLM-5.3 as implementer** — strong on bounded lanes whose brief "
+     "names the files and the acceptance criteria. Its recurring misses "
+     "are \"every call-site\" coverage claims (check them with an "
+     "independent grep), line-count / ASCII gates, and stray working-"
+     "tree edits while proving a test red — name each in the brief. "
+     "Fixes to install-order or stateful code can pass their own tests "
+     "and still fail in the real order: ask for a real-order check, and "
+     "move a fix that two rounds closed only partly to another model "
+     "family."),
+    ('kimi-k3.1-pro',
+     "**Kimi K3.1 Pro** — in sustained use the strongest non-Claude "
+     "model in this set: close to Opus 5.5 on review (its findings are "
+     "real and come with a mechanism), coding and debugging, and it "
+     "follows detailed briefs well. Two practical limits: it is slow per"
+     " token (about a third of Opus's output speed), so a long lane "
+     "takes long in wall time, and when an attempt fails it can keep "
+     "retrying the same thing until prompted. Give it bounded lanes or "
+     "audits and put \"after two identical failures, stop and report\" in "
+     "the brief. Its efforts are low / high / max (`medium` maps to "
+     "high, thinking cannot be switched off), and the 1M window needs a "
+     "higher Kimi Code plan (the Plus plan caps it at 256K)."),
+    ('glm-5.3-flash',
+     "**GLM-5.3-Flash** suits bulk / first-pass work behind a verifier —"
+     " tests, a diff review or a stronger second pass; retries help it, "
      "more effort does not (longer runs helped it only 46% of the time, "
-     "below chance). Keep it off shared-component extractions, where one "
-     "un-migrated call-site leaves the suite green while defeating the "
+     "below chance). Keep it off shared-component extractions, where one"
+     " un-migrated call-site leaves the suite green while defeating the "
      "change, and never give it unsupervised writes to a green test "
      "suite (it broke a passing baseline test in 6.9% of rollouts). "
      "`glm-flash-researcher` takes bounded code reviews and fix-delta "
      "verifications; a large first-pass review stays on `glm-reviewer`."),
-    ("qwen4-max",
+    ('qwen4-max',
      "**Qwen4-Max** — a clear step over Qwen3.8-Max on agentic work (on "
      "an independent agent test it passed all 59 hidden tests, where "
-     "Qwen3.8-Max finished none; Terminal-Bench 4.0 48.5%: above GLM-5.3 "
-     "and DeepSeek, below Kimi) at 25% less per token. Verbose and "
-     "step-hungry: ≈110 tok/s and ≈60 s to the first answer token on the "
-     "independent index — not for bulk. Every published score is at "
+     "Qwen3.8-Max finished none; Terminal-Bench 4.0 48.5%: above GLM-5.3"
+     " and DeepSeek, below Kimi) at 25% less per token. Verbose and "
+     "step-hungry: ≈110 tok/s and ≈60 s to the first answer token on the"
+     " independent index — not for bulk. Every published score is at "
      "xhigh while the API default is high and medium maps to high, so "
-     "treat the scores as an upper bound. The vendor retired the preview "
-     "id (`qwen4-max-preview`) on 2026-11-25; the gateway refuses it by "
-     "name and suggests `qwen4-max`."),
+     "treat the scores as an upper bound. The vendor retired the preview"
+     " id (`qwen4-max-preview`) on 2026-11-25; the gateway refuses it by"
+     " name and suggests `qwen4-max`. In sustained use it is relatively "
+     "good at writing and at coordinating multi-step work (plans, "
+     "briefs, synthesis)."),
 ]
 
 #: The model-INDEPENDENT caveats — rendered for every grid, whatever the
@@ -390,24 +402,22 @@ class TestGridData:
                     f"reach-via names unshipped agent {agent!r}"
                 )
 
-    def test_glm_5_4_cells_are_glm_5_3_s_carried_over(self):
-        """v0.2.110 fix round (M-3): the GLM-5.4 row's own comment and note
-        promise that EVERY cell is GLM-5.3's, carried over as an assumption
-        (``*``), except Vision — which becomes 7* because the vendor states
-        image input. Cost shipped as 7* against GLM-5.3's 8, telling the
-        reader the model that uses "about a third fewer plan credits" is the
-        more expensive one. The carried-over cells equal their source."""
+    def test_glm_5_4_cells_are_measured_except_vision(self):
+        """v0.2.111 (owner 2026-12-15): GLM-5.4 is re-scored from own lanes,
+        so the row's comment and note promise measured cells — every cell
+        but Vision carries no ``*``, Vision stays assumed (vendor-stated image
+        input, no image lane), and neither text still claims the cells are
+        GLM-5.3's carried over."""
         grid = model_selection.load_grid()
-        scores = {row.id: row.scores for row in grid.rows}
-        assumed_all = [source if source.endswith("*") else source + "*"
-                       for source in scores["glm-5.3"]]
-        cost = grid.columns.index("Cost")
-        assert scores["glm-5.4"][cost] == assumed_all[cost] == "8*"
-        # Every cell but Vision (vendor-stated image input, 7*) is the
-        # source's, marked assumed.
-        differing = [column for column, carried, assumed in zip(
-            grid.columns, scores["glm-5.4"], assumed_all) if carried != assumed]
-        assert differing == ["Vision"], differing
+        row = next(r for r in grid.rows if r.id == "glm-5.4")
+        assumed = [c for c, v in zip(grid.columns, row.scores) if v.endswith("*")]
+        assert assumed == ["Vision"], assumed
+        note = next(n.text for n in grid.notes if n.models == ("glm-5.4",)
+                    or list(n.models) == ["glm-5.4"])
+        assert "carried over" not in note
+        source = (Path(__file__).resolve().parent.parent / "vco_lib"
+                  / "model_selection.toml").read_text(encoding="utf-8")
+        assert "EVERY cell is GLM-5.3's" not in source
 
 
 #: The two gateway spellings of GLM-5.3 — one per vendor that serves it.
