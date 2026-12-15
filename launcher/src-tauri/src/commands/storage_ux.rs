@@ -272,7 +272,7 @@ fn container_mount_for(service: &str) -> Option<&'static str> {
 /// `vco_lib.runtime_reconcile.VCO_VOLUME_NAMES` and every migrate / adopt /
 /// delete set — those have destructive semantics and must never act on it —
 /// and every setter refuses it as a service's storage
-/// ([`refuse_display_only_volume`]).
+/// ([`refuse_display_only_volume_at`]).
 ///
 /// On an installed machine `/models` is a HOST directory
 /// (`VCT_LOCAL_MODELS_SOURCE`, default `~/.vct/local-models`) and this
@@ -290,9 +290,13 @@ pub const LOCAL_MODELS_VOLUME_NAME: &str = "vco_local_models_data";
 /// volume is not the model store and must never be confused with it.
 pub const LOCAL_MODELS_DISPLAY_ROLE: &str = "local_models";
 
-/// Is `name` the display-only `/models` volume?
-pub fn is_display_only_volume_name(name: &str) -> bool {
+/// Is `name` the resolved display-only `/models` volume? The fixed compose
+/// placeholder stays protected even when an install now uses a host bind;
+/// a custom named volume is protected when the Python resolver says it is
+/// the real mount.
+fn is_display_only_volume_name_at(name: &str, models: &LocalModelsLocation) -> bool {
     name == LOCAL_MODELS_VOLUME_NAME
+        || matches!(models, LocalModelsLocation::Volume(volume) if name == volume)
 }
 
 /// Is `role` a display-only role (shown, never moved/adopted/removed)?
@@ -300,28 +304,65 @@ pub fn is_display_only_volume_role(role: &str) -> bool {
     role == LOCAL_MODELS_DISPLAY_ROLE
 }
 
-/// Refuse the display-only `/models` volume as a service's storage — an
-/// alias target, a migration target or a migration source. The UI never
-/// offers it; this is the backend's own check, so a stale `storage.toml`
-/// alias or any other caller cannot land it in the compose override either.
-fn refuse_display_only_volume(name: &str, what: &str) -> Result<(), String> {
-    if is_display_only_volume_name(name.trim()) {
-        return Err(format!(
-            "{what}: {LOCAL_MODELS_VOLUME_NAME} holds the local model server's \
-             re-obtainable model files, not a service's data, so it cannot be \
-             used as a service's storage. Pick another volume (or clear that alias)."
-        ));
+fn display_only_volume_refusal(name: &str, what: &str) -> String {
+    format!(
+        "{what}: {name} holds the local model server's re-obtainable model files, \
+         not a service's data, so it cannot be used as a service's storage. \
+         Pick another volume (or clear that alias)."
+    )
+}
+
+/// Refuse the resolved display-only `/models` volume with an already-resolved
+/// mount. Every storage write/migration command uses this form after asking
+/// `provision_wire.models_mount` once.
+fn refuse_display_only_volume_at(
+    name: &str,
+    what: &str,
+    models: &LocalModelsLocation,
+) -> Result<(), String> {
+    let name = name.trim();
+    if is_display_only_volume_name_at(name, models) {
+        return Err(display_only_volume_refusal(name, what));
     }
     Ok(())
 }
 
-/// Infer the logical role of a host-side volume name by substring match.
-/// `vco_local_models_data` (the v0.2.111 `/models` volume) is NOT the model
-/// store: it gets the display-only `local_models` role, never `ollama`.
-fn infer_role(volume_name: &str) -> String {
-    if is_display_only_volume_name(volume_name) {
+/// Synchronous wrapper for the pure validators and migration tests. Production
+/// async commands resolve once and call [`refuse_display_only_volume_at`].
+#[cfg(test)]
+fn refuse_display_only_volume(name: &str, what: &str) -> Result<(), String> {
+    let models = if name.trim() == LOCAL_MODELS_VOLUME_NAME {
+        default_local_models_location()
+    } else {
+        local_models_location_blocking()?
+    };
+    refuse_display_only_volume_at(name, what, &models)
+}
+
+fn default_local_models_location() -> LocalModelsLocation {
+    LocalModelsLocation::Volume(LOCAL_MODELS_VOLUME_NAME.to_string())
+}
+
+/// Infer the logical role using the resolved mount. `vco_local_models_data`
+/// and any custom volume that really supplies `/models` are display-only,
+/// never the movable `ollama` store.
+fn infer_role_at(volume_name: &str, models: &LocalModelsLocation) -> String {
+    if is_display_only_volume_name_at(volume_name, models) {
         return LOCAL_MODELS_DISPLAY_ROLE.to_string();
     }
+    infer_named_volume_role(volume_name)
+}
+
+/// Compatibility wrapper for existing pure role call-sites. Detection passes
+/// its one resolved mount to [`infer_role_at`] instead of resolving per row.
+#[cfg(test)]
+fn infer_role(volume_name: &str) -> String {
+    let models =
+        local_models_location_blocking().unwrap_or_else(|_| default_local_models_location());
+    infer_role_at(volume_name, &models)
+}
+
+fn infer_named_volume_role(volume_name: &str) -> String {
     let n = volume_name.to_ascii_lowercase();
     if n.contains("weaviate") {
         "weaviate".to_string()
@@ -424,8 +465,15 @@ fn normalize_config(mut cfg: StorageConfig) -> StorageConfig {
     // never emits a phantom service.
     cfg.per_service_paths
         .retain(|k, _| LOGICAL_SERVICES.contains(&k.as_str()));
-    cfg.external_aliases
-        .retain(|k, _| canonical_volume_for(k).is_some() || k.starts_with("vco_"));
+    // Aliases accept the historical logical-service spelling AND the
+    // canonical compose volume keys the Storage card actually sends.
+    cfg.external_aliases.retain(|k, _| {
+        canonical_volume_for(k).is_some()
+            || LOGICAL_SERVICES
+                .iter()
+                .any(|service| canonical_volume_for(service) == Some(k.as_str()))
+            || k.starts_with("vco_")
+    });
     cfg
 }
 
@@ -480,7 +528,34 @@ fn yaml_path_str(p: &Path) -> String {
 /// Always emits a leading header comment so users + future maintainers
 /// know the file is launcher-managed. Idempotent: same config → same
 /// bytes (sorted keys via BTreeMap).
+#[cfg(test)]
 pub fn render_override_yaml(cfg: &StorageConfig) -> String {
+    let needs_custom_volume = cfg
+        .external_aliases
+        .values()
+        .any(|name| name.trim() != LOCAL_MODELS_VOLUME_NAME);
+    let models = if needs_custom_volume {
+        match local_models_location_blocking() {
+            Ok(models) => models,
+            Err(error) => {
+                // This string-returning compatibility surface cannot carry the
+                // error. Fail closed: no alias or bind is emitted when the real
+                // models mount cannot be established. The storage commands use
+                // the `_at` form and return the resolver error to the user.
+                tracing::warn!("[storage_ux] cannot render storage aliases safely: {error}");
+                return render_override_yaml_at(
+                    &StorageConfig::default(),
+                    &default_local_models_location(),
+                );
+            }
+        }
+    } else {
+        default_local_models_location()
+    };
+    render_override_yaml_at(cfg, &models)
+}
+
+fn render_override_yaml_at(cfg: &StorageConfig, models: &LocalModelsLocation) -> String {
     let header = "# Auto-generated by VCT Launcher (PR-10A storage UX).\n\
                   # Edits will be overwritten the next time the user changes the\n\
                   # storage configuration via Settings -> Storage or the install wizard.\n";
@@ -505,7 +580,7 @@ pub fn render_override_yaml(cfg: &StorageConfig) -> String {
             // Same for an alias to the display-only `/models` volume an
             // older build may have written: it is never a service's storage
             // (the setters refuse it; this keeps a stale file from landing it).
-            if refuse_display_only_volume(legacy, "alias").is_err() {
+            if refuse_display_only_volume_at(legacy, "alias", models).is_err() {
                 continue;
             }
             out.push_str(&format!(
@@ -915,7 +990,7 @@ async fn inspect_volume(runtime: &str, name: &str) -> (String, String) {
 /// Detection routine behind `get_storage_config`'s `legacy_volumes` — separate so tests
 /// can call it directly. Returns an empty list if no runtime is present
 /// (soft-fail: no error to the caller).
-async fn detect_legacy_volumes_inner() -> Vec<DetectedLegacyVolume> {
+async fn detect_legacy_volumes_at(models: &LocalModelsLocation) -> Vec<DetectedLegacyVolume> {
     let runtime = match storage_runtime().await {
         Ok(r) => r.name,
         Err(e) => {
@@ -954,7 +1029,7 @@ async fn detect_legacy_volumes_inner() -> Vec<DetectedLegacyVolume> {
     let mut detected: Vec<DetectedLegacyVolume> = Vec::new();
     for name in names {
         let (mountpoint, driver) = inspect_volume(&runtime, &name).await;
-        let role = infer_role(&name);
+        let role = infer_role_at(&name, models);
         let display_only = is_display_only_volume_role(&role);
         detected.push(DetectedLegacyVolume {
             name,
@@ -1066,7 +1141,8 @@ fn emit_deferral(
 pub async fn get_storage_config() -> Result<StorageConfigView, String> {
     let cfg_path = storage_config_path();
     let (config, synthesized) = read_storage_config_from(&cfg_path);
-    let legacy_volumes = detect_legacy_volumes_inner().await;
+    let models = resolved_local_models_location().await?;
+    let legacy_volumes = detect_legacy_volumes_at(&models).await;
     Ok(StorageConfigView {
         config,
         config_path: cfg_path.to_string_lossy().to_string(),
@@ -1079,8 +1155,32 @@ pub async fn get_storage_config() -> Result<StorageConfigView, String> {
 /// (`set_storage_config` and `set_storage_config_from_cli` — one home):
 /// a known mode, a usable bind path in bind mode, and external aliases that
 /// are valid volume names and never the display-only `/models` volume
-/// ([`refuse_display_only_volume`]).
+/// ([`refuse_display_only_volume_at`]).
+#[cfg(test)]
 fn validate_storage_config(normalized: &StorageConfig) -> Result<(), String> {
+    // Preserve the fixed-placeholder refusal even if the install root or
+    // Python bridge is broken.
+    refuse_display_only_aliases_at(
+        &normalized.external_aliases,
+        &default_local_models_location(),
+    )?;
+    let needs_mount = normalized.mode == "bind"
+        || normalized
+            .external_aliases
+            .values()
+            .any(|name| name.trim() != LOCAL_MODELS_VOLUME_NAME);
+    let models = if needs_mount {
+        local_models_location_blocking()?
+    } else {
+        default_local_models_location()
+    };
+    validate_storage_config_at(normalized, &models)
+}
+
+fn validate_storage_config_at(
+    normalized: &StorageConfig,
+    models: &LocalModelsLocation,
+) -> Result<(), String> {
     if !["named", "bind"].contains(&normalized.mode.as_str()) {
         return Err(format!(
             "invalid storage mode {:?} — expected 'named' or 'bind'",
@@ -1096,6 +1196,16 @@ fn validate_storage_config(normalized: &StorageConfig) -> Result<(), String> {
     {
         return Err("bind mode requires either bind_root or at least one per_service_path".into());
     }
+    if normalized.mode == "bind" {
+        if !normalized.bind_root.trim().is_empty() {
+            refuse_models_host_path(normalized.bind_root.trim(), "storage bind_root", models)?;
+        }
+        for (service, path) in &normalized.per_service_paths {
+            if !path.trim().is_empty() {
+                refuse_models_host_path(path.trim(), &format!("bind path for {service}"), models)?;
+            }
+        }
+    }
     for (k, v) in &normalized.external_aliases {
         if !is_valid_volume_name(v) {
             return Err(format!(
@@ -1103,19 +1213,34 @@ fn validate_storage_config(normalized: &StorageConfig) -> Result<(), String> {
             ));
         }
     }
-    refuse_display_only_aliases(&normalized.external_aliases)
+    refuse_display_only_aliases_at(&normalized.external_aliases, models)
 }
 
-/// Refuse any external alias whose volume is the display-only `/models`
-/// volume ([`refuse_display_only_volume`]). `set_storage_config` runs it on
-/// the request AS RECEIVED too, before `normalize_config` silently drops
-/// keys it does not recognise — so such a request is refused, never
-/// quietly half-saved.
-fn refuse_display_only_aliases(aliases: &BTreeMap<String, String>) -> Result<(), String> {
+/// Refuse any external alias whose volume is the resolved display-only
+/// `/models` volume. Checking the request as received as well as the normalized
+/// config means an unrecognised key cannot silently discard a dangerous alias.
+fn refuse_display_only_aliases_at(
+    aliases: &BTreeMap<String, String>,
+    models: &LocalModelsLocation,
+) -> Result<(), String> {
     for (k, v) in aliases {
-        refuse_display_only_volume(v, &format!("external alias for {k:?}"))?;
+        refuse_display_only_volume_at(v, &format!("external alias for {k:?}"), models)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+fn refuse_display_only_aliases(aliases: &BTreeMap<String, String>) -> Result<(), String> {
+    refuse_display_only_aliases_at(aliases, &default_local_models_location())?;
+    if aliases.is_empty()
+        || aliases
+            .values()
+            .all(|name| name.trim() == LOCAL_MODELS_VOLUME_NAME)
+    {
+        return Ok(());
+    }
+    let models = local_models_location_blocking()?;
+    refuse_display_only_aliases_at(aliases, &models)
 }
 
 /// Atomically persist a chosen storage configuration AND regenerate the
@@ -1128,9 +1253,13 @@ fn refuse_display_only_aliases(aliases: &BTreeMap<String, String>) -> Result<(),
 /// the user's intent.
 #[command]
 pub async fn set_storage_config(config: StorageConfig) -> Result<StorageConfigView, String> {
-    refuse_display_only_aliases(&config.external_aliases)?;
+    // The fixed placeholder is refused before any resolver I/O; a custom
+    // volume is checked against the one Python answer immediately after.
+    refuse_display_only_aliases_at(&config.external_aliases, &default_local_models_location())?;
+    let models = resolved_local_models_location().await?;
+    refuse_display_only_aliases_at(&config.external_aliases, &models)?;
     let normalized = normalize_config(config);
-    validate_storage_config(&normalized)?;
+    validate_storage_config_at(&normalized, &models)?;
 
     let cfg_path = storage_config_path();
     write_storage_config_to(&cfg_path, &normalized)?;
@@ -1152,11 +1281,11 @@ pub async fn set_storage_config(config: StorageConfig) -> Result<StorageConfigVi
             "warning",
         );
     } else {
-        let body = render_override_yaml(&normalized);
+        let body = render_override_yaml_at(&normalized, &models);
         write_compose_override(&body)?;
     }
 
-    let legacy_volumes = detect_legacy_volumes_inner().await;
+    let legacy_volumes = detect_legacy_volumes_at(&models).await;
     Ok(StorageConfigView {
         config: normalized,
         config_path: cfg_path.to_string_lossy().to_string(),
@@ -1237,8 +1366,15 @@ pub fn set_storage_config_from_cli(
 
     let normalized = normalize_config(cfg);
 
-    // Validate (the same gates as the Tauri command — one home).
-    validate_storage_config(&normalized)?;
+    // Validate cheap shape errors before resolver I/O, then apply the real
+    // models-directory path guard for bind installs.
+    validate_storage_config_at(&normalized, &default_local_models_location())?;
+    let models = if normalized.mode == "bind" {
+        local_models_location_blocking()?
+    } else {
+        default_local_models_location()
+    };
+    validate_storage_config_at(&normalized, &models)?;
 
     let cfg_path = storage_config_path();
     write_storage_config_to(&cfg_path, &normalized)?;
@@ -1257,7 +1393,7 @@ pub fn set_storage_config_from_cli(
              Remove the file and re-run to accept launcher defaults."
         );
     } else {
-        let body = render_override_yaml(&normalized);
+        let body = render_override_yaml_at(&normalized, &models);
         // Soft-fail when the orchestrator clone root cannot be located
         // (e.g. launcher binary invoked from outside a checkout during
         // install.py self-test). storage.toml is still written above so
@@ -1527,7 +1663,89 @@ fn canonical_for_role(role: &str) -> Option<&'static str> {
 ///     (`$HOME/.local/share/containers/storage` for podman) — that path
 ///     is managed by the container runtime; bind-mounting it leads to
 ///     recursive containment and breaks volume management.
+/// Canonical enough for a containment decision even when the leaf does not
+/// exist: normalise `.`/`..`, canonicalise the deepest existing ancestor, then
+/// append the missing suffix. Existing symlinks therefore cannot hide that a
+/// candidate is the models directory or one of its children.
+fn canonical_path_for_compare(path: &Path) -> Result<PathBuf, String> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("resolve current directory for {}: {e}", path.display()))?
+            .join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+
+    let mut cursor = normalized;
+    let mut missing = Vec::new();
+    loop {
+        match std::fs::canonicalize(&cursor) {
+            Ok(mut base) => {
+                for component in missing.iter().rev() {
+                    base.push(component);
+                }
+                return Ok(base);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let name = cursor
+                    .file_name()
+                    .ok_or_else(|| format!("cannot canonicalise {}: {error}", cursor.display()))?;
+                missing.push(name.to_os_string());
+                if !cursor.pop() {
+                    return Err(format!("cannot canonicalise {}: {error}", path.display()));
+                }
+            }
+            Err(error) => {
+                return Err(format!("cannot canonicalise {}: {error}", cursor.display()));
+            }
+        }
+    }
+}
+
+/// A service bind or a volume-location destination may not overlap the host
+/// model files. Equality and descendants are refused; an unrelated sibling or
+/// an ancestor whose service subfolders lie outside the models tree is fine.
+fn refuse_models_host_path(
+    path: &str,
+    what: &str,
+    models: &LocalModelsLocation,
+) -> Result<(), String> {
+    let LocalModelsLocation::HostDir(models_dir) = models else {
+        return Ok(());
+    };
+    let candidate = canonical_path_for_compare(Path::new(path))?;
+    let models_dir = canonical_path_for_compare(models_dir)?;
+    if candidate == models_dir || candidate.starts_with(&models_dir) {
+        return Err(format!(
+            "{what} {} is the local model files directory {} or lies inside it. \
+             Choose a path outside that directory so service data cannot overwrite model files.",
+            Path::new(path).display(),
+            models_dir.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 pub fn validate_custom_volumes_path(path: &str) -> Result<PathBuf, String> {
+    let models = local_models_location_blocking()?;
+    validate_custom_volumes_path_at(path, &models)
+}
+
+fn validate_custom_volumes_path_at(
+    path: &str,
+    models: &LocalModelsLocation,
+) -> Result<PathBuf, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err("custom volumes path cannot be empty".into());
@@ -1571,6 +1789,7 @@ pub fn validate_custom_volumes_path(path: &str) -> Result<PathBuf, String> {
     if !parent.is_dir() {
         return Err(format!("parent is not a directory: {}", parent.display()));
     }
+    refuse_models_host_path(trimmed, "custom volumes path", models)?;
     // Writable test — try creating a temp marker.
     let probe = parent.join(format!(".vct-volumes-write-probe-{}", std::process::id()));
     match std::fs::write(&probe, b"") {
@@ -1857,6 +2076,77 @@ enum LocalModelsLocation {
     Volume(String),
 }
 
+// P8-FIX2-TEST-OVERRIDE-START
+#[cfg(test)]
+thread_local! {
+    static LOCAL_MODELS_LOCATION_TEST_OVERRIDE:
+        std::cell::RefCell<Option<LocalModelsLocation>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Supply the Python resolver's answer to a synchronous test, restoring the
+/// previous value even when the assertion panics. Production never uses it.
+#[cfg(test)]
+fn with_local_models_location_for_tests<T>(
+    location: LocalModelsLocation,
+    f: impl FnOnce() -> T,
+) -> T {
+    let previous = LOCAL_MODELS_LOCATION_TEST_OVERRIDE.with(|slot| slot.replace(Some(location)));
+    struct Restore(Option<LocalModelsLocation>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            LOCAL_MODELS_LOCATION_TEST_OVERRIDE.with(|slot| {
+                slot.replace(previous);
+            });
+        }
+    }
+    let _restore = Restore(previous);
+    f()
+}
+// P8-FIX2-TEST-OVERRIDE-END
+
+/// Synchronous storage setters and pure validator wrappers use the same
+/// Python answer as the async commands. Tests default to the fixed placeholder
+/// unless they explicitly inject another answer, so they never read a real
+/// infrastructure/.env.
+fn local_models_location_blocking() -> Result<LocalModelsLocation, String> {
+    #[cfg(test)]
+    {
+        if let Some(location) =
+            LOCAL_MODELS_LOCATION_TEST_OVERRIDE.with(|slot| slot.borrow().clone())
+        {
+            return Ok(location);
+        }
+        return Ok(default_local_models_location());
+    }
+    #[cfg(not(test))]
+    {
+        let root = super::installer::find_local_repo_root()?;
+        let reply = crate::services::vco_lib_bridge::local_models_mount(&root)?;
+        parse_local_models_location(&reply)
+    }
+}
+
+/// Resolve once for an async storage/migration command. A resolver failure is
+/// returned to the user; no write or migration falls back to a guessed mount.
+async fn resolved_local_models_location() -> Result<LocalModelsLocation, String> {
+    #[cfg(test)]
+    {
+        if let Some(location) =
+            LOCAL_MODELS_LOCATION_TEST_OVERRIDE.with(|slot| slot.borrow().clone())
+        {
+            return Ok(location);
+        }
+        return Ok(default_local_models_location());
+    }
+    #[cfg(not(test))]
+    {
+        let root = super::installer::find_local_repo_root()?;
+        local_models_location(Some(&root)).await
+    }
+}
+
 /// Read the `vco_lib` reply (`provision_wire models-mount --json`).
 fn parse_local_models_location(reply: &serde_json::Value) -> Result<LocalModelsLocation, String> {
     let field = |key: &str| {
@@ -1993,7 +2283,9 @@ fn volume_rows(
         seen.push(ev.name.as_str());
         let mount = PathBuf::from(&ev.mountpoint);
         let size = dir_size_bytes(&mount);
-        let is_display_only = from_display_list || is_display_only_volume_name(&ev.name);
+        let is_display_only = from_display_list
+            || ev.name == LOCAL_MODELS_VOLUME_NAME
+            || display_only.iter().any(|row| row.name == ev.name);
         if !is_display_only {
             if let Some(s) = size {
                 total = total.saturating_add(s);
@@ -2126,7 +2418,8 @@ pub async fn set_volumes_config_for_install(path: String) -> Result<VolumesConfi
         return get_volumes_config().await;
     }
 
-    let validated = validate_custom_volumes_path(trimmed)?;
+    let models = resolved_local_models_location().await?;
+    let validated = validate_custom_volumes_path_at(trimmed, &models)?;
     create_custom_bind_dirs(&validated)?;
     let body = generate_override_yaml(&OverrideShape::CustomBindMounts(validated.clone()));
     write_compose_override(&body)?;
@@ -2192,7 +2485,8 @@ pub async fn set_volumes_config_dry_run(path: String) -> Result<MigrationPlan, S
             .map(|d| d.home_dir().join(".local/share/containers/storage/volumes"))
             .ok_or("could not resolve home dir")?
     } else {
-        validate_custom_volumes_path(path.trim())?
+        let models = resolved_local_models_location().await?;
+        validate_custom_volumes_path_at(path.trim(), &models)?
     };
 
     let mut volumes: Vec<VolumeWithSize> = Vec::new();
@@ -2304,7 +2598,8 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
     // Build a fresh plan and re-validate; the dry-run might have been
     // computed minutes ago and the disk situation could have changed.
     let _plan = set_volumes_config_dry_run(path.clone()).await?;
-    let target = validate_custom_volumes_path(path.trim())?;
+    let models = resolved_local_models_location().await?;
+    let target = validate_custom_volumes_path_at(path.trim(), &models)?;
 
     // The shared pin-first runtime (v0.2.97 owner ruling "Honour the pin"),
     // and only the volumes THAT runtime owns — refused before anything stops
@@ -2872,7 +3167,13 @@ pub async fn migrate_to_named_volume(
             "invalid target volume name: {target_named_volume:?}"
         ));
     }
-    refuse_display_only_volume(&target_named_volume, "migration target")?;
+    let models = resolved_local_models_location().await?;
+    refuse_display_only_volume_at(&target_named_volume, "migration target", &models)?;
+    refuse_models_host_path(
+        source_bind_path.trim(),
+        "migration source bind path",
+        &models,
+    )?;
 
     let runtime = storage_runtime().await?;
     let mountpoint =
@@ -2988,7 +3289,6 @@ pub async fn migrate_to_bind_path(
             "invalid source volume name: {source_named_volume:?}"
         ));
     }
-    refuse_display_only_volume(&source_named_volume, "migration source")?;
     let target = PathBuf::from(target_bind_path.trim());
     if !target.is_absolute() {
         return Err(format!(
@@ -2996,6 +3296,13 @@ pub async fn migrate_to_bind_path(
             target.display()
         ));
     }
+    let models = resolved_local_models_location().await?;
+    refuse_display_only_volume_at(&source_named_volume, "migration source", &models)?;
+    refuse_models_host_path(
+        target_bind_path.trim(),
+        "migration target bind path",
+        &models,
+    )?;
     let runtime = storage_runtime().await?;
     let mountpoint =
         mountpoint_on_owning_runtime(&runtime, source_named_volume.trim(), "migrate data out of")
@@ -5390,3 +5697,213 @@ mod volumes_tests {
         assert!(result.is_err());
     }
 }
+
+// P8-FIX2-REGRESSION-TESTS-START
+#[cfg(test)]
+mod p8_fix2_regression_tests {
+    #[cfg(unix)]
+    use super::fake_runtime_support::{fake_runtime, with_fake_runtimes};
+    use super::*;
+
+    const CUSTOM_MODELS_VOLUME: &str = "vco_team_models";
+
+    #[test]
+    fn p8_fix2_custom_models_volume_has_the_display_only_role() {
+        with_local_models_location_for_tests(
+            LocalModelsLocation::Volume(CUSTOM_MODELS_VOLUME.into()),
+            || {
+                let role = infer_role(CUSTOM_MODELS_VOLUME);
+                assert_eq!(role, LOCAL_MODELS_DISPLAY_ROLE);
+                assert!(is_display_only_volume_role(&role));
+                assert_eq!(infer_role("vco_weaviate_data"), "weaviate");
+            },
+        );
+    }
+
+    #[test]
+    fn p8_fix2_custom_models_volume_aliases_and_stale_rendering_are_refused() {
+        with_local_models_location_for_tests(
+            LocalModelsLocation::Volume(CUSTOM_MODELS_VOLUME.into()),
+            || {
+                let mut cfg = StorageConfig::default();
+                cfg.external_aliases
+                    .insert("weaviate_data".into(), CUSTOM_MODELS_VOLUME.into());
+                let error = refuse_display_only_aliases(&cfg.external_aliases)
+                    .expect_err("the real custom /models volume was accepted as an alias");
+                assert!(error.contains(CUSTOM_MODELS_VOLUME), "{error}");
+
+                let normalized = normalize_config(cfg.clone());
+                let error = validate_storage_config(&normalized)
+                    .expect_err("the normalized custom-volume alias was accepted");
+                assert!(error.contains(CUSTOM_MODELS_VOLUME), "{error}");
+
+                cfg.external_aliases
+                    .insert("ollama_data".into(), "vco_previous_ollama".into());
+                let yaml = render_override_yaml(&cfg);
+                assert!(!yaml.contains(CUSTOM_MODELS_VOLUME), "{yaml}");
+                assert!(yaml.contains("name: vco_previous_ollama"), "{yaml}");
+            },
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn p8_fix2_custom_models_volume_is_refused_as_migration_source_and_target() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_runtime(dir.path(), "podman", &[]);
+        fake_runtime(dir.path(), "docker", &[]);
+        let source = tempfile::tempdir().unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        let target = destination.path().join("out");
+
+        with_local_models_location_for_tests(
+            LocalModelsLocation::Volume(CUSTOM_MODELS_VOLUME.into()),
+            || {
+                let error = with_fake_runtimes(
+                    dir.path(),
+                    Some("podman"),
+                    migrate_to_named_volume(
+                        source.path().display().to_string(),
+                        CUSTOM_MODELS_VOLUME.into(),
+                    ),
+                )
+                .expect_err("copied into the real custom /models volume");
+                assert!(error.contains("migration target"), "{error}");
+                assert!(error.contains(CUSTOM_MODELS_VOLUME), "{error}");
+
+                let error = with_fake_runtimes(
+                    dir.path(),
+                    Some("podman"),
+                    migrate_to_bind_path(CUSTOM_MODELS_VOLUME.into(), target.display().to_string()),
+                )
+                .expect_err("copied out of the real custom /models volume");
+                assert!(error.contains("migration source"), "{error}");
+                assert!(error.contains(CUSTOM_MODELS_VOLUME), "{error}");
+                assert!(!target.exists());
+            },
+        );
+    }
+
+    #[test]
+    fn p8_fix2_storage_card_aliases_survive_apply_save_and_render() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("storage.toml");
+        let mut card_payload = StorageConfig::default();
+        for (canonical, existing) in [
+            ("weaviate_data", "vco_weaviate_before"),
+            ("ollama_data", "vco_ollama_before"),
+            ("code_embed_cache", "vco_code_embed_before"),
+        ] {
+            card_payload
+                .external_aliases
+                .insert(canonical.into(), existing.into());
+        }
+
+        let normalized = normalize_config(card_payload);
+        assert_eq!(normalized.external_aliases.len(), 3, "{normalized:?}");
+        write_storage_config_to(&path, &normalized).unwrap();
+        let (saved, synthesized) = read_storage_config_from(&path);
+        assert!(!synthesized);
+        assert_eq!(saved.external_aliases, normalized.external_aliases);
+
+        let yaml = render_override_yaml(&saved);
+        for (canonical, existing) in [
+            ("weaviate_data", "vco_weaviate_before"),
+            ("ollama_data", "vco_ollama_before"),
+            ("code_embed_cache", "vco_code_embed_before"),
+        ] {
+            assert!(
+                yaml.contains(&format!(
+                    "  {canonical}:\n    external: true\n    name: {existing}\n"
+                )),
+                "missing {canonical} -> {existing} in:\n{yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn p8_fix2_per_service_bind_paths_refuse_the_models_directory_and_descendants() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        std::fs::create_dir(&models).unwrap();
+        with_local_models_location_for_tests(LocalModelsLocation::HostDir(models.clone()), || {
+            for path in [models.clone(), models.join("not-created-yet")] {
+                let mut cfg = StorageConfig {
+                    mode: "bind".into(),
+                    ..StorageConfig::default()
+                };
+                cfg.per_service_paths
+                    .insert("weaviate".into(), path.display().to_string());
+                let error = validate_storage_config(&normalize_config(cfg))
+                    .expect_err("a service bind overlapped the model files");
+                assert!(error.contains("local model files directory"), "{error}");
+            }
+
+            let mut outside = StorageConfig {
+                mode: "bind".into(),
+                ..StorageConfig::default()
+            };
+            outside.per_service_paths.insert(
+                "weaviate".into(),
+                dir.path().join("weaviate").display().to_string(),
+            );
+            validate_storage_config(&normalize_config(outside))
+                .expect("an unrelated sibling path must remain usable");
+        });
+    }
+
+    #[test]
+    fn p8_fix2_volume_location_target_refuses_the_models_directory_and_descendants() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        std::fs::create_dir(&models).unwrap();
+        with_local_models_location_for_tests(LocalModelsLocation::HostDir(models.clone()), || {
+            for target in [models.clone(), models.join("new-location")] {
+                let error = validate_custom_volumes_path(&target.display().to_string())
+                    .expect_err("Volume location accepted the model files tree");
+                assert!(error.contains("local model files directory"), "{error}");
+            }
+            let outside = dir.path().join("service-data");
+            assert_eq!(
+                validate_custom_volumes_path(&outside.display().to_string()).unwrap(),
+                outside
+            );
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn p8_fix2_direct_migration_bind_paths_refuse_the_models_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_runtime(dir.path(), "podman", &[]);
+        fake_runtime(dir.path(), "docker", &[]);
+        let models = tempfile::tempdir().unwrap();
+        let target = models.path().join("copy-here");
+
+        with_local_models_location_for_tests(
+            LocalModelsLocation::HostDir(models.path().to_path_buf()),
+            || {
+                let error = with_fake_runtimes(
+                    dir.path(),
+                    Some("podman"),
+                    migrate_to_named_volume(
+                        models.path().display().to_string(),
+                        "weaviate_data".into(),
+                    ),
+                )
+                .expect_err("a direct migration used the models directory as its source");
+                assert!(error.contains("migration source bind path"), "{error}");
+
+                let error = with_fake_runtimes(
+                    dir.path(),
+                    Some("podman"),
+                    migrate_to_bind_path("weaviate_data".into(), target.display().to_string()),
+                )
+                .expect_err("a direct migration targeted the models directory");
+                assert!(error.contains("migration target bind path"), "{error}");
+                assert!(!target.exists());
+            },
+        );
+    }
+}
+// P8-FIX2-REGRESSION-TESTS-END

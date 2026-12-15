@@ -690,8 +690,9 @@ pub fn weaviate_upgrade_prepare(root: &Path) -> Result<serde_json::Value, String
 /// --infra-dir <root>/infrastructure --json`, the ONE rule (rule A: the same
 /// `VCT_LOCAL_MODELS_SOURCE` resolution the provisioner places files with).
 /// Returns the `ok: true` reply: `kind` `bind` + `path` (a host directory)
-/// or `kind` `volume` + `volume` (a container volume name). Display only —
-/// the caller never acts on the location.
+/// or `kind` `volume` + `volume` (a container volume name). Read-only: storage
+/// callers use the answer to label the row and refuse every adopt/move/write
+/// that would repurpose or overlap the real models store.
 ///
 /// Unlike the sandboxed spawns this child INHERITS the launcher's
 /// environment: compose, which the launcher runs with that same environment,
