@@ -30,7 +30,7 @@ export interface LocalSummaryStatus {
   env_var: string;
   model: string;
   model_source: string;
-  /** `null` = Ollama did not answer (unknown is not "absent"). */
+  /** `null` = the local model server did not answer (unknown is not "absent"). */
   present: boolean | null;
   size_bytes: number | null;
   approx_size_bytes: number | null;
@@ -74,8 +74,8 @@ export function formatGb(n: number | null | undefined): string {
   return `${(n / 1024 ** 3).toFixed(1)} GB`;
 }
 
-/** The size to show: what Ollama reports for the copy it holds, else the
- *  tier table's nominal size. */
+/** The size to show: what the local model server reports for the copy it
+ *  holds, else the tier table's nominal size. */
 export function sizeLabel(st: LocalSummaryStatus): string {
   const n = st.size_bytes ?? st.approx_size_bytes;
   return n ? `~${formatGb(n)}` : 'size unknown';
@@ -103,7 +103,7 @@ export function envOverrideNote(st: LocalSummaryStatus): string | null {
 
 /** The one-line state under the toggle. */
 export function presenceLine(st: LocalSummaryStatus): string {
-  if (st.present === null) return `Ollama did not answer — cannot tell whether ${st.model} is downloaded.`;
+  if (st.present === null) return `The local model server did not answer — cannot tell whether ${st.model} is downloaded.`;
   if (st.present) return `${st.model} is downloaded (${sizeLabel(st)}).`;
   return st.enabled
     ? `${st.model} is not downloaded yet — the next install/update downloads it.`
@@ -112,7 +112,7 @@ export function presenceLine(st: LocalSummaryStatus): string {
 
 /** Removal is offered only when it can succeed and makes sense: the switch
  *  is OFF (else the next update re-downloads it), the model is on disk, and
- *  VCO owns that Ollama (a foreign Ollama is the user's to manage). */
+ *  VCO owns that local model server (a foreign Ollama is the user's to manage). */
 export function canRemove(st: LocalSummaryStatus): boolean {
   return !st.enabled && st.present === true && st.vco_owns_ollama === true;
 }
@@ -133,14 +133,14 @@ export function removeLabel(st: LocalSummaryStatus): string {
 
 export function removeConfirmText(st: LocalSummaryStatus): string {
   return (
-    `Delete ${st.model} (${sizeLabel(st)}) from VCO's Ollama?\n\n` +
+    `Delete ${st.model} (${sizeLabel(st)}) from VCO's local model server?\n\n` +
     `KG summaries will use Claude/cloud only. Turning the local summary model back on ` +
     `downloads it again.`
   );
 }
 
-/** "Download now" is offered when the switch is ON and Ollama answered
- *  without holding the model. */
+/** "Download now" is offered when the switch is ON and the local model
+ *  server answered without holding the model. */
 export function canDownload(st: LocalSummaryStatus): boolean {
   return st.enabled && st.present === false;
 }

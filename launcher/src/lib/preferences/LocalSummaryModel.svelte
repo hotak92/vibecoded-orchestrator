@@ -108,7 +108,7 @@
     <div class="lsm-text">
       <strong>Local summary model</strong>
       <span class="lsm-hint">
-        {#if st}{toggleDescription(st)}{:else}Downloads a local Ollama model as a fallback when
+        {#if st}{toggleDescription(st)}{:else}Downloads a local model as a fallback when
           Claude can't summarise. Turn off to save disk; summaries then use Claude/cloud only.{/if}
       </span>
     </div>

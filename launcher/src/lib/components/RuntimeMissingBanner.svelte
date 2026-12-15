@@ -110,7 +110,7 @@
       <div class="rt-banner-copy">
         <p class="rt-lead">
           VibeCoded Tools needs Podman OR Docker to run its services
-          (Weaviate, Ollama, code-embed). Neither was detected on your
+          (Weaviate, local models, code-embed). Neither was detected on your
           machine.
         </p>
         <p class="rt-pick">

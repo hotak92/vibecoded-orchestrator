@@ -269,7 +269,7 @@ Check with `podman-compose version` / `docker compose version`, then re-run the 
 
 ### Docker Hub rate limit on an image pull ("toomanyrequests")
 
-Docker Hub (which also serves `cr.weaviate.io`) refuses anonymous pulls past a quota. Since v0.2.106 install step 5 pulls the Weaviate / Ollama image itself before `compose up` (`vco_lib/compose_image_prepull.py`, `ensure_image`), and a pull refused with `toomanyrequests` / HTTP 429 / "pull rate limit" is retried from Google's official Docker Hub mirror with the same path and tag (`cr.weaviate.io/semitechnologies/weaviate:<tag>` → `mirror.gcr.io/semitechnologies/weaviate:<tag>`; `docker.io/<ns>/<img>` → `mirror.gcr.io/<ns>/<img>`; library images → `mirror.gcr.io/library/<img>`), then tagged under the original name. When the engine can read the original registry's digests (`<engine> manifest inspect`), the mirror image must match one of them or it is removed and refused; when it cannot (the registry is refusing), the mirror is accepted and the install prints and logs that it is unverified. Any other pull failure is reported as before (`service_image_pull_failed` for a service being recreated). By hand: `podman pull mirror.gcr.io/semitechnologies/weaviate:<tag> && podman tag mirror.gcr.io/semitechnologies/weaviate:<tag> cr.weaviate.io/semitechnologies/weaviate:<tag>`, or log in (`podman login docker.io`) for a higher quota.
+Docker Hub (which also serves `cr.weaviate.io`) refuses anonymous pulls past a quota. Since v0.2.106 install step 5 pulls the Weaviate / local models image itself before `compose up` (`vco_lib/compose_image_prepull.py`, `ensure_image`), and a pull refused with `toomanyrequests` / HTTP 429 / "pull rate limit" is retried from Google's official Docker Hub mirror with the same path and tag (`cr.weaviate.io/semitechnologies/weaviate:<tag>` → `mirror.gcr.io/semitechnologies/weaviate:<tag>`; `docker.io/<ns>/<img>` → `mirror.gcr.io/<ns>/<img>`; library images → `mirror.gcr.io/library/<img>`), then tagged under the original name. When the engine can read the original registry's digests (`<engine> manifest inspect`), the mirror image must match one of them or it is removed and refused; when it cannot (the registry is refusing), the mirror is accepted and the install prints and logs that it is unverified. Any other pull failure is reported as before (`service_image_pull_failed` for a service being recreated). By hand: `podman pull mirror.gcr.io/semitechnologies/weaviate:<tag> && podman tag mirror.gcr.io/semitechnologies/weaviate:<tag> cr.weaviate.io/semitechnologies/weaviate:<tag>`, or log in (`podman login docker.io`) for a higher quota.
 
 ### GPU hardware detected but no driver installed
 
@@ -338,7 +338,7 @@ podman info                          # sanity-check; should print the connection
 python install.py --update           # re-run install — the deferral self-clears once Podman responds
 ```
 
-The `--memory 4096 --cpus 2 --disk-size 30` flags are a sensible default for VCO (Weaviate plus Ollama + code-embed comfortably fit). Without them, Podman's machine defaults are smaller and the Weaviate container can run out of memory under embedding load.
+The `--memory 4096 --cpus 2 --disk-size 30` flags are a sensible default for VCO (Weaviate plus local models + code-embed comfortably fit). Without them, Podman's machine defaults are smaller and the Weaviate container can run out of memory under embedding load.
 
 If `podman machine init` fails with "out of disk", clear `~/.local/share/containers/podman/machine/` and retry — the partial download blocks the next init attempt.
 
@@ -478,7 +478,7 @@ indexes (`covered: yes` when the latest snapshot holds the whole log) and, for e
 **Moving Weaviate by hand**: before you start a newer Weaviate on data an older one wrote, take the snapshot with
 the old container's own image: `python -m vco_lib.weaviate_raft_guard snapshot --container <name>`.
 
-## Ollama container won't start
+## Local models container won't start
 
 **GPU not detected**:
 
@@ -537,11 +537,11 @@ claude mcp list
 # (lean-ctx or Pro-tier MCPs may also appear if installed.)
 ```
 
-> **"Where is the `ollama` MCP / `chat` / `read_image` tool?"** There is no Ollama MCP. Claude's native reasoning and the built-in `Read` tool (which handles images via vision) cover those use cases at higher quality. Ollama runs as infrastructure on `:11435` — it powers Weaviate's text embeddings and the code-embedding service CPU fallback — and is not exposed as an MCP tool.
+> **"Where is the `ollama` MCP / `chat` / `read_image` tool?"** There is no MCP server for the local model server. Claude's native reasoning and the built-in `Read` tool (which handles images via vision) cover those use cases at higher quality. The local model server runs as infrastructure on `:11435` — it powers Weaviate's text embeddings and the code-embedding service CPU fallback — and is not exposed as an MCP tool.
 
 **Common causes**:
 
-1. **Editor opened before containers started**: restart your Claude Code session (VS Code window reload, restart the CLI, or reopen Claude Desktop) once `docker ps` / `podman ps` shows Weaviate + Ollama running.
+1. **Editor opened before containers started**: restart your Claude Code session (VS Code window reload, restart the CLI, or reopen Claude Desktop) once `docker ps` / `podman ps` shows Weaviate + local models running.
 2. **Wrong Python in MCP config**: `MCP_PYTHON` must point at the `install.py`-created venv, not system Python — check `.claude/settings.json` → `env` (the canonical channel; CLI / Desktop app / VS Code extension all read it, and MCP subprocesses inherit from it). Do NOT put these keys in `.vscode/settings.json` `claude-code.env` — that block does not propagate to MCP subprocesses on Linux (empirical sentinel testing confirmed). If your project has keys there, copy them into `.claude/settings.json` `env` — same shape, different file.
 3. **Embedding model mismatch**: `ACTIVE_EMBEDDING` must match a model the local model server can serve. Default is `qwen3` with model `qwen3-embedding:0.6b` (served as `qwen3-embedding-0.6b`). Verify with `curl -s http://localhost:11435/v1/models` — a model listed without `context_length` has no readable file — and `python -m vco_lib.embedding_pull_plan show` for the models this machine should have (see "A model is missing or does not load" above).
 4. **`npx` is not on PATH** (v0.2.91): `playwright` is registered as the bare command `npx`, which Claude Code resolves from the spawn PATH at MCP-launch time. With no Node.js installed there is nothing to resolve, so the server never starts and `claude mcp list` shows only "Failed to connect". This was silent for months in the field; it is now surfaced in three places:
@@ -701,7 +701,7 @@ If `LastTaskResult` is non-zero, the boot shim (`vct-hub-boot.cmd` next to the b
 
 When `install.py` upgrades a v0.2.20 install to v0.2.21, it writes a sentinel at `<vct_root_dir>/v0.2.21-cutover.flag` **before** starting `vct-hub`. The v0.2.21 launcher reads this sentinel on startup and **skips** spawning its embedded `services::watcher` — the assumption is that `vct-hub` will take over supervision. `install.py` deletes the sentinel after `vct-hub` responds to `/api/v1/health`.
 
-If `install.py` is killed mid-cutover (Ctrl-C, OOM, power loss), the sentinel persists and the v0.2.21 launcher refuses to start its services watcher indefinitely — symptom: Weaviate/Ollama not auto-restarting when they crash.
+If `install.py` is killed mid-cutover (Ctrl-C, OOM, power loss), the sentinel persists and the v0.2.21 launcher refuses to start its services watcher indefinitely — symptom: Weaviate/local models not auto-restarting when they crash.
 
 **Auto-recovery (launcher startup)**: when the sentinel is older than **60 seconds AND** `vct-hub` is already reachable, the launcher deletes the sentinel itself and starts the embedded watcher (see `launcher/src-tauri/src/lib.rs` around the `cutover_sentinel_present` check). So in most cases, restarting the launcher fixes it.
 
@@ -729,7 +729,7 @@ Fixed in `scripts/build-bundled-launcher.sh` at commit `fe345a0` — pull/rebase
 
 ## Embedding service / OpenAI key validation failures
 
-Since v0.2.18 (`refactor(EmbeddingService) + OpenAI integration`, see `CHANGELOG.md`), the orchestrator can route text embeddings through either Ollama (local, default) or OpenAI (paid). The provider abstraction lives under `vco_lib/embedding_providers/`.
+Since v0.2.18 (`refactor(EmbeddingService) + OpenAI integration`, see `CHANGELOG.md`), the orchestrator can route text embeddings through either the local model server (default) or OpenAI (paid). The provider abstraction lives under `vco_lib/embedding_providers/`.
 
 **"OpenAI key validation failed"** in the launcher Settings tab: validation hits `GET https://api.openai.com/v1/models/text-embedding-3-small` — a **free** endpoint per OpenAI's docs (no token billing for `GET /v1/models/<model>`). The probe accepts HTTP 200 (key works) and HTTP 429 (rate-limited but key is valid). Anything else — 401, 403, 404, network error — means the key really is bad.
 
@@ -737,7 +737,7 @@ Since v0.2.18 (`refactor(EmbeddingService) + OpenAI integration`, see `CHANGELOG
 - **404 on the model**: your account hasn't been granted access to `text-embedding-3-small`. Pick a different model in the launcher's Embeddings panel (e.g. `text-embedding-3-large`).
 - **No billing involved in validation**: the call is `GET /v1/models/<model>`, not an embedding call. If your bank flags activity at activation time it's the launcher's separate seed embed-call against your first project — that one is billable (~1 cent).
 
-The free Ollama path (`qwen3-embedding:0.6b`) is unaffected; switch back in the Embeddings panel if you want to disable the OpenAI route entirely.
+The free local path (`qwen3-embedding:0.6b`) is unaffected; switch back in the Embeddings panel if you want to disable the OpenAI route entirely.
 
 ## Code-embedding service runs an image older than its source (`code_embed_image_stale`)
 
@@ -803,7 +803,7 @@ which DROPS the five code-graph collections and rebuilds them from scratch
 (see [`INSTALL_ARCHITECTURE_v2.md`](INSTALL_ARCHITECTURE_v2.md)) — reach for
 it only when the evidence-gated path does not apply to your install.
 
-CPU-tier installs are unaffected: they route code embeddings through Ollama
+CPU-tier installs are unaffected: they route code embeddings through the local model server
 and do not run this container at all.
 
 ## Shared KG looks empty after upgrading from <v0.2.12
@@ -1070,7 +1070,7 @@ Failure mode: the assertion compares `AdoptionReport { adopted, deferred, no_cha
 
 The CodeSage-Large-v2 GPU build is shipped through `infrastructure/Dockerfile.cuda` (referenced from `install.py:22813`) and is selected automatically on hosts where the bootstrap envelope reports `gpu.vendor == "nvidia"` AND the NVIDIA Container Toolkit is reachable. The plain `Dockerfile` is the CPU-only image (sentence-transformers on CPU, slow).
 
-Apple Silicon (`gpu.vendor == "metal"`) and Intel macOS do NOT have a Metal-accelerated build of the code-embedding service in v0.2.53. The fallback path is Ollama-served `qwen3-embedding:0.6b` for code embeddings (CPU). Configure by setting `CODE_EMBED_BACKEND=ollama` in `.claude/settings.json env` (see `docs/CONFIGURATION.md` → "Embedding configuration"). Code-graph search quality is lower than CodeSage on a CUDA host, but the system stays functional. Metal-backed code embeddings are on the v0.2.5x backlog; track via the `code-embed-metal` label on GitHub.
+Apple Silicon (`gpu.vendor == "metal"`) and Intel macOS do NOT have a Metal-accelerated build of the code-embedding service in v0.2.53. The fallback path is local-model-served `qwen3-embedding:0.6b` for code embeddings (CPU). Configure by setting `CODE_EMBED_BACKEND=ollama` in `.claude/settings.json env` (see `docs/CONFIGURATION.md` → "Embedding configuration"). Code-graph search quality is lower than CodeSage on a CUDA host, but the system stays functional. Metal-backed code embeddings are on the v0.2.5x backlog; track via the `code-embed-metal` label on GitHub.
 
 ## SELinux: bind-mount layouts need a `:Z` flag
 

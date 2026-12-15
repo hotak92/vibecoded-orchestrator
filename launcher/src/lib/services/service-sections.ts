@@ -78,7 +78,7 @@ export function gatewayDot(tone: GatewayTone): SectionDot {
 
 /**
  * Service names in menu order: the three core services always (so the
- * Ollama entry, which also hosts the loaded-models card that reads the hub,
+ * local_models entry, which also hosts the loaded-models card that reads the hub,
  * stays reachable before the snapshot arrives), then anything else the
  * snapshot lists.
  */
