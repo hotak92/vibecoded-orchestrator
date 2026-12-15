@@ -8,8 +8,8 @@ home, :func:`vco_lib.local_model_server.llamacpp.embeddings_request_body`
 (``{"model": <served name>, "input": ...}``). The window is no longer a
 request option — it is the server preset's ``c`` (registry ``context``) — and
 an over-long input is refused by the server, as ``truncate: false`` made
-Ollama do. The module keeps its name and public functions because many
-importers use them. No llama-server route reads a keep-alive and the idle
+Ollama do. The module was renamed from ``ollama_embed_body`` in the v0.2.111
+identifier sweep; its public functions are unchanged. No llama-server route reads a keep-alive and the idle
 policy is the hub's, so NO request body carries one — the embed body, the
 code-embed container's body and (P4) the chat body
 (``vco_lib.local_model_server.chat``). The legacy Ollama-API GENERATE body's

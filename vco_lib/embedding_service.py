@@ -1512,8 +1512,9 @@ def _bounded_for_model(
     be WRONG in the unsafe direction: it is derived from a median chars/token
     ratio, and denser-than-median content (markdown tables 1.41, box-drawing
     1.61, CJK 1.35) overflows the window at a length this budget allows.
-    Such a text is not silently truncated — every embed sends ``truncate:
-    false``, so the runner REFUSES it and ``_embed_secondary_with_refusal_retry``
+    Such a text is not silently truncated — the local model server refuses
+    an input longer than its window (as ``truncate: false`` once made Ollama
+    do), so the request fails and ``_embed_secondary_with_refusal_retry``
     halves until it is accepted, tagging the result truncated because WE sent
     less than we were given. Truncation is known locally, from our own
     bounding; it is not inferred from the response (see the corrected

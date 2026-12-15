@@ -7,8 +7,8 @@ CORRECTED round-3/4. The original premise was that Ollama pins the count at
 ``num_ctx`` when it truncates, making ``count >= window`` an exact detector.
 Only half of that survives measurement: a pinned count means the window was
 FILLED, and an exact fit produces the identical number, so the positive
-direction is ambiguous. Worse, since every embed now sends ``truncate:
-false``, an over-window input is REFUSED rather than returning 200 — the
+direction is ambiguous. Worse, once over-window input is refused (Ollama's
+``truncate: false`` then, the local model server's own rule now), it is REFUSED rather than returning 200 — the
 pinned case is almost always an exact fit, and tagging it flagged the inputs
 that used the window best. What remains sound is the NEGATIVE direction:
 ``count < window`` proves the runner saw the text whole. Truncation itself is

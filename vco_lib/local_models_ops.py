@@ -942,10 +942,10 @@ def code_embed_state(url: Optional[str], **kwargs: Any) -> Optional[str]:
 # rate limit and a 3-attempt budget. The EVIDENCE they read (the probe body,
 # the answer classification, the progress snapshot, the unload request) is
 # the local model server's, from its one home
-# :mod:`vco_lib.local_model_server.health`. The Python identifiers keep the
-# ``ollama`` prefix (the identifier sweep follows), and so does the hub's
-# spawn verb (``python -m vco_lib.local_models_ops ollama-health``, which a hub
-# binary older than this checkout still calls). The PAUSE MARKER file keeps
+# :mod:`vco_lib.local_model_server.health`. The hub's spawn verb keeps its
+# name (``python -m vco_lib.local_models_ops ollama-health``; a hub binary
+# older than this checkout still calls it through the permanent
+# ``vco_lib.ollama_pull`` shim). The PAUSE MARKER file keeps
 # its ``ollama`` name (the shared mapping, pinned by
 # ``tests/fixtures/pause_marker_names.json``); the heal marker and the state
 # files carry runtime-neutral names since v0.2.111 (P7).

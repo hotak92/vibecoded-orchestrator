@@ -444,3 +444,25 @@ def test_the_code_embed_retry_clears_only_when_it_answers(monkeypatch, tmp_path)
     assert status == op.BLOCKED and _ledger_ids(tmp_path) == ["code_embed_backend_unavailable"]
     status, _why = op.clear_code_embed_outage(tmp_path, timeout_s=5, http=_CodeEmbed())
     assert status == op.DONE and _ledger_ids(tmp_path) == []
+
+
+def test_old_module_name_still_forwards_the_cli():
+    """``vco_lib.ollama_pull`` is a permanent shim: a project's installed hooks
+    and an older hub binary still run ``python -m vco_lib.ollama_pull <verb>``
+    until their own update. It must forward to the same CLI."""
+    import subprocess
+    import sys
+
+    from tests.common.child_env import child_env
+
+    def run(module):
+        return subprocess.run(
+            [sys.executable, "-m", module, "--help"], env=child_env(),
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+
+    old, new = run("vco_lib.ollama_pull"), run("vco_lib.local_models_ops")
+    assert new.returncode == 0, new.stderr
+    assert old.returncode == 0, old.stderr
+    assert "ollama-health" in old.stdout
+    assert old.stdout.replace("ollama_pull", "local_models_ops") == new.stdout

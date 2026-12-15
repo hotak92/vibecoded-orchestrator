@@ -87,7 +87,7 @@ __all__ = [
     "machine_code_embed_url",
     "machine_grpc_port",
     "machine_local_models_url",
-    "machine_ollama_url",  # external-contract alias; remove in v0.2.112
+    "machine_ollama_url",  # permanent external-contract alias
     "machine_port",
     "machine_service_urls",
     "machine_url",
@@ -505,8 +505,8 @@ def machine_local_models_url(conn: Optional[sqlite3.Connection]) -> str:
     return machine_url(conn, "local_models")
 
 
-# Stable external-importer contract (docs/EXTERNAL_API_CONTRACT.md).
-# Remove this alias in v0.2.112.
+# Stable external-importer contract (docs/EXTERNAL_API_CONTRACT.md): the
+# pre-v0.2.111 name stays a permanent alias, so the contract never breaks.
 machine_ollama_url = machine_local_models_url
 
 
