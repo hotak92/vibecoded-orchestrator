@@ -78,6 +78,7 @@ __all__ = [
     "compose_volume_name",
     "default_local_models_dir",
     "host_path_overlap",
+    "OVERLAP_UNKNOWN",
     "installed_source",
     "is_host_path",
     "local_models_dir",
@@ -298,33 +299,39 @@ def models_mount(infra_dir: Path, environ: Optional[Mapping[str, str]] = None, *
 OVERLAP_SAME = "same"
 OVERLAP_INSIDE = "inside"
 OVERLAP_CONTAINS = "contains"
+#: A path that could not be resolved: the overlap cannot be decided — refused.
+OVERLAP_UNKNOWN = "unknown"
 
 
 def _resolved(path: "str | Path") -> Path:
     """``path`` with every symlink resolved IN ORDER — a ``..`` applies to
     the link target before it, the kernel's rule (``Path.resolve``), so
     ``<link>/../x`` is compared where it really lands. A tail that does not
-    exist yet is kept as written."""
+    exist yet is kept as written. Raises :class:`OSError` when the path
+    cannot be resolved (an unreadable ancestor, a symlink loop): there is no
+    lexical fallback — ``abspath`` would collapse ``<link>/..`` the way the
+    kernel does not (Kimi R3-L1)."""
     p = Path(os.path.expanduser(str(path)))
-    try:
-        return p.resolve()
-    except OSError:
-        return Path(os.path.abspath(str(p)))
+    return p.resolve()
 
 
 def host_path_overlap(candidate: "str | Path", models_dir: "str | Path", *,
                       platform: Optional[str] = None) -> str:
     """How a host folder relates to the local model files directory: ``""``
     (apart), :data:`OVERLAP_SAME`, :data:`OVERLAP_INSIDE` (the candidate lies
-    in it) or :data:`OVERLAP_CONTAINS` (the models directory lies in the
-    candidate). Both sides resolved (:func:`_resolved`), then compared
+    in it), :data:`OVERLAP_CONTAINS` (the models directory lies in the
+    candidate) or :data:`OVERLAP_UNKNOWN` (a side cannot be resolved — every
+    caller refuses it, fail closed). Both sides resolved (:func:`_resolved`), then compared
     component-wise with this host's case rule
     (:func:`vco_lib.project_move.paths_equal` / ``is_ancestor``: Windows and
     macOS fold case, also for a tail that does not exist yet). ``platform``
     overrides the host's case rule for tests (``sys.platform`` shape)."""
     from vco_lib.project_move import is_ancestor, paths_equal
 
-    cand, models = _resolved(candidate), _resolved(models_dir)
+    try:
+        cand, models = _resolved(candidate), _resolved(models_dir)
+    except (OSError, RuntimeError):  # RuntimeError: a symlink loop on older Pythons
+        return OVERLAP_UNKNOWN
     if paths_equal(cand, models, platform=platform):
         return OVERLAP_SAME
     if is_ancestor(models, cand, platform=platform):
@@ -343,6 +350,8 @@ def overlap_refusal(candidate: "str | Path", relation: str, models_dir: "str | P
         OVERLAP_SAME: "is the local model files directory",
         OVERLAP_INSIDE: "lies inside the local model files directory",
         OVERLAP_CONTAINS: "contains the local model files directory",
+        OVERLAP_UNKNOWN: "could not be checked against the local model files directory "
+                         "(the path, or one of its parent folders, cannot be resolved)",
     }[relation]
     return (f"{candidate} {how} {models_dir}. Service data and the local model files must not "
             "share a folder: choose a path outside it.")

@@ -1062,7 +1062,25 @@ pub fn set_infrastructure_env_key(
     key: &str,
     value: &str,
 ) -> Result<String, String> {
-    let python = vco_lib_python()?;
+    set_infrastructure_env_key_using(None, root, infra_dir, key, value)
+}
+
+/// [`set_infrastructure_env_key`] with an explicit interpreter: `python` is
+/// the one install will run under, for a caller that runs BEFORE the venv
+/// exists (the onboarding wizard's Volume location). `vco_lib.compose_env`
+/// imports only the standard library, so that interpreter can run it. `None`
+/// takes the venv one, as every post-install caller does.
+pub fn set_infrastructure_env_key_using(
+    python: Option<&Path>,
+    root: Option<&Path>,
+    infra_dir: &Path,
+    key: &str,
+    value: &str,
+) -> Result<String, String> {
+    let python = match python {
+        Some(p) => p.to_path_buf(),
+        None => vco_lib_python()?,
+    };
     let mut cmd = Command::new(&python).silent();
     cmd.arg("-m")
         .arg("vco_lib.compose_env")
@@ -1308,11 +1326,31 @@ fn child_failure(what: &str, done: &VcoLibRun) -> String {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// This thread runs as on a machine whose venv does not exist yet: the
+    /// resolver fails exactly as production does (no `python3` fallback), so
+    /// a pre-venv path that still reaches the venv-only resolver shows up
+    /// (Kimi R3-H1 — the test fallback hid it).
+    static NO_VENV_FOR_TESTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Set the no-venv mode for this thread; returns the previous value.
+#[cfg(test)]
+pub(crate) fn set_no_venv_for_tests(on: bool) -> bool {
+    NO_VENV_FOR_TESTS.with(|slot| slot.replace(on))
+}
+
 /// The interpreter for an env-block spawn: the shared RT-4 ladder. Under
 /// `cfg(test)` a bare `python3` is accepted as the last resort — the verbs
 /// need only the standard library, and a unit test must not depend on where
 /// `CARGO_TARGET_DIR` puts the test binary (the ladder's walk-up rung).
 pub(crate) fn vco_lib_python() -> Result<std::path::PathBuf, String> {
+    #[cfg(test)]
+    if NO_VENV_FOR_TESTS.with(std::cell::Cell::get) {
+        // As production resolves on a machine with no venv yet: no fallback.
+        return Err("no Python interpreter with vco_lib found (no venv yet)".to_string());
+    }
     #[cfg(test)]
     {
         // An ABSOLUTE interpreter, resolved once. The fallback is the bare

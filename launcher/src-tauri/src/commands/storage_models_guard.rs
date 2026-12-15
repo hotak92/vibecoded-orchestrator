@@ -391,14 +391,16 @@ impl Drop for RootForTests {
 /// step and the onboarding wizard run then).
 #[cfg(test)]
 pub(crate) fn with_no_venv_for_tests<T>(f: impl FnOnce() -> T) -> T {
-    struct Restore(bool);
+    struct Restore(bool, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
             NO_VENV_FOR_TESTS.with(|slot| slot.set(self.0));
+            crate::services::vco_lib_bridge::set_no_venv_for_tests(self.1);
         }
     }
     let previous = NO_VENV_FOR_TESTS.with(|slot| slot.replace(true));
-    let _restore = Restore(previous);
+    let previous_bridge = crate::services::vco_lib_bridge::set_no_venv_for_tests(true);
+    let _restore = Restore(previous, previous_bridge);
     f()
 }
 

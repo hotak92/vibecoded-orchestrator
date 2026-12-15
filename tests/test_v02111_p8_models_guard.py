@@ -273,3 +273,32 @@ def test_the_python_fallback_applies_the_same_refusal_in_install_order(fresh, tm
     ok, msg = compose_env.write_infrastructure_env(fresh, {})
     assert ok, msg
     assert f"{KEY}={models}" in (fresh / ".env").read_text(encoding="utf-8").splitlines()
+
+
+def test_a_path_that_cannot_be_resolved_is_refused_not_compared_lexically(tmp_path, monkeypatch):
+    """Kimi R3-L1: when resolving a path raises (EACCES on an ancestor, a
+    symlink loop), the overlap cannot be decided. A lexical ``abspath``
+    fallback collapses ``<link>/..`` the kernel would not, and could answer
+    "apart" for a bind the container engine mounts inside /models. Unknown
+    refuses."""
+    from pathlib import Path
+
+    from vco_lib.local_model_server import provision_wire as pw
+
+    models = tmp_path / "local-models"
+    models.mkdir()
+    real_resolve = Path.resolve
+
+    def resolve(self, *a, **k):
+        if "unreadable" in str(self):
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_resolve(self, *a, **k)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    candidate = tmp_path / "unreadable" / "link" / ".." / "x"
+    relation = pw.host_path_overlap(candidate, models)
+    assert relation == pw.OVERLAP_UNKNOWN
+    refusal = pw.overlap_refusal(candidate, relation, models)
+    assert refusal and "could not be checked" in refusal
+    # A readable, unrelated path is still apart.
+    assert pw.host_path_overlap(tmp_path / "data", models) == ""

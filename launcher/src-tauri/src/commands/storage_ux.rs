@@ -2250,7 +2250,7 @@ pub async fn set_volumes_config_for_install(path: String) -> Result<VolumesConfi
     // the guard then asks `vco_lib` with the interpreter install will run
     // under, and answers for the directory install is about to mount.
     let bootstrap = super::storage_models_guard::install_time_python().await;
-    let models = storage_models_guard(custom_volumes_checks(trimmed), bootstrap).await?;
+    let models = storage_models_guard(custom_volumes_checks(trimmed), bootstrap.clone()).await?;
     let validated = validate_custom_volumes_path_at(trimmed, &models)?;
     create_custom_bind_dirs(&validated)?;
     let body = generate_override_yaml(&OverrideShape::CustomBindMounts(validated.clone()));
@@ -2258,7 +2258,7 @@ pub async fn set_volumes_config_for_install(path: String) -> Result<VolumesConfi
 
     // Also write VCT_VOLUMES_PATH into infrastructure/.env so compose
     // resolves the ${VCT_VOLUMES_PATH} placeholder.
-    write_volumes_env_var(&validated)?;
+    write_volumes_env_var(&validated, bootstrap.as_deref())?;
 
     let cfg = LauncherConfig {
         volumes_path: validated.to_string_lossy().to_string(),
@@ -2290,9 +2290,14 @@ fn migrate_destination(target: &Path, volume_name: &str) -> PathBuf {
 /// through the ONE writer of that file, `vco_lib.compose_env`
 /// (`services::vco_lib_bridge::set_infrastructure_env_key`) — this was a
 /// second, Rust read-modify-write of it.
-fn write_volumes_env_var(path: &Path) -> Result<(), String> {
+///
+/// `python`: the interpreter install will run under, when this runs BEFORE
+/// the venv exists (the onboarding wizard; the same one the guard used —
+/// Kimi R3-H1); `None` after install.
+fn write_volumes_env_var(path: &Path, python: Option<&Path>) -> Result<(), String> {
     let root = orchestrator_root()?;
-    crate::services::vco_lib_bridge::set_infrastructure_env_key(
+    crate::services::vco_lib_bridge::set_infrastructure_env_key_using(
+        python,
         Some(&root),
         &root.join("infrastructure"),
         "VCT_VOLUMES_PATH",
@@ -2567,7 +2572,7 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
         let _ = restart_services_for_rollback(&runtime, &compose_dir).await;
         return Err(format!("{} (rolled back; old volumes intact)", e));
     }
-    if let Err(e) = write_volumes_env_var(&target) {
+    if let Err(e) = write_volumes_env_var(&target, None) {
         emit_phase(
             &app,
             MigratePhase::RollingBack { reason: e.clone() },
@@ -6105,6 +6110,14 @@ mod p8_fix2_regression_tests {
                     std::fs::read_to_string(r.join("infrastructure").join("compose.override.yaml"))
                         .unwrap();
                 assert!(body.contains("${VCT_VOLUMES_PATH}/weaviate"), "{body}");
+                // R3-H1: the env write after the guard runs before the venv
+                // exists too — compose needs VCT_VOLUMES_PATH to resolve.
+                let env = std::fs::read_to_string(r.join("infrastructure").join(".env"))
+                    .expect("infrastructure/.env written before the venv exists");
+                assert!(
+                    env.contains(&format!("VCT_VOLUMES_PATH={}", chosen.display())),
+                    "{env}"
+                );
             });
         }
     }
