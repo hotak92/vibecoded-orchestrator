@@ -43,7 +43,7 @@ import threading
 import time
 import urllib.error
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Iterator, Optional
@@ -1454,3 +1454,157 @@ def test_the_registry_refuses_the_retired_one_source_columns(world: World):
         world.spec(GEMMA, sources=[world.table[GEMMA]["sources"][0]] * 2)
     with pytest.raises(RuntimeError, match="must be a table of exactly"):
         world.spec(GEMMA, sources=[dict(world.table[GEMMA]["sources"][0], extra=1)])
+
+
+# ── removal: only the one provisioned /models name ──────────────────────────
+
+
+def test_remove_unlinks_the_models_name_and_never_the_ollama_store_blob(world: World, dest: Path):
+    pv.provision(world.specs(QWEN), dest=dest, ollama_store=world.store)
+    target = world.target(QWEN)
+    blob = pp.blob_path(world.store, _pin(world.spec(QWEN)).sha256)
+    assert target.stat().st_ino == blob.stat().st_ino and blob.stat().st_nlink == 2
+    (dest / "unrelated.gguf").write_bytes(b"not this row")
+    before = _snapshot(world.store)
+
+    freed = pv.remove(world.spec(QWEN), dest=dest)
+
+    # The blob's link keeps every byte on disk: unlinking the /models name
+    # freed nothing (L1-L3), and it is reported as 0, not the file's size.
+    assert freed == 0 and not target.exists()
+    assert blob.read_bytes() == world.bytes[QWEN] and blob.stat().st_nlink == 1
+    assert _snapshot(world.store) == before
+    assert (dest / "unrelated.gguf").read_bytes() == b"not this row"
+    assert pv.remove(world.spec(QWEN), dest=dest) is None
+
+
+def test_remove_of_a_sole_link_reports_the_bytes_it_freed(world: World, dest: Path):
+    spec = world.spec(GEMMA)
+    dest.mkdir(parents=True)
+    (dest / spec.file).write_bytes(b"x" * 4096)
+    assert pv.remove(spec, dest=dest) == 4096 and not (dest / spec.file).exists()
+
+
+def test_remove_refuses_a_file_another_row_names_in_another_case(world: World, dest: Path, monkeypatch):
+    """On a case-insensitive filesystem two names differing only in case are
+    one file: such a registry pair is refused on every filesystem."""
+    spec = world.spec(QWEN)
+    pv.provision((spec,), dest=dest, ollama_store=world.store)
+    duplicate = replace(world.spec(GEMMA), file=spec.file.upper())
+    monkeypatch.setattr(registry, "load_registry", lambda: (*world.specs(), duplicate))
+
+    with pytest.raises(pv.RemovalError) as caught:
+        pv.remove(spec, dest=dest)
+
+    assert caught.value.reason == "shared_file"
+    assert world.target(QWEN).read_bytes() == world.bytes[QWEN]
+
+
+def test_remove_refuses_a_parent_directory_name(world: World, dest: Path):
+    dest.mkdir(parents=True)
+    spec = replace(world.spec(GEMMA), file="..")
+
+    with pytest.raises(pv.RemovalError) as caught:
+        pv.remove(spec, dest=dest)
+
+    assert caught.value.reason == "unsafe_target" and dest.is_dir()
+
+
+@pytest.mark.skipif(os.name != "posix" or not pv._DIR_FD_UNLINK, reason="needs POSIX dir_fd unlink")
+def test_remove_unlinks_in_the_checked_directory_even_if_it_is_swapped(world: World, dest: Path,
+                                                                     tmp_path: Path, monkeypatch):
+    """The models directory swapped for a symlink to another directory
+    between the check and the unlink cannot redirect the unlink there."""
+    spec = world.spec(GEMMA)
+    dest.mkdir(parents=True)
+    (dest / spec.file).write_bytes(b"ours")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    victim = elsewhere / spec.file
+    victim.write_bytes(b"someone else's file")
+    moved = tmp_path / "moved-aside"
+    real_unlink = os.unlink
+
+    def swapping_unlink(path: Any, *args: Any, **kwargs: Any) -> None:
+        if not moved.exists():
+            dest.rename(moved)
+            os.symlink(elsewhere, dest)
+        real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", swapping_unlink)
+    pv.remove(spec, dest=dest)
+
+    assert victim.read_bytes() == b"someone else's file"
+    assert not (moved / spec.file).exists()
+
+
+def test_remove_refuses_a_file_another_registry_row_names(world: World, dest: Path, monkeypatch):
+    spec = world.spec(QWEN)
+    pv.provision((spec,), dest=dest, ollama_store=world.store)
+    duplicate = replace(world.spec(GEMMA), file=spec.file)
+    monkeypatch.setattr(registry, "load_registry", lambda: (*world.specs(), duplicate))
+
+    with pytest.raises(pv.RemovalError) as caught:
+        pv.remove(spec, dest=dest)
+
+    assert caught.value.reason == "shared_file"
+    assert world.target(QWEN).read_bytes() == world.bytes[QWEN]
+
+
+def test_remove_refuses_a_path_outside_the_models_dir(world: World, dest: Path, tmp_path: Path):
+    outside = tmp_path / "escape.gguf"
+    outside.write_bytes(b"outside the store")
+    spec = replace(world.spec(GEMMA), file="../escape.gguf")
+
+    with pytest.raises(pv.RemovalError) as caught:
+        pv.remove(spec, dest=dest)
+
+    assert caught.value.reason == "unsafe_target"
+    assert outside.read_bytes() == b"outside the store"
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name != "posix", reason="needs POSIX symlinks")
+def test_remove_refuses_a_symlink_even_to_a_file_inside_the_models_dir(world: World, dest: Path):
+    dest.mkdir(parents=True)
+    spec = world.spec(GEMMA)
+    target = dest / spec.file
+    real = dest / "real.gguf"
+    real.write_bytes(b"real bytes")
+    os.symlink(real.name, target)
+
+    with pytest.raises(pv.RemovalError) as caught:
+        pv.remove(spec, dest=dest)
+
+    assert caught.value.reason == "unsafe_target"
+    assert target.is_symlink() and real.read_bytes() == b"real bytes"
+
+
+def test_remove_refuses_a_non_regular_target(world: World, dest: Path):
+    spec = world.spec(GEMMA)
+    target = dest / spec.file
+    target.mkdir(parents=True)
+
+    with pytest.raises(pv.RemovalError) as caught:
+        pv.remove(spec, dest=dest)
+
+    assert caught.value.reason == "unsafe_target" and target.is_dir()
+
+
+def test_an_unlink_failure_is_reported_and_leaves_the_file(world: World, dest: Path, monkeypatch):
+    spec = world.spec(GEMMA)
+    target = dest / spec.file
+    dest.mkdir(parents=True)
+    target.write_bytes(b"model bytes")
+    real_unlink = os.unlink
+
+    def refusing_unlink(path: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(path).name == spec.file:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", refusing_unlink)
+    with pytest.raises(pv.RemovalError) as caught:
+        pv.remove(spec, dest=dest)
+
+    assert caught.value.reason == "unlink_failed"
+    assert target.read_bytes() == b"model bytes"

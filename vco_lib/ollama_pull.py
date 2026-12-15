@@ -734,6 +734,13 @@ def ollama_era_refusal(runtime: str, name: str, *,
             "`python install.py --update` completes the switch")
 
 
+#: The bound on one ``<runtime> restart`` of VCO's own local model container
+#: (:func:`restart_owned_ollama`). Callers that budget a whole operation
+#: around a restart (``vco_lib.local_summary_model.REMOVE_WORST_CASE_S``)
+#: read it from here.
+RESTART_TIMEOUT_S = 120
+
+
 def restart_owned_ollama(install_root: Path, runtime: str, row: Any, *,
                          run: Optional[Callable[..., Any]] = None,
                          find: Optional[Callable[..., Optional[str]]] = None,
@@ -759,7 +766,7 @@ def restart_owned_ollama(install_root: Path, runtime: str, row: Any, *,
         return OLLAMA_ERA, era
     try:
         res = (run or subprocess.run)([runtime, "restart", name], capture_output=True,
-                                      text=True, timeout=120)
+                                      text=True, timeout=RESTART_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return RESTART_FAILED, f"`{runtime} restart {name}` could not run ({exc})"
     if getattr(res, "returncode", 1) != 0:

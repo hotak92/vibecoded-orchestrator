@@ -52,6 +52,7 @@ import http.client
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import urllib.error
@@ -94,6 +95,7 @@ __all__ = [
     "OUTCOMES",
     "PlanStep",
     "ProvisionError",
+    "RemovalError",
     "Result",
     "Source",
     "default_ollama_store",
@@ -103,6 +105,7 @@ __all__ = [
     "parse_source",
     "plan",
     "provision",
+    "remove",
     "resolve_blob",
     "verify_file",
 ]
@@ -185,6 +188,14 @@ class Result:
             "path": self.path,
             "detail": self.detail,
         }
+
+
+class RemovalError(ProvisionError):
+    """A refused model-file removal, with the caller's stable reason code."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
 
 
 def default_ollama_store() -> Path:
@@ -410,6 +421,102 @@ def provision(
             for step in steps
         )
     return tuple(_act(step, base) for step in steps)
+
+
+#: Whether this platform can inspect and unlink a name relative to an open
+#: directory (POSIX; not Windows). Decided once, at import.
+_DIR_FD_UNLINK = os.unlink in os.supports_dir_fd and os.stat in os.supports_dir_fd
+
+
+def _unlink_in(base: Path, name: str) -> Optional[os.stat_result]:
+    """Unlink the regular file ``name`` directly inside ``base``; return its
+    ``lstat`` (``None``: it was already absent).
+
+    On POSIX the directory is opened once and ``name`` is inspected and
+    unlinked RELATIVE to that descriptor, so a parent directory swapped for
+    a symlink between the check and the unlink cannot redirect it; a
+    ``name`` swapped for a symlink is only unlinked as a link (its target
+    is never touched), and one swapped for a directory fails the unlink.
+    Where ``dir_fd`` is unsupported (Windows) the same two calls run on the
+    path. Raises :class:`RemovalError`."""
+    def refuse_non_regular(info: os.stat_result) -> None:
+        if not stat.S_ISREG(info.st_mode):
+            raise RemovalError(
+                "unsafe_target",
+                f"{base / name} is a symlink or not a regular file; nothing was removed")
+
+    if _DIR_FD_UNLINK:
+        try:
+            dir_fd = os.open(base, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise RemovalError("unsafe_target", f"cannot open {base} safely ({exc})") from exc
+        try:
+            try:
+                info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return None
+            except OSError as exc:
+                raise RemovalError("unsafe_target", f"cannot inspect {base / name} safely ({exc})") from exc
+            refuse_non_regular(info)
+            try:
+                os.unlink(name, dir_fd=dir_fd)
+            except FileNotFoundError:
+                return None
+            except OSError as exc:
+                raise RemovalError("unlink_failed", f"could not remove {base / name} ({exc})") from exc
+            return info
+        finally:
+            os.close(dir_fd)
+    target = base / name
+    try:
+        info = target.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise RemovalError("unsafe_target", f"cannot inspect {target} safely ({exc})") from exc
+    refuse_non_regular(info)
+    try:
+        os.unlink(target)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise RemovalError("unlink_failed", f"could not remove {target} ({exc})") from exc
+    return info
+
+
+def remove(spec: ModelSpec, *, dest: Path) -> Optional[int]:
+    """Unlink only ``spec``'s provisioned name in ``dest``; return the bytes
+    that freed.
+
+    ``None`` means the name was already absent. ``0`` means the name was
+    unlinked but its bytes stay on disk under another hard link (an Ollama
+    store blob the provisioner linked in), so nothing was freed. A second
+    registry row naming the same file — compared case-insensitively, as a
+    case-insensitive filesystem would — a non-plain file name, a symlink
+    and a non-regular target are all refused. This never constructs or
+    touches an Ollama-store path: when ``dest / spec.file`` is a hardlink,
+    unlinking this name leaves the store's own link and bytes intact.
+    """
+    folded = spec.file.casefold()
+    if any(row.id != spec.id and row.file.casefold() == folded for row in registry.load_registry()):
+        raise RemovalError(
+            "shared_file",
+            f"model {spec.id!r}: {spec.file} is also named by another registry row; the file stays where it is",
+        )
+    base = Path(dest)
+    if (base / spec.file).name != spec.file or spec.file in (".", ".."):
+        raise RemovalError(
+            "unsafe_target", f"model {spec.id!r}: {spec.file!r} is not a plain file name; nothing was removed")
+    try:
+        info = _unlink_in(base, spec.file)
+    except RemovalError as exc:
+        raise RemovalError(exc.reason, f"model {spec.id!r}: {exc}") from exc
+    if info is None:
+        return None
+    # st_nlink counted before the unlink: above 1, another name keeps the bytes.
+    return 0 if info.st_nlink > 1 else info.st_size
 
 
 # ── the command line ────────────────────────────────────────────────────────

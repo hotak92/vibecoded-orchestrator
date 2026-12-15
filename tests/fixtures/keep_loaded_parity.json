@@ -1,0 +1,23 @@
+{
+  "_comment": "v0.2.111: the stored Preferences -> Keep loaded value (app_state local_models.keep_loaded) as both readers decide it. Executed by Rust (launcher/src-tauri/vct-launcher-core/src/services/local_models_keep_loaded.rs tests: resolve, models + unknown) and Python (tests/test_v02106_local_summary_model.py over vco_lib/local_summary_model.parse_keep_loaded). `ids` is every stored id, sorted, without repeats; `invalid` is the Rust stored_invalid flag.",
+  "cases": [
+    {"name": "no row", "stored": null, "ids": [], "invalid": false},
+    {"name": "empty string", "stored": "", "ids": [], "invalid": false},
+    {"name": "blank", "stored": "  \n ", "ids": [], "invalid": false},
+    {"name": "empty list", "stored": "[]", "ids": [], "invalid": false},
+    {"name": "one id", "stored": "[\"qwen3-embedding:0.6b\"]", "ids": ["qwen3-embedding:0.6b"], "invalid": false},
+    {"name": "sorted and deduplicated", "stored": "[\"qwen3.5:9b\", \"qwen3-embedding:0.6b\", \"qwen3.5:9b\"]", "ids": ["qwen3-embedding:0.6b", "qwen3.5:9b"], "invalid": false},
+    {"name": "items and value trimmed", "stored": "  [\" qwen3.5:9b \", \"\\tgemma4:e4b\"]  ", "ids": ["gemma4:e4b", "qwen3.5:9b"], "invalid": false},
+    {"name": "trimmed repeats collapse", "stored": "[\"qwen3.5:9b\", \" qwen3.5:9b\"]", "ids": ["qwen3.5:9b"], "invalid": false},
+    {"name": "an id the table does not list is kept", "stored": "[\"someone-elses:1b\"]", "ids": ["someone-elses:1b"], "invalid": false},
+    {"name": "invalid JSON", "stored": "[\"qwen3.5:9b\"", "ids": [], "invalid": true},
+    {"name": "not a list", "stored": "{\"qwen3.5:9b\": true}", "ids": [], "invalid": true},
+    {"name": "a bare string", "stored": "\"qwen3.5:9b\"", "ids": [], "invalid": true},
+    {"name": "a non-string item", "stored": "[\"qwen3.5:9b\", 3]", "ids": [], "invalid": true},
+    {"name": "a null item", "stored": "[null]", "ids": [], "invalid": true},
+    {"name": "a blank item", "stored": "[\"qwen3.5:9b\", \"  \"]", "ids": [], "invalid": true},
+    {"name": "an empty item", "stored": "[\"\"]", "ids": [], "invalid": true},
+    {"name": "a nested list", "stored": "[[\"qwen3.5:9b\"]]", "ids": [], "invalid": true},
+    {"name": "NaN is not JSON", "stored": "NaN", "ids": [], "invalid": true}
+  ]
+}
