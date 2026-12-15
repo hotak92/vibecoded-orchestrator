@@ -839,6 +839,9 @@ def test_summary_model_json_carries_ok_for_the_launcher_seam():
     ({"id": "m", "status": {}}, "status could not be read"),
     ({"status": {"value": "loaded"}}, "malformed"),
     ("junk", "malformed"),
+    # Kimi R4: an empty id names no model.
+    ({"id": "", "status": {"value": "loaded"}}, "malformed"),
+    ({"id": "   ", "status": {"value": "loaded"}}, "malformed"),
 ])
 def test_busy_models_treats_a_malformed_models_entry_as_unknown(entry, what):
     """Kimi R2 residual: a ``/models`` entry whose status cannot be read (or

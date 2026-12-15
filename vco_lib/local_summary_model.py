@@ -657,7 +657,7 @@ def _busy_models(url: str, get_json: Optional[Callable[[str, float], Any]],
     unknown: list[str] = []
     for entry in data:
         name = entry.get("id") if isinstance(entry, dict) else None
-        if not isinstance(name, str):
+        if not isinstance(name, str) or not name.strip():
             unknown.append(f"an entry of its {health.MODELS_PATH} view is malformed")
             continue
         raw_status = entry.get("status")
