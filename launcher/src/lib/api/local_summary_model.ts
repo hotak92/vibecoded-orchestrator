@@ -20,6 +20,9 @@ export interface InvokeDeps {
   invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 }
 
+/** Where the listed model actually lives. */
+export type LocalSummaryStore = 'file' | 'ollama' | 'foreign';
+
 /** Mirror of `vco_lib.local_summary_model.status` JSON. */
 export interface LocalSummaryStatus {
   ok: boolean;
@@ -35,6 +38,7 @@ export interface LocalSummaryStatus {
   size_bytes: number | null;
   approx_size_bytes: number | null;
   ollama_url: string;
+  store: LocalSummaryStore;
   /** `null` = not checked. */
   vco_owns_ollama: boolean | null;
   owner_detail: string;
@@ -58,15 +62,46 @@ export function downloadLocalSummaryModel(deps: InvokeDeps): Promise<boolean> {
   return deps.invoke<boolean>('download_local_summary_model');
 }
 
+/** The backend's truthful removal verdict. */
+export interface LocalSummaryRemoveResult {
+  ok: boolean;
+  model?: string;
+  removed: boolean;
+  store?: LocalSummaryStore | null;
+  freed_bytes?: number | null;
+  reason?: string | null;
+  code?: string;
+  error: string | null;
+  /** The unlink succeeded but the owned-server reload did not. */
+  warning?: string | null;
+}
+
+/** What the component renders for one non-null backend result. */
+export function presentRemovalResult(
+  res: Pick<LocalSummaryRemoveResult, 'ok' | 'removed' | 'error' | 'warning'>,
+  model: string,
+): { note: string | null; error: string | null; refresh: boolean } {
+  if (!res.ok) {
+    return { note: null, error: res.error ?? `${model} was not removed.`, refresh: false };
+  }
+  return {
+    note: res.removed
+      ? `${model} removed from VCO's /models model folder.`
+      : `${model} is not downloaded — nothing to remove.`,
+    error: res.warning ?? null,
+    refresh: true,
+  };
+}
+
 /** Ask, then remove. Returns `null` when the user declined (nothing was
  *  invoked), else the backend's result. */
 export async function removeLocalSummaryModel(
   deps: InvokeDeps & { confirm: (message: string) => boolean },
   st: LocalSummaryStatus,
-): Promise<unknown | null> {
+): Promise<LocalSummaryRemoveResult | null> {
   if (!canRemove(st)) return null;
   if (!deps.confirm(removeConfirmText(st))) return null;
-  return deps.invoke('remove_local_summary_model');
+  return deps.invoke<LocalSummaryRemoveResult>('remove_local_summary_model');
 }
 
 export function formatGb(n: number | null | undefined): string {
@@ -110,17 +145,23 @@ export function presenceLine(st: LocalSummaryStatus): string {
     : `${st.model} is not downloaded.`;
 }
 
-/** Removal is offered only when it can succeed and makes sense: the switch
- *  is OFF (else the next update re-downloads it), the model is on disk, and
- *  VCO owns that local model server (a foreign Ollama is the user's to manage). */
+/** Removal is offered only for a downloaded file in VCO's /models folder
+ *  while the switch is OFF. Foreign and old Ollama stores remain the user's
+ *  to manage with their own tools. */
 export function canRemove(st: LocalSummaryStatus): boolean {
-  return !st.enabled && st.present === true && st.vco_owns_ollama === true;
+  return !st.enabled && st.present === true && st.store === 'file';
 }
 
 /** Why removal is not offered while the model is on disk and the switch is
  *  off — so the user is never left guessing. */
 export function removeUnavailableNote(st: LocalSummaryStatus): string | null {
-  if (st.enabled || st.present !== true || st.vco_owns_ollama === true) return null;
+  if (st.enabled || st.present !== true || st.store === 'file') return null;
+  if (st.store === 'ollama') {
+    return (
+      `${st.model} is in VCO's old Ollama store. This build removes only files from VCO's /models ` +
+      `model folder; use \`ollama rm ${st.model}\` for the old store if you want the space back.`
+    );
+  }
   return (
     `This Ollama is not run by VCO (${st.owner_detail}), so VCO does not delete models from it — ` +
     `use \`ollama rm ${st.model}\` there if you want the space back.`
@@ -128,14 +169,14 @@ export function removeUnavailableNote(st: LocalSummaryStatus): string | null {
 }
 
 export function removeLabel(st: LocalSummaryStatus): string {
-  return `Remove the downloaded model (frees ${sizeLabel(st)})`;
+  return `Remove the model file from VCO's /models folder (frees ${sizeLabel(st)})`;
 }
 
 export function removeConfirmText(st: LocalSummaryStatus): string {
   return (
-    `Delete ${st.model} (${sizeLabel(st)}) from VCO's local model server?\n\n` +
-    `KG summaries will use Claude/cloud only. Turning the local summary model back on ` +
-    `downloads it again.`
+    `Delete the /models file for ${st.model} (${sizeLabel(st)}) from VCO's model folder?\n\n` +
+    `Only that provisioned model file is unlinked. KG summaries will use Claude/cloud only. ` +
+    `Turning the local summary model back on downloads it again.`
   );
 }
 

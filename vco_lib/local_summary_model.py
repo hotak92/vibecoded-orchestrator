@@ -30,9 +30,9 @@ may not want it. This module is the ONE home of that choice:
   already on disk (it is the user's data). The Preferences page offers an
   explicit, confirmed removal, which this function performs only when the
   switch is OFF (else the next update would download it again), the model is
-  not one the plan still needs, and VCO owns the Ollama that holds it (the
-  :func:`vco_lib.ollama_pull.service_container` predicate
-  ``restart_owned_ollama`` uses).
+  not one the plan still needs, and the model is an unloaded file in VCO's
+  provisioned ``/models`` directory. Old Ollama stores and foreign servers
+  are refused with their own management guidance.
 
 CLI::
 
@@ -46,10 +46,9 @@ import json
 import os
 import sys
 import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence, cast
 
 __all__ = [
     "APP_STATE_KEY",
@@ -66,6 +65,9 @@ __all__ = [
 ENV_SWITCH = "VCT_LOCAL_SUMMARY_MODEL"
 #: launcher.db ``app_state`` key the Preferences toggle writes.
 APP_STATE_KEY = "kg_summary_local_model_enabled"
+#: MUST MATCH launcher/src-tauri/vct-launcher-core/src/services/
+#: local_models_keep_loaded.rs APP_STATE_KEY (a JSON list of registry ids).
+KEEP_LOADED_APP_STATE_KEY = "local_models.keep_loaded"
 
 SOURCE_ENV = "env"
 SOURCE_PREFERENCES = "preferences"
@@ -188,8 +190,9 @@ def _norm(model: str) -> str:
     return model if ":" in model.rsplit("/", 1)[-1] else f"{model}:latest"
 
 
-def _listing(base_url: str, get_json: Optional[Callable[[str, float], Any]]) -> Any:
-    """The ``/v1/models`` body, or ``None`` when it cannot be read."""
+def _listing(base_url: str, get_json: Optional[Callable[[str, float], Any]],
+             path: Optional[str] = None) -> Any:
+    """A model-listing body, or ``None`` when it cannot be read."""
     from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH
 
     if get_json is None:
@@ -197,7 +200,7 @@ def _listing(base_url: str, get_json: Optional[Callable[[str, float], Any]]) -> 
 
         get_json = UrllibHttp().get_json
     try:
-        return get_json(f"{base_url.rstrip('/')}{MODELS_LIST_PATH}", 5.0)
+        return get_json(f"{base_url.rstrip('/')}{path or MODELS_LIST_PATH}", 5.0)
     except (OSError, ValueError, urllib.error.URLError):
         return None
 
@@ -272,6 +275,10 @@ def status(
     listing = _listing(url, get_json)
     present, size = _presence(listing, model)
     owns, owner_detail = (owner or (lambda: _owner_check(root, launcher_db)))()
+    from vco_lib.local_model_server import health
+
+    runtime = health.listing_runtime(listing)
+    store = "file" if runtime == health.RUNTIME_LLAMACPP else "ollama" if owns else "foreign"
     return {
         "foreign_server": _foreign_reason(url, listing, get_json),
         "ok": True,
@@ -282,6 +289,7 @@ def status(
         "app_state_key": APP_STATE_KEY,
         "model": model,
         "model_source": model_source,
+        "store": store,
         "present": present,
         "size_bytes": size,
         "approx_size_bytes": approx_size_bytes(model),
@@ -294,14 +302,6 @@ def status(
 # ── remove ──────────────────────────────────────────────────────────────────
 
 
-def _http_delete(url: str, payload: Mapping[str, Any], timeout: float) -> int:
-    req = urllib.request.Request(
-        url, data=json.dumps(dict(payload)).encode(),
-        headers={"Content-Type": "application/json"}, method="DELETE")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return int(getattr(resp, "status", 200))
-
-
 def _plan_models(root: Path, launcher_db: Optional[Path]) -> tuple[str, ...]:
     from vco_lib.embedding_pull_plan import PlanUnavailable, plan_from_machine
 
@@ -309,6 +309,48 @@ def _plan_models(root: Path, launcher_db: Optional[Path]) -> tuple[str, ...]:
         return plan_from_machine(root, launcher_db).models
     except PlanUnavailable:
         return ()
+
+
+def _keep_loaded(launcher_db: Optional[Path]) -> tuple[str, ...]:
+    """The registry ids on Preferences' Keep-loaded list (invalid means none,
+    exactly as the Rust reader's ``resolve`` decides)."""
+    from vco_lib.launcher_db_reader import read_app_state_value
+
+    raw = read_app_state_value(KEEP_LOADED_APP_STATE_KEY, launcher_db)
+    try:
+        value = json.loads(raw) if raw else []
+    except (TypeError, ValueError):
+        return ()
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        return ()
+    return tuple(item.strip() for item in value if item.strip())
+
+
+def _reload_file_server(root: Path, launcher_db: Optional[Path], url: str,
+                        get_json: Optional[Callable[[str, float], Any]]) -> None:
+    """Reload through the one owned-server helper; a refused restart is a
+    failure too (that helper otherwise reports it only on its output stream)."""
+    from types import SimpleNamespace
+
+    from vco_lib import ollama_pull
+
+    outcomes: list[tuple[str, str]] = []
+
+    def restart(*args: Any) -> tuple[str, str]:
+        result = ollama_pull.restart_owned_ollama(*args)
+        outcomes.append(result)
+        return result
+
+    def post_json(_url: str, _payload: Mapping[str, Any], _timeout: float) -> Any:
+        raise AssertionError("the owned-server reload only reads the model listing")
+
+    http = cast(ollama_pull.OllamaHttp, SimpleNamespace(get_json=get_json, post_json=post_json)) \
+        if get_json is not None else None
+    ollama_pull.reload_owned_server(
+        root, ollama_pull._machine_runtime(root), ollama_pull._machine_ollama_row(launcher_db),
+        url, http=http, out=lambda _line: None, restart=restart)
+    if not outcomes or outcomes[0][0] != ollama_pull.RESTARTED:
+        raise RuntimeError(outcomes[0][1] if outcomes else "the owned-server reload did not run")
 
 
 def remove(
@@ -319,20 +361,27 @@ def remove(
     env: Optional[Mapping[str, str]] = None,
     base_url: Optional[str] = None,
     get_json: Optional[Callable[[str, float], Any]] = None,
-    delete: Optional[Callable[[str, Mapping[str, Any], float], int]] = None,
     owner: Optional[Callable[[], tuple[bool, str]]] = None,
     plan_models: Optional[Callable[[], Sequence[str]]] = None,
+    dest: Optional[Path] = None,
+    remove_file: Optional[Callable[..., Optional[int]]] = None,
+    keep_loaded: Optional[Callable[[], Sequence[str]]] = None,
+    reload_server: Optional[Callable[[], None]] = None,
 ) -> dict[str, Any]:
-    """Delete the local summary model from Ollama — guarded.
+    """Remove the local summary model's provisioned ``/models`` file, guarded.
 
     Refused (``ok: False`` + ``reason``) unless ALL hold: the caller
-    confirmed; the switch is OFF; the model is not in the machine's pull
-    plan (an embedder is never touched); VCO owns this Ollama. A model
-    Ollama does not hold is ``ok: True, removed: False`` (nothing to do)."""
+    confirmed; the switch is OFF; the model is not in the machine's effective
+    plan; the server is VCO's llama.cpp router; the model is neither
+    loaded/loading nor Keep-loaded; and the registry file is safe to unlink.
+    Old Ollama stores and adopted/foreign servers stay unsupported. A
+    successful unlink followed by a failed reload remains ``ok: True`` and
+    carries a truthful ``warning`` — the file is never restored by touching
+    an Ollama store."""
     root = Path(root) if root is not None else _install_root()
     model, _src = target_model(root)
-    out: dict[str, Any] = {"ok": False, "model": model, "removed": False,
-                           "freed_bytes": None, "reason": None, "error": None}
+    out: dict[str, Any] = {"ok": False, "model": model, "removed": False, "store": None,
+                           "freed_bytes": None, "reason": None, "error": None, "warning": None}
 
     def refuse(reason: str, error: str) -> dict[str, Any]:
         # `code` is the field the launcher's vco_lib JSON seam reports.
@@ -350,42 +399,74 @@ def remove(
     if _norm(model) in {_norm(m) for m in planned}:
         return refuse("in_plan",
                       f"{model} is one of the models this machine's plan still uses — not removed")
-    owns, detail = (owner or (lambda: _owner_check(root, launcher_db)))()
-    if not owns:
-        return refuse("not_owned", (
-            f"VCO does not own this Ollama ({detail}) — remove {model} with that Ollama's "
-            f"own tools (`ollama rm {model}`)"))
-    url = base_url if base_url is not None else _ollama_url(launcher_db)
-    from vco_lib.local_model_server import health
 
+    from vco_lib.local_model_server import health, provision, provision_wire, registry
+
+    spec = registry.lookup(model)
+    if spec is None:
+        return refuse("unregistered", f"{model} is not in VCO's model registry; no filename is guessed")
+    url = base_url if base_url is not None else _ollama_url(launcher_db)
     listing = _listing(url, get_json)
-    present, size = _presence(listing, model)
+    present, _size = _presence(listing, model)
     if present is None:
         return refuse("ollama_unreachable", f"the local model server at {url} did not answer")
-    foreign = health.listing_runtime(listing) == health.RUNTIME_FOREIGN
-    if foreign:
-        # An Ollama-era container VCO still owns (before its migration): the
-        # file is held under the Ollama tag, which it deletes itself.
-        present = _norm(model) in {_norm(m) for m in health.listed_models(listing) or ()}
+    runtime = health.listing_runtime(listing)
+    if runtime == health.RUNTIME_FOREIGN:
+        owns, detail = (owner or (lambda: _owner_check(root, launcher_db)))()
+        if not owns:
+            out["store"] = "foreign"
+            return refuse("not_owned", (
+                f"VCO does not own this Ollama ({detail}) — remove {model} with that Ollama's "
+                f"own tools (`ollama rm {model}`)"))
+        out["store"] = "ollama"
+        return refuse("not_supported", (
+            f"{model} is in VCO's old Ollama store, not its /models model folder; this build "
+            f"removes only provisioned /models files — use `ollama rm {model}` for the old store"))
+    out["store"] = "file" if runtime == health.RUNTIME_LLAMACPP else "ollama"
     if not present:
         out.update(ok=True, reason="absent")
         return out
-    if not foreign:
-        # v0.2.111 review round 2 (L1-M1): VCO's llama.cpp server has no
-        # delete route — its model files are placed by VCO's provisioning
-        # step, which owns removing them too. Refuse loudly rather than send
-        # an Ollama-only request that could only fail.
+    if runtime != health.RUNTIME_LLAMACPP:
         return refuse("not_supported", (
-            f"{model} is a file in VCO's local model store; removing it from the launcher "
-            "is not available in this build (the provisioning step that places model files "
-            "is not part of it yet) — the file stays where it is"))
+            f"{model} is not a readable file in VCO's /models model folder; nothing was removed"))
+
     try:
-        code = (delete or _http_delete)(f"{url}/api/delete", {"model": model, "name": model}, 60.0)
-    except (OSError, urllib.error.URLError) as exc:
-        return refuse("delete_failed", f"Ollama refused the delete of {model}: {exc}")
-    if code != 200:
-        return refuse("delete_failed", f"Ollama answered HTTP {code} to the delete")
-    out.update(ok=True, removed=True, freed_bytes=size or approx_size_bytes(model))
+        model_dir = Path(dest) if dest is not None else provision_wire.local_models_dir(root / "infrastructure")
+    except provision.ProvisionError as exc:
+        return refuse("store_unreachable", str(exc))
+
+    management = _listing(url, get_json, path=health.MODELS_PATH)
+    if health.listed_models(management) is None:
+        return refuse("models_unreachable", (
+            f"the local model server's {health.MODELS_PATH} management view at {url} did not answer; "
+            "VCO cannot confirm the model is unloaded, so the file stays where it is"))
+    if spec.served_as in health.models_to_unload(management):
+        return refuse("in_use", (
+            f"{model} is loaded or loading — use Services → Ollama models → Unload now first; "
+            "the file stays where it is"))
+    kept = tuple((keep_loaded or (lambda: _keep_loaded(launcher_db)))())
+    if spec.id in kept:
+        return refuse("keep_loaded", (
+            f"{model} is on Preferences → Keep loaded — remove it from that list first; "
+            "the file stays where it is"))
+
+    try:
+        freed = (remove_file or provision.remove)(spec, dest=model_dir)
+    except provision.RemovalError as exc:
+        return refuse(exc.reason, str(exc))
+    except RuntimeError as exc:
+        return refuse("remove_failed", f"{model} could not be removed safely: {exc}")
+    if freed is None:
+        out.update(ok=True, reason="absent")
+        return out
+
+    out.update(ok=True, removed=True, freed_bytes=freed, reason="removed")
+    try:
+        (reload_server or (lambda: _reload_file_server(root, launcher_db, url, get_json)))()
+    except (OSError, RuntimeError) as exc:
+        out["warning"] = (
+            f"{model} was removed from {model_dir}, but the local model server reload failed ({exc}); "
+            "restart the local model server to refresh its list")
     return out
 
 
@@ -466,6 +547,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     elif res["ok"]:
         sys.stdout.write(f"removed {res['model']}\n" if res["removed"]
                          else f"{res['model']} is not downloaded — nothing to remove\n")
+        if res.get("warning"):
+            sys.stderr.write(str(res["warning"]) + "\n")
     else:
         sys.stderr.write(f"{res['error']}\n")
     return 0 if res["ok"] else 1

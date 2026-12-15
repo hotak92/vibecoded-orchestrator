@@ -14,6 +14,7 @@
     envOverrideNote,
     loadLocalSummaryStatus,
     presenceLine,
+    presentRemovalResult,
     removeLabel,
     removeLocalSummaryModel,
     removeUnavailableNote,
@@ -62,8 +63,10 @@
     try {
       const res = await removeLocalSummaryModel({ invoke, confirm: (m: string) => confirm(m) }, st);
       if (res !== null) {
-        note = `${st.model} removed.`;
-        await refresh();
+        const outcome = presentRemovalResult(res, st.model);
+        if (outcome.refresh) await refresh();
+        note = outcome.note;
+        if (outcome.error) error = outcome.error;
       }
     } catch (e) {
       error = String(e);

@@ -21,6 +21,7 @@ No live service: every Ollama/container/DB fact is injected or a temp file.
 """
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import io
 import json
@@ -42,6 +43,7 @@ from vco_lib import local_summary_model as lsm  # noqa: E402
 
 TIER = "qwen3.5:9b"
 EMBED = "qwen3-embedding:0.6b"
+GEMMA = "gemma4:e4b"
 
 
 @pytest.fixture(autouse=True)
@@ -264,8 +266,8 @@ def test_document_summary_does_not_call_ollama_when_off(monkeypatch):
     scripts = str(REPO_ROOT / "templates" / "scripts")
     if scripts not in sys.path:
         sys.path.insert(0, scripts)
-    import process_documents as pd
-    import summary_backends as sb
+    pd = importlib.import_module("process_documents")
+    sb = importlib.import_module("summary_backends")
 
     asked: list = []
     monkeypatch.setattr(sb, "call_llm", lambda prompt, **kw: asked.append(prompt) or "s")
@@ -279,8 +281,7 @@ def test_document_summary_does_not_call_ollama_when_off(monkeypatch):
 
 
 def _tags(models: dict):
-    """An Ollama-era container (or an adopted Ollama) answering the one
-    listing VCO reads, ``/v1/models`` (v0.2.111 review round 2, L1-M1)."""
+    """An Ollama-era container (or an adopted Ollama) answering ``/v1/models``."""
     def get_json(url, timeout):
         if url.endswith("/api/version"):
             return {"version": "0.40.5"}
@@ -290,55 +291,45 @@ def _tags(models: dict):
     return get_json
 
 
-def _router(models: dict):
-    """VCO's llama-server: every table model listed, a readable file for ``models``."""
+def _router(models: dict, *, management: dict[str, str] | None = None):
+    """VCO's llama-server: its public listing and its ``GET /models`` view."""
     from vco_lib.local_model_server.registry import load_registry, served_name
 
     held = {served_name(m) for m in models}
+    states = management or {}
 
     def get_json(url, timeout):
-        assert url.endswith("/v1/models"), url
+        if url.endswith("/v1/models"):
+            return {"object": "list", "data": [
+                {"id": s.served_as, "owned_by": "llamacpp",
+                 **({"context_length": s.context} if s.served_as in held else {})}
+                for s in load_registry()]}
+        assert url.endswith("/models"), url
         return {"object": "list", "data": [
             {"id": s.served_as, "owned_by": "llamacpp",
-             **({"context_length": s.context} if s.served_as in held else {})}
+             "status": {"value": states.get(s.id, "unloaded")}}
             for s in load_registry()]}
     return get_json
 
 
 def _remove(tmp_path, *, confirmed=True, env=None, owns=True, plan=(EMBED,),
-            held=None, code=200, listing=None):
+            held=None, listing=None):
+    """The legacy/Ollama-store path (no real delete: the URL is unroutable)."""
     _record(tmp_path)
-    deleted: list = []
-
-    def delete(url, payload, timeout):
-        deleted.append((url, dict(payload)))
-        return code
-
-    res = lsm.remove(
+    return lsm.remove(
         tmp_path, confirmed=confirmed, launcher_db=tmp_path / "absent.db",
         env={"VCT_LOCAL_SUMMARY_MODEL": "off"} if env is None else env,
         base_url="http://127.0.0.1:9",
         get_json=(listing or _tags)({TIER: 6_000_000_000} if held is None else held),
-        delete=delete, owner=lambda: (owns, "VCO's own container vco_local_models" if owns else "adopted"),
+        owner=lambda: (owns, "VCO's own container vco_local_models" if owns else "adopted"),
         plan_models=lambda: plan)
-    return res, deleted
 
 
-def test_remove_deletes_exactly_the_model_when_every_guard_holds(tmp_path):
-    """An Ollama-era container VCO still owns deletes the tag itself."""
-    res, deleted = _remove(tmp_path)
-    assert res["ok"] and res["removed"] and res["freed_bytes"] == lsm.approx_size_bytes(TIER)
-    assert deleted == [("http://127.0.0.1:9/api/delete", {"model": TIER, "name": TIER})]
-
-
-def test_remove_on_vcos_llama_server_refuses_loudly_and_deletes_nothing(tmp_path):
-    """v0.2.111 review round 2 (L1-M1): llama-server has no delete route;
-    the file belongs to VCO's provisioning step — never a silent 404."""
-    res, deleted = _remove(tmp_path, listing=_router)
-    assert not res["ok"] and res["reason"] == "not_supported" and deleted == []
-    assert "stays where it is" in res["error"]
-    res, deleted = _remove(tmp_path, listing=_router, held={})
-    assert res["ok"] and res["reason"] == "absent" and deleted == []
+def test_old_owned_ollama_store_removal_is_refused_with_accurate_guidance(tmp_path):
+    """Only /models files are file-backed removals; an old Ollama store is not."""
+    res = _remove(tmp_path)
+    assert not res["ok"] and res["reason"] == "not_supported" and res["store"] == "ollama"
+    assert f"ollama rm {TIER}" in res["error"] and "/models" in res["error"]
 
 
 @pytest.mark.parametrize("kwargs,reason", [
@@ -348,29 +339,211 @@ def test_remove_on_vcos_llama_server_refuses_loudly_and_deletes_nothing(tmp_path
     ({"plan": (EMBED, TIER)}, "in_plan"),
 ])
 def test_remove_refuses_without_deleting(tmp_path, kwargs, reason):
-    res, deleted = _remove(tmp_path, **kwargs)
+    res = _remove(tmp_path, **kwargs)
     assert not res["ok"] and res["reason"] == res["code"] == reason and res["error"]
-    assert deleted == []
 
 
-def test_remove_of_an_absent_model_is_a_no_op(tmp_path):
-    res, deleted = _remove(tmp_path, held={})
-    assert res["ok"] and not res["removed"] and deleted == []
+def test_remove_of_an_absent_old_store_model_is_a_no_op(tmp_path):
+    res = _remove(tmp_path, held={})
+    assert res["ok"] and not res["removed"] and res["reason"] == "absent"
 
 
-def test_a_refused_delete_is_reported(tmp_path):
-    res, _ = _remove(tmp_path, code=500)
-    assert not res["ok"] and res["reason"] == "delete_failed"
+class _DefaultDest:
+    pass
+
+
+_DEFAULT_DEST = _DefaultDest()
+
+
+def _file_remove(tmp_path, *, confirmed=True, env=None, owns=True, plan=(EMBED,),
+                 held=None, management=None, file_bytes: bytes | None = b"model-bytes",
+                 dest: Path | None | _DefaultDest = _DEFAULT_DEST,
+                 keep_loaded=(), reload_error=None, listing=None):
+    """A file-backed removal against a temp /models dir and fake HTTP/settings."""
+    from vco_lib.local_model_server.registry import lookup
+
+    _record(tmp_path)
+    spec = lookup(TIER)
+    assert spec is not None
+    actual_dest = tmp_path / "models" if isinstance(dest, _DefaultDest) else dest
+    target = (actual_dest or tmp_path / "models") / spec.file
+    if actual_dest is not None:
+        actual_dest.mkdir(parents=True, exist_ok=True)
+        (actual_dest / "unrelated.gguf").write_bytes(b"leave this file alone")
+        if file_bytes is not None:
+            target.write_bytes(file_bytes)
+    reloads: list[str] = []
+
+    def reload_server():
+        reloads.append("reload")
+        if reload_error is not None:
+            raise reload_error
+
+    models = {TIER: None} if held is None else held
+    get_json = listing(models) if listing is not None else _router(models, management=management)
+    res = lsm.remove(
+        tmp_path, confirmed=confirmed, launcher_db=tmp_path / "absent.db",
+        env={"VCT_LOCAL_SUMMARY_MODEL": "off"} if env is None else env,
+        base_url="http://127.0.0.1:9", get_json=get_json,
+        owner=lambda: (owns, "VCO's own container vco_local_models" if owns else "adopted"),
+        plan_models=lambda: plan, dest=actual_dest, keep_loaded=lambda: keep_loaded,
+        reload_server=reload_server)
+    return res, target, reloads
+
+
+def test_remove_unlinks_only_the_rows_file_and_reloads(tmp_path):
+    res, target, reloads = _file_remove(tmp_path)
+    assert res["ok"] and res["removed"] and res["reason"] == "removed"
+    assert res["store"] == "file" and res["freed_bytes"] == len(b"model-bytes")
+    assert res["warning"] is None and reloads == ["reload"]
+    assert not target.exists()
+    assert (target.parent / "unrelated.gguf").read_bytes() == b"leave this file alone"
+
+
+@pytest.mark.parametrize("kwargs,reason", [
+    ({"confirmed": False}, "not_confirmed"),
+    ({"env": {"VCT_LOCAL_SUMMARY_MODEL": "on"}}, "still_enabled"),
+    ({"plan": (EMBED, TIER)}, "in_plan"),
+])
+def test_file_removal_refusals_leave_the_file_and_do_not_reload(tmp_path, kwargs, reason):
+    res, target, reloads = _file_remove(tmp_path, **kwargs)
+    assert not res["ok"] and res["reason"] == reason
+    assert target.read_bytes() == b"model-bytes" and reloads == []
+
+
+@pytest.mark.parametrize("state", ["loaded", "loading"])
+def test_file_removal_refuses_a_loaded_or_loading_model(tmp_path, state):
+    res, target, reloads = _file_remove(tmp_path, management={TIER: state})
+    assert not res["ok"] and res["reason"] == "in_use" and "Unload" in res["error"]
+    assert target.read_bytes() == b"model-bytes" and reloads == []
+
+
+def test_file_removal_refuses_a_keep_loaded_model(tmp_path):
+    res, target, reloads = _file_remove(tmp_path, keep_loaded=(TIER,))
+    assert not res["ok"] and res["reason"] == "keep_loaded" and "Keep loaded" in res["error"]
+    assert target.read_bytes() == b"model-bytes" and reloads == []
+
+
+def test_file_removal_refuses_an_unreadable_management_listing(tmp_path):
+    from vco_lib.local_model_server.registry import lookup
+
+    spec = lookup(TIER)
+    assert spec is not None
+
+    def no_management(url, timeout):
+        if url.endswith("/v1/models"):
+            return _router({TIER: None})(url, timeout)
+        raise OSError("management view unavailable")
+
+    _record(tmp_path)
+    dest = tmp_path / "models"
+    dest.mkdir()
+    target = dest / spec.file
+    target.write_bytes(b"model-bytes")
+    res = lsm.remove(tmp_path, confirmed=True, launcher_db=tmp_path / "absent.db",
+                     env={lsm.ENV_SWITCH: "off"}, base_url="http://127.0.0.1:9",
+                     get_json=no_management, owner=lambda: (True, "owned"),
+                     plan_models=lambda: (EMBED,), dest=dest, keep_loaded=lambda: (),
+                     reload_server=lambda: pytest.fail("an unreadable /models view must not reload"))
+    assert not res["ok"] and res["reason"] == "models_unreachable"
+    assert target.read_bytes() == b"model-bytes"
+
+
+def test_file_removal_refuses_a_named_volume_models_dir(tmp_path, monkeypatch):
+    monkeypatch.delenv("VCT_LOCAL_MODELS_SOURCE", raising=False)
+    (tmp_path / "infrastructure").mkdir()
+    res, target, reloads = _file_remove(tmp_path, dest=None)
+    assert not res["ok"] and res["reason"] == "store_unreachable"
+    assert "install.py --update" in res["error"]
+    assert not target.exists() and reloads == []
+
+
+def test_file_removal_refuses_a_foreign_server_without_unlinking(tmp_path):
+    res, target, reloads = _file_remove(tmp_path, owns=False, listing=_tags)
+    # The owned-container check is the existing foreign/adopted-server guard.
+    assert not res["ok"] and res["reason"] == "not_owned"
+    assert target.read_bytes() == b"model-bytes" and reloads == []
+
+
+def test_file_removal_refuses_a_file_another_registry_row_names(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from vco_lib.local_model_server import registry
+
+    rows = registry.load_registry()
+    summary = registry.lookup(TIER)
+    other = registry.lookup(GEMMA)
+    assert summary is not None and other is not None
+    duplicate = replace(other, file=summary.file)
+    monkeypatch.setattr(registry, "load_registry", lambda: (*rows, duplicate))
+    res, target, reloads = _file_remove(tmp_path)
+    assert not res["ok"] and res["reason"] == "shared_file"
+    assert target.read_bytes() == b"model-bytes" and reloads == []
+
+
+def test_file_removal_of_an_absent_file_is_a_no_op_without_reload(tmp_path):
+    res, target, reloads = _file_remove(tmp_path, file_bytes=None)
+    assert res["ok"] and not res["removed"] and res["reason"] == "absent"
+    assert not target.exists() and reloads == []
+
+
+def test_post_unlink_reload_failure_is_truthful_and_never_rolled_back(tmp_path):
+    res, target, reloads = _file_remove(tmp_path, reload_error=OSError("restart refused"))
+    assert res["ok"] and res["removed"] and res["reason"] == "removed"
+    assert res["warning"] and "removed" in res["warning"] and "restart refused" in res["warning"]
+    assert not target.exists() and reloads == ["reload"]
+
+
+def test_file_removal_refuses_an_unregistered_model_before_any_http(tmp_path, monkeypatch):
+    monkeypatch.setattr(lsm, "target_model", lambda _root: ("someone-elses-model:1b", "test"))
+    res = lsm.remove(tmp_path, confirmed=True, env={lsm.ENV_SWITCH: "off"},
+                     plan_models=lambda: (),
+                     get_json=lambda *_a: pytest.fail("an unregistered model must not reach HTTP"))
+    assert not res["ok"] and res["reason"] == "unregistered"
+
+
+def test_file_removal_refuses_an_unreachable_server_without_unlinking(tmp_path):
+    def down(url, timeout):
+        raise OSError("refused")
+
+    res, target, reloads = _file_remove(tmp_path, listing=lambda _models: down)
+    assert not res["ok"] and res["reason"] == "ollama_unreachable"
+    assert target.read_bytes() == b"model-bytes" and reloads == []
+
+
+def test_default_file_reload_uses_the_owned_server_reload_helper(monkeypatch, tmp_path):
+    from vco_lib import ollama_pull as op
+
+    seen: list[object] = []
+    monkeypatch.setattr(op, "_machine_runtime", lambda _root: "podman")
+    monkeypatch.setattr(op, "_machine_ollama_row", lambda _db: {"name": "local_models"})
+    monkeypatch.setattr(op, "wait_ready", lambda *a, **k: seen.append("waited"))
+    monkeypatch.setattr(op, "restart_owned_ollama",
+                        lambda *a: seen.append(a) or (op.RESTARTED, "restarted"))
+    lsm._reload_file_server(tmp_path, None, "http://127.0.0.1:9", None)
+    assert seen == [(tmp_path, "podman", {"name": "local_models"}), "waited"]
+
+    monkeypatch.setattr(op, "restart_owned_ollama", lambda *a: (op.NOT_OWNED, "adopted, left alone"))
+    with pytest.raises(RuntimeError, match="left alone"):
+        lsm._reload_file_server(tmp_path, None, "http://127.0.0.1:9", None)
+
+
+def test_keep_loaded_reader_uses_the_launcher_app_state(tmp_path):
+    db = make_launcher_db(tmp_path, projects=[], app_state={
+        "embedding.active_profile": "qwen3",
+        lsm.APP_STATE_KEY: "false",
+        "local_models.keep_loaded": json.dumps([TIER]),
+    })
+    assert lsm._keep_loaded(db) == (TIER,)
 
 
 # ── status, vco doctor, low disk ───────────────────────────────────────────
 
 
-def _status(tmp_path, env, held, listing=None):
+def _status(tmp_path, env, held, listing=None, owns=True):
     _record(tmp_path)
     return lsm.status(tmp_path, launcher_db=tmp_path / "absent.db", env=env,
                       base_url="http://127.0.0.1:9", get_json=(listing or _router)(held),
-                      owner=lambda: (True, "VCO's own container"))
+                      owner=lambda: (owns, "VCO's own container" if owns else "adopted"))
 
 
 def test_status_reports_setting_model_and_presence(tmp_path):
@@ -378,7 +551,7 @@ def test_status_reports_setting_model_and_presence(tmp_path):
     assert st["ok"] and st["enabled"] is False and st["source"] == "env"
     # Presence from the router's listing; the size is the model table's file.
     assert st["model"] == TIER and st["present"] is True and st["size_bytes"] == 5680522464
-    assert st["vco_owns_ollama"] is True and st["foreign_server"] is None
+    assert st["vco_owns_ollama"] is True and st["foreign_server"] is None and st["store"] == "file"
     line = lsm.describe(st)
     assert "OFF" in line and "5.3 GB" in line and "remove it" in line
     assert _status(tmp_path, {}, {})["present"] is False
@@ -387,12 +560,17 @@ def test_status_reports_setting_model_and_presence(tmp_path):
 def test_status_names_an_adopted_ollama_and_the_doctor_flags_it(tmp_path):
     """v0.2.111 review round 2 (L1-M2): an adopted Ollama holding the tag is
     NOT "downloaded" for VCO — its names are not the ones VCO sends."""
-    st = _status(tmp_path, {}, {TIER: None}, listing=_tags)
-    assert st["present"] is False and "Ollama 0.40.5" in st["foreign_server"]
+    st = _status(tmp_path, {}, {TIER: None}, listing=_tags, owns=False)
+    assert st["present"] is False and st["store"] == "foreign" and "Ollama 0.40.5" in st["foreign_server"]
     res = doctor.DoctorResolvers(local_summary_status=lambda: st)
     probe, _scopes = doctor.PROBES["local_summary_model"]
     [f] = probe(tmp_path, res, {})
     assert f.status == doctor.STATUS_PROBLEM and "Ollama 0.40.5" in f.summary
+
+
+def test_status_distinguishes_a_vco_owned_old_ollama_store(tmp_path):
+    st = _status(tmp_path, {}, {TIER: None}, listing=_tags, owns=True)
+    assert st["store"] == "ollama" and st["vco_owns_ollama"] is True
 
 
 def test_status_with_ollama_down_is_unknown_not_absent(tmp_path):

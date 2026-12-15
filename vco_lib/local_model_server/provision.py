@@ -52,6 +52,7 @@ import http.client
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import urllib.error
@@ -94,6 +95,7 @@ __all__ = [
     "OUTCOMES",
     "PlanStep",
     "ProvisionError",
+    "RemovalError",
     "Result",
     "Source",
     "default_ollama_store",
@@ -103,6 +105,7 @@ __all__ = [
     "parse_source",
     "plan",
     "provision",
+    "remove",
     "resolve_blob",
     "verify_file",
 ]
@@ -185,6 +188,14 @@ class Result:
             "path": self.path,
             "detail": self.detail,
         }
+
+
+class RemovalError(ProvisionError):
+    """A refused model-file removal, with the caller's stable reason code."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
 
 
 def default_ollama_store() -> Path:
@@ -410,6 +421,48 @@ def provision(
             for step in steps
         )
     return tuple(_act(step, base) for step in steps)
+
+
+def remove(spec: ModelSpec, *, dest: Path) -> Optional[int]:
+    """Unlink only ``spec``'s provisioned name in ``dest``; return its size.
+
+    ``None`` means the name was already absent. A second registry row naming
+    the same file, a non-plain file name, a symlink and a non-regular target
+    are all refused. This never constructs or touches an Ollama-store path:
+    when ``dest / spec.file`` is a hardlink, unlinking this name leaves the
+    store's own link and bytes intact.
+    """
+    if any(row.id != spec.id and row.file == spec.file for row in registry.load_registry()):
+        raise RemovalError(
+            "shared_file",
+            f"model {spec.id!r}: {spec.file} is also named by another registry row; the file stays where it is",
+        )
+    base = Path(dest)
+    target = base / spec.file
+    if target.name != spec.file:
+        raise RemovalError(
+            "unsafe_target", f"model {spec.id!r}: {spec.file!r} is not a plain file name; nothing was removed")
+    try:
+        if target.parent.resolve() != base.resolve():
+            raise RemovalError(
+                "unsafe_target", f"model {spec.id!r}: {target} is outside {base}; nothing was removed")
+        info = target.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise RemovalError("unsafe_target", f"model {spec.id!r}: cannot inspect {target} safely ({exc})") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise RemovalError(
+            "unsafe_target",
+            f"model {spec.id!r}: {target} is a symlink or not a regular file; nothing was removed",
+        )
+    try:
+        target.unlink()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise RemovalError("unlink_failed", f"model {spec.id!r}: could not remove {target} ({exc})") from exc
+    return info.st_size
 
 
 # ── the command line ────────────────────────────────────────────────────────

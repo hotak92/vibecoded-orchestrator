@@ -17,7 +17,9 @@ import {
   downloadOutcomeText,
   envOverrideNote,
   presenceLine,
+  presentRemovalResult,
   provisionedText,
+  removeConfirmText,
   removeLabel,
   removeLocalSummaryModel,
   removeUnavailableNote,
@@ -42,6 +44,7 @@ function st(over: Partial<LocalSummaryStatus> = {}): LocalSummaryStatus {
     size_bytes: Math.round(6.1 * GB),
     approx_size_bytes: Math.round(6.1 * GB),
     ollama_url: 'http://localhost:11435',
+    store: 'file',
     vco_owns_ollama: true,
     owner_detail: "VCO's own container vco_local_models",
     ...over,
@@ -57,7 +60,7 @@ function recorder(confirmAnswer = true) {
     deps: {
       invoke: async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
         calls.push({ cmd, args });
-        return { ok: true } as T;
+        return { ok: true, model: 'qwen3.5:9b', removed: true, error: null, warning: null } as T;
       },
       confirm: (m: string) => {
         confirms.push(m);
@@ -102,23 +105,38 @@ describe('the setting', () => {
   });
 });
 
-describe('remove (guarded by switch OFF + ownership + confirm)', () => {
+describe('remove (file-store only, guarded by switch OFF + confirm)', () => {
   const off = st({ enabled: false });
 
-  it('is offered only when OFF, downloaded, and VCO owns the Ollama', () => {
+  it('is offered for a downloaded file-backed model, never an Ollama/foreign store', () => {
     expect(canRemove(off)).toBe(true);
     expect(canRemove(st())).toBe(false); // ON: the next update would re-download
     expect(canRemove(st({ enabled: false, present: false }))).toBe(false);
     expect(canRemove(st({ enabled: false, present: null }))).toBe(false);
-    expect(canRemove(st({ enabled: false, vco_owns_ollama: false }))).toBe(false);
-    expect(canRemove(st({ enabled: false, vco_owns_ollama: null }))).toBe(false);
-    expect(removeLabel(off)).toBe('Remove the downloaded model (frees ~6.1 GB)');
+    expect(canRemove(st({ enabled: false, vco_owns_ollama: false }))).toBe(true);
+    expect(canRemove(st({ enabled: false, store: 'ollama' }))).toBe(false);
+    expect(canRemove(st({ enabled: false, store: 'foreign', vco_owns_ollama: false }))).toBe(false);
+    expect(removeLabel(off)).toContain('/models');
   });
 
-  it('a foreign Ollama gets an explanation instead of a button', () => {
-    const foreign = st({ enabled: false, vco_owns_ollama: false, owner_detail: 'ollama is adopted' });
+  it('gives foreign and old-store rows accurate guidance instead of a button', () => {
+    const foreign = st({
+      enabled: false,
+      store: 'foreign',
+      vco_owns_ollama: false,
+      owner_detail: 'ollama is adopted',
+    });
     expect(removeUnavailableNote(foreign)).toContain('ollama rm qwen3.5:9b');
+    expect(removeUnavailableNote(st({ enabled: false, store: 'ollama' }))).toContain('/models');
     expect(removeUnavailableNote(off)).toBeNull();
+  });
+
+  it('the file confirmation names the real /models unlink, not an Ollama delete', () => {
+    const text = removeConfirmText(off);
+    expect(text).toContain('/models');
+    expect(text).toContain('file');
+    expect(text).not.toContain("VCO's Ollama");
+    expect(text).not.toContain('ollama rm');
   });
 
   it('invokes the removal only after the user confirms', async () => {
@@ -134,12 +152,34 @@ describe('remove (guarded by switch OFF + ownership + confirm)', () => {
   });
 
   it('never asks or invokes when removal is not allowed', async () => {
-    for (const bad of [st(), st({ enabled: false, vco_owns_ollama: false })]) {
+    for (const bad of [st(), st({ enabled: false, store: 'foreign', vco_owns_ollama: false })]) {
       const r = recorder(true);
       expect(await removeLocalSummaryModel(r.deps, bad)).toBeNull();
       expect(r.confirms).toEqual([]);
       expect(r.calls).toEqual([]);
     }
+  });
+
+  it('renders only a confirmed removal as success and surfaces refusals/warnings', () => {
+    expect(presentRemovalResult({ ok: false, removed: false, error: 'model is loaded' }, 'm')).toEqual({
+      note: null,
+      error: 'model is loaded',
+      refresh: false,
+    });
+    expect(presentRemovalResult({ ok: true, removed: true, error: null, warning: null }, 'm')).toEqual({
+      note: 'm removed from VCO\'s /models model folder.',
+      error: null,
+      refresh: true,
+    });
+    const warning = presentRemovalResult(
+      { ok: true, removed: true, error: null, warning: 'm was removed, but reload failed' },
+      'm',
+    );
+    expect(warning.note).toContain('removed');
+    expect(warning.error).toContain('reload failed');
+    expect(presentRemovalResult({ ok: true, removed: false, error: null, warning: null }, 'm').note).toContain(
+      'nothing to remove',
+    );
   });
 });
 
@@ -191,6 +231,7 @@ describe('wiring', () => {
       'loadLocalSummaryStatus({ invoke })',
       'saveLocalSummaryEnabled({ invoke }, next)',
       'removeLocalSummaryModel({ invoke, confirm',
+      'presentRemovalResult(res',
       'downloadLocalSummaryModel({ invoke })',
       'listen<ModelEnsureEvent>(MODEL_ENSURE_EVENT',
     ]) {
