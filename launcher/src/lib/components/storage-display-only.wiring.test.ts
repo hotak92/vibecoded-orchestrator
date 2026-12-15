@@ -66,9 +66,9 @@ const view = {
   ],
 };
 
-async function renderCard() {
+async function renderCard(shown: Record<string, unknown> = view) {
   invoke.mockImplementation(async (cmd: string) => {
-    if (cmd === 'get_storage_config') return view;
+    if (cmd === 'get_storage_config') return shown;
     throw new Error(`unexpected command ${cmd}`);
   });
   const target = document.createElement('div');
@@ -101,6 +101,26 @@ describe('Storage card — the /models stand-in volume', () => {
     const buttons = [...row.querySelectorAll('button')].map((b) => b.textContent?.trim());
     expect(buttons).toEqual(['weaviate', 'ollama', 'code_embed']);
     expect(row.querySelector('[data-testid="legacy-display-only"]')).toBeNull();
+  });
+});
+
+// Review R2-L3: a /models mount the backend could not resolve no longer
+// blocks the card. It loads, says why, and every row is display-only (the
+// backend sends `display_only: true` for all of them).
+describe('Storage card — local model files location unknown', () => {
+  it('loads, shows the reason and offers no reuse action', async () => {
+    toast.error.mockClear();
+    await renderCard({
+      ...view,
+      local_models_error: 'VCT_LOCAL_MODELS_SOURCE names an undeclared volume',
+      legacy_volumes: view.legacy_volumes.map((v) => ({ ...v, display_only: true })),
+    });
+    expect(toast.error).not.toHaveBeenCalled();
+    const notice = document.querySelector('[data-testid="legacy-models-unknown"]');
+    expect(notice?.textContent).toContain('undeclared volume');
+    const row = legacyRow('vco_ollama_data');
+    expect(row.querySelectorAll('button')).toHaveLength(0);
+    expect(row.querySelector('[data-testid="legacy-display-only-unknown"]')).not.toBeNull();
   });
 });
 

@@ -263,11 +263,15 @@ def test_models_mount_names_the_host_directory_or_the_volume_compose_mounts(tmp_
     RED-PROOF: ``models_mount`` did not exist before the fix."""
     infra = tmp_path / "infrastructure"
     infra.mkdir()
-    # unset -> compose's default key -> the stand-in volume
-    assert pw.models_mount(infra, {}) == {"kind": "volume", "volume": pw.LOCAL_MODELS_VOLUME}
-    assert pw.models_mount(infra, {KEY: pw.LOCAL_MODELS_VOLUME_KEY}) == {
-        "kind": "volume", "volume": pw.LOCAL_MODELS_VOLUME}
-    assert pw.models_mount(infra, {KEY: "my_models"}) == {"kind": "volume", "volume": "my_models"}
+    (infra / "docker-compose.yml").write_text(COMPOSE.read_text(encoding="utf-8"), encoding="utf-8")
+    # unset -> compose's default key -> the stand-in volume (key AND real name)
+    stand_in = {"kind": "volume", "volume_key": pw.LOCAL_MODELS_VOLUME_KEY,
+                "volume": pw.LOCAL_MODELS_VOLUME}
+    assert pw.models_mount(infra, {}) == stand_in
+    assert pw.models_mount(infra, {KEY: pw.LOCAL_MODELS_VOLUME_KEY}) == stand_in
+    # a key the compose chain does not declare: compose refuses it, and so does this
+    with pytest.raises(pp.ProvisionError, match="my_models"):
+        pw.models_mount(infra, {KEY: "my_models"})
     # the .env install writes (last wins) and the shell env over it
     (infra / ".env").write_text(f"{KEY}=first\n{KEY}='{tmp_path / 'models dir'}'\n")
     assert pw.models_mount(infra, {}) == {"kind": "bind", "path": str(tmp_path / "models dir")}

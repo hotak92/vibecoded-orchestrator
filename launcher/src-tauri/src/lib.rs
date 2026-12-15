@@ -406,13 +406,25 @@ fn cli_rewrite_stale_mcps(install_root: &std::path::Path, accept_names: &[String
     }
 }
 
+/// Exit code of `--set-storage-config` for a choice it REFUSED (a validation
+/// verdict, e.g. a bind path overlapping the local model files): install.py
+/// then records nothing and never re-writes the choice through its Python
+/// fallback. MUST MATCH `STORAGE_CLI_REFUSED_EXIT` in `vco_lib/install_storage.py`
+/// (pinned by `storage_cli_refused_exit_matches_install_storage` below).
+const STORAGE_CLI_REFUSED_EXIT: i32 = 3;
+
 /// `vct-launcher --set-storage-config <named|bind|deferred>
-///                  [--bind-path service=path]...`
+///                  [--bind-path service=path]... [--python <interpreter>]`
+///
+/// `--python`: the interpreter running install.py, used to ask the
+/// checkout's `vco_lib` about the local model files when the venv does not
+/// exist yet (install's storage step runs before it is created).
 ///
 /// Exit codes:
 ///   0 — config persisted (or `deferred` no-op).
-///   1 — validation / I/O error (printed to stderr).
+///   1 — the choice could not be decided or written (printed to stderr).
 ///   2 — usage error (missing mode arg).
+///   3 — the choice was refused ([`STORAGE_CLI_REFUSED_EXIT`]).
 fn handle_set_storage_config_cli(rest: &[String]) -> i32 {
     if rest.is_empty() {
         // [vct-print-contract] CLI output — see handle_cli_args() above.
@@ -424,9 +436,13 @@ fn handle_set_storage_config_cli(rest: &[String]) -> i32 {
     }
     let mode = &rest[0];
     let mut bind_paths: Vec<(String, std::path::PathBuf)> = Vec::new();
+    let mut python: Option<std::path::PathBuf> = None;
     let mut i = 1;
     while i < rest.len() {
-        if rest[i] == "--bind-path" && i + 1 < rest.len() {
+        if rest[i] == "--python" && i + 1 < rest.len() {
+            python = Some(std::path::PathBuf::from(&rest[i + 1]));
+            i += 2;
+        } else if rest[i] == "--bind-path" && i + 1 < rest.len() {
             // Format: `service=/abs/path`. Anything malformed is logged
             // + skipped — the helper's normalizer will reject the call
             // if no valid path survives.
@@ -460,9 +476,14 @@ fn handle_set_storage_config_cli(rest: &[String]) -> i32 {
             i += 1;
         }
     }
-    match commands::storage_ux::set_storage_config_from_cli(mode, bind_paths) {
+    match commands::storage_ux::set_storage_config_from_cli(mode, bind_paths, python.as_deref()) {
         Ok(()) => 0,
-        Err(e) => {
+        Err(commands::storage_ux::StorageCliError::Refused(e)) => {
+            // [vct-print-contract] CLI output — see handle_cli_args() above.
+            eprintln!("refused: {}", e);
+            STORAGE_CLI_REFUSED_EXIT
+        }
+        Err(commands::storage_ux::StorageCliError::Failed(e)) => {
             // [vct-print-contract] CLI output — see handle_cli_args() above.
             eprintln!("error: {}", e);
             1
@@ -4801,5 +4822,54 @@ mod hidden_start_tests {
         // Renaming it on one side only would make every launcher read as
         // "too old" — noisy, but never a focus steal. Keep them equal.
         assert_eq!(HIDDEN_START_FLAG, "--start-hidden");
+    }
+}
+
+#[cfg(test)]
+mod storage_cli_tests {
+    use super::*;
+
+    /// Review R2-L5: install.py tells a refusal from a crash by this exit
+    /// code, so the two constants are one value.
+    #[test]
+    fn storage_cli_refused_exit_matches_install_storage() {
+        const INSTALL_STORAGE: &str = include_str!("../../../vco_lib/install_storage.py");
+        let line = INSTALL_STORAGE
+            .lines()
+            .find(|l| l.starts_with("STORAGE_CLI_REFUSED_EXIT = "))
+            .expect("STORAGE_CLI_REFUSED_EXIT in vco_lib/install_storage.py");
+        let value: i32 = line["STORAGE_CLI_REFUSED_EXIT = ".len()..]
+            .trim()
+            .parse()
+            .expect("an integer");
+        assert_eq!(value, STORAGE_CLI_REFUSED_EXIT);
+        assert_ne!(STORAGE_CLI_REFUSED_EXIT, 1);
+    }
+
+    /// The CLI maps a validation refusal to the refused code (and writes
+    /// nothing), a usage error to 2.
+    #[test]
+    fn a_refused_storage_choice_exits_with_the_refused_code() {
+        vct_launcher_core::test_env::with_state_dir(|state| {
+            // A temp install root: even a regressed refusal cannot write the
+            // checkout's compose override.
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(root.path().join("infrastructure")).unwrap();
+            let _root = commands::storage_models_guard::RootForTests::set(root.path());
+            let args: Vec<String> = ["bind", "--bind-path", "weaviate=relative/data"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            assert_eq!(
+                handle_set_storage_config_cli(&args),
+                STORAGE_CLI_REFUSED_EXIT
+            );
+            assert!(!state.join("storage.toml").exists());
+            assert!(!root
+                .path()
+                .join("infrastructure/compose.override.yaml")
+                .exists());
+            assert_eq!(handle_set_storage_config_cli(&[]), 2);
+        });
     }
 }

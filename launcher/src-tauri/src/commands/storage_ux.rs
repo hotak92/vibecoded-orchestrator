@@ -31,7 +31,7 @@
 //!
 //! ## Strict allowlist
 //!
-//! `detect_legacy_volumes_inner()` (surfaced as `get_storage_config`'s
+//! `detect_legacy_volumes_at()` (surfaced as `get_storage_config`'s
 //! `legacy_volumes`) MUST NOT return anything outside
 //! [`LEGACY_VOLUME_ALLOWLIST`] / the `vco_*` prefix. The list is hand-curated
 //! and audited by `tests::detect_legacy_volumes_rejects_unrelated_namespaces`.
@@ -70,6 +70,10 @@ use vct_launcher_core::process::CommandExt as _;
 use vct_launcher_core::services::container_runtime::{self, RuntimePinSource};
 
 use super::installer::ExistingVolume;
+use super::storage_models_guard::{
+    current_models_location, storage_models_guard, storage_models_guard_blocking, storage_root,
+    LocalModelsLocation, ModelsGuard,
+};
 
 // ---------------------------------------------------------------------------
 // Strict legacy-volume allowlist
@@ -187,7 +191,7 @@ pub struct DetectedLegacyVolume {
     pub mountpoint: String,
     pub driver: String,
     /// `weaviate` | `ollama` | `code_embed` | `local_models` | `unknown`
-    /// — inferred from the volume name ([`infer_role`]).
+    /// — inferred from the volume name ([`infer_role_at`]).
     pub role: String,
     /// True for a volume that is shown for information only: it holds VCO
     /// files but is NOT an orchestrator data volume, so it is never adopted,
@@ -207,6 +211,12 @@ pub struct StorageConfigView {
     /// from defaults (mode = "named"). The FE uses this to show the
     /// install-wizard hint instead of the "Apply" button.
     pub synthesized_from_defaults: bool,
+    /// Set when `vco_lib` could not say where the local model files live
+    /// (a broken install, no install root). The card shows it, and every
+    /// row of `legacy_volumes` is then display-only: nothing can be reused
+    /// while the `/models` volume is unknown.
+    #[serde(default)]
+    pub local_models_error: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -272,14 +282,14 @@ fn container_mount_for(service: &str) -> Option<&'static str> {
 /// `vco_lib.runtime_reconcile.VCO_VOLUME_NAMES` and every migrate / adopt /
 /// delete set — those have destructive semantics and must never act on it —
 /// and every setter refuses it as a service's storage
-/// ([`refuse_display_only_volume_at`]).
+/// ([`ModelsGuard::refuse_volume`]).
 ///
 /// On an installed machine `/models` is a HOST directory
 /// (`VCT_LOCAL_MODELS_SOURCE`, default `~/.vct/local-models`) and this
 /// volume, if it exists at all, holds nothing. So Preferences → Volume
 /// location does not show the volume by name: it shows whatever
 /// `/models` really comes from, resolved by `vco_lib`
-/// ([`local_models_location`]) — the host directory and its size, or this
+/// ([`super::storage_models_guard::current_models_location`]) — the host directory and its size, or this
 /// volume only when it really is the mount. The Storage card's
 /// pre-existing-volume list shows the volume when the runtime has it,
 /// labelled and without any action.
@@ -290,76 +300,26 @@ pub const LOCAL_MODELS_VOLUME_NAME: &str = "vco_local_models_data";
 /// volume is not the model store and must never be confused with it.
 pub const LOCAL_MODELS_DISPLAY_ROLE: &str = "local_models";
 
-/// Is `name` the resolved display-only `/models` volume? The fixed compose
-/// placeholder stays protected even when an install now uses a host bind;
-/// a custom named volume is protected when the Python resolver says it is
-/// the real mount.
-fn is_display_only_volume_name_at(name: &str, models: &LocalModelsLocation) -> bool {
-    name == LOCAL_MODELS_VOLUME_NAME
-        || matches!(models, LocalModelsLocation::Volume(volume) if name == volume)
-}
-
 /// Is `role` a display-only role (shown, never moved/adopted/removed)?
 pub fn is_display_only_volume_role(role: &str) -> bool {
     role == LOCAL_MODELS_DISPLAY_ROLE
 }
 
-fn display_only_volume_refusal(name: &str, what: &str) -> String {
-    format!(
-        "{what}: {name} holds the local model server's re-obtainable model files, \
-         not a service's data, so it cannot be used as a service's storage. \
-         Pick another volume (or clear that alias)."
-    )
-}
-
-/// Refuse the resolved display-only `/models` volume with an already-resolved
-/// mount. Every storage write/migration command uses this form after asking
-/// `provision_wire.models_mount` once.
-fn refuse_display_only_volume_at(
-    name: &str,
-    what: &str,
-    models: &LocalModelsLocation,
-) -> Result<(), String> {
-    let name = name.trim();
-    if is_display_only_volume_name_at(name, models) {
-        return Err(display_only_volume_refusal(name, what));
-    }
-    Ok(())
-}
-
-/// Synchronous wrapper for the pure validators and migration tests. Production
-/// async commands resolve once and call [`refuse_display_only_volume_at`].
-#[cfg(test)]
-fn refuse_display_only_volume(name: &str, what: &str) -> Result<(), String> {
-    let models = if name.trim() == LOCAL_MODELS_VOLUME_NAME {
-        default_local_models_location()
-    } else {
-        local_models_location_blocking()?
-    };
-    refuse_display_only_volume_at(name, what, &models)
-}
-
-fn default_local_models_location() -> LocalModelsLocation {
-    LocalModelsLocation::Volume(LOCAL_MODELS_VOLUME_NAME.to_string())
-}
-
 /// Infer the logical role using the resolved mount. `vco_local_models_data`
-/// and any custom volume that really supplies `/models` are display-only,
-/// never the movable `ollama` store.
-fn infer_role_at(volume_name: &str, models: &LocalModelsLocation) -> String {
-    if is_display_only_volume_name_at(volume_name, models) {
+/// and any volume that really supplies `/models` are display-only, never
+/// the movable `ollama` store.
+fn infer_role_at(volume_name: &str, models: &ModelsGuard) -> String {
+    if models.is_models_volume(volume_name) {
         return LOCAL_MODELS_DISPLAY_ROLE.to_string();
     }
     infer_named_volume_role(volume_name)
 }
 
-/// Compatibility wrapper for existing pure role call-sites. Detection passes
-/// its one resolved mount to [`infer_role_at`] instead of resolving per row.
+/// [`infer_role_at`] against the compose stand-in — the pure role table the
+/// unit tests pin.
 #[cfg(test)]
 fn infer_role(volume_name: &str) -> String {
-    let models =
-        local_models_location_blocking().unwrap_or_else(|_| default_local_models_location());
-    infer_role_at(volume_name, &models)
+    infer_role_at(volume_name, &ModelsGuard::stand_in(&[]))
 }
 
 fn infer_named_volume_role(volume_name: &str) -> String {
@@ -392,7 +352,7 @@ pub fn storage_config_path() -> PathBuf {
 }
 
 fn compose_override_path() -> Result<PathBuf, String> {
-    let root = super::installer::find_local_repo_root()?;
+    let root = storage_root()?;
     // Filename MUST match podman-compose's auto-load convention
     // (compose.override.yaml / compose.override.yml). The legacy
     // docker-compose.override.yml name (Docker Compose v1) is NOT
@@ -410,7 +370,7 @@ fn compose_override_path() -> Result<PathBuf, String> {
 /// at fresh empty volumes. Fix: every write here mirrors the SAME body
 /// to BOTH names (the volumes half does the same in the other direction).
 fn compose_override_sibling_path() -> Result<PathBuf, String> {
-    let root = super::installer::find_local_repo_root()?;
+    let root = storage_root()?;
     Ok(root
         .join("infrastructure")
         .join("docker-compose.override.yml"))
@@ -530,32 +490,14 @@ fn yaml_path_str(p: &Path) -> String {
 /// bytes (sorted keys via BTreeMap).
 #[cfg(test)]
 pub fn render_override_yaml(cfg: &StorageConfig) -> String {
-    let needs_custom_volume = cfg
-        .external_aliases
-        .values()
-        .any(|name| name.trim() != LOCAL_MODELS_VOLUME_NAME);
-    let models = if needs_custom_volume {
-        match local_models_location_blocking() {
-            Ok(models) => models,
-            Err(error) => {
-                // This string-returning compatibility surface cannot carry the
-                // error. Fail closed: no alias or bind is emitted when the real
-                // models mount cannot be established. The storage commands use
-                // the `_at` form and return the resolver error to the user.
-                tracing::warn!("[storage_ux] cannot render storage aliases safely: {error}");
-                return render_override_yaml_at(
-                    &StorageConfig::default(),
-                    &default_local_models_location(),
-                );
-            }
-        }
-    } else {
-        default_local_models_location()
-    };
-    render_override_yaml_at(cfg, &models)
+    render_override_yaml_at(cfg, &ModelsGuard::stand_in(&[]))
 }
 
-fn render_override_yaml_at(cfg: &StorageConfig, models: &LocalModelsLocation) -> String {
+/// [`render_override_yaml`] against a resolved `/models` guard: an alias the
+/// guard refuses (a stale `storage.toml` naming the `/models` volume, or one
+/// under its key) is never rendered. Callers validate first; this is the
+/// last line.
+fn render_override_yaml_at(cfg: &StorageConfig, models: &ModelsGuard) -> String {
     let header = "# Auto-generated by VCT Launcher (PR-10A storage UX).\n\
                   # Edits will be overwritten the next time the user changes the\n\
                   # storage configuration via Settings -> Storage or the install wizard.\n";
@@ -580,7 +522,7 @@ fn render_override_yaml_at(cfg: &StorageConfig, models: &LocalModelsLocation) ->
             // Same for an alias to the display-only `/models` volume an
             // older build may have written: it is never a service's storage
             // (the setters refuse it; this keeps a stale file from landing it).
-            if refuse_display_only_volume_at(legacy, "alias", models).is_err() {
+            if models.refuse_alias(canonical, legacy).is_err() {
                 continue;
             }
             out.push_str(&format!(
@@ -600,28 +542,11 @@ fn render_override_yaml_at(cfg: &StorageConfig, models: &LocalModelsLocation) ->
         let mut out = String::new();
         out.push_str(header);
         out.push_str("\nservices:\n");
-        // Per service, render only when we have a usable path.
-        for svc in LOGICAL_SERVICES {
-            let container_target = match container_mount_for(svc) {
-                Some(t) => t,
-                None => continue,
-            };
-            let svc_path = cfg
-                .per_service_paths
-                .get(*svc)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    if bind_root.is_empty() {
-                        None
-                    } else {
-                        let joined = PathBuf::from(bind_root).join(svc);
-                        Some(yaml_path_str(&joined))
-                    }
-                });
-            let svc_path = match svc_path {
-                Some(p) => p,
-                None => continue,
+        // Per service, render only when we have a usable path — the ONE
+        // list the setters also validate (`rendered_bind_paths`).
+        for (svc, svc_path) in rendered_bind_paths(cfg) {
+            let Some(container_target) = container_mount_for(svc) else {
+                continue;
             };
             let compose_svc = compose_service_for_role(svc);
             // `:Z` SELinux relabel on Linux is harmless on macOS / Windows
@@ -821,7 +746,7 @@ pub(crate) struct StorageRuntime {
 /// auto-detect preference itself lives in `vco_lib.runtime_reconcile`,
 /// not here.
 pub(crate) async fn storage_runtime() -> Result<StorageRuntime, String> {
-    let install_root = super::installer::find_local_repo_root().ok();
+    let install_root = storage_root().ok();
     storage_runtime_at(install_root.as_deref()).await
 }
 
@@ -989,8 +914,10 @@ async fn inspect_volume(runtime: &str, name: &str) -> (String, String) {
 
 /// Detection routine behind `get_storage_config`'s `legacy_volumes` — separate so tests
 /// can call it directly. Returns an empty list if no runtime is present
-/// (soft-fail: no error to the caller).
-async fn detect_legacy_volumes_at(models: &LocalModelsLocation) -> Vec<DetectedLegacyVolume> {
+/// (soft-fail: no error to the caller). `models` is `None` when the `/models`
+/// mount could not be resolved: every row is then display-only (never
+/// offered for reuse) until it can.
+async fn detect_legacy_volumes_at(models: Option<&ModelsGuard>) -> Vec<DetectedLegacyVolume> {
     let runtime = match storage_runtime().await {
         Ok(r) => r.name,
         Err(e) => {
@@ -1029,8 +956,9 @@ async fn detect_legacy_volumes_at(models: &LocalModelsLocation) -> Vec<DetectedL
     let mut detected: Vec<DetectedLegacyVolume> = Vec::new();
     for name in names {
         let (mountpoint, driver) = inspect_volume(&runtime, &name).await;
-        let role = infer_role_at(&name, models);
-        let display_only = is_display_only_volume_role(&role);
+        let fallback = ModelsGuard::stand_in(&[]);
+        let role = infer_role_at(&name, models.unwrap_or(&fallback));
+        let display_only = models.is_none() || is_display_only_volume_role(&role);
         detected.push(DetectedLegacyVolume {
             name,
             mountpoint,
@@ -1137,50 +1065,86 @@ fn emit_deferral(
 
 /// Read the current storage configuration plus the detected legacy
 /// volumes. Missing config file → defaults + `synthesized_from_defaults=true`.
+///
+/// Read-only, so a `/models` resolver failure does not block the card (the
+/// sibling Preferences → Volume location card soft-fails the same way): the
+/// error is returned in `local_models_error` and every detected volume is
+/// display-only until the mount is known.
 #[command]
 pub async fn get_storage_config() -> Result<StorageConfigView, String> {
     let cfg_path = storage_config_path();
     let (config, synthesized) = read_storage_config_from(&cfg_path);
-    let models = resolved_local_models_location().await?;
-    let legacy_volumes = detect_legacy_volumes_at(&models).await;
+    let models = storage_models_guard(Vec::new(), None).await;
+    let (legacy_volumes, local_models_error) = legacy_volumes_view(models).await;
     Ok(StorageConfigView {
         config,
         config_path: cfg_path.to_string_lossy().to_string(),
         legacy_volumes,
         synthesized_from_defaults: synthesized,
+        local_models_error,
     })
 }
 
-/// The gates every storage-config setter applies before writing
-/// (`set_storage_config` and `set_storage_config_from_cli` — one home):
-/// a known mode, a usable bind path in bind mode, and external aliases that
-/// are valid volume names and never the display-only `/models` volume
-/// ([`refuse_display_only_volume_at`]).
-#[cfg(test)]
-fn validate_storage_config(normalized: &StorageConfig) -> Result<(), String> {
-    // Preserve the fixed-placeholder refusal even if the install root or
-    // Python bridge is broken.
-    refuse_display_only_aliases_at(
-        &normalized.external_aliases,
-        &default_local_models_location(),
-    )?;
-    let needs_mount = normalized.mode == "bind"
-        || normalized
-            .external_aliases
-            .values()
-            .any(|name| name.trim() != LOCAL_MODELS_VOLUME_NAME);
-    let models = if needs_mount {
-        local_models_location_blocking()?
-    } else {
-        default_local_models_location()
-    };
-    validate_storage_config_at(normalized, &models)
+/// The detected volumes for an already-asked guard, or — when it could not
+/// be resolved — every row display-only plus the reason.
+async fn legacy_volumes_view(
+    models: Result<ModelsGuard, String>,
+) -> (Vec<DetectedLegacyVolume>, Option<String>) {
+    match models {
+        Ok(guard) => (detect_legacy_volumes_at(Some(&guard)).await, None),
+        Err(error) => {
+            tracing::warn!("[storage_ux] {error}");
+            (detect_legacy_volumes_at(None).await, Some(error))
+        }
+    }
 }
 
-fn validate_storage_config_at(
-    normalized: &StorageConfig,
-    models: &LocalModelsLocation,
-) -> Result<(), String> {
+/// The host folders a storage config binds the services' data to — exactly
+/// what [`render_override_yaml_at`] mounts (a per-service path wins over
+/// `bind_root/<service>`), as `(service, path)`. Empty outside bind mode.
+fn rendered_bind_paths(cfg: &StorageConfig) -> Vec<(&'static str, String)> {
+    if cfg.mode != "bind" {
+        return Vec::new();
+    }
+    let bind_root = cfg.bind_root.trim();
+    LOGICAL_SERVICES
+        .iter()
+        .filter_map(|svc| {
+            cfg.per_service_paths
+                .get(*svc)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    (!bind_root.is_empty())
+                        .then(|| yaml_path_str(&PathBuf::from(bind_root).join(svc)))
+                })
+                .map(|path| (*svc, path))
+        })
+        .collect()
+}
+
+/// What a storage config needs the `/models` guard for: its bind folders,
+/// and whether it names any volume (an alias). `None` = nothing to check.
+fn storage_config_checks(
+    cfg: &StorageConfig,
+    raw_aliases: &BTreeMap<String, String>,
+) -> Option<Vec<String>> {
+    let paths: Vec<String> = rendered_bind_paths(cfg)
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect();
+    if paths.is_empty() && cfg.external_aliases.is_empty() && raw_aliases.is_empty() {
+        return None;
+    }
+    Some(paths)
+}
+
+/// The shape gates every storage-config setter applies before asking
+/// `vco_lib` anything: a known mode, a usable ABSOLUTE bind path in bind
+/// mode (compose resolves a relative bind against `infrastructure/`, not the
+/// launcher's cwd, so a relative one would be checked against the wrong
+/// folder), and external aliases that are valid volume names.
+fn validate_storage_shape(normalized: &StorageConfig) -> Result<(), String> {
     if !["named", "bind"].contains(&normalized.mode.as_str()) {
         return Err(format!(
             "invalid storage mode {:?} — expected 'named' or 'bind'",
@@ -1197,12 +1161,16 @@ fn validate_storage_config_at(
         return Err("bind mode requires either bind_root or at least one per_service_path".into());
     }
     if normalized.mode == "bind" {
-        if !normalized.bind_root.trim().is_empty() {
-            refuse_models_host_path(normalized.bind_root.trim(), "storage bind_root", models)?;
-        }
-        for (service, path) in &normalized.per_service_paths {
-            if !path.trim().is_empty() {
-                refuse_models_host_path(path.trim(), &format!("bind path for {service}"), models)?;
+        let root = normalized.bind_root.trim();
+        let named = std::iter::once(("storage bind_root".to_string(), root)).chain(
+            normalized
+                .per_service_paths
+                .iter()
+                .map(|(service, path)| (format!("bind path for {service}"), path.trim())),
+        );
+        for (what, path) in named {
+            if !path.is_empty() && !Path::new(path).is_absolute() {
+                return Err(format!("{what} must be an absolute path: {path}"));
             }
         }
     }
@@ -1213,34 +1181,36 @@ fn validate_storage_config_at(
             ));
         }
     }
-    refuse_display_only_aliases_at(&normalized.external_aliases, models)
-}
-
-/// Refuse any external alias whose volume is the resolved display-only
-/// `/models` volume. Checking the request as received as well as the normalized
-/// config means an unrecognised key cannot silently discard a dangerous alias.
-fn refuse_display_only_aliases_at(
-    aliases: &BTreeMap<String, String>,
-    models: &LocalModelsLocation,
-) -> Result<(), String> {
-    for (k, v) in aliases {
-        refuse_display_only_volume_at(v, &format!("external alias for {k:?}"), models)?;
-    }
     Ok(())
 }
 
-#[cfg(test)]
-fn refuse_display_only_aliases(aliases: &BTreeMap<String, String>) -> Result<(), String> {
-    refuse_display_only_aliases_at(aliases, &default_local_models_location())?;
-    if aliases.is_empty()
-        || aliases
-            .values()
-            .all(|name| name.trim() == LOCAL_MODELS_VOLUME_NAME)
-    {
-        return Ok(());
+/// Every gate of a storage config: [`validate_storage_shape`], then the
+/// `/models` guard — no rendered bind folder may overlap the models
+/// directory, and no alias may name the `/models` volume or sit under its
+/// key ([`refuse_display_only_aliases_at`]).
+fn validate_storage_config_at(
+    normalized: &StorageConfig,
+    models: &ModelsGuard,
+) -> Result<(), String> {
+    validate_storage_shape(normalized)?;
+    for (service, path) in rendered_bind_paths(normalized) {
+        models.refuse_path(&path, &format!("bind path for {service}"))?;
     }
-    let models = local_models_location_blocking()?;
-    refuse_display_only_aliases_at(aliases, &models)
+    refuse_display_only_aliases_at(&normalized.external_aliases, models)
+}
+
+/// Refuse any external alias whose volume is the `/models` volume or whose
+/// key is the one `/models` is mounted from. The request is checked as
+/// received as well as normalized, so an unrecognised key cannot silently
+/// discard a dangerous alias.
+fn refuse_display_only_aliases_at(
+    aliases: &BTreeMap<String, String>,
+    models: &ModelsGuard,
+) -> Result<(), String> {
+    for (k, v) in aliases {
+        models.refuse_alias(k, v)?;
+    }
+    Ok(())
 }
 
 /// Atomically persist a chosen storage configuration AND regenerate the
@@ -1251,15 +1221,24 @@ fn refuse_display_only_aliases(aliases: &BTreeMap<String, String>) -> Result<(),
 /// PRESERVE it and emit `override_yml_user_customization_preserved`.
 /// The new storage.toml is still written so subsequent reads reflect
 /// the user's intent.
+///
+/// `vco_lib` is asked about `/models` only when the config binds a folder or
+/// names a volume; a resolver failure then refuses the write (a guessed
+/// mount would protect the wrong thing).
 #[command]
 pub async fn set_storage_config(config: StorageConfig) -> Result<StorageConfigView, String> {
-    // The fixed placeholder is refused before any resolver I/O; a custom
-    // volume is checked against the one Python answer immediately after.
-    refuse_display_only_aliases_at(&config.external_aliases, &default_local_models_location())?;
-    let models = resolved_local_models_location().await?;
-    refuse_display_only_aliases_at(&config.external_aliases, &models)?;
+    let raw_aliases = config.external_aliases.clone();
     let normalized = normalize_config(config);
-    validate_storage_config_at(&normalized, &models)?;
+    validate_storage_shape(&normalized)?;
+    let models = match storage_config_checks(&normalized, &raw_aliases) {
+        Some(checks) => {
+            let guard = storage_models_guard(checks, None).await?;
+            refuse_display_only_aliases_at(&raw_aliases, &guard)?;
+            validate_storage_config_at(&normalized, &guard)?;
+            Some(guard)
+        }
+        None => None,
+    };
 
     let cfg_path = storage_config_path();
     write_storage_config_to(&cfg_path, &normalized)?;
@@ -1281,16 +1260,26 @@ pub async fn set_storage_config(config: StorageConfig) -> Result<StorageConfigVi
             "warning",
         );
     } else {
-        let body = render_override_yaml_at(&normalized, &models);
+        // A config with no folder and no alias renders the empty stanzas:
+        // the stand-in guard has nothing to drop there.
+        let body = render_override_yaml_at(
+            &normalized,
+            models.as_ref().unwrap_or(&ModelsGuard::stand_in(&[])),
+        );
         write_compose_override(&body)?;
     }
 
-    let legacy_volumes = detect_legacy_volumes_at(&models).await;
+    let models = match models {
+        Some(guard) => Ok(guard),
+        None => storage_models_guard(Vec::new(), None).await,
+    };
+    let (legacy_volumes, local_models_error) = legacy_volumes_view(models).await;
     Ok(StorageConfigView {
         config: normalized,
         config_path: cfg_path.to_string_lossy().to_string(),
         legacy_volumes,
         synthesized_from_defaults: false,
+        local_models_error,
     })
 }
 
@@ -1336,13 +1325,22 @@ pub async fn get_resolved_vct_root_dir() -> Result<String, String> {
 ///                    defence-in-depth.)
 ///
 /// Reuses `set_storage_config`'s validation + write logic (`normalize_config`,
+/// `validate_storage_shape` / `validate_storage_config_at`,
 /// `write_storage_config_to`, the user-customization guard around the
 /// compose override). NOT async — install.py spawns this as a subprocess
 /// and waits synchronously, so we avoid pulling tokio into the call path.
+///
+/// install.py runs this at Step 3b, BEFORE the venv exists, and passes the
+/// interpreter running it as `python`: the `/models` guard then asks this
+/// checkout's `vco_lib` with it (`storage_models_guard::models_python`).
+/// The guard answers for `/models` AS INSTALLED, so on a fresh machine (no
+/// `VCT_LOCAL_MODELS_SOURCE` written yet) it protects the directory install
+/// is about to mount.
 pub fn set_storage_config_from_cli(
     mode: &str,
     bind_paths: Vec<(String, PathBuf)>,
-) -> Result<(), String> {
+    python: Option<&Path>,
+) -> Result<(), StorageCliError> {
     // Deferred = caller decided to defer to the GUI. No-op; do not touch
     // any on-disk state so a stale storage.toml from a previous install
     // attempt is preserved exactly as-is.
@@ -1366,18 +1364,19 @@ pub fn set_storage_config_from_cli(
 
     let normalized = normalize_config(cfg);
 
-    // Validate cheap shape errors before resolver I/O, then apply the real
-    // models-directory path guard for bind installs.
-    validate_storage_config_at(&normalized, &default_local_models_location())?;
-    let models = if normalized.mode == "bind" {
-        local_models_location_blocking()?
-    } else {
-        default_local_models_location()
+    // Shape errors first (no interpreter needed), then the `/models` guard
+    // for the folders this config binds. The CLI sets no alias.
+    validate_storage_shape(&normalized).map_err(StorageCliError::Refused)?;
+    let models = match storage_config_checks(&normalized, &BTreeMap::new()) {
+        Some(checks) => {
+            storage_models_guard_blocking(&checks, python).map_err(StorageCliError::Failed)?
+        }
+        None => ModelsGuard::stand_in(&[]),
     };
-    validate_storage_config_at(&normalized, &models)?;
+    validate_storage_config_at(&normalized, &models).map_err(StorageCliError::Refused)?;
 
     let cfg_path = storage_config_path();
-    write_storage_config_to(&cfg_path, &normalized)?;
+    write_storage_config_to(&cfg_path, &normalized).map_err(StorageCliError::Failed)?;
 
     // Regenerate override.yml unless it's user-authored. Mirrors the
     // Tauri-command behaviour exactly so the install-time path produces
@@ -1394,21 +1393,35 @@ pub fn set_storage_config_from_cli(
         );
     } else {
         let body = render_override_yaml_at(&normalized, &models);
-        // Soft-fail when the orchestrator clone root cannot be located
-        // (e.g. launcher binary invoked from outside a checkout during
-        // install.py self-test). storage.toml is still written above so
-        // the user's choice is recorded; the next launcher start will
-        // regenerate the override from it.
-        if let Err(e) = write_compose_override(&body) {
-            tracing::warn!(
-                "[storage_ux] note: storage.toml written but override.yml could not be \
-                 generated: {}. Will regenerate on next launcher start.",
-                e
-            );
-        }
+        // storage.toml is already written, so the choice is recorded; the
+        // override is not, and nothing writes it later by itself — say so
+        // (install.py prints it) and name the action that does.
+        write_compose_override(&body).map_err(|e| {
+            StorageCliError::Failed(format!(
+                "storage.toml was saved, but the compose override could not be written: {e}. \
+                 Apply the storage settings again in the launcher's Settings -> Storage to write it."
+            ))
+        })?;
     }
 
     Ok(())
+}
+
+/// Why `--set-storage-config` did not persist a choice: a validation verdict
+/// (`Refused` — install must not record it any other way) or a failure to
+/// decide or write (`Failed`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StorageCliError {
+    Refused(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for StorageCliError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StorageCliError::Refused(why) | StorageCliError::Failed(why) => f.write_str(why),
+        }
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -1580,7 +1593,7 @@ pub fn launcher_config_path() -> PathBuf {
 /// CWD-equivalent. We piggyback on the installer's resolver because
 /// `infrastructure/docker-compose.yml` is the file we have to overlay.
 fn orchestrator_root() -> Result<PathBuf, String> {
-    super::installer::find_local_repo_root()
+    storage_root()
 }
 
 // v0.2.101 (Q4b merge dedup): this half used to carry its OWN
@@ -1653,7 +1666,8 @@ fn canonical_for_role(role: &str) -> Option<&'static str> {
 // Custom-path validation (Bug 31 onboarding picker)
 // ---------------------------------------------------------------------------
 
-/// Validate a user-supplied custom volumes path.
+/// Validate a user-supplied custom volumes path (the onboarding picker,
+/// Preferences → Volume location's move target).
 ///
 /// Rules:
 ///   - non-empty
@@ -1663,89 +1677,11 @@ fn canonical_for_role(role: &str) -> Option<&'static str> {
 ///     (`$HOME/.local/share/containers/storage` for podman) — that path
 ///     is managed by the container runtime; bind-mounting it leads to
 ///     recursive containment and breaks volume management.
-/// Canonical enough for a containment decision even when the leaf does not
-/// exist: normalise `.`/`..`, canonicalise the deepest existing ancestor, then
-/// append the missing suffix. Existing symlinks therefore cannot hide that a
-/// candidate is the models directory or one of its children.
-fn canonical_path_for_compare(path: &Path) -> Result<PathBuf, String> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|e| format!("resolve current directory for {}: {e}", path.display()))?
-            .join(path)
-    };
-    let mut normalized = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            _ => normalized.push(component.as_os_str()),
-        }
-    }
-
-    let mut cursor = normalized;
-    let mut missing = Vec::new();
-    loop {
-        match std::fs::canonicalize(&cursor) {
-            Ok(mut base) => {
-                for component in missing.iter().rev() {
-                    base.push(component);
-                }
-                return Ok(base);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let name = cursor
-                    .file_name()
-                    .ok_or_else(|| format!("cannot canonicalise {}: {error}", cursor.display()))?;
-                missing.push(name.to_os_string());
-                if !cursor.pop() {
-                    return Err(format!("cannot canonicalise {}: {error}", path.display()));
-                }
-            }
-            Err(error) => {
-                return Err(format!("cannot canonicalise {}: {error}", cursor.display()));
-            }
-        }
-    }
-}
-
-/// A service bind or a volume-location destination may not overlap the host
-/// model files. Equality and descendants are refused; an unrelated sibling or
-/// an ancestor whose service subfolders lie outside the models tree is fine.
-fn refuse_models_host_path(
-    path: &str,
-    what: &str,
-    models: &LocalModelsLocation,
-) -> Result<(), String> {
-    let LocalModelsLocation::HostDir(models_dir) = models else {
-        return Ok(());
-    };
-    let candidate = canonical_path_for_compare(Path::new(path))?;
-    let models_dir = canonical_path_for_compare(models_dir)?;
-    if candidate == models_dir || candidate.starts_with(&models_dir) {
-        return Err(format!(
-            "{what} {} is the local model files directory {} or lies inside it. \
-             Choose a path outside that directory so service data cannot overwrite model files.",
-            Path::new(path).display(),
-            models_dir.display()
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-pub fn validate_custom_volumes_path(path: &str) -> Result<PathBuf, String> {
-    let models = local_models_location_blocking()?;
-    validate_custom_volumes_path_at(path, &models)
-}
-
-fn validate_custom_volumes_path_at(
-    path: &str,
-    models: &LocalModelsLocation,
-) -> Result<PathBuf, String> {
+///   - none of its `<path>/<service>` folders (what the override binds and a
+///     move copies into) overlaps the local model files directory, in either
+///     direction — `models` must have been asked about
+///     [`custom_volumes_checks`] for `path`.
+fn validate_custom_volumes_path_at(path: &str, models: &ModelsGuard) -> Result<PathBuf, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err("custom volumes path cannot be empty".into());
@@ -1789,7 +1725,7 @@ fn validate_custom_volumes_path_at(
     if !parent.is_dir() {
         return Err(format!("parent is not a directory: {}", parent.display()));
     }
-    refuse_models_host_path(trimmed, "custom volumes path", models)?;
+    models.refuse_root(&p, "custom volumes path")?;
     // Writable test — try creating a temp marker.
     let probe = parent.join(format!(".vct-volumes-write-probe-{}", std::process::id()));
     match std::fs::write(&probe, b"") {
@@ -1801,6 +1737,15 @@ fn validate_custom_volumes_path_at(
         }
     }
     Ok(p)
+}
+
+/// The folders [`validate_custom_volumes_path_at`] needs the `/models`
+/// guard to have been asked about for `path`.
+fn custom_volumes_checks(path: &str) -> Vec<String> {
+    super::storage_models_guard::root_service_dirs(Path::new(path.trim()))
+        .into_iter()
+        .map(|(_, dir)| dir)
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -2040,7 +1985,7 @@ async fn existing_volumes_owned_by(
 pub(crate) async fn existing_volumes_on_storage_runtime(
     action: &str,
 ) -> Result<Vec<ExistingVolume>, String> {
-    let install_root = super::installer::find_local_repo_root().ok();
+    let install_root = storage_root().ok();
     existing_volumes_on_storage_runtime_at(install_root.as_deref(), action).await
 }
 
@@ -2063,130 +2008,6 @@ pub(crate) async fn existing_volumes_on_storage_runtime_at(
 // Tauri commands
 // ---------------------------------------------------------------------------
 
-/// Where the local model server's `/models` comes from (v0.2.111) — what
-/// Preferences → Volume location shows as "Local model files". Display
-/// only: nothing here is ever moved, aliased or removed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum LocalModelsLocation {
-    /// A host directory (`VCT_LOCAL_MODELS_SOURCE`, default
-    /// `~/.vct/local-models`): every installed machine.
-    HostDir(PathBuf),
-    /// A container volume: the compose stand-in (`vco_local_models_data`)
-    /// until install has pointed `/models` at a host directory.
-    Volume(String),
-}
-
-// P8-FIX2-TEST-OVERRIDE-START
-#[cfg(test)]
-thread_local! {
-    static LOCAL_MODELS_LOCATION_TEST_OVERRIDE:
-        std::cell::RefCell<Option<LocalModelsLocation>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Supply the Python resolver's answer to a synchronous test, restoring the
-/// previous value even when the assertion panics. Production never uses it.
-#[cfg(test)]
-fn with_local_models_location_for_tests<T>(
-    location: LocalModelsLocation,
-    f: impl FnOnce() -> T,
-) -> T {
-    let previous = LOCAL_MODELS_LOCATION_TEST_OVERRIDE.with(|slot| slot.replace(Some(location)));
-    struct Restore(Option<LocalModelsLocation>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let previous = self.0.take();
-            LOCAL_MODELS_LOCATION_TEST_OVERRIDE.with(|slot| {
-                slot.replace(previous);
-            });
-        }
-    }
-    let _restore = Restore(previous);
-    f()
-}
-// P8-FIX2-TEST-OVERRIDE-END
-
-/// Synchronous storage setters and pure validator wrappers use the same
-/// Python answer as the async commands. Tests default to the fixed placeholder
-/// unless they explicitly inject another answer, so they never read a real
-/// infrastructure/.env.
-fn local_models_location_blocking() -> Result<LocalModelsLocation, String> {
-    #[cfg(test)]
-    {
-        if let Some(location) =
-            LOCAL_MODELS_LOCATION_TEST_OVERRIDE.with(|slot| slot.borrow().clone())
-        {
-            return Ok(location);
-        }
-        return Ok(default_local_models_location());
-    }
-    #[cfg(not(test))]
-    {
-        let root = super::installer::find_local_repo_root()?;
-        let reply = crate::services::vco_lib_bridge::local_models_mount(&root)?;
-        parse_local_models_location(&reply)
-    }
-}
-
-/// Resolve once for an async storage/migration command. A resolver failure is
-/// returned to the user; no write or migration falls back to a guessed mount.
-async fn resolved_local_models_location() -> Result<LocalModelsLocation, String> {
-    #[cfg(test)]
-    {
-        if let Some(location) =
-            LOCAL_MODELS_LOCATION_TEST_OVERRIDE.with(|slot| slot.borrow().clone())
-        {
-            return Ok(location);
-        }
-        return Ok(default_local_models_location());
-    }
-    #[cfg(not(test))]
-    {
-        let root = super::installer::find_local_repo_root()?;
-        local_models_location(Some(&root)).await
-    }
-}
-
-/// Read the `vco_lib` reply (`provision_wire models-mount --json`).
-fn parse_local_models_location(reply: &serde_json::Value) -> Result<LocalModelsLocation, String> {
-    let field = |key: &str| {
-        reply
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(str::to_string)
-    };
-    match field("kind").as_deref() {
-        Some("bind") => field("path")
-            .map(|p| LocalModelsLocation::HostDir(PathBuf::from(p)))
-            .ok_or_else(|| format!("local model files location: a bind with no path: {reply}")),
-        Some("volume") => field("volume")
-            .map(LocalModelsLocation::Volume)
-            .ok_or_else(|| format!("local model files location: a volume with no name: {reply}")),
-        _ => Err(format!(
-            "local model files location: unreadable reply {reply}"
-        )),
-    }
-}
-
-/// Resolve `/models` through the ONE rule in `vco_lib` (rule A) — the same
-/// resolution the provisioner places the model files with.
-async fn local_models_location(install_root: Option<&Path>) -> Result<LocalModelsLocation, String> {
-    let root = install_root
-        .ok_or_else(|| {
-            "no VCO install root was found, so where the local model files live is unknown"
-                .to_string()
-        })?
-        .to_path_buf();
-    let reply = tokio::task::spawn_blocking(move || {
-        crate::services::vco_lib_bridge::local_models_mount(&root)
-    })
-    .await
-    .map_err(|e| format!("local model files location: {e}"))??;
-    parse_local_models_location(&reply)
-}
-
 /// The "Local model files" row for `location`: the host directory itself,
 /// or — only when `/models` really is a volume — that volume as the runtime
 /// VCO drives reports it. `None` when the volume does not exist (yet), no
@@ -2206,7 +2027,7 @@ async fn local_models_row_for(
                 driver: "bind".to_string(),
             })
         }
-        LocalModelsLocation::Volume(name) => {
+        LocalModelsLocation::Volume { name, .. } => {
             if already.iter().any(|v| v.name == name) {
                 return None;
             }
@@ -2240,7 +2061,14 @@ async fn display_only_rows_at(
     install_root: Option<&Path>,
     already: &[ExistingVolume],
 ) -> (Vec<ExistingVolume>, Option<String>) {
-    match local_models_location(install_root).await {
+    let location = match install_root {
+        Some(root) => current_models_location(root).await,
+        None => Err(
+            "no VCO install root was found, so where the local model files live is unknown"
+                .to_string(),
+        ),
+    };
+    match location {
         Ok(location) => (
             local_models_row_for(location, install_root, already)
                 .await
@@ -2319,7 +2147,7 @@ fn volume_rows(
 /// existing volumes, and computes per-volume sizes.
 #[command]
 pub async fn get_volumes_config() -> Result<VolumesConfig, String> {
-    let install_root = super::installer::find_local_repo_root().ok();
+    let install_root = storage_root().ok();
     get_volumes_config_at(install_root.as_deref()).await
 }
 
@@ -2418,7 +2246,11 @@ pub async fn set_volumes_config_for_install(path: String) -> Result<VolumesConfi
         return get_volumes_config().await;
     }
 
-    let models = resolved_local_models_location().await?;
+    // The onboarding wizard runs this BEFORE install has created the venv:
+    // the guard then asks `vco_lib` with the interpreter install will run
+    // under, and answers for the directory install is about to mount.
+    let bootstrap = super::storage_models_guard::install_time_python().await;
+    let models = storage_models_guard(custom_volumes_checks(trimmed), bootstrap).await?;
     let validated = validate_custom_volumes_path_at(trimmed, &models)?;
     create_custom_bind_dirs(&validated)?;
     let body = generate_override_yaml(&OverrideShape::CustomBindMounts(validated.clone()));
@@ -2469,6 +2301,15 @@ fn write_volumes_env_var(path: &Path) -> Result<(), String> {
     .map(|_| ())
 }
 
+/// The validated destination of "Move data location": a custom volumes
+/// path whose `<path>/<role>` folders — where each volume is copied and
+/// then bind-mounted — stay clear of the local model files. The ONE gate
+/// both the dry run and `migrate_volumes` apply before anything moves.
+async fn validated_move_target(path: &str) -> Result<PathBuf, String> {
+    let models = storage_models_guard(custom_volumes_checks(path), None).await?;
+    validate_custom_volumes_path_at(path.trim(), &models)
+}
+
 /// Build a migration plan WITHOUT touching anything. Frontend renders
 /// this in the confirm dialog before the user clicks "Migrate".
 #[command]
@@ -2485,8 +2326,7 @@ pub async fn set_volumes_config_dry_run(path: String) -> Result<MigrationPlan, S
             .map(|d| d.home_dir().join(".local/share/containers/storage/volumes"))
             .ok_or("could not resolve home dir")?
     } else {
-        let models = resolved_local_models_location().await?;
-        validate_custom_volumes_path_at(path.trim(), &models)?
+        validated_move_target(&path).await?
     };
 
     let mut volumes: Vec<VolumeWithSize> = Vec::new();
@@ -2598,8 +2438,7 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
     // Build a fresh plan and re-validate; the dry-run might have been
     // computed minutes ago and the disk situation could have changed.
     let _plan = set_volumes_config_dry_run(path.clone()).await?;
-    let models = resolved_local_models_location().await?;
-    let target = validate_custom_volumes_path_at(path.trim(), &models)?;
+    let target = validated_move_target(&path).await?;
 
     // The shared pin-first runtime (v0.2.97 owner ruling "Honour the pin"),
     // and only the volumes THAT runtime owns — refused before anything stops
@@ -3014,6 +2853,9 @@ async fn migrate_health_step(
 #[cfg(test)]
 mod cli_helper_tests {
     use super::*;
+    use crate::commands::storage_models_guard::{
+        with_no_venv_for_tests, with_storage_root_for_tests,
+    };
 
     // v0.2.15 (0.2): these tests redirect writes through the PROCESS-GLOBAL
     // `VCT_STATE_DIR`. v0.2.92: the file-local `STATE_DIR_LOCK` + hand-rolled
@@ -3024,12 +2866,28 @@ mod cli_helper_tests {
     // before the trailing `remove_dir_all`.
     use vct_launcher_core::test_env::with_state_dir;
 
+    /// A temp state dir AND a temp install root (its `infrastructure/` gets
+    /// the override; the real `vco_lib` resolver reads it), so no test
+    /// writes the checkout's `compose.override.yaml`.
+    fn with_temp_install(f: impl FnOnce(&Path, &Path)) {
+        with_state_dir(|state| {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(root.path().join("infrastructure")).unwrap();
+            with_storage_root_for_tests(root.path(), || f(state, root.path()));
+        })
+    }
+
+    fn override_body(root: &Path) -> String {
+        std::fs::read_to_string(root.join("infrastructure").join("compose.override.yaml"))
+            .unwrap_or_default()
+    }
+
     #[test]
     fn cli_helper_deferred_is_noop() {
-        with_state_dir(|dir| {
+        with_temp_install(|dir, _root| {
             let cfg_path = dir.join("storage.toml");
             assert!(!cfg_path.exists());
-            set_storage_config_from_cli("deferred", vec![]).unwrap();
+            set_storage_config_from_cli("deferred", vec![], None).unwrap();
             // deferred MUST NOT create storage.toml.
             assert!(
                 !cfg_path.exists(),
@@ -3040,9 +2898,9 @@ mod cli_helper_tests {
 
     #[test]
     fn cli_helper_named_writes_storage_toml() {
-        with_state_dir(|dir| {
+        with_temp_install(|dir, _root| {
             let cfg_path = dir.join("storage.toml");
-            set_storage_config_from_cli("named", vec![]).unwrap();
+            set_storage_config_from_cli("named", vec![], None).unwrap();
             assert!(cfg_path.exists(), "named mode should write storage.toml");
             let body = std::fs::read_to_string(&cfg_path).unwrap();
             assert!(body.contains("mode = \"named\""));
@@ -3051,48 +2909,49 @@ mod cli_helper_tests {
 
     #[test]
     fn cli_helper_bind_persists_per_service_paths() {
-        with_state_dir(|dir| {
+        with_temp_install(|dir, root| {
             let cfg_path = dir.join("storage.toml");
             let bind_paths = vec![
                 ("ollama".to_string(), PathBuf::from("/foo/bar/ollama")),
                 ("weaviate".to_string(), PathBuf::from("/foo/bar/weaviate")),
             ];
-            set_storage_config_from_cli("bind", bind_paths).unwrap();
+            set_storage_config_from_cli("bind", bind_paths, None).unwrap();
             assert!(cfg_path.exists());
             let body = std::fs::read_to_string(&cfg_path).unwrap();
             assert!(body.contains("mode = \"bind\""));
             assert!(body.contains("/foo/bar/ollama"));
             assert!(body.contains("/foo/bar/weaviate"));
+            assert!(override_body(root).contains("- /foo/bar/weaviate:/var/lib/weaviate:Z"));
         });
     }
 
     #[test]
     fn cli_helper_rejects_invalid_mode() {
-        with_state_dir(|_dir| {
-            let err = set_storage_config_from_cli("garbage", vec![])
+        with_temp_install(|_dir, _root| {
+            let err = set_storage_config_from_cli("garbage", vec![], None)
                 .expect_err("garbage mode should fail validation");
             assert!(
-                err.contains("invalid storage mode"),
-                "expected 'invalid storage mode' in {err}"
+                matches!(&err, StorageCliError::Refused(e) if e.contains("invalid storage mode")),
+                "expected a refusal naming 'invalid storage mode': {err:?}"
             );
         });
     }
 
     #[test]
     fn cli_helper_bind_without_paths_errors() {
-        with_state_dir(|_dir| {
-            let err = set_storage_config_from_cli("bind", vec![])
+        with_temp_install(|_dir, _root| {
+            let err = set_storage_config_from_cli("bind", vec![], None)
                 .expect_err("bind mode with empty paths should fail validation");
             assert!(
-                err.contains("bind mode requires"),
-                "expected 'bind mode requires' in {err}"
+                matches!(&err, StorageCliError::Refused(e) if e.contains("bind mode requires")),
+                "expected a refusal naming 'bind mode requires': {err:?}"
             );
         });
     }
 
     #[test]
     fn cli_helper_bind_drops_unknown_service_keys() {
-        with_state_dir(|dir| {
+        with_temp_install(|dir, _root| {
             // 'foozle' is not in LOGICAL_SERVICES — normalize_config
             // strips it. Combined with a real entry the call must
             // still succeed.
@@ -3100,11 +2959,141 @@ mod cli_helper_tests {
                 ("foozle".to_string(), PathBuf::from("/tmp/junk")),
                 ("ollama".to_string(), PathBuf::from("/foo/bar/ollama")),
             ];
-            set_storage_config_from_cli("bind", bind_paths).unwrap();
+            set_storage_config_from_cli("bind", bind_paths, None).unwrap();
             let body = std::fs::read_to_string(dir.join("storage.toml")).unwrap();
             assert!(body.contains("/foo/bar/ollama"));
             assert!(!body.contains("foozle"));
             assert!(!body.contains("/tmp/junk"));
+        });
+    }
+
+    /// Review R2-L2: a relative bind path is refused — compose resolves it
+    /// against `infrastructure/`, so any check of it would examine another
+    /// folder than the one mounted.
+    #[test]
+    fn cli_helper_refuses_a_relative_bind_path() {
+        with_temp_install(|dir, root| {
+            let err = set_storage_config_from_cli(
+                "bind",
+                vec![("weaviate".into(), PathBuf::from("data/weaviate"))],
+                None,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&err, StorageCliError::Refused(e) if e.contains("absolute")),
+                "{err:?}"
+            );
+            assert!(!dir.join("storage.toml").exists());
+            assert_eq!(override_body(root), "");
+        });
+    }
+
+    fn python3() -> PathBuf {
+        vct_launcher_core::paths::which_on_path("python3").expect("python3 on PATH")
+    }
+
+    /// Review R2-H1, in install's REAL order: install.py's Step 3b runs
+    /// `--set-storage-config bind` BEFORE Step 4 creates the venv, on a fresh
+    /// machine (no `infrastructure/.env`, so no `VCT_LOCAL_MODELS_SOURCE`
+    /// yet). Then the CLI must (1) run the `/models` guard with the
+    /// interpreter install handed it, (2) protect the directory install is
+    /// ABOUT to mount, (3) write the override; and (4) the knob install
+    /// writes later (`compose_env.write_infrastructure_env`) names that same
+    /// directory.
+    ///
+    /// RED-PROOF: before the fix the CLI asked only the venv interpreter and
+    /// exited 1 here ("no Python interpreter with vco_lib found"), install
+    /// fell back to writing storage.toml alone, and no override was ever
+    /// written.
+    #[cfg(unix)]
+    #[test]
+    fn install_storage_step_before_the_venv_guards_and_writes_the_override() {
+        with_temp_install(|state, root| {
+            with_no_venv_for_tests(|| {
+                let infra = root.join("infrastructure");
+                assert!(!infra.join(".env").exists(), "not a fresh machine");
+                let models_dir = state.join("local-models");
+                let outside = state.join("legacy").join("weaviate");
+
+                // (1) without install's interpreter there is nothing to run
+                // vco_lib with: a failure, never a refusal or a silent pass.
+                let err = set_storage_config_from_cli(
+                    "bind",
+                    vec![("weaviate".into(), outside.clone())],
+                    None,
+                )
+                .unwrap_err();
+                assert!(
+                    matches!(&err, StorageCliError::Failed(e) if e.contains("install interpreter")),
+                    "{err:?}"
+                );
+
+                // (2) the directory install will mount is protected already.
+                let py = python3();
+                let err = set_storage_config_from_cli(
+                    "bind",
+                    vec![("weaviate".into(), models_dir.join("weaviate"))],
+                    Some(&py),
+                )
+                .unwrap_err();
+                assert!(
+                    matches!(&err, StorageCliError::Refused(e) if e.contains("local model files directory")),
+                    "{err:?}"
+                );
+                assert!(!state.join("storage.toml").exists());
+
+                // (3) a folder outside it is saved, and the override written.
+                set_storage_config_from_cli(
+                    "bind",
+                    vec![("weaviate".into(), outside.clone())],
+                    Some(&py),
+                )
+                .expect("the install-time bind choice");
+                assert!(state.join("storage.toml").exists());
+                assert!(
+                    override_body(root)
+                        .contains(&format!("- {}:/var/lib/weaviate:Z", outside.display())),
+                    "{}",
+                    override_body(root)
+                );
+
+                // (4) install's later knob write names the protected folder.
+                let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .ancestors()
+                    .nth(2)
+                    .unwrap()
+                    .to_path_buf();
+                let mut cmd = std::process::Command::new(&py).silent();
+                cmd.current_dir(&checkout)
+                    .env_remove("VCT_LOCAL_MODELS_SOURCE")
+                    .env("VCT_STATE_DIR", state)
+                    .arg("-c")
+                    .arg(
+                        "import sys; from pathlib import Path; \
+                         from vco_lib import compose_env; \
+                         ok, msg = compose_env.write_infrastructure_env(Path(sys.argv[1]), {}); \
+                         sys.exit(0 if ok else msg)",
+                    )
+                    .arg(&infra);
+                // Bounded: a hung child fails the test instead of the run.
+                let done = vct_launcher_core::process::output_bounded(
+                    &mut cmd,
+                    None,
+                    std::time::Duration::from_secs(120),
+                )
+                .expect("install's knob write ran within its bound");
+                assert!(
+                    done.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&done.stderr)
+                );
+                let env = std::fs::read_to_string(infra.join(".env")).unwrap();
+                assert!(
+                    env.lines()
+                        .any(|l| l == format!("VCT_LOCAL_MODELS_SOURCE={}", models_dir.display())),
+                    "{env}"
+                );
+            });
         });
     }
 }
@@ -3167,13 +3156,9 @@ pub async fn migrate_to_named_volume(
             "invalid target volume name: {target_named_volume:?}"
         ));
     }
-    let models = resolved_local_models_location().await?;
-    refuse_display_only_volume_at(&target_named_volume, "migration target", &models)?;
-    refuse_models_host_path(
-        source_bind_path.trim(),
-        "migration source bind path",
-        &models,
-    )?;
+    let models = storage_models_guard(vec![source_bind_path.trim().to_string()], None).await?;
+    models.refuse_volume(&target_named_volume, "migration target")?;
+    models.refuse_path(source_bind_path.trim(), "migration source bind path")?;
 
     let runtime = storage_runtime().await?;
     let mountpoint =
@@ -3296,13 +3281,9 @@ pub async fn migrate_to_bind_path(
             target.display()
         ));
     }
-    let models = resolved_local_models_location().await?;
-    refuse_display_only_volume_at(&source_named_volume, "migration source", &models)?;
-    refuse_models_host_path(
-        target_bind_path.trim(),
-        "migration target bind path",
-        &models,
-    )?;
+    let models = storage_models_guard(vec![target_bind_path.trim().to_string()], None).await?;
+    models.refuse_volume(&source_named_volume, "migration source")?;
+    models.refuse_path(target_bind_path.trim(), "migration target bind path")?;
     let runtime = storage_runtime().await?;
     let mountpoint =
         mountpoint_on_owning_runtime(&runtime, source_named_volume.trim(), "migrate data out of")
@@ -3435,6 +3416,8 @@ pub(crate) mod fake_runtime_support {
                 "      {v}) echo 'Error: cannot connect to the {name} service: timed out' >&2; exit 125;;\n"
             ));
         }
+        // `volume ls` lists the owned volumes (the Storage card's detection).
+        let listed: String = owned.iter().map(|v| format!("'{v}' ")).collect();
         // The arms answer the argv PYTHON's resolver probes (`version`,
         // `info`, `compose version` — 2026-09-25 consolidation: the verdict
         // is the CLI's) plus the volume grammar this module's own commands
@@ -3442,6 +3425,7 @@ pub(crate) mod fake_runtime_support {
         let script = format!(
             "#!/bin/sh\ncase \"$1 $2\" in \"compose version\") exit 0;; esac\ncase \
              \"$1\" in\n  info|--version|version) exit 0;;\n  volume)\n    [ \"$2\" = \
+             ls ] && {{ printf '%s\\n' {listed}; exit 0; }}\n    [ \"$2\" = \
              inspect ] || exit 1\n    case \"$3\" in\n{arms}    esac\n    echo \"Error: \
              no such volume $3\" >&2\n    exit 125;;\nesac\nexit 1\n"
         );
@@ -3546,43 +3530,56 @@ pub(crate) mod fake_runtime_support {
         pin: Option<&str>,
         fut: impl std::future::Future<Output = T>,
     ) -> T {
+        with_fake_runtimes_env(dir, pin, &[], fut)
+    }
+
+    /// [`with_fake_runtimes`] plus `extra` env vars set under the SAME env
+    /// lock (e.g. `VCT_STATE_DIR`). The workspace env lock is not
+    /// re-entrant: nesting this inside `test_env::with_state_dir` deadlocks
+    /// (v0.2.111 P8 fix 3: a hung test run), so a caller that needs both
+    /// passes the state dir here instead.
+    pub(crate) fn with_fake_runtimes_env<T>(
+        dir: &Path,
+        pin: Option<&str>,
+        extra: &[(&str, Option<&str>)],
+        fut: impl std::future::Future<Output = T>,
+    ) -> T {
         let mut out = None;
-        vct_launcher_core::test_env::with_env_vars(
-            &[
-                ("VCT_CONTAINER_RUNTIME", pin),
-                // The verdict comes from a Python child now. Its PATH is the
-                // thread-local lookup path injected by `with_lookup_path`
-                // below (never the process PATH), and this empties the
-                // child's tool-search table (an empty value REPLACES it), so
-                // it can never probe the host's real podman/docker.
-                ("VCT_TOOL_SEARCH_DIRS", Some("")),
-            ],
-            || {
-                vct_launcher_core::services::runtime_verdict::invalidate();
-                // Panic-safe restore (review B3): a drop guard, so a test
-                // whose future panics cannot leak the override onto the
-                // next test scheduled on this thread (the leaked value is
-                // a dead tempdir — never the checkout — but a stale
-                // override would silently misdirect every later emission
-                // on the thread).
-                struct RestoreDeferralRoot;
-                impl Drop for RestoreDeferralRoot {
-                    fn drop(&mut self) {
-                        super::set_deferral_root_for_tests(None);
-                    }
+        let mut vars: Vec<(&str, Option<&str>)> = vec![
+            ("VCT_CONTAINER_RUNTIME", pin),
+            // The verdict comes from a Python child now. Its PATH is the
+            // thread-local lookup path injected by `with_lookup_path`
+            // below (never the process PATH), and this empties the
+            // child's tool-search table (an empty value REPLACES it), so
+            // it can never probe the host's real podman/docker.
+            ("VCT_TOOL_SEARCH_DIRS", Some("")),
+        ];
+        vars.extend_from_slice(extra);
+        vct_launcher_core::test_env::with_env_vars(&vars, || {
+            vct_launcher_core::services::runtime_verdict::invalidate();
+            // Panic-safe restore (review B3): a drop guard, so a test
+            // whose future panics cannot leak the override onto the
+            // next test scheduled on this thread (the leaked value is
+            // a dead tempdir — never the checkout — but a stale
+            // override would silently misdirect every later emission
+            // on the thread).
+            struct RestoreDeferralRoot;
+            impl Drop for RestoreDeferralRoot {
+                fn drop(&mut self) {
+                    super::set_deferral_root_for_tests(None);
                 }
-                let _restore = RestoreDeferralRoot;
-                super::set_deferral_root_for_tests(Some(dir.to_path_buf()));
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .unwrap();
-                out = Some(vct_launcher_core::paths::with_lookup_path(
-                    Some(dir.as_os_str()),
-                    || rt.block_on(fut),
-                ));
-            },
-        );
+            }
+            let _restore = RestoreDeferralRoot;
+            super::set_deferral_root_for_tests(Some(dir.to_path_buf()));
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            out = Some(vct_launcher_core::paths::with_lookup_path(
+                Some(dir.as_os_str()),
+                || rt.block_on(fut),
+            ));
+        });
         out.unwrap()
     }
 
@@ -3944,12 +3941,13 @@ mod tests {
     /// unaffected.
     #[test]
     fn storage_setters_refuse_the_display_only_volume_as_an_alias() {
+        let stand_in = ModelsGuard::stand_in(&[]);
         // Keys `normalize_config` keeps reach the shared validator.
         for key in ["weaviate", "ollama", "code_embed", "vco_models"] {
             let mut cfg = StorageConfig::default();
             cfg.external_aliases
                 .insert(key.into(), LOCAL_MODELS_VOLUME_NAME.into());
-            let err = validate_storage_config(&normalize_config(cfg))
+            let err = validate_storage_config_at(&normalize_config(cfg), &stand_in)
                 .expect_err("an alias to the /models volume was accepted");
             assert!(err.contains(LOCAL_MODELS_VOLUME_NAME), "{err}");
             assert!(err.contains(key), "{err}");
@@ -3978,10 +3976,13 @@ mod tests {
             .insert("code_embed".into(), "code_embed_cache".into());
         let ok = normalize_config(ok);
         assert_eq!(ok.external_aliases.len(), 3);
-        assert_eq!(validate_storage_config(&ok), Ok(()));
-        assert_eq!(refuse_display_only_aliases(&ok.external_aliases), Ok(()));
-        assert_eq!(refuse_display_only_volume("vco_ollama_data", "x"), Ok(()));
-        assert_eq!(refuse_display_only_volume("local_models", "x"), Ok(()));
+        assert_eq!(validate_storage_config_at(&ok, &stand_in), Ok(()));
+        assert_eq!(
+            refuse_display_only_aliases_at(&ok.external_aliases, &stand_in),
+            Ok(())
+        );
+        assert_eq!(stand_in.refuse_volume("vco_ollama_data", "x"), Ok(()));
+        assert_eq!(stand_in.refuse_volume("local_models", "x"), Ok(()));
     }
 
     /// A stale `storage.toml` alias to the display-only volume never reaches
@@ -4908,7 +4909,7 @@ mod volumes_tests {
         assert_ne!(row.name, LOCAL_MODELS_VOLUME_NAME);
 
         // The volume really is the mount: the runtime's own mountpoint.
-        let vol = LocalModelsLocation::Volume(LOCAL_MODELS_VOLUME_NAME.into());
+        let vol = LocalModelsLocation::stand_in();
         let row = with_fake_runtimes(dir.path(), None, async {
             vct_launcher_core::services::runtime_verdict::invalidate();
             local_models_row_for(vol.clone(), Some(root.path()), &[]).await
@@ -4942,31 +4943,6 @@ mod volumes_tests {
             local_models_row_for(vol, Some(root.path()), &[]).await
         });
         assert!(none.is_none());
-    }
-
-    /// The `vco_lib` reply is read strictly: a bind needs a path, a volume a
-    /// name; anything else is an error the card shows (never a guessed row).
-    #[test]
-    fn parse_local_models_location_reads_the_vco_lib_reply() {
-        use serde_json::json;
-        assert_eq!(
-            parse_local_models_location(&json!({"ok": true, "kind": "bind", "path": "/m"})),
-            Ok(LocalModelsLocation::HostDir(PathBuf::from("/m")))
-        );
-        assert_eq!(
-            parse_local_models_location(
-                &json!({"ok": true, "kind": "volume", "volume": LOCAL_MODELS_VOLUME_NAME})
-            ),
-            Ok(LocalModelsLocation::Volume(LOCAL_MODELS_VOLUME_NAME.into()))
-        );
-        for bad in [
-            json!({"ok": true, "kind": "bind", "path": ""}),
-            json!({"ok": true, "kind": "volume"}),
-            json!({"ok": true}),
-            json!({"ok": true, "kind": "tmpfs"}),
-        ] {
-            assert!(parse_local_models_location(&bad).is_err(), "{bad}");
-        }
     }
 
     /// Review L2-M1, end to end through the REAL `vco_lib` resolver: on an
@@ -5113,6 +5089,15 @@ mod volumes_tests {
         fake_runtime(dir.path(), "docker", &[]);
         let root = tempfile::tempdir().unwrap();
         use_checkout_vco_lib(root.path());
+        // The stand-in key resolves to its real name through the install's
+        // compose file (review R2-M1), as on every installed machine.
+        let infra = root.path().join("infrastructure");
+        std::fs::create_dir_all(&infra).unwrap();
+        std::fs::write(
+            infra.join("docker-compose.yml"),
+            include_str!("../../../../infrastructure/docker-compose.yml"),
+        )
+        .unwrap();
 
         let cfg = with_fake_runtimes(dir.path(), None, async {
             vct_launcher_core::services::runtime_verdict::invalidate();
@@ -5262,6 +5247,12 @@ mod volumes_tests {
         // No bind-mount directives — would conflict with external: true.
         assert!(!body.contains("type: none"));
         assert!(!body.contains("o: bind"));
+    }
+
+    /// The non-`/models` rules of the custom-path validator, against the
+    /// stand-in guard asked about exactly the folders the commands ask about.
+    fn validate_custom_volumes_path(path: &str) -> Result<PathBuf, String> {
+        validate_custom_volumes_path_at(path, &ModelsGuard::stand_in(&custom_volumes_checks(path)))
     }
 
     #[test]
@@ -5699,89 +5690,423 @@ mod volumes_tests {
 }
 
 // P8-FIX2-REGRESSION-TESTS-START
-#[cfg(test)]
+//
+// The `/models` guard through the REAL entry points (review R2-L4): every
+// test drives a Tauri command or the CLI setter against a temp install whose
+// `infrastructure/` the real `vco_lib` resolver reads (`docker-compose.yml`
+// copied from this checkout, the `.env` and override each scenario needs),
+// with a temp state dir and fake runtimes that OWN the volume at stake — so
+// a regressed guard would reach the copy step, not stop at "not found".
+#[cfg(all(test, unix))]
 mod p8_fix2_regression_tests {
-    #[cfg(unix)]
-    use super::fake_runtime_support::{fake_runtime, with_fake_runtimes};
+    use super::fake_runtime_support::{fake_runtime, use_checkout_vco_lib, with_fake_runtimes_env};
     use super::*;
+    use crate::commands::storage_models_guard::{
+        with_no_venv_for_tests, with_storage_root_for_tests,
+    };
 
-    const CUSTOM_MODELS_VOLUME: &str = "vco_team_models";
+    const COMPOSE: &str = include_str!("../../../../infrastructure/docker-compose.yml");
 
-    #[test]
-    fn p8_fix2_custom_models_volume_has_the_display_only_role() {
-        with_local_models_location_for_tests(
-            LocalModelsLocation::Volume(CUSTOM_MODELS_VOLUME.into()),
-            || {
-                let role = infer_role(CUSTOM_MODELS_VOLUME);
-                assert_eq!(role, LOCAL_MODELS_DISPLAY_ROLE);
-                assert!(is_display_only_volume_role(&role));
-                assert_eq!(infer_role("vco_weaviate_data"), "weaviate");
-            },
-        );
+    /// A temp install: `infrastructure/docker-compose.yml` (this checkout's),
+    /// `.env` = `env`, and — when given — a launcher-managed override body.
+    fn temp_install(env: &str, override_body: Option<&str>) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        use_checkout_vco_lib(root.path());
+        let infra = root.path().join("infrastructure");
+        std::fs::create_dir_all(&infra).unwrap();
+        std::fs::write(infra.join("docker-compose.yml"), COMPOSE).unwrap();
+        if !env.is_empty() {
+            std::fs::write(infra.join(".env"), env).unwrap();
+        }
+        if let Some(body) = override_body {
+            std::fs::write(infra.join("compose.override.yaml"), body).unwrap();
+            std::fs::write(infra.join("docker-compose.override.yml"), body).unwrap();
+        }
+        root
     }
 
-    #[test]
-    fn p8_fix2_custom_models_volume_aliases_and_stale_rendering_are_refused() {
-        with_local_models_location_for_tests(
-            LocalModelsLocation::Volume(CUSTOM_MODELS_VOLUME.into()),
-            || {
-                let mut cfg = StorageConfig::default();
-                cfg.external_aliases
-                    .insert("weaviate_data".into(), CUSTOM_MODELS_VOLUME.into());
-                let error = refuse_display_only_aliases(&cfg.external_aliases)
-                    .expect_err("the real custom /models volume was accepted as an alias");
-                assert!(error.contains(CUSTOM_MODELS_VOLUME), "{error}");
-
-                let normalized = normalize_config(cfg.clone());
-                let error = validate_storage_config(&normalized)
-                    .expect_err("the normalized custom-volume alias was accepted");
-                assert!(error.contains(CUSTOM_MODELS_VOLUME), "{error}");
-
-                cfg.external_aliases
-                    .insert("ollama_data".into(), "vco_previous_ollama".into());
-                let yaml = render_override_yaml(&cfg);
-                assert!(!yaml.contains(CUSTOM_MODELS_VOLUME), "{yaml}");
-                assert!(yaml.contains("name: vco_previous_ollama"), "{yaml}");
-            },
-        );
+    /// The temp state dir of one test (`VCT_STATE_DIR`, set by [`drive`]).
+    struct State(tempfile::TempDir);
+    impl State {
+        fn new() -> Self {
+            State(tempfile::tempdir().unwrap())
+        }
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn p8_fix2_custom_models_volume_is_refused_as_migration_source_and_target() {
-        let dir = tempfile::tempdir().unwrap();
-        fake_runtime(dir.path(), "podman", &[]);
-        fake_runtime(dir.path(), "docker", &[]);
-        let source = tempfile::tempdir().unwrap();
-        let destination = tempfile::tempdir().unwrap();
-        let target = destination.path().join("out");
+    /// Run `fut` against `root` with fake runtimes that own `owned` and
+    /// `VCT_STATE_DIR` = `state` — all under ONE env lock (nesting
+    /// `with_state_dir` around `with_fake_runtimes` deadlocks).
+    fn drive<T>(
+        root: &Path,
+        state: &State,
+        owned: &[&str],
+        fut: impl std::future::Future<Output = T>,
+    ) -> T {
+        let bin = tempfile::tempdir().unwrap();
+        fake_runtime(bin.path(), "podman", owned);
+        fake_runtime(bin.path(), "docker", &[]);
+        let state_dir = state.path().display().to_string();
+        with_storage_root_for_tests(root, || {
+            with_fake_runtimes_env(
+                bin.path(),
+                Some("podman"),
+                &[("VCT_STATE_DIR", Some(state_dir.as_str()))],
+                async {
+                    vct_launcher_core::services::runtime_verdict::invalidate();
+                    fut.await
+                },
+            )
+        })
+    }
 
-        with_local_models_location_for_tests(
-            LocalModelsLocation::Volume(CUSTOM_MODELS_VOLUME.into()),
-            || {
-                let error = with_fake_runtimes(
-                    dir.path(),
-                    Some("podman"),
-                    migrate_to_named_volume(
-                        source.path().display().to_string(),
-                        CUSTOM_MODELS_VOLUME.into(),
+    fn aliases(pairs: &[(&str, &str)]) -> StorageConfig {
+        let mut cfg = StorageConfig::default();
+        for (k, v) in pairs {
+            cfg.external_aliases.insert((*k).into(), (*v).into());
+        }
+        cfg
+    }
+
+    fn bind(root: &str, per_service: &[(&str, &Path)]) -> StorageConfig {
+        let mut cfg = StorageConfig {
+            mode: "bind".into(),
+            bind_root: root.into(),
+            ..StorageConfig::default()
+        };
+        for (svc, path) in per_service {
+            cfg.per_service_paths
+                .insert((*svc).into(), path.display().to_string());
+        }
+        cfg
+    }
+
+    /// Review R2-M1: `VCT_LOCAL_MODELS_SOURCE=ollama_data` (a compose KEY)
+    /// mounts the volume `vco_ollama_data`. The guard protects THAT name and
+    /// the key: no alias to it, no alias under the key, no copy out of it,
+    /// and the Storage card lists it display-only.
+    ///
+    /// RED-PROOF: before the fix the guard compared the key string
+    /// `ollama_data` with runtime names, so every step below was accepted.
+    #[test]
+    fn p8_fix3_a_models_key_protects_its_real_volume_and_the_key() {
+        {
+            let state = State::new();
+            let root = temp_install("VCT_LOCAL_MODELS_SOURCE=ollama_data\n", None);
+            let r = root.path();
+            let err = drive(
+                r,
+                &state,
+                &[],
+                set_storage_config(aliases(&[("weaviate_data", "vco_ollama_data")])),
+            )
+            .expect_err("an alias to the real /models volume");
+            assert!(err.contains("vco_ollama_data"), "{err}");
+            let err = drive(
+                r,
+                &state,
+                &[],
+                set_storage_config(aliases(&[("ollama_data", "vco_ollama_old")])),
+            )
+            .expect_err("an alias under the /models key");
+            assert!(err.contains("re-point"), "{err}");
+
+            let out = tempfile::tempdir().unwrap();
+            let target = out.path().join("copy");
+            let err = drive(
+                r,
+                &state,
+                &["vco_ollama_data"],
+                migrate_to_bind_path("vco_ollama_data".into(), target.display().to_string()),
+            )
+            .expect_err("copied out of the real /models volume");
+            assert!(err.contains("migration source"), "{err}");
+            assert!(!target.exists());
+
+            let view = drive(
+                r,
+                &state,
+                &["vco_ollama_data", "vco_weaviate_data"],
+                get_storage_config(),
+            )
+            .expect("the card loads");
+            assert_eq!(view.local_models_error, None);
+            let row = |name: &str| {
+                view.legacy_volumes
+                    .iter()
+                    .find(|v| v.name == name)
+                    .unwrap_or_else(|| panic!("{name} not listed: {:?}", view.legacy_volumes))
+                    .clone()
+            };
+            assert!(row("vco_ollama_data").display_only);
+            assert_eq!(row("vco_ollama_data").role, LOCAL_MODELS_DISPLAY_ROLE);
+            assert!(!row("vco_weaviate_data").display_only);
+        }
+    }
+
+    /// Review R2-M1, the compose-valid shape of the first fix's scenario:
+    /// `/models` comes from the alias KEY `vco_team_models`, which the
+    /// launcher's own override declares as `external: true, name:
+    /// team_models_x`. The real volume is `team_models_x`; a volume literally
+    /// named after the key is a different volume and stays usable.
+    #[test]
+    fn p8_fix3_an_alias_key_as_the_models_source_protects_the_aliased_volume() {
+        let declared = "# Auto-generated by VCT Launcher (PR-10A storage UX).\n\
+                        \nservices: {}\n\nvolumes:\n  vco_team_models:\n    external: true\n    name: team_models_x\n";
+        {
+            let state = State::new();
+            let root = temp_install("VCT_LOCAL_MODELS_SOURCE=vco_team_models\n", Some(declared));
+            let r = root.path();
+            let err = drive(
+                r,
+                &state,
+                &[],
+                set_storage_config(aliases(&[("weaviate_data", "team_models_x")])),
+            )
+            .expect_err("an alias to the aliased /models volume");
+            assert!(err.contains("team_models_x"), "{err}");
+            let err = drive(
+                r,
+                &state,
+                &[],
+                set_storage_config(aliases(&[("vco_team_models", "other_vol")])),
+            )
+            .expect_err("re-pointing the /models key");
+            assert!(err.contains("re-point"), "{err}");
+
+            let src = tempfile::tempdir().unwrap();
+            let err = drive(
+                r,
+                &state,
+                &["team_models_x"],
+                migrate_to_named_volume(src.path().display().to_string(), "team_models_x".into()),
+            )
+            .expect_err("copied into the aliased /models volume");
+            assert!(err.contains("migration target"), "{err}");
+
+            // Compared like with like: the key string is not the volume.
+            drive(
+                r,
+                &state,
+                &[],
+                set_storage_config(aliases(&[("weaviate_data", "vco_team_models")])),
+            )
+            .expect("a volume named like the key is another volume");
+            assert!(state.path().join("storage.toml").exists());
+        }
+    }
+
+    /// Review R2-M2: a root whose `<root>/<service>` IS the models directory,
+    /// a service folder that CONTAINS it and one inside it are all refused —
+    /// through the Storage card, the onboarding picker, the move dry run and
+    /// a direct migration — while an unrelated folder stays usable.
+    #[test]
+    fn p8_fix3_overlap_is_refused_in_both_directions_at_every_entry_point() {
+        {
+            let state = State::new();
+            let data = tempfile::tempdir().unwrap();
+            let vols = data.path().join("vols");
+            let models = vols.join("ollama");
+            std::fs::create_dir_all(&models).unwrap();
+            let root = temp_install(
+                &format!("VCT_LOCAL_MODELS_SOURCE={}\n", models.display()),
+                None,
+            );
+            let r = root.path();
+
+            let err = drive(
+                r,
+                &state,
+                &[],
+                set_storage_config(bind(&vols.display().to_string(), &[])),
+            )
+            .expect_err("bind_root/ollama is the models directory");
+            assert!(err.contains("is the local model files directory"), "{err}");
+            let err = drive(
+                r,
+                &state,
+                &[],
+                set_storage_config(bind("", &[("weaviate", data.path())])),
+            )
+            .expect_err("a service folder containing the models directory");
+            assert!(
+                err.contains("contains the local model files directory"),
+                "{err}"
+            );
+            let err = drive(
+                r,
+                &state,
+                &[],
+                set_storage_config(bind("", &[("weaviate", &models.join("w"))])),
+            )
+            .expect_err("a service folder inside the models directory");
+            assert!(err.contains("lies inside"), "{err}");
+            assert!(!state.path().join("storage.toml").exists());
+
+            let err = drive(
+                r,
+                &state,
+                &[],
+                set_volumes_config_for_install(vols.display().to_string()),
+            )
+            .expect_err("the onboarding picker accepted the models parent");
+            assert!(err.contains("ollama folder"), "{err}");
+            assert!(
+                !vols.join("weaviate").exists(),
+                "service folders were created"
+            );
+            let err = drive(
+                r,
+                &state,
+                &[],
+                set_volumes_config_dry_run(vols.display().to_string()),
+            )
+            .expect_err("the move dry run accepted the models parent");
+            assert!(err.contains("ollama folder"), "{err}");
+            let err = drive(
+                r,
+                &state,
+                &[],
+                validated_move_target(&vols.display().to_string()),
+            )
+            .expect_err("the move target gate accepted the models parent");
+            assert!(err.contains("ollama folder"), "{err}");
+            let err = drive(
+                r,
+                &state,
+                &["vco_weaviate_data"],
+                migrate_to_named_volume(vols.display().to_string(), "vco_weaviate_data".into()),
+            )
+            .expect_err("a migration source containing the models directory");
+            assert!(err.contains("migration source bind path"), "{err}");
+
+            let elsewhere = data.path().join("elsewhere");
+            drive(
+                r,
+                &state,
+                &[],
+                set_storage_config(bind(&elsewhere.display().to_string(), &[])),
+            )
+            .expect("an unrelated root stays usable");
+        }
+    }
+
+    /// Review R2-L1: `<link>/../x` where `<link>` points INTO the models
+    /// directory lands in the models directory (the kernel resolves the link
+    /// before the `..`); the check now resolves in that order.
+    ///
+    /// RED-PROOF: the old check popped `..` lexically first and accepted it.
+    #[test]
+    fn p8_fix3_a_symlink_followed_by_dotdot_cannot_hide_the_models_directory() {
+        {
+            let state = State::new();
+            let data = tempfile::tempdir().unwrap();
+            let models = data.path().join("models");
+            std::fs::create_dir_all(models.join("sub")).unwrap();
+            let elsewhere = tempfile::tempdir().unwrap();
+            let link = elsewhere.path().join("l");
+            std::os::unix::fs::symlink(models.join("sub"), &link).unwrap();
+            let root = temp_install(
+                &format!("VCT_LOCAL_MODELS_SOURCE={}\n", models.display()),
+                None,
+            );
+            let sneaky = PathBuf::from(format!("{}/../x", link.display()));
+            let err = drive(
+                root.path(),
+                &state,
+                &[],
+                set_storage_config(bind("", &[("weaviate", &sneaky)])),
+            )
+            .expect_err("a symlinked path into the models directory");
+            assert!(err.contains("lies inside"), "{err}");
+        }
+    }
+
+    /// Review R2-L3: a `/models` mount that cannot be resolved does not
+    /// block the read-only card — it loads with the reason, and every
+    /// detected volume is display-only. A named-mode save with no alias
+    /// needs no resolve; a save that does need one is refused.
+    ///
+    /// RED-PROOF: before the fix `get_storage_config` returned the resolver
+    /// error ("Failed to load storage config") and the named save failed too.
+    #[test]
+    fn p8_fix3_an_unresolvable_mount_degrades_the_card_and_blocks_only_writes_that_need_it() {
+        {
+            let state = State::new();
+            // An undeclared key: compose itself would refuse it.
+            let root = temp_install("VCT_LOCAL_MODELS_SOURCE=nowhere_declared\n", None);
+            let r = root.path();
+            let view = drive(r, &state, &["vco_weaviate_data"], get_storage_config())
+                .expect("the card loads");
+            let why = view
+                .local_models_error
+                .clone()
+                .expect("the reason is shown");
+            assert!(why.contains("nowhere_declared"), "{why}");
+            assert!(!view.legacy_volumes.is_empty());
+            assert!(
+                view.legacy_volumes.iter().all(|v| v.display_only),
+                "{:?}",
+                view.legacy_volumes
+            );
+
+            drive(r, &state, &[], set_storage_config(StorageConfig::default()))
+                .expect("a named save without aliases needs no resolve");
+            assert!(state.path().join("storage.toml").exists());
+            let err = drive(
+                r,
+                &state,
+                &[],
+                set_storage_config(aliases(&[("weaviate_data", "vco_old")])),
+            )
+            .expect_err("an alias save without a resolved mount");
+            assert!(err.contains("nowhere_declared"), "{err}");
+        }
+    }
+
+    /// Review R2-H1, the onboarding wizard's order: Volume location is saved
+    /// BEFORE install creates the venv, on a fresh machine. The guard runs
+    /// with the interpreter install will use and protects the directory
+    /// install is about to mount; an unrelated folder is accepted.
+    ///
+    /// RED-PROOF: before the fix the command failed with "no Python
+    /// interpreter with vco_lib found" for EVERY custom folder.
+    #[test]
+    fn p8_fix3_the_wizard_volume_location_works_before_the_venv_exists() {
+        {
+            let state = State::new();
+            let root = temp_install("", None);
+            let r = root.path();
+            with_no_venv_for_tests(|| {
+                let err = drive(
+                    r,
+                    &state,
+                    &[],
+                    set_volumes_config_for_install(
+                        state.path().join("local-models").display().to_string(),
                     ),
                 )
-                .expect_err("copied into the real custom /models volume");
-                assert!(error.contains("migration target"), "{error}");
-                assert!(error.contains(CUSTOM_MODELS_VOLUME), "{error}");
+                .expect_err("a location inside the models directory install will mount");
+                assert!(err.contains("lies inside"), "{err}");
 
-                let error = with_fake_runtimes(
-                    dir.path(),
-                    Some("podman"),
-                    migrate_to_bind_path(CUSTOM_MODELS_VOLUME.into(), target.display().to_string()),
+                let data = tempfile::tempdir().unwrap();
+                let chosen = data.path().join("vco-data");
+                drive(
+                    r,
+                    &state,
+                    &[],
+                    set_volumes_config_for_install(chosen.display().to_string()),
                 )
-                .expect_err("copied out of the real custom /models volume");
-                assert!(error.contains("migration source"), "{error}");
-                assert!(error.contains(CUSTOM_MODELS_VOLUME), "{error}");
-                assert!(!target.exists());
-            },
-        );
+                .expect("a custom location before the venv exists");
+                assert!(chosen.join("weaviate").is_dir());
+                let body =
+                    std::fs::read_to_string(r.join("infrastructure").join("compose.override.yaml"))
+                        .unwrap();
+                assert!(body.contains("${VCT_VOLUMES_PATH}/weaviate"), "{body}");
+            });
+        }
     }
 
     #[test]
@@ -5819,91 +6144,6 @@ mod p8_fix2_regression_tests {
                 "missing {canonical} -> {existing} in:\n{yaml}"
             );
         }
-    }
-
-    #[test]
-    fn p8_fix2_per_service_bind_paths_refuse_the_models_directory_and_descendants() {
-        let dir = tempfile::tempdir().unwrap();
-        let models = dir.path().join("models");
-        std::fs::create_dir(&models).unwrap();
-        with_local_models_location_for_tests(LocalModelsLocation::HostDir(models.clone()), || {
-            for path in [models.clone(), models.join("not-created-yet")] {
-                let mut cfg = StorageConfig {
-                    mode: "bind".into(),
-                    ..StorageConfig::default()
-                };
-                cfg.per_service_paths
-                    .insert("weaviate".into(), path.display().to_string());
-                let error = validate_storage_config(&normalize_config(cfg))
-                    .expect_err("a service bind overlapped the model files");
-                assert!(error.contains("local model files directory"), "{error}");
-            }
-
-            let mut outside = StorageConfig {
-                mode: "bind".into(),
-                ..StorageConfig::default()
-            };
-            outside.per_service_paths.insert(
-                "weaviate".into(),
-                dir.path().join("weaviate").display().to_string(),
-            );
-            validate_storage_config(&normalize_config(outside))
-                .expect("an unrelated sibling path must remain usable");
-        });
-    }
-
-    #[test]
-    fn p8_fix2_volume_location_target_refuses_the_models_directory_and_descendants() {
-        let dir = tempfile::tempdir().unwrap();
-        let models = dir.path().join("models");
-        std::fs::create_dir(&models).unwrap();
-        with_local_models_location_for_tests(LocalModelsLocation::HostDir(models.clone()), || {
-            for target in [models.clone(), models.join("new-location")] {
-                let error = validate_custom_volumes_path(&target.display().to_string())
-                    .expect_err("Volume location accepted the model files tree");
-                assert!(error.contains("local model files directory"), "{error}");
-            }
-            let outside = dir.path().join("service-data");
-            assert_eq!(
-                validate_custom_volumes_path(&outside.display().to_string()).unwrap(),
-                outside
-            );
-        });
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn p8_fix2_direct_migration_bind_paths_refuse_the_models_tree() {
-        let dir = tempfile::tempdir().unwrap();
-        fake_runtime(dir.path(), "podman", &[]);
-        fake_runtime(dir.path(), "docker", &[]);
-        let models = tempfile::tempdir().unwrap();
-        let target = models.path().join("copy-here");
-
-        with_local_models_location_for_tests(
-            LocalModelsLocation::HostDir(models.path().to_path_buf()),
-            || {
-                let error = with_fake_runtimes(
-                    dir.path(),
-                    Some("podman"),
-                    migrate_to_named_volume(
-                        models.path().display().to_string(),
-                        "weaviate_data".into(),
-                    ),
-                )
-                .expect_err("a direct migration used the models directory as its source");
-                assert!(error.contains("migration source bind path"), "{error}");
-
-                let error = with_fake_runtimes(
-                    dir.path(),
-                    Some("podman"),
-                    migrate_to_bind_path("weaviate_data".into(), target.display().to_string()),
-                )
-                .expect_err("a direct migration targeted the models directory");
-                assert!(error.contains("migration target bind path"), "{error}");
-                assert!(!target.exists());
-            },
-        );
     }
 }
 // P8-FIX2-REGRESSION-TESTS-END

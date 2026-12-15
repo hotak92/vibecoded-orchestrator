@@ -59,6 +59,12 @@
     config_path: string;
     legacy_volumes: DetectedLegacyVolume[];
     synthesized_from_defaults: boolean;
+    /**
+     * Why the local model files location could not be resolved (a broken
+     * install). The card still loads; every detected volume is then
+     * display-only until it can be resolved.
+     */
+    local_models_error?: string | null;
   }
 
   // The three orchestrator services that own named volumes. Order
@@ -382,6 +388,12 @@
           show data from unrelated projects). Reuse one by clicking
           "Use this for …" — your existing data stays in place.
         </p>
+        {#if view.local_models_error}
+          <p class="hint mig-error" data-testid="legacy-models-unknown">
+            Where the local model files live could not be determined, so no volume can be
+            reused until it can: {view.local_models_error}
+          </p>
+        {/if}
         <table class="vol-grid">
           <thead>
             <tr>
@@ -400,7 +412,11 @@
                   <code class="path">{vol.mountpoint || '(unavailable)'}</code>
                 </td>
                 <td>
-                  {#if vol.display_only}
+                  {#if vol.display_only && view.local_models_error}
+                    <span class="hint" data-testid="legacy-display-only-unknown"
+                      >Not reusable until the local model files location is known.</span
+                    >
+                  {:else if vol.display_only}
                     <!-- v0.2.111: shown for information only. This volume
                          is the local model server's /models stand-in, not
                          orchestrator data, so it is never aliased to a
