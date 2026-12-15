@@ -105,8 +105,10 @@ full test suites, cargo builds/tests, model loads and large builds.
 - A cap of 4G or less is LIGHT: it takes a free light slot, else a free heavy one.
 - Above 4G is HEAVY and takes one heavy slot; above 8G it takes two (one on a machine with a single heavy slot).
 - A cap above physical RAM is never refused. It takes every heavy slot and runs with swap allowed.
-- Jobs needing several slots queue through one gate, so they never hold slots idle while waiting. Waiting blocks on
-  the locks (no polling) and prints which slot class it waits for.
+- Jobs needing several slots queue through one gate (one such job at a time). It takes its slots in order and keeps
+  the ones it already has while it waits for the rest; no new job takes a slot it is waiting for, so that wait lasts
+  only until the jobs already running finish. Waiting blocks on the locks (no polling) and prints which slot class it
+  waits for.
 - The slot belongs to the job: it stays held until the job (and any process it left holding the lock, such as a build
   daemon) exits, even if the runner is killed.
 
