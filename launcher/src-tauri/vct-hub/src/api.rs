@@ -52,6 +52,25 @@ pub fn router(db: Db) -> Router {
 // Health
 // ---------------------------------------------------------------------------
 
+/// Version of the EXTERNAL API contract that `/api/v1/health` publishes as
+/// `api_contract_version` (v0.2.111).
+///
+/// This number covers exactly the surface declared in
+/// `docs/EXTERNAL_API_CONTRACT.md`: the three stable-for-external-importers
+/// `vco_lib` modules (`project_config`, `service_endpoints`,
+/// `gateway_client`) plus the two stable CLI oracles (`wait_guard`,
+/// `bash_security`). A backward-incompatible change to ANY declared surface
+/// bumps it, and the new value is discovered here.
+///
+/// It is intentionally INDEPENDENT of:
+///   * `RESOLVER_PROTOCOL_VERSION` (the `/config` JSON schema version, mirrored
+///     in `vco_lib/project_config.py` and `config_api.rs`), and
+///   * the access-check protocol version.
+///
+/// There is no Python/Rust mirror of this constant: the hub health field is
+/// the one published discovery mechanism.
+pub const API_CONTRACT_VERSION: u32 = 1;
+
 async fn health() -> impl IntoResponse {
     // v0.2.69 (hub-staleness home #3): expose the build fingerprint
     // alongside `version`. The compile-time workspace `version` is blind to
@@ -64,6 +83,10 @@ async fn health() -> impl IntoResponse {
         "service": "vct-hub",
         "version": env!("CARGO_PKG_VERSION"),
         "build_fingerprint": crate::identity::build_fingerprint(),
+        // Additive (v0.2.111): the external API contract version, discovered
+        // here by external importers — see `docs/EXTERNAL_API_CONTRACT.md`.
+        // Every pre-existing key above is unchanged.
+        "api_contract_version": API_CONTRACT_VERSION,
     }))
 }
 

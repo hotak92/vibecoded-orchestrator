@@ -2266,7 +2266,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
             raise ValueError("hook input is not a JSON object")
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         _stderr("internal error (allowing): unreadable hook input: %s" % exc)
         return 0
     try:
