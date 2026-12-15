@@ -141,7 +141,11 @@ SAME_TEST_PS1 = "this test's [ps1] param"
 #:   sandbox's fake venv is a ``#!/bin/sh`` stub) and through the .ps1 under pwsh
 #:   (skipped where pwsh is absent and on Windows, as the two legs above). Neither
 #:   has a running Windows sibling to name; the table's resolver leg runs everywhere.
-NON_CONVENTION_BASELINE = 203
+#: 203 -> 206 (v0.2.111 local-model storage): POSIX-only primitives with no .ps1 sibling --
+#: tests/test_v02111_local_model_provision.py (symlink escape; dir_fd unlink) and
+#: tests/test_v02111_p8_models_guard.py (symlinked models dir). Windows has no dir_fd unlink and
+#: unprivileged symlinks are not creatable there.
+NON_CONVENTION_BASELINE = 206
 
 
 # -- which conditions skip on Windows --------------------------------------

@@ -501,7 +501,8 @@ class PrefEnabledTests(unittest.TestCase):
         self.assertIn(
             f'pub const ENGINE_START_STDERR_LOG: &str = "{ces.ENGINE_START_STDERR_LOG}"',
             core_rs)
-        self.assertIn('.join("logs").join(ENGINE_START_STDERR_LOG)', core_rs)
+        # Whitespace-tolerant: rustfmt may split the chain across lines.
+        self.assertRegex(core_rs, r'\.join\("logs"\)\s*\.join\(ENGINE_START_STDERR_LOG\)')
         for name in ("ensure-containers.sh", "ensure-containers.ps1"):
             body = (repo / "templates" / "hooks" / name).read_text(encoding="utf-8")
             self.assertIn(ces.ENGINE_START_STDERR_LOG, body,

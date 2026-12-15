@@ -33,6 +33,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import install  # noqa: E402
+from tests.common.child_env import child_env  # noqa: E402
 from vco_lib import compose_env  # noqa: E402
 from vco_lib import install_storage  # noqa: E402
 from vco_lib import service_endpoints as se  # noqa: E402
@@ -91,12 +92,12 @@ def test_the_bootstrap_interpreter_answers_without_site_packages(fresh, tmp_path
         "assert 'yaml' not in sys.modules, 'PyYAML was imported'\n"
         "sys.exit(code)\n"
     )
-    env = {k: v for k, v in os.environ.items() if k != KEY}
     done = subprocess.run(
         [sys.executable, "-S", "-c", script, "models-mount", "--infra-dir", str(fresh),
          "--as-installed", f"--check={models / 'x'}", f"--check={tmp_path}",
          f"--check={tmp_path / 'apart'}", "--json"],
-        cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=60, check=False,
+        cwd=REPO_ROOT, env=child_env({k: v for k, v in os.environ.items() if k != KEY}),
+        capture_output=True, text=True, timeout=60, check=False,
     )
     assert done.returncode == 0, done.stderr
     reply = json.loads(done.stdout)
