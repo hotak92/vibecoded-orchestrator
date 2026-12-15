@@ -2199,6 +2199,9 @@
     size_bytes: number | null;
     size_human: string | null;
     role: string;
+    /** v0.2.111: a volume shown for information only (the `/models`
+     *  volume) — it has a real path/size but is not movable. */
+    display_only?: boolean;
   }
   interface VolumesConfig {
     volumes_path: string;
@@ -4104,10 +4107,16 @@
             <ul class="pr-volumes-list">
               {#each volumesConfig.volumes as v}
                 <li>
-                  <span class="pr-volumes-role">{v.role}</span>
+                  <span class="pr-volumes-role">{v.role === 'local_models' ? 'Local model files' : v.role}</span>
                   <code class="pr-volumes-mount">{v.mountpoint}</code>
                   {#if v.size_human}
                     <span class="pr-volumes-size">{v.size_human}</span>
+                  {/if}
+                  {#if v.display_only}
+                    <!-- v0.2.111: the `/models` volume is shown for
+                         information only — it is not an orchestrator data
+                         volume and no migration touches it. -->
+                    <span class="pr-volumes-size">(display only — not movable)</span>
                   {/if}
                 </li>
               {/each}

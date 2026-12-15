@@ -186,9 +186,15 @@ pub struct DetectedLegacyVolume {
     pub name: String,
     pub mountpoint: String,
     pub driver: String,
-    /// `weaviate` | `ollama` | `code_embed` | `unknown` — inferred by
-    /// substring match on the volume name.
+    /// `weaviate` | `ollama` | `code_embed` | `local_models` | `unknown`
+    /// — inferred from the volume name ([`infer_role`]).
     pub role: String,
+    /// True for a volume that is shown for information only: it holds VCO
+    /// files but is NOT an orchestrator data volume, so it is never adopted,
+    /// migrated or removed. The Storage card must not offer a "Use this for"
+    /// action for it ([`is_display_only_volume_role`]).
+    #[serde(default)]
+    pub display_only: bool,
 }
 
 /// Front-end-facing wrapper returned by `get_storage_config()`.
@@ -249,10 +255,45 @@ fn container_mount_for(service: &str) -> Option<&'static str> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Display-only volumes (the v0.2.111 `/models` volume)
+// ---------------------------------------------------------------------------
+
+/// The compose volume that stands in for `/models` (v0.2.111) —
+/// `infrastructure/docker-compose.yml` declares it as
+/// `local_models: { name: vco_local_models_data }`.
+///
+/// It is DISPLAY-ONLY for the launcher's storage surfaces. It holds
+/// re-obtainable model files, not orchestrator data, so it is deliberately
+/// kept OUT of `installer::ORCHESTRATOR_VOLUME_NAMES`,
+/// `vco_lib.runtime_reconcile.VCO_VOLUME_NAMES` and every migrate / adopt /
+/// delete set — those have destructive semantics and must never act on it.
+/// The Storage card and Preferences → Volume location only READ it so the
+/// user can see where the model files live.
+pub const LOCAL_MODELS_VOLUME_NAME: &str = "vco_local_models_data";
+
+/// The display-only role/label the `/models` volume carries in the UI
+/// ("Local model files"). Distinct from the movable `ollama` role: this
+/// volume is not the model store and must never be confused with it.
+pub const LOCAL_MODELS_DISPLAY_ROLE: &str = "local_models";
+
+/// Is `name` the display-only `/models` volume?
+pub fn is_display_only_volume_name(name: &str) -> bool {
+    name == LOCAL_MODELS_VOLUME_NAME
+}
+
+/// Is `role` a display-only role (shown, never moved/adopted/removed)?
+pub fn is_display_only_volume_role(role: &str) -> bool {
+    role == LOCAL_MODELS_DISPLAY_ROLE
+}
+
 /// Infer the logical role of a host-side volume name by substring match.
 /// `vco_local_models_data` (the v0.2.111 `/models` volume) is NOT the model
-/// store and gets no role.
+/// store: it gets the display-only `local_models` role, never `ollama`.
 fn infer_role(volume_name: &str) -> String {
+    if is_display_only_volume_name(volume_name) {
+        return LOCAL_MODELS_DISPLAY_ROLE.to_string();
+    }
     let n = volume_name.to_ascii_lowercase();
     if n.contains("weaviate") {
         "weaviate".to_string()
@@ -880,11 +921,13 @@ async fn detect_legacy_volumes_inner() -> Vec<DetectedLegacyVolume> {
     for name in names {
         let (mountpoint, driver) = inspect_volume(&runtime, &name).await;
         let role = infer_role(&name);
+        let display_only = is_display_only_volume_role(&role);
         detected.push(DetectedLegacyVolume {
             name,
             mountpoint,
             driver,
             role,
+            display_only,
         });
     }
     detected
@@ -1310,6 +1353,12 @@ pub struct VolumeWithSize {
     pub size_bytes: Option<u64>,
     pub size_human: Option<String>,
     pub role: String,
+    /// True for a volume shown in the Volume location list for information
+    /// only (the `/models` volume): it has a real path and size but is NOT
+    /// movable, is excluded from the move total, and appears in no
+    /// migrate / adopt / delete set ([`is_display_only_volume_role`]).
+    #[serde(default)]
+    pub display_only: bool,
 }
 
 /// Result of a dry-run migration request. The frontend shows this in a
@@ -1747,32 +1796,120 @@ pub(crate) async fn existing_volumes_on_storage_runtime_at(
 // Tauri commands
 // ---------------------------------------------------------------------------
 
-/// Read the current volume configuration. Reads `launcher.toml`, probes
-/// existing volumes, and computes per-volume sizes.
-#[command]
-pub async fn get_volumes_config() -> Result<VolumesConfig, String> {
-    let cfg = read_launcher_config();
-    let existing = existing_volumes_on_storage_runtime("inspect").await?;
+/// Probe the display-only volumes (the v0.2.111 `/models` volume) under the
+/// runtime VCO drives. Read-only and soft-fail: no usable runtime → none.
+/// Never participates in the ownership refusal — that refusal exists for
+/// data volumes a migration would act on, and this one is never acted on.
+async fn display_only_volumes_at(
+    install_root: Option<&Path>,
+    already: &[ExistingVolume],
+) -> Vec<ExistingVolume> {
+    match super::storage_ux::storage_runtime_at(install_root).await {
+        Ok(rt) => display_only_volumes_owned_by(&rt, already).await,
+        Err(e) => {
+            tracing::info!("[volumes] no usable container runtime ({e}); no display-only volumes");
+            Vec::new()
+        }
+    }
+}
 
-    // Compute per-volume sizes by `du`-walking each mountpoint.
+/// The display-only volumes the runtime `rt` owns, skipping any already in
+/// `already` (no duplicate rows when the same volume arrives through the
+/// movable listing). Read-only: `vco_local_models_data` is never migrated,
+/// adopted or removed, so it is not in `ORCHESTRATOR_VOLUME_NAMES` and is
+/// probed here on its own.
+async fn display_only_volumes_owned_by(
+    rt: &super::storage_ux::StorageRuntime,
+    already: &[ExistingVolume],
+) -> Vec<ExistingVolume> {
+    if already
+        .iter()
+        .any(|v| is_display_only_volume_name(&v.name))
+    {
+        return Vec::new();
+    }
+    match probe_volume(&rt.name, LOCAL_MODELS_VOLUME_NAME).await {
+        VolumeProbe::Found { mountpoint, driver } => vec![ExistingVolume {
+            name: LOCAL_MODELS_VOLUME_NAME.to_string(),
+            mountpoint,
+            driver,
+        }],
+        // Missing / Unknown: a display-only row is optional — no row and no
+        // error (it must never block or refuse the Volume location card).
+        VolumeProbe::Missing | VolumeProbe::Unknown(_) => Vec::new(),
+    }
+}
+
+/// Build the Preferences → Volume location rows from the movable volumes
+/// and the display-only extras, with the size total.
+///
+/// The ONE place the display-only treatment is applied: a display-only
+/// volume keeps its real path and size but carries the `local_models` role
+/// (never `Other`), is flagged `display_only`, and NEVER counts toward the
+/// total — that total is what a move would copy. A volume that arrives
+/// through both lists is rendered once.
+fn volume_rows(
+    movable: &[ExistingVolume],
+    display_only: &[ExistingVolume],
+) -> (Vec<VolumeWithSize>, Option<String>) {
     let mut volumes: Vec<VolumeWithSize> = Vec::new();
     let mut total: u64 = 0;
     let mut have_any_size = false;
-    for ev in &existing {
+    let mut seen: Vec<&str> = Vec::new();
+    for ev in movable.iter().chain(display_only.iter()) {
+        if seen.iter().any(|name| *name == ev.name.as_str()) {
+            continue;
+        }
+        seen.push(ev.name.as_str());
         let mount = PathBuf::from(&ev.mountpoint);
         let size = dir_size_bytes(&mount);
-        if let Some(s) = size {
-            total = total.saturating_add(s);
-            have_any_size = true;
+        let is_display_only = is_display_only_volume_name(&ev.name);
+        if !is_display_only {
+            if let Some(s) = size {
+                total = total.saturating_add(s);
+                have_any_size = true;
+            }
         }
         volumes.push(VolumeWithSize {
             name: ev.name.clone(),
             mountpoint: ev.mountpoint.clone(),
             size_bytes: size,
             size_human: size.map(human_bytes),
-            role: volume_role(&ev.name).to_string(),
+            role: if is_display_only {
+                LOCAL_MODELS_DISPLAY_ROLE.to_string()
+            } else {
+                volume_role(&ev.name).to_string()
+            },
+            display_only: is_display_only,
         });
     }
+    (
+        volumes,
+        if have_any_size {
+            Some(human_bytes(total))
+        } else {
+            None
+        },
+    )
+}
+
+/// Read the current volume configuration. Reads `launcher.toml`, probes
+/// existing volumes, and computes per-volume sizes.
+#[command]
+pub async fn get_volumes_config() -> Result<VolumesConfig, String> {
+    let install_root = super::installer::find_local_repo_root().ok();
+    get_volumes_config_at(install_root.as_deref()).await
+}
+
+/// [`get_volumes_config`] with the install root passed in (tests point it
+/// at a temp dir so no machine's `runtime.txt` leaks in).
+async fn get_volumes_config_at(install_root: Option<&Path>) -> Result<VolumesConfig, String> {
+    let cfg = read_launcher_config();
+    let existing = existing_volumes_on_storage_runtime_at(install_root, "inspect").await?;
+    // Display-only rows are read AFTER the movable list (and from the same
+    // runtime), so a volume already listed there is not repeated.
+    let display_only = display_only_volumes_at(install_root, &existing).await;
+    let (volumes, total_size_human) = volume_rows(&existing, &display_only);
 
     // Mode classification — purely from the persisted toml.
     let mode = match cfg.volumes_path.as_str() {
@@ -1785,11 +1922,7 @@ pub async fn get_volumes_config() -> Result<VolumesConfig, String> {
         volumes_path: cfg.volumes_path.clone(),
         mode,
         legacy_mapping: cfg.legacy_mapping.clone(),
-        total_size_human: if have_any_size {
-            Some(human_bytes(total))
-        } else {
-            None
-        },
+        total_size_human,
         volumes,
     })
 }
@@ -1945,6 +2078,10 @@ pub async fn set_volumes_config_dry_run(path: String) -> Result<MigrationPlan, S
             size_bytes: size,
             size_human: size.map(human_bytes),
             role: volume_role(&ev.name).to_string(),
+            // A migration plan only ever holds movable orchestrator
+            // volumes (the display-only `/models` volume is not in
+            // ORCHESTRATOR_VOLUME_NAMES).
+            display_only: false,
         });
     }
 
@@ -3357,13 +3494,19 @@ mod tests {
         assert_eq!(infer_role("vco_weaviate_data"), "weaviate");
         assert_eq!(infer_role("ollama_claude"), "ollama");
         assert_eq!(infer_role("vco_ollama_data"), "ollama");
-        // The v0.2.111 `/models` volume is not the model store.
-        assert_eq!(infer_role("vco_local_models_data"), "unknown");
+        // The v0.2.111 `/models` volume is not the model store: it gets the
+        // display-only role, never `ollama` and never `unknown`/"Other".
+        assert_eq!(infer_role("vco_local_models_data"), LOCAL_MODELS_DISPLAY_ROLE);
+        assert!(is_display_only_volume_role(&infer_role(
+            "vco_local_models_data"
+        )));
         assert_eq!(infer_role("code_embed_cache"), "code_embed");
         assert_eq!(infer_role("vco_searxng_settings"), "searxng");
         assert_eq!(infer_role("vco_neo4j_data"), "neo4j");
         assert_eq!(infer_role("model_router_claude"), "model_router");
         assert_eq!(infer_role("totally_unrelated"), "unknown");
+        // The bare compose service key is not the volume and gets no role.
+        assert_eq!(infer_role("local_models"), "unknown");
     }
 
     // ----- Override rendering ----------------------------------------------
@@ -4139,6 +4282,163 @@ mod volumes_tests {
         assert!(none.unwrap().is_empty());
     }
 
+    // ----- Display-only `/models` volume (v0.2.111) -----------------------
+
+    /// NEGATIVE: even when the runtime owns `vco_local_models_data`, the
+    /// adopt/migrate/delete enumeration never returns it — it is not in
+    /// `ORCHESTRATOR_VOLUME_NAMES`. This is what keeps every destructive
+    /// path safe without touching the other volumes' probes.
+    #[cfg(unix)]
+    #[test]
+    fn existing_volumes_owned_by_never_returns_the_display_only_volume() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_runtime(
+            dir.path(),
+            "podman",
+            &["weaviate_data", LOCAL_MODELS_VOLUME_NAME],
+        );
+        fake_runtime(dir.path(), "docker", &[]);
+        let rt = StorageRuntime {
+            name: "podman".into(),
+            pin: None,
+        };
+        let found = with_fake_runtimes(dir.path(), None, existing_volumes_owned_by(&rt, "migrate"))
+            .unwrap();
+        let names: Vec<&str> = found.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["weaviate_data"],
+            "the display-only volume leaked into the movable set"
+        );
+    }
+
+    /// The display-only read path finds the volume and skips it when the
+    /// same volume already arrived through another listing (no duplicate
+    /// row).
+    #[cfg(unix)]
+    #[test]
+    fn display_only_probe_finds_the_volume_and_dedupes() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_runtime(dir.path(), "podman", &[LOCAL_MODELS_VOLUME_NAME]);
+        fake_runtime(dir.path(), "docker", &[]);
+        let rt = StorageRuntime {
+            name: "podman".into(),
+            pin: None,
+        };
+
+        let fresh =
+            with_fake_runtimes(dir.path(), None, display_only_volumes_owned_by(&rt, &[]));
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].name, LOCAL_MODELS_VOLUME_NAME);
+        assert_eq!(
+            fresh[0].mountpoint,
+            format!("/fake/podman/{LOCAL_MODELS_VOLUME_NAME}")
+        );
+
+        // Same volume already present in the movable listing → no second row.
+        let already = vec![ExistingVolume {
+            name: LOCAL_MODELS_VOLUME_NAME.into(),
+            mountpoint: "/somewhere".into(),
+            driver: "local".into(),
+        }];
+        let dup = with_fake_runtimes(
+            dir.path(),
+            None,
+            display_only_volumes_owned_by(&rt, &already),
+        );
+        assert!(dup.is_empty(), "duplicate display-only row: {dup:?}");
+
+        // A runtime that does not have it → no row, no error.
+        let other = tempfile::tempdir().unwrap();
+        fake_runtime(other.path(), "podman", &[]);
+        fake_runtime(other.path(), "docker", &[]);
+        let none =
+            with_fake_runtimes(other.path(), None, display_only_volumes_owned_by(&rt, &[]));
+        assert!(none.is_empty());
+    }
+
+    /// `volume_rows`: the display-only row keeps its real path and size but
+    /// carries the `local_models` role (never `Other`/`unknown`), is flagged
+    /// `display_only`, and is NOT counted in the move total. A volume that
+    /// arrives through both lists is rendered once.
+    #[test]
+    fn volume_rows_labels_the_display_only_volume_and_excludes_it_from_the_total() {
+        let movable_dir = tempfile::tempdir().unwrap();
+        std::fs::write(movable_dir.path().join("data"), vec![0u8; 4096]).unwrap();
+        let models_dir = tempfile::tempdir().unwrap();
+        std::fs::write(models_dir.path().join("model.bin"), vec![0u8; 1024]).unwrap();
+
+        let movable = vec![ExistingVolume {
+            name: "weaviate_data".into(),
+            mountpoint: movable_dir.path().to_string_lossy().to_string(),
+            driver: "local".into(),
+        }];
+        let display = vec![ExistingVolume {
+            name: LOCAL_MODELS_VOLUME_NAME.into(),
+            mountpoint: models_dir.path().to_string_lossy().to_string(),
+            driver: "local".into(),
+        }];
+
+        let (rows, total) = volume_rows(&movable, &display);
+        assert_eq!(rows.len(), 2);
+        let models = rows
+            .iter()
+            .find(|r| r.name == LOCAL_MODELS_VOLUME_NAME)
+            .expect("display-only row missing");
+        assert!(models.display_only);
+        assert_eq!(models.role, LOCAL_MODELS_DISPLAY_ROLE);
+        assert_eq!(models.size_bytes, Some(1024));
+        assert_eq!(models.size_human, Some(human_bytes(1024)));
+        // The total is what a move would copy: only the movable volume.
+        assert_eq!(total, Some(human_bytes(4096)));
+
+        // Same volume through both lists → one row, still display-only.
+        let (rows, _) = volume_rows(&display, &display);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].display_only);
+        assert_eq!(rows[0].role, LOCAL_MODELS_DISPLAY_ROLE);
+    }
+
+    /// End-to-end read path: with a synthetic existing
+    /// `vco_local_models_data`, `get_volumes_config_at` shows it with the
+    /// display-only role and never counts it in the total.
+    #[cfg(unix)]
+    #[test]
+    fn get_volumes_config_shows_the_display_only_volume() {
+        use crate::commands::storage_ux::fake_runtime_support::use_checkout_vco_lib;
+        let dir = tempfile::tempdir().unwrap();
+        fake_runtime(dir.path(), "podman", &[LOCAL_MODELS_VOLUME_NAME]);
+        fake_runtime(dir.path(), "docker", &[]);
+        let root = tempfile::tempdir().unwrap();
+        use_checkout_vco_lib(root.path());
+
+        let cfg = with_fake_runtimes(dir.path(), None, async {
+            vct_launcher_core::services::runtime_verdict::invalidate();
+            get_volumes_config_at(Some(root.path())).await
+        })
+        .expect("volumes config");
+
+        let row = cfg
+            .volumes
+            .iter()
+            .find(|v| v.name == LOCAL_MODELS_VOLUME_NAME)
+            .expect("the display-only volume is missing from the Volume location list");
+        assert!(row.display_only);
+        assert_eq!(row.role, LOCAL_MODELS_DISPLAY_ROLE);
+        // Fake mountpoints do not exist → no size, and no contribution to
+        // the total (which stays None).
+        assert_eq!(row.size_bytes, None);
+        assert_eq!(cfg.total_size_human, None);
+        // It is listed exactly once.
+        assert_eq!(
+            cfg.volumes
+                .iter()
+                .filter(|v| v.name == LOCAL_MODELS_VOLUME_NAME)
+                .count(),
+            1
+        );
+    }
+
     /// The read-only commands go through the pin: with docker pinned they
     /// list docker's volumes, not podman's; unpinned they still list
     /// podman's first; a recorded `runtime.txt` pins like the env does. The
@@ -4315,11 +4615,34 @@ mod volumes_tests {
         assert_eq!(volume_role("weaviate_legacy"), "weaviate");
         assert_eq!(volume_role("ollama_data"), "ollama");
         assert_eq!(volume_role("ollama_claude"), "ollama");
-        // The v0.2.111 `/models` volume is not the model store.
+        // The v0.2.111 `/models` volume is not the model store and is not a
+        // movable role: `volume_role` drives migrate destinations, so it
+        // must stay `unknown` for it under every spelling.
         assert_eq!(volume_role("local_models_data"), "unknown");
+        assert_eq!(volume_role(LOCAL_MODELS_VOLUME_NAME), "unknown");
+        assert_ne!(volume_role(LOCAL_MODELS_VOLUME_NAME), "ollama");
         assert_eq!(volume_role("code_embed_cache"), "code_embed");
         assert_eq!(volume_role("vct_code_embed"), "code_embed");
         assert_eq!(volume_role("random_garbage"), "unknown");
+    }
+
+    /// The display-only `/models` volume can never enter a destructive set:
+    /// it is absent from the volume-name list the adopt/migrate/delete paths
+    /// iterate, and `canonical_for_role` never maps it to a compose key.
+    #[test]
+    fn local_models_volume_is_not_a_movable_orchestrator_volume() {
+        assert!(
+            !super::super::installer::ORCHESTRATOR_VOLUME_NAMES
+                .contains(&LOCAL_MODELS_VOLUME_NAME),
+            "the display-only `/models` volume must stay out of ORCHESTRATOR_VOLUME_NAMES"
+        );
+        for role in ["weaviate", "ollama", "code_embed", LOCAL_MODELS_DISPLAY_ROLE] {
+            assert_ne!(
+                canonical_for_role(role),
+                Some(LOCAL_MODELS_VOLUME_NAME),
+                "role {role:?} aliases the display-only volume"
+            );
+        }
     }
 
     /// Bug 31: when existing volumes are detected, the override-yml is

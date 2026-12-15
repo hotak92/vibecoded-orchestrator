@@ -2330,6 +2330,12 @@ pub struct SafetyReport {
 ///   - historical / project-suffixed names users may have created
 ///     before the canonical compose file existed (Bug 31 migration)
 ///
+/// Deliberately EXCLUDES `vco_local_models_data` (the v0.2.111 `/models`
+/// volume): it holds re-obtainable model files, not orchestrator data, so it
+/// must never be adopted, migrated or removed. It is shown for information
+/// only — see `storage_ux::LOCAL_MODELS_VOLUME_NAME` and its display-only
+/// read path in `storage_ux::get_volumes_config`.
+///
 /// Used by both Bug 32 (preflight surfacing) and Bug 31 (volume picker
 /// existing-volume detection).
 pub const ORCHESTRATOR_VOLUME_NAMES: &[&str] = &[

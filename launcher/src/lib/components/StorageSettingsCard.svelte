@@ -46,6 +46,11 @@
     mountpoint: string;
     driver: string;
     role: string;
+    /**
+     * True for a volume shown for information only (the v0.2.111 `/models`
+     * volume): never adopted via "Use this for …".
+     */
+    display_only?: boolean;
   }
 
   interface StorageConfigView {
@@ -178,6 +183,9 @@
       case 'weaviate': return 'Weaviate KG';
       case 'ollama': return 'Ollama models';
       case 'code_embed': return 'Code-embed cache';
+      // v0.2.111: the display-only `/models` volume — never "Other", and
+      // never confused with the Ollama model store.
+      case 'local_models': return 'Local model files';
       case 'searxng': return 'SearXNG';
       case 'neo4j': return 'Neo4j';
       case 'model_router': return 'Model router';
@@ -406,17 +414,24 @@
                   <code class="path">{vol.mountpoint || '(unavailable)'}</code>
                 </td>
                 <td>
-                  <div class="use-buttons">
-                    {#each SERVICES as svc}
-                      <button
-                        type="button"
-                        class="small"
-                        onclick={() => useVolumeForService(vol, svc.key)}
-                      >
-                        {svc.key}
-                      </button>
-                    {/each}
-                  </div>
+                  {#if vol.display_only}
+                    <!-- v0.2.111: shown for information only. This volume
+                         holds re-obtainable model files, not orchestrator
+                         data, so it is never aliased to a service. -->
+                    <span class="hint">Display only — not reusable for a service</span>
+                  {:else}
+                    <div class="use-buttons">
+                      {#each SERVICES as svc}
+                        <button
+                          type="button"
+                          class="small"
+                          onclick={() => useVolumeForService(vol, svc.key)}
+                        >
+                          {svc.key}
+                        </button>
+                      {/each}
+                    </div>
+                  {/if}
                 </td>
               </tr>
             {/each}
