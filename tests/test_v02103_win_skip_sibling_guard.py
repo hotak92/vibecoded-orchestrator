@@ -145,7 +145,9 @@ SAME_TEST_PS1 = "this test's [ps1] param"
 #: tests/test_v02111_local_model_provision.py (symlink escape; dir_fd unlink) and
 #: tests/test_v02111_p8_models_guard.py (symlinked models dir). Windows has no dir_fd unlink and
 #: unprivileged symlinks are not creatable there.
-NON_CONVENTION_BASELINE = 206
+#: 206 -> 207 (v0.2.111 heavy-run): tests/test_heavy_run.py POSIX_ONLY (flock + exec slot
+#: inheritance); the Windows twin is vco_lib/heavy_run_win32.py, tested by its WINDOWS_ONLY marks.
+NON_CONVENTION_BASELINE = 207
 
 
 # -- which conditions skip on Windows --------------------------------------

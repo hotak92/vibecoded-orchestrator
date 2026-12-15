@@ -24,6 +24,7 @@ from typing import Any, Callable, Iterator
 
 import pytest
 
+from tests.common.child_env import child_env
 from tests.common.wrapper_staging import stage_scripts
 from vco_lib import heavy_run
 
@@ -469,18 +470,11 @@ _DRIVER = (
 )
 
 
-def _runner_env(state_dir: Path) -> dict[str, str]:
-    env = dict(os.environ)
-    env["VCT_STATE_DIR"] = str(state_dir)
-    env["PYTHONPATH"] = str(REPO) + os.pathsep + env.get("PYTHONPATH", "")
-    env["PYTHONUNBUFFERED"] = "1"
-    return env
-
-
 def _start_runner(state_dir: Path, *args: str) -> subprocess.Popen[str]:
     return subprocess.Popen(  # noqa: S603 - test driver
         [sys.executable, "-c", _DRIVER, *args],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_runner_env(state_dir),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env=child_env(VCT_STATE_DIR=str(state_dir), PYTHONUNBUFFERED="1"),
         start_new_session=True,
     )
 
