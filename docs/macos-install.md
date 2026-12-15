@@ -28,7 +28,7 @@ Or download `vibecoded-orchestrator-<version>-macos-arm64.zip` from the GitHub R
 
 2. **Bootstrap prepass** — `install.py --bootstrap --json` writes a system-detection envelope to `state/logs/bootstrap-prepass.json`. Read-only; no network, no prompts. Optional — a failure does not stop the install — but not silent: its error goes to `state/logs/bootstrap-prepass.stderr` and the shim prints the exit code and the end of that error. The envelope's `system.podman.machine_running` field is the cue for the next step.
 
-3. **Full install** — `install.py <forwarded args>` runs the canonical 10-step flow (Python check → system detection → optional companions → venv → dependencies → containers → Ollama models → Weaviate collections + KG seed → MCP server registration in `~/.claude.json` → Claude CLI check).
+3. **Full install** — `install.py <forwarded args>` runs the canonical 10-step flow (Python check → system detection → optional companions → venv → dependencies → containers → local models → Weaviate collections + KG seed → MCP server registration in `~/.claude.json` → Claude CLI check).
 
 On `install.py` exit 0 and unless `--no-auto-launch` was passed, the shim then runs `scripts/post-install-launcher.sh`, which probes for a launcher binary, offers download / build / skip, strips `com.apple.quarantine` from any downloaded binary, and detaches the GUI process. The shim keeps the Terminal window open if `install.py` exits non-zero so you can read the error.
 
@@ -191,7 +191,7 @@ If neither Podman nor Docker Desktop is installed, install one:
 
 ### "GPU passthrough doesn't work"
 
-Apple Silicon Macs cannot pass the Metal GPU through to containers. The orchestrator's compose files detect this and degrade to CPU-only — same as the Linux fallback when CDI is absent. Workloads that need GPU (Ollama embeddings, the optional code-embed service) will run on CPU at degraded speed. This is a platform limitation, not a VCT bug.
+Apple Silicon Macs cannot pass the Metal GPU through to containers. The orchestrator's compose files detect this and degrade to CPU-only — same as the Linux fallback when CDI is absent. Workloads that need GPU (local-model embeddings, the optional code-embed service) will run on CPU at degraded speed. This is a platform limitation, not a VCT bug.
 
 ### "The `vct-hub` LaunchAgent crashes in a loop"
 

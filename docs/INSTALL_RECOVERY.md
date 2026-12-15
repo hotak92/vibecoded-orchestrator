@@ -76,7 +76,7 @@ JSON record, which you should skip rather than abort on).
 
 **Step IDs you'll see:**
 - `1/10` … `10/10` — main install.py phases (Python → system → venv →
-  deps → services → Ollama → models → collections → seed → state-dir →
+  deps → services → local-model wait → models → collections → seed → state-dir →
   .env → claude-cli)
 - `2b/10`, `5b/10`, `7b/10`, `7c/10` — sub-steps (optional companions like
   lean-ctx, the root `.claude/` bundle install, collection bootstrap,
@@ -109,7 +109,7 @@ JSON record, which you should skip rather than abort on).
 
 When the launcher's conflict modal Strategy 3 (overwrite-preserve)
 runs against an already-installed project, the full install.py path
-takes 1-2 minutes (re-detects lean-ctx, redetects GPU, re-pulls Ollama
+takes 1-2 minutes (re-detects lean-ctx, redetects GPU, re-pulls local
 models). Most of that work is unnecessary on a hot system.
 
 **Lightweight mode skips:**
@@ -177,11 +177,11 @@ verifiers:
 | 1/10 | Python wheel probe + prerequisites | same interpreter version as the run that passed |
 | 3/10 | venv creation | the venv interpreter runs and reports a version (checked on every run) |
 | 4/10 | `pip install` + editable installs | dependency fingerprint unchanged (requirements files, both `pyproject.toml`, dev flag), `pip check` clean, `vco_lib` imports from the checkout (no site-packages copy) |
-| 7/10 | Ollama model pulls | `/api/tags` lists every planned model |
+| 7/10 | local-model pulls | `/v1/models` lists every planned model |
 
 Steps 2/10 (system detection — it starts the container runtime), 5/5b
 (services and bundle, reconciled against live state) and 6/10 (the
-Ollama wait, itself a probe) always run; the embedding profile replays
+the local-model wait, itself a probe) always run; the embedding profile replays
 the recorded choice. So a re-run after a step-5 failure goes straight
 to the work that failed. `--no-resume` turns every skip off.
 
@@ -214,7 +214,7 @@ the user loses:
 - **First-start onboarding** (one-shot setup that wires Claude Code to
   the right MCP servers + per-project memory)
 - **Project switcher** (menu bar selector with per-project accent colors)
-- **Services panel** (Weaviate / Ollama / code embeddings start/stop,
+- **Services panel** (Weaviate / local models / code embeddings start/stop,
   health, log streaming, port adoption)
 - **KG dashboard** (collection-level read/write ACL, Weaviate browser,
   graph visualisation, score-driven retrieval tier inspection)
@@ -422,7 +422,7 @@ have access to all of it**:
 
 - `hybrid_search` MCP for "tauri build webkit2gtk linux 2026" type
   questions (the bundled KG has hardware/Linux-distro hints)
-- your own reasoning for quick error analysis (Ollama runs as embedding infrastructure, not an MCP tool; Claude's built-in reasoning handles this directly)
+- your own reasoning for quick error analysis (the local model server runs as embedding infrastructure, not an MCP tool; Claude's built-in reasoning handles this directly)
 - `Read` tool with `offset`/`limit` for parsing the install log if it's large
 - `query_code_structure` MCP if you need to understand what file
   references the failing build artifact
