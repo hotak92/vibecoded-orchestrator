@@ -1,0 +1,58 @@
+{
+ "data": [
+  {
+   "id": "qwen-tiny",
+   "aliases": [],
+   "tags": [],
+   "object": "model",
+   "owned_by": "llamacpp",
+   "created": 1797360396,
+   "status": {
+    "value": "loaded",
+    "args": [
+     "/app/llama-server",
+     "--host",
+     "127.0.0.1",
+     "--log-colors",
+     "off",
+     "--port",
+     "37039",
+     "--no-webui",
+     "--alias",
+     "qwen-tiny",
+     "--ctx-size",
+     "2048",
+     "--log-verbosity",
+     "4",
+     "--model",
+     "/models/Qwen3.5-0.8B-Q4_K_M.gguf",
+     "--n-gpu-layers",
+     "99"
+    ],
+    "preset": "[qwen-tiny]\nlog-colors = off\nwebui = 0\nctx-size = 2048\nlog-verbosity = 4\nmodel = /models/Qwen3.5-0.8B-Q4_K_M.gguf\nn-gpu-layers = 99\n\n"
+   },
+   "architecture": {
+    "input_modalities": [
+     "text"
+    ],
+    "output_modalities": [
+     "text"
+    ]
+   },
+   "source": "preset",
+   "can_remove": false,
+   "context_length": 262144,
+   "meta": {
+    "vocab_type": 2,
+    "n_vocab": 248320,
+    "n_ctx": 2048,
+    "n_ctx_train": 262144,
+    "n_embd": 1024,
+    "n_params": 752393024,
+    "size": 521555200,
+    "ftype": "Q4_K - Medium"
+   }
+  }
+ ],
+ "object": "list"
+}

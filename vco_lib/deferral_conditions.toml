@@ -487,6 +487,20 @@ via `python -m vco_lib.gpu_verify`); a probe that could not tell emits \
 NOTHING. Re-detected every install run and every wrapper boot on a GPU \
 host."""
 
+[conditions.local_models_gpu_not_offloading]
+class = "action_required"
+owner = "vco_lib.doctor (probe local_models_gpu, vco_lib.doctor_infra; row built by vco_lib.gpu_verify.l2_deferral_entry)"
+clear_probe = "paired-resolution"
+emit_surfaces = ["ledger"]
+notes = "v0.2.111 (PN-4, plan §5 L2): the local model server lists its GPU, but a LOADED model is not using it — its /models child args carry no positive -ngl/--n-gpu-layers, or that child's own log lines (the router tags them [<port>]) say `offloaded 0/N layers to GPU` at its latest load. The model then runs on the CPU, usually because GPU memory was full when it loaded; the row names freeing GPU memory or a smaller local chat model, the log command and `vco doctor`. Emitted by `vco doctor` (full scope, so also the doctor phase of every install/update) — L2 runs nowhere else — and resolved by the next doctor pass whose L2 is OK. UNKNOWN emits nothing: nothing loaded, an unreadable /models answer or log, or no offload line at all (llama-server b13043 prints it only at log verbosity >= 4)."
+
+[conditions.local_models_native_unsupervised]
+class = "action_required"
+owner = "vct-hub (local_models_native.rs)"
+clear_probe = "paired-resolution"
+emit_surfaces = ["ledger"]
+notes = "v0.2.111 (PN-4 registry; PN-5 emitter): the hub-held native llama-server child exhausted its one-respawn budget in one hub session and is no longer supervised. The entry names the hub log and python install.py --update; a later verified healthy child resolves it. Registered here ahead of the supervisor so all three registry consumers keep one lifecycle contract."
+
 [conditions.ollama_not_ready_at_update]
 class = "auto_retryable"
 owner = "install.py"

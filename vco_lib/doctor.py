@@ -278,6 +278,11 @@ CID_CLAUDE_CODE_BELOW_MIN = "claude_code_below_min_version"
 #: a URL that cannot rerank. Probe, entry and cid live in :mod:`vco_lib.rl_legacy`.
 from vco_lib.rl_legacy import CID_ENV_PIN_STALE as CID_RL_ENV_PIN_STALE  # noqa: E402
 
+#: v0.2.111 PN-4: a loaded local model is not offloading its layers to the GPU
+#: (L2 of vco_lib.gpu_verify — it runs only here). Probe + entry live in
+#: :mod:`vco_lib.doctor_infra`; the row's one builder is in ``gpu_verify``.
+from vco_lib.gpu_verify import CID_LOCAL_MODELS_GPU_NOT_OFFLOADING  # noqa: E402
+
 #: condition_ids the DOCTOR owns END-TO-END: it detects them AND emits them.
 #: A cid another component owns (``launcher_binary_stale``) is REPORTED by the
 #: doctor but emitted by its owner — re-emitting it here would fork its
@@ -290,6 +295,7 @@ DOCTOR_OWNED_CIDS: tuple[str, ...] = (
     CID_COMPOSE_OVERRIDE_PAIR_DIVERGED, CID_PLAYWRIGHT_BROWSER_MISSING,
     CID_KG_PRIMARY_SHARED, CID_WEAVIATE_INDEX_MISSING, CID_WEAVIATE_REPLAY_EXPOSED,
     CID_WEAVIATE_UNCAPPED, CID_CLAUDE_CODE_BELOW_MIN, CID_RL_ENV_PIN_STALE,
+    CID_LOCAL_MODELS_GPU_NOT_OFFLOADING,
 )
 
 #: Doctor-owned cids the doctor also RESOLVES when its own probe reports OK.
@@ -303,6 +309,7 @@ DOCTOR_SELF_RESOLVING_CIDS: tuple[str, ...] = (
     CID_COMPOSE_OVERRIDE_PAIR_DIVERGED, CID_PLAYWRIGHT_BROWSER_MISSING,
     CID_KG_PRIMARY_SHARED, CID_WEAVIATE_INDEX_MISSING, CID_WEAVIATE_REPLAY_EXPOSED,
     CID_WEAVIATE_UNCAPPED, CID_CLAUDE_CODE_BELOW_MIN, CID_RL_ENV_PIN_STALE,
+    CID_LOCAL_MODELS_GPU_NOT_OFFLOADING,
 )
 
 #: Env override for the free-space floor, in GiB (float). Default
@@ -507,6 +514,10 @@ class DoctorResolvers:
     #: raft / memory-cap probes run from a described Weaviate, no service.
     weaviate_raft_scan: Optional[Callable[[Path], Any]] = None
     weaviate_mem_cap: Optional[Callable[[], Any]] = None
+    #: () -> ``(row, runtime, verdicts)`` or None (v0.2.111 PN-4): the local
+    #: model server's L0/L1/L2 GPU reading. Injected so the probe runs from
+    #: described verdicts — no container exec/inspect/logs, no GET /models.
+    local_models_gpu: Optional[Callable[[], Any]] = None
     #: () -> raw ``claude --version`` string or None (v0.2.110, lane HOOKEXEC).
     #: Injected so the minimum-version probe never shells out to a real CLI.
     claude_version: Optional[Callable[[], Optional[str]]] = None
@@ -560,6 +571,11 @@ class DoctorResolvers:
         from vco_lib import weaviate_raft_guard as _rg  # noqa: PLC0415
 
         return (self.weaviate_raft_scan or _rg.default_scan)(folder)
+
+    def resolve_local_models_gpu(self):
+        from vco_lib import doctor_infra  # noqa: PLC0415
+
+        return (self.local_models_gpu or doctor_infra.default_local_models_gpu)()
 
     def resolve_weaviate_mem_cap(self):
         from vco_lib import weaviate_raft_guard as _rg  # noqa: PLC0415
@@ -5117,6 +5133,19 @@ def probe_compose_override_pair(folder: Path, res: DoctorResolvers, ctx: dict) -
     return doctor_infra.probe_compose_override_pair(folder, res, ctx)
 
 
+def probe_local_models_gpu(folder: Path, res: DoctorResolvers, ctx: dict) -> list[Finding]:
+    """Shim — the probe lives in :mod:`vco_lib.doctor_infra` (v0.2.111 PN-4)."""
+    from vco_lib import doctor_infra  # noqa: PLC0415
+
+    return doctor_infra.probe_local_models_gpu(folder, res, ctx)
+
+
+def _local_models_gpu_entry(finding: Finding):
+    from vco_lib import doctor_infra  # noqa: PLC0415
+
+    return doctor_infra.local_models_gpu_entry(finding)
+
+
 def _compose_override_pair_entry(finding: Finding):
     from vco_lib import doctor_infra  # noqa: PLC0415
 
@@ -5273,6 +5302,12 @@ PROBES: dict = {
     # for the boot-promise reason (the pair changes only through an
     # install/update or a hand edit the next full run reads).
     "compose_override_pair": (probe_compose_override_pair, (SCOPE_FULL,)),
+    # v0.2.111 PN-4: full-only — container exec/inspect/logs plus one local
+    # GET /models (the L2 read). Owns and self-resolves only the L2 cid
+    # `local_models_gpu_not_offloading` (L2 runs nowhere else); the L0/L1
+    # cids are REPORTED-not-owned (vco_lib.gpu_verify emits and resolves them
+    # at install and session start). Full-only, so no boot promise is touched.
+    "local_models_gpu": (probe_local_models_gpu, (SCOPE_FULL,)),
     # v0.2.102 W6-Z4: full-only — a directory scan of the npx cache + two
     # small JSON reads + one marker stat. Doctor-owned, self-resolving
     # `playwright_browser_missing`; full-only for the same boot-promise reason
@@ -5948,6 +5983,7 @@ _ENTRY_BUILDERS: dict = {
     CID_WEAVIATE_UNCAPPED: _weaviate_entry,
     CID_CLAUDE_CODE_BELOW_MIN: _claude_code_version_entry,
     CID_RL_ENV_PIN_STALE: _rl_env_pin_entry,
+    CID_LOCAL_MODELS_GPU_NOT_OFFLOADING: _local_models_gpu_entry,
 }
 
 
