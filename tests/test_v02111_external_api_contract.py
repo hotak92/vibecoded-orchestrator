@@ -127,6 +127,31 @@ def test_wait_guard_unreadable_input_allows_loudly_and_exits_zero(tmp_path):
     assert proc.stderr.startswith("[wait-guard]"), proc.stderr
 
 
+class _FailingStdin:
+    """A stdin double whose read() fails the way a broken pipe/fd would."""
+
+    def read(self, *_args):
+        raise OSError("synthetic read failure")
+
+
+def test_wait_guard_stdin_read_oserror_allows_loudly_and_exits_zero(
+    tmp_path, monkeypatch, capsys
+):
+    """An OSError from stdin.read() is unreadable input too: allow, loudly, rc0."""
+    from vco_lib import wait_guard
+
+    for key, value in _child_env(tmp_path).items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(sys, "stdin", _FailingStdin())
+
+    rc = wait_guard.main(["pretooluse"])
+    out, err = capsys.readouterr()
+    assert rc == 0, err
+    assert out == "", "an unreadable payload must not emit a deny envelope"
+    assert err.startswith("[wait-guard] internal error (allowing):"), err
+    assert "synthetic read failure" in err
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # bash_security.py — the shipped / materialized scanner
 # ═══════════════════════════════════════════════════════════════════════
