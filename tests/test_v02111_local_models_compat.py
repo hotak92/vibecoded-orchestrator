@@ -213,11 +213,19 @@ def test_parse_service_flag_maps_the_old_token():
     ["candidates", "--service", "ollama"],
     ["use-vco-copy", "--service", "ollama"],
     ["move", "--service", "ollama", "--port", "11500"],
-    ["adopt", "--service", "ollama", "--url", "http://gpu.lan:11434"],
-    ["hand-to-vco", "--service", "ollama"],
 ])
 def test_service_endpoints_cli_accepts_the_old_token(argv):
     assert se._build_arg_parser().parse_args(argv).service == "local_models"
+
+
+@pytest.mark.parametrize("argv", [
+    ["adopt", "--service", "ollama", "--url", "http://gpu.lan:11434"],
+    ["hand-to-vco", "--service", "ollama"],
+])
+def test_service_endpoints_cli_refuses_the_old_token_for_removed_adoption_verbs(argv):
+    """The input alias survives, but foreign-Ollama adoption is superseded."""
+    with pytest.raises(SystemExit):
+        se._build_arg_parser().parse_args(argv)
 
 
 def test_service_endpoints_cli_still_refuses_an_unknown_token():
