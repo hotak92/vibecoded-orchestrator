@@ -54,6 +54,13 @@ store's blob of the SAME bytes, so nothing is re-embedded, and downloaded from
 Hugging Face only where no store holds it. A request for a model whose file is
 absent is answered ``500 … failed to load``.
 
+A native ``llama-server`` reads the SAME provisioned files through their host
+paths instead: call :func:`render_preset` with ``path_mapper`` bound to
+:func:`native_model_path` and the host model directory. The mapper is the only
+difference between the two renderings; every window, pooling and runtime flag
+is shared. The default mapper remains :func:`container_model_path`, so the
+committed container preset is unchanged.
+
 Stdlib only (install's bootstrap path may render it before the venv exists).
 """
 
@@ -62,7 +69,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import Iterable, Optional, Sequence
+from typing import Callable, Iterable, Optional, Sequence
 
 from vco_lib.local_model_server.registry import ModelSpec, load_registry
 
@@ -73,7 +80,9 @@ __all__ = [
     "PRESET_CONTAINER_PATH",
     "PRESET_FILE",
     "SLEEP_IDLE_DISABLED",
+    "ModelPathMapper",
     "container_model_path",
+    "native_model_path",
     "render_preset",
 ]
 
@@ -128,12 +137,28 @@ def container_model_path(spec: ModelSpec) -> str:
     return f"{MODELS_MOUNT}/{spec.file}"
 
 
+#: One model-to-path decision for :func:`render_preset`. The container and a
+#: native server share every setting except this path.
+ModelPathMapper = Callable[[ModelSpec], str]
+
+
+def native_model_path(spec: ModelSpec, models_dir: Path) -> str:
+    """Where a native router reads ``spec``'s provisioned GGUF on the host.
+
+    ``models_dir`` is the host directory returned by
+    :func:`vco_lib.local_model_server.provision_wire.local_models_dir` (or its
+    default). Provisioning places EVERY source kind there under ``spec.file``,
+    so a native preset needs no Ollama-store special case.
+    """
+    return str(Path(models_dir).expanduser() / spec.file)
+
+
 def _number(value: float) -> str:
     return str(int(value)) if float(value).is_integer() else repr(float(value))
 
 
-def _section(spec: ModelSpec) -> list[str]:
-    lines = [f"[{spec.served_as}]", f"model = {container_model_path(spec)}"]
+def _section(spec: ModelSpec, path_mapper: ModelPathMapper = container_model_path) -> list[str]:
+    lines = [f"[{spec.served_as}]", f"model = {path_mapper(spec)}"]
     if spec.is_embedding:
         lines += [
             "embeddings = true",
@@ -164,14 +189,23 @@ _HEADER = (
 )
 
 
-def render_preset(specs: Optional[Iterable[ModelSpec]] = None) -> str:
-    """The preset text for ``specs`` (the shipped registry by default)."""
+def render_preset(
+    specs: Optional[Iterable[ModelSpec]] = None,
+    *,
+    path_mapper: ModelPathMapper = container_model_path,
+) -> str:
+    """The preset text for ``specs`` (the shipped registry by default).
+
+    ``path_mapper`` is the ONLY container/native difference: the default keeps
+    the committed in-container rendering byte-identical; pass a partial or
+    lambda over :func:`native_model_path` for host model paths.
+    """
     rows = tuple(load_registry() if specs is None else specs)
     out = [_HEADER, "version = 1", "", "[*]",
            f"sleep-idle-seconds = {SLEEP_IDLE_DISABLED}", "fit = off", "webui = 0",
            "log-colors = off", ""]
     for spec in rows:
-        out += _section(spec)
+        out += _section(spec, path_mapper)
         out.append("")
     return "\n".join(out).rstrip("\n") + "\n"
 

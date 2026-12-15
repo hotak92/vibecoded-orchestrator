@@ -9,12 +9,15 @@ read-only; the liveness / presence / inventory readers speak the router's
 ``/v1/models``; the functional health evidence (probe body, classifier,
 progress snapshot, unload) is llama-server's; the AMD overlay falls back to
 Vulkan without ROCm; the disk guard sizes a first pull of the new repository.
+PN-2 also pins the native/container preset path mapper and the native launch
+descriptor's parity with the compose router command.
 
 No test contacts a real server, container runtime or Weaviate.
 """
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import re
 import sys
@@ -117,6 +120,81 @@ def test_every_model_is_read_from_models_whatever_its_sources():
         assert ps.container_model_path(spec) == f"/models/{spec.file}", spec.id
         assert sections[spec.served_as]["model"] == f"/models/{spec.file}", spec.id
     assert ps.OLLAMA_STORE_MOUNT not in ps.render_preset()
+
+
+# The container bytes before the native mapper existed. This is deliberately
+# independent of the generator: changing a flag or a model line cannot be made
+# green by regenerating the committed file.
+CONTAINER_PRESET_SHA256 = "de1dc9f9b21bb2768e8da077a61a78f87d9b4f2f2a43d4d0b5cd2516242289da"
+
+
+def test_the_container_rendering_is_byte_identical_to_the_pre_native_one():
+    text = ps.render_preset()
+    assert hashlib.sha256(text.encode("utf-8")).hexdigest() == CONTAINER_PRESET_SHA256
+    assert ps.PRESET_FILE.read_bytes() == text.encode("utf-8")
+
+
+def test_native_rendering_changes_only_model_lines_and_preserves_spaces(tmp_path):
+    models_dir = tmp_path / "models with spaces"
+    specs = registry.load_registry()
+    native = ps.render_preset(
+        specs,
+        path_mapper=lambda spec: ps.native_model_path(spec, models_dir),
+    )
+    container_lines = ps.render_preset(specs).splitlines()
+    native_lines = native.splitlines()
+    assert len(native_lines) == len(container_lines)
+
+    changed: list[int] = []
+    for number, (container, host) in enumerate(zip(container_lines, native_lines, strict=True)):
+        if container == host:
+            continue
+        assert container.startswith("model = ") and host.startswith("model = "), (number, container, host)
+        spec = specs[len(changed)]
+        assert host == f"model = {models_dir / spec.file}"
+        assert container == f"model = {ps.MODELS_MOUNT}/{spec.file}"
+        changed.append(number)
+    assert len(changed) == len(specs), "every registry row moved to its provisioned host file"
+    assert str(models_dir) in native and " " in str(models_dir)
+
+
+def test_native_launch_descriptor_equals_the_compose_command(tmp_path):
+    from vco_lib.local_model_server import launch
+
+    models_dir = tmp_path / "models with spaces"
+    executable = tmp_path / "runtime with spaces" / "llama-server"
+    descriptor = launch.native_launch_descriptor(
+        executable,
+        models_dir,
+        env={"VCO_TEST_NATIVE": "value with spaces"},
+    )
+
+    expected = list(_service("docker-compose.yml")["command"])
+    expected[expected.index("--models-preset") + 1] = str(models_dir / launch.NATIVE_PRESET_FILENAME)
+    assert list(descriptor.argv) == expected
+    assert descriptor.exe == str(executable)
+    assert descriptor.cwd == str(executable.parent)
+    assert descriptor.port == ps.CONTAINER_PORT
+    assert descriptor.env == {"VCO_TEST_NATIVE": "value with spaces"}
+
+
+def test_native_launch_descriptor_writes_the_supervisor_json(tmp_path):
+    from vco_lib.local_model_server import launch
+
+    models_dir = tmp_path / "state with spaces" / "local-models"
+    descriptor = launch.native_launch_descriptor(
+        tmp_path / "runtime with spaces" / "llama-server",
+        models_dir,
+    )
+
+    path = launch.write_native_launch(descriptor, models_dir)
+
+    assert path == models_dir / launch.LAUNCH_FILENAME
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert set(payload) == {"exe", "argv", "env", "cwd", "port"}
+    assert payload == descriptor.to_dict()
+    assert payload["argv"][1] == str(models_dir / launch.NATIVE_PRESET_FILENAME)
+    assert payload["env"] == {} and payload["port"] == ps.CONTAINER_PORT
 
 
 def test_an_unknown_source_or_sampling_key_is_a_broken_install():
