@@ -61,6 +61,7 @@ __all__ = [
     "DEFAULT_SCHEME",
     "DEFAULT_WEAVIATE_GRPC_PORT",
     "MODES",
+    "BACKENDS",
     "RETIRED_APP_STATE_KEYS",
     "RETIRED_ENV_INPUTS",
     "RETIRED_MACHINE_ENV",
@@ -135,6 +136,8 @@ DEFAULT_HOST = "localhost"
 
 #: ``service_endpoints.mode``. MUST MATCH the migration's CHECK.
 MODES: tuple[str, ...] = ("vco_managed", "adopted_container", "adopted_external")
+#: ``service_endpoints.backend``. Native is valid only for managed local_models.
+BACKENDS: tuple[str, ...] = ("container", "native")
 #: Fixed ``source`` values; ``migrated:<store>`` is the one open form.
 SOURCES: tuple[str, ...] = ("install_probe", "user_gui", "user_cli", "live_reconcile")
 _MIGRATED_PREFIX = "migrated:"
@@ -204,11 +207,14 @@ class EndpointRow:
     confirmed_by_user: bool = False
     verified_at: Optional[int] = None
     updated_at: Optional[int] = None
+    # Last so every pre-PN-1 positional constructor keeps its meaning.
+    backend: str = "container"
 
     def to_json(self) -> dict[str, Any]:
         return {
             "service": self.service,
             "mode": self.mode,
+            "backend": self.backend,
             "scheme": self.scheme,
             "host": self.host,
             "port": self.port,
@@ -302,13 +308,17 @@ def _valid_port(value: Any) -> bool:
 
 def validate_row(row: EndpointRow) -> None:
     """Raise :class:`InvalidEndpointRow` unless *row* satisfies every CHECK of
-    migration 047, plus the writer's shape rules (a well-formed host, a
-    known ``source``, a well-formed data mount)."""
+    migrations 047 and 055, plus the writer's shape rules (a well-formed host,
+    a known ``source``, a well-formed data mount)."""
     problems: list[str] = []
     if row.service not in SERVICES:
         problems.append(f"service {row.service!r} not in {SERVICES}")
     if row.mode not in MODES:
         problems.append(f"mode {row.mode!r} not in {MODES}")
+    if row.backend not in BACKENDS:
+        problems.append(f"backend {row.backend!r} not in {BACKENDS}")
+    elif row.backend == "native" and not (row.service == "local_models" and row.mode == "vco_managed"):
+        problems.append("native backend is valid only for vco_managed local_models")
     if row.scheme not in _SCHEMES:
         problems.append(f"scheme {row.scheme!r} not http/https")
     if not isinstance(row.host, str) or not _valid_host(row.host):
@@ -346,7 +356,7 @@ def validate_row(row: EndpointRow) -> None:
 # ─── reading ────────────────────────────────────────────────────────────
 
 _COLUMNS = (
-    "service", "mode", "scheme", "host", "port", "grpc_port", "container_name",
+    "service", "mode", "backend", "scheme", "host", "port", "grpc_port", "container_name",
     "compose_project", "data_mount_json", "enabled", "autostart", "source",
     "confirmed_by_user", "verified_at", "updated_at",
 )
@@ -416,7 +426,7 @@ def _row_from_tuple(values: Sequence[Any]) -> EndpointRow:
     if d["data_mount_json"]:
         mount = json.loads(d["data_mount_json"])
     return EndpointRow(
-        service=d["service"], mode=d["mode"], scheme=d["scheme"], host=d["host"],
+        service=d["service"], mode=d["mode"], backend=d["backend"], scheme=d["scheme"], host=d["host"],
         port=int(d["port"]),
         grpc_port=int(d["grpc_port"]) if d["grpc_port"] is not None else None,
         container_name=d["container_name"], compose_project=d["compose_project"],
@@ -573,28 +583,37 @@ def awaits_choice(service: str, row: Optional[EndpointRow]) -> bool:
 def plan(rows: Mapping[str, EndpointRow]) -> dict[str, Any]:
     """What lifecycle code acts on, per service, derived from *rows*.
 
-    ``managed_services``: compose service names VCO may bring up — rows in
-    ``vco_managed`` mode that are ``enabled``, plus services with NO row
-    (the pre-reconcile default is VCO's own stack). ``adopted_containers``:
-    the names of adopted Weaviate rows with ``autostart`` — started by name,
-    never recreated. A legacy adopted local_models row is excluded from that
-    start list; its recorded container name remains descriptive only.
-    ``adopted_external`` rows appear in neither."""
+    ``managed_services``: container-backed compose service names VCO may bring
+    up — rows in ``vco_managed`` mode that are ``enabled``, plus services with
+    NO row (the pre-reconcile default is VCO's own container stack).
+    ``native_services``: native local_models rows, which have no effective
+    container even if historical ``container_name`` data remains stored.
+    ``adopted_containers``: the names of adopted Weaviate rows with
+    ``autostart`` — started by name, never recreated. A legacy adopted
+    local_models row is excluded from that start list; its recorded container
+    name remains descriptive only. ``adopted_external`` rows appear in neither.
+    """
     from vco_lib.containers import CANONICAL_CONTAINERS  # noqa: PLC0415
 
     managed: list[str] = []
+    native: list[str] = []
     adopted: list[str] = []
     per_service: dict[str, dict[str, Any]] = {}
     for service in SERVICES:
         row = rows.get(service)
         mode = row.mode if row is not None else "vco_managed"
+        backend = row.backend if row is not None else "container"
         enabled = row.enabled if row is not None else True
         autostart = row.autostart if row is not None else True
-        if mode == "vco_managed":
+        is_native = backend == "native"
+        if is_native:
+            native.append(service)
+            container = None
+        elif mode == "vco_managed":
             container = (row.container_name if row is not None else None) or CANONICAL_CONTAINERS[service]
         else:
             container = row.container_name if row is not None else None
-        if mode == "vco_managed" and enabled:
+        if mode == "vco_managed" and enabled and not is_native:
             managed.append(service)
         if service != "local_models" and mode == "adopted_container" and autostart and container:
             # A legacy adopted local_models row is a foreign Ollama: update
@@ -603,6 +622,7 @@ def plan(rows: Mapping[str, EndpointRow]) -> dict[str, Any]:
         entry: dict[str, Any] = {
             "present": row is not None,
             "mode": mode,
+            "backend": backend,
             "container": container or "",
             "url": render_url(service, row),
             "port": render_port(service, row),
@@ -612,13 +632,19 @@ def plan(rows: Mapping[str, EndpointRow]) -> dict[str, Any]:
         if service == "weaviate":
             entry["grpc_port"] = render_grpc_port(row)
         per_service[service] = entry
-    return {"managed_services": managed, "adopted_containers": adopted, "services": per_service}
+    return {
+        "managed_services": managed,
+        "native_services": native,
+        "adopted_containers": adopted,
+        "services": per_service,
+    }
 
 
 def plan_shell_lines(p: Mapping[str, Any]) -> list[str]:
     """:func:`plan` as POSIX shell assignments (every value ``shlex``-quoted)."""
     lines = [
         f"VCO_MANAGED_SERVICES={shlex.quote(' '.join(p['managed_services']))}",
+        f"VCO_NATIVE_SERVICES={shlex.quote(' '.join(p['native_services']))}",
         f"VCO_ADOPTED_CONTAINERS={shlex.quote(' '.join(p['adopted_containers']))}",
     ]
     for service, entry in p["services"].items():
@@ -628,7 +654,7 @@ def plan_shell_lines(p: Mapping[str, Any]) -> list[str]:
         old_names = [old for old, new in SERVICE_INPUT_ALIASES.items() if new == service]
         for name in (service, *old_names):
             prefix = f"VCO_{name.upper()}_"
-            for key in ("present", "mode", "container", "url", "port", "grpc_port", "enabled", "autostart"):
+            for key in ("present", "mode", "backend", "container", "url", "port", "grpc_port", "enabled", "autostart"):
                 if key not in entry:
                     continue
                 value = entry[key]
@@ -645,7 +671,7 @@ def plan_shell_lines(p: Mapping[str, Any]) -> list[str]:
 #: ``verified_at`` / ``source`` / ``confirmed_by_user`` / ``compose_project`` /
 #: ``autostart`` is recorded but triggers no follow-up chain.
 _PROPAGATING_FIELDS: tuple[str, ...] = (
-    "mode", "scheme", "host", "port", "grpc_port", "container_name", "data_mount", "enabled",
+    "mode", "backend", "scheme", "host", "port", "grpc_port", "container_name", "data_mount", "enabled",
 )
 
 
@@ -758,7 +784,7 @@ def write_rows(rows: Iterable[EndpointRow], *, db_path: Optional[Path] = None,
                 "ON CONFLICT(service) DO UPDATE SET "
                 + ", ".join(f"{c} = excluded.{c}" for c in _COLUMNS if c != "service"),
                 (
-                    row.service, row.mode, row.scheme, row.host, row.port, row.grpc_port,
+                    row.service, row.mode, row.backend, row.scheme, row.host, row.port, row.grpc_port,
                     row.container_name, row.compose_project, mount, int(row.enabled),
                     int(row.autostart), row.source, int(row.confirmed_by_user),
                     row.verified_at, stamp,

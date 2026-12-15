@@ -341,11 +341,11 @@ def test_h_install_pins_reach_settings_defaults_and_registration(tmp_path, monke
     assert "service_registry_unavailable" in added
     defaults = install._build_vco_settings_defaults(
         {"text_model": "qwen3-embedding:0.6b", "active_embedding": "qwen3", "code_backend": "ollama"})
-    assert defaults["env"]["LOCAL_MODELS_URL"] == "http://localhost:11434"
+    assert defaults["env"]["LOCAL_MODELS_URL"] == "http://localhost:11435"
     assert "OLLAMA_URL" not in defaults["env"]
-    assert install._service_endpoint_urls()["ollama_port"] == 11434
+    assert install._service_endpoint_urls()["ollama_port"] == 11435
     import os
-    assert os.environ["LOCAL_MODELS_PORT"] == "11434"  # the run's own clients follow the pins
+    assert os.environ["LOCAL_MODELS_PORT"] == "11435"  # the run's own clients follow the pins
 
 
 def test_i_compatibility_gate():
@@ -848,13 +848,14 @@ def test_move_of_native_local_models_never_calls_the_container_recreator(tmp_pat
         "local_models", "vco_managed", 11435, "install_probe", backend="native",
     )
     db = _seed(tmp_path, [native])
+    before = se.load_rows(db)["local_models"]
     migrate = _FakeMigrate("migrated")
     rc, lines = _move(
         tmp_path, db, FakeMachine(), Recorder(), "local_models", port=11500, migrate=migrate,
     )
     assert rc == 1 and "native" in lines[-1]
     assert migrate.calls == []
-    assert se.load_rows(db)["local_models"] == native
+    assert se.load_rows(db)["local_models"] == before
 
 
 def _code_embed_db(tmp_path):

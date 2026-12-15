@@ -92,14 +92,6 @@
       }
     },
     {
-      "input": " ollama =adopt:url:http://gpu.lan:11434",
-      "expect": {
-        "service": "local_models",
-        "kind": "adopt_url",
-        "value": "http://gpu.lan:11434"
-      }
-    },
-    {
       "input": "code_embed=vco:21440",
       "expect": {
         "service": "code_embed",
@@ -180,6 +172,10 @@
     {
       "input": "weaviate=vco:0",
       "why": "port 0 is out of range"
+    },
+    {
+      "input": " ollama =adopt:url:http://gpu.lan:11434",
+      "why": "the service alias does not reopen foreign-Ollama adoption"
     },
     {
       "input": "local_models=adopt:container:aihive-ollama",

@@ -414,7 +414,7 @@ def test_cli_plan_shell_separates_native_services(db: Path, capsys) -> None:
     )], db_path=db)
     assert se._main(["plan", "--shell", "--db-path", str(db)]) == 0
     lines = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
-    assert lines["VCO_MANAGED_SERVICES"] == "weaviate code_embed"
+    assert lines["VCO_MANAGED_SERVICES"] == "'weaviate code_embed'"
     assert lines["VCO_NATIVE_SERVICES"] == "local_models"
     assert lines["VCO_LOCAL_MODELS_BACKEND"] == "native"
     assert lines["VCO_LOCAL_MODELS_CONTAINER"] == "''"

@@ -45,7 +45,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::db::service_endpoints::{self as rows, EndpointMode, RowReadError, ServiceEndpointRow};
+use crate::db::service_endpoints::{
+    self as rows, EndpointBackend, EndpointMode, RowReadError, ServiceEndpointRow,
+};
 use crate::db::Db;
 
 /// RETIRED INPUT (read by no resolver since v0.2.97): the pre-v0.2.97
@@ -456,10 +458,12 @@ pub fn mode_of(row: Option<&ServiceEndpointRow>) -> EndpointMode {
 }
 
 /// May VCO's compose bring `service` up, recreate it, or heal it? Only a
-/// `vco_managed` row that is `enabled` (or no row at all). An adopted
-/// service is NEVER named in a compose invocation (plan invariant I1).
+/// container-backed `vco_managed` row that is `enabled` (or no row at all).
+/// An adopted or native service is NEVER named in a compose invocation.
 pub fn is_compose_managed(row: Option<&ServiceEndpointRow>) -> bool {
-    row.map_or(true, |r| r.mode == EndpointMode::VcoManaged && r.enabled)
+    row.map_or(true, |r| {
+        r.mode == EndpointMode::VcoManaged && r.enabled && r.backend == EndpointBackend::Container
+    })
 }
 
 /// What a ZOMBIE container of a service gets (podman says `running`, its
@@ -499,7 +503,9 @@ pub fn zombie_action(row: Option<&ServiceEndpointRow>) -> ZombieAction {
         return ZombieAction::Start;
     };
     match r.mode {
-        EndpointMode::VcoManaged if r.enabled => ZombieAction::Recreate,
+        EndpointMode::VcoManaged if r.enabled && r.backend == EndpointBackend::Container => {
+            ZombieAction::Recreate
+        }
         EndpointMode::AdoptedContainer
             if r.autostart && r.container_name.as_deref().is_some_and(|n| !n.is_empty()) =>
         {
@@ -538,11 +544,13 @@ pub fn adopted_autostart_container(row: Option<&ServiceEndpointRow>) -> Option<&
         .filter(|n| !n.is_empty())
 }
 
-/// The container a start/stop/restart acts on: VCO's own (`vco_managed`:
-/// the row's name, else the canonical one), the adopted container's pinned
-/// name, or `None` for an `adopted_external` URL (VCO has no lifecycle over
-/// it).
+/// The container a start/stop/restart acts on: VCO's own container-backed
+/// service (the row's name, else the canonical one), the adopted container's
+/// pinned name, or `None` for a native or `adopted_external` endpoint.
 pub fn lifecycle_container(service: CoreService, row: Option<&ServiceEndpointRow>) -> Option<String> {
+    if row.is_some_and(|r| r.backend == EndpointBackend::Native) {
+        return None;
+    }
     match mode_of(row) {
         EndpointMode::VcoManaged => Some(
             row.and_then(|r| r.container_name.clone())
@@ -572,6 +580,17 @@ pub fn awaits_choice(service: CoreService, row: Option<&ServiceEndpointRow>) -> 
         None => true,
         Some(r) => service == CoreService::Weaviate && r.mode == EndpointMode::VcoManaged && !r.enabled,
     }
+}
+
+/// The native services, in `CoreService::ALL` order. Native is valid only for
+/// managed local_models; it is deliberately absent from compose management.
+pub fn native_services(rows: &[(CoreService, Option<ServiceEndpointRow>)]) -> Vec<&'static str> {
+    rows.iter()
+        .filter(|(_, row)| {
+            row.as_ref().is_some_and(|r| r.backend == EndpointBackend::Native)
+        })
+        .map(|(svc, _)| svc.name())
+        .collect()
 }
 
 /// The compose service names VCO may bring up, in `CoreService::ALL`

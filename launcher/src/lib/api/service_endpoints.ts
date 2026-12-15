@@ -23,11 +23,14 @@ import { invoke } from '$lib/tauri';
 
 export type CoreServiceName = 'weaviate' | 'local_models' | 'code_embed';
 export type EndpointMode = 'vco_managed' | 'adopted_container' | 'adopted_external';
+export type EndpointBackend = 'container' | 'native';
 
 /** A `service_endpoints` row as the launcher serializes it. */
 export interface ServiceEndpointRow {
   service: string;
   mode: EndpointMode;
+  /** Optional only when reading a snapshot from a pre-PN-1 backend. */
+  backend?: EndpointBackend;
   scheme: string;
   host: string;
   port: number;
