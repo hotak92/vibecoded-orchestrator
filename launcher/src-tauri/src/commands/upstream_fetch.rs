@@ -1999,7 +1999,7 @@ mod tests {
                 )
             });
         let _ = fut.await;
-        let want = format!("git fetch ({}:{call_line})", file!());
+        let want = format!("git fetch ({}:{})", file!(), call_line - 1);
         let logs = capture.messages();
         assert!(
             logs.iter()

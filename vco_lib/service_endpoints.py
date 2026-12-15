@@ -581,8 +581,9 @@ def managed_container(service: str, row: Optional[EndpointRow]) -> str:
     ``vco_local_models`` does not exist yet."""
     from vco_lib.containers import CANONICAL_CONTAINERS  # noqa: PLC0415
 
-    if row is not None and row.mode == "vco_managed" and row.container_name:
-        return row.container_name
+    name = getattr(row, "container_name", None) if row is not None else None
+    if row is not None and row.mode == "vco_managed" and name:
+        return name
     return CANONICAL_CONTAINERS[service]
 
 

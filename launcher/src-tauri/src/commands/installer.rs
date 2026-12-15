@@ -15272,22 +15272,25 @@ MemAvailable:   23456789 kB
         #[test]
         fn v0278_f3_finalize_tail_stays_wired_on_success_paths() {
             let src = include_str!("installer.rs");
+            // Formatting-independent: rustfmt re-wraps the calls; the
+            // comparison ignores every run of whitespace in the source.
+            // Formatting-independent: rustfmt re-wraps the calls; the
+            // comparison ignores every run of whitespace in the source.
+            let flat: String = src.split_whitespace().collect::<Vec<_>>().join(" ");
             let resume = concat!(
                 "continue_update_under",
-                "_claim(app, &window, UpdateKind::Resume"
+                "_claim( app, &window, UpdateKind::Resume"
             );
             let pull = concat!(
                 "continue_update_under",
-                "_claim(app, &window, UpdateKind::PullFf"
+                "_claim( app, &window, UpdateKind::PullFf"
             );
             assert!(
-                src.matches(resume).count() >= 3,
-                "the conflict resolvers (staged leg, checkout leg, autostash-pop) must \
-                 continue through the pipeline's Resume; found {}",
-                src.matches(resume).count()
+                flat.matches(resume).count() >= 3,
+                "the conflict resolvers (staged leg, checkout leg, autostash-pop) must continue through the pipeline's Resume"
             );
             assert!(
-                src.matches(pull).count() >= 1,
+                flat.matches(pull).count() >= 1,
                 "resolve_untracked_collision_and_retry must re-run the update (PullFf)"
             );
         }

@@ -103,7 +103,9 @@ def _count_signal_emits_python(body: str) -> int:
 
 def _count_signal_emits_rust(body: str) -> int:
     """Count Rust `out.signals.push(` calls — each one emits a detection signal."""
-    return len(re.findall(r"\bout\.signals\.push\(", body))
+    # rustfmt may split the receiver from the method name
+    # (``out.signals\n    .push(...)``); count the EMIT, not its line breaks.
+    return len(re.findall(r"\bout\s*\.\s*signals\s*\.\s*push\(", body))
 
 
 # ---------------------------------------------------------------------------

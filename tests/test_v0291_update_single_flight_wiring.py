@@ -535,8 +535,12 @@ class OrchestratorCloneClaimWiring(unittest.TestCase):
         # v0.2.100 WP-03b: the hand-over target is the one pipeline, via
         # `continue_update_under_claim` → `run_update_claimed` (pinned in
         # `test_the_resume_chain_hands_the_claim_down_instead_of_retaking_it`).
-        self.assertIn("continue_update_under_claim(", text)
-        self.assertIn("flight)", text)
+        # rustfmt splits the argument list: the claim is handed over as the
+        # `flight` argument (own line, trailing comma), so the pin reads it
+        # with every run of whitespace collapsed, not as a literal `flight)`.
+        flat = " ".join(text.split())
+        self.assertIn("continue_update_under_claim(", flat)
+        self.assertIn(" flight, )", flat)
         self.assertNotIn(
             ENTRY,
             text,

@@ -135,7 +135,7 @@ def test_a_stale_ollama_url_is_kept_and_the_new_key_wins(tmp_path: Path) -> None
 
 def _row(mode="vco_managed", host="localhost", port=11435, mount=None):
     return SimpleNamespace(mode=mode, host=host, port=port, scheme="http",
-                           data_mount=mount, grpc_port=None)
+                           data_mount=mount, grpc_port=None, container_name=None)
 
 
 def _env(infra: Path) -> str:

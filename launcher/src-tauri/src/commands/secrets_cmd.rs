@@ -3356,11 +3356,13 @@ mod tests {
         let open = src[at..].find(" {\n").expect("command body must open") + at + 3;
         let close = src[open..].find("\n}\n").expect("command body must close") + open;
         let body = src[open..close].trim();
+        // Formatting-independent: rustfmt re-wraps the call; the pin is about
+        // the command being a shim, not about its line breaks.
+        let flat: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(
-            body, "list_user_secret_keys_impl(db.inner(), &project_id)",
-            "list_user_secret_keys_v2 grew a body of its own — the behaviour \
-             tests in this module drive list_user_secret_keys_impl and would \
-             no longer cover what the panel calls"
+            flat,
+            "get_secret_status_impl( db.inner(), &project_id, &module_id, &scope, &key, requester_project_id.as_deref(), )",
+            "get_secret_status_v2 grew a body of its own — the behaviour tests in this module drive get_secret_status_impl"
         );
     }
 
@@ -4002,7 +4004,10 @@ mod tests {
         let body = src[open..close].trim();
         assert_eq!(
             body,
-            "get_secret_status_impl(db.inner(), &project_id, &module_id, &scope, &key, requester_project_id.as_deref())",
+            concat!(
+                "get_secret_status_impl(\n        db.inner(),\n        &project_id,\n",
+                "        &module_id,\n        &scope,\n        &key,\n        requester_project_id.as_deref(),\n    )"
+            ),
             "get_secret_status_v2 grew a body of its own — the behaviour \
              tests in this module drive get_secret_status_impl and would no \
              longer cover what the Secret-refs tab calls"
