@@ -741,8 +741,11 @@ PATH_BEARING_DB_COLUMNS: tuple[ColumnPolicy, ...] = (
         "container_name",
         "compose_project",
         "source",
+        "backend",
         note="Machine-global: where a core service is reached and which "
-        "container serves it. No project scope.",
+        "container serves it (``backend`` is the enum container|native — "
+        "a native endpoint is a hub-supervised process, no container). "
+        "No project scope.",
     ),
     ColumnPolicy(
         "service_endpoints",

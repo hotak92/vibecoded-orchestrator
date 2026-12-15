@@ -227,6 +227,11 @@ export function describeDataMount(m: DataMount | null): string {
 
 export type BadgeTone = 'managed' | 'adopted' | 'external' | 'pending';
 
+/** A native endpoint: a process the hub supervises, with no container lifecycle. */
+export function isNative(row: ServiceEndpointRow | null | undefined): boolean {
+  return row?.backend === 'native';
+}
+
 /** The mode badge on a Services row. */
 export function modeBadge(s: ServiceRuntimeState): { label: string; tone: BadgeTone; title: string } {
   const row = s.endpoint;
@@ -246,6 +251,15 @@ export function modeBadge(s: ServiceRuntimeState): { label: string; tone: BadgeT
           label: 'Waiting for your choice',
           tone: 'pending',
           title: 'VCO found an instance it did not start and waits for you to choose: use it, or run VCO’s own copy.',
+        };
+      }
+      if (isNative(row)) {
+        return {
+          label: row.enabled ? 'VCO-managed (native)' : 'VCO-managed (native, disabled)',
+          tone: 'managed',
+          title:
+            'VCO runs this as a native process supervised by the hub — not a container, so there is ' +
+            'no container to start, stop or restart here.',
         };
       }
       return {
@@ -273,11 +287,13 @@ export function modeBadge(s: ServiceRuntimeState): { label: string; tone: BadgeT
  * created it, so an update recreates it (pinned image, memory limit).
  * `foreign`: VCO did not create it — it is started and stopped by name, never
  * recreated; Weaviate's memory limit is applied to it in place. `null` for an
- * endpoint used by URL and for a service with no row yet.
+ * endpoint used by URL, a native endpoint (no container) and a service with
+ * no row yet.
  */
 export type ContainerOwnership = 'managed' | 'foreign';
 
 export function containerOwnership(s: ServiceRuntimeState): ContainerOwnership | null {
+  if (isNative(s.endpoint)) return null;
   switch (s.endpoint?.mode) {
     case 'vco_managed':
       return 'managed';
@@ -364,9 +380,12 @@ export type ServiceActionId = 'start' | 'stop' | 'restart' | 'recover' | 'change
  * opt-in ownership transfer is "Let VCO manage it" (owner ruling Q2), shown
  * exactly where the snapshot says `hand_to_vco_offered` for Weaviate. A legacy
  * adopted local-models row has no action here: update converts the row and a
- * foreign Ollama is left alone.
+ * foreign Ollama is left alone. A native row has none either: the hub
+ * supervises its process and there is no container to start, stop, restart
+ * or recover.
  */
 export function serviceActions(s: ServiceRuntimeState): ServiceActionId[] {
+  if (isNative(s.endpoint)) return [];
   const out: ServiceActionId[] = [];
   const mode: EndpointMode = s.endpoint?.mode ?? s.mode ?? 'vco_managed';
   const adoptable = s.name === 'weaviate';

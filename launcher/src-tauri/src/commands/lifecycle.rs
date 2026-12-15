@@ -6,7 +6,7 @@ use crate::db::Db;
 use crate::services::runtime::{
     detect_runtime, detect_runtime_detailed, require_runtime, RuntimeDetection, RuntimeInfo,
 };
-use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
+use vct_launcher_core::db::service_endpoints::{EndpointBackend, EndpointMode, ServiceEndpointRow};
 use vct_launcher_core::process::CommandExt as _;
 use vct_launcher_core::services::container_ownership::{
     guarded_up, installer_compose_project, ownership, read_identity, stop_by_name, ContainerRunner,
@@ -556,6 +556,17 @@ pub(crate) fn lifecycle_route(service: CoreService, row: Option<&ServiceEndpoint
                 service.name()
             ),
         },
+        Some(EndpointMode::VcoManaged)
+            if row.is_some_and(|r| r.enabled && r.backend == EndpointBackend::Native) =>
+        {
+            LifecycleRoute::NoLifecycle {
+                reason: format!(
+                    "{} runs as a native process supervised by the hub, not a container; \
+                     there is no container to start, stop or restart",
+                    service.name()
+                ),
+            }
+        }
         Some(EndpointMode::VcoManaged) => LifecycleRoute::NoLifecycle {
             reason: format!("{} is disabled on this machine", service.name()),
         },
@@ -1702,6 +1713,35 @@ mod services_lifecycle_tests {
             lifecycle_route(CoreService::CodeEmbed, Some(&disabled)),
             LifecycleRoute::NoLifecycle { .. }
         ));
+    }
+
+    /// PN-1 L1: an enabled native local_models row is a hub-supervised
+    /// process, not a container — never described as disabled, never routed
+    /// to compose or a container (not even its stale historical name).
+    #[test]
+    fn an_enabled_native_row_has_no_container_lifecycle_and_says_why() {
+        let mut native = row("local_models", EndpointMode::VcoManaged, 11435);
+        native.backend = EndpointBackend::Native;
+        native.container_name = Some("vco_ollama".into());
+        for route in [
+            lifecycle_route(CoreService::LocalModels, Some(&native)),
+            zombie_route(CoreService::LocalModels, Some(&native)),
+        ] {
+            let LifecycleRoute::NoLifecycle { reason } = route else {
+                panic!("a native row must have no container lifecycle: {route:?}");
+            };
+            assert!(reason.contains("native process supervised by the hub"), "{reason}");
+            assert!(reason.contains("not a container"), "{reason}");
+            assert!(!reason.contains("disabled"), "{reason}");
+        }
+        // A disabled native row is still reported as disabled.
+        native.enabled = false;
+        let LifecycleRoute::NoLifecycle { reason } =
+            lifecycle_route(CoreService::LocalModels, Some(&native))
+        else {
+            panic!("a disabled native row has no lifecycle");
+        };
+        assert!(reason.contains("disabled"), "{reason}");
     }
 
     /// R7a F3: zombie recovery re-creates ONLY a VCO-managed row. A service

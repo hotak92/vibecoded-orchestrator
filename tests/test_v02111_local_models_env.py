@@ -189,6 +189,47 @@ def test_a_pre_v0111_block_is_rewritten_under_the_new_names(tmp_path: Path) -> N
     assert "LOCAL_MODELS_PORT=11437" in _env(tmp_path)
 
 
+# ── PN-1 H2: a row with no ``backend`` attribute is container-backed ────
+
+
+def test_a_duck_typed_row_without_backend_reads_as_container() -> None:
+    """The ``Mapping[str, Any]`` row contract is duck-typed: a row that has no
+    ``backend`` attribute states exactly what a container-backed row does."""
+    bind = {"kind": "bind", "source": "/srv/models"}
+    duck = {"local_models": _row(port=11437, mount=bind),
+            "weaviate": _row(mode="adopted_container", port=8090)}
+    explicit = {s: SimpleNamespace(**vars(r), backend="container") for s, r in duck.items()}
+    values, notes = compose_env.service_key_values(duck, runtime="podman")
+    assert (values, notes) == compose_env.service_key_values(explicit, runtime="podman")
+    assert values["LOCAL_MODELS_PORT"] == "11437"
+    assert values["VCT_OLLAMA_DATA_SOURCE"] == "/srv/models"
+    assert compose_env.CODE_EMBED_LOCAL_MODELS_URL_KEY not in values
+    # The carried data knobs: a mount-less container-backed row keeps them.
+    assert compose_env._carried_keys(duck, values) == compose_env._carried_keys(explicit, values)
+    assert "VCT_WEAVIATE_DATA_SOURCE" in compose_env._carried_keys(duck, values)
+
+
+def test_write_service_keys_accepts_a_row_without_backend(tmp_path: Path) -> None:
+    begin, end = compose_env._SERVICE_BLOCK_BEGIN, compose_env._SERVICE_BLOCK_END
+    (tmp_path / ".env").write_text(f"{begin}\nVCT_OLLAMA_VOLUME_NAME=keep_me\n{end}\n",
+                                   encoding="utf-8")
+    result = compose_env.write_service_keys(
+        tmp_path, {"local_models": _row(mode="adopted_container", port=11438)}, runtime="podman")
+    text = _env(tmp_path)
+    assert "VCT_OLLAMA_VOLUME_NAME=keep_me" in text          # carried: container-backed, no mount
+    assert result.carried.get("VCT_OLLAMA_VOLUME_NAME") == "keep_me"
+
+
+def test_a_native_row_still_carries_no_data_knob(tmp_path: Path) -> None:
+    """The native behaviour PN-1 shipped is unchanged by the getattr default."""
+    native = SimpleNamespace(**vars(_row(port=11439)), backend="native")
+    values, _notes = compose_env.service_key_values({"local_models": native}, runtime="podman")
+    assert "LOCAL_MODELS_PORT" not in values
+    assert values[compose_env.CODE_EMBED_LOCAL_MODELS_URL_KEY].endswith(":11439")
+    carried = compose_env._carried_keys({"local_models": native}, values)
+    assert not set(compose_env.DATA_KNOBS["local_models"]) & set(carried)
+
+
 def test_the_compose_file_reads_the_new_names() -> None:
     text = (REPO / "infrastructure" / "docker-compose.yml").read_text(encoding="utf-8")
     assert '"${LOCAL_MODELS_PORT:-11435}:11434"' in text

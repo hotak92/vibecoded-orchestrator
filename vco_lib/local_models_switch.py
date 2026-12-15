@@ -319,6 +319,18 @@ def verify(base_url: str, *, readable: Sequence[str], embedders: Sequence[str], 
 # ─── the step ──────────────────────────────────────────────────────────────
 
 
+def _native_result(rows: Mapping[str, Any]) -> Optional[SwitchResult]:
+    """``NOT_NEEDED`` when the recorded ``local_models`` row is native: a
+    native process the hub supervises has no container to switch, so no
+    container is inspected, locked, stopped, removed or composed and no state
+    is written. ``None`` for a container-backed (or absent) row."""
+    row = rows.get(SERVICE)
+    if row is None or getattr(row, "backend", "container") != "native":
+        return None
+    return SwitchResult(NOT_NEEDED, f"the {SERVICE} row is native (a process the hub "
+                                    "supervises, not a container) — no container to switch")
+
+
 def switch_over(
     root: Path,
     *,
@@ -348,6 +360,9 @@ def switch_over(
     ``provision_wire.machine_provisioner``, ``lock`` → the session lock."""
     from vco_lib import tool_search_dirs as _tsd  # noqa: PLC0415
 
+    native = _native_result(rows)
+    if native is not None:
+        return native
     root = Path(root)
     _run: RunFn = run or _tsd.run
     entry, verdict, detail = _containers.inspect_container_entry(OLD_CONTAINER, runtime, run=_run)
@@ -677,6 +692,10 @@ def install_step(root: Path, *, runtime: str,
     from vco_lib import tool_search_dirs as _tsd  # noqa: PLC0415
 
     _run: RunFn = run or _tsd.run
+    native = _native_result(rows)
+    if native is not None:
+        log_event(STEP, "ok", native.detail, data={"outcome": native.outcome})
+        return native
     if resumed(_ir.local_models_switch_verifier(
             lambda: _containers.inspect_container_entry(OLD_CONTAINER, runtime, run=_run)[1])):
         return SwitchResult(NOT_NEEDED, "verified, skipped")

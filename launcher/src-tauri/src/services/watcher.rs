@@ -426,8 +426,14 @@ async fn schedule_restart<R: Runtime + 'static>(
 /// which container a service is, is now its row, never a discovery the
 /// watcher makes.
 pub(crate) fn watcher_may_restart(svc: &ServiceRuntimeState) -> bool {
-    svc.mode == Some(vct_launcher_core::db::service_endpoints::EndpointMode::VcoManaged)
-        && svc.endpoint.as_ref().map_or(true, |r| r.enabled)
+    use vct_launcher_core::db::service_endpoints::{EndpointBackend, EndpointMode};
+    // A native endpoint is a process the hub supervises: no container for the
+    // watcher to restart.
+    svc.mode == Some(EndpointMode::VcoManaged)
+        && svc
+            .endpoint
+            .as_ref()
+            .map_or(true, |r| r.enabled && r.backend == EndpointBackend::Container)
         && !vct_launcher_core::services::watchdog_pause::is_service_paused(&svc.name)
 }
 
@@ -638,6 +644,25 @@ mod tests {
         assert!(watcher_may_restart(&service_state(CoreService::CodeEmbed, Some(c.clone()))));
         c.enabled = false;
         assert!(!watcher_may_restart(&service_state(CoreService::CodeEmbed, Some(c))));
+    }
+
+    /// PN-1 L1: an enabled native local_models row has no container — the
+    /// watcher never tries to restart one (not even its stale historical name).
+    #[test]
+    #[serial_test::serial]
+    fn watcher_never_restarts_a_native_row() {
+        let _g = vct_launcher_core::test_env::state_dir_guard();
+        use vct_launcher_core::db::service_endpoints::{
+            EndpointBackend, EndpointMode, ServiceEndpointRow,
+        };
+        use vct_launcher_core::services::service_endpoints::CoreService;
+        use vct_launcher_core::services::service_status::service_state;
+        let mut n =
+            ServiceEndpointRow::new("local_models", EndpointMode::VcoManaged, "localhost", 11435);
+        assert!(watcher_may_restart(&service_state(CoreService::LocalModels, Some(n.clone()))));
+        n.backend = EndpointBackend::Native;
+        n.container_name = Some("vco_ollama".into());
+        assert!(!watcher_may_restart(&service_state(CoreService::LocalModels, Some(n))));
     }
 
     /// v0.2.106: ONE pause rule for every automatic restarter. The shared
