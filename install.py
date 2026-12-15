@@ -13,7 +13,7 @@ Options:
                         stored in the launcher keychain / ~/.vct-secrets, never .env)
     --container CMD     Force container runtime: docker | podman
     --dev               Install development dependencies
-    --skip-models       Skip pulling Ollama models (manual later)
+    --skip-models       Skip local model provisioning (manual later)
     --quiet             Minimal output
 
 Requirements:
@@ -5484,7 +5484,7 @@ def main() -> int:
     parser.add_argument("--dev", action="store_true",
                         help="Install development dependencies")
     parser.add_argument("--skip-models", action="store_true",
-                        help="Skip pulling Ollama models")
+                        help="Skip local model provisioning")
     parser.add_argument("--update", action="store_true",
                         help="Update mode: skip clone, re-install deps + restart services. "
                              "Writes .claude/context/UPDATE_DEFERRED.md only when something "

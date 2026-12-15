@@ -55,7 +55,7 @@ Users install these via their container runtime; we don't redistribute binaries.
 | Component | License | Redistribution status |
 |---|---|---|
 | Weaviate | BSD-3-Clause | User runs container from official image |
-| Ollama | MIT | User runs container from official image |
+| llama.cpp | MIT | User runs the pinned container from the official image |
 | Podman | Apache-2.0 | Installed by user |
 | Docker Engine | Apache-2.0 | Installed by user |
 | Docker Desktop | Proprietary (Docker Inc.) | User chooses; we recommend Podman on Linux for no-commercial-license path |
