@@ -605,6 +605,17 @@ def remove(
     return out
 
 
+def _is_slot_row(row: Any) -> bool:
+    """A ``/slots`` row the router really sends: integer ``id`` and
+    ``id_task`` (not bools, which are ints in Python) and a boolean
+    ``is_processing``. Anything less is not evidence of an idle slot."""
+    if not isinstance(row, dict):
+        return False
+    ints = all(isinstance(row.get(k), int) and not isinstance(row.get(k), bool)
+               for k in ("id", "id_task"))
+    return ints and isinstance(row.get("is_processing"), bool)
+
+
 #: The statuses llama-server's router reports in ``GET /models`` (verified on
 #: builds b13119 and b13043). Any other value is not evidence of idleness.
 _ROUTER_STATES = frozenset({"loaded", "loading", "unloaded"})
@@ -654,14 +665,19 @@ def _busy_models(url: str, get_json: Optional[Callable[[str, float], Any]],
         if state not in _ROUTER_STATES:
             unknown.append(f"{name}'s status could not be read")
             continue
+        if state == "loading":
+            # This read decides, not only the earlier models_loading one: a
+            # load that started in between is still a load (Kimi R3).
+            if f"{name} is loading" not in busy:
+                busy.append(f"{name} is loading")
+            continue
         if state != "loaded":
-            continue  # "loading" is already in busy (models_loading above)
+            continue
         try:
             slots = fetch(f"{health.SLOTS_PATH}?model={quote(name, safe='')}")
         except OSError:
             slots = None
-        if not (isinstance(slots, list) and slots and all(
-                isinstance(s, dict) and isinstance(s.get("is_processing"), bool) for s in slots)):
+        if not (isinstance(slots, list) and slots and all(map(_is_slot_row, slots))):
             unknown.append(f"{name}'s request slots could not be read")
         elif any(s["is_processing"] for s in slots):
             busy.append(f"{name} is answering a request")

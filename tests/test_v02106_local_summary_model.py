@@ -502,6 +502,9 @@ def test_file_removal_refuses_while_another_model_is_loading_or_busy(tmp_path, k
     ({"slots_body": [{"id": 0, "id_task": -1}]}, "slots could not be read"),
     ({"slots_body": [{"id": 0, "id_task": -1, "is_processing": "false"}]},
      "slots could not be read"),
+    # Kimi R3: a row with only the flag is not a slot row.
+    ({"slots_body": [{"is_processing": False}]}, "slots could not be read"),
+    ({"slots_body": [{"id": "0", "id_task": -1, "is_processing": False}]}, "slots could not be read"),
 ])
 def test_file_removal_fails_closed_when_idleness_cannot_be_confirmed(tmp_path, kwargs, what):
     """R1-M1: a loaded model whose ``/slots`` read throws, answers a non-list
@@ -860,3 +863,15 @@ def test_busy_models_reads_a_well_formed_idle_server_as_idle():
             {"id": "c", "status": "unloaded"}]}
 
     assert lsm._busy_models("http://127.0.0.1:9", get_json, {"data": []}) == ([], [])
+
+
+def test_busy_models_counts_a_model_loading_in_its_own_read():
+    """Kimi R3: the strict ``/models`` read is the one the decision uses — a
+    model that is ``loading`` there is busy even if an earlier read missed it."""
+    def get_json(url, timeout):
+        if "/slots?model=" in url:
+            return [{"id": 0, "id_task": -1, "is_processing": False}]
+        return {"object": "list", "data": [{"id": "m", "status": {"value": "loading"}}]}
+
+    busy, unknown = lsm._busy_models("http://127.0.0.1:9", get_json, {"data": []})
+    assert unknown == [] and busy == ["m is loading"], (busy, unknown)
