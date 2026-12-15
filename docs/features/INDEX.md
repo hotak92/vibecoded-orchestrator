@@ -39,6 +39,11 @@ For the install architecture design (why `--bootstrap` is additive and
 read-only, why the shims stay multi-language) see
 [INSTALL_ARCHITECTURE_v2.md](../INSTALL_ARCHITECTURE_v2.md).
 
+For the stable external-API contract — the three `vco_lib` modules guaranteed
+to external importers, the hub's `api_contract_version` discovery field
+(`GET /api/v1/health`), and the `wait_guard` / `bash_security` CLI oracles —
+see [EXTERNAL_API_CONTRACT.md](../EXTERNAL_API_CONTRACT.md).
+
 ---
 
 ## Quickstart

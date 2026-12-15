@@ -19,6 +19,18 @@ The composition contract is one-directional: Launcher writes, Orchestrator reads
 ### Hub API contract (`~/.vct/hub.port`)
 The Launcher writes its IPC port to `~/.vct/hub.port`; the Orchestrator and CLI tools query `http://localhost:<port>/` for per-project module enablement status and to resolve per-project secrets without touching the keychain directly.
 
+### External API contract version (`GET /api/v1/health`)
+Code that lives outside this repository (a MAO runtime, a partner integration, a
+private module) may depend only on the surfaces declared in
+[EXTERNAL_API_CONTRACT.md](../EXTERNAL_API_CONTRACT.md): the three
+`vco_lib` modules `project_config`, `service_endpoints` and `gateway_client`, and
+the `wait_guard` / `bash_security` CLI oracles. Every other `vco_lib` module is
+internal. The contract number is discovered from the hub's unauthenticated
+`GET /api/v1/health` as the additive integer key `api_contract_version`; a
+backward-incompatible change to any declared surface bumps it. It is
+independent of `RESOLVER_PROTOCOL_VERSION` (the `/config` schema version) and of
+the access-check protocol.
+
 ### Launcher as git subtree (`launcher/`)
 The `launcher/` directory is bundled into this repo as a `git subtree`. A single `git clone` gives contributors the full Tauri source without `--recursive`. Direct edits to `launcher/` should land in this repo via normal PRs; upstream subtree pulls (when applicable) use `git subtree pull --prefix=launcher <remote> <branch> --squash`.
 
