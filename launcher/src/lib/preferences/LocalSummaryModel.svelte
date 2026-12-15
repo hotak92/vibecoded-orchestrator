@@ -14,9 +14,8 @@
     envOverrideNote,
     loadLocalSummaryStatus,
     presenceLine,
-    presentRemovalResult,
+    removeAndRefresh,
     removeLabel,
-    removeLocalSummaryModel,
     removeUnavailableNote,
     saveLocalSummaryEnabled,
     toggleDescription,
@@ -60,19 +59,14 @@
     busy = true;
     note = null;
     error = null;
-    try {
-      const res = await removeLocalSummaryModel({ invoke, confirm: (m: string) => confirm(m) }, st);
-      if (res !== null) {
-        const outcome = presentRemovalResult(res, st.model);
-        if (outcome.refresh) await refresh();
-        note = outcome.note;
-        if (outcome.error) error = outcome.error;
-      }
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
+    // removeAndRefresh re-reads the status after ANY outcome (never throws);
+    // its error is set after that refresh, which clears `error` on success.
+    const outcome = await removeAndRefresh({ invoke, confirm: (m: string) => confirm(m), refresh }, st);
+    if (outcome !== null) {
+      note = outcome.note;
+      if (outcome.error) error = outcome.error;
     }
+    busy = false;
   }
 
   async function download() {

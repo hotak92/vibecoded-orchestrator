@@ -249,6 +249,22 @@ pub(crate) async fn run_vco_lib_json(
     stdin_body: Option<&str>,
     what: &str,
 ) -> Result<JsonValue, HooksCliError> {
+    run_vco_lib_json_within(db, module, args, stdin_body, what, HOOKS_CLI_TIMEOUT_SECS).await
+}
+
+/// [`run_vco_lib_json`] with the caller's own ceiling, for a verb whose work
+/// is longer than a small JSON edit (the local summary model removal waits
+/// for a container restart). The child is not killed when the ceiling fires,
+/// so a ceiling shorter than the work would report a finished change as a
+/// failure — callers size it from the Python side's documented worst case.
+pub(crate) async fn run_vco_lib_json_within(
+    db: &Db,
+    module: &str,
+    args: &[&std::ffi::OsStr],
+    stdin_body: Option<&str>,
+    what: &str,
+    timeout_secs: u64,
+) -> Result<JsonValue, HooksCliError> {
     let python =
         vct_launcher_core::python_resolve::resolve_python_for_vco_lib().ok_or_else(|| {
             cli_error(
@@ -302,7 +318,7 @@ pub(crate) async fn run_vco_lib_json(
         child.wait_with_output().await
     };
 
-    let output = match timeout(Duration::from_secs(HOOKS_CLI_TIMEOUT_SECS), collect).await {
+    let output = match timeout(Duration::from_secs(timeout_secs), collect).await {
         Ok(Ok(o)) => o,
         Ok(Err(e)) => {
             return Err(cli_error(
@@ -313,7 +329,7 @@ pub(crate) async fn run_vco_lib_json(
         Err(_) => {
             return Err(cli_error(
                 "timeout",
-                format!("{} did not finish within {}s", what, HOOKS_CLI_TIMEOUT_SECS),
+                format!("{} did not finish within {}s", what, timeout_secs),
             ))
         }
     };

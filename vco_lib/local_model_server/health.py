@@ -116,6 +116,7 @@ __all__ = [
     "listed_models",
     "listing_runtime",
     "missing_file_text",
+    "models_loading",
     "models_to_unload",
     "pinned_build_refusal",
     "probe_request",
@@ -498,3 +499,9 @@ def refine_with_listing(state: str, why: str, model: str, payload: Any, *,
 def models_to_unload(payload: Any) -> list[str]:
     """Served names ``GET /models`` reports loaded or loading (sorted)."""
     return sorted(e["id"] for e in _models(payload) if _status(e) in _HOLDING)
+
+
+def models_loading(payload: Any) -> list[str]:
+    """Served names ``GET /models`` reports as still loading (sorted) — a
+    server restart now would abort those loads."""
+    return sorted(e["id"] for e in _models(payload) if _status(e) == "loading")

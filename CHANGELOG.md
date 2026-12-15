@@ -162,6 +162,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   census), so a remedy can never empty a folder in use; only the launcher's Disable/Remove may purge
   an enabled folder, which it does just before it switches the folder off.
 
+- **Remove the local summary model's file to get its disk space back.** With the local summary
+  model switched off, Preferences → KG Summaries offers **Remove the model file from VCO's /models
+  folder**, behind a confirmation (`python -m vco_lib.local_summary_model remove --yes` does the
+  same). It deletes that one model file from the folder VCO's local model server reads, then
+  restarts the server so it re-reads the folder; the confirmation says so, because every loaded
+  model reloads. Whether the model is downloaded is read from the file on disk. The removal is
+  offered and done only when VCO runs that server, and it is refused while any model is loading or
+  answering a request, while this model is loaded, and while it is on the Keep-loaded list. When the
+  file is also linked from the old Ollama store, it reports that no space was freed. A model in an
+  old Ollama store, or on a server VCO does not run, is never deleted; the row says which tool to
+  use instead. The page re-reads the model's state after every attempt, a failed one included.
+
 ### Changed
 
 - **Subscription usage is back on the launcher's Home page.** The bars and reset countdowns per
@@ -369,7 +381,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   idle unloading (Preferences: the model unloading time) works on the new server, and a heal request
   from a failed query is handled even when the model list cannot be read. Before an update downloads
   the new image it checks that the image fits on the disk. The local summary model still uses the
-  Ollama API in this build: its tier, the Preferences model list and the remove button say so
+  Ollama API in this build: its tier and the Preferences model list say so
   instead of failing silently. Still to land before this release ships: providing the chat model
   files and switching an existing install over.
 - **Model unloading has one owner, and you can keep chosen models loaded.** The background hub alone

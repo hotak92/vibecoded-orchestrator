@@ -461,4 +461,36 @@ mod tests {
     fn the_app_state_key_is_the_one_the_docs_name() {
         assert_eq!(APP_STATE_KEY, "local_models.keep_loaded");
     }
+
+    /// Parity with the Python reader the model removal uses
+    /// (`vco_lib.local_summary_model.parse_keep_loaded`): both decide the
+    /// cases of one shared fixture the same way.
+    #[test]
+    fn resolve_matches_the_shared_parity_fixture() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/keep_loaded_parity.json");
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("parity fixture"))
+                .expect("parity fixture parses");
+        let cases = doc["cases"].as_array().expect("cases");
+        assert!(cases.len() >= 10, "the fixture lost its cases");
+        for case in cases {
+            let name = case["name"].as_str().expect("name");
+            let st = resolve(case["stored"].as_str());
+            let mut ids: Vec<String> = st.models.iter().chain(&st.unknown).cloned().collect();
+            ids.sort();
+            let want: Vec<String> = case["ids"]
+                .as_array()
+                .expect("ids")
+                .iter()
+                .map(|v| v.as_str().expect("id").to_string())
+                .collect();
+            assert_eq!(ids, want, "{name}: ids");
+            assert_eq!(
+                st.stored_invalid,
+                case["invalid"].as_bool().expect("invalid"),
+                "{name}: invalid"
+            );
+        }
+    }
 }

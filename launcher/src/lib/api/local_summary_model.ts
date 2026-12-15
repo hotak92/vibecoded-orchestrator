@@ -33,8 +33,14 @@ export interface LocalSummaryStatus {
   env_var: string;
   model: string;
   model_source: string;
-  /** `null` = the local model server did not answer (unknown is not "absent"). */
+  /** "VCO can use it" — for the `file` store read from the model file on
+   *  disk. `null` = the local model server did not answer (unknown is not
+   *  "absent"). */
   present: boolean | null;
+  /** The store named by `store` holds the model: the same as `present` for
+   *  `file`; for an old (`ollama`) or `foreign` store, that server lists the
+   *  model's tag (VCO cannot use it there, the user may want it deleted). */
+  in_store: boolean | null;
   size_bytes: number | null;
   approx_size_bytes: number | null;
   ollama_url: string;
@@ -76,21 +82,42 @@ export interface LocalSummaryRemoveResult {
   warning?: string | null;
 }
 
-/** What the component renders for one non-null backend result. */
+/** What the component renders for a backend result. Only `ok: true`
+ *  results reach here: the vco_lib seam turns a refusal into an error. */
 export function presentRemovalResult(
-  res: Pick<LocalSummaryRemoveResult, 'ok' | 'removed' | 'error' | 'warning'>,
+  res: Pick<LocalSummaryRemoveResult, 'removed' | 'warning'>,
   model: string,
-): { note: string | null; error: string | null; refresh: boolean } {
-  if (!res.ok) {
-    return { note: null, error: res.error ?? `${model} was not removed.`, refresh: false };
-  }
+): { note: string | null; error: string | null } {
   return {
     note: res.removed
       ? `${model} removed from VCO's /models model folder.`
       : `${model} is not downloaded — nothing to remove.`,
     error: res.warning ?? null,
-    refresh: true,
   };
+}
+
+/** The whole Remove click: ask, remove, then re-read the status after ANY
+ *  outcome — a refusal or a launcher-side error included, since the removal
+ *  may still have finished. `null` = nothing was asked of the backend
+ *  (not allowed, or the user declined). Never throws. */
+export async function removeAndRefresh(
+  deps: InvokeDeps & { confirm: (message: string) => boolean; refresh: () => Promise<void> },
+  st: LocalSummaryStatus,
+): Promise<{ note: string | null; error: string | null } | null> {
+  let outcome: { note: string | null; error: string | null };
+  try {
+    const res = await removeLocalSummaryModel(deps, st);
+    if (res === null) return null;
+    outcome = presentRemovalResult(res, st.model);
+  } catch (e) {
+    outcome = { note: null, error: String(e) };
+  }
+  try {
+    await deps.refresh();
+  } catch (e) {
+    outcome = { ...outcome, error: outcome.error ?? String(e) };
+  }
+  return outcome;
 }
 
 /** Ask, then remove. Returns `null` when the user declined (nothing was
@@ -146,16 +173,24 @@ export function presenceLine(st: LocalSummaryStatus): string {
 }
 
 /** Removal is offered only for a downloaded file in VCO's /models folder
- *  while the switch is OFF. Foreign and old Ollama stores remain the user's
- *  to manage with their own tools. */
+ *  while the switch is OFF, and only when VCO runs the local model server
+ *  that reads it. Servers VCO does not run, and old Ollama stores, remain the
+ *  user's to manage with their own tools. */
 export function canRemove(st: LocalSummaryStatus): boolean {
-  return !st.enabled && st.present === true && st.store === 'file';
+  return !st.enabled && st.present === true && st.store === 'file' && st.vco_owns_ollama === true;
 }
 
-/** Why removal is not offered while the model is on disk and the switch is
- *  off — so the user is never left guessing. */
+/** Why removal is not offered while the store still holds the model and the
+ *  switch is off — so the user is never left guessing. */
 export function removeUnavailableNote(st: LocalSummaryStatus): string | null {
-  if (st.enabled || st.present !== true || st.store === 'file') return null;
+  if (st.enabled || st.in_store !== true) return null;
+  if (st.store === 'file') {
+    if (st.vco_owns_ollama !== false) return null;
+    return (
+      `This local model server is not run by VCO (${st.owner_detail}), so VCO does not delete ` +
+      `the model files it reads — remove ${st.model} with the tools of whoever runs it.`
+    );
+  }
   if (st.store === 'ollama') {
     return (
       `${st.model} is in VCO's old Ollama store. This build removes only files from VCO's /models ` +
@@ -175,7 +210,10 @@ export function removeLabel(st: LocalSummaryStatus): string {
 export function removeConfirmText(st: LocalSummaryStatus): string {
   return (
     `Delete the /models file for ${st.model} (${sizeLabel(st)}) from VCO's model folder?\n\n` +
-    `Only that provisioned model file is unlinked. KG summaries will use Claude/cloud only. ` +
+    `Only that provisioned model file is unlinked. The local model server then restarts to ` +
+    `re-read its folder, so local searches are unavailable for a moment and every loaded model ` +
+    `reloads: the embedding models on their next use, your Keep-loaded models right away. ` +
+    `KG summaries will use Claude/cloud only. ` +
     `Turning the local summary model back on downloads it again.`
   );
 }
