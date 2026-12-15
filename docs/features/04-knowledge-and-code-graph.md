@@ -234,7 +234,7 @@ Sessions opened in a linked worktree skip the catch-up before reading HEAD: work
 Two embedding stacks: text (KG, docs) and code (code-graph entities). Each has a primary, a legacy fallback for older installs that haven't re-indexed, and an optional OpenAI path. Switching between primary and legacy is a one-env-var change (`ACTIVE_EMBEDDING`) — no re-indexing required as long as both named vectors are populated.
 
 ### Primary text embedding: `qwen3-embedding:0.6b` via the local model server
-1024-dimensional vectors stored under named vector `qwen3_embed`. Default for all KG and development collection searches. Model served by the local model server at `http://localhost:11435` (`OLLAMA_URL`). `num_ctx` is set explicitly at embedding time, resolved per model (10 240 here) from the chunk-sizing table; unset means the server's small default and silent truncation.
+1024-dimensional vectors stored under named vector `qwen3_embed`. Default for all KG and development collection searches. Model served by the local model server (llama.cpp) at `http://localhost:11435` (`LOCAL_MODELS_URL`; the pre-v0.2.111 `OLLAMA_URL` is still read as a fallback for one release). The embedding window is not a request option: it is the server preset's `c`, resolved per model from the registry `context` and the same chunk-sizing table (10 240 here). An input longer than the window is refused (`truncate: false`), never silently truncated.
 
 ### Legacy text embedding: `snowflake-arctic-embed2` (preserved)
 1024-dimensional vectors under named vector `ollama_embed`. Kept populated for backward compatibility; allows switching `ACTIVE_EMBEDDING` back to `"ollama"` without re-indexing.
