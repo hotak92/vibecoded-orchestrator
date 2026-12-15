@@ -316,8 +316,8 @@ Service URLs below are this machine's `service_endpoints` rows, rendered at inst
 ### Weaviate Vector Database
 - **URL**: `{{WEAVIATE_URL}}` (HTTP), gRPC port `{{WEAVIATE_GRPC_PORT}}` (defaults `http://localhost:8081` / `50052`)
 - **Purpose**: Semantic search across knowledge, code, docs, conversations.
-- **Text embeddings**: `qwen3-embedding:0.6b` via Ollama (1024-dim, Apache 2.0). `num_ctx` is resolved per model from the one table that also sizes the chunks (`chunking.MODEL_TOKEN_LIMITS`) — 10 240 for `qwen3-embedding:0.6b`. Ollama's default is far smaller, and an unset value silently truncates.
-- **Code embeddings**: hardware-spec ladder via the code-embedding FastAPI service — CodeSage-Large-v2 (2048-dim, GPU VRAM >=12 GB) → `qwen3-embedding:0.6b` (1024-dim, VRAM >=6 GB or capable CPU with RAM >24 GB + >=8 physical cores) → `jina-embeddings-v2-base-code` (768-dim) as the universal CPU / low-VRAM floor. All non-CodeSage tiers run via Ollama.
+- **Text embeddings**: `qwen3-embedding:0.6b` via the local model server (1024-dim, Apache 2.0). The served window and the chunk size both come from one table (`chunking.MODEL_TOKEN_LIMITS`) — 10 240 for `qwen3-embedding:0.6b` — so a chunk can never outgrow the window.
+- **Code embeddings**: hardware-spec ladder via the code-embedding FastAPI service — CodeSage-Large-v2 (2048-dim, GPU VRAM >=12 GB) → `qwen3-embedding:0.6b` (1024-dim, VRAM >=6 GB or capable CPU with RAM >24 GB + >=8 physical cores) → `jina-embeddings-v2-base-code` (768-dim) as the universal CPU / low-VRAM floor. All non-CodeSage tiers run via the local model server.
 - **Named vectors per collection**: KG: `qwen3_embed` (+ `openai_embed` if configured); Code: `codesage_embed` (+ `openai_embed`).
 - **Active search vector**: controlled by `ACTIVE_EMBEDDING` env (`qwen3` default).
 - **Collections**: the per-project KG, the shared KG, the development collection, and the five code-graph collections — "Storage Systems" below says what each holds and how it is searched.
@@ -328,16 +328,16 @@ Service URLs below are this machine's `service_endpoints` rows, rendered at inst
 2. **`launcher.db app_state[embedding.active_profile]`** — the ONE global embedding profile, written by the launcher GUI's Preferences → **Embedding profile (global)** (the only embedding selector: one value for every project and the shared KG; a per-project selection no longer exists) and seeded by install.py's preset step when no profile is set yet. Install.py reads this as fallback when the env is absent, then threads `ACTIVE_EMBEDDING` + `EMBEDDING_MODEL` into the `sync_knowledge_graph.py` subprocess env. This is the canonical channel for "I picked arctic in the launcher; install should honor that" without needing to set env vars.
 3. **`"qwen3"` default** — free-tier installs that don't have the launcher (and therefore no `launcher.db`) keep the qwen3 default. Nothing changes for them.
 
-If you find install.py running with the wrong embedding (e.g. stuck at 40-50% on a slow Ollama backend when you expected arctic), check the resolution chain in this order: `echo $ACTIVE_EMBEDDING` → `sqlite3 ~/.vct/launcher.db "SELECT value FROM app_state WHERE key='embedding.active_profile'"` → set the right value at whichever level is empty.
+If you find install.py running with the wrong embedding (e.g. stuck at 40-50% on a slow local model server when you expected arctic), check the resolution chain in this order: `echo $ACTIVE_EMBEDDING` → `sqlite3 ~/.vct/launcher.db "SELECT value FROM app_state WHERE key='embedding.active_profile'"` → set the right value at whichever level is empty.
 
-### Ollama Local LLM
+### Local model server (llama.cpp)
 - **URL**: `{{LOCAL_MODELS_URL}}` (default `http://localhost:11435`)
-- **Purpose**: Local embeddings for Weaviate; code-embedding service CPU fallback. Ollama is backend infrastructure, not an MCP tool — for reasoning, file reading, and vision, use Claude's native capabilities (`Read`, built-in vision) directly.
+- **Purpose**: Local embeddings for Weaviate; code-embedding service CPU fallback. The local model server is backend infrastructure, not an MCP tool — for reasoning, file reading, and vision, use Claude's native capabilities (`Read`, built-in vision) directly.
 - **Models**:
   - `qwen3-embedding:0.6b` — text embeddings (1024 dim, primary; `num_ctx` 10 240,
     resolved from the chunk-sizing table so window and chunks cannot drift)
   - KG-summary generation models (fallback only): `gemma4:e4b` (low-VRAM/CPU), `qwen3.5:9b` (16 GB+ VRAM).
-- **KG-summary generation** (`generate-kg-summary.py`) walks a backend ladder: (1) `claude` CLI on PATH (best quality, uses your Claude subscription / API key), (2) the z.ai GLM cloud tier (GLM-5.3-Flash), then (3) the QwenCloud cloud tier (DeepSeek V4.1 Flash) — each only when that vendor's key resolves on the machine, (4) the local Ollama models above (deferred while a code-graph embedding walk runs or free VRAM is low), (5) OpenAI (consent-gated), then Anthropic API direct (if `ANTHROPIC_API_KEY` is set). Force a tier via `KG_SUMMARY_BACKEND=cli|zai|qwen|ollama|api|openai|skip` (`api` = Anthropic API, `openai` = OpenAI, consent-gated).
+- **KG-summary generation** (`generate-kg-summary.py`) walks a backend ladder: (1) `claude` CLI on PATH (best quality, uses your Claude subscription / API key), (2) the z.ai GLM cloud tier (GLM-5.3-Flash), then (3) the QwenCloud cloud tier (DeepSeek V4.1 Flash) — each only when that vendor's key resolves on the machine, (4) the local models above (deferred while a code-graph embedding walk runs or free VRAM is low), (5) OpenAI (consent-gated), then Anthropic API direct (if `ANTHROPIC_API_KEY` is set). Force a tier via `KG_SUMMARY_BACKEND=cli|zai|qwen|ollama|api|openai|skip` (`api` = Anthropic API, `openai` = OpenAI, consent-gated).
 
 ### Code Embedding Service
 - **URL**: `{{CODE_EMBED_URL}}` (default `http://localhost:11440`)
@@ -378,7 +378,7 @@ The code-embedding FastAPI service is backend infrastructure, not an MCP.
 Located in `.claude/hooks/` — automated workflow actions. On Windows the bash hooks need WSL2 to fire automatically (the `.ps1` siblings are the native-Windows code path). Since v0.2.110 the Windows settings template registers every `.ps1` hook in Claude Code's exec form (`"command": "powershell.exe"` + `"args": [...]`, requiring Claude Code >= 2.1.139) so hooks spawn PowerShell directly without a Git Bash hop; `vco doctor` flags older Claude Code versions with `claude_code_below_min_version`. The list below is a representative subset by event; `ls .claude/hooks/*.sh` enumerates the full set and `.claude/settings.json` shows the event and matcher each hook is registered with. One ships **unregistered and uninvoked**, kept for users who want to wire it themselves: `kg-sync-on-edit.sh`, superseded by `post-file-edit.sh`'s auto-sync; it runs standalone.
 
 **SessionStart (startup)**:
-- `ensure-containers.sh` — auto-start the container ENGINE this install uses when it is down (`python -m vco_lib.container_engine_start ensure`, detached and idempotent; opt out with `VCT_CONTAINER_ENGINE_AUTOSTART=0`), then auto-start the VCO containers (Weaviate, Ollama, code-embed) if not running (background). Only `python install.py --update` changes the Weaviate version a container runs (`vco_lib.container_upgrade`: counts, copy, verify, rollback); every other recreate path refuses it and starts the container by name instead. `python -m vco_lib.service_endpoints hand-to-vco --service weaviate` hands a foreign Weaviate over on its own version, then makes that same move. A Weaviate VCO did not create is never recreated; it gets a memory limit in place, re-applied at every session start.
+- `ensure-containers.sh` — auto-start the container ENGINE this install uses when it is down (`python -m vco_lib.container_engine_start ensure`, detached and idempotent; opt out with `VCT_CONTAINER_ENGINE_AUTOSTART=0`), then auto-start the VCO containers (Weaviate, local models, code-embed) if not running (background). Only `python install.py --update` changes the Weaviate version a container runs (`vco_lib.container_upgrade`: counts, copy, verify, rollback); every other recreate path refuses it and starts the container by name instead. `python -m vco_lib.service_endpoints hand-to-vco --service weaviate` hands a foreign Weaviate over on its own version, then makes that same move. A Weaviate VCO did not create is never recreated; it gets a memory limit in place, re-applied at every session start.
 - `session-start-ensure-hub.sh` — ensure `vct-hub` (plus a registered model gateway and the launcher in the tray) is running. Also registered for `resume|clear|compact`, so a chat VS Code restores after a reboot brings the hub back too; it finds the hub in the orchestrator clone's `launcher/dist/` from any project.
 - `session-start-kg-loader.sh` — display KG resource paths.
 - `context-size-check.sh` — warn (no truncation) if `CONTEXT_STATE.md` exceeds 500 lines.
@@ -657,7 +657,7 @@ re-check.
 - Compact with focus: `/compact focus on <topic>`.
 - Resume a PR-linked session: `claude --from-pr <PR>`.
 
-Ports, service URLs and embedding models are this machine's rendered values — see Infrastructure Overview above (the defaults are Weaviate `8081`/`50052`, Ollama `11435`, code-embed `11440`, vct-hub `7700`).
+Ports, service URLs and embedding models are this machine's rendered values — see Infrastructure Overview above (the defaults are Weaviate `8081`/`50052`, local models `11435`, code-embed `11440`, vct-hub `7700`).
 
 ---
 
@@ -694,7 +694,7 @@ VCO never writes a secret value into the project tree: the resolvers READ at nee
 If you're seeing this orchestrator for the first time, here's the 60-second mental model:
 
 - **What it is**: an infrastructure layer for Claude Code that adds persistent memory (KG), semantic code search (code graph), and a set of hooks that run automatically. You keep using Claude Code the way you already do; the orchestrator works in the background via hooks and MCP servers.
-- **What runs locally**: Weaviate (vector DB) on `:8081`, Ollama (local LLM + embeddings) on `:11435`. Both started automatically by the `SessionStart` hook if not already running.
+- **What runs locally**: Weaviate (vector DB) on `:8081`, the local model server (llama.cpp; LLM + embeddings) on `:11435`. Both started automatically by the `SessionStart` hook if not already running.
 - **Free vs Pro**: this repo is fully functional standalone, the RL retrieval reranker included (it needs no key since v0.2.106; its scores stay off until a trained model ships, and retrieval keeps cosine ordering meanwhile). Optional paid modules (MAO multi-agent runtime, specialist agent packs) activate only when a license key is present — nothing breaks without one.
 
 If install hasn't run yet (or you're not sure):

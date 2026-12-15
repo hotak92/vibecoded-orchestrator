@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
-  // Services page — the shared containers (Weaviate, Ollama, code
+  // Services page — the shared containers (Weaviate, local models, code
   // embedding) and the model gateway. Pattern A of the approved GUI mockup
   // (2026-12-04, view "Services: menu a sinistra"): a left menu with an
   // Overview, one entry per service with a status dot, and the gateway's
@@ -31,10 +31,10 @@
   import RuntimeMissingBanner from '$lib/components/RuntimeMissingBanner.svelte';
   import { orchestrator } from '$lib/stores/orchestrator';
   import ExternalServicesDialog from '$lib/components/ExternalServicesDialog.svelte';
-  // v0.2.106 (owner ruling 2026-11-11): which models Ollama has loaded, their
-  // RAM / VRAM, when the hub unloads them, and "Unload now" — through the
-  // hub. Shown in the Ollama section, whether or not the container table
-  // has loaded: it reads the hub, not the snapshot.
+  // v0.2.106 (owner ruling 2026-11-11): which models the local model server has
+  // loaded, their RAM / VRAM, when the hub unloads them, and "Unload now" —
+  // through the hub. Shown in the local models section, whether or not the
+  // container table has loaded: it reads the hub, not the snapshot.
   import OllamaModelsCard from '$lib/components/OllamaModelsCard.svelte';
   import { projects } from '$lib/stores/projects';
   import { describeStatus } from '$lib/api/model_gateway';
@@ -311,7 +311,7 @@
   <RuntimeMissingBanner />
   <header class="svc-head">
     <h1>Services</h1>
-    <p class="muted">Manage the shared Weaviate / Ollama / code_embed containers used by every project.</p>
+    <p class="muted">Manage the shared Weaviate / local models / code_embed containers used by every project.</p>
   </header>
 
   <!-- Page-wide alerts stay above the menu, so they are seen from any section. -->

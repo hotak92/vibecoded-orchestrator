@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Where VCO's core services (Weaviate, Ollama, code-embed) run — the
+// Where VCO's core services (Weaviate, local models, code-embed) run — the
 // frontend half of the v0.2.97 service-endpoints design.
 //
 // The truth is one launcher.db table, `service_endpoints`: one row per
@@ -183,7 +183,7 @@ export const CORE_SERVICES: readonly CoreServiceName[] = ['weaviate', 'local_mod
 
 export const SERVICE_LABELS: Record<CoreServiceName, string> = {
   weaviate: 'Weaviate',
-  local_models: 'Ollama',
+  local_models: 'Local models',
   code_embed: 'Code embedding',
 };
 

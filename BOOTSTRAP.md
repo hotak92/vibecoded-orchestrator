@@ -6,7 +6,7 @@ You're looking at **VibeCoded Orchestrator**, an AI-coding orchestrator that sit
 - A **Knowledge Graph** with semantic search across your project
 - A **Code Graph** that knows your repo structurally — modules, classes, functions, APIs, cross-service calls
 - **Automation hooks** (KG sync on file edits, secret scans, context injection, post-commit reviews)
-- **2 MCP servers** enabled by default per project — weaviate-kg (KG + code graph) and playwright (browser automation). Ollama + code-embedding run as infrastructure services.
+- **2 MCP servers** enabled by default per project — weaviate-kg (KG + code graph) and playwright (browser automation). Local models + code-embedding run as infrastructure services.
 - **Default agents and skills** for Claude Code — planner, coder, tester, reviewer, doc and KG maintainers — plus opt-in packs of topical specialists (see [templates/README.md](templates/README.md))
 
 The next steps depend on how you got here.
@@ -48,7 +48,7 @@ this through the VCT Launcher desktop app, see Path A.
 
 If you installed via the **VCT Launcher** desktop app, almost everything is already wired up:
 
-- Container services (Weaviate, Ollama) are running
+- Container services (Weaviate, local models) are running
 - Secrets are managed by the launcher's keychain
 - KG and code graph collections are bound to your project name
 - Hooks are wired into `.claude/settings.json`
@@ -75,7 +75,7 @@ You can run the orchestrator without the launcher; you just miss some integratio
 | **Centralized secrets** | One UI for all API keys, scoped per-project | Manual `~/.vct-secrets/` setup or `.env` files |
 | **Multi-project tracking** | Launcher tracks every project's agents/skills/hooks/permissions/secrets/KG/codegraph in a local DB | You manage each project independently; nothing tracks the cross-project state |
 | **Easy install/update flow** | One-click install, version upgrades handled | You re-run `install.py` manually; pulling new versions = `git pull` + re-install |
-| **Service lifecycle** | Launcher starts/stops Weaviate/Ollama on demand | You run `podman-compose up -d` manually |
+| **Service lifecycle** | Launcher starts/stops Weaviate/local models on demand | You run `podman-compose up -d` manually |
 | **License-gated paid modules** | Launcher fetches + verifies them (e.g. Coordination). The RL retrieval reranker is not one of them: it is part of this repository and needs no licence | You can't use paid modules without the launcher |
 | **MCP discovery** | New MCP servers appear in Claude Code automatically | You edit `~/.claude.json` by hand |
 
@@ -93,7 +93,7 @@ What you keep without the launcher:
 |---|---|---|
 | **Python 3.11 or newer** (3.12 recommended) | The orchestrator + MCP servers run on it. We depend on stdlib `tomllib` (3.11+). | `python3 --version` to check. Linux: `sudo apt install python3.12 python3.12-venv` (or `dnf` / `pacman`). macOS: `brew install python@3.12`. Windows: `winget install Python.Python.3.12`. The `install.sh` / `install.ps1` wrappers will auto-install via these same commands if Python is missing — interactive, never `-y`. |
 | Claude Code CLI | The orchestrator hooks into Claude Code | `npm install -g @anthropic-ai/claude-code` |
-| Docker or Podman | Runs Weaviate + Ollama containers | `docker --version` or `podman --version` |
+| Docker or Podman | Runs Weaviate + local models containers | `docker --version` or `podman --version` |
 | A compose provider | Starts the services (install step 5); a fresh install stops early without one | `podman-compose version` (`brew install podman-compose` / your distro's `podman-compose` package) or `docker compose version` (ships with Docker Desktop; Linux: `docker-compose-plugin`) |
 | (Optional) NVIDIA GPU + nvidia-container-toolkit | For CodeSage code embeddings (best quality) | https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html |
 | (Optional) `cargo install lean-ctx` | Context compression (token savings) | `cargo install lean-ctx` |
@@ -111,8 +111,8 @@ python3 install.py          # or `python install.py` on Windows
 3. Pick an embedding mode automatically (GPU if NVIDIA detected, CPU otherwise — override with `--gpu` / `--cpu-only` / `--openai-key KEY` / `--low-resource`)
 4. Create a Python venv at `.venv` (project root)
 5. Install Python deps
-6. Bring up Docker/Podman containers (Weaviate + Ollama)
-7. Pull Ollama models (the embedding model, plus the ONE text-generation model the machine's hardware tier picks: qwen3.5:9b, qwen3.5:4b, gemma4:e4b or qwen3.5:0.8b)
+6. Bring up Docker/Podman containers (Weaviate + local models)
+7. Download the local model files (the embedding model, plus the ONE text-generation model the machine's hardware tier picks: qwen3.5:9b, qwen3.5:4b, gemma4:e4b or qwen3.5:0.8b)
 8. Create `state/` directory
 9. Write `.env`
 10. Copy bundled agents + skills into `.claude/agents/` and `.claude/skills/`
@@ -124,7 +124,7 @@ If anything fails, the installer prints what it tried and what failed. Re-run wi
 ```bash
 # Verify services
 curl -s http://localhost:8081/v1/.well-known/ready    # Weaviate
-curl -s http://localhost:11435/api/tags               # Ollama
+curl -s http://localhost:11435/v1/models               # local models
 
 # Set up GitHub access (optional, for the git credential helper / hooks):
 mkdir -p ~/.vct-secrets/{shared,projects}
@@ -142,7 +142,7 @@ Open the project folder in any Claude Code surface: **VS Code extension**, the *
 
 ### Shared services across multiple installs
 
-The orchestrator uses three local services — **Weaviate**, **Ollama**, and an optional **code_embed** — and they're shared across every orchestrator install on the machine. Isolation between projects happens at the collection level inside the shared Weaviate (each project gets its own `KG_COLLECTION` and `DEVELOPMENT_COLLECTION`), not at the container level.
+The orchestrator uses three local services — **Weaviate**, **local models**, and an optional **code_embed** — and they're shared across every orchestrator install on the machine. Isolation between projects happens at the collection level inside the shared Weaviate (each project gets its own `KG_COLLECTION` and `DEVELOPMENT_COLLECTION`), not at the container level.
 
 - **First install**: services start automatically via `podman-compose up -d` (or the docker equivalent).
 - **Subsequent installs**: `install.py` probes ports 8081 / 11435 / 11440 first; if the services are already up, it reuses them and bootstraps only the Weaviate collections this project needs.
@@ -153,7 +153,7 @@ podman ps   # or `docker ps`
 # Should show vco_weaviate, vco_local_models and, on a CodeSage (GPU) install, vco_code_embed.
 ```
 
-**Advanced**: set `VCT_FORCE_SEPARATE_CONTAINERS=1` and override `WEAVIATE_PORT` / `OLLAMA_PORT` / `CODE_EMBED_PORT` to give an install its own containers. Useful for hard isolation between (e.g.) work and personal setups, but it costs extra disk and RAM per install.
+**Advanced**: set `VCT_FORCE_SEPARATE_CONTAINERS=1` and override `WEAVIATE_PORT` / `LOCAL_MODELS_PORT` / `CODE_EMBED_PORT` to give an install its own containers. Useful for hard isolation between (e.g.) work and personal setups, but it costs extra disk and RAM per install.
 
 ### Container volumes location
 
@@ -170,7 +170,7 @@ The three orchestrator volumes — `weaviate_data`, `ollama_data`, `code_embed_c
    - `compose stop` (preserves volumes — no `--volumes` flag)
    - `cp -a` each mountpoint to `<target>/<role>`
    - Write the bind-mount override + `${VCT_VOLUMES_PATH}` in `.env`
-   - `compose up -d` and HTTP-probe Weaviate + Ollama for up to 60 s
+   - `compose up -d` and HTTP-probe Weaviate + local models for up to 60 s
    - **Only if all probes pass**: `podman volume rm` the legacy volumes
 
 **Safe-rollback guarantee**: every error branch past the override-write removes the override and brings the OLD volumes back up. The legacy volumes are removed only after the new bind-mounts are verified healthy. If the migration fails halfway, your data stays where it was.
@@ -209,7 +209,7 @@ Then ask the user what they want to work on.
 | Hooks don't fire | `VCT_DISABLE_HOOKS=1` set in shell | `unset VCT_DISABLE_HOOKS` |
 | GitHub auth errors (git push / `gh`) | `~/.vct-secrets/shared/github_pat` missing or wrong perms | `vct doctor` |
 | `code-graph-query search` returns nothing | Code graph not analyzed yet | `.claude/scripts/code-graph-analyze . --project "MyProject"` |
-| Ollama models slow/missing | Models not pulled | `ollama list` to check; `ollama pull qwen3-embedding:0.6b` if missing |
+| Local models slow/missing | Model files not placed | check `~/.vct/local-models` (or `VCT_LOCAL_MODELS_SOURCE`); `python -m vco_lib.embedding_pull_plan ensure` from the orchestrator folder re-places them |
 | Container runtime not detected | Neither podman nor docker on PATH | Install one, or set `VCT_CONTAINER_RUNTIME=podman` (or `docker`) |
 | `bind: address already in use` on 8081/11435/11440 | Another install already runs the shared services | Expected — `install.py` should detect this and reuse them. If it didn't, check that the services respond to `curl localhost:8081/v1/.well-known/ready` etc. To force separate containers per install, set `VCT_FORCE_SEPARATE_CONTAINERS=1` plus distinct ports |
 

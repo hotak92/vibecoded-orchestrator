@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
-  // v0.2.106 (owner ruling 2026-11-11) — Preferences → Ollama model
+  // v0.2.106 (owner ruling 2026-11-11) — Preferences → Local model
   // unloading. ONE machine-wide idle time (or Never); the hub reads it and
   // unloads the model. v0.2.111 (owner 2026-12-11: "it is the keep-alive"):
   // Keep loaded — the models the hub never unloads for being idle and loads
@@ -112,7 +112,7 @@
         options={IDLE_PRESETS}
         value={preset}
         disabled={loading || saving}
-        ariaLabel="Unload an idle Ollama model after"
+        ariaLabel="Unload an idle local model after"
         onChange={(v: string) => onPreset(v)}
       />
     </div>

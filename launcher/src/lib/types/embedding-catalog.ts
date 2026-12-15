@@ -21,7 +21,7 @@ export interface ModelChoice {
   /** True iff the backend responded AND (for OpenAI) the key validates. */
   available_now: boolean;
   /** Reason for unavailability when `available_now=false` — e.g.
-   *  "OPENAI_API_KEY not set", "Ollama unreachable at http://...". */
+   *  "OPENAI_API_KEY not set", "local model server unreachable at http://...". */
   reason_unavailable: string | null;
 }
 

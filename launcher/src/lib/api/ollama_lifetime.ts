@@ -5,7 +5,7 @@
 // (llama.cpp; owner 2026-12-11: "it is the keep-alive") adds the Keep loaded
 // list and the "Never" idle time.
 //
-//   * Preferences → Ollama model unloading: the ONE machine-wide idle time
+//   * Preferences → Local model unloading: the ONE machine-wide idle time
 //     (`get_ollama_idle_unload` / `set_ollama_idle_unload`, stored in
 //     launcher.db `app_state[local_models.idle_unload]`, read by the hub on every
 //     check), and Keep loaded — the models the hub never unloads for being
@@ -16,7 +16,7 @@
 //     `…::local_models_keep_loaded`, the parser and the table the hub
 //     resolves with) — this module only offers presets and shows the
 //     backend's answer.
-//   * Services → Ollama models: the hub's list of loaded models and its
+//   * Services → Local models: the hub's list of loaded models and its
 //     "Unload now" route (`ollama_models_status` / `ollama_unload_model`).
 //
 // Every decision the two components make is here, so vitest can drive it
@@ -125,7 +125,7 @@ export function humanDuration(d: string): string {
 export function idleSummary(state: OllamaIdleState): string {
   const inForce =
     state.effective === NEVER_PRESET
-      ? 'The hub never unloads a model for being idle: each stays loaded until you unload it (Services → Ollama models) or the server restarts.'
+      ? 'The hub never unloads a model for being idle: each stays loaded until you unload it (Services → Local models) or the server restarts.'
       : state.effective === '0'
         ? 'The hub unloads a model as soon as no VCO request is using it.'
         : `The hub unloads a model after ${humanDuration(state.effective)} without a VCO request.`;
@@ -178,7 +178,7 @@ export function keepLoadedSummary(state: KeepLoadedState): string {
   return line;
 }
 
-// ── Services → Ollama models ────────────────────────────────────────────
+// ── Services → Local models ─────────────────────────────────────────────
 
 export type Holder = 'hub' | 'busy' | 'keep_loaded';
 

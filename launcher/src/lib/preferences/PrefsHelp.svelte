@@ -71,7 +71,7 @@
       retry with a paid Claude API key when your subscription runs out (off by
       default), how large each chat model's context window is so Claude Code
       does not compact too early, which Claude accounts the gateway serves, how
-      long the local Ollama models stay loaded after use, your subscription
+      long the local models stay loaded after use, your subscription
       usage, and the artifact tool setting that Claude Code reads on this
       computer.
     </p>
@@ -81,7 +81,7 @@
     <p>
       Settings for this machine rather than for one project: the hardware VCO
       detected, where it keeps its data and its database volumes, the shared
-      services (Weaviate, Ollama, code embeddings) and whether they restart by
+      services (Weaviate, local models, code embeddings) and whether they restart by
       themselves, module updates and defaults, rewriting every project's
       environment file, how much the launcher writes to its log, the
       onboarding wizard and the version you are running.

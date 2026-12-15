@@ -1,4 +1,4 @@
-# Container Recovery — Weaviate, Ollama, code-embed, and port wrangling
+# Container Recovery — Weaviate, local models, code-embed, and port wrangling
 
 > **Audience**: anyone whose item 1 of the
 > [health audit](./POST-INSTALL-HEALTH-AUDIT.md) showed a red
@@ -13,7 +13,7 @@
 |-------------------|-------------------|----------------------------------------|-------------------------------|
 | Weaviate (HTTP)   | 8081              | `/v1/.well-known/ready`                | vector DB                     |
 | Weaviate (gRPC)   | 50052             | TCP open                               | bulk insert                   |
-| Ollama            | 11435             | `/api/tags`                            | embeddings + small LLM        |
+| Local models      | 11435             | `/v1/models`                           | embeddings + small LLM        |
 | code-embed (GPU)  | 11440             | `/health`                              | CodeSage embeddings           |
 | vct-hub           | 7700              | `/api/v1/health`                       | per-project config resolver   |
 

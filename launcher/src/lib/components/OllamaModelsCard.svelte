@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
-  // v0.2.106 (owner ruling 2026-11-11) — Services → Ollama models: what the
+  // v0.2.106 (owner ruling 2026-11-11) — Services → Local models: what the
   // hub sees loaded in the local model server, when the hub will unload it
   // (or who else holds it), and "Unload now". v0.2.111: the Keep loaded list,
   // the listed models that are not in memory, and the ones the server could
@@ -61,7 +61,7 @@
 
 <section class="ollama-card" data-testid="ollama-models-card">
   <header class="om-head">
-    <h2>Ollama models</h2>
+    <h2>Local models</h2>
     {#if status}
       <span class="muted small">
         idle unload: {humanDuration(status.idle)} · checked every {status.poll_secs} s by the hub
@@ -70,7 +70,7 @@
   </header>
   <p class="muted">
     Models the local model server has in memory right now. The background hub unloads one when no
-    VCO request has used it for the time set in Preferences → Ollama model unloading — never a
+    VCO request has used it for the time set in Preferences → Local model unloading — never a
     model on the Keep loaded list.
   </p>
   {#if status && status.reachable && status.keep_loaded.length > 0}
@@ -96,7 +96,7 @@
   {#if error}
     <p class="om-warn">{hubDownLine(error)}</p>
   {:else if status && !status.reachable}
-    <p class="om-warn">Ollama is not reachable: {status.error ?? 'no answer'}</p>
+    <p class="om-warn">The local model server is not reachable: {status.error ?? 'no answer'}</p>
   {:else if status && status.models.length === 0}
     <p class="muted small">No model is loaded.</p>
   {:else if status}

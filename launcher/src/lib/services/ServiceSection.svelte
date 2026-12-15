@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
-  // One service of the Services page (Weaviate, Ollama, Code embedding, or
+  // One service of the Services page (Weaviate, local models, Code embedding, or
   // anything else the snapshot lists): its status, where it runs, port,
   // container and data, and its actions. This is the former table row,
   // re-housed as a section of the left-menu layout (GUI redesign
@@ -33,7 +33,7 @@
     loading: boolean;
     onRowAction: (svc: ServiceRuntimeState, action: ServiceActionId) => void;
     openMove: (svc: ServiceRuntimeState, service: MovableService) => void;
-    /** Extra content for this service (Weaviate's schema, Ollama's models). */
+    /** Extra content for this service (Weaviate's schema, the local models' loaded-model card). */
     children?: Snippet;
   }
 

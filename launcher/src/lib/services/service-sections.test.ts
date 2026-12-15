@@ -100,7 +100,7 @@ describe('buildServiceGroups', () => {
     expect(groups[0].items.map((i) => i.id)).toEqual(['overview']);
     expect(groups[1].items.map((i) => [i.id, i.label, i.dot])).toEqual([
       ['svc-weaviate', 'Weaviate', 'ok'],
-      ['svc-local_models', 'Ollama', 'error'],
+      ['svc-local_models', 'Local models', 'error'],
       ['svc-code_embed', 'Code embedding', 'warn'],
     ]);
     expect(groups[2].items.map((i) => i.id)).toEqual([

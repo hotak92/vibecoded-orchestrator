@@ -140,7 +140,7 @@
     {
       key: 'tray_close_to_tray',
       label: 'Close button reduces to tray (doesn\'t exit)',
-      hint: 'Default. The launcher keeps running so Weaviate, Ollama and the hub stay available to your other tools. Quit for real from the tray icon: right-click → Quit.',
+      hint: 'Default. The launcher keeps running so Weaviate, local models and the hub stay available to your other tools. Quit for real from the tray icon: right-click → Quit.',
       consumer: 'APP_STATE_CLOSE_TO_TRAY',
     },
     {
@@ -1257,8 +1257,8 @@
   //
   // v0.2.23 F3: also `kg_summary_local_model` (string; `kg_summary_ollama_model`
   // before migration 055, v0.2.111) — when the
-  // override is `ollama` (or auto-detect picks Ollama), this names the
-  // local model. Populated from the local model server's `/v1/models`.
+  // override is `ollama` (the local tier — or auto-detect picks it), this
+  // names the local model. Populated from the local model server's `/v1/models`.
   //
   // The OpenAI consent gate is shared with the F4 Code Graph Embeddings
   // section below — one consent decision unlocks both surfaces.
@@ -1275,7 +1275,7 @@
   const KG_SUMMARY_DEFAULT_MODEL = 'gpt-4o-mini';
 
   // v0.2.103: 'zai' / 'qwen' — the cloud vendor tiers the summary ladder
-  // tries between the CLI and local Ollama. Same names as the Python
+  // tries between the CLI and the local models. Same names as the Python
   // VALID_BACKENDS (templates/scripts/summary_backends.py).
   type KgSummaryOverride = '' | 'cli' | 'zai' | 'qwen' | 'ollama' | 'openai' | 'skip';
 
@@ -1303,12 +1303,13 @@
   let kgSummaryOverride = $state<KgSummaryOverride>('');
   let kgSummaryOllamaModel = $state<string>('');
   // v0.2.102 W5-D: the local tier models (from the ONE tier table, via
-  // `get_summary_model_info`) — named by the "No Ollama models" hint.
+  // `get_summary_model_info`) — named by the "No models on the local model
+  // server" hint.
   let summaryTiers = $state<SummaryTier[]>([]);
   let kgSummaryLoading = $state(false);
   // v0.2.106: the Local summary model row mounts only once this lazy section
-  // has loaded — its status probe (Ollama tags + a container inspect) must
-  // not run at page mount.
+  // has loaded — its status probe (the local model server's `/v1/models` + a
+  // container inspect) must not run at page mount.
   let kgSummaryLoadedOnce = $state(false);
   let kgSummarySaving = $state(false);
   let kgSummaryError = $state<string | null>(null);
@@ -1316,7 +1317,7 @@
 
   // The local model server's models, fetched once per page load from its
   // `/v1/models` at the service's resolved URL. Soft-fail: an empty list means
-  // Ollama isn't running or has no models pulled; the dropdown then
+  // the local model server isn't running or has no models; the dropdown then
   // shows a hint instead of options.
   let ollamaModels = $state<string[]>([]);
   /** VCO's model table (id ↔ served name): the pickers list served names and
@@ -1333,7 +1334,7 @@
   // `PREF_LOADERS.ollamaModels` (lazy: slow when the server is down).
 
   /**
-   * Fetch the list of locally-installed Ollama models. Returns just
+   * Fetch the list of models the local model server holds. Returns just
    * the model names (e.g. `["qwen3.5:9b", "gemma4:e4b", "qwen3-embedding:0.6b"]`).
    * Shared between F3 (KG Summaries) and F4 (Code Graph Embeddings): both
    * sections name the one registry key `ollamaModels`, which the registry
@@ -1349,7 +1350,7 @@
       ollamaModels = list.models;
       localModelRegistry = list.registry;
     } catch (e) {
-      // Soft-fail — Ollama not running or unreachable. The UI shows a
+      // Soft-fail — the local model server not running or unreachable. The UI shows a
       // hint and the dropdowns become disabled.
       ollamaModelsError = String(e);
       ollamaModels = [];
@@ -1999,7 +2000,7 @@
   }
 
   // ── Shared services live status (v0.2.23 F2 wave 2b, relocated) ───────
-  // Read-only probe of the per-machine Weaviate / Ollama / code_embed
+  // Read-only probe of the per-machine Weaviate / local models / code_embed
   // instances every orchestrator install reuses (per-install isolation
   // happens via KG_COLLECTION namespacing, not separate containers).
   interface ServicesStatus {
@@ -3122,7 +3123,7 @@
              selection for `templates/scripts/generate-kg-summary.py`. The
              script reads these app_state keys directly via stdlib sqlite3
              so changes take effect on the next summary generation without
-             restarting anything. F3 adds the local Ollama dropdown next
+             restarting anything. F3 adds the local-model dropdown next
              to the existing OpenAI model picker. -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['kgSummary', 'ollamaModels', 'openAi'] }} aria-labelledby="pr-kgsum-title">
           <h2 class="pr-section-title" id="pr-kgsum-title">KG Summaries</h2>
@@ -3145,7 +3146,7 @@
             <p class="pr-hint">Loading…</p>
           {:else}
             <!-- Force-override radio. Lets the user pin a specific backend
-                 when auto-detect picks the wrong one (e.g. prefer Ollama
+                 when auto-detect picks the wrong one (e.g. prefer local models
                  even when the claude CLI is on PATH). -->
             <div class="pr-kgsum-block">
               <p class="pr-kgsum-block-label">Backend</p>
@@ -3158,7 +3159,7 @@
                   onchange={() => void saveKgSummaryOverride('')}
                   disabled={kgSummarySaving}
                 />
-                <span>Auto (claude CLI &gt; cloud vendor &gt; local Ollama &gt; OpenAI w/ consent)</span>
+                <span>Auto (claude CLI &gt; cloud vendor &gt; local models &gt; OpenAI w/ consent)</span>
               </label>
               <label class="pr-kgsum-radio">
                 <input
@@ -3202,7 +3203,7 @@
                   onchange={() => void saveKgSummaryOverride('ollama')}
                   disabled={kgSummarySaving}
                 />
-                <span>Local Ollama (no cost)</span>
+                <span>Local models (no cost)</span>
               </label>
               <label class="pr-kgsum-radio">
                 <input
@@ -3255,7 +3256,7 @@
                   Heads-up: each summary or embedding triggers an API call
                   against the model picked below. Cost is small per call
                   (≈$0.0001 with gpt-4o-mini, ≈$0.005 with gpt-4o) but adds
-                  up across a large KG. Switch to Claude CLI or Local Ollama any
+                  up across a large KG. Switch to Claude CLI or Local models any
                   time to stop the spend. OpenAI <em>embeddings</em> have their own
                   toggle under <strong>OpenAI API key</strong>.
                 </p>
@@ -3286,23 +3287,23 @@
               </div>
             {/if}
 
-            <!-- F3: local Ollama model picker. Reads ollamaModels populated
+            <!-- F3: local-model picker. Reads ollamaModels populated
                  by `fetchOllamaModels` when this section (or Code Graph
                  Embeddings) first scrolls into view (registry key
-                 `ollamaModels`, lazy — the probe is slow when Ollama is down). Stays visible (even when
+                 `ollamaModels`, lazy — the probe is slow when the server is down). Stays visible (even when
                  the override isn't "ollama") so the user can pre-select a
                  model before switching the override — same UX shape as the
                  OpenAI model picker. -->
             <div class="pr-kgsum-block">
               <label for="pr-kgsum-ollama-model" class="pr-kgsum-label">
-                Local Ollama model
+                Local model
               </label>
               {#if ollamaModelsLoading}
-                <p class="pr-hint">Probing Ollama at {localModelsUrl}…</p>
+                <p class="pr-hint">Probing the local model server at {localModelsUrl}…</p>
               {:else if ollamaModelsError}
                 <p class="pr-hint pr-kgsum-warn">
-                  Couldn't reach Ollama at <code>{localModelsUrl}</code> ({ollamaModelsError}).
-                  Start the Ollama container from the Services page, then
+                  Couldn't reach the local model server at <code>{localModelsUrl}</code> ({ollamaModelsError}).
+                  Start the local models container from the Services page, then
                   <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
                 </p>
               {:else if ollamaModels.length === 0}
@@ -3407,7 +3408,7 @@
         </section>
         {:else if id === 'code-embeddings'}
         <!-- v0.2.23 F4 (2026-05-21): Code Graph Embeddings. Mirrors the
-             KG-Summaries pattern above — same radio + consent + Ollama
+             KG-Summaries pattern above — same radio + consent + local-model
              dropdown layout, different app_state keys. Read-only "detected"
              row reflects `default_code_embedding` (set by install.py during
              hardware selection). -->
@@ -3547,7 +3548,7 @@
                   onchange={() => void saveCodeEmbedOverride('ollama')}
                   disabled={codeEmbedSaving}
                 />
-                <span>Other Ollama model (pick below)</span>
+                <span>Other local model (pick below)</span>
               </label>
             </div>
 
@@ -3576,13 +3577,13 @@
             {#if codeEmbedOverride === 'ollama'}
               <div class="pr-kgsum-block">
                 <label for="pr-codeembed-ollama-model" class="pr-kgsum-label">
-                  Ollama model
+                  Local model
                 </label>
                 {#if ollamaModelsLoading}
-                  <p class="pr-hint">Probing Ollama at {localModelsUrl}…</p>
+                  <p class="pr-hint">Probing the local model server at {localModelsUrl}…</p>
                 {:else if ollamaModelsError}
                   <p class="pr-hint pr-kgsum-warn">
-                    Couldn't reach Ollama at <code>{localModelsUrl}</code> ({ollamaModelsError}).
+                    Couldn't reach the local model server at <code>{localModelsUrl}</code> ({ollamaModelsError}).
                     <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
                   </p>
                 {:else if ollamaModels.length === 0}
@@ -3832,7 +3833,7 @@
              the same component; the component carries the fields and their
              help text. -->
         <section class="pr-section" aria-labelledby="pr-ollama-idle-title">
-          <h2 class="pr-section-title" id="pr-ollama-idle-title">Ollama model unloading</h2>
+          <h2 class="pr-section-title" id="pr-ollama-idle-title">Local model unloading</h2>
           <p class="pr-plain">
             How long a local model stays in memory after VCO last used it, and which ones to keep loaded for good.
           </p>
@@ -4166,7 +4167,7 @@
         {:else if id === 'shared-services'}
         <!-- v0.2.23 F2 wave 2b: Shared services live status. Relocated from
              the popover. Read-only display of the per-machine Weaviate /
-             Ollama / code-embed instances every orchestrator install reuses.
+             local models / code-embed instances every orchestrator install reuses.
              Per-install isolation comes from KG_COLLECTION namespacing, not
              separate containers. -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['services'] }} aria-labelledby="pr-services-title">
@@ -4198,7 +4199,7 @@
               </li>
               <li class:on={services.ollama_url}>
                 <span class="pr-services-dot"></span>
-                <span class="pr-services-lbl">Ollama</span>
+                <span class="pr-services-lbl">Local models</span>
                 <code class="pr-services-url">
                   {services.ollama_url ?? 'http://localhost:11435 (not running)'}
                 </code>
