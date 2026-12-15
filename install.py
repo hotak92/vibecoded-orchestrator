@@ -168,6 +168,8 @@ from vco_lib import compose_provider as _compose_provider, compose_prereq as _co
 from vco_lib import install_services_up as _isu  # noqa: E402
 from vco_lib import runtime_reconcile as _runtime_reconcile  # noqa: E402
 from vco_lib import install_services_guard as _svc_guard  # noqa: E402
+from vco_lib import install_prompts as _install_prompts  # noqa: E402
+from vco_lib.local_model_server import native as _native_runtime  # noqa: E402
 from vco_lib import progress_event as _progress_event  # noqa: E402
 from vco_lib import openai_key as _openai_key  # noqa: E402
 from vco_lib import embedding_pull_plan as _embedding_pull_plan, local_models_ops as _local_models_ops  # noqa: E402
@@ -6051,8 +6053,8 @@ def main() -> int:
         return 1  # v0.2.106: no compose provider — stop before anything changes the machine
     _print_system_info(sysinfo)
 
-    # Step 2b: Optional companion tools (lean-ctx for context compression)
-    _detect_optional_companions(args)
+    _detect_optional_companions(args)  # Step 2b: optional companion tools (lean-ctx for context compression)
+    _native_runtime.install_step(args, sysinfo, _deferral_report, record_root=PROJECT_ROOT)  # Step 2c (PN-3): Windows/macOS
 
     # Step 3: Determine embedding configuration
     embed_config = _choose_embedding_config(sysinfo, args)
@@ -7699,7 +7701,7 @@ def _detect_system(args: argparse.Namespace, deferral_report: Any = None) -> Sys
         #
         # We do NOT auto-install GPU drivers — they're large (~3 GB), may
         # need a reboot, and the canonical install path is vendor-specific.
-        # Detection-only here; the launcher GUI offers opt-in install.
+        # Detection-only here; step [2c] fetches native GPU RUNTIMES (never drivers).
         #
         # VCT_GPU_VENDOR is honored as vendor_pref into select_gpu_device
         # (lenient: if the preferred vendor has no usable card, fall through
@@ -8853,7 +8855,7 @@ def _prompt_install_container_runtime(args: argparse.Namespace) -> bool:
 
     print("\n[!] No container runtime found. The orchestrator needs Podman or Docker.")
 
-    non_interactive = bool(args.yes) or not sys.stdin.isatty() or bool(args.quiet)
+    non_interactive = not _install_prompts.is_interactive(args)
 
     if os_name == "Linux":
         # Detect package manager first; we only prompt for managers we
@@ -8908,12 +8910,7 @@ def _prompt_install_container_runtime(args: argparse.Namespace) -> bool:
             print("    Re-run interactively, or install manually then re-run install.py.")
             return False
 
-        try:
-            reply = input("    Install podman now? [Y/n] ").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            print("\n    Aborted.")
-            return False
-        if reply and reply[0] != "y":
+        if not _install_prompts.consent(args, "    Install podman now? [Y/n] "):
             print("    Skipped. Install manually then re-run install.py.")
             return False
 

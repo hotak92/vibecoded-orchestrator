@@ -27,8 +27,11 @@ the clone (review V02103-FINAL2 M-1):
   ``run/mcp`` and ``run`` folders are pruned),
   ``state/codegraph-walk-claims/*.lock`` and their ``*.holder`` sidecars
   (``codegraph_walk``),
-  ``model-guidance.json`` (``model_selection``) and the engine starter's log
-  ``logs/engine-start.log`` (bounded in place, no rotated siblings).
+  ``model-guidance.json`` (``model_selection``), the engine starter's log
+  ``logs/engine-start.log`` (bounded in place, no rotated siblings) and the
+  native local model server runtime ``local-models-runtime/`` (v0.2.111,
+  :mod:`vco_lib.local_model_server.native`; removed as a tree, a link to it
+  only as the link).
   Since the v0.2.103 field run these are planned here only when the
   whole-state-dir step [8] (:mod:`vco_lib.uninstall_state`) REFUSED the state
   dir, or removes only VCO's own entries from a ``$VCT_STATE_DIR`` not named
@@ -317,6 +320,17 @@ def _plan_state_files(plan: Plan, vct_root: Path) -> None:
 
     _add_file(plan, logs / ENGINE_START_LOG, "container-engine start log", vct_root)
     _add_file(plan, logs / ENGINE_START_STDERR_LOG, "container-engine start stderr", vct_root)
+    # v0.2.111 PN-3: the native local model server runtime (llama.cpp builds
+    # VCO downloaded and verified); the directory name has ONE home
+    from vco_lib.local_model_server.native import RUNTIME_DIRNAME
+
+    runtime = vct_root / RUNTIME_DIRNAME
+    if runtime.is_symlink():
+        plan.remove.append(Removal(runtime, "link", "native local model server runtime link"))
+    elif runtime.is_dir() and _through_real_dirs(runtime, vct_root):
+        plan.remove.append(Removal(runtime, "tree", "native local model server runtime"))
+    elif runtime.is_dir():
+        plan.keep.append((runtime, "native local model server runtime behind a symlink or junction — not followed"))
     outside = vct_root / "backups" / "kg-reviewer-outside"
     if outside.exists():
         plan.keep.append((outside, "backups of your own files made by the KG reviewer"))

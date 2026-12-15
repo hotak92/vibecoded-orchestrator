@@ -567,6 +567,20 @@ clear_probe = "owned-drop-when-absent"
 emit_surfaces = ["ledger"]
 notes = "v0.2.111 (P7): a recreate of the local model server was refused because an Ollama-era container (vco_ollama, or one named ollama / ollama_claude) still holds its data location, or install.py step [5d] refused a vco_ollama another compose project made. Only `python install.py --update` makes the switch from vco_ollama; nothing was started, removed or composed. Emitted by `data_identity.compose_name_conflict` (the session hooks, the hub watchdog's heal, install step 5) and by `local_models_switch.switch_over`. Dropped by the update that completes it."
 
+[conditions.local_models_runtime_missing]
+class = "action_required"
+owner = "install.py"
+clear_probe = "owned-drop-when-absent"
+emit_surfaces = ["ledger", "gui_badge"]
+notes = "v0.2.111 (PN-3): on Windows or macOS the native local model server runtime (the pinned llama.cpp build, `vco_lib/local_model_server/native_assets.toml`) was not placed for the GPU this machine has: the consent question was declined, the run could not ask (`--yes`, `--quiet` or no terminal is not consent), the NVIDIA driver is missing or older than 528.33, there is no pinned build for this OS/CPU, or a download, size, SHA-256, extraction or placement step failed. Windows then runs the CPU build when it could be placed; macOS has no server until the Metal build is accepted. Emitted by `vco_lib.local_model_server.native` from install.py step [2c]; every update re-detects it and drops it once the runtime is in place."
+
+[conditions.local_models_gpu_unavailable]
+class = "action_required"
+owner = "install.py"
+clear_probe = "owned-drop-when-absent"
+emit_surfaces = ["ledger", "gui_badge"]
+notes = "v0.2.111 (PN-3, plan §5 L1): the local model server's GPU build cannot use the GPU — the NVIDIA driver is missing or too old for the CUDA 12.4 build, or `llama-server --list-devices` run from staging listed no device of the expected kind (`(none)`), so that build was not placed (Windows falls to the next rung: ROCm → Vulkan → CPU, CUDA → CPU; a Metal build without a Metal device is placed and serves on the CPU). VCO never installs graphics drivers; the row names the vendor's driver page and `python install.py --update`. Emitted by `vco_lib.local_model_server.native` from install.py step [2c]; every update re-detects it."
+
 [conditions.services_stop_incomplete]
 class = "action_required"
 owner = "vct-launcher (commands/lifecycle.rs)"

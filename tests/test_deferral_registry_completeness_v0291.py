@@ -365,6 +365,10 @@ _V02107_OWNED_ADDITIONS = frozenset({
 _V02111_OWNED_ADDITIONS = frozenset({
     "local_models_migration_incomplete",
     "local_models_switch_owed",
+    # PN-3: the native runtime step [2c] (vco_lib.local_model_server.native)
+    # runs inside install.py and re-detects both on every update.
+    "local_models_runtime_missing",
+    "local_models_gpu_unavailable",
 })
 
 

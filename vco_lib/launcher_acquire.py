@@ -140,20 +140,33 @@ def parse_sha256_sidecar(text: str, expected_name: Optional[str] = None) -> Opti
     return None
 
 
-def verify_sha256(archive: Path, sidecar: Path,
-                  name: Optional[str] = None) -> Tuple[int, str]:
-    """``(VERIFY_*, message)`` for *archive* against *sidecar* (R20 M1)."""
+def verify_sha256(archive: Path, sidecar: Optional[Path] = None,
+                  name: Optional[str] = None, *,
+                  expected_sha256: Optional[str] = None) -> Tuple[int, str]:
+    """``(VERIFY_*, message)`` for *archive* against *sidecar* (R20 M1), or
+    against *expected_sha256* — a digest the caller already holds (v0.2.111
+    PN-3: the native runtime pins in
+    ``vco_lib/local_model_server/native_assets.toml``; llama.cpp publishes no
+    sidecar). Exactly one of the two is given. One verifier, one hashing path.
+    """
     from vco_lib.hashing import sha256_file
 
-    try:
-        text = Path(sidecar).read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        return VERIFY_UNVERIFIABLE, f"checksum sidecar unreadable ({exc})"
-    expected = parse_sha256_sidecar(text, name)
-    if expected is None:
-        return VERIFY_UNVERIFIABLE, (
-            "checksum sidecar is malformed or names another file"
-            + (f" (expected {name})" if name else ""))
+    if (sidecar is None) == (expected_sha256 is None):
+        return VERIFY_UNVERIFIABLE, "give exactly one of a checksum sidecar or an expected SHA-256"
+    if expected_sha256 is not None:
+        expected: Optional[str] = expected_sha256.strip().lower()
+        if not _HEX64_RE.match(expected):
+            return VERIFY_UNVERIFIABLE, f"expected SHA-256 is malformed ({expected_sha256!r})"
+    else:
+        try:
+            text = Path(sidecar).read_text(encoding="utf-8", errors="replace")  # type: ignore[arg-type]
+        except OSError as exc:
+            return VERIFY_UNVERIFIABLE, f"checksum sidecar unreadable ({exc})"
+        expected = parse_sha256_sidecar(text, name)
+        if expected is None:
+            return VERIFY_UNVERIFIABLE, (
+                "checksum sidecar is malformed or names another file"
+                + (f" (expected {name})" if name else ""))
     try:
         actual = sha256_file(Path(archive))
     except OSError as exc:

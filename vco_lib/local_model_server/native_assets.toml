@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 VibeCoded Tools
+#
+# The native local model server pin table (v0.2.111 PN-3). Read by Python only
+# (`vco_lib.local_model_server.native`). Windows and macOS run the SAME
+# llama.cpp build as the container images pinned in infrastructure/*compose*.yml
+# (b13043); tests/test_v02111_native_runtime.py fails when one moves without
+# the other.
+#
+# Every `size` and `sha256` below is the GitHub release API's `size` and
+# `digest` for the asset (https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b13043,
+# read 2026-12-15). llama.cpp publishes NO `.sha256` sidecar assets: this table
+# is the only checksum, and nothing from an archive runs before its download
+# matches it. Bump deliberately: new tag, new names, sizes and digests from the
+# release API, together with the image digests.
+#
+# Licences (THIRD_PARTY.md, "Local model server (llama.cpp)"): llama.cpp is
+# MIT; the cudart bundle carries NVIDIA's CUDA runtime under the NVIDIA CUDA
+# Toolkit EULA (Attachment A); the ROCm build carries AMD's HIP DLLs under the
+# AMD HIP SDK terms (`rocm_kpack.dll` included). VCO downloads them from the
+# upstream release at install time and never re-hosts them.
+
+release = "b13043"
+url_prefix = "https://github.com/ggml-org/llama.cpp/releases/download/b13043/"
+
+# Device-name prefixes `llama-server --list-devices` prints for a backend's
+# devices (`NAME: DESC (N MiB, M MiB free)`; CPU-type devices are not printed).
+# Only `CUDA` is verified on hardware (P0 spike, `CUDA0`). `ROCm` is the name
+# the HIP build of ggml-cuda registers (`HIP` is kept for the plan's spelling);
+# `MTL` is ggml-metal's device name (`Metal` kept likewise). UNVERIFIED on
+# Windows AMD and on macOS until PN-7's owner-machine runs.
+[backends.cuda]
+device_prefixes = ["CUDA"]
+
+[backends.hip]
+device_prefixes = ["ROCm", "HIP"]
+
+[backends.vulkan]
+device_prefixes = ["Vulkan"]
+
+[backends.metal]
+device_prefixes = ["MTL", "Metal"]
+
+[backends.cpu]
+device_prefixes = []
+
+[[assets]]
+name = "llama-b13043-bin-win-cuda-12.4-x64.zip"
+size = 376353870
+sha256 = "a43b0335fbd77dcd1849db01d797c85069dd355114be7fc679371eab8f955cd3"
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b13043/llama-b13043-bin-win-cuda-12.4-x64.zip"
+os = "windows"
+arch = "x64"
+backend = "cuda"
+role = "server"
+
+# NVIDIA's CUDA 12.4 runtime DLLs, extracted beside the CUDA build (owner D5:
+# always the 12.4 build + this bundle). Byte-identical across b13004…b13171.
+[[assets]]
+name = "cudart-llama-bin-win-cuda-12.4-x64.zip"
+size = 391443627
+sha256 = "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b13043/cudart-llama-bin-win-cuda-12.4-x64.zip"
+os = "windows"
+arch = "x64"
+backend = "cuda"
+role = "runtime"
+
+[[assets]]
+name = "llama-b13043-bin-win-rocm-10.0-x64.zip"
+size = 315212044
+sha256 = "773b95be43803baf73aebc53cf84db657a4114e0925215722079c06cadaf3355"
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b13043/llama-b13043-bin-win-rocm-10.0-x64.zip"
+os = "windows"
+arch = "x64"
+backend = "hip"
+role = "server"
+
+[[assets]]
+name = "llama-b13043-bin-win-vulkan-x64.zip"
+size = 38686035
+sha256 = "d5a066fc096a97da4e26a37050bdcdaa18404f596dc59d147a771db0be13fc87"
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b13043/llama-b13043-bin-win-vulkan-x64.zip"
+os = "windows"
+arch = "x64"
+backend = "vulkan"
+role = "server"
+
+[[assets]]
+name = "llama-b13043-bin-win-cpu-x64.zip"
+size = 25633911
+sha256 = "cda6bd83045242f4d1490bc7ff7bf44720db61e71175d23a67c7a86cc5d57886"
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b13043/llama-b13043-bin-win-cpu-x64.zip"
+os = "windows"
+arch = "x64"
+backend = "cpu"
+role = "server"
+
+[[assets]]
+name = "llama-b13043-bin-macos-arm64.tar.gz"
+size = 17196954
+sha256 = "59f83eb1d6ca44da1df84a7d7cd4f36f7cb42a3769ac3bdc5dc737be133303d8"
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b13043/llama-b13043-bin-macos-arm64.tar.gz"
+os = "macos"
+arch = "arm64"
+backend = "metal"
+role = "server"
+
+# Intel Macs: the Metal-capable x64 build, treated as CPU-class (plan §4); a
+# Metal device it lists upgrades the record to `metal`.
+[[assets]]
+name = "llama-b13043-bin-macos-x64.tar.gz"
+size = 12805440
+sha256 = "bcffef7ebf8d97856907556d53b05d6c88c0438c42c325cbfe8ceefbcdf1b0d9"
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b13043/llama-b13043-bin-macos-x64.tar.gz"
+os = "macos"
+arch = "x64"
+backend = "cpu"
+role = "server"
