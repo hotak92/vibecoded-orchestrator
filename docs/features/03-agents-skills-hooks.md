@@ -81,6 +81,49 @@ VCO's `worktree-guard` WorktreeCreate hook creates the worktree, so it also cove
 
 ---
 
+## Shared job-slot runner (`vco-heavy-run`, v0.2.111)
+
+Agents run test suites, builds and model loads in parallel; one runaway job can exhaust RAM and take the editor and
+every chat down with it. `.claude/scripts/vco-heavy-run <cap> <command…>` (`vco-heavy-run.ps1` on Windows; one Python
+implementation, `vco_lib/heavy_run.py`) runs a command inside a memory cap and through a machine-wide set of job slots
+that every VCO project and session on the machine shares. The shipped project instructions tell agents to use it for
+full test suites, cargo builds/tests, model loads and large builds.
+
+**Slots by RAM** (a row applies from 90% of its nominal size, because the OS reports a little less than is installed):
+
+| RAM | heavy | light |
+|---|---|---|
+| below 8 GB | 1 | 1 |
+| 8 GB | 1 | 2 |
+| 16 GB | 2 | 2 |
+| 32 GB | 2 | 4 |
+| 64 GB | 3 | 5 |
+| 128 GB | 5 | 10 |
+| 256 GB and more | 12 | 32 |
+
+**The cap decides the slot.** The cap needs a unit (`512M`, `4G`, `16G`).
+- A cap of 4G or less is LIGHT: it takes a free light slot, else a free heavy one.
+- Above 4G is HEAVY and takes one heavy slot; above 8G it takes two (one on a machine with a single heavy slot).
+- A cap above physical RAM is never refused. It takes every heavy slot and runs with swap allowed.
+- Jobs needing several slots queue through one gate (one such job at a time). It takes its slots in order and keeps
+  the ones it already has while it waits for the rest; no new job takes a slot it is waiting for, so that wait lasts
+  only until the jobs already running finish. Waiting blocks on the locks (no polling) and prints which slot class it
+  waits for.
+- The slot belongs to the job: it stays held until the job (and any process it left holding the lock, such as a build
+  daemon) exits, even if the runner is killed.
+
+**Cap enforcement per OS.**
+- Linux: a user systemd scope with `MemoryMax`, and no swap unless the cap exceeds RAM. When user systemd or its
+  memory controller is unavailable, the job runs slot-gated and one line says the cap is not enforced.
+- Windows: a Job Object memory limit with kill-on-close. The job starts suspended and is assigned before it runs.
+- macOS: slots only.
+A job that exceeds its cap is killed; raise the cap.
+
+**Exit codes.** The job's own code; `2` for a usage error (missing cap or command, a cap without a unit); `127` when
+the command is not found; `130` on Ctrl-C; `1` when the runner itself fails (for example, the Job Object cannot be
+created). Slots live in `<vct root>/locks/heavy-run/` (`~/.vct` by default, or `$VCT_STATE_DIR`); the OS releases them
+when the holding processes end, so a crash leaves no stale lock.
+
 ## Bundled Skills (`templates/skills/`)
 
 Skills are smaller and lighter than agents — they're injected into context as a single `SKILL.md` file rather than spawning a fresh process. Invoke directly via `/skill-name`. v0.2.101 right-sized the catalogue to **6 default skills** (v0.2.104 added `api-review`, so seven ship today): the topical review/advisor skills moved into the opt-in packs, and several former skills now ship as reference docs under `.claude/specializations/`. (Agent `skills:` frontmatter was retired in the same release — specialist depth is read from the specialisation docs instead.)
