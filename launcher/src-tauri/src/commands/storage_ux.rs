@@ -2288,7 +2288,7 @@ fn migrate_destination(target: &Path, volume_name: &str) -> PathBuf {
 /// Append/update `VCT_VOLUMES_PATH=<path>` in `infrastructure/.env` (or
 /// create the file). Other env keys are preserved. v0.2.97 (review R5 F40):
 /// through the ONE writer of that file, `vco_lib.compose_env`
-/// (`services::vco_lib_bridge::set_infrastructure_env_key`) — this was a
+/// (`services::vco_lib_bridge::set_infrastructure_env_key_using`) — this was a
 /// second, Rust read-modify-write of it.
 ///
 /// `python`: the interpreter install will run under, when this runs BEFORE

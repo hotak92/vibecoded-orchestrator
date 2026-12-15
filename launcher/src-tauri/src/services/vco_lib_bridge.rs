@@ -63,7 +63,7 @@
 //!     [`repair_project_env_kg`], [`sentinel_project_env_keys`] (the project
 //!     `.env`'s one writer) and the read-only
 //!     [`read_project_env_assignment`];
-//!   * `vco_lib.compose_env` — [`set_infrastructure_env_key`] (the one writer
+//!   * `vco_lib.compose_env` — [`set_infrastructure_env_key_using`] (the one writer
 //!     of `infrastructure/.env`);
 //!   * `vco_lib.telemetry_switch` — [`telemetry_master`] (v0.2.111: the
 //!     telemetry master switch, the `VCT_TELEMETRY` line of the orchestrator's
@@ -1053,19 +1053,10 @@ pub fn strip_project_env_keys(
     })
 }
 
-/// v0.2.97 (review R5 F40): set one launcher-owned key (e.g.
-/// `VCT_VOLUMES_PATH`) in `<infra_dir>/.env` through that file's one writer,
-/// `python -m vco_lib.compose_env set`. Returns `"set"` / `"unchanged"`.
-pub fn set_infrastructure_env_key(
-    root: Option<&Path>,
-    infra_dir: &Path,
-    key: &str,
-    value: &str,
-) -> Result<String, String> {
-    set_infrastructure_env_key_using(None, root, infra_dir, key, value)
-}
-
-/// [`set_infrastructure_env_key`] with an explicit interpreter: `python` is
+/// v0.2.97 (review R5 F40): set one launcher-owned key (e.g. `VCT_VOLUMES_PATH`)
+/// in `<infra_dir>/.env` through that file's one writer, `python -m
+/// vco_lib.compose_env set`; returns `"set"` / `"unchanged"`. With an
+/// explicit interpreter: `python` is
 /// the one install will run under, for a caller that runs BEFORE the venv
 /// exists (the onboarding wizard's Volume location). `vco_lib.compose_env`
 /// imports only the standard library, so that interpreter can run it. `None`
