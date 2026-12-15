@@ -142,7 +142,7 @@ def test_ignored_input_case(case, db: Path, tmp_path: Path, monkeypatch: pytest.
     if case["row"] is not None:
         _write(db, _row(svc, case["row"]))
 
-    named = {"weaviate": se.machine_weaviate_url, "local_models": se.machine_ollama_url,
+    named = {"weaviate": se.machine_weaviate_url, "local_models": se.machine_local_models_url,
              "code_embed": se.machine_code_embed_url}[svc]
     conn = sqlite3.connect(db)
     try:

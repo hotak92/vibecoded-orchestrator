@@ -871,7 +871,7 @@ def _block_real_model_provisioning(request):
 
     def _refusing(*_a, **_kw):
         def provision(model: str) -> None:
-            from vco_lib.ollama_pull import PullFailed
+            from vco_lib.local_models_ops import PullFailed
 
             raise PullFailed(f"{model}: model provisioning is blocked in tests (tests/conftest.py)")
         return provision

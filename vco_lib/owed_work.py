@@ -323,7 +323,7 @@ def weaviate_started_at() -> Optional[float]:
     """Start time of VCO's Weaviate container, or None. Read-only."""
     try:
         from vco_lib import containers as _c
-        from vco_lib.ollama_pull import inspect_container_run
+        from vco_lib.local_models_ops import inspect_container_run
 
         runtime = _c._resolve_runtime("podman")  # noqa: SLF001 — THE pin rule's lookup
         if not runtime:

@@ -508,7 +508,7 @@ class = "auto_retryable"
 owner = "install.py"
 clear_probe = "owned-drop-when-absent"
 emit_surfaces = ["ledger"]
-notes = "v0.2.100 (W3R-04 (c), W4R-06): VCO's OWN code_embed container (vco_managed row, VCO's compose labels) was DOWN at install step 7 — exited/absent and not answering, or running longer than a model load takes (ollama_pull.CODE_EMBED_WARMING_MAX_S) without answering /health. The session-start ensure hook starts it; `retry:py:code_embed_backend` resolves the row once the code backend answers (gate 4's positive evidence); the next install run that finds it up drops it. An adopted or foreign code_embed is `code_embed_adopted_backend_unavailable` instead. Emitter: embedding_pull_plan.code_embed_unavailable_entry via ollama_pull.ensure_plan_step."
+notes = "v0.2.100 (W3R-04 (c), W4R-06): VCO's OWN code_embed container (vco_managed row, VCO's compose labels) was DOWN at install step 7 — exited/absent and not answering, or running longer than a model load takes (local_models_ops.CODE_EMBED_WARMING_MAX_S) without answering /health. The session-start ensure hook starts it; `retry:py:code_embed_backend` resolves the row once the code backend answers (gate 4's positive evidence); the next install run that finds it up drops it. An adopted or foreign code_embed is `code_embed_adopted_backend_unavailable` instead. Emitter: embedding_pull_plan.code_embed_unavailable_entry via local_models_ops.ensure_plan_step."
 retry_action = "retry:py:code_embed_backend"
 
 [conditions.code_embed_adopted_backend_unavailable]
@@ -516,7 +516,7 @@ class = "action_required"
 owner = "install.py"
 clear_probe = "owned-drop-when-absent"
 emit_surfaces = ["ledger"]
-notes = "v0.2.100 (W3R-04 (c), W4R-06): the configured code_embed is NOT VCO's to start — the row is adopted, or the container's compose labels name another project — and it was DOWN at install step 7. VCO starts nothing it does not run, so a human must; the next install run that finds it up drops the row. Emitter: embedding_pull_plan.code_embed_unavailable_entry(vco_managed=False) via ollama_pull.ensure_plan_step."
+notes = "v0.2.100 (W3R-04 (c), W4R-06): the configured code_embed is NOT VCO's to start — the row is adopted, or the container's compose labels name another project — and it was DOWN at install step 7. VCO starts nothing it does not run, so a human must; the next install run that finds it up drops the row. Emitter: embedding_pull_plan.code_embed_unavailable_entry(vco_managed=False) via local_models_ops.ensure_plan_step."
 
 [conditions.gated_delivery_skipped]
 class = "informational_record"
@@ -548,10 +548,10 @@ notes = "v0.2.102 (W5-A, P299-B3 / OD-13 a): the hub watchdog exhausted its cras
 
 [conditions.ollama_restart_gave_up]
 class = "action_required"
-owner = "vco_lib.ollama_pull"
+owner = "vco_lib.local_models_ops"
 clear_probe = "paired-resolution"
 emit_surfaces = ["ledger"]
-notes = "v0.2.111: the local model server (vco_local_models; llama-server since P2 of the llama.cpp migration) answers liveness probes but its model runner crashes, wedges, or returns zero/non-finite embeddings, and VCO's bounded automatic restarts of its OWN container did not restore a usable embed. Emitted only after the configured attempt budget is spent; the state file prevents restart loops. `heal_owned_ollama` resolves the row on a later finite, non-zero embed. Foreign/adopted Ollama containers, the shared pause marker, the user's auto-restart toggle, driver mismatch, a missing model, a model the server cannot load (MODEL_UNLOADABLE: an unreadable or unsupported file, a row the model table marks as not loading on the pinned build, or a load that failed on briefly exhausted GPU memory, for which the remedy offers one manual restart), a foreign model server and a busy model never reach the restart verb."
+notes = "v0.2.111: the local model server (vco_local_models; llama-server since P2 of the llama.cpp migration) answers liveness probes but its model runner crashes, wedges, or returns zero/non-finite embeddings, and VCO's bounded automatic restarts of its OWN container did not restore a usable embed. Emitted only after the configured attempt budget is spent; the state file prevents restart loops. `heal_owned_local_models` resolves the row on a later finite, non-zero embed. Foreign/adopted Ollama containers, the shared pause marker, the user's auto-restart toggle, driver mismatch, a missing model, a model the server cannot load (MODEL_UNLOADABLE: an unreadable or unsupported file, a row the model table marks as not loading on the pinned build, or a load that failed on briefly exhausted GPU memory, for which the remedy offers one manual restart), a foreign model server and a busy model never reach the restart verb."
 
 [conditions.local_models_migration_incomplete]
 class = "action_required"

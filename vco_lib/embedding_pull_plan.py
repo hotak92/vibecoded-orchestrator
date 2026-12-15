@@ -16,7 +16,7 @@ Owner rule (2026-09-29): pull ONLY the models VCO actually uses —
 
 Before v0.2.100 the pull list had four homes (``EMBEDDING_CONFIGS``' static
 lists, ``gpu_profile.apply_tier_overrides`` appending, ``install.py``'s
-``_build_ollama_pull_list`` and the embedding service's write set), so a
+``_build_local_model_pull_list`` and the embedding service's write set), so a
 replayed ``cpu`` profile pulled jina while qwen3 served code, and nothing
 pulled arctic when the dual opt-in was switched on (L1-F11/F12).
 
@@ -470,7 +470,7 @@ def plan_for_install(
     detail = ""
     managed = True
     if embed_config.get("code_model") == CODE_CODESAGE:
-        from vco_lib import ollama_pull as _op
+        from vco_lib import local_models_ops as _op
 
         if code_embed_row is _ROW_FROM_DB:
             code_embed_row = _code_embed_row(launcher_db)
@@ -565,9 +565,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.verb == "show":
         return _emit(args.json, {"ok": True, "plan": pp.to_json()},
                      "\n".join([*pp.models, "", *pp.rationale]), 0)
-    from vco_lib import ollama_pull
+    from vco_lib import local_models_ops
 
-    out = ollama_pull.ensure_for_machine(pp, root, launcher_db=args.launcher_db,
+    out = local_models_ops.ensure_for_machine(pp, root, launcher_db=args.launcher_db,
                                          wait_s=args.wait_s, quiet=args.json)
     out["plan"] = pp.to_json()
     return _emit(args.json, out, out.get("error") or "ok", 0 if out["ok"] else 1)

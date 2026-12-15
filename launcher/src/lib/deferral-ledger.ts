@@ -305,7 +305,7 @@ export const AUTO_RETRY_BACKED_CONDITIONS: ReadonlySet<string> = new Set([
   'kg_node_formats_refresh_failed',
   // v0.2.100 WP-12: Ollama unreachable at update, or a planned model pull
   // failed. `retry:py:ollama_models` (vco_lib.deferral_retry →
-  // ollama_pull.retry_owed_model_work) completes the pulls and the KG seed
+  // local_models_ops.retry_owed_model_work) completes the pulls and the KG seed
   // once Ollama answers, so the retry claim is true for both rows.
   'ollama_not_ready_at_update',
   'ollama_model_pull_failed',

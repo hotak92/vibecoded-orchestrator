@@ -31,8 +31,8 @@ may not want it. This module is the ONE home of that choice:
   explicit, confirmed removal, which this function performs only when the
   switch is OFF (else the next update would download it again), the model is
   not one the plan still needs, the local model server is VCO's own
-  container (:func:`vco_lib.ollama_pull.service_container`, the predicate
-  ``restart_owned_ollama`` uses), no model on it is loading or busy, and the
+  container (:func:`vco_lib.local_models_ops.service_container`, the predicate
+  ``restart_owned_local_models`` uses), no model on it is loading or busy, and the
   model is an unloaded file in VCO's provisioned ``/models`` directory. The
   removal then restarts that server so it re-reads its folder. Old Ollama
   stores and servers VCO does not run are refused with their own management
@@ -208,7 +208,7 @@ def _listing(base_url: str, get_json: Optional[Callable[[str, float], Any]],
     from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH
 
     if get_json is None:
-        from vco_lib.ollama_pull import UrllibHttp
+        from vco_lib.local_models_ops import UrllibHttp
 
         get_json = UrllibHttp().get_json
     try:
@@ -224,7 +224,7 @@ def _foreign_reason(base_url: str, body: Any,
     from types import SimpleNamespace
 
     from vco_lib.local_model_server import health
-    from vco_lib.ollama_pull import foreign_server_name
+    from vco_lib.local_models_ops import foreign_server_name
 
     if health.listing_runtime(body) != health.RUNTIME_FOREIGN:
         return None
@@ -253,8 +253,8 @@ def _ollama_url(launcher_db: Optional[Path]) -> str:
 
 def _owner_check(root: Path, launcher_db: Optional[Path]) -> tuple[bool, str]:
     """``(VCO owns this Ollama, why)`` — the ONE ownership predicate
-    (:func:`vco_lib.ollama_pull.service_container`, as ``restart_owned_ollama``)."""
-    from vco_lib import containers, ollama_pull, service_endpoints
+    (:func:`vco_lib.local_models_ops.service_container`, as ``restart_owned_local_models``)."""
+    from vco_lib import containers, local_models_ops, service_endpoints
 
     try:
         row = service_endpoints.load_rows(launcher_db).get("local_models")
@@ -262,8 +262,8 @@ def _owner_check(root: Path, launcher_db: Optional[Path]) -> tuple[bool, str]:
         return False, f"the service registry could not be read ({exc})"
     resolution = containers.resolve(install_root=root, probe_compose=False)
     runtime = resolution.runtime or ""
-    outcome, _name, detail = ollama_pull.service_container(root, runtime, "local_models", row)
-    return outcome == ollama_pull.OWNED, detail
+    outcome, _name, detail = local_models_ops.service_container(root, runtime, "local_models", row)
+    return outcome == local_models_ops.OWNED, detail
 
 
 def _models_dir(root: Path, dest: Optional[Path]) -> Path:
@@ -441,9 +441,9 @@ def remove_worst_case_s() -> float:
     2 s poll beyond the wait). The launcher's ``REMOVE_TIMEOUT_SECS``
     (``launcher/src-tauri/src/commands/local_summary_model.rs``) must exceed
     it — a parity test pins that."""
-    from vco_lib import ollama_pull
+    from vco_lib import local_models_ops
 
-    return REMOVE_STEPS_BOUND_S + ollama_pull.RESTART_TIMEOUT_S + ollama_pull.RELOAD_WAIT_S + 5.0
+    return REMOVE_STEPS_BOUND_S + local_models_ops.RESTART_TIMEOUT_S + local_models_ops.RELOAD_WAIT_S + 5.0
 
 
 def _reload_file_server(root: Path, launcher_db: Optional[Path], url: str,
@@ -452,24 +452,24 @@ def _reload_file_server(root: Path, launcher_db: Optional[Path], url: str,
     failure too (that helper otherwise reports it only on its output stream)."""
     from types import SimpleNamespace
 
-    from vco_lib import ollama_pull
+    from vco_lib import local_models_ops
 
     outcomes: list[tuple[str, str]] = []
 
     def restart(*args: Any) -> tuple[str, str]:
-        result = ollama_pull.restart_owned_ollama(*args)
+        result = local_models_ops.restart_owned_local_models(*args)
         outcomes.append(result)
         return result
 
     def post_json(_url: str, _payload: Mapping[str, Any], _timeout: float) -> Any:
         raise AssertionError("the owned-server reload only reads the model listing")
 
-    http = cast(ollama_pull.OllamaHttp, SimpleNamespace(get_json=get_json, post_json=post_json)) \
+    http = cast(local_models_ops.OllamaHttp, SimpleNamespace(get_json=get_json, post_json=post_json)) \
         if get_json is not None else None
-    ollama_pull.reload_owned_server(
-        root, ollama_pull._machine_runtime(root), ollama_pull._machine_ollama_row(launcher_db),
+    local_models_ops.reload_owned_server(
+        root, local_models_ops._machine_runtime(root), local_models_ops._machine_ollama_row(launcher_db),
         url, http=http, out=lambda _line: None, restart=restart)
-    if not outcomes or outcomes[0][0] != ollama_pull.RESTARTED:
+    if not outcomes or outcomes[0][0] != local_models_ops.RESTARTED:
         raise RuntimeError(outcomes[0][1] if outcomes else "the owned-server reload did not run")
 
 

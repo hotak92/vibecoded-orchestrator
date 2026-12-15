@@ -18,7 +18,7 @@ llama.cpp (P4). The functional health probe sends the embed path's own body too
 (``vco_lib.local_model_server.health.probe_request``, P2): no Ollama-shaped
 embed body remains.
 
-Split out of ``vco_lib.embedding_providers.ollama`` in v0.2.103 (Windows field
+Split out of ``vco_lib.embedding_providers.local_models`` in v0.2.103 (Windows field
 run, finding F1). The code_embed container's Ollama backend must send the SAME
 body as every other VCO caller (owner ruling 2026-10-08: one runner per model,
 which needs identical load options), but the container ships WITHOUT vco_lib

@@ -191,7 +191,7 @@ class Clients:
     ``(passed, detail)`` of ONE knowledge-graph query on the orchestrator
     root's collection and ONE local-tier summary — ``summary`` is ``None``
     when this machine has no local summary model; ``http``: the
-    ``/v1/models`` layer of :mod:`vco_lib.ollama_pull` (``None``: urllib)."""
+    ``/v1/models`` layer of :mod:`vco_lib.local_models_ops` (``None``: urllib)."""
 
     embed: Callable[[str], Sequence[float]]
     kg_query: Callable[[], "tuple[bool, str]"]
@@ -282,7 +282,7 @@ def verify(base_url: str, *, readable: Sequence[str], embedders: Sequence[str], 
     embedding model (finite, non-zero, the registry's dimension); ONE KG
     query; ONE local summary (when this machine has the tier); exactly
     ``vco_local_models`` publishes the service port."""
-    from vco_lib import ollama_pull as _op  # noqa: PLC0415
+    from vco_lib import local_models_ops as _op  # noqa: PLC0415
 
     problems: list[str] = []
     try:
@@ -519,7 +519,7 @@ class _Switch:
     def _bring_up_and_verify(self, written: Any, readable: Sequence[str],
                              embedders: Sequence[str]) -> str:
         """Steps 7–8: ``""`` when the new server is up and verified, else why not."""
-        from vco_lib import ollama_pull as _op  # noqa: PLC0415
+        from vco_lib import local_models_ops as _op  # noqa: PLC0415
 
         if not self.compose(self.rows):
             return f"`compose up {SERVICE}` did not bring up {NEW_CONTAINER}"
@@ -551,7 +551,7 @@ class _Switch:
         return ""
 
     def _rollback(self, reason: str) -> SwitchResult:
-        from vco_lib import ollama_pull as _op  # noqa: PLC0415
+        from vco_lib import local_models_ops as _op  # noqa: PLC0415
 
         self.out(f"  [{STEP}] {reason} — rolling back")
         done: list[str] = []
@@ -706,7 +706,7 @@ def install_step(root: Path, *, runtime: str,
     outcome (``ok`` when switched or not needed — the resume ledger keeps the
     latest phase per step). After a switch, *rows* (the run's step-[5b] rows)
     carries the new ``local_models`` row: steps 6–7 restart and reload the
-    container it names (``ollama_pull._row_container``)."""
+    container it names (``local_models_ops._row_container``)."""
     from vco_lib import embedding_pull_plan as _epp  # noqa: PLC0415
     from vco_lib import install_resume as _ir  # noqa: PLC0415
     from vco_lib import service_endpoints as _se  # noqa: PLC0415

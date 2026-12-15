@@ -440,7 +440,7 @@ def containers_world(monkeypatch):
     """A runtime with a canonical-named leftover and an adopted container."""
     from types import SimpleNamespace
 
-    from vco_lib import containers, ollama_pull, service_endpoints
+    from vco_lib import containers, local_models_ops, service_endpoints
 
     world = {"running": {"adopted_ce": True, "vco_code_embed": False}, "rows": {}}
     monkeypatch.setattr(containers, "installed_runtime", lambda: "podman")
@@ -450,10 +450,10 @@ def containers_world(monkeypatch):
 
     def _inspect(runtime, name, run=None):
         if name not in world["running"]:
-            return ollama_pull.ContainerRun(exists=False)
-        return ollama_pull.ContainerRun(exists=True, running=world["running"][name])
+            return local_models_ops.ContainerRun(exists=False)
+        return local_models_ops.ContainerRun(exists=True, running=world["running"][name])
 
-    monkeypatch.setattr(ollama_pull, "inspect_container_run", _inspect)
+    monkeypatch.setattr(local_models_ops, "inspect_container_run", _inspect)
     world["row"] = lambda name: SimpleNamespace(container_name=name)
     return world
 

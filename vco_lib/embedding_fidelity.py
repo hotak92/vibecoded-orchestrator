@@ -11,8 +11,9 @@ written ONLY when ``EmbeddingService.for_project()`` raised
 ``NoEmbeddingBackendError`` (no backend reachable at construction). Two
 v0.2.92 behaviours never reached it:
 
-* **shrink-on-refusal** — ``truncate: false`` makes an over-window input a
-  hard refusal, and ``_embed_shrinking_on_overflow`` retries under a tighter
+* **shrink-on-refusal** — the server refuses an over-window input (the
+  contract Ollama's ``truncate: false`` gave), and
+  ``_embed_shrinking_on_overflow`` retries under a tighter
   sub-window. On the ACTIVE slot that is a real fidelity loss on the vector
   retrieval reads, and its only disclosure was a WARNING to MCP stderr or a
   detached kg-sync's stdout — i.e. to nobody. Since v0.2.106 (split on

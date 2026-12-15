@@ -37,7 +37,7 @@ from claude_mcp_servers.weaviate_mcp.chunking import (  # noqa: E402
     query_prefix_for_model,
 )
 from vco_lib.embedding_providers.codeembed import CodeEmbedAdapter  # noqa: E402
-from vco_lib.embedding_providers.ollama import OllamaAdapter  # noqa: E402
+from vco_lib.embedding_providers.local_models import OllamaAdapter  # noqa: E402
 from vco_lib.embedding_providers.openai import OpenAIAdapter  # noqa: E402
 from vco_lib.embedding_service import EmbeddingService  # noqa: E402
 

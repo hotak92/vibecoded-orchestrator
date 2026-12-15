@@ -79,7 +79,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import install  # type: ignore  # noqa: E402 - after the sys.path bootstrap; this file is directly runnable (__main__ tail)
 from vco_lib.embedding_providers.codeembed import CodeEmbedAdapter  # noqa: E402 - after the sys.path bootstrap; this file is directly runnable (__main__ tail)
-from vco_lib.embedding_providers.ollama import OllamaAdapter  # noqa: E402 - after the sys.path bootstrap; this file is directly runnable (__main__ tail)
+from vco_lib.embedding_providers.local_models import OllamaAdapter  # noqa: E402 - after the sys.path bootstrap; this file is directly runnable (__main__ tail)
 from vco_lib.embedding_providers.openai import OpenAIAdapter, ValidationResult  # noqa: E402 - after the sys.path bootstrap; this file is directly runnable (__main__ tail)
 from vco_lib.embedding_service import EmbeddingService  # noqa: E402 - after the sys.path bootstrap; this file is directly runnable (__main__ tail)
 from tests.common.vco_openai_slot import vco_openai_slot  # noqa: E402 - after the sys.path bootstrap

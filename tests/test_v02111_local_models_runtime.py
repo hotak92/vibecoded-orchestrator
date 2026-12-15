@@ -35,7 +35,7 @@ if str(REPO_ROOT) not in sys.path:
 from tests.common.fake_llama_server import FakeModel, fake_llama_server  # noqa: E402
 from vco_lib import compose_image_prepull as prepull  # noqa: E402
 from vco_lib import compose_provider as cp  # noqa: E402
-from vco_lib import ollama_pull as op  # noqa: E402
+from vco_lib import local_models_ops as op  # noqa: E402
 from vco_lib import service_adoption as sa  # noqa: E402
 from vco_lib import service_detection as sd  # noqa: E402
 from vco_lib import service_lifecycle as sl  # noqa: E402
@@ -642,7 +642,7 @@ def _heal(verdict, why, tmp_path):
     def boom(*_a, **_k):
         pytest.fail("the heal reached a container verb")
 
-    return op.heal_owned_ollama(
+    return op.heal_owned_local_models(
         verdict, why, tmp_path, "podman", None, vct_root=tmp_path, auto_restart=True,
         paused=False, now=lambda: 1_000_000.0, run=boom, find=boom, identity=boom,
         unload=boom, reprobe=boom)

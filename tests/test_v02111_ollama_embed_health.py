@@ -26,10 +26,10 @@ if str(REPO_ROOT) not in sys.path:
 
 from vco_lib import containers as _c  # noqa: E402
 from vco_lib import embed_outage as eo  # noqa: E402
-from vco_lib import ollama_pull as op  # noqa: E402
+from vco_lib import local_models_ops as op  # noqa: E402
 from vco_lib.deferral_report import DeferralReport  # noqa: E402
 from vco_lib.embedding_providers import _http as _http_mod  # noqa: E402
-from vco_lib.embedding_providers import ollama as adapter_mod  # noqa: E402
+from vco_lib.embedding_providers import local_models as adapter_mod  # noqa: E402
 
 
 def _v1(vectors):
@@ -102,7 +102,7 @@ def _owned(tmp_path, **kwargs):
     (tmp_path / "infrastructure" / "docker-compose.yml").write_text("services: {}\n")
     rt = kwargs.pop("rt", Runtime())
     kwargs.setdefault("auto_restart", True)
-    out = op.heal_owned_ollama(
+    out = op.heal_owned_local_models(
         kwargs.pop("verdict", op.OLLAMA_LOAD_CRASHED),
         "the model runner crashed",
         tmp_path,
@@ -315,7 +315,7 @@ def test_repeated_crashes_give_up_with_a_declared_deferral_and_ready_clears(tmp_
     root = tmp_path / "vct"
 
     def heal(verdict=op.OLLAMA_LOAD_CRASHED):
-        return op.heal_owned_ollama(
+        return op.heal_owned_local_models(
             verdict,
             "crash",
             tmp_path,
@@ -373,7 +373,7 @@ def test_query_path_writes_only_a_heal_marker_and_never_restarts(monkeypatch, tm
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(eo, "watchdog_state", lambda _c: "watchdog running")
     monkeypatch.setattr(
-        op, "restart_owned_ollama", lambda *a, **k: pytest.fail("query path restarted")
+        op, "restart_owned_local_models", lambda *a, **k: pytest.fail("query path restarted")
     )
     svc = SimpleNamespace(text_model_id=QWEN, ollama_url=BASE)
     exc = Http500(CRASH)
@@ -410,7 +410,7 @@ def test_hub_cli_probes_the_markers_failing_model_and_consumes_the_marker(
         return op.RESTARTED, "restarted by the guarded healer"
 
     monkeypatch.setattr(op, "ollama_embed_verdict", probe)
-    monkeypatch.setattr(op, "heal_owned_ollama", heal)
+    monkeypatch.setattr(op, "heal_owned_local_models", heal)
     result = op.ollama_health_for_machine(
         install_root=tmp_path,
         launcher_db=tmp_path / "launcher.db",
@@ -550,15 +550,15 @@ def _stub_python(tmp_path: Path) -> tuple[Path, Path]:
 
 def _stub_probe_module(tmp_path: Path) -> tuple[str, dict, Path]:
     """Cross-platform stand-in for the probe: the REAL interpreter runs a fake
-    ``vco_lib.ollama_pull`` (first on PYTHONPATH) that records its argv, so the
+    ``vco_lib.local_models_ops`` (first on PYTHONPATH) that records its argv, so the
     .ps1 hook's spawn is exercised on Windows too (H1 was a Windows-only bug)."""
     out = tmp_path / "spawned.txt"
     pkg = tmp_path / "stubroot" / "vco_lib"
     pkg.mkdir(parents=True)
     (pkg / "__init__.py").write_text("")
-    (pkg / "ollama_pull.py").write_text(
+    (pkg / "local_models_ops.py").write_text(
         "import sys\n"
-        f"open({str(out)!r}, 'w').write('\\n'.join(['-m', 'vco_lib.ollama_pull', *sys.argv[1:]]) + '\\n')\n"
+        f"open({str(out)!r}, 'w').write('\\n'.join(['-m', 'vco_lib.local_models_ops', *sys.argv[1:]]) + '\\n')\n"
     )
     env = {**os.environ, "PYTHONPATH": str(tmp_path / "stubroot")}
     return sys.executable, env, out
@@ -573,7 +573,7 @@ def _wait_for(path: Path, timeout_s: float = 20.0) -> str:
     return ""
 
 
-_PROBE_ARGV = "-m\nvco_lib.ollama_pull\nollama-health\n--json\n"
+_PROBE_ARGV = "-m\nvco_lib.local_models_ops\nollama-health\n--json\n"
 
 
 @pytest.mark.skipif(not shutil.which("pwsh"), reason="needs pwsh")
@@ -617,7 +617,7 @@ def test_sh_session_start_tail_really_spawns_the_probe(tmp_path):
 
 
 def test_rust_marker_path_matches_the_python_writer():
-    rust = (REPO_ROOT / "launcher/src-tauri/vct-hub/src/ollama_lifetime.rs").read_text()
+    rust = (REPO_ROOT / "launcher/src-tauri/vct-hub/src/local_models_lifetime.rs").read_text()
     assert 'OLLAMA_HEALTH_MARKER_REL: &str = "state/local-models-heal.request"' in rust
     assert op.OLLAMA_HEAL_MARKER_REL.as_posix() == "state/local-models-heal.request"
 
@@ -668,7 +668,7 @@ def test_give_up_condition_is_registered_with_a_paired_clear_probe():
     condition = table["conditions"][op.OLLAMA_RESTART_GAVE_UP_CID]
     assert condition["class"] == "action_required"
     assert condition["clear_probe"] == "paired-resolution"
-    assert condition["owner"] == "vco_lib.ollama_pull"
+    assert condition["owner"] == "vco_lib.local_models_ops"
 
 
 # ── M1: a timeout alone never restarts; unload before any restart ───────────
@@ -696,7 +696,7 @@ class _Heal:
 
     def __call__(self, verdict, *, wait=None):
         self.clock += op.OLLAMA_RESTART_MIN_INTERVAL_S + 1 if wait is None else wait
-        return op.heal_owned_ollama(
+        return op.heal_owned_local_models(
             verdict, "probe said so", self.tmp, "podman", _row(),
             run=self.rt,
             find=lambda _s, runtime: "vco_local_models",
@@ -828,7 +828,7 @@ def test_real_http_layer_returns_a_full_size_success_body(tmp_path):
     import json as _json
     import threading
 
-    from vco_lib import ollama_pull
+    from vco_lib import local_models_ops
 
     vector = [0.0123456789 + i * 1e-6 for i in range(1024)]
     body = _json.dumps({"model": "m", "embeddings": [vector]}).encode()
@@ -851,7 +851,7 @@ def test_real_http_layer_returns_a_full_size_success_body(tmp_path):
     t.start()
     try:
         url = f"http://127.0.0.1:{srv.server_address[1]}/api/embed"
-        resp = ollama_pull.UrllibHttp().post_json(url, {"model": "m", "input": "x"}, timeout=10)
+        resp = local_models_ops.UrllibHttp().post_json(url, {"model": "m", "input": "x"}, timeout=10)
         assert resp.status_code == 200
         parsed = _json.loads(resp.text)
         assert len(parsed["embeddings"][0]) == 1024
@@ -865,7 +865,7 @@ def test_real_http_layer_still_bounds_an_error_body():
     import http.server
     import threading
 
-    from vco_lib import ollama_pull
+    from vco_lib import local_models_ops
 
     big = ("x" * 50000).encode()
 
@@ -885,9 +885,9 @@ def test_real_http_layer_still_bounds_an_error_body():
     t.start()
     try:
         url = f"http://127.0.0.1:{srv.server_address[1]}/api/embed"
-        resp = ollama_pull.UrllibHttp().post_json(url, {"model": "m", "input": "x"}, timeout=10)
+        resp = local_models_ops.UrllibHttp().post_json(url, {"model": "m", "input": "x"}, timeout=10)
         assert resp.status_code == 500
-        assert len(resp.text) == ollama_pull._ERROR_BODY_MAX
+        assert len(resp.text) == local_models_ops._ERROR_BODY_MAX
     finally:
         srv.shutdown()
         srv.server_close()

@@ -629,7 +629,7 @@ fi
 # bounded real embed probe, detached like the rest of this session-start work;
 # the Python verb owns the verdict, ownership, toggle, pause and rate gates.
 # MUST MATCH ensure-containers.ps1.
-( "$RUN_PY" -m vco_lib.ollama_pull ollama-health --json </dev/null >/dev/null 2>&1 & )
+( "$RUN_PY" -m vco_lib.local_models_ops ollama-health --json </dev/null >/dev/null 2>&1 & )
 
 if [ "$started" -gt 0 ]; then
     echo "Started $started container(s) via $RUNTIME"

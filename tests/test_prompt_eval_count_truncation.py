@@ -145,8 +145,8 @@ def test_count_pinned_at_window_is_AMBIGUOUS_not_truncated():
     Corrected v0.2.92 round-3. An exact fit and a truncation produce the
     identical number, so reporting True here was a false positive on exactly
     the inputs that fit best. And under the shipped configuration it is almost
-    always an exact fit: every embed sends ``truncate: false``, so an
-    over-window input is REFUSED with HTTP 400 rather than returning 200 with
+    always an exact fit: the server refuses an over-window input (the contract
+    Ollama's ``truncate: false`` gave) with HTTP 400 rather than returning 200 with
     a pinned count — meaning a 200 that reaches this point describes an input
     the runner accepted whole.
 
@@ -286,9 +286,9 @@ def test_service_does_not_tag_from_a_pinned_count_alone(monkeypatch):
     slots, truncated = svc.embed_text_all_configured_tagged(text)
     assert "qwen3_embed" in slots and "arctic2_embed" in slots
     # Corrected v0.2.92 round-3: a count pinned at the window no longer tags
-    # the slot. It is ambiguous (exact fit vs truncation), and under
-    # ``truncate: false`` an over-window input is REFUSED rather than
-    # returning 200 — so this response describes text the runner took whole.
+    # the slot. It is ambiguous (exact fit vs truncation), and the server's
+    # over-window refusal (the contract Ollama's ``truncate: false`` gave)
+    # returns no 200 — so this response describes text the runner took whole.
     # Truncation is now established by the caller's own bounding and by the
     # refusal-retry path, not inferred from this number.
     assert truncated == [], (

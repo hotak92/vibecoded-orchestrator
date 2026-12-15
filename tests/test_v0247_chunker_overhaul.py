@@ -42,7 +42,7 @@ from claude_mcp_servers.weaviate_mcp.chunking import (
 from claude_mcp_servers.weaviate_mcp.server import (
     _rl_find_all_transcripts_in_dir,
 )
-from vco_lib.embedding_providers.ollama import _num_ctx_for_model
+from vco_lib.embedding_providers.local_models import _num_ctx_for_model
 
 
 def _dense_clamped(preset: tuple, model_name: str) -> tuple:

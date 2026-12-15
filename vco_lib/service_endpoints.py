@@ -86,7 +86,8 @@ __all__ = [
     "load_rows",
     "machine_code_embed_url",
     "machine_grpc_port",
-    "machine_ollama_url",
+    "machine_local_models_url",
+    "machine_ollama_url",  # external-contract alias; remove in v0.2.112
     "machine_port",
     "machine_service_urls",
     "machine_url",
@@ -500,8 +501,13 @@ def machine_weaviate_url(conn: Optional[sqlite3.Connection]) -> str:
     return machine_url(conn, "weaviate")
 
 
-def machine_ollama_url(conn: Optional[sqlite3.Connection]) -> str:
+def machine_local_models_url(conn: Optional[sqlite3.Connection]) -> str:
     return machine_url(conn, "local_models")
+
+
+# Stable external-importer contract (docs/EXTERNAL_API_CONTRACT.md).
+# Remove this alias in v0.2.112.
+machine_ollama_url = machine_local_models_url
 
 
 def machine_code_embed_url(conn: Optional[sqlite3.Connection]) -> str:

@@ -23,7 +23,7 @@ Pins, on the Python side:
   name mapping, and names the ``app_state`` key the documentation names.
 
 The hub's unloader and its Keep loaded step are tested in Rust
-(``launcher/src-tauri/vct-hub/src/ollama_lifetime.rs``) against a fake
+(``launcher/src-tauri/vct-hub/src/local_models_lifetime.rs``) against a fake
 llama-server router.
 """
 from __future__ import annotations
@@ -35,14 +35,14 @@ from pathlib import Path
 
 import pytest
 
-from vco_lib import ollama_embed_body as body_mod
+from vco_lib import local_models_embed_body as body_mod
 from vco_lib.local_model_server import preset, registry
 from vco_lib.ollama_generate import generate_request_body
 
 REPO = Path(__file__).resolve().parent.parent
 TABLE = REPO / "vco_lib" / "local_model_lifetime.toml"
 RUST_CORE = REPO / "launcher" / "src-tauri" / "vct-launcher-core" / "src" / "services"
-RUST_LIFETIME = RUST_CORE / "ollama_lifetime.rs"
+RUST_LIFETIME = RUST_CORE / "local_models_lifetime.rs"
 RUST_KEEP_LOADED = RUST_CORE / "local_models_keep_loaded.rs"
 
 

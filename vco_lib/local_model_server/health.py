@@ -6,7 +6,7 @@ v0.2.111 (P2 of the llama.cpp migration, review finding M2). The health
 DECISIONS — one bounded real embed, BUSY while a young container loads, a
 STALLED strike chain before WEDGED, unload before any restart, ownership
 re-proved, rate limit and attempt budget — stay where they were
-(``vco_lib.ollama_pull``: ``ollama_embed_verdict`` / ``heal_owned_ollama``).
+(``vco_lib.local_models_ops``: ``ollama_embed_verdict`` / ``heal_owned_local_models``).
 What changed is the EVIDENCE they read, and it lives here, next to the wire
 helpers it shares with the embedding path (:mod:`.llamacpp`), so the probe
 and the embed path cannot speak two protocols again:

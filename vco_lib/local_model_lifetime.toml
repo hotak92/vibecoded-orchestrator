@@ -18,7 +18,7 @@
 # running, nothing unloads a model.
 #
 # Readers:
-#   * launcher/src-tauri/vct-launcher-core/src/services/ollama_lifetime.rs
+#   * launcher/src-tauri/vct-launcher-core/src/services/local_models_lifetime.rs
 #     embeds this file (include_str!) for the hub's unloader and the
 #     launcher's Preferences field: `default_idle`, `max_idle`.
 #

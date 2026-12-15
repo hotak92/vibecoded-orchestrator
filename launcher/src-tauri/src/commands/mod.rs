@@ -108,9 +108,9 @@ pub mod owed_work;
 // `vct_launcher_core::logging` resolves and `crate::logging` applies.
 pub mod logging_prefs;
 // v0.2.106: Preferences idle-unload time + Services Ollama model list (hub-owned).
+pub mod local_models_lifetime_prefs;
 pub mod maintenance;
 pub mod manifest;
-pub mod ollama_lifetime_prefs;
 // v0.2.92 WP-12: the model gateway's GUI surface — lifecycle (start / stop /
 // boot autostart), a `/health` status probe whose "cannot determine" is its
 // own state, and the two VS Code panel actions ("point at gateway" and the

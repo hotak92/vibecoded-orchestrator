@@ -7,7 +7,7 @@
   told to stop / start / remove, whether compose ran, what the row says, which
   ledger row is emitted;
 * the automatic paths that must leave an Ollama-era container alone: the
-  restart / heal of ``vco_lib.ollama_pull`` (an ``ollama/ollama`` image) and
+  restart / heal of ``vco_lib.local_models_ops`` (an ``ollama/ollama`` image) and
   the port move (``service_lifecycle.migrate_managed_service``); the session
   zombie path is pinned in ``tests/test_v02100_data_identity.py``;
 * the Python pause-marker writer against the parity fixture the Rust writer
@@ -42,7 +42,7 @@ from vco_lib import containers as _c  # noqa: E402
 from vco_lib import data_identity as di  # noqa: E402
 from vco_lib import install_resume as ir  # noqa: E402
 from vco_lib import local_models_switch as lms  # noqa: E402
-from vco_lib import ollama_pull as op  # noqa: E402
+from vco_lib import local_models_ops as op  # noqa: E402
 from vco_lib import service_endpoints as se  # noqa: E402
 from vco_lib import service_lifecycle as sl  # noqa: E402
 from vco_lib import watchdog_pause as wp  # noqa: E402
@@ -412,7 +412,7 @@ def _restart(tmp_path, image):
     (tmp_path / "infrastructure" / "docker-compose.yml").write_text("services: {}\n")
     rt = Owned(image)
     row = SimpleNamespace(mode="vco_managed", container_name="vco_ollama", url="")
-    out = op.restart_owned_ollama(tmp_path, "podman", row, run=rt, find=lambda *_a, **_k: "vco_ollama",
+    out = op.restart_owned_local_models(tmp_path, "podman", row, run=rt, find=lambda *_a, **_k: "vco_ollama",
                                   identity=lambda _n, _r: _c.ComposeIdentity(project=OWN))
     return out, rt
 
@@ -432,7 +432,7 @@ def test_leave_alone_restart_still_restarts_the_local_model_server(tmp_path):
 def _heal(tmp_path, image):
     rt = Owned(image)
     unloads: list = []
-    out = op.heal_owned_ollama(
+    out = op.heal_owned_local_models(
         op.OLLAMA_LOAD_CRASHED, "the model runner crashed", tmp_path, "podman",
         SimpleNamespace(mode="vco_managed", container_name="vco_ollama", url=""),
         run=rt, find=lambda *_a, **_k: "vco_ollama",
@@ -690,7 +690,7 @@ def test_a_native_row_service_container_run_inspects_nothing(tmp_path):
 
 def test_a_native_row_is_never_restarted(tmp_path):
     rt = Owned("ghcr.io/ggml-org/llama.cpp:server")
-    outcome, _detail = op.restart_owned_ollama(
+    outcome, _detail = op.restart_owned_local_models(
         tmp_path, "podman", _native_row(), run=rt, find=lambda *_a, **_k: "vco_ollama",
         identity=lambda _n, _r: _c.ComposeIdentity(project=OWN))
     assert outcome == op.NO_CONTAINER and rt.calls == []

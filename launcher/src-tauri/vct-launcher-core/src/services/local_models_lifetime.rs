@@ -4,7 +4,7 @@
 //! it (v0.2.106, owner ruling 2026-11-11: "the hub manages unloading"; on
 //! llama.cpp's router since v0.2.111).
 //!
-//! The ONE owner of a model's idle time is `vct-hub` (`vct_hub::ollama_lifetime`):
+//! The ONE owner of a model's idle time is `vct-hub` (`vct_hub::local_models_lifetime`):
 //! it watches the local model server (`GET /models` status and each loaded
 //! model's `/slots`) and unloads a model (`POST /models/unload`) once no
 //! request has used it for the idle time the user picked in Preferences. The

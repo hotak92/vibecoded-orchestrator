@@ -125,7 +125,7 @@ def _fallback_embed(model: str, text: str, *, timeout: float) -> list[float]:
     import error propagates to the caller's handler (a broken install,
     reported — never a hand-built body for another server's API).
     """
-    from vco_lib.embedding_providers.ollama import OllamaAdapter
+    from vco_lib.embedding_providers.local_models import OllamaAdapter
 
     with requests.Session() as session:
         return OllamaAdapter(OLLAMA_URL, session, timeout=timeout).embed(model, text)

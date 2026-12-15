@@ -44,7 +44,7 @@ for _p in (str(_REPO_ROOT), str(_REPO_ROOT / "claude_mcp_servers")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from vco_lib.embedding_providers import ollama as ollama_mod  # noqa: E402
+from vco_lib.embedding_providers import local_models as ollama_mod  # noqa: E402
 
 #: The embedding models every caller must agree on (one row per shipped
 #: Ollama embedding tier: KG active, KG legacy/arctic, code jina fallback).

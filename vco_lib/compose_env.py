@@ -154,7 +154,7 @@ def compose_substitution_env(embed_config: dict, *,
     # container serves an Ollama model; the service refuses a missing or
     # other-model template rather than guessing a num_ctx.
     if model and backend.strip().lower() == "ollama":
-        from vco_lib.ollama_embed_body import (  # noqa: PLC0415
+        from vco_lib.local_models_embed_body import (  # noqa: PLC0415
             CONTAINER_BODY_ENV_KEY,
             container_body_template,
         )
@@ -266,7 +266,7 @@ def code_embed_body_template_drifted(infra_dir: Path, embed_config: dict) -> boo
     service (the only backend that reads the key) whose on-disk value is
     missing or different; a ``gpu`` / ``openai`` backend is never drifted.
     The on-disk value is read the way compose reads it (last occurrence)."""
-    from vco_lib.ollama_embed_body import CONTAINER_BODY_ENV_KEY  # noqa: PLC0415
+    from vco_lib.local_models_embed_body import CONTAINER_BODY_ENV_KEY  # noqa: PLC0415
 
     wanted = compose_substitution_env(embed_config, infra_dir=infra_dir).get(CONTAINER_BODY_ENV_KEY)
     if wanted is None:

@@ -207,22 +207,22 @@ def _resolved(monkeypatch, model, carry=None):
 
 def test_cpu_only_jina_graph_passes_the_gate_without_any_container(monkeypatch):
     from vco_lib import codegraph_resync as cr
-    from vco_lib import ollama_pull
+    from vco_lib import local_models_ops
 
     _resolved(monkeypatch, JINA)
     monkeypatch.setattr(cr, "code_embed_service_healthy", lambda *a, **k: False)  # no container
-    monkeypatch.setattr(ollama_pull, "verify_present", lambda base, models, **k: (list(models), []))
+    monkeypatch.setattr(local_models_ops, "verify_present", lambda base, models, **k: (list(models), []))
     assert cr.code_backend_down("Acme") == (None, False)
     assert cr.walk_uses_container("Acme") is False
 
 
 def test_jina_graph_defers_when_the_local_model_server_lacks_the_model(monkeypatch):
     from vco_lib import codegraph_resync as cr
-    from vco_lib import ollama_pull
+    from vco_lib import local_models_ops
 
     _resolved(monkeypatch, JINA)
     monkeypatch.setattr(cr, "code_embed_service_healthy", lambda *a, **k: True)
-    monkeypatch.setattr(ollama_pull, "verify_present", lambda base, models, **k: ([], list(models)))
+    monkeypatch.setattr(local_models_ops, "verify_present", lambda base, models, **k: ([], list(models)))
     label, used = cr.code_backend_down("Acme")
     assert "local model server" in label and JINA in label and used is False
 
@@ -240,10 +240,10 @@ def test_codesage_graph_still_needs_the_container(monkeypatch):
 
 def test_a_fill_carrying_codesage_onto_jina_probes_both(monkeypatch):
     from vco_lib import codegraph_resync as cr
-    from vco_lib import ollama_pull
+    from vco_lib import local_models_ops
 
     _resolved(monkeypatch, JINA, carry="codesage-large-v2")
-    monkeypatch.setattr(ollama_pull, "verify_present", lambda base, models, **k: (list(models), []))
+    monkeypatch.setattr(local_models_ops, "verify_present", lambda base, models, **k: (list(models), []))
     monkeypatch.setattr(cr, "code_embed_service_healthy", lambda *a, **k: False)
     label, used = cr.code_backend_down("Acme")
     assert "code_embed container" in label and used is True

@@ -42,7 +42,7 @@ def _spec(model_id: str) -> registry.ModelSpec:
 
 
 def _adapter(url: str, timeout: float = 10.0):
-    from vco_lib.embedding_providers.ollama import OllamaAdapter
+    from vco_lib.embedding_providers.local_models import OllamaAdapter
 
     return OllamaAdapter(url, requests.Session(), timeout=timeout)
 
@@ -139,7 +139,7 @@ def test_chat_windows_match_the_generate_default():
 
 
 def test_embedding_dims_and_slots_match_the_slot_maps():
-    from vco_lib.embedding_providers.ollama import KNOWN_OLLAMA_DIMS
+    from vco_lib.embedding_providers.local_models import KNOWN_OLLAMA_DIMS
     from vco_lib.embedding_service import _resolve_code_slot, _resolve_text_slot
 
     for spec in registry.embedding_models():
@@ -330,7 +330,7 @@ def test_client_side_bound_keeps_a_stored_chunk_inside_the_window():
 
 @pytest.mark.parametrize("poison", ["zero", "nan"])
 def test_poisoned_vectors_are_rejected_on_query_and_on_write(poison):
-    from vco_lib.embedding_providers.ollama import OllamaInvalidEmbeddingError
+    from vco_lib.embedding_providers.local_models import OllamaInvalidEmbeddingError
 
     with fake_llama_server() as fake:
         fake.poison = poison
@@ -346,7 +346,7 @@ def test_poisoned_vectors_are_rejected_on_query_and_on_write(poison):
 
 
 def test_status_is_carried_structurally_busy_crash_refused():
-    from vco_lib.embedding_providers.ollama import OllamaHTTPError
+    from vco_lib.embedding_providers.local_models import OllamaHTTPError
     from vco_lib.retry_after import is_503_error, is_connection_error
 
     with fake_llama_server() as fake:
@@ -395,7 +395,7 @@ def test_truncation_accounting_reads_the_server_token_count():
 
 
 def test_no_embed_caller_builds_an_ollama_wire_body():
-    from vco_lib.ollama_embed_body import container_body_template, embed_request_body
+    from vco_lib.local_models_embed_body import container_body_template, embed_request_body
 
     assert embed_request_body(QWEN, input="x") == {"model": "qwen3-embedding-0.6b", "input": "x"}
     assert embed_request_body(QWEN, prompt="x") == {"model": "qwen3-embedding-0.6b", "input": "x"}

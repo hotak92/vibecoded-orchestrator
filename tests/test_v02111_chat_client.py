@@ -439,7 +439,7 @@ def test_the_window_override_is_retired(monkeypatch, capsys):
 
 
 def test_no_request_body_carries_keep_alive_any_more():
-    from vco_lib import ollama_embed_body as body_mod
+    from vco_lib import local_models_embed_body as body_mod
     from vco_lib import ollama_generate as og
 
     assert "keep_alive" not in og.generate_request_body("qwen3.5:9b", prompt="p")

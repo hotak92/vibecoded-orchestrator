@@ -103,7 +103,7 @@ def _targets_of(node: ast.Import | ast.ImportFrom, current: str) -> tuple[list[s
 
     ``current`` is the dotted name (below ``vco_lib.``) of the module being
     read, needed to resolve relative imports — ``from . import x`` inside
-    ``vco_lib/embedding_providers/ollama.py`` means
+    ``vco_lib/embedding_providers/local_models.py`` means
     ``vco_lib.embedding_providers.x``.
     """
     external: list[str] = []

@@ -2,7 +2,7 @@
 # Copyright (c) 2026 VibeCoded Tools
 """Provisioning wired into the model check (v0.2.111, P3 of the llama.cpp
 migration): WHERE the model files go on the host, and the ``provision``
-callable :func:`vco_lib.ollama_pull.ensure` hands a missing model to.
+callable :func:`vco_lib.local_models_ops.ensure` hands a missing model to.
 
 Every row's file is read inside VCO's local model container at
 ``/models/<file>`` (:func:`vco_lib.local_model_server.preset.container_model_path`),
@@ -30,8 +30,8 @@ cost (nothing for a hardlink, the bytes written for a copy or a download) and
 why every earlier candidate was not used.
 
 A row whose every candidate failed raises
-:class:`vco_lib.ollama_pull.PullFailed` naming each candidate and its reason;
-:func:`vco_lib.ollama_pull.ensure` records it, and raises for a
+:class:`vco_lib.local_models_ops.PullFailed` naming each candidate and its reason;
+:func:`vco_lib.local_models_ops.ensure` records it, and raises for a
 knowledge-graph embedder. A row's candidates are the same model: a row never
 falls back to a different one.
 
@@ -426,7 +426,7 @@ def placed_line(result: Result) -> str:
 
 @dataclass
 class ModelProvisioner:
-    """The ``provision`` callable of :func:`vco_lib.ollama_pull.ensure`:
+    """The ``provision`` callable of :func:`vco_lib.local_models_ops.ensure`:
     ``provisioner(model)`` returns once ``model``'s file is in the directory
     the container reads as ``/models`` — from the first of the row's sources
     that verifies — else raises ``PullFailed`` naming every source and why it
@@ -452,7 +452,7 @@ class ModelProvisioner:
     results: dict[str, Result] = field(default_factory=dict)
 
     def __call__(self, model: str) -> None:
-        from vco_lib.ollama_pull import PullFailed
+        from vco_lib.local_models_ops import PullFailed
 
         try:
             result, hint = self._place(model)

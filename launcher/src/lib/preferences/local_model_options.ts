@@ -11,7 +11,7 @@
 // VALUE is the id, so an existing choice shows as selected and a new one is
 // saved the way the readers expect.
 
-import type { LocalModelRow } from '$lib/api/ollama_lifetime';
+import type { LocalModelRow } from '$lib/api/local_models_lifetime';
 
 /** The two columns of a model-table row the mapping needs. */
 export type ModelNameRow = Pick<LocalModelRow, 'id' | 'served_as'>;

@@ -377,7 +377,7 @@ class TestR40NumCtxExplicit:
         a LARGER window than the one served (it could not be honoured)."""
         import pytest
 
-        from vco_lib.embedding_providers import ollama as ollama_provider
+        from vco_lib.embedding_providers import local_models as ollama_provider
         from vco_lib.local_model_server.registry import embedding_models
 
         for spec in embedding_models():
@@ -395,7 +395,7 @@ class TestR40NumCtxExplicit:
         would truncate the largest chunks. This pin makes the adapter keep
         FOLLOWING the table rather than carrying a second copy of the
         number, so a future retune moves the sent value with it."""
-        from vco_lib.embedding_providers import ollama as ollama_provider
+        from vco_lib.embedding_providers import local_models as ollama_provider
 
         assert ollama_provider._num_ctx_for_model(
             "qwen3-embedding:0.6b"
@@ -409,8 +409,9 @@ class TestR40NumCtxExplicit:
         Updated v0.2.92 round-3 (value from the one resolver), then
         v0.2.102 W4-E: the whole body now comes from the ONE shared builder
         (`embed_request_body`), which sets the explicit SSOT-resolved
-        num_ctx AND `truncate: false` — a fallback leg can no longer carry
-        its own window or truncation choice at all, so the drift this test
+        num_ctx; the server refuses an over-window input (the contract Ollama's
+        `truncate: false` gave) — a fallback leg can no longer carry its own
+        window or truncation choice at all, so the drift this test
         guarded against is structurally impossible. The pin therefore
         requires the builder ROUTING (the builder's own literals are pinned
         by test_canonical_adapter_always_sets_num_ctx, its output by
@@ -428,7 +429,7 @@ class TestR40NumCtxExplicit:
         import weaviate_mcp.server as wserver
         from tests.common.fake_llama_server import FakeModel, fake_llama_server
         from vco_lib.local_model_server.provider import LocalModelHTTPError
-        from vco_lib.ollama_embed_body import embed_request_body
+        from vco_lib.local_models_embed_body import embed_request_body
 
         mp = pytest.MonkeyPatch()
         try:

@@ -12,8 +12,8 @@
 //   2. the TS mirrors carry exactly the Rust structs' fields;
 //   3. AST wiring: the components call the helpers, and the pages mount them.
 // WHAT IT DOES NOT PROVE: real-DOM click delivery (no DOM harness here), the
-// Rust validation (`ollama_lifetime_prefs.rs` tests) or the hub's unloading
-// (`vct-hub/src/ollama_lifetime.rs` tests, against a fake llama-server router).
+// Rust validation (`local_models_lifetime_prefs.rs` tests) or the hub's unloading
+// (`vct-hub/src/local_models_lifetime.rs` tests, against a fake llama-server router).
 
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -47,7 +47,7 @@ import {
   type OllamaIdleState,
   type OllamaModelsStatus,
   type OllamaModelView,
-} from './ollama_lifetime';
+} from './local_models_lifetime';
 
 const here = dirname(fileURLToPath(import.meta.url));
 type Node = Record<string, unknown>;
@@ -161,13 +161,13 @@ describe('Preferences field: presets and sentences', () => {
 
   it('VCO_OLLAMA_KEEP_ALIVE is retired: the field and its helpers no longer promise it', () => {
     // The four texts that used to promise the variable: the IDLE_PRESETS
-    // comment and envOverrideNote (ollama_lifetime.ts), the field's help
+    // comment and envOverrideNote (local_models_lifetime.ts), the field's help
     // text (OllamaIdleUnload.svelte), and the Rust parser's doc (pinned in
     // Rust). The Keep loaded list replaced it.
-    const api = readFileSync(resolve(here, 'ollama_lifetime.ts'), 'utf8');
+    const api = readFileSync(resolve(here, 'local_models_lifetime.ts'), 'utf8');
     const field = readFileSync(resolve(here, '../preferences/OllamaIdleUnload.svelte'), 'utf8');
     for (const [name, text] of [
-      ['ollama_lifetime.ts', api],
+      ['local_models_lifetime.ts', api],
       ['OllamaIdleUnload.svelte', field],
     ] as const) {
       expect(text, name).not.toContain('VCO_OLLAMA_KEEP_ALIVE');
@@ -277,10 +277,10 @@ describe('Services card: helpers and sentences', () => {
 
 describe('TS mirrors carry the Rust fields', () => {
   const RUST = loadRust();
-  const prefs = RUST.find((f) => f.rel === 'src/commands/ollama_lifetime_prefs.rs')!;
-  const hubPath = resolve(here, '../../../src-tauri/vct-hub/src/ollama_lifetime.rs');
-  const hub = sourceFile('vct-hub/src/ollama_lifetime.rs', readFileSync(hubPath, 'utf8'), 'rust');
-  const ts = sourceFile('ollama_lifetime.ts', readFileSync(resolve(here, 'ollama_lifetime.ts'), 'utf8'), 'ts');
+  const prefs = RUST.find((f) => f.rel === 'src/commands/local_models_lifetime_prefs.rs')!;
+  const hubPath = resolve(here, '../../../src-tauri/vct-hub/src/local_models_lifetime.rs');
+  const hub = sourceFile('vct-hub/src/local_models_lifetime.rs', readFileSync(hubPath, 'utf8'), 'rust');
+  const ts = sourceFile('local_models_lifetime.ts', readFileSync(resolve(here, 'local_models_lifetime.ts'), 'utf8'), 'ts');
 
   it.each([
     [prefs, 'OllamaIdleState', 'OllamaIdleState'],

@@ -75,7 +75,8 @@ by role:
 
 - **Readers / resolvers**: `read_rows`, `read_row`, `load_rows`, the
   `machine_*` resolvers (`machine_url`, `machine_weaviate_url`,
-  `machine_ollama_url`, `machine_code_embed_url`, `machine_port`,
+  `machine_local_models_url` (with `machine_ollama_url` kept as an alias
+  until v0.2.112), `machine_code_embed_url`, `machine_port`,
   `machine_grpc_port`, `machine_service_urls`), `urls_from_rows`,
   `transport_env`, `pin_process_env`, `port_of_url`, `weaviate_port_for_url`,
   `render_url`, `render_port`, `render_grpc_port`, `describe`.

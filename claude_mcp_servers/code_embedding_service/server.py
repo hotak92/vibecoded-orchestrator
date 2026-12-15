@@ -690,9 +690,9 @@ def _refuse_over_window(
     ``max_seq_length`` with a 200 — the GPU code tier's default path fed it
     entities budgeted for the 2 048 architectural cap while the snapshot
     serves 1 024 (``sentence_bert_config.json``), so roughly half of every
-    maximal entity never influenced its vector, untagged. This mirrors what
-    ``truncate: false`` gives on the Ollama side: a hard refusal the caller
-    can catch.
+    maximal entity never influenced its vector, untagged. This mirrors the
+    server's refusal of an over-window input (the contract Ollama's
+    ``truncate: false`` gave): a hard refusal the caller can catch.
 
     ``instruction`` is the resolved query prefix; when ``None`` it is resolved
     for the LOADED model at the code default task (a direct caller that pins
@@ -757,12 +757,12 @@ def _dim_gpu() -> int:
 # Backend: the local model server ("ollama" backend value, pre-v0.2.111 name)
 # ---------------------------------------------------------------------------
 #: The env key carrying the host-resolved embed body template. MUST MATCH
-#: ``vco_lib/ollama_embed_body.py`` ``CONTAINER_BODY_ENV_KEY`` and the
+#: ``vco_lib/local_models_embed_body.py`` ``CONTAINER_BODY_ENV_KEY`` and the
 #: ``code_embed`` environment in ``infrastructure/docker-compose.yml``
 #: (pinned by tests/test_v02103_code_embed_ollama_body.py).
 OLLAMA_BODY_ENV_KEY = "CODE_EMBED_OLLAMA_BODY"
 #: The template key naming VCO's model id. MUST MATCH
-#: ``vco_lib/ollama_embed_body.py`` ``CONTAINER_TEMPLATE_MODEL_KEY``.
+#: ``vco_lib/local_models_embed_body.py`` ``CONTAINER_TEMPLATE_MODEL_KEY``.
 TEMPLATE_MODEL_KEY = "vco_model"
 #: The local model server's embeddings path. MUST MATCH
 #: ``vco_lib/local_model_server/llamacpp.py`` ``EMBEDDINGS_PATH`` (this
@@ -775,7 +775,7 @@ def _ollama_embed_request_body(model: str, text: "str | list[str]") -> dict:
     identical to every other VCO caller's.
 
     * Host process (``VCO_LIB_AVAILABLE``): the ONE builder,
-      ``vco_lib.ollama_embed_body.embed_request_body``.
+      ``vco_lib.local_models_embed_body.embed_request_body``.
     * Container (no vco_lib, BY DESIGN — v0.2.103 F1: the bare import here
       failed every embed and every /health with ``No module named
       'vco_lib'``): the template install resolved from that same builder and
@@ -784,7 +784,7 @@ def _ollama_embed_request_body(model: str, text: "str | list[str]") -> dict:
     A missing, unparseable or other-model template is REFUSED with the remedy
     — never a body with a guessed served model name."""
     if VCO_LIB_AVAILABLE:
-        from vco_lib.ollama_embed_body import embed_request_body
+        from vco_lib.local_models_embed_body import embed_request_body
 
         return embed_request_body(model, input=text)
     import json

@@ -1,5 +1,5 @@
 {
-  "_comment": "service key -> watchdog pause-marker file name under <vct_root>/state/watchdog-paused/. The local model server's marker keeps its pre-v0.2.111 name. Written by the Rust launcher (lifecycle.rs via watchdog_pause), read by the hub, the launcher watcher and vco_lib.ollama_pull.ollama_paused.",
+  "_comment": "service key -> watchdog pause-marker file name under <vct_root>/state/watchdog-paused/. The local model server's marker keeps its pre-v0.2.111 name. Written by the Rust launcher (lifecycle.rs via watchdog_pause), read by the hub, the launcher watcher and vco_lib.local_models_ops.ollama_paused.",
   "markers": {
     "weaviate": "weaviate",
     "local_models": "ollama",

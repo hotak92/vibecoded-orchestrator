@@ -213,7 +213,7 @@ class TokenCounter:
 # on the maintainer's machine), so their rows were dead selectable-surface.
 #
 # To raise any of these: bump the value here AND ensure the embedding adapter
-# sends the new `num_ctx` to Ollama (see vco_lib/embedding_providers/ollama.py).
+# sends the new `num_ctx` to Ollama (see vco_lib/embedding_providers/local_models.py).
 # Chars-per-token heuristics — ONE home (v0.2.92 duplication-merge, wave-3
 # register #50). Three modules used to declare their own: `code_truncation.py`
 # (3.5, "conservative for code"), `vco_lib/embedding_service.py` (4, English
@@ -250,7 +250,8 @@ CHARS_PER_TOKEN_CODE: float = 3.5   # source code; denser than prose
 # (HTTP 400, W1) and the caller handling that refusal — since v0.2.106 by
 # splitting the part into more chunk rows of the entity (the analyzer's row
 # scope, `vco_lib.embed_split`), so nothing is cut off and no row is an
-# averaged vector — the same net `truncate: false` provides on the Ollama side.
+# averaged vector — the server refuses an over-window input instead (the
+# contract Ollama's `truncate: false` gave).
 #
 # v0.2.106: this margin is no longer the only bound. The model-aware presets
 # are ALSO clamped to ``dense_char_budget`` (the measured-minimum
@@ -630,8 +631,8 @@ def dense_char_budget(model_name: str) -> int:
     CJK. Measured (v0.2.106): a max-packed qwen3 chunk of 32 768 chars is
     ~12 864 tokens at the measured 2.547 chars/token against a 10 240 window
     (126%), arctic ~5 565 of 4 096 (136%), CodeSage parts ~1 246 of 1 024
-    (122%). The runner refuses those (``truncate: false``) and the shrink
-    ladder embeds a leading sub-window — the chunk's tail never reaches its
+    (122%). The server refuses those over-window inputs (the contract Ollama's
+    ``truncate: false`` gave) and the shrink ladder embeds a leading sub-window — the chunk's tail never reaches its
     vector. A chunk sized to this budget fits the window on the first try for
     content as dense as the measured minimum, with the 25% margin on top.
 
@@ -1014,8 +1015,8 @@ def chunk_text(
 #    citation drain chunked the window with ``Chunker.for_model``, whose
 #    prose-sized chunks (up to 32 768 chars for qwen3-embedding) overflowed
 #    the model window on dense text, so almost every maximal chunk was
-#    REFUSED (``truncate: false``) and went down the shrink ladder: a wasted
-#    embed round trip per chunk, the tail of every chunk never embedded, and
+#    REFUSED by the server (the contract Ollama's ``truncate: false`` gave) and
+#    went down the shrink ladder: a wasted embed round trip per chunk, the tail of every chunk never embedded, and
 #    one ``shrink_summary`` row per drain run in ``embedding_failures.jsonl``
 #    (field report: rows every ~30 min with 90-190k characters shrunk). The
 #    answer-window budget is therefore the model's DENSE-content bound —

@@ -8,7 +8,7 @@ Ollama store, and every registry row's container path is ``/models/<file>``
 whatever its sources; install states ``/models`` as a host directory in
 ``infrastructure/.env`` and creates it; the host-side resolution of that
 directory and of the mounted Ollama store; the ``provision`` callable
-:func:`vco_lib.ollama_pull.ensure` takes (ProvisionError → PullFailed, a blob
+:func:`vco_lib.local_models_ops.ensure` takes (ProvisionError → PullFailed, a blob
 hardlinked — or copied — from the mounted store into ``/models``, a store the
 host cannot read falling through to the download, an ``hf`` row placed by
 sha256 and skipped on a re-run, one log line per placed row saying how and at
@@ -38,7 +38,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from vco_lib import compose_env  # noqa: E402
-from vco_lib import ollama_pull as op  # noqa: E402
+from vco_lib import local_models_ops as op  # noqa: E402
 from vco_lib.embedding_pull_plan import PullPlan  # noqa: E402
 from vco_lib.local_model_server import preset as ps  # noqa: E402
 from vco_lib.local_model_server import provision as pv  # noqa: E402

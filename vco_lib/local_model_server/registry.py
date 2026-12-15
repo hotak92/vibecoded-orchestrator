@@ -2,7 +2,7 @@
 # Copyright (c) 2026 VibeCoded Tools
 """Reader for ``model_registry.toml`` — the one table of locally served models.
 
-Stdlib only: ``vco_lib.ollama_embed_body`` (and through it install's compose
+Stdlib only: ``vco_lib.local_models_embed_body`` (and through it install's compose
 writer, which runs before the venv exists) resolves request bodies from here.
 
 The table maps VCO's model id (byte-identical to the Ollama-era tag, so every

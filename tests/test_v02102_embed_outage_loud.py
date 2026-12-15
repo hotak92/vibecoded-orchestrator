@@ -37,7 +37,7 @@ from vco_lib.embed_outage import (  # noqa: E402
     is_hook_unavailable_text,
 )
 from vco_lib.embedding_providers.codeembed import CodeEmbedAdapter  # noqa: E402
-from vco_lib.embedding_providers.ollama import OllamaAdapter  # noqa: E402
+from vco_lib.embedding_providers.local_models import OllamaAdapter  # noqa: E402
 from vco_lib.embedding_providers.openai import OpenAIAdapter, ValidationResult  # noqa: E402
 from vco_lib.embedding_service import EmbeddingService  # noqa: E402
 

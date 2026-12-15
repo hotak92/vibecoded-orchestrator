@@ -360,7 +360,7 @@ services:
       # tier table — a local-model-server model for CODE_EMBED_BACKEND=ollama).
       CODE_EMBED_MODEL: "${CODE_EMBED_MODEL:-codesage/codesage-large-v2}"
       # v0.2.103 F1 / v0.2.111: the ollama backend's /v1/embeddings body template
-      # (the served model name), resolved on the host by vco_lib.ollama_embed_body
+      # (the served model name), resolved on the host by vco_lib.local_models_embed_body
       # — the image has no vco_lib. install writes it to .env for an ollama-backend
       # container; empty → the service refuses (never a guessed num_ctx).
       CODE_EMBED_OLLAMA_BODY: "${CODE_EMBED_OLLAMA_BODY:-}"

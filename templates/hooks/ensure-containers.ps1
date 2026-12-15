@@ -770,7 +770,7 @@ $OllamaHealthPsLib = Join-Path $ScriptDir "_lib\resolve-powershell.ps1"
 if (-not (Get-Command Start-VcoDetachedProcess -ErrorAction SilentlyContinue) -and (Test-Path $OllamaHealthPsLib)) {
     try { . $OllamaHealthPsLib } catch { }
 }
-$OllamaHealthArgs = @('-m', 'vco_lib.ollama_pull', 'ollama-health', '--json')
+$OllamaHealthArgs = @('-m', 'vco_lib.local_models_ops', 'ollama-health', '--json')
 if (Get-Command Start-VcoDetachedProcess -ErrorAction SilentlyContinue) {
     Start-VcoDetachedProcess -FilePath $RunPy -ArgumentList $OllamaHealthArgs -WorkingDirectory $RepoRoot
 } else {

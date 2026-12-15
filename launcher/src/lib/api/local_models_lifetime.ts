@@ -12,7 +12,7 @@
 //     idle and loads once the server is up (`get_local_models_keep_loaded` /
 //     `set_local_models_keep_loaded`, `app_state[local_models.keep_loaded]`,
 //     VCO model ids). Validation lives in Rust
-//     (`vct_launcher_core::services::ollama_lifetime` and
+//     (`vct_launcher_core::services::local_models_lifetime` and
 //     `…::local_models_keep_loaded`, the parser and the table the hub
 //     resolves with) — this module only offers presets and shows the
 //     backend's answer.
@@ -29,7 +29,7 @@ export interface InvokeDeps {
 /** The stored idle time that means the hub never unloads a model for being idle. */
 export const NEVER_PRESET = 'never';
 
-/** Mirrors `commands::ollama_lifetime_prefs::OllamaIdleState`. */
+/** Mirrors `commands::local_models_lifetime_prefs::OllamaIdleState`. */
 export interface OllamaIdleState {
   stored: string | null;
   /** The idle time the hub uses; `'never'` = it unloads nothing for being idle. */
@@ -54,7 +54,7 @@ export interface LocalModelRow {
   size_bytes: number;
 }
 
-/** Mirrors `commands::ollama_lifetime_prefs::KeepLoadedState`. */
+/** Mirrors `commands::local_models_lifetime_prefs::KeepLoadedState`. */
 export interface KeepLoadedState {
   /** The models on the list, as VCO names them, sorted. */
   models: string[];
@@ -182,7 +182,7 @@ export function keepLoadedSummary(state: KeepLoadedState): string {
 
 export type Holder = 'hub' | 'busy' | 'keep_loaded';
 
-/** Mirrors `vct_hub::ollama_lifetime::ModelView`. Since v0.2.111 the hub
+/** Mirrors `vct_hub::local_models_lifetime::ModelView`. Since v0.2.111 the hub
  *  reads llama.cpp's server: it reports a model's `status`, not its memory,
  *  and no request carries its own keep-alive any more. */
 export interface OllamaModelView {
@@ -203,14 +203,14 @@ export interface OllamaUnloadEvent {
 }
 
 /** A model on the Keep loaded list the server could not load. Mirrors
- *  `vct_hub::ollama_lifetime::LoadEvent`. */
+ *  `vct_hub::local_models_lifetime::LoadEvent`. */
 export interface KeepLoadFailure {
   model: string;
   at: string | null;
   error: string;
 }
 
-/** Mirrors `vct_hub::ollama_lifetime::ModelsStatus`. */
+/** Mirrors `vct_hub::local_models_lifetime::ModelsStatus`. */
 export interface OllamaModelsStatus {
   reachable: boolean;
   error: string | null;
