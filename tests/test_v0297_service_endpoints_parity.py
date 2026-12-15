@@ -59,6 +59,7 @@ def test_constants_match_the_table() -> None:
     assert c["weaviate_grpc_default"] == se.DEFAULT_WEAVIATE_GRPC_PORT
     assert (c["default_scheme"], c["default_host"]) == (se.DEFAULT_SCHEME, se.DEFAULT_HOST)
     assert tuple(c["modes"]) == se.MODES
+    assert tuple(c["backends"]) == se.BACKENDS
     assert tuple(c["retired_inputs"]["env"]) == se.RETIRED_ENV_INPUTS
     assert c["retired_inputs"]["app_state_keys"] == list(se.RETIRED_APP_STATE_KEYS.values())
 
@@ -107,6 +108,7 @@ def test_plan_case(case) -> None:
     rows = {svc: _row(svc, spec) for svc, spec in case["rows"].items() if spec is not None}
     p = se.plan(rows)
     assert p["managed_services"] == case["expect_managed_services"]
+    assert p["native_services"] == case.get("expect_native_services", [])
     assert p["adopted_containers"] == case["expect_adopted_containers"]
     for svc, want in case["expect_containers"].items():
         assert p["services"][svc]["container"] == want, svc
@@ -190,6 +192,10 @@ _CHECK_CASES = [
     ("unknown service", {"service": "qdrant"}, True),
     ("retired Ollama service key", {"service": "ollama"}, True),
     ("unknown mode", {"mode": "adopt"}, True),
+    ("unknown backend", {"backend": "process"}, True),
+    ("native Weaviate", {"backend": "native"}, True),
+    ("native adopted local_models", {"service": "local_models", "mode": "adopted_external",
+                                     "grpc_port": None, "backend": "native"}, True),
     ("ftp scheme", {"scheme": "ftp"}, True),
     ("port 0", {"port": 0}, True),
     ("port 70000", {"port": 70000}, True),
@@ -213,9 +219,9 @@ def _schema_accepts(row: se.EndpointRow) -> bool:
         conn.executescript(migration.read_text(encoding="utf-8"))
     try:
         conn.execute(
-            "INSERT INTO service_endpoints (service, mode, scheme, host, port, grpc_port, "
-            "container_name, source, updated_at) VALUES (?,?,?,?,?,?,?,?,0)",
-            (row.service, row.mode, row.scheme, row.host, row.port, row.grpc_port,
+            "INSERT INTO service_endpoints (service, mode, backend, scheme, host, port, grpc_port, "
+            "container_name, source, updated_at) VALUES (?,?,?,?,?,?,?,?,?,0)",
+            (row.service, row.mode, row.backend, row.scheme, row.host, row.port, row.grpc_port,
              row.container_name, row.source),
         )
         return True
@@ -239,9 +245,12 @@ def test_writer_refuses_what_the_schema_refuses(name, overrides, schema_refuses)
     {**_VALID, "mode": "adopted_external", "scheme": "https", "host": "[::1]", "port": 443},
     {**_VALID, "source": "migrated:services.toml"},
     {"service": "local_models", "mode": "vco_managed", "port": 11435, "source": "install_probe"},
+    {"service": "local_models", "mode": "vco_managed", "backend": "native", "port": 11435,
+     "source": "install_probe"},
     {"service": "code_embed", "mode": "vco_managed", "port": 11440, "source": "install_probe",
      "data_mount": {"kind": "bind", "source": "/data/hf", "destination": "/cache"}},
-], ids=["managed", "adopted-container", "ipv6-https", "migrated", "local-models", "code-embed-bind"])
+], ids=["managed", "adopted-container", "ipv6-https", "migrated", "local-models",
+         "local-models-native", "code-embed-bind"])
 def test_writer_and_schema_accept_valid_rows(spec) -> None:
     row = se.EndpointRow(**spec)
     se.validate_row(row)
@@ -263,6 +272,20 @@ def test_write_is_idempotent_and_distinguishes_propagating_changes(db: Path) -> 
     moved = dataclasses.replace(verified, port=11436)
     assert se.write_rows([moved], db_path=db, now_ms=4).propagating == ["local_models"]
     assert se.load_rows(db)["local_models"].port == 11436
+
+
+def test_backend_round_trips_and_a_backend_change_propagates(db: Path) -> None:
+    container = se.EndpointRow(
+        service="local_models", mode="vco_managed", port=11435, source="install_probe",
+    )
+    se.write_rows([container], db_path=db, now_ms=1)
+    assert se.load_rows(db)["local_models"].backend == "container"
+    native = dataclasses.replace(container, backend="native", container_name=None)
+    result = se.write_rows([native], db_path=db, now_ms=2)
+    assert result.propagating == ["local_models"]
+    stored = se.load_rows(db)["local_models"]
+    assert stored.backend == "native"
+    assert stored.to_json()["backend"] == "native"
 
 
 def test_one_invalid_row_writes_nothing(db: Path) -> None:
@@ -382,6 +405,19 @@ def test_cli_plan_shell_names_only_vco_managed_services(db: Path, capsys) -> Non
     assert lines["VCO_LOCAL_MODELS_CONTAINER"] == "''"
     assert lines["VCO_CODE_EMBED_CONTAINER"] == "vco_code_embed"
     assert lines["VCO_CODE_EMBED_URL"] == "http://localhost:21440"
+
+
+def test_cli_plan_shell_separates_native_services(db: Path, capsys) -> None:
+    se.write_rows([se.EndpointRow(
+        service="local_models", mode="vco_managed", backend="native", port=11435,
+        source="install_probe", container_name="stale_container_name",
+    )], db_path=db)
+    assert se._main(["plan", "--shell", "--db-path", str(db)]) == 0
+    lines = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    assert lines["VCO_MANAGED_SERVICES"] == "weaviate code_embed"
+    assert lines["VCO_NATIVE_SERVICES"] == "local_models"
+    assert lines["VCO_LOCAL_MODELS_BACKEND"] == "native"
+    assert lines["VCO_LOCAL_MODELS_CONTAINER"] == "''"
 
 
 def test_cli_plan_with_no_rows_is_vcos_own_stack(tmp_path: Path, capsys) -> None:

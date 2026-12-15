@@ -354,6 +354,15 @@ class OllamaMoveTests(_Base):
         kw.setdefault("mount", {"kind": "bind", "source": str(self.models)})
         return ServiceWorld(self.tmp, "local_models", **kw)
 
+    def test_native_local_models_are_never_recreated_by_the_container_move(self):
+        w = self.world()
+        native = _row("local_models", backend="native", port=11500)
+        with self.assertRaisesRegex(ValueError, "container-backed"):
+            self.migrate(w, native)
+        self.assertEqual(w.all_argv, [])
+        self.assertEqual(self.committed, [])
+        self.assertEqual((w.port, w.mount["source"]), (11435, str(self.models)))
+
     def test_moves_to_the_new_port_on_the_same_bind(self):
         w = self.world()
         result = self.migrate(w, _row("local_models", port=11500))

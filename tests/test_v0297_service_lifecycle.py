@@ -82,6 +82,19 @@ class ComposeServicesTests(unittest.TestCase):
         self.assertEqual([p.service for p in sl.container_policies(rows)],
                          ["weaviate", "code_embed"])
 
+    def test_native_local_models_are_separate_from_every_container_list(self):
+        rows = {"local_models": _row(
+            "local_models", backend="native", container_name="stale_container_name",
+        )}
+        p = sl.lifecycle_plan(rows)
+        self.assertEqual(p["native_services"], ["local_models"])
+        self.assertNotIn("local_models", p["managed_services"])
+        self.assertNotIn("local_models", p["compose_services"])
+        self.assertEqual(p["services"]["local_models"]["container"], "")
+        self.assertNotIn("local_models", [c.service for c in sl.container_policies(rows)])
+        self.assertEqual(sl.zombie_action(rows, "local_models"), "ignore")
+        self.assertIn("VCO_NATIVE_SERVICES=local_models", sl.lifecycle_shell_lines(p))
+
 
 class ComposeUpArgsTests(unittest.TestCase):
     def test_explicit_list_with_no_deps(self):
@@ -131,6 +144,25 @@ class ComposeUpArgsTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         printed = "".join(c.args[0] for c in out.write.call_args_list)
         self.assertEqual(printed.strip(), "")
+    def test_up_verb_never_composes_a_native_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            infra = Path(tmp)
+            shutil.copy(REAL_COMPOSE, infra / "docker-compose.yml")
+            calls: list[list[str]] = []
+
+            def forbidden(argv, **_kw):
+                calls.append(list(argv))
+                raise AssertionError(f"a native row reached the container engine: {argv}")
+
+            result = sl.up_services(
+                ["local_models"], compose_dir=infra, compose_argv=["podman", "compose"],
+                runtime="podman", rows={"local_models": _row("local_models", backend="native")},
+                run=forbidden, out=lambda _line: None,
+            )
+        self.assertEqual(result.refused, ["local_models"])
+        self.assertEqual(result.cleared, [])
+        self.assertIsNone(result.composed)
+        self.assertEqual(calls, [])
 
 
 # ===========================================================================
@@ -293,6 +325,21 @@ class WriteServiceKeysTests(unittest.TestCase):
         rows = {"local_models": _row("local_models", "adopted_external", host="gpu-box.lan", port=11434)}
         compose_env.write_service_keys(self.tmp, rows, runtime="podman")
         self.assertEqual(self.keys()["CODE_EMBED_LOCAL_MODELS_URL"], "http://gpu-box.lan:11434")
+
+    def test_native_local_models_use_the_host_alias_and_state_no_compose_keys(self):
+        rows = {"local_models": _row(
+            "local_models", backend="native", port=11435,
+            data_mount={"kind": "bind", "source": "/srv/models", "destination": "/root/.ollama"},
+        )}
+        compose_env.write_service_keys(self.tmp, rows, runtime="podman")
+        got = self.keys()
+        self.assertEqual(got["CODE_EMBED_LOCAL_MODELS_URL"], "http://host.containers.internal:11435")
+        self.assertNotIn("LOCAL_MODELS_PORT", got)
+        self.assertNotIn("VCT_OLLAMA_DATA_SOURCE", got)
+        compose_env.write_service_keys(self.tmp, rows, runtime="docker")
+        got = self.keys()
+        self.assertEqual(got["CODE_EMBED_LOCAL_MODELS_URL"], "http://vco-host-gateway:11435")
+        self.assertEqual(got["VCT_CODE_EMBED_HOST_GATEWAY"], "host-gateway")
 
     def test_user_lines_survive_and_a_stated_key_supersedes_its_user_line(self):
         self.env.write_text(

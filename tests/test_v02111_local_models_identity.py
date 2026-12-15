@@ -79,12 +79,13 @@ def _assert_migrated(test: unittest.TestCase, db: Path) -> None:
     conn = sqlite3.connect(db)
     try:
         row = conn.execute(
-            "SELECT service, mode, host, port, container_name FROM service_endpoints"
+            "SELECT service, mode, backend, host, port, container_name FROM service_endpoints"
         ).fetchone()
         test.assertEqual(
             row,
-            ("local_models", "vco_managed", "localhost", 11435, "vco_ollama"),
-            "055 changes identity only; the install switch owns the container rename",
+            ("local_models", "vco_managed", "container", "localhost", 11435, "vco_ollama"),
+            "055 changes identity and marks every pre-existing row container-backed; "
+            "the install switch owns the container rename",
         )
         state = dict(conn.execute("SELECT key, value FROM app_state"))
         for key, value in NEW_APP_STATE.items():
@@ -148,9 +149,9 @@ class LocalModelsMigrationTests(unittest.TestCase):
                 try:
                     self.assertEqual(
                         conn.execute(
-                            "SELECT service, mode, host, port, container_name FROM service_endpoints"
+                            "SELECT service, mode, backend, host, port, container_name FROM service_endpoints"
                         ).fetchone(),
-                        ("local_models", mode, host, port, container),
+                        ("local_models", mode, "container", host, port, container),
                     )
                 finally:
                     conn.close()
@@ -182,6 +183,44 @@ class LocalModelsMigrationTests(unittest.TestCase):
             self.assertEqual(state.get(PORT_OVERRIDE_KEY), "11436")
             self.assertEqual(state.get("local_models.port_override"),
                              "user-new:local_models.port_override")
+
+    def test_055_backend_check_allows_only_managed_native_local_models(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = _db_at_54_with_ollama_state(Path(tmp))
+            apply_migrations(db)
+            conn = sqlite3.connect(db)
+            try:
+                conn.execute(
+                    "UPDATE service_endpoints SET backend='native' "
+                    "WHERE service='local_models' AND mode='vco_managed'"
+                )
+                self.assertEqual(
+                    conn.execute("SELECT backend FROM service_endpoints WHERE service='local_models'")
+                    .fetchone(),
+                    ("native",),
+                )
+                for service, mode, backend in (
+                    ("weaviate", "vco_managed", "native"),
+                    ("local_models", "adopted_external", "native"),
+                    ("local_models", "vco_managed", "process"),
+                ):
+                    with self.subTest(service=service, mode=mode, backend=backend):
+                        with self.assertRaises(sqlite3.IntegrityError):
+                            if service == "local_models":
+                                conn.execute(
+                                    "UPDATE service_endpoints SET mode=?, backend=? "
+                                    "WHERE service='local_models'",
+                                    (mode, backend),
+                                )
+                            else:
+                                conn.execute(
+                                    "INSERT INTO service_endpoints "
+                                    "(service, mode, backend, host, port, grpc_port, source, updated_at) "
+                                    "VALUES (?, ?, ?, 'localhost', 12000, ?, 'install_probe', 1)",
+                                    (service, mode, backend, 50052),
+                                )
+            finally:
+                conn.close()
 
     def test_crash_after_055_commit_before_version_record_converges(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

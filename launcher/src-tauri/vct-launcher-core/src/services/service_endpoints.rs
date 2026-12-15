@@ -784,6 +784,10 @@ mod tests {
             v.get("host").and_then(|h| h.as_str()).unwrap_or(DEFAULT_HOST),
             v["port"].as_u64().unwrap() as u16,
         );
+        if let Some(backend) = v.get("backend").and_then(|b| b.as_str()) {
+            row.backend = crate::db::service_endpoints::EndpointBackend::parse(backend)
+                .expect("backend");
+        }
         if let Some(s) = v.get("scheme").and_then(|s| s.as_str()) {
             row.scheme = s.to_string();
         }
@@ -802,6 +806,16 @@ mod tests {
         assert_eq!(c["weaviate_grpc_default"], DEFAULT_WEAVIATE_GRPC_PORT);
         assert_eq!(c["default_scheme"], DEFAULT_SCHEME);
         assert_eq!(c["default_host"], DEFAULT_HOST);
+        let backends: Vec<&str> = c["backends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(backends, vec!["container", "native"]);
+        for backend in backends {
+            assert!(crate::db::service_endpoints::EndpointBackend::parse(backend).is_some());
+        }
         let not_legs: Vec<&str> = c["retired_inputs"]["env"]
             .as_array()
             .unwrap()
@@ -1188,6 +1202,12 @@ mod tests {
                 .map(|v| v.as_str().unwrap())
                 .collect();
             assert_eq!(compose_managed_services(&rows), managed, "case `{name}`");
+            let native: Vec<&str> = case
+                .get("expect_native_services")
+                .and_then(|v| v.as_array())
+                .map(|values| values.iter().map(|v| v.as_str().unwrap()).collect())
+                .unwrap_or_default();
+            assert_eq!(native_services(&rows), native, "case `{name}`");
             let adopted: Vec<&str> = case["expect_adopted_containers"]
                 .as_array()
                 .unwrap()

@@ -364,6 +364,32 @@ mod tests {
         assert_eq!(db.service_endpoints_all().unwrap(), vec![row]);
     }
 
+    #[test]
+    fn native_backend_is_managed_local_models_only() {
+        let db = Db::open_in_memory().unwrap();
+        let mut native = ServiceEndpointRow::new(
+            "local_models",
+            EndpointMode::VcoManaged,
+            "localhost",
+            11435,
+        );
+        native.backend = EndpointBackend::Native;
+        db.service_endpoint_seed_for_tests(&native).unwrap();
+        assert_eq!(db.service_endpoint_get("local_models").unwrap(), Some(native));
+
+        let mut native_weaviate = weaviate_row();
+        native_weaviate.backend = EndpointBackend::Native;
+        assert!(db.service_endpoint_seed_for_tests(&native_weaviate).is_err());
+        let mut native_adopted = ServiceEndpointRow::new(
+            "local_models",
+            EndpointMode::AdoptedExternal,
+            "localhost",
+            11434,
+        );
+        native_adopted.backend = EndpointBackend::Native;
+        assert!(db.service_endpoint_seed_for_tests(&native_adopted).is_err());
+    }
+
     /// The migration's CHECKs are the schema's guarantee; the seed goes
     /// through them too, so a test cannot plant a row the writer never could.
     #[test]

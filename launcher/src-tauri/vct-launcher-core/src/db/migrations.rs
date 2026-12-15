@@ -4020,11 +4020,11 @@ mod tests {
         conn
     }
 
-    fn endpoint_rows(conn: &Connection) -> Vec<(String, String, String, i64, Option<String>)> {
+    fn endpoint_rows(conn: &Connection) -> Vec<(String, String, String, String, i64, Option<String>)> {
         let mut stmt = conn
-            .prepare("SELECT service, mode, host, port, container_name FROM service_endpoints ORDER BY service")
+            .prepare("SELECT service, mode, backend, host, port, container_name FROM service_endpoints ORDER BY service")
             .unwrap();
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
             .unwrap()
             .map(Result::unwrap)
             .collect()
@@ -4066,7 +4066,7 @@ mod tests {
             apply(&conn).expect("apply v55");
             assert_eq!(
                 endpoint_rows(&conn),
-                vec![("local_models".into(), mode.into(), host.into(), port, container.map(String::from))],
+                vec![("local_models".into(), mode.into(), "container".into(), host.into(), port, container.map(String::from))],
                 "{mode}"
             );
             assert_055_state(&conn);
@@ -4079,6 +4079,37 @@ mod tests {
             let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
             assert_eq!(fk, 1, "the migration turns foreign keys back on");
         }
+    }
+
+    /// PN-1 D3: native is a managed local-models backend only; every other
+    /// service and every adopted local-models row stays container-backed.
+    #[test]
+    fn migration_055_backend_check_admits_only_managed_native_local_models() {
+        let conn = db_at_54_with_ollama("vco_managed", "localhost", 11435, Some("vco_ollama"));
+        apply(&conn).expect("apply v55");
+        conn.execute(
+            "UPDATE service_endpoints SET backend = 'native' WHERE service = 'local_models'",
+            [],
+        )
+        .expect("managed native local_models is valid");
+        assert_eq!(
+            endpoint_rows(&conn)[0].2,
+            "native",
+            "the native value survives a read"
+        );
+        assert!(conn.execute(
+            "INSERT INTO service_endpoints (service, mode, backend, host, port, grpc_port, source, updated_at) \
+             VALUES ('weaviate', 'vco_managed', 'native', 'localhost', 8081, 50052, 'x', 1)",
+            [],
+        ).is_err());
+        assert!(conn.execute(
+            "UPDATE service_endpoints SET mode = 'adopted_external' WHERE service = 'local_models'",
+            [],
+        ).is_err());
+        assert!(conn.execute(
+            "UPDATE service_endpoints SET backend = 'process' WHERE service = 'local_models'",
+            [],
+        ).is_err());
     }
 
     /// M5: a value already under a new key wins; the old row goes.
@@ -4117,7 +4148,7 @@ mod tests {
         apply(&conn).expect("re-run converges");
         assert_eq!(
             endpoint_rows(&conn),
-            vec![("local_models".into(), "vco_managed".into(), "localhost".into(), 11435, Some("vco_ollama".into()))]
+            vec![("local_models".into(), "vco_managed".into(), "container".into(), "localhost".into(), 11435, Some("vco_ollama".into()))]
         );
         assert_055_state(&conn);
         apply(&conn).expect("a third open is a no-op");
