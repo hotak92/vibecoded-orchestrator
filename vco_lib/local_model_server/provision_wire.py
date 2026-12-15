@@ -69,6 +69,7 @@ from vco_lib.local_model_server.registry import ModelSpec
 __all__ = [
     "LOCAL_MODELS_SOURCE_KEY",
     "LOCAL_MODELS_VOLUME",
+    "LOCAL_MODELS_VOLUME_KEY",
     "NO_READABLE_STORE",
     "OLLAMA_DATA_SOURCE_KEY",
     "ModelProvisioner",
@@ -77,6 +78,7 @@ __all__ = [
     "is_host_path",
     "local_models_dir",
     "machine_provisioner",
+    "models_mount",
     "mounted_ollama_store",
     "placed_line",
 ]
@@ -89,6 +91,13 @@ LOCAL_MODELS_SOURCE_KEY = "VCT_LOCAL_MODELS_SOURCE"
 #: host writes, so the router lists the models without a file until install
 #: has run (which sets the knob).
 LOCAL_MODELS_VOLUME = "vco_local_models_data"
+#: The compose file's top-level volume KEY whose ``name:`` is
+#: :data:`LOCAL_MODELS_VOLUME` — the knob's default
+#: (``${VCT_LOCAL_MODELS_SOURCE:-local_models}``). MUST MATCH
+#: ``infrastructure/docker-compose.yml``; the launcher's copy of the volume
+#: name (``storage_ux::LOCAL_MODELS_VOLUME_NAME``) is pinned to both by
+#: ``storage_ux``'s parity test.
+LOCAL_MODELS_VOLUME_KEY = "local_models"
 #: The compose knob of the Ollama store mount's SOURCE (``/root/.ollama``).
 OLLAMA_DATA_SOURCE_KEY = "VCT_OLLAMA_DATA_SOURCE"
 
@@ -159,6 +168,28 @@ def local_models_dir(infra_dir: Path, environ: Optional[Mapping[str, str]] = Non
             f"(for example {default_local_models_dir()}) and re-run `python install.py --update`"
         )
     return _host_path(source, infra_dir)
+
+
+def models_mount(infra_dir: Path, environ: Optional[Mapping[str, str]] = None) -> dict:
+    """Where the container's ``/models`` comes from, as compose resolves it —
+    the ONE answer the launcher's storage pages DISPLAY (they never act on
+    it: no move, no alias, no delete).
+
+    * ``{"kind": "bind", "path": <host dir>}`` when the knob names a host
+      directory (every installed machine: install sets it, default
+      :func:`default_local_models_dir`);
+    * ``{"kind": "volume", "volume": <name>}`` otherwise: the knob unset or
+      naming the compose key :data:`LOCAL_MODELS_VOLUME_KEY` resolves to the
+      stand-in volume :data:`LOCAL_MODELS_VOLUME`; any other volume name is
+      reported as written.
+
+    Read-only: nothing is created or checked on disk."""
+    source = configured_source(LOCAL_MODELS_SOURCE_KEY, infra_dir, environ)
+    if is_host_path(source):
+        return {"kind": "bind", "path": str(_host_path(source, infra_dir))}
+    if source in ("", LOCAL_MODELS_VOLUME_KEY):
+        return {"kind": "volume", "volume": LOCAL_MODELS_VOLUME}
+    return {"kind": "volume", "volume": source}
 
 
 def mounted_ollama_store(infra_dir: Path,
@@ -303,3 +334,30 @@ def machine_provisioner(install_root: Path,
         dest=lambda: local_models_dir(infra, environ),
         ollama_store=mounted_ollama_store(infra, environ),
     )
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """``python -m vco_lib.local_model_server.provision_wire models-mount
+    --infra-dir DIR --json``: print :func:`models_mount` as ``{"ok": true,
+    ...}`` (the launcher's Preferences -> Volume location reads it)."""
+    import argparse
+    import json
+
+    parser = argparse.ArgumentParser(description="Where VCO's local model files live.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    mount = sub.add_parser("models-mount", help="where the container's /models comes from")
+    mount.add_argument("--infra-dir", type=Path, required=True)
+    mount.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    reply = {"ok": True, **models_mount(args.infra_dir)}
+    if args.json:
+        print(json.dumps(reply))
+    elif reply["kind"] == "bind":
+        print(reply["path"])
+    else:
+        print(f"volume {reply['volume']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -102,6 +102,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lives in a different store, that store is named); a missing knowledge-graph embedding model still
   stops the install with a recorded entry. The launcher's "Download now" and the background model
   check use the same path, and say how the file was obtained.
+- **Preferences → Volume location shows where the local model files are.** A "Local model files"
+  row lists the folder the local model server reads its models from (`VCT_LOCAL_MODELS_SOURCE`,
+  `~/.vct/local-models` by default) with its size. Before install has set that folder, the row shows
+  the container's stand-in volume instead. The row is for information only: it is not part of the
+  total a move copies, and no move, reuse or delete is offered for it. In Settings → Storage the
+  stand-in volume is labelled "Local model files" and cannot be picked for a service. The launcher
+  refuses it as a service's volume, a migration target or a migration source, whoever asks. If the
+  folder cannot be determined, the card says why.
 - **A fresh install without Ollama gets its embedding models from Hugging Face.** The two embedding
   models VCO used under Ollama (`qwen3-embedding:0.6b` and `jina-embeddings-v2-base-code`) used to
   come only from an existing Ollama store, so a machine that never had Ollama could not install them.

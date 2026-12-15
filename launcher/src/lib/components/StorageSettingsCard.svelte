@@ -19,6 +19,7 @@
   import { invoke } from '$lib/tauri';
   import { pickDirectory } from '$lib/dialog';
   import { toast } from '$lib/stores/toast';
+  import { storageRoleLabel } from '$lib/volume-roles';
   // v0.2.102 (W5-B): the volume-data migration panel + its confirm modal.
   // Both commands COPY (cp -a) and never delete the source; the modal says
   // so, and the pure copy/validation live in the module.
@@ -175,21 +176,6 @@
       toast.error(`Failed to save: ${err}`);
     } finally {
       saving = false;
-    }
-  }
-
-  function roleLabel(role: string): string {
-    switch (role) {
-      case 'weaviate': return 'Weaviate KG';
-      case 'ollama': return 'Ollama models';
-      case 'code_embed': return 'Code-embed cache';
-      // v0.2.111: the display-only `/models` volume — never "Other", and
-      // never confused with the Ollama model store.
-      case 'local_models': return 'Local model files';
-      case 'searxng': return 'SearXNG';
-      case 'neo4j': return 'Neo4j';
-      case 'model_router': return 'Model router';
-      default: return 'Other';
     }
   }
 
@@ -409,16 +395,20 @@
             {#each view.legacy_volumes as vol}
               <tr>
                 <td><code>{vol.name}</code></td>
-                <td>{roleLabel(vol.role)}</td>
+                <td>{storageRoleLabel(vol.role)}</td>
                 <td>
                   <code class="path">{vol.mountpoint || '(unavailable)'}</code>
                 </td>
                 <td>
                   {#if vol.display_only}
                     <!-- v0.2.111: shown for information only. This volume
-                         holds re-obtainable model files, not orchestrator
-                         data, so it is never aliased to a service. -->
-                    <span class="hint">Display only — not reusable for a service</span>
+                         is the local model server's /models stand-in, not
+                         orchestrator data, so it is never aliased to a
+                         service (the backend refuses it too). -->
+                    <span class="hint" data-testid="legacy-display-only"
+                      >Display only — not reusable for a service. Preferences → Volume
+                      location shows where the model files are.</span
+                    >
                   {:else}
                     <div class="use-buttons">
                       {#each SERVICES as svc}

@@ -255,6 +255,48 @@ def test_local_models_dir_reads_the_env_file_and_refuses_what_it_cannot_write(tm
         pw.local_models_dir(infra, {KEY: "some_volume"})
 
 
+def test_models_mount_names_the_host_directory_or_the_volume_compose_mounts(tmp_path):
+    """The launcher's Volume location row shows THIS (review L2-M1): the
+    host directory when the knob names one, the stand-in volume only when
+    that really is the mount. Same precedence as :func:`local_models_dir`.
+
+    RED-PROOF: ``models_mount`` did not exist before the fix."""
+    infra = tmp_path / "infrastructure"
+    infra.mkdir()
+    # unset -> compose's default key -> the stand-in volume
+    assert pw.models_mount(infra, {}) == {"kind": "volume", "volume": pw.LOCAL_MODELS_VOLUME}
+    assert pw.models_mount(infra, {KEY: pw.LOCAL_MODELS_VOLUME_KEY}) == {
+        "kind": "volume", "volume": pw.LOCAL_MODELS_VOLUME}
+    assert pw.models_mount(infra, {KEY: "my_models"}) == {"kind": "volume", "volume": "my_models"}
+    # the .env install writes (last wins) and the shell env over it
+    (infra / ".env").write_text(f"{KEY}=first\n{KEY}='{tmp_path / 'models dir'}'\n")
+    assert pw.models_mount(infra, {}) == {"kind": "bind", "path": str(tmp_path / "models dir")}
+    assert pw.models_mount(infra, {KEY: "./rel"}) == {"kind": "bind", "path": str(infra / "rel")}
+    # nothing is created
+    assert not (tmp_path / "models dir").exists()
+
+
+def test_the_models_mount_volume_key_matches_the_compose_file():
+    """``LOCAL_MODELS_VOLUME_KEY`` is the knob's compose default and the
+    top-level key carrying ``LOCAL_MODELS_VOLUME`` (the Rust copy of the
+    name is pinned by ``storage_ux``'s parity test)."""
+    doc = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
+    mount = f"${{{KEY}:-{pw.LOCAL_MODELS_VOLUME_KEY}}}:{ps.MODELS_MOUNT}:ro"
+    assert mount in doc["services"]["local_models"]["volumes"]
+    assert doc["volumes"][pw.LOCAL_MODELS_VOLUME_KEY] == {"name": pw.LOCAL_MODELS_VOLUME}
+
+
+def test_the_models_mount_cli_prints_the_json_reply(tmp_path, capsys, monkeypatch):
+    """The seam the launcher calls (``vco_lib_bridge::local_models_mount``)."""
+    infra = tmp_path / "infrastructure"
+    infra.mkdir()
+    (infra / ".env").write_text(f"{KEY}={tmp_path / 'gguf'}\n")
+    monkeypatch.delenv(KEY, raising=False)
+    assert pw.main(["models-mount", "--infra-dir", str(infra), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "ok": True, "kind": "bind", "path": str(tmp_path / "gguf")}
+
+
 def test_the_mounted_store_is_the_bind_sources_models_folder_or_unknown(tmp_path):
     assert pw.mounted_ollama_store(tmp_path, {pw.OLLAMA_DATA_SOURCE_KEY: "/srv/ollama"}) == Path("/srv/ollama/models")
     assert pw.mounted_ollama_store(tmp_path, {pw.OLLAMA_DATA_SOURCE_KEY: "vco_ollama_data"}) is None

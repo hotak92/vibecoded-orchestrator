@@ -685,6 +685,58 @@ pub fn weaviate_upgrade_prepare(root: &Path) -> Result<serde_json::Value, String
     parse_ok_reply_named("weaviate snapshot check", &done.stdout, &done.stderr)
 }
 
+/// v0.2.111: where the local model server's `/models` comes from —
+/// `python -m vco_lib.local_model_server.provision_wire models-mount
+/// --infra-dir <root>/infrastructure --json`, the ONE rule (rule A: the same
+/// `VCT_LOCAL_MODELS_SOURCE` resolution the provisioner places files with).
+/// Returns the `ok: true` reply: `kind` `bind` + `path` (a host directory)
+/// or `kind` `volume` + `volume` (a container volume name). Display only —
+/// the caller never acts on the location.
+///
+/// Unlike the sandboxed spawns this child INHERITS the launcher's
+/// environment: compose, which the launcher runs with that same environment,
+/// lets an exported `VCT_LOCAL_MODELS_SOURCE` win over `infrastructure/.env`,
+/// and the answer must name the mount compose uses. Unit tests sandbox it so
+/// a developer's shell cannot leak in.
+pub fn local_models_mount(root: &Path) -> Result<serde_json::Value, String> {
+    let what = "local model files location";
+    let python = vco_lib_python()?;
+    let mut cmd = Command::new(&python).silent();
+    cmd.arg("-m")
+        .arg("vco_lib.local_model_server.provision_wire")
+        .arg("models-mount")
+        .arg("--infra-dir")
+        .arg(root.join("infrastructure"))
+        .arg("--json");
+    #[cfg(test)]
+    reinject_minimal_env(&mut cmd);
+    cmd.current_dir(vco_lib_cwd(Some(root), root));
+    let done = match vct_launcher_core::process::output_bounded(
+        &mut cmd,
+        None,
+        VCO_LIB_SHORT_VERB_TIMEOUT,
+    ) {
+        Ok(done) => done,
+        Err(vct_launcher_core::process::BoundedError::Spawn(e)) => {
+            return Err(format!(
+                "{what}: spawn failed (python={}): {e}",
+                python.display()
+            ))
+        }
+        Err(vct_launcher_core::process::BoundedError::TimedOut { after, stderr, .. }) => {
+            return Err(format!(
+                "{what}: timed out after {} s. stderr: {}",
+                after.as_secs(),
+                String::from_utf8_lossy(&stderr).trim()
+            ))
+        }
+        Err(vct_launcher_core::process::BoundedError::Wait(e)) => {
+            return Err(format!("{what}: wait failed: {e}"))
+        }
+    };
+    parse_ok_reply_named(what, &done.stdout, &done.stderr)
+}
+
 /// v0.2.102 W6-CGD (D-4): classify `extra` against the project's own folder —
 /// `python -m vco_lib.codegraph_extra_overlap --extra … --project-folder … --json`,
 /// the ONE overlap rule (rule A: the Python implementation, called from here).
