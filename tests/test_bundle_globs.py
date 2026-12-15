@@ -48,6 +48,7 @@ def test_script_patterns_include_workflow_wrappers():
     assert "detect-workflow-needs" in pats
     assert "generate-workflow" in pats
     assert "vco-scratch" in pats
+    assert "vco-heavy-run" in pats
     assert "*.py" in pats and "*.ps1" in pats
 
 

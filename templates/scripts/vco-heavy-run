@@ -1,0 +1,26 @@
+#!/bin/bash
+# Run a command under VCO's machine-wide RAM-sized job slots and memory cap.
+# Usage: .claude/scripts/vco-heavy-run <cap> <command...>   (for example 4G or 8G)
+# All policy lives in vco_lib/heavy_run.py. This wrapper only resolves VCO's venv.
+# PARITY: vco-heavy-run.ps1 must keep the same import gate and forwarding.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LADDER_IMPORT="import vco_lib"
+
+if [ ! -r "$SCRIPT_DIR/vct_venv_ladder.sh" ]; then
+    echo "vco-heavy-run: ERROR - missing $SCRIPT_DIR/vct_venv_ladder.sh" >&2
+    echo "vco-heavy-run: (broken install - re-run the orchestrator install)" >&2
+    echo "⚠️  vco-heavy-run did NOT run (exit 1): its shared venv ladder is missing. See the lines above." >&2
+    exit 1
+fi
+# shellcheck source=vct_venv_ladder.sh
+. "$SCRIPT_DIR/vct_venv_ladder.sh"
+
+vct_venv_ladder_resolve "$SCRIPT_DIR" "$LADDER_IMPORT"
+if [ -z "$LADDER_PYTHON" ]; then
+    vct_venv_ladder_refusal "vco-heavy-run" "$LADDER_IMPORT" "$SCRIPT_DIR"
+    vct_venv_ladder_refusal_summary "vco-heavy-run" 1
+    exit 1
+fi
+
+exec "$LADDER_PYTHON" -m vco_lib.heavy_run "$@"

@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Heavy jobs now share RAM-sized slots across every VCO project and session.** Run full test suites,
+  builds, model loads and other memory-heavy commands as `.claude/scripts/vco-heavy-run <cap> <command…>`
+  (`vco-heavy-run.ps1` on Windows). Caps up to 4G use light slots first; larger jobs use heavy slots, with
+  two heavy slots above 8G, and the slot counts scale from the machine's physical RAM. A busy runner waits
+  on the locks without polling. Linux applies the cap and disables swap through a user systemd scope where
+  available, Windows uses a memory-limited Job Object at below-normal priority, and macOS uses niced slots
+  without a per-process cap. A cap above physical RAM is never refused: it takes every heavy slot, warns
+  that it may swap, and still runs. Invalid caps and missing commands exit 2, while the job's own exit code
+  and Ctrl-C/SIGTERM are preserved.
+
 - **Several keys for one AI provider: choose which one the model gateway uses, and let the others
   stand in.** With a second subscription of a provider, store its key as a second shared secret
   (`glm_api_key_2`, …). Preferences → Other AI providers → **Keys per provider** lists every key
