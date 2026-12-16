@@ -795,3 +795,17 @@ def test_the_disable_env_string_appears_in_exactly_one_module():
         f"{readers} — it must go through boot_service.boot_registration_disabled()"
     )
     assert bs.DISABLE_ENV == "VCT_DISABLE_BOOT_SERVICE"
+
+
+def test_render_template_claims_a_deferral_row_only_when_it_writes_one(tmp_path, capsys):
+    """Without a deferral folder the warning must not say "recorded in
+    UPDATE_DEFERRED.md" (found on a real Windows render, 2026-12-16)."""
+    from vco_lib import boot_service as _bs
+
+    _bs.render_template("x {{EXEC_COMMAND}}", {"EXEC_COMMAND": None}, label="probe-unit")
+    assert "recorded in UPDATE_DEFERRED.md" not in capsys.readouterr().err
+    _bs.render_template("x {{EXEC_COMMAND}}", {"EXEC_COMMAND": None}, label="probe-unit",
+                        deferral_folder=tmp_path)
+    err = capsys.readouterr().err
+    assert "recorded in UPDATE_DEFERRED.md" in err
+    assert any(tmp_path.rglob("UPDATE_DEFERRED.md")), "the recorded claim must be backed by a written row"

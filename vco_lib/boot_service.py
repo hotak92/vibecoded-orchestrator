@@ -219,7 +219,7 @@ def render_template(
     result = _mz.render(template_text, values, allowed=_mz.BOOT_UNIT_KEYS, escape=escape)
     if label is not None:
         if not result.clean:
-            _mz.warn(label, result)
+            _mz.warn(label, result, recorded=deferral_folder is not None)
         if deferral_folder is not None:
             _mz.settle_deferrals(deferral_folder, {label: result},
                                  surface=BOOT_UNIT_SURFACE)

@@ -766,18 +766,22 @@ def render_document(
 _WARNED: set = set()
 
 
-def warn(label: str, result: RenderResult, *, stream=None) -> None:
-    """The stderr warning half of owner rules 1 and 2."""
+def warn(label: str, result: RenderResult, *, stream=None, recorded: bool = True) -> None:
+    """The stderr warning half of owner rules 1 and 2.
+
+    ``recorded`` says whether the caller ALSO settles these findings as
+    deferral rows; only then does the line claim "recorded in
+    UPDATE_DEFERRED.md" (a caller with no deferral folder must not)."""
     out = stream if stream is not None else sys.stderr
+    tail = " (recorded in UPDATE_DEFERRED.md)" if recorded else ""
     for u in result.unresolved:
         what = ("unknown placeholder" if u.reason == "unknown"
                 else "placeholder with no value on this machine")
         _safe_print(out, f"[vco] WARNING: {label}: line {u.line}: {what} "
-                         f"{{{{{u.name}}}}} left in place (recorded in UPDATE_DEFERRED.md)")
+                         f"{{{{{u.name}}}}} left in place{tail}")
     for m in result.missing_paths:
         _safe_print(out, f"[vco] WARNING: {label}: line {m.line}: {{{{{m.name}}}}} rendered "
-                         f"to {m.value!r}, which does not exist on this machine "
-                         f"(recorded in UPDATE_DEFERRED.md)")
+                         f"to {m.value!r}, which does not exist on this machine{tail}")
 
 
 def _safe_print(stream, msg: str) -> None:

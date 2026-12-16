@@ -48,6 +48,8 @@ def sandbox(tmp_path, monkeypatch):
     home.mkdir()
     state = tmp_path / "state"
     state.mkdir()
+    # A Windows render asks the token for its SID; Linux has no token API.
+    monkeypatch.setattr(bs, "windows_user_id", lambda: "S-1-5-21-111-222-333-1001")
     monkeypatch.setenv("VCT_USER_HOME_OVERRIDE", str(home))
     monkeypatch.setenv("VCT_STATE_DIR", str(state))
     monkeypatch.delenv("VCT_DISABLE_BOOT_SERVICE", raising=False)
