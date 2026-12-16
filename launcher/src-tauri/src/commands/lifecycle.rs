@@ -629,6 +629,8 @@ pub(crate) enum LifecycleRoute {
     Compose { service: &'static str },
     /// The adopted container, by name (never removed, never recreated).
     Container { name: String },
+    /// The hub-supervised native child, through the hub's existing service route.
+    Native,
     /// An adopted URL (or an adopted container with no name): VCO has no
     /// lifecycle over it.
     NoLifecycle { reason: String },
@@ -675,13 +677,7 @@ pub(crate) fn lifecycle_route(
         Some(EndpointMode::VcoManaged)
             if row.is_some_and(|r| r.enabled && r.backend == EndpointBackend::Native) =>
         {
-            LifecycleRoute::NoLifecycle {
-                reason: format!(
-                    "{} runs as a native process supervised by the hub, not a container; \
-                     there is no container to start, stop or restart",
-                    service.name()
-                ),
-            }
+            LifecycleRoute::Native
         }
         Some(EndpointMode::VcoManaged) => LifecycleRoute::NoLifecycle {
             reason: format!("{} is disabled on this machine", service.name()),
@@ -716,6 +712,13 @@ pub(crate) fn zombie_route(
         && row.is_some_and(|r| r.mode != EndpointMode::VcoManaged)
     {
         return lifecycle_route(service, row);
+    }
+    if matches!(lifecycle_route(service, row), LifecycleRoute::Native) {
+        return LifecycleRoute::NoLifecycle {
+            reason: "a native local_models process has no container zombie state; use its \
+                     Services Start, Stop or Restart action instead"
+                .into(),
+        };
     }
     match zombie_action(row) {
         ZombieAction::Recreate => LifecycleRoute::Compose {
@@ -867,6 +870,10 @@ pub async fn recover_zombie(name: String) -> Result<(), String> {
                     }
                 })
         }
+        LifecycleRoute::Native => Err(structured_err(
+            ERR_KIND_NO_LIFECYCLE,
+            "a native local_models process has no container zombie state; use Restart instead",
+        )),
         LifecycleRoute::NoLifecycle { reason } => {
             Err(structured_err(ERR_KIND_NO_LIFECYCLE, reason))
         }
@@ -1017,8 +1024,7 @@ fn set_pause_marker_for_service(name: &str, pause: bool) {
 #[command]
 pub async fn service_start(name: String) -> Result<(), String> {
     let name = validate_service_name(&name)?;
-    let info = require_runtime().await?;
-    route_service_action(&info, name, "start").await?;
+    route_service_action(name, "start").await?;
     set_pause_marker_for_service(name, false);
     Ok(())
 }
@@ -1027,8 +1033,7 @@ pub async fn service_start(name: String) -> Result<(), String> {
 #[command]
 pub async fn service_stop(name: String) -> Result<(), String> {
     let name = validate_service_name(&name)?;
-    let info = require_runtime().await?;
-    route_service_action(&info, name, "stop").await?;
+    route_service_action(name, "stop").await?;
     set_pause_marker_for_service(name, true);
     Ok(())
 }
@@ -1068,31 +1073,87 @@ pub(crate) fn restart_clears_pause_marker(origin: RestartOrigin) -> bool {
     matches!(origin, RestartOrigin::User)
 }
 
+/// The hub, not the launcher watcher, owns every automatic native restart.
+/// Pure so the pause-marker race is pinned without a running hub.
+pub(crate) fn restart_delegated_to_native_hub(
+    service: CoreService,
+    row: Option<&ServiceEndpointRow>,
+    origin: RestartOrigin,
+) -> bool {
+    origin == RestartOrigin::Automatic
+        && matches!(lifecycle_route(service, row), LifecycleRoute::Native)
+}
+
 /// Shared routing for both restart paths (user command + watcher). The
 /// action is identical; ONLY the pause-marker side effect differs.
 async fn service_restart_with_origin(name: &str, origin: RestartOrigin) -> Result<(), String> {
     let name = validate_service_name(name)?;
-    let info = require_runtime().await?;
-    route_service_action(&info, name, "restart").await?;
+    let service = CoreService::from_name(name).ok_or("unknown service")?;
+    if restart_delegated_to_native_hub(
+        service,
+        machine_row_from_disk(service).as_ref(),
+        origin,
+    ) {
+        // The hub's native supervisor is the ONE automatic restarter. Do not
+        // race it from the launcher watcher or let this path clear a pause
+        // marker written after the watcher's paused check.
+        return Ok(());
+    }
+    route_service_action(name, "restart").await?;
     if restart_clears_pause_marker(origin) {
         set_pause_marker_for_service(name, false);
     }
     Ok(())
 }
 
-/// Dispatch a single-service action by the service's row.
-async fn route_service_action(info: &RuntimeInfo, name: &str, action: &str) -> Result<(), String> {
+type NativePostFuture = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<serde_json::Value, String>> + Send>,
+>;
+
+/// Native route with the HTTP boundary injected for behavioral wiring tests.
+async fn native_service_action_with_post<F>(
+    service: CoreService,
+    action: &str,
+    post: F,
+) -> Result<(), String>
+where
+    F: FnOnce(String, serde_json::Value, std::time::Duration) -> NativePostFuture + Send,
+{
+    let path = format!("/services/{}/{action}", service.name());
+    post(
+        path,
+        serde_json::json!({}),
+        vct_launcher_core::services::native_lifecycle_timing::ACTION_CLIENT_TIMEOUT,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| format!("native local model server {action} request failed: {e}"))
+}
+
+/// Dispatch a single-service action by the service's row. Native lifecycle
+/// needs no container runtime; every container branch still requires it.
+async fn route_service_action(name: &str, action: &str) -> Result<(), String> {
     let service = CoreService::from_name(name).ok_or("unknown service")?;
     match lifecycle_route(service, machine_row_from_disk(service).as_ref()) {
+        LifecycleRoute::Native => {
+            native_service_action_with_post(service, action, |path, body, timeout| {
+                Box::pin(async move {
+                    crate::commands::hub_proxy::hub_post_with_timeout(&path, &body, timeout).await
+                })
+            })
+            .await
+        }
         LifecycleRoute::Compose { service: svc } => {
+            let info = require_runtime().await?;
             if action == "start" {
-                start_managed_guarded(info, &[svc], &[], svc == "code_embed", false).await
+                start_managed_guarded(&info, &[svc], &[], svc == "code_embed", false).await
             } else {
-                stop_or_restart_managed(info, service, action).await
+                stop_or_restart_managed(&info, service, action).await
             }
         }
         LifecycleRoute::Container { name: container } => {
-            control_container(info, &container, action).await
+            let info = require_runtime().await?;
+            control_container(&info, &container, action).await
         }
         LifecycleRoute::NoLifecycle { reason } => {
             Err(structured_err(ERR_KIND_NO_LIFECYCLE, reason))
@@ -2077,27 +2138,25 @@ mod services_lifecycle_tests {
     }
 
     /// PN-1 L1: an enabled native local_models row is a hub-supervised
-    /// process, not a container — never described as disabled, never routed
-    /// to compose or a container (not even its stale historical name).
+    /// process with real lifecycle, never routed to compose or a container
+    /// (not even its stale historical name). Zombie recovery stays N/A.
     #[test]
-    fn an_enabled_native_row_has_no_container_lifecycle_and_says_why() {
+    fn an_enabled_native_row_has_hub_lifecycle_and_no_container_zombie() {
         let mut native = row("local_models", EndpointMode::VcoManaged, 11435);
         native.backend = EndpointBackend::Native;
         native.container_name = Some("vco_ollama".into());
-        for route in [
+        assert_eq!(
             lifecycle_route(CoreService::LocalModels, Some(&native)),
-            zombie_route(CoreService::LocalModels, Some(&native)),
-        ] {
-            let LifecycleRoute::NoLifecycle { reason } = route else {
-                panic!("a native row must have no container lifecycle: {route:?}");
-            };
-            assert!(
-                reason.contains("native process supervised by the hub"),
-                "{reason}"
-            );
-            assert!(reason.contains("not a container"), "{reason}");
-            assert!(!reason.contains("disabled"), "{reason}");
-        }
+            LifecycleRoute::Native
+        );
+        let LifecycleRoute::NoLifecycle { reason } =
+            zombie_route(CoreService::LocalModels, Some(&native))
+        else {
+            panic!("a native row has no container zombie recovery");
+        };
+        assert!(reason.contains("native local_models process"), "{reason}");
+        assert!(reason.contains("Start, Stop or Restart"), "{reason}");
+        assert!(!reason.contains("disabled"), "{reason}");
         // A disabled native row is still reported as disabled.
         native.enabled = false;
         let LifecycleRoute::NoLifecycle { reason } =
@@ -2106,6 +2165,62 @@ mod services_lifecycle_tests {
             panic!("a disabled native row has no lifecycle");
         };
         assert!(reason.contains("disabled"), "{reason}");
+    }
+
+    /// Native lifecycle goes through the hub's existing service route; it is
+    /// not rejected as a container with no lifecycle.
+    #[test]
+    fn an_enabled_native_row_routes_to_the_hub() {
+        let mut native = row("local_models", EndpointMode::VcoManaged, 11435);
+        native.backend = EndpointBackend::Native;
+        let route = lifecycle_route(CoreService::LocalModels, Some(&native));
+        assert!(
+            !matches!(route, LifecycleRoute::NoLifecycle { .. }),
+            "an enabled native row must have real Start/Stop/Restart: {route:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn native_route_posts_to_the_hub_with_the_shared_action_timeout() {
+        use std::sync::{Arc, Mutex};
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let captured = seen.clone();
+        native_service_action_with_post(
+            CoreService::LocalModels,
+            "stop",
+            move |path, body, timeout| {
+                captured.lock().unwrap().push((path, body, timeout));
+                Box::pin(async { Ok(serde_json::json!({"running": false})) })
+            },
+        )
+        .await
+        .unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, "/services/local_models/stop");
+        assert_eq!(seen[0].1, serde_json::json!({}));
+        assert_eq!(
+            seen[0].2,
+            vct_launcher_core::services::native_lifecycle_timing::ACTION_CLIENT_TIMEOUT
+        );
+    }
+
+    #[tokio::test]
+    async fn native_route_does_not_claim_a_timeout_means_the_hub_is_down() {
+        let why = native_service_action_with_post(
+            CoreService::LocalModels,
+            "restart",
+            |_path, _body, _timeout| {
+                Box::pin(async {
+                    Err("hub POST exceeded 40.5s; the hub may still complete the action".into())
+                })
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(why.contains("restart request failed"), "{why}");
+        assert!(why.contains("may still complete"), "{why}");
+        assert!(!why.contains("must be running"), "{why}");
     }
 
     /// R7a F3: zombie recovery re-creates ONLY a VCO-managed row. A service
@@ -2746,6 +2861,28 @@ mod services_lifecycle_tests {
         // The automatic path's ONLY marker handling is "none": the marker
         // the user's Stop created is still there.
         assert!(is_service_paused("weaviate"));
+    }
+
+    #[test]
+    fn automatic_native_restart_is_delegated_to_the_hub_only() {
+        let mut native = row("local_models", EndpointMode::VcoManaged, 11435);
+        native.backend = EndpointBackend::Native;
+        assert!(restart_delegated_to_native_hub(
+            CoreService::LocalModels,
+            Some(&native),
+            RestartOrigin::Automatic,
+        ));
+        assert!(!restart_delegated_to_native_hub(
+            CoreService::LocalModels,
+            Some(&native),
+            RestartOrigin::User,
+        ));
+        let container = row("weaviate", EndpointMode::VcoManaged, 8081);
+        assert!(!restart_delegated_to_native_hub(
+            CoreService::Weaviate,
+            Some(&container),
+            RestartOrigin::Automatic,
+        ));
     }
 
     /// v0.2.106: only an explicit user restart clears the marker — and the

@@ -377,7 +377,7 @@ class PlaceModelRemedyTest(unittest.TestCase):
 
     # N2 (round 3): the reload instruction follows the endpoint row's
     # RECORDED backend — container: the runtime restart; native (hub-held):
-    # the hub is stopped and started again.
+    # the Services-page child Restart.
     def test_reload_instruction_follows_the_recorded_backend_container(self):
         cmd = _generator().place_model_command("qwen3-embedding:0.6b", row=_row("container"))
         self.assertIn("restart vco_local_models", cmd, cmd)
@@ -385,8 +385,9 @@ class PlaceModelRemedyTest(unittest.TestCase):
 
     def test_reload_instruction_follows_the_recorded_backend_native(self):
         cmd = _generator().place_model_command("qwen3-embedding:0.6b", row=_row("native"))
-        self.assertIn("`vct-hub --stop`", cmd, cmd)
-        self.assertIn("python -m vco_lib.hub_ensure revive", cmd, cmd)
+        self.assertIn("Services", cmd, cmd)
+        self.assertIn("Restart", cmd, cmd)
+        self.assertNotIn("vct-hub --stop", cmd)
         self.assertNotIn("restart vco_local_models", cmd)
 
     # N4 (round 3): the preflight message says the reload once.
@@ -399,7 +400,7 @@ class PlaceModelRemedyTest(unittest.TestCase):
             "qwen3-embedding:0.6b", "http://localhost:11435", RuntimeError("boom"),
             row=_row("native"))
         self.assertEqual(container.count("restart"), 1, container)
-        self.assertEqual(native.count("restart"), 0, native)
+        self.assertEqual(native.count("Restart"), 1, native)
         for msg in (container, native):
             self.assertIn("--model qwen3-embedding:0.6b --dest", msg, msg)
             self.assertIn("boom", msg)
@@ -418,11 +419,49 @@ class PlaceModelRemedyTest(unittest.TestCase):
         cmd = _generator().place_model_command("snowflake-arctic-embed2:latest")
         self.assertIn("--model snowflake-arctic-embed2:latest --dest", cmd, cmd)
 
+    def test_generate_slot_uses_the_machine_row_in_real_preflight_remedies(self):
+        """Exercise generate_slot -> _build_embedding_service -> reload_hint.
+
+        Neither function under test is mocked. Removing either ``row=row``
+        forwarding argument makes the native row fall back to the container
+        remedy and turns the corresponding subtest red.
+        """
+        gen = _generator()
+        native = _row("native")
+        cases = (
+            ("unreachable", False, None),
+            ("preflight_failure", True, RuntimeError("boom")),
+        )
+        for label, ready, embed_error in cases:
+            with self.subTest(label=label):
+                svc = SimpleNamespace(
+                    text_vector_slot="qwen3_embed",
+                    text_backend_ready=lambda: ready,
+                    embed_text=mock.Mock(side_effect=embed_error) if embed_error else mock.Mock(),
+                    text_dim=1024,
+                    close=lambda: None,
+                )
+                with mock.patch("vco_lib.local_models_ops._machine_ollama_row", return_value=native), \
+                        mock.patch("vco_lib.embedding_service.EmbeddingService", return_value=svc), \
+                        mock.patch("vco_lib.local_model_server.endpoint.base_url",
+                                   return_value="http://localhost:11435"):
+                    with self.assertRaises(SystemExit) as raised:
+                        gen.generate_slot("qwen3_embed", "qwen3-embedding:0.6b")
+                message = str(raised.exception)
+                self.assertIn("Services", message, message)
+                self.assertIn("Restart", message, message)
+                self.assertNotIn("restart vco_local_models", message, message)
+                if embed_error:
+                    self.assertIn("boom", message, message)
+
     def test_both_exit_messages_carry_it(self):
-        src = GENERATOR_PATH.read_text(encoding="utf-8")
-        self.assertIn("raise SystemExit(backend_unreachable_message(model_id, ollama_url))", src)
-        self.assertIn("raise SystemExit(preflight_failure_message(model_id, ollama_url, exc))", src)
-        self.assertNotIn("ollama pull", src)
+        gen = _generator()
+        row = _row("native")
+        self.assertIn("Services", gen.backend_unreachable_message(
+            "qwen3-embedding:0.6b", "http://localhost:11435", row=row))
+        self.assertIn("Services", gen.preflight_failure_message(
+            "qwen3-embedding:0.6b", "http://localhost:11435", RuntimeError("boom"), row=row))
+        self.assertNotIn("ollama pull", GENERATOR_PATH.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

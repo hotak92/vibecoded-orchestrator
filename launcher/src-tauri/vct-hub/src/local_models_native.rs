@@ -33,7 +33,9 @@
 //! * **Held and alive** — `GET /health` on its port, logged on change. The
 //!   first healthy answer in a hub session clears a [`DEFERRAL_ID`] row an
 //!   earlier session wrote (paired-resolution: this is the site its registry
-//!   row names) — once per session, never in a session that wrote it.
+//!   row names) — once per session. An explicit user Start/Restart rearms that
+//!   clear so a healthy child can resolve the row in the same session that
+//!   wrote it; an automatic respawn never does.
 //! * **Held and dead** — ONE respawn per hub session after the backoff
 //!   (`child_supervision`, the gateway's rules); after a second death the
 //!   deferral [`DEFERRAL_ID`] is written and nothing is restarted again.
@@ -58,7 +60,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use vct_launcher_core::db::service_endpoints::{EndpointBackend, EndpointMode, ServiceEndpointRow};
 use vct_launcher_core::process::{
     CommandExt as _, StartTokenVerdict, pid_is_alive, process_cmdline, process_exe,
@@ -68,6 +70,9 @@ use vct_launcher_core::services::child_supervision::{
     self as cs, HealthReading, Supervised, Supervision,
 };
 use vct_launcher_core::services::deferral_bridge;
+use vct_launcher_core::services::native_lifecycle_timing::{
+    HEALTH_PROBE as PROBE_TIMEOUT, STOP_GRACE,
+};
 use vct_launcher_core::services::service_endpoints::{self, CoreService};
 
 use crate::infra_watchdog::{parse_enabled, parse_interval_with, watcher_enabled};
@@ -89,10 +94,6 @@ pub const LOG_BASENAME: &str = "local-models-native.log";
 /// A running server's log is truncated once it passes this size.
 pub const LOG_CAP_BYTES: u64 = 16 * 1024 * 1024;
 
-/// SIGTERM-to-SIGKILL grace when stopping the held server. Short enough that a
-/// `vct-hub --stop` (which waits 10 s for the hub to exit) is not outlasted.
-const STOP_GRACE: Duration = Duration::from_secs(5);
-const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How long a failed path resolution (no Python, no install root) is not
 /// retried — the tick must not start an interpreter every few seconds.
 const PATHS_RETRY: Duration = Duration::from_secs(600);
@@ -537,6 +538,8 @@ pub trait NativeHost {
     fn auto_restart_enabled(&self) -> bool;
     /// The local model server's watchdog pause marker is present.
     fn paused(&self) -> bool;
+    /// Set or clear the shared deliberate-stop marker for a user action.
+    fn set_paused(&mut self, paused: bool) -> Result<(), String>;
     fn paths(&mut self) -> Result<NativePaths, String>;
     fn log_path(&self) -> PathBuf;
     /// Write the [`DEFERRAL_ID`] row.
@@ -572,6 +575,14 @@ pub enum Tick {
     /// Dead after its one respawn (or the respawn failed): the deferral is
     /// written and nothing is restarted again this session.
     GaveUp,
+}
+
+/// The result returned by the hub's native Services lifecycle route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UserActionOutcome {
+    pub action: String,
+    pub running: bool,
+    pub pid: Option<u32>,
 }
 
 pub struct NativeSupervisor {
@@ -662,6 +673,95 @@ impl NativeSupervisor {
                 DEFERRAL_ID,
                 e
             ),
+        }
+    }
+
+    /// Run an explicit Services-page Start / Stop / Restart. The hub route
+    /// calls this directly, so Stop does not wait for the next watchdog tick.
+    /// Only the child this supervisor holds is ever signalled; a listener it
+    /// does not hold is left alone.
+    pub fn user_action(
+        &mut self,
+        host: &mut dyn NativeHost,
+        action: &str,
+    ) -> Result<UserActionOutcome, String> {
+        if !matches!(action, "start" | "stop" | "restart") {
+            return Err(format!("invalid native lifecycle action {action:?}"));
+        }
+        if self.closed {
+            return Err("the native local model server supervisor is shut down".into());
+        }
+        if !is_native_managed(host.row().as_ref()) {
+            return Err("local_models is not an enabled VCO-managed native endpoint".into());
+        }
+        match action {
+            "stop" => {
+                host.set_paused(true)?;
+                self.stop_held_checked()?;
+                Ok(self.action_outcome(action))
+            }
+            "start" => {
+                host.set_paused(false)?;
+                self.start_for_user(host, action)
+            }
+            "restart" => {
+                // Intent before action: an automatic tick cannot respawn the
+                // child between its verified stop and the fresh start.
+                host.set_paused(true)?;
+                self.stop_held_checked()?;
+                host.set_paused(false)?;
+                self.start_for_user(host, action)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn action_outcome(&self, action: &str) -> UserActionOutcome {
+        let pid = self.held_pid();
+        UserActionOutcome {
+            action: action.to_string(),
+            running: pid.is_some(),
+            pid,
+        }
+    }
+
+    fn start_for_user(
+        &mut self,
+        host: &mut dyn NativeHost,
+        action: &str,
+    ) -> Result<UserActionOutcome, String> {
+        if self.held_pid().is_none() {
+            // Empty a dead/GaveUp entry and cancel its old respawn budget. A
+            // manual Start is a fresh supervision session for this child.
+            self.stop_held_checked()?;
+        }
+        self.deferral_emitted = false;
+        self.deferral_attempts = 0;
+        self.resolved = false;
+        self.resolve_attempts = 0;
+        // A user action retries a previously unconfirmed previous-runtime
+        // replacement through the SAME orphan identity and stop checks. Only
+        // the automatic path suppresses repeats after its one bounded try.
+        self.replace_gave_up = false;
+        match self.tick(host) {
+            Tick::Started(_) | Tick::Alive(_) | Tick::Respawned(_) => {
+                Ok(self.action_outcome(action))
+            }
+            Tick::PortTaken(port) => {
+                let reason = self.last_note.clone().unwrap_or_else(|| {
+                    format!("port {port} answers for a process this hub does not hold")
+                });
+                Err(format!(
+                    "{reason}. VCO did not start a second server. Stop the recorded listener \
+                     through its owner if it is still running, or move VCO's endpoint: \
+                     `python -m vco_lib.service_endpoints move --service local_models \
+                     --port <free-port>`"
+                ))
+            }
+            Tick::Refused(why) | Tick::StartFailed(why) => Err(why),
+            other => Err(format!(
+                "the native local model server did not start: {other:?}"
+            )),
         }
     }
 
@@ -981,8 +1081,10 @@ impl NativeSupervisor {
     }
 
     /// The held child answered `/health`: clear the [`DEFERRAL_ID`] row an
-    /// earlier hub session wrote. Once per session (bounded retries when the
-    /// write fails) and never in the session that wrote the row.
+    /// earlier hub session wrote, or one written earlier in this session when
+    /// an explicit user Start/Restart rearmed resolution. Once per armed
+    /// session (bounded retries when the write fails); an automatic respawn in
+    /// the session that wrote the row does not clear it.
     fn clear_unsupervised(&mut self, host: &mut dyn NativeHost) {
         if self.resolved || self.deferral_emitted || self.resolve_attempts >= MAX_DEFERRAL_ATTEMPTS
         {
@@ -1046,36 +1148,37 @@ impl NativeSupervisor {
         }
     }
 
-    /// Stop the child this hub holds or re-adopted, cancelling any respawn.
-    /// Owned groups require an EXACT start-token match; adopted processes are
-    /// stopped by the same pid + token proof. A tree that is not confirmed
-    /// empty is never reported as successfully stopped.
-    pub fn stop_held(&mut self) -> Option<u32> {
+    /// Checked form used by the user-action route: `Ok(None)` means no child
+    /// was held; `Err` means a child was present but its stop was not proved.
+    pub fn stop_held_checked(&mut self) -> Result<Option<u32>, String> {
         if let Some(h) = self.adopted.take() {
             let pid = h.pid;
             let stopped = h
                 .start_token
                 .as_deref()
                 .is_some_and(|token| cs::stop_adopted_tree(pid, token, STOP_GRACE));
-            if stopped {
-                remove_pid_file(&h);
-            } else {
-                self.note(&format!(
-                    "the re-adopted server tree (pid {pid}) could not be confirmed stopped; \
-                     leaving its pid record for a safe retry"
-                ));
-                self.adopted = Some(h);
-            }
             self.last_health = None;
             if let Some(log) = &self.log {
                 bound_logs(log);
             }
-            return stopped.then_some(pid);
+            if stopped {
+                remove_pid_file(&h);
+                return Ok(Some(pid));
+            }
+            self.note(&format!(
+                "the re-adopted server tree (pid {pid}) could not be confirmed stopped; \
+                 leaving its pid record for a safe retry"
+            ));
+            self.adopted = Some(h);
+            return Err(format!(
+                "the re-adopted native server tree (pid {pid}) could not be confirmed stopped"
+            ));
         }
         let (taken, _) = cs::take(&self.slot);
         let held = self.held.take();
         let no_live_child = taken.as_ref().and_then(|e| e.child.as_ref()).is_none();
         let mut stopped = None;
+        let mut failure = None;
         if let Some(mut child) = taken.and_then(|e| e.child) {
             let pid = child.id();
             let verified = held.as_ref().is_some_and(|h| {
@@ -1100,10 +1203,13 @@ impl NativeSupervisor {
             if tree_stopped {
                 stopped = Some(pid);
             } else {
+                let why = format!(
+                    "the held native server tree (pid {pid}) could not be confirmed empty"
+                );
                 self.note(&format!(
-                    "the held server tree (pid {pid}) could not be confirmed empty; not \
-                     reporting a successful tree stop"
+                    "{why}; not reporting a successful tree stop"
                 ));
+                failure = Some(why);
             }
         }
         if let Some(h) = held {
@@ -1115,7 +1221,16 @@ impl NativeSupervisor {
         if let Some(log) = &self.log {
             bound_logs(log);
         }
-        stopped
+        match failure {
+            Some(why) => Err(why),
+            None => Ok(stopped),
+        }
+    }
+
+    /// Automatic paths retain their historical best-effort shape; the
+    /// user-action route uses [`stop_held_checked`] and reports failures.
+    pub fn stop_held(&mut self) -> Option<u32> {
+        self.stop_held_checked().ok().flatten()
     }
 
     /// Hub shutdown: stop the held child and start nothing afterwards.
@@ -1170,6 +1285,24 @@ impl NativeHost for HubHost {
         vct_launcher_core::services::watchdog_pause::is_service_paused(
             CoreService::LocalModels.name(),
         )
+    }
+
+    fn set_paused(&mut self, paused: bool) -> Result<(), String> {
+        let result = if paused {
+            vct_launcher_core::services::watchdog_pause::create_pause_marker(
+                CoreService::LocalModels.name(),
+            )
+        } else {
+            vct_launcher_core::services::watchdog_pause::remove_pause_marker(
+                CoreService::LocalModels.name(),
+            )
+        };
+        result.map_err(|e| {
+            format!(
+                "could not {} the local_models watchdog pause marker: {e}",
+                if paused { "create" } else { "remove" }
+            )
+        })
     }
 
     fn paths(&mut self) -> Result<NativePaths, String> {
@@ -1232,6 +1365,27 @@ impl NativeHost for HubHost {
 // ─── Loop ───────────────────────────────────────────────────────────────
 
 static SUPERVISOR: OnceLock<Arc<Mutex<NativeSupervisor>>> = OnceLock::new();
+
+/// Is the native supervisor installed in this hub process?
+pub fn supervisor_available() -> bool {
+    SUPERVISOR.get().is_some()
+}
+
+/// The existing `/services/local_models/{action}` route's production entry.
+/// Synchronous because process identity checks and child waits are blocking;
+/// the HTTP handler runs it on Tokio's blocking pool.
+pub fn service_action(
+    db: LauncherDbHandle,
+    action: &str,
+) -> Result<UserActionOutcome, String> {
+    let supervisor = SUPERVISOR
+        .get()
+        .ok_or("the native local model server supervisor is not running in this hub")?
+        .clone();
+    let mut supervisor = supervisor.lock().unwrap_or_else(|p| p.into_inner());
+    let mut host = HubHost::new(db);
+    supervisor.user_action(&mut host, action)
+}
 
 /// Spawn the supervisor loop. Called once from `server::start_hub_server`.
 pub fn spawn_local_models_native(db: LauncherDbHandle) {

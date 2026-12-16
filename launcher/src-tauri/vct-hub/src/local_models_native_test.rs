@@ -33,6 +33,10 @@ impl NativeHost for FakeHost {
     fn paused(&self) -> bool {
         self.paused
     }
+    fn set_paused(&mut self, paused: bool) -> Result<(), String> {
+        self.paused = paused;
+        Ok(())
+    }
     fn paths(&mut self) -> Result<NativePaths, String> {
         Ok(self.paths.clone())
     }
@@ -361,6 +365,20 @@ fn it_respawns_once_then_writes_the_deferral_and_stops_respawning() {
         "nothing was started after the second death"
     );
     assert!(s.held_pid().is_none());
+
+    // An explicit Restart is a fresh supervision session: it starts a new
+    // child and rearms SAME-session deferral resolution once that child is
+    // healthy (M1/L4).
+    let restarted = s.user_action(&mut f.host, "restart").expect("user restart");
+    let third = restarted.pid.expect("fresh child pid");
+    assert_ne!(third, second);
+    assert!(restarted.running);
+    assert!(wait_until(10, || healthy(f.port)));
+    assert_eq!(s.tick(&mut f.host), Tick::Alive(third));
+    assert_eq!(
+        f.host.resolves, 1,
+        "a user-driven healthy start clears the row in the session that wrote it"
+    );
 }
 
 #[cfg(unix)]
@@ -440,7 +458,8 @@ fn an_unverified_held_token_uses_the_handle_only_and_reports_no_tree_success() {
     };
     assert!(wait_until(10, || healthy(f.port)));
     s.held.as_mut().unwrap().start_token = Some("proc:not-the-recorded-process".into());
-    assert_eq!(s.stop_held(), None, "an unproven tree stop is not success");
+    let why = s.stop_held_checked().unwrap_err();
+    assert!(why.contains("could not be confirmed empty"), "{why}");
     assert!(
         wait_until(10, || refused(f.port)),
         "the Child handle itself is stopped"
@@ -471,6 +490,179 @@ fn a_foreign_server_on_the_port_is_neither_adopted_nor_stopped() {
     assert!(healthy(f.port));
     assert!(!f.host.paths.pid_file.exists(), "no pid file claims it");
     end(foreign);
+}
+
+#[cfg(unix)]
+#[test]
+fn user_actions_stop_start_and_restart_only_the_held_child() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    let first = match s.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!("expected a start, got {other:?}"),
+    };
+    assert!(wait_until(10, || healthy(f.port)));
+
+    let stopped = s.user_action(&mut f.host, "stop").expect("user stop");
+    assert!(!stopped.running);
+    assert!(f.host.paused, "Stop leaves the shared pause marker set");
+    assert!(wait_until(10, || refused(f.port)));
+
+    let started = s.user_action(&mut f.host, "start").expect("user start");
+    assert!(started.running);
+    assert!(!f.host.paused, "Start clears the shared pause marker");
+    assert_ne!(started.pid, Some(first));
+    assert!(wait_until(10, || healthy(f.port)));
+
+    let restarted = s.user_action(&mut f.host, "restart").expect("user restart");
+    assert!(restarted.running);
+    assert!(!f.host.paused, "Restart leaves supervision enabled");
+    assert_ne!(restarted.pid, started.pid, "the child itself is replaced");
+    assert!(wait_until(10, || healthy(f.port)));
+}
+
+#[cfg(unix)]
+#[test]
+fn user_stop_and_start_leave_a_foreign_listener_alone() {
+    let Some(mut f) = fixture() else { return };
+    let foreign = foreign_server(&f);
+    let foreign_pid = foreign.id();
+    let mut s = sup();
+
+    let stopped = s.user_action(&mut f.host, "stop").expect("pause with no child");
+    assert!(!stopped.running);
+    assert!(f.host.paused);
+    assert!(pid_is_alive(foreign_pid));
+
+    // N1: the explicit retry clears replace_gave_up, then reaches the same
+    // unproven-listener leave-alone arm rather than trusting the old flag.
+    s.replace_gave_up = true;
+    let why = s.user_action(&mut f.host, "start").unwrap_err();
+    assert!(why.contains("port"), "{why}");
+    assert!(pid_is_alive(foreign_pid), "no stop/start signal reached it");
+    assert!(healthy(f.port));
+    end(foreign);
+}
+
+#[cfg(unix)]
+#[test]
+fn start_recovers_after_a_restart_whose_stop_was_unconfirmed() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    assert!(matches!(s.tick(&mut f.host), Tick::Started(_)));
+    assert!(wait_until(10, || healthy(f.port)));
+    s.held.as_mut().unwrap().start_token = Some("proc:not-the-recorded-process".into());
+
+    let why = s.user_action(&mut f.host, "restart").unwrap_err();
+    assert!(why.contains("could not be confirmed"), "{why}");
+    assert!(f.host.paused, "the failed Restart remains deliberately paused");
+
+    let started = s.user_action(&mut f.host, "start").expect("Start recovers");
+    assert!(started.running);
+    assert!(!f.host.paused);
+    assert!(wait_until(10, || healthy(f.port)));
+}
+
+#[cfg(unix)]
+#[test]
+fn user_start_retries_the_proven_previous_runtime_replacement() {
+    let Some(mut f) = fixture() else { return };
+    let old_exe = f.host.paths.runtime_root.join("cpu").join("old-llama-server");
+    install_interpreter(&f.exe, &old_exe);
+    let orphan = orphan_server_with_group(
+        &f, &old_exe, &f.host.paths.api_key, u32::MAX, false,
+    );
+    let mut s = sup();
+    assert_eq!(s.tick(&mut f.host), Tick::PortTaken(f.port));
+    assert_eq!(s.tick(&mut f.host), Tick::GaveUp);
+    drop(orphan);
+    assert!(wait_until(10, || refused(f.port)));
+
+    // A later explicit Start retries the same identity-proven replacement,
+    // rather than returning the bare automatic GaveUp state forever.
+    let retry = orphan_server(&f, &old_exe, &f.host.paths.api_key, u32::MAX);
+    let old_pid = retry.pid;
+    let started = s.user_action(&mut f.host, "start").expect("user replacement retry");
+    assert!(started.running);
+    assert_ne!(started.pid, Some(old_pid));
+    assert!(wait_until(10, || healthy(f.port)));
+    assert!(wait_until(10, || !pid_is_alive(old_pid)
+        || process_cmdline(old_pid).is_none()));
+    drop(retry);
+}
+
+#[cfg(unix)]
+#[test]
+fn user_stop_with_a_stale_adopted_token_leaves_the_process_and_entry() {
+    let Some(mut f) = fixture() else { return };
+    let foreign = foreign_server(&f);
+    let foreign_pid = foreign.id();
+    let mut s = sup();
+    s.adopted = Some(Held {
+        pid: foreign_pid,
+        start_token: Some("proc:not-the-adopted-process".into()),
+        pid_file: f.host.paths.pid_file.clone(),
+        port: f.port,
+    });
+
+    let why = s.user_action(&mut f.host, "stop").unwrap_err();
+    assert!(why.contains("could not be confirmed stopped"), "{why}");
+    assert!(f.host.paused);
+    assert!(pid_is_alive(foreign_pid), "no signal without an exact token");
+    assert_eq!(s.adopted.as_ref().map(|h| h.pid), Some(foreign_pid));
+    end(foreign);
+}
+
+#[cfg(unix)]
+#[test]
+fn user_retry_reports_an_unconfirmed_proven_orphan_stop() {
+    let Some(mut f) = fixture() else { return };
+    let old_exe = f.host.paths.runtime_root.join("cpu").join("old-llama-server");
+    install_interpreter(&f.exe, &old_exe);
+    let orphan = orphan_server_with_group(
+        &f, &old_exe, &f.host.paths.api_key, u32::MAX, false,
+    );
+    let old_pid = orphan.pid;
+    let mut s = sup();
+    assert_eq!(s.tick(&mut f.host), Tick::PortTaken(f.port));
+
+    let why = s.user_action(&mut f.host, "start").unwrap_err();
+    assert!(why.contains("could not be confirmed stopped"), "{why}");
+    assert!(why.contains(&old_pid.to_string()), "{why}");
+    assert!(pid_is_alive(old_pid));
+    drop(orphan);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_current_hub_pid_record_names_the_exact_recovery_command() {
+    let Some(mut f) = fixture() else { return };
+    // N6: stand-in for a descendant that kept the port after an unconfirmed
+    // held-child stop. The pid record still names THIS live hub, so the orphan
+    // adopter must refuse it and the user needs an actionable, safe remedy.
+    let descendant = foreign_server(&f);
+    let descendant_pid = descendant.id();
+    let record = serde_json::json!({
+        "pid": descendant_pid,
+        "start_token": process_start_token(descendant_pid),
+        "exe": f.exe.to_string_lossy(),
+        "port": f.port,
+        "hub_pid": std::process::id(),
+    });
+    std::fs::create_dir_all(f.host.paths.pid_file.parent().unwrap()).unwrap();
+    std::fs::write(&f.host.paths.pid_file, record.to_string()).unwrap();
+    let mut s = sup();
+
+    let why = s.user_action(&mut f.host, "start").unwrap_err();
+    assert!(why.contains("recording hub"), "{why}");
+    assert!(
+        why.contains(
+            "python -m vco_lib.service_endpoints move --service local_models --port <free-port>"
+        ),
+        "{why}"
+    );
+    assert!(pid_is_alive(descendant_pid), "the unproven listener is untouched");
+    end(descendant);
 }
 
 #[cfg(unix)]

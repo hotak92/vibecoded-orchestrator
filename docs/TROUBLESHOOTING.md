@@ -523,7 +523,7 @@ python -m vco_lib.local_model_server.provision --model qwen3-embedding:0.6b --de
 python -m vco_lib.local_model_server.provision --model qwen3-embedding:0.6b --dest ~/.vct/local-models
 ```
 
-The by-hand route places the file only; the server reads it at its next start (`podman restart vco_local_models`, or `docker restart vco_local_models`). A model the health probe reports as unloadable is the file's problem as a rule — the probe's text says when one restart is worth trying.
+The by-hand route places the file only; the server reads it at its next start. On a container row use `podman restart vco_local_models` or `docker restart vco_local_models`; on a native row use the launcher's **Services → Local models → Restart** (it restarts only the native server child, not the hub). A model the health probe reports as unloadable is the file's problem as a rule — the probe's text says when one restart is worth trying.
 
 > The canonical container name is `vco_local_models` since v0.2.111 (per `vco_lib/containers.py::CANONICAL_CONTAINERS`). The older names `vco_ollama` and `ollama_claude` are kept as aliases in `HISTORICAL_ALIASES` so an existing container is still found — docs and tooling use the canonical form.
 
@@ -577,12 +577,12 @@ Where it lives (`<vct_root>` is `~/.vct`, or `VCT_STATE_DIR`):
 | `<vct_root>/state/local-models.pid` | The pid record of the server the hub holds. |
 | `<vct_root>/logs/local-models-native.log` | The server's output (the previous run is kept as `.1`). Read this first when the server does not come up. |
 
-The hub supervises it like the model gateway: a `/health` check every 10 s, and a server that died is started again **once** per hub session. The automatic-restart switch (Preferences → Services) switches respawns off; a Stop from the Services page keeps it stopped until Start. The server binds all interfaces there because a container in the engine's VM reaches the host only that way; it is protected by the local model server's API key, so a firewall prompt for `llama-server` is expected.
+The hub supervises it like the model gateway: a `/health` check every 10 s, and a server that died is started again **once** per hub session. The automatic-restart switch (Preferences → Services) switches respawns off. **Services → Local models → Stop** writes the shared pause marker and immediately stops only the native server child; it stays stopped until **Start**. **Start** clears the marker and has the hub start the child. **Restart** stops and starts that child only — it never stops or restarts the hub. All three actions report an error if the hub or its native supervisor is not running; they never claim success in that case. The status pill is the local model server's own health probe, refreshed after the action. The server binds all interfaces there because a container in the engine's VM reaches the host only that way; it is protected by the local model server's API key, so a firewall prompt for `llama-server` is expected.
 
 | Entry | Written when | What to do |
 |---|---|---|
 | `local_models_runtime_missing` | The native runtime was not placed for this machine's GPU: the consent question was declined or could not be asked (`--yes`, `--quiet`, no terminal), the NVIDIA driver is missing or older than 528.33, or a download, size check, SHA-256 check, extraction or placement failed. The entry's text says which. | Run `python install.py --update` in a terminal (without `--yes` / `--quiet`) and answer Y. Windows runs the CPU build meanwhile; macOS has no local model server until then. Every update asks again and drops the entry once the runtime is in place. |
-| `local_models_native_unsupervised` | The native server died twice in one hub session; the hub no longer restarts it. | Read `<vct_root>/logs/local-models-native.log`, fix the cause (a model file, the driver, the GPU memory), then restart the hub — `vct-hub --stop`, then `vct-hub --start-if-not-running` — or run `python install.py --update`, which restarts it. The entry clears when the hub's first health check of a later session sees the server answer. |
+| `local_models_native_unsupervised` | The native server died twice in one hub session; the hub no longer restarts it automatically. | Read `<vct_root>/logs/local-models-native.log`, fix the cause (a model file, the driver, the GPU memory), then use **Services → Local models → Restart** to start a fresh child and reset its supervision budget. The entry clears when the hub's health check sees the server answer. |
 
 ## MCP connection failures in Claude Code
 

@@ -440,7 +440,7 @@ def preflight_failure_message(model_id: str, url: str, exc: BaseException, *,
     )
 
 
-def _build_embedding_service(slot: str, model_id: str):
+def _build_embedding_service(slot: str, model_id: str, *, row: Any = None):
     """Construct the per-slot EmbeddingService with LOUD preflight checks.
 
     Direct construction (NOT ``for_project()``): the model must be exactly
@@ -469,13 +469,13 @@ def _build_embedding_service(slot: str, model_id: str):
             f"not {slot!r} (TEXT_SLOT_MAP) — refusing to build a cross-model sidecar"
         )
     if not svc.text_backend_ready():
-        raise SystemExit(backend_unreachable_message(model_id, ollama_url))
+        raise SystemExit(backend_unreachable_message(model_id, ollama_url, row=row))
     # Preflight embed: proves the MODEL is actually present (reachability
     # alone doesn't) and that the returned dim matches the slot map.
     try:
         probe = svc.embed_text("shipped-kg-embeddings preflight probe")
     except Exception as exc:
-        raise SystemExit(preflight_failure_message(model_id, ollama_url, exc))
+        raise SystemExit(preflight_failure_message(model_id, ollama_url, exc, row=row))
     if len(probe) != svc.text_dim:
         raise SystemExit(
             f"❌ model {model_id!r} returned {len(probe)}-dim vectors but the "
@@ -487,9 +487,11 @@ def _build_embedding_service(slot: str, model_id: str):
 def generate_slot(slot: str, model_id: str) -> Path:
     """Embed every current node for *slot* and atomically write its sidecar."""
     from vco_lib.atomic import atomic_write_text
+    from vco_lib.local_models_ops import _machine_ollama_row
 
     print(f"🔨 building {sidecar_path(slot).name} (model={model_id}) …", flush=True)
-    svc = _build_embedding_service(slot, model_id)
+    row = _machine_ollama_row(None)
+    svc = _build_embedding_service(slot, model_id, row=row)
     try:
         data = build_slot_data(slot, model_id, svc.embed_text, svc.text_dim)
     finally:

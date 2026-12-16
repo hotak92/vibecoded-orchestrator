@@ -247,18 +247,19 @@ describe('a native local-models row (PN-1)', () => {
       row('local_models', 'vco_managed', { backend: 'native', enabled, container_name: 'vco_ollama' }),
     );
 
-  it('has no container lifecycle action, ownership or container wording', () => {
-    expect(serviceActions(native())).toEqual([]);
-    expect(serviceActions({ ...native(), zombie: true })).toEqual([]);
+  it('offers real lifecycle actions on an enabled row, without container recovery', () => {
+    expect(serviceActions(native())).toEqual(['start', 'stop', 'restart']);
+    expect(serviceActions({ ...native(), zombie: true })).toEqual(['start', 'stop', 'restart']);
     expect(containerOwnership(native())).toBeNull();
     const b = modeBadge(native());
     expect(b.label).toBe('VCO-managed (native)');
     expect(b.title).toContain('native process supervised by the hub');
-    expect(b.title).toContain('not a container');
+    expect(b.title).toContain('Start, Stop and Restart');
     const off = modeBadge(native(false));
     expect(off.label).toBe('VCO-managed (native, disabled)');
     expect(off.title).toContain('disabled');
     expect(off.title).not.toContain('VCO runs this');
+    expect(serviceActions(native(false))).toEqual([]);
   });
 
   it('a container-backed or pre-PN-1 row keeps its container actions', () => {

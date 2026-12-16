@@ -39,9 +39,10 @@
 //!   in the hub, the same handler will populate it with real probe
 //!   results, and downstream parsers won't need to change shape.
 //!
-//! * Every other route returns
+//! * Container services lifecycle routes and unfinished module routes return
 //!   `501 not_implemented_v0_2_21` with a structured envelope
-//!   pointing at Step 24.
+//!   pointing at Step 24. The native `local_models` routes are the exception:
+//!   v0.2.111 connects them to the child supervisor already owned by this hub.
 //!
 //! ─── Wire-contract symmetry with the Tauri commands ───────────────
 //!
@@ -222,12 +223,9 @@ struct ProjectModulePath {
 
 // ─── Handlers ────────────────────────────────────────────────────
 //
-// `_h: State<LauncherDbHandle>` is unused in every handler today —
-// kept on every signature so Step 24's body-fill can reach the
-// launcher DB (read project rows to resolve module slug → container
-// name, look up adoption mode, etc.) without changing route
-// signatures (which would force a hub server-restart for every
-// connected client to re-bind, since axum routers freeze at boot).
+// Container lifecycle handlers still take the DB state for Step 24's body-
+// fill. Native local-models actions use it now to verify the endpoint row;
+// the module handlers below likewise read their live install/manifest state.
 
 /// `GET /services/status` — services snapshot.
 ///
@@ -269,27 +267,92 @@ async fn services_restart_all(State(_h): State<LauncherDbHandle>) -> impl IntoRe
 }
 
 async fn service_start(
-    State(_h): State<LauncherDbHandle>,
+    State(h): State<LauncherDbHandle>,
     Path(p): Path<ServiceNamePath>,
 ) -> impl IntoResponse {
-    let _ = p.name;
-    not_implemented_v0_2_21()
+    native_service_action(h, p.name, "start").await
 }
 
 async fn service_stop(
-    State(_h): State<LauncherDbHandle>,
+    State(h): State<LauncherDbHandle>,
     Path(p): Path<ServiceNamePath>,
 ) -> impl IntoResponse {
-    let _ = p.name;
-    not_implemented_v0_2_21()
+    native_service_action(h, p.name, "stop").await
 }
 
 async fn service_restart(
-    State(_h): State<LauncherDbHandle>,
+    State(h): State<LauncherDbHandle>,
     Path(p): Path<ServiceNamePath>,
 ) -> impl IntoResponse {
-    let _ = p.name;
-    not_implemented_v0_2_21()
+    native_service_action(h, p.name, "restart").await
+}
+
+/// v0.2.111: the native local model server is the one service whose child
+/// supervisor already lives in the hub. Its pre-existing service routes are
+/// therefore real; every container route remains the launcher's 501 stub.
+async fn native_service_action(
+    h: LauncherDbHandle,
+    name: String,
+    action: &'static str,
+) -> axum::response::Response {
+    native_service_action_with(
+        h,
+        name,
+        action,
+        super::local_models_native::supervisor_available,
+        super::local_models_native::service_action,
+    )
+    .await
+}
+
+async fn native_service_action_with<A, R>(
+    h: LauncherDbHandle,
+    name: String,
+    action: &'static str,
+    available: A,
+    run: R,
+) -> axum::response::Response
+where
+    A: FnOnce() -> bool,
+    R: FnOnce(
+            LauncherDbHandle,
+            &'static str,
+        ) -> Result<
+            super::local_models_native::UserActionOutcome,
+            String,
+        > + Send
+        + 'static,
+{
+    use vct_launcher_core::services::service_endpoints::{machine_row, CoreService};
+
+    let native = CoreService::from_input(&name) == Some(CoreService::LocalModels)
+        && super::local_models_native::is_native_managed(
+            machine_row(&h.0, CoreService::LocalModels).as_ref(),
+        );
+    if !native {
+        return not_implemented_v0_2_21();
+    }
+    if !available() {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "native_supervisor_unavailable",
+            "the native local model server supervisor is not running in this hub",
+        );
+    }
+    let result = tokio::task::spawn_blocking(move || run(h, action)).await;
+    match result {
+        Ok(Ok(outcome)) => Json(outcome).into_response(),
+        Ok(Err(why)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "native_lifecycle_failed",
+            why,
+        ),
+        Err(e) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "native_lifecycle_failed",
+            format!("native lifecycle task failed: {e}"),
+        ),
+    }
 }
 
 // ─── Module-lifecycle handlers (Step 24 commit b) ─────────────────
@@ -781,6 +844,81 @@ mod tests {
         assert_eq!(
             local.endpoint.as_ref().unwrap().backend,
             EndpointBackend::Native
+        );
+    }
+
+    #[tokio::test]
+    async fn native_service_action_returns_exact_503_without_a_supervisor() {
+        let _state = VctStateDirGuard::new();
+        use vct_launcher_core::db::service_endpoints::{
+            EndpointBackend, EndpointMode, ServiceEndpointRow,
+        };
+        let (_base, h) = spawn_lifecycle_api_hub().await;
+        let mut row = ServiceEndpointRow::new(
+            "local_models",
+            EndpointMode::VcoManaged,
+            "localhost",
+            11435,
+        );
+        row.backend = EndpointBackend::Native;
+        h.0.service_endpoint_seed_for_tests(&row).unwrap();
+        let resp = native_service_action_with(
+            h,
+            "local_models".into(),
+            "stop",
+            || false,
+            |_h, _action| panic!("an unavailable supervisor is never called"),
+        )
+        .await;
+        assert_eq!(resp.status(), 503);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .expect("error body");
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body.pointer("/error/code").and_then(|v| v.as_str()),
+            Some("native_supervisor_unavailable")
+        );
+    }
+
+    #[tokio::test]
+    async fn native_service_action_returns_exact_200_stop_outcome() {
+        let _state = VctStateDirGuard::new();
+        use vct_launcher_core::db::service_endpoints::{
+            EndpointBackend, EndpointMode, ServiceEndpointRow,
+        };
+        let (_base, h) = spawn_lifecycle_api_hub().await;
+        let mut row = ServiceEndpointRow::new(
+            "local_models",
+            EndpointMode::VcoManaged,
+            "localhost",
+            11435,
+        );
+        row.backend = EndpointBackend::Native;
+        h.0.service_endpoint_seed_for_tests(&row).unwrap();
+        let resp = native_service_action_with(
+            h,
+            "local_models".into(),
+            "stop",
+            || true,
+            |_h, action| {
+                assert_eq!(action, "stop");
+                Ok(super::super::local_models_native::UserActionOutcome {
+                    action: action.into(),
+                    running: false,
+                    pid: None,
+                })
+            },
+        )
+        .await;
+        assert_eq!(resp.status(), 200);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .expect("success body");
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"action": "stop", "running": false, "pid": null})
         );
     }
 
