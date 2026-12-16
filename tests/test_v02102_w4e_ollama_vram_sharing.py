@@ -138,9 +138,11 @@ class _FakeResp:
 def _capture_adapter_body(model: str, method: str) -> dict:
     captured: dict = {}
 
-    def _fake_bounded_post(session, url, json=None, timeout=None, headers=None):  # noqa: A002
+    def _fake_bounded_post(session, url, json=None, timeout=None, headers=None,  # noqa: A002
+                           allow_redirects=False, proxies=None):
         from vco_lib.local_model_server.api_key import auth_headers as _auth  # v0.2.111 NETX
         assert headers == _auth(), "the local model server request carries its key"
+        assert allow_redirects is False and proxies == {"http": "", "https": ""}
         captured["url"] = url
         captured["json"] = json
         return _FakeResp()
@@ -208,10 +210,11 @@ class _CaptureAioSession:
         self._capture = capture
         self._responder = responder
 
-    def post(self, url, json=None, timeout=None, headers=None):  # noqa: A002
+    def post(self, url, json=None, timeout=None, headers=None, allow_redirects=True):  # noqa: A002
         if str(url).endswith("/v1/embeddings"):  # the local model server, not code-embed
             from vco_lib.local_model_server.api_key import auth_headers as _auth  # v0.2.111 NETX
             assert headers == _auth(), "the local model server request carries its key"
+            assert allow_redirects is False
         self._capture.append({"url": url, "json": json})
         value = (
             _FakeAioResp(_v1())
@@ -283,9 +286,10 @@ def test_options_identity_code_embed_service_ollama_tier(monkeypatch):
     )
     captured: list = []
 
-    def _fake_post(url, json=None, timeout=None, headers=None):  # noqa: A002
+    def _fake_post(url, json=None, timeout=None, headers=None, allow_redirects=False, proxies=None):  # noqa: A002
         from vco_lib.local_model_server.api_key import auth_headers as _auth  # v0.2.111 NETX
         assert headers == _auth(), "the local model server request carries its key"
+        assert allow_redirects is False and proxies == {"http": "", "https": ""}
         captured.append({"url": url, "json": json})
         resp = mock.MagicMock()
         resp.status_code = 200
@@ -312,9 +316,11 @@ def test_options_identity_migrate_and_search_fallbacks(monkeypatch):
     mig = importlib.import_module("claude_mcp_servers.scripts.migrate_to_new_embeddings")
     captured: list = []
 
-    def _fake_bounded_post(session, url, json=None, timeout=None, headers=None):  # noqa: A002
+    def _fake_bounded_post(session, url, json=None, timeout=None, headers=None,  # noqa: A002
+                           allow_redirects=False, proxies=None):
         from vco_lib.local_model_server.api_key import auth_headers as _auth  # v0.2.111 NETX
         assert headers == _auth(), "the local model server request carries its key"
+        assert allow_redirects is False and proxies == {"http": "", "https": ""}
         captured.append({"url": url, "json": json})
         return _FakeResp()
 

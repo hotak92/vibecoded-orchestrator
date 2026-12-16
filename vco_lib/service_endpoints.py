@@ -1087,7 +1087,16 @@ def commit_rows(
     the rows and runs NO chain (the session phase, whose caller is killed
     after 8 s): the digest then stays behind and the next caller that may
     propagate converges."""
-    result = write_rows(rows, db_path=db_path, now_ms=now_ms, clear_mount=clear_mount)
+    row_list = list(rows)
+    result = write_rows(row_list, db_path=db_path, now_ms=now_ms, clear_mount=clear_mount)
+    native_row = next((r for r in row_list if r.service == "local_models"
+                       and r.mode == "vco_managed" and r.backend == "native"), None)
+    if native_row is not None and native_row.service in result.propagating:
+        # [2c] provisions before [5b] chooses the final port. This is the one
+        # post-commit writer that aligns the hub's launch.json with that row.
+        from vco_lib.local_model_server.native import write_launch_descriptor_for_row  # noqa: PLC0415
+
+        write_launch_descriptor_for_row(Path(orchestrator_root), native_row)
     if not propagate:
         return result, ApplyChangeReport()
     changed = list(result.propagating)

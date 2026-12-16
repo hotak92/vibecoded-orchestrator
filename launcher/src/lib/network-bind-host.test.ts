@@ -122,6 +122,15 @@ describe('network exposure switch (v0.2.111 PN-6)', () => {
     expect(hint).not.toMatch(/this computer only/);
   });
 
+  it('states the native server caveat on Windows and macOS only', () => {
+    for (const [platform, os] of [['Win32', 'Windows'], ['MacIntel', 'macOS'], ['darwin', 'macOS']]) {
+      const hint = networkBindHostHint(off, platform);
+      expect(hint).toContain(`On ${os}, the native local model server binds 0.0.0.0`);
+      expect(hint).toMatch(/API key gates access/);
+    }
+    expect(networkBindHostHint(off, 'Linux')).not.toMatch(/native local model server/);
+  });
+
   it('the switch is enabled only once the stored value was read', () => {
     expect(networkBindHostSwitchDisabled(null)).toBe(true);
     expect(networkBindHostSwitchDisabled(unreadable)).toBe(true);

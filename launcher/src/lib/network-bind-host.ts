@@ -106,7 +106,7 @@ export function networkBindHostWarning(): string {
  * running services do today (OFF after ON: they stay reachable until the
  * update has run).
  */
-export function networkBindHostHint(loaded: NetworkBindHostRead): string {
+function storedNetworkBindHostHint(loaded: NetworkBindHostRead): string {
   if (loaded === null || loaded === undefined) {
     return 'Reading the stored setting… A change here takes effect at the next python install.py --update (or the launcher’s update).';
   }
@@ -122,6 +122,25 @@ export function networkBindHostHint(loaded: NetworkBindHostRead): string {
   }
   const noRow = loaded.stored === null ? ' (the default)' : '';
   return `Stored: off${noRow}. ${applies}, VCO’s services answer this computer only. Until then the running services are unchanged — if they were allowed before, other devices can still reach them.`;
+}
+
+function nativeServerBindCaveat(platform: string): string {
+  const value = platform.toLowerCase();
+  const os = value.includes('mac') || value.includes('darwin') ? 'macOS'
+    : value.includes('win') ? 'Windows'
+      : '';
+  return os
+    ? ` On ${os}, the native local model server binds 0.0.0.0 regardless of this setting; its API key gates access.`
+    : '';
+}
+
+/** The stored-setting hint plus the native-host caveat. The optional platform
+ * is a pure-test seam; the Preferences caller uses the browser's actual OS. */
+export function networkBindHostHint(
+  loaded: NetworkBindHostRead,
+  platform = typeof navigator === 'undefined' ? '' : `${navigator.platform} ${navigator.userAgent}`,
+): string {
+  return storedNetworkBindHostHint(loaded) + nativeServerBindCaveat(platform);
 }
 
 /** The two commands (`commands/network_bind_host.rs`). The write sends one

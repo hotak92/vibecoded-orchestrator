@@ -29,18 +29,58 @@ pub fn answered(status: reqwest::StatusCode) -> bool {
     status.is_success()
 }
 
-/// v0.2.111 NETX: the local model server's listing paths, which need its API
-/// key (only `/health` is public). Weaviate and code-embed have no such
-/// route, so no other service's probe sends the key. MUST MATCH
+/// v0.2.111 NETX: the local model server's listing paths. The key is sent
+/// only when one of these paths is at the exact origin of VCO's own managed
+/// loopback row ([`needs_local_models_key_for_row`]). Weaviate and code-embed
+/// have no such route. MUST MATCH
 /// `KEY_GATED_PROBE_PATHS` in `vco_lib/local_model_server/llamacpp.py`
 /// (pinned by tests/test_v02111_netx_exposure.py).
 pub const KEY_GATED_PROBE_PATHS: [&str; 2] = ["/v1/models", "/models"];
 
-/// Does a probe of `url` need the local model server's key?
+/// Does a probe of `url` need the key for this exact managed row? Tier-C
+/// mirror of `vco_lib.service_probe_http.probe_key_required`: the hub probes
+/// synchronously and cannot spawn Python per request. Both sides execute
+/// `tests/fixtures/local_models_probe_key_parity.json`.
+pub fn needs_local_models_key_for_row(
+    url: &str,
+    row: &crate::db::service_endpoints::ServiceEndpointRow,
+) -> bool {
+    use crate::db::service_endpoints::EndpointMode;
+
+    let Ok(u) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = u.host_str() else {
+        return false;
+    };
+    let Some(port) = u.port_or_known_default() else {
+        return false;
+    };
+    let row_host = row
+        .host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let url_host = host.trim().trim_start_matches('[').trim_end_matches(']');
+    row.service == "local_models"
+        && row.mode == EndpointMode::VcoManaged
+        && KEY_GATED_PROBE_PATHS.contains(&u.path().trim_end_matches('/'))
+        && u.scheme().eq_ignore_ascii_case(&row.scheme)
+        && url_host.eq_ignore_ascii_case(row_host)
+        && port == row.port
+        && super::service_endpoints::is_loopback_host(row_host)
+        && super::service_endpoints::is_loopback_host(url_host)
+}
+
+/// Does a probe of `url` need the local model server's key? Only the exact
+/// origin of the machine's own managed loopback row qualifies. Every legacy,
+/// adopted, LAN or merely co-resident endpoint is probed without the key.
 pub fn needs_local_models_key(url: &str) -> bool {
-    reqwest::Url::parse(url)
-        .map(|u| KEY_GATED_PROBE_PATHS.contains(&u.path().trim_end_matches('/')))
-        .unwrap_or(false)
+    super::service_endpoints::machine_row_from_disk(
+        super::service_endpoints::CoreService::LocalModels,
+    )
+    .map(|row| needs_local_models_key_for_row(url, &row))
+    .unwrap_or(false)
 }
 
 /// `GET url` on a probe client — with the local model server's key when the
@@ -93,6 +133,33 @@ mod tests {
             }
         });
         (base, landed)
+    }
+
+    #[test]
+    fn local_models_key_origin_matches_the_python_parity_table() {
+        use crate::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
+
+        let text = include_str!("../../../../../tests/fixtures/local_models_probe_key_parity.json");
+        let cases: serde_json::Value = serde_json::from_str(text).unwrap();
+        for case in cases.as_array().unwrap() {
+            let row_case = &case["row"];
+            let row = ServiceEndpointRow {
+                mode: EndpointMode::parse(row_case["mode"].as_str().unwrap()).unwrap(),
+                scheme: row_case["scheme"].as_str().unwrap().to_string(),
+                ..ServiceEndpointRow::new(
+                    "local_models",
+                    EndpointMode::VcoManaged,
+                    row_case["host"].as_str().unwrap(),
+                    row_case["port"].as_u64().unwrap() as u16,
+                )
+            };
+            assert_eq!(
+                needs_local_models_key_for_row(case["url"].as_str().unwrap(), &row),
+                case["expected"].as_bool().unwrap(),
+                "{}",
+                case["name"].as_str().unwrap()
+            );
+        }
     }
 
     /// Red if the builder follows redirects (reqwest's default): the probe

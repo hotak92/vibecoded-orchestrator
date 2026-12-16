@@ -79,9 +79,10 @@ if job.get("health"):
             return {"data": [{"embedding": [0.1] * 768, "index": 0}]}
 
     sent = []
-    def _post(url, json=None, timeout=None, headers=None):
+    def _post(url, json=None, timeout=None, headers=None, allow_redirects=False, proxies=None):
         # v0.2.111 NETX: the key read from the mounted file reaches the server.
         assert headers == {"Authorization": "Bearer " + job["health"]["key"]}, headers
+        assert allow_redirects is False and proxies == {"http": "", "https": ""}
         sent.append(json)
         return _Resp()
 

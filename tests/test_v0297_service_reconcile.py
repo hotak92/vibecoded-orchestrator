@@ -20,7 +20,10 @@ import json
 import shutil
 import sqlite3
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 from unittest import mock
 
@@ -849,19 +852,67 @@ class _FakeMigrate:
         return mock.Mock(status=self.status, reason=self.reason)
 
 
-def test_move_of_native_local_models_never_calls_the_container_recreator(tmp_path):
-    native = se.EndpointRow(
+def test_native_move_cli_updates_row_descriptor_and_restarts_the_fake_hub(tmp_path, monkeypatch):
+    from vco_lib import embedding_pull_plan as epp
+    from vco_lib import project_config
+    from vco_lib import service_lifecycle
+    from vco_lib.local_model_server import native, provision_wire
+
+    native_row = se.EndpointRow(
         "local_models", "vco_managed", 11435, "install_probe", backend="native",
     )
-    db = _seed(tmp_path, [native])
-    before = se.load_rows(db)["local_models"]
-    migrate = _FakeMigrate("migrated")
-    rc, lines = _move(
-        tmp_path, db, FakeMachine(), Recorder(), "local_models", port=11500, migrate=migrate,
-    )
-    assert rc == 1 and "native" in lines[-1]
-    assert migrate.calls == []
-    assert se.load_rows(db)["local_models"] == before
+    db = _seed(tmp_path, [native_row])
+    exe = tmp_path / "runtime" / "llama-server.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"MZ")
+    epp.record_runtime(tmp_path, {"backend": "native", "exe": str(exe), "gpu": "cpu"})
+    models = tmp_path / "models"
+    monkeypatch.setattr(native, "sys", SimpleNamespace(platform="win32"), raising=False)
+    monkeypatch.setattr(provision_wire, "default_local_models_dir", lambda: models)
+    monkeypatch.setattr(sr, "default_port_free", lambda _port: True)
+    monkeypatch.setattr(se, "_default_infra_env_writer", lambda *_args: None)
+    monkeypatch.setattr(se, "_default_reprojector", lambda *_args: None)
+    monkeypatch.setattr(se, "_default_registrar", lambda *_args: True)
+    monkeypatch.setattr(se, "_default_root_rerenderer", lambda *_args: None)
+    monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "vct"))
+
+    requests = []
+
+    class HubHandler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 - http.server API
+            requests.append((self.path, self.headers.get("Authorization") == "Bearer fake-hub-token"))
+            body = b'{"ok":true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, _format, *_args):
+            pass
+
+    hub = ThreadingHTTPServer(("127.0.0.1", 0), HubHandler)
+    thread = threading.Thread(target=hub.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("VCT_HUB_PORT", str(hub.server_port))
+        monkeypatch.setenv("VCT_HUB_TOKEN", "fake-hub-token")  # vco-secret-scan: test-placeholder
+        monkeypatch.setenv("VCT_HUB_TOKEN_STRICT", "1")
+        monkeypatch.delenv("VCT_DISABLE_HUB_RESOLVER", raising=False)
+        project_config._invalidate_discovery_cache()
+        monkeypatch.setattr(service_lifecycle, "migrate_managed_service",
+                            lambda *_args, **_kwargs: pytest.fail("native move called the container recreator"))
+        rc = se._main(["move", "--service", "local_models", "--port", "11500",
+                       "--root", str(tmp_path), "--db-path", str(db)])
+        assert rc == 0
+        assert requests == [("/api/v1/services/local_models/restart", True)]
+        assert se.load_rows(db)["local_models"].port == 11500
+        descriptor = json.loads((models / "launch.json").read_text(encoding="utf-8"))
+        assert descriptor["port"] == 11500
+    finally:
+        hub.shutdown()
+        hub.server_close()
+        thread.join(timeout=5)
 
 
 def _code_embed_db(tmp_path):

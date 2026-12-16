@@ -43,6 +43,23 @@ def _cp(argv, rc=0, out="", err=""):
     return subprocess.CompletedProcess(argv, rc, out, err)
 
 
+def test_recorded_gpu_row_takes_backend_from_the_endpoint_row(tmp_path, monkeypatch):
+    from vco_lib import embedding_pull_plan as epp
+    from vco_lib import service_endpoints as se
+
+    epp.record_runtime(tmp_path, {"backend": "native", "gpu": "cuda", "exe": "/rt/llama-server"})
+    container = se.EndpointRow("local_models", "vco_managed", 11435, "install_probe")
+    monkeypatch.setattr(se, "load_rows", lambda *_args: {"local_models": container})
+    row = gv.recorded_gpu_row([tmp_path])
+    assert row["backend"] == "container"
+    assert "exe" not in row and "gpu" not in row
+
+    native = se.EndpointRow("local_models", "vco_managed", 11435, "install_probe", backend="native")
+    monkeypatch.setattr(se, "load_rows", lambda *_args: {"local_models": native})
+    row = gv.recorded_gpu_row([tmp_path])
+    assert (row["backend"], row["gpu"], row["exe"]) == ("native", "cuda", "/rt/llama-server")
+
+
 # ── L1: the --list-devices parser ───────────────────────────────────────────
 
 
@@ -510,6 +527,10 @@ def test_session_cli_writes_the_install_roots_cache_and_ledger(tmp_path, monkeyp
         return _cp(argv, out=NO_DEVICES)
 
     monkeypatch.setattr(gv._tsd, "run", run)
+    from vco_lib import service_endpoints as se
+
+    endpoint = se.EndpointRow("local_models", "vco_managed", 11435, "install_probe", backend="native")
+    monkeypatch.setattr(se, "load_rows", lambda *_args: {"local_models": endpoint})
     assert gv.main(["--session", "--install-root", str(root), "--runtime", "podman", "--json"]) == 0
     assert calls == [[str(tmp_path / "rt" / "llama-server"), "--list-devices"]]
     cache = json.loads((root / ".claude" / "state" / "local_models_gpu.json").read_text())

@@ -892,6 +892,10 @@ def _embed_ollama(
             json=_ollama_embed_request_body(MODEL_NAME, inputs),
             timeout=deadline,
             headers=headers,
+            allow_redirects=False,
+            # Empty per-request proxies keep a keyed loopback call off the
+            # environment/system proxy without changing global requests state.
+            proxies={"http": "", "https": ""},
         )
     except requests.Timeout as exc:
         raise HTTPException(

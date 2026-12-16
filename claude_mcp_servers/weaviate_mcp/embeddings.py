@@ -159,6 +159,7 @@ async def local_server_embed(model: str, text: str, *, timeout_s: float = 30.0) 
             # v0.2.111 NETX: the server's key (one helper; missing → raises).
             headers=auth_headers(),
             timeout=aiohttp.ClientTimeout(total=timeout_s),
+            allow_redirects=False,
         ) as response:
             if response.status != 200:
                 raise http_error(response.status, await response.text(), model=model)

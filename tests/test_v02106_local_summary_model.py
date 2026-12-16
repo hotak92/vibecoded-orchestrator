@@ -370,6 +370,27 @@ def test_remove_refuses_without_deleting(tmp_path, kwargs, reason):
     assert not res["ok"] and res["reason"] == res["code"] == reason and res["error"]
 
 
+@pytest.mark.parametrize("verb", ["status", "remove"])
+def test_status_and_remove_turn_a_missing_local_models_key_into_a_refusal(tmp_path, verb):
+    from vco_lib.local_model_server.api_key import LocalModelsKeyError
+
+    def missing_key(_url, _timeout):
+        raise LocalModelsKeyError("key file is missing")
+
+    kwargs = dict(
+        root=tmp_path, launcher_db=tmp_path / "absent.db",
+        env={"VCT_LOCAL_SUMMARY_MODEL": "off"}, base_url="http://127.0.0.1:11435",
+        get_json=missing_key, owner=lambda: pytest.fail("a key refusal must not inspect ownership"),
+    )
+    if verb == "remove":
+        result = lsm.remove(confirmed=True, plan_models=lambda: (), **kwargs)
+    else:
+        result = lsm.status(**kwargs)
+    assert result["ok"] is False
+    assert result["code"] == "local_models_key_unavailable"
+    assert "key file is missing" in result["error"]
+
+
 def test_remove_refuses_a_server_whose_empty_listing_cannot_tell_its_kind(tmp_path):
     """An empty listing says neither "llama.cpp" nor "old Ollama": nothing is
     reported absent and nothing is touched."""

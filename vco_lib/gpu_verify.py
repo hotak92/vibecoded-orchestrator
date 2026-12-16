@@ -1269,22 +1269,26 @@ def resolve_gpu_row(
 
 
 def recorded_gpu_row(roots: Optional[Sequence[Path]] = None) -> dict[str, Any]:
-    """The install record's local-models runtime keys (``backend``, ``gpu``,
-    ``exe`` — PN-3's ``embedding_pull_plan.record_runtime``) plus ``_root``,
-    the install root it was read from. A record without them is a container
-    install (``gpu`` then comes from :func:`resolve_gpu_row`)."""
+    """The endpoint row decides native vs container. Only a native row takes
+    ``exe`` / ``gpu`` from the install record; a container row instead lets
+    :func:`resolve_gpu_row` derive the running container image's GPU kind."""
     from vco_lib.embedding_pull_plan import read_record  # noqa: PLC0415
+    from vco_lib.service_endpoints import load_rows  # noqa: PLC0415
     from vco_lib.summary_model import _orchestrator_roots  # noqa: PLC0415 — the record's root ladder
 
+    endpoint = load_rows().get("local_models")
+    backend = endpoint.backend if endpoint is not None and endpoint.mode == "vco_managed" else "container"
     candidates = list(roots) if roots is not None else list(_orchestrator_roots())
     for root in candidates:
         record = read_record(Path(root))
         if isinstance(record, dict):
-            row = {k: record[k] for k in ("backend", "gpu", "exe") if record.get(k)}
-            row.setdefault("backend", "container")
+            row = {k: record[k] for k in ("gpu", "exe") if backend == "native" and record.get(k)}
+            if endpoint is not None and endpoint.container_name:
+                row["container_name"] = endpoint.container_name
+            row["backend"] = backend
             row["_root"] = str(root)
             return row
-    return {"backend": "container", "_root": str(candidates[0]) if candidates else ""}
+    return {"backend": backend, "_root": str(candidates[0]) if candidates else ""}
 
 
 def local_models_gpu_state_path(root: "Path | str") -> Path:

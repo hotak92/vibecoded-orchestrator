@@ -47,7 +47,6 @@ probe fails is neither yes nor no. ``/health`` and the GUI status card show
 from __future__ import annotations
 
 import csv
-import ntpath
 import os
 import re
 import stat
@@ -79,13 +78,13 @@ def _valid_sid(value: str) -> bool:
 
 
 def _windows_system32_executable(name: str) -> str:
-    """An in-box tool by absolute path, never the Win32 cwd/PATH search."""
-    root = (os.environ.get("SystemRoot") or "").strip()
-    if not root or not ntpath.isabs(root):
-        raise PermissionHardeningError(
-            "cannot resolve Windows System32 tools: %SystemRoot% is unset or not absolute",
-        )
-    return ntpath.join(root, "System32", f"{name}.exe")
+    """Keep this module's strict error type over the shared vco_lib helper."""
+    from vco_lib.windowless_spawn import windows_system32_executable  # noqa: PLC0415
+
+    try:
+        return windows_system32_executable(name)
+    except RuntimeError as exc:
+        raise PermissionHardeningError(str(exc)) from exc
 
 
 def _last_windows_error() -> int:

@@ -282,9 +282,9 @@ def _signal_stdlib(pid: int, *, force: bool) -> bool:
     import sys
 
     if sys.platform == "win32":
-        argv = ["taskkill", "/PID", str(pid)] + (["/F"] if force else [])
-        from vco_lib.windowless_spawn import no_window_popen_kwargs
+        from vco_lib.windowless_spawn import no_window_popen_kwargs, windows_system32_executable
 
+        argv = [windows_system32_executable("taskkill"), "/PID", str(pid)] + (["/F"] if force else [])
         res = subprocess.run(argv, capture_output=True, timeout=30,
                              **no_window_popen_kwargs())
         return res.returncode == 0

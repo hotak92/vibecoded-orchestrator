@@ -79,6 +79,10 @@ MODELS_LIST_PATH = "/v1/models"
 #: asks the local model server — they need its key (v0.2.111 NETX; only
 #: ``/health`` is public). Weaviate and code-embed have no such route.
 KEY_GATED_PROBE_PATHS = (MODELS_LIST_PATH, MODELS_PATH)
+#: Per-request, not Session-global: EmbeddingService shares its Session with
+#: OpenAI, whose remote calls may legitimately need the environment proxy.
+#: Empty proxy URLs bypass that environment only for these keyed local calls.
+_NO_PROXIES = {"http": "", "https": ""}
 
 #: llama-server's error ``type`` for an input that does not fit the window.
 _OVERFLOW_ERROR_TYPES = ("exceed_context_size_error",)
@@ -202,6 +206,8 @@ class LlamaServerBackend:
                 json=embeddings_request_body(model, texts[0] if len(texts) == 1 else texts),
                 timeout=self.timeout,
                 headers=auth_headers(),
+                allow_redirects=False,
+                proxies=_NO_PROXIES,
             )
         except requests.RequestException as exc:
             raise LocalModelUnreachable(
@@ -223,7 +229,8 @@ class LlamaServerBackend:
 
         try:
             response = self.session.get(f"{self.base_url}{path}", timeout=min(self.timeout, 5.0),
-                                        headers=auth_headers())
+                                        headers=auth_headers(), allow_redirects=False,
+                                        proxies=_NO_PROXIES)
         except requests.RequestException:
             return None
         return response

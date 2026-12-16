@@ -240,6 +240,20 @@ mod tests {
         let key = vct_launcher_core::test_env::install_local_models_test_key();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        // H1: path alone no longer authorizes a listing. The fake listener is
+        // VCO's own managed endpoint row, exactly as the production command
+        // resolves before it calls list_local_models_at.
+        let _state = vct_launcher_core::test_env::state_dir_guard();
+        let db = Db::open().unwrap();
+        db.service_endpoint_seed_for_tests(
+            &vct_launcher_core::db::service_endpoints::ServiceEndpointRow::new(
+                "local_models",
+                vct_launcher_core::db::service_endpoints::EndpointMode::VcoManaged,
+                &addr.ip().to_string(),
+                addr.port(),
+            ),
+        )
+        .unwrap();
         let want = format!("authorization: bearer {}", key.to_ascii_lowercase());
         std::thread::spawn(move || {
             for mut s in listener.incoming().flatten() {

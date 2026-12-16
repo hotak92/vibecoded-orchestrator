@@ -605,6 +605,10 @@ class ServiceInputs:
     installer_project: str = ""
     infra_dir: Optional[Path] = None
     installer_mount: Optional[Mapping[str, str]] = None
+    #: Step [2c] placed a native llama-server on this Windows/macOS host.
+    #: Applied once to the final managed local_models row, after every fresh /
+    #: existing / converted decision, so later updates keep native serving.
+    native_runtime: bool = False
 
 
 @dataclass
@@ -762,6 +766,9 @@ def decide(inp: ServiceInputs) -> Outcome:
         out = _decide_code_embed(inp)
     else:
         out = _decide_fresh(inp)
+    if (inp.service == "local_models" and inp.native_runtime and out.row is not None
+            and out.row.mode == "vco_managed" and out.row.backend != "native"):
+        out.row = replace(out.row, backend="native", container_name=None, compose_project=None)
     if inp.existing is None and out.row is not None:
         _account_statements(inp, out)
     return out
@@ -1696,6 +1703,9 @@ def reconcile(
     taken |= {port for c in detection.containers for port in c.host_ports.values()}
     # v0.2.102 W5-A (M3): a declared project's ports are never VCO's to take.
     taken |= set(getattr(detection, "reserved_ports", ()) or ())
+    from vco_lib.local_model_server.native import placed_native_exe  # noqa: PLC0415
+
+    native_runtime = placed_native_exe(root) is not None
     for service in SERVICES:
         others = {r.port for s, r in result.rows.items() if s != service}
         others |= {r.grpc_port for r in result.rows.values() if r.grpc_port}
@@ -1718,7 +1728,7 @@ def reconcile(
             containers_listed=detection.listed,
             phase=phase,
             installer_project=installer_project, infra_dir=infra_dir,
-            installer_mount=installer_mounts.get(service),
+            installer_mount=installer_mounts.get(service), native_runtime=native_runtime,
         )
         out = decide(inp)
         result.outcomes[service] = out
@@ -2646,13 +2656,11 @@ def _move_managed(row: _se.EndpointRow, rows: Mapping[str, _se.EndpointRow], *,
                   fetch: _det.FetchFn, port_free: Optional[PortFreeFn],
                   migrate: Optional[MigrateFn], out: LogFn,
                   apply_kwargs: Optional[Mapping[str, Any]]) -> int:
-    """``move`` on a ``vco_managed`` row: VCO's own container is re-created on
-    the new port(s) with the SAME data mount
+    """``move`` on a ``vco_managed`` row: a native local_models row is
+    committed with its descriptor and restarted through the hub; a container
+    is re-created on the new port(s) with the SAME data mount
     (``service_lifecycle.migrate_managed_service``)."""
     service = row.service
-    if row.backend == "native":
-        out(f"{service} is native, not container-backed: there is no managed container to move")
-        return 1
     weaviate = service == "weaviate"
     usage = f"`move --service {service} --port <N>`" + (" [--grpc-port <N>]" if weaviate else "")
     if url or (port is None and not (weaviate and grpc_port is not None)):
@@ -2694,6 +2702,28 @@ def _move_managed(row: _se.EndpointRow, rows: Mapping[str, _se.EndpointRow], *,
     def commit(batch: Sequence[_se.EndpointRow]) -> Any:
         return _se.commit_rows(batch, orchestrator_root=root, db_path=db_path, out=out,
                                **dict(apply_kwargs or {}))
+
+    if row.backend == "native":
+        # commit_rows refreshes launch.json from the FINAL row before this
+        # route is called, so the hub's restart cannot read a mixed port pair.
+        rc = _commit(new, root, db_path, out, apply_kwargs)
+        if rc != 0:
+            return rc
+        from vco_lib import project_config  # noqa: PLC0415
+
+        try:
+            response = project_config.hub_post_json("services/local_models/restart", {})
+            restarted = 200 <= response.status_code < 300
+            detail = "" if restarted else f"hub returned HTTP {response.status_code}: {response.text[:300]}"
+        except project_config.HubUnreachable as exc:
+            restarted, detail = False, str(exc)
+        if not restarted:
+            out(f"local_models row and launch.json moved to :{new_port}, but the hub could not "
+                f"restart its native child ({detail}). Stop the old child, then use Services → "
+                "Local models → Restart; the recorded endpoint remains on the new port.")
+            return 1
+        out(f"local_models native server moved to :{new_port}; the hub restarted its child there.")
+        return 0
 
     if migrate is None:
         from vco_lib.service_lifecycle import migrate_managed_service as migrate  # noqa: PLC0415
