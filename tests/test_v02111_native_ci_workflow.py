@@ -61,7 +61,7 @@ def test_native_smoke_uses_the_descriptor_key_gate_and_shipped_stop() -> None:
     assert '"--api-key-file" in descriptor["argv"]' in text
     assert 'status("/health") == 200' in text
     assert 'f"{base}/v1/models"' in text
-    assert "caught.value.code == 401" in text
+    assert "caught.code == 401" in text
     assert "response.status == 200" in text
     assert "api_key.auth_headers(root)" in text
     assert "stop_native_servers(" in text

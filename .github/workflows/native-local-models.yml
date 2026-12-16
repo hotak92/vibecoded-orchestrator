@@ -217,7 +217,7 @@ jobs:
               try:
                   urllib.request.urlopen(f"{base}/v1/models", timeout=10)
               except urllib.error.HTTPError as caught:
-                  assert caught.value.code == 401
+                  assert caught.code == 401
               else:
                   raise AssertionError("/v1/models without Authorization did not return 401")
               request = urllib.request.Request(
