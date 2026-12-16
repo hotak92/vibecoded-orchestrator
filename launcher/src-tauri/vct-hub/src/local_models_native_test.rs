@@ -365,6 +365,20 @@ fn it_respawns_once_then_writes_the_deferral_and_stops_respawning() {
         "nothing was started after the second death"
     );
     assert!(s.held_pid().is_none());
+
+    // An explicit Restart is a fresh supervision session: it starts a new
+    // child and rearms SAME-session deferral resolution once that child is
+    // healthy (M1/L4).
+    let restarted = s.user_action(&mut f.host, "restart").expect("user restart");
+    let third = restarted.pid.expect("fresh child pid");
+    assert_ne!(third, second);
+    assert!(restarted.running);
+    assert!(wait_until(10, || healthy(f.port)));
+    assert_eq!(s.tick(&mut f.host), Tick::Alive(third));
+    assert_eq!(
+        f.host.resolves, 1,
+        "a user-driven healthy start clears the row in the session that wrote it"
+    );
 }
 
 #[cfg(unix)]
@@ -524,6 +538,75 @@ fn user_stop_and_start_leave_a_foreign_listener_alone() {
     assert!(why.contains("port"), "{why}");
     assert!(pid_is_alive(foreign_pid), "no stop/start signal reached it");
     assert!(healthy(f.port));
+    end(foreign);
+}
+
+#[cfg(unix)]
+#[test]
+fn start_recovers_after_a_restart_whose_stop_was_unconfirmed() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    assert!(matches!(s.tick(&mut f.host), Tick::Started(_)));
+    assert!(wait_until(10, || healthy(f.port)));
+    s.held.as_mut().unwrap().start_token = Some("proc:not-the-recorded-process".into());
+
+    let why = s.user_action(&mut f.host, "restart").unwrap_err();
+    assert!(why.contains("could not be confirmed"), "{why}");
+    assert!(f.host.paused, "the failed Restart remains deliberately paused");
+
+    let started = s.user_action(&mut f.host, "start").expect("Start recovers");
+    assert!(started.running);
+    assert!(!f.host.paused);
+    assert!(wait_until(10, || healthy(f.port)));
+}
+
+#[cfg(unix)]
+#[test]
+fn user_start_retries_the_proven_previous_runtime_replacement() {
+    let Some(mut f) = fixture() else { return };
+    let old_exe = f.host.paths.runtime_root.join("cpu").join("old-llama-server");
+    install_interpreter(&f.exe, &old_exe);
+    let orphan = orphan_server_with_group(
+        &f, &old_exe, &f.host.paths.api_key, u32::MAX, false,
+    );
+    let mut s = sup();
+    assert_eq!(s.tick(&mut f.host), Tick::PortTaken(f.port));
+    assert_eq!(s.tick(&mut f.host), Tick::GaveUp);
+    drop(orphan);
+    assert!(wait_until(10, || refused(f.port)));
+
+    // A later explicit Start retries the same identity-proven replacement,
+    // rather than returning the bare automatic GaveUp state forever.
+    let retry = orphan_server(&f, &old_exe, &f.host.paths.api_key, u32::MAX);
+    let old_pid = retry.pid;
+    let started = s.user_action(&mut f.host, "start").expect("user replacement retry");
+    assert!(started.running);
+    assert_ne!(started.pid, Some(old_pid));
+    assert!(wait_until(10, || healthy(f.port)));
+    assert!(wait_until(10, || !pid_is_alive(old_pid)
+        || process_cmdline(old_pid).is_none()));
+    drop(retry);
+}
+
+#[cfg(unix)]
+#[test]
+fn user_stop_with_a_stale_adopted_token_leaves_the_process_and_entry() {
+    let Some(mut f) = fixture() else { return };
+    let foreign = foreign_server(&f);
+    let foreign_pid = foreign.id();
+    let mut s = sup();
+    s.adopted = Some(Held {
+        pid: foreign_pid,
+        start_token: Some("proc:not-the-adopted-process".into()),
+        pid_file: f.host.paths.pid_file.clone(),
+        port: f.port,
+    });
+
+    let why = s.user_action(&mut f.host, "stop").unwrap_err();
+    assert!(why.contains("could not be confirmed stopped"), "{why}");
+    assert!(f.host.paused);
+    assert!(pid_is_alive(foreign_pid), "no signal without an exact token");
+    assert_eq!(s.adopted.as_ref().map(|h| h.pid), Some(foreign_pid));
     end(foreign);
 }
 

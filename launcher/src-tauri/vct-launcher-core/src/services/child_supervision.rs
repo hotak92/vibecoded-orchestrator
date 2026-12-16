@@ -581,7 +581,7 @@ pub fn stop_adopted_tree(pid: u32, start_token: &str, grace: Duration) -> bool {
             }
             signal_group(pid, libc::SIGKILL);
         }
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + crate::services::native_lifecycle_timing::STOP_CONFIRM;
         while Instant::now() < deadline {
             if !adopted_group_alive(pid, &members) {
                 return true;
@@ -656,7 +656,7 @@ pub fn stop_child_tree(child: &mut Child, grace: Duration) -> bool {
             // process group. Never signal a bare, possibly recycled pgid.
             signal_group(pid, libc::SIGKILL);
         }
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + crate::services::native_lifecycle_timing::STOP_CONFIRM;
         loop {
             let _ = child.try_wait();
             if !group_alive(pid) {

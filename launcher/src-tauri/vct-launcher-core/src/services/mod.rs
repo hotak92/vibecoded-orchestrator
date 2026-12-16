@@ -158,6 +158,9 @@ pub mod watchdog_pause;
 // respawn, stop only a held child) shared by the launcher's model-gateway
 // child and the hub's native local model server child.
 pub mod child_supervision;
+// v0.2.111: the hub's native-child stop/probe budgets and the launcher's
+// matching HTTP timeout, derived in one home.
+pub mod native_lifecycle_timing;
 // v0.2.100 WP-02 (AD-2): the ONE install-root resolver (cached root, then a
 // bounded identity-checked exe walk; standby-aware, never writes launcher.db
 // while install.py holds it). Every launcher/hub root resolver delegates here.

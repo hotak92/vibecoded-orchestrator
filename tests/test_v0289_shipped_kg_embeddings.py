@@ -40,7 +40,6 @@ import math
 import os
 import re
 import sys
-import tempfile
 import unittest
 import uuid
 from pathlib import Path
@@ -420,17 +419,40 @@ class PlaceModelRemedyTest(unittest.TestCase):
         cmd = _generator().place_model_command("snowflake-arctic-embed2:latest")
         self.assertIn("--model snowflake-arctic-embed2:latest --dest", cmd, cmd)
 
-    def test_generate_slot_passes_the_machine_row_to_every_remedy(self):
+    def test_generate_slot_uses_the_machine_row_in_real_preflight_remedies(self):
+        """Exercise generate_slot -> _build_embedding_service -> reload_hint.
+
+        Neither function under test is mocked. Removing either ``row=row``
+        forwarding argument makes the native row fall back to the container
+        remedy and turns the corresponding subtest red.
+        """
         gen = _generator()
         native = _row("native")
-        svc = SimpleNamespace(text_dim=2, embed_text=lambda _text: [0.0, 0.0], close=lambda: None)
-        with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch("vco_lib.local_models_ops._machine_ollama_row", return_value=native), \
-                mock.patch.object(gen, "_build_embedding_service", return_value=svc) as build, \
-                mock.patch.object(gen, "build_slot_data", return_value={"nodes": {}}), \
-                mock.patch.object(gen, "sidecar_path", return_value=Path(tmp) / "slot.json"):
-            gen.generate_slot("qwen3_embed", "qwen3-embedding:0.6b")
-        self.assertIs(build.call_args.kwargs.get("row"), native)
+        cases = (
+            ("unreachable", False, None),
+            ("preflight_failure", True, RuntimeError("boom")),
+        )
+        for label, ready, embed_error in cases:
+            with self.subTest(label=label):
+                svc = SimpleNamespace(
+                    text_vector_slot="qwen3_embed",
+                    text_backend_ready=lambda: ready,
+                    embed_text=mock.Mock(side_effect=embed_error) if embed_error else mock.Mock(),
+                    text_dim=1024,
+                    close=lambda: None,
+                )
+                with mock.patch("vco_lib.local_models_ops._machine_ollama_row", return_value=native), \
+                        mock.patch("vco_lib.embedding_service.EmbeddingService", return_value=svc), \
+                        mock.patch("vco_lib.local_model_server.endpoint.base_url",
+                                   return_value="http://localhost:11435"):
+                    with self.assertRaises(SystemExit) as raised:
+                        gen.generate_slot("qwen3_embed", "qwen3-embedding:0.6b")
+                message = str(raised.exception)
+                self.assertIn("Services", message, message)
+                self.assertIn("Restart", message, message)
+                self.assertNotIn("restart vco_local_models", message, message)
+                if embed_error:
+                    self.assertIn("boom", message, message)
 
     def test_both_exit_messages_carry_it(self):
         gen = _generator()

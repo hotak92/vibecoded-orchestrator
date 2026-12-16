@@ -499,7 +499,7 @@ class = "action_required"
 owner = "vct-hub (local_models_native.rs)"
 clear_probe = "paired-resolution"
 emit_surfaces = ["ledger"]
-notes = "v0.2.111 (PN-4 registry; PN-5 emitter): the hub-held native llama-server child exhausted its one-respawn budget in one hub session and is no longer supervised. The entry names the hub log and python install.py --update. Cleared at the emitting site: in a later hub session (a hub restart, e.g. the one python install.py --update performs) the supervisor's first healthy `GET /health` answer from the child it holds resolves the row (NativeSupervisor::clear_unsupervised, once per session; never in the session that wrote it). Registered by PN-4 ahead of the supervisor so all three registry consumers keep one lifecycle contract."
+notes = "v0.2.111 (PN-4 registry; PN-5 emitter): the hub-held native llama-server child exhausted its one-respawn budget in one hub session and is no longer supervised. The entry names the hub log. Cleared at the emitting site: in a later hub session (a hub restart, e.g. the one python install.py --update performs) the supervisor's first healthy `GET /health` answer from the child it holds resolves the row (NativeSupervisor::clear_unsupervised, once per session). An explicit user Start/Restart rearms that resolution, so its healthy child clears the row in the SAME session that wrote it; an automatic respawn never does. Registered by PN-4 ahead of the supervisor so all three registry consumers keep one lifecycle contract."
 
 [conditions.ollama_not_ready_at_update]
 class = "auto_retryable"

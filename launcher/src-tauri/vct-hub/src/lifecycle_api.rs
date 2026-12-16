@@ -295,6 +295,34 @@ async fn native_service_action(
     name: String,
     action: &'static str,
 ) -> axum::response::Response {
+    native_service_action_with(
+        h,
+        name,
+        action,
+        super::local_models_native::supervisor_available,
+        super::local_models_native::service_action,
+    )
+    .await
+}
+
+async fn native_service_action_with<A, R>(
+    h: LauncherDbHandle,
+    name: String,
+    action: &'static str,
+    available: A,
+    run: R,
+) -> axum::response::Response
+where
+    A: FnOnce() -> bool,
+    R: FnOnce(
+            LauncherDbHandle,
+            &'static str,
+        ) -> Result<
+            super::local_models_native::UserActionOutcome,
+            String,
+        > + Send
+        + 'static,
+{
     use vct_launcher_core::services::service_endpoints::{machine_row, CoreService};
 
     let native = CoreService::from_input(&name) == Some(CoreService::LocalModels)
@@ -304,17 +332,14 @@ async fn native_service_action(
     if !native {
         return not_implemented_v0_2_21();
     }
-    if !super::local_models_native::supervisor_available() {
+    if !available() {
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             "native_supervisor_unavailable",
             "the native local model server supervisor is not running in this hub",
         );
     }
-    let result = tokio::task::spawn_blocking(move || {
-        super::local_models_native::service_action(h, action)
-    })
-    .await;
+    let result = tokio::task::spawn_blocking(move || run(h, action)).await;
     match result {
         Ok(Ok(outcome)) => Json(outcome).into_response(),
         Ok(Err(why)) => error_response(
@@ -822,18 +847,13 @@ mod tests {
         );
     }
 
-    /// A native row uses the real supervisor channel rather than the old
-    /// container-lifecycle stub. With no supervisor installed in this isolated
-    /// router fixture, the honest result is either 503 (no supervisor) or a
-    /// successful paused outcome (a supervisor another test installed), never
-    /// the old 501 stub or a silent container action.
     #[tokio::test]
-    async fn native_service_action_reaches_the_native_supervisor_channel() {
+    async fn native_service_action_returns_exact_503_without_a_supervisor() {
         let _state = VctStateDirGuard::new();
         use vct_launcher_core::db::service_endpoints::{
             EndpointBackend, EndpointMode, ServiceEndpointRow,
         };
-        let (base, h) = spawn_lifecycle_api_hub().await;
+        let (_base, h) = spawn_lifecycle_api_hub().await;
         let mut row = ServiceEndpointRow::new(
             "local_models",
             EndpointMode::VcoManaged,
@@ -842,23 +862,64 @@ mod tests {
         );
         row.backend = EndpointBackend::Native;
         h.0.service_endpoint_seed_for_tests(&row).unwrap();
-        let resp = reqwest::Client::new()
-            .post(format!("{}/services/local_models/stop", base))
-            .send()
+        let resp = native_service_action_with(
+            h,
+            "local_models".into(),
+            "stop",
+            || false,
+            |_h, _action| panic!("an unavailable supervisor is never called"),
+        )
+        .await;
+        assert_eq!(resp.status(), 503);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
-            .expect("hub reachable");
-        let status = resp.status();
-        assert_ne!(status, 501, "the native route must not be a container stub");
-        let body: serde_json::Value = resp.json().await.expect("json body");
-        if status == 503 {
-            assert_eq!(
-                body.pointer("/error/code").and_then(|v| v.as_str()),
-                Some("native_supervisor_unavailable")
-            );
-        } else {
-            assert_eq!(status, 200, "{body}");
-            assert_eq!(body.get("running").and_then(|v| v.as_bool()), Some(false));
-        }
+            .expect("error body");
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body.pointer("/error/code").and_then(|v| v.as_str()),
+            Some("native_supervisor_unavailable")
+        );
+    }
+
+    #[tokio::test]
+    async fn native_service_action_returns_exact_200_stop_outcome() {
+        let _state = VctStateDirGuard::new();
+        use vct_launcher_core::db::service_endpoints::{
+            EndpointBackend, EndpointMode, ServiceEndpointRow,
+        };
+        let (_base, h) = spawn_lifecycle_api_hub().await;
+        let mut row = ServiceEndpointRow::new(
+            "local_models",
+            EndpointMode::VcoManaged,
+            "localhost",
+            11435,
+        );
+        row.backend = EndpointBackend::Native;
+        h.0.service_endpoint_seed_for_tests(&row).unwrap();
+        let resp = native_service_action_with(
+            h,
+            "local_models".into(),
+            "stop",
+            || true,
+            |_h, action| {
+                assert_eq!(action, "stop");
+                Ok(super::super::local_models_native::UserActionOutcome {
+                    action: action.into(),
+                    running: false,
+                    pid: None,
+                })
+            },
+        )
+        .await;
+        assert_eq!(resp.status(), 200);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .expect("success body");
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"action": "stop", "running": false, "pid": null})
+        );
     }
 
     /// SE-4 red-proof (4): the skeleton's ports and health URLs are the

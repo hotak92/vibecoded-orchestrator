@@ -1106,22 +1106,42 @@ async fn service_restart_with_origin(name: &str, origin: RestartOrigin) -> Resul
     Ok(())
 }
 
+type NativePostFuture = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<serde_json::Value, String>> + Send>,
+>;
+
+/// Native route with the HTTP boundary injected for behavioral wiring tests.
+async fn native_service_action_with_post<F>(
+    service: CoreService,
+    action: &str,
+    post: F,
+) -> Result<(), String>
+where
+    F: FnOnce(String, serde_json::Value, std::time::Duration) -> NativePostFuture + Send,
+{
+    let path = format!("/services/{}/{action}", service.name());
+    post(
+        path,
+        serde_json::json!({}),
+        vct_launcher_core::services::native_lifecycle_timing::ACTION_CLIENT_TIMEOUT,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| format!("native local model server {action} request failed: {e}"))
+}
+
 /// Dispatch a single-service action by the service's row. Native lifecycle
 /// needs no container runtime; every container branch still requires it.
 async fn route_service_action(name: &str, action: &str) -> Result<(), String> {
     let service = CoreService::from_name(name).ok_or("unknown service")?;
     match lifecycle_route(service, machine_row_from_disk(service).as_ref()) {
         LifecycleRoute::Native => {
-            let path = format!("/services/{}/{action}", service.name());
-            crate::commands::hub_proxy::hub_post(&path, &serde_json::json!({}))
-                .await
-                .map(|_| ())
-                .map_err(|e| {
-                    format!(
-                        "native local model server {action} failed (the hub and its native \
-                         supervisor must be running): {e}"
-                    )
+            native_service_action_with_post(service, action, |path, body, timeout| {
+                Box::pin(async move {
+                    crate::commands::hub_proxy::hub_post_with_timeout(&path, &body, timeout).await
                 })
+            })
+            .await
         }
         LifecycleRoute::Compose { service: svc } => {
             let info = require_runtime().await?;
@@ -2158,6 +2178,49 @@ mod services_lifecycle_tests {
             !matches!(route, LifecycleRoute::NoLifecycle { .. }),
             "an enabled native row must have real Start/Stop/Restart: {route:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn native_route_posts_to_the_hub_with_the_shared_action_timeout() {
+        use std::sync::{Arc, Mutex};
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let captured = seen.clone();
+        native_service_action_with_post(
+            CoreService::LocalModels,
+            "stop",
+            move |path, body, timeout| {
+                captured.lock().unwrap().push((path, body, timeout));
+                Box::pin(async { Ok(serde_json::json!({"running": false})) })
+            },
+        )
+        .await
+        .unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, "/services/local_models/stop");
+        assert_eq!(seen[0].1, serde_json::json!({}));
+        assert_eq!(
+            seen[0].2,
+            vct_launcher_core::services::native_lifecycle_timing::ACTION_CLIENT_TIMEOUT
+        );
+    }
+
+    #[tokio::test]
+    async fn native_route_does_not_claim_a_timeout_means_the_hub_is_down() {
+        let why = native_service_action_with_post(
+            CoreService::LocalModels,
+            "restart",
+            |_path, _body, _timeout| {
+                Box::pin(async {
+                    Err("hub POST exceeded 40.5s; the hub may still complete the action".into())
+                })
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(why.contains("restart request failed"), "{why}");
+        assert!(why.contains("may still complete"), "{why}");
+        assert!(!why.contains("must be running"), "{why}");
     }
 
     /// R7a F3: zombie recovery re-creates ONLY a VCO-managed row. A service

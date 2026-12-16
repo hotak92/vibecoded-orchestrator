@@ -33,7 +33,9 @@
 //! * **Held and alive** — `GET /health` on its port, logged on change. The
 //!   first healthy answer in a hub session clears a [`DEFERRAL_ID`] row an
 //!   earlier session wrote (paired-resolution: this is the site its registry
-//!   row names) — once per session, never in a session that wrote it.
+//!   row names) — once per session. An explicit user Start/Restart rearms that
+//!   clear so a healthy child can resolve the row in the same session that
+//!   wrote it; an automatic respawn never does.
 //! * **Held and dead** — ONE respawn per hub session after the backoff
 //!   (`child_supervision`, the gateway's rules); after a second death the
 //!   deferral [`DEFERRAL_ID`] is written and nothing is restarted again.
@@ -68,6 +70,9 @@ use vct_launcher_core::services::child_supervision::{
     self as cs, HealthReading, Supervised, Supervision,
 };
 use vct_launcher_core::services::deferral_bridge;
+use vct_launcher_core::services::native_lifecycle_timing::{
+    HEALTH_PROBE as PROBE_TIMEOUT, STOP_GRACE,
+};
 use vct_launcher_core::services::service_endpoints::{self, CoreService};
 
 use crate::infra_watchdog::{parse_enabled, parse_interval_with, watcher_enabled};
@@ -89,10 +94,6 @@ pub const LOG_BASENAME: &str = "local-models-native.log";
 /// A running server's log is truncated once it passes this size.
 pub const LOG_CAP_BYTES: u64 = 16 * 1024 * 1024;
 
-/// SIGTERM-to-SIGKILL grace when stopping the held server. Short enough that a
-/// `vct-hub --stop` (which waits 10 s for the hub to exit) is not outlasted.
-const STOP_GRACE: Duration = Duration::from_secs(5);
-const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How long a failed path resolution (no Python, no install root) is not
 /// retried — the tick must not start an interpreter every few seconds.
 const PATHS_RETRY: Duration = Duration::from_secs(600);
@@ -738,6 +739,10 @@ impl NativeSupervisor {
         self.deferral_attempts = 0;
         self.resolved = false;
         self.resolve_attempts = 0;
+        // A user action retries a previously unconfirmed previous-runtime
+        // replacement through the SAME orphan identity and stop checks. Only
+        // the automatic path suppresses repeats after its one bounded try.
+        self.replace_gave_up = false;
         match self.tick(host) {
             Tick::Started(_) | Tick::Alive(_) | Tick::Respawned(_) => {
                 Ok(self.action_outcome(action))
@@ -1068,8 +1073,10 @@ impl NativeSupervisor {
     }
 
     /// The held child answered `/health`: clear the [`DEFERRAL_ID`] row an
-    /// earlier hub session wrote. Once per session (bounded retries when the
-    /// write fails) and never in the session that wrote the row.
+    /// earlier hub session wrote, or one written earlier in this session when
+    /// an explicit user Start/Restart rearmed resolution. Once per armed
+    /// session (bounded retries when the write fails); an automatic respawn in
+    /// the session that wrote the row does not clear it.
     fn clear_unsupervised(&mut self, host: &mut dyn NativeHost) {
         if self.resolved || self.deferral_emitted || self.resolve_attempts >= MAX_DEFERRAL_ATTEMPTS
         {
