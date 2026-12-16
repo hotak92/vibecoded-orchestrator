@@ -1,0 +1,650 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 VibeCoded Tools
+//! Tests for `local_models_native` — the shared fake `llama-server`
+//! (`tests/common/fake_llama_server.py`, standalone mode) stands in for the
+//! binary, behind a tiny `exec` wrapper placed in a scratch runtime root. Every process signalled here was spawned by the test or by the
+//! supervisor under test; no environment variable is mutated (the host is a
+//! fake), so no env lock is taken.
+
+use super::*;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use vct_launcher_core::process::pid_is_alive;
+
+struct FakeHost {
+    row: Option<ServiceEndpointRow>,
+    paused: bool,
+    auto_restart: bool,
+    paths: NativePaths,
+    log: PathBuf,
+    emits: Vec<String>,
+}
+
+impl NativeHost for FakeHost {
+    fn row(&self) -> Option<ServiceEndpointRow> {
+        self.row.clone()
+    }
+    fn auto_restart_enabled(&self) -> bool {
+        self.auto_restart
+    }
+    fn paused(&self) -> bool {
+        self.paused
+    }
+    fn paths(&mut self) -> Result<NativePaths, String> {
+        Ok(self.paths.clone())
+    }
+    fn log_path(&self) -> PathBuf {
+        self.log.clone()
+    }
+    fn emit_unsupervised(&mut self, detected: &str) -> Result<(), String> {
+        self.emits.push(detected.to_string());
+        Ok(())
+    }
+}
+
+fn row(backend: EndpointBackend, mode: EndpointMode, port: u16) -> ServiceEndpointRow {
+    let mut r = ServiceEndpointRow::new("local_models", mode, "127.0.0.1", port);
+    r.backend = backend;
+    r
+}
+
+fn free_port() -> u16 {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().port()
+}
+
+fn python3() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join("python3"))
+        .find(|p| p.is_file())
+}
+
+/// The ONE fake `llama-server` (`tests/common/fake_llama_server.py`, run in
+/// its standalone mode): `/health` answers, `GET /test/exit` ends the process.
+fn fake_server_script() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/common/fake_llama_server.py")
+        .canonicalize()
+        .expect("tests/common/fake_llama_server.py")
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    host: FakeHost,
+    port: u16,
+    exe: PathBuf,
+}
+
+/// A runtime root with the fake server as its `llama-server`, and a valid
+/// `launch.json` for it. `None` when no `python3` is on PATH.
+fn fixture() -> Option<Fixture> {
+    let python = python3()?;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let runtime = root.join("local-models-runtime");
+    let bin = runtime.join("cpu");
+    std::fs::create_dir_all(&bin).unwrap();
+    let exe = bin.join("llama-server");
+    std::fs::write(
+        &exe,
+        format!(
+            "#!/bin/sh\nexec '{}' '{}' \"$@\"\n",
+            python.display(),
+            fake_server_script().display()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let port = free_port();
+    let paths = NativePaths {
+        launch: root.join("local-models").join("launch.json"),
+        runtime_root: runtime,
+        pid_file: root.join("state").join("local-models.pid"),
+    };
+    let f = Fixture {
+        host: FakeHost {
+            row: Some(row(EndpointBackend::Native, EndpointMode::VcoManaged, port)),
+            paused: false,
+            auto_restart: true,
+            paths,
+            log: root.join("logs").join(LOG_BASENAME),
+            emits: Vec::new(),
+        },
+        _dir: dir,
+        root,
+        port,
+        exe,
+    };
+    write_launch(&f, &f.exe.to_string_lossy());
+    Some(f)
+}
+
+fn write_launch(f: &Fixture, exe: &str) {
+    let body = serde_json::json!({
+        "exe": exe,
+        "argv": ["--host", "127.0.0.1", "--port", f.port.to_string()],
+        "env": {"FAKE_LLAMA_ENV_PROBE": f.root.join("env-probe").to_string_lossy()},
+        "cwd": "",
+        "port": f.port,
+    });
+    write_raw_launch(f, &body.to_string());
+}
+
+fn write_raw_launch(f: &Fixture, body: &str) {
+    let p = &f.host.paths.launch;
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, body).unwrap();
+}
+
+fn wait_until(secs: u64, mut f: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < deadline {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    f()
+}
+
+fn healthy(port: u16) -> bool {
+    cs::health_status(port, Duration::from_millis(500)).healthy()
+}
+
+fn refused(port: u16) -> bool {
+    cs::health_status(port, Duration::from_millis(500)) == HealthReading::Refused
+}
+
+/// Tell the fake server to exit, and wait until the supervisor sees it dead.
+fn crash(sup: &Sup, port: u16) {
+    if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) {
+        let _ = s.write_all(b"GET /test/exit HTTP/1.0\r\n\r\n");
+        let mut sink = Vec::new();
+        let _ = s.read_to_end(&mut sink);
+    }
+    assert!(
+        wait_until(10, || sup.held_pid().is_none()),
+        "the fake server exited"
+    );
+}
+
+/// The supervisor under test; dropping it stops what it holds, so a failing
+/// assertion never leaves a fake server running.
+struct Sup(NativeSupervisor);
+
+impl std::ops::Deref for Sup {
+    type Target = NativeSupervisor;
+    fn deref(&self) -> &NativeSupervisor {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Sup {
+    fn deref_mut(&mut self) -> &mut NativeSupervisor {
+        &mut self.0
+    }
+}
+
+impl Drop for Sup {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+fn sup() -> Sup {
+    Sup(NativeSupervisor::with_backoff(Duration::from_millis(200)))
+}
+
+/// A process the TEST spawned; ended when dropped (also on a panic).
+struct Owned(Child);
+
+impl Owned {
+    fn id(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A process the TEST owns, serving on `port` (the "foreign" server).
+fn foreign_server(f: &Fixture) -> Owned {
+    let child = Owned(
+        Command::new(&f.exe)
+            .args(["--port", &f.port.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn foreign fake server"),
+    );
+    assert!(wait_until(10, || healthy(f.port)), "foreign server up");
+    child
+}
+
+fn end(child: Owned) {
+    drop(child);
+}
+
+#[cfg(unix)]
+#[test]
+fn it_starts_once_and_serves() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    let pid = match s.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!("expected a start, got {other:?}"),
+    };
+    assert!(
+        wait_until(10, || healthy(f.port)),
+        "the server answers /health"
+    );
+    assert_eq!(
+        s.tick(&mut f.host),
+        Tick::Alive(pid),
+        "a live child is not started twice"
+    );
+    assert_eq!(s.tick(&mut f.host), Tick::Alive(pid));
+    // The descriptor's env override reached the child (it wrote its pid there).
+    let probe = std::fs::read_to_string(f.root.join("env-probe")).expect("env override applied");
+    assert_eq!(
+        probe.trim(),
+        pid.to_string(),
+        "the wrapper exec'd: the held pid serves"
+    );
+    // The pid file names the held child with its start token.
+    let rec: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&f.host.paths.pid_file).unwrap()).unwrap();
+    assert_eq!(rec["pid"].as_u64(), Some(pid as u64));
+    assert_eq!(
+        rec["start_token"].as_str(),
+        process_start_token(pid).as_deref()
+    );
+    assert!(f.host.log.exists(), "output goes to the log file");
+    assert_eq!(s.close(), Some(pid));
+    assert!(wait_until(10, || refused(f.port)));
+    assert!(
+        !f.host.paths.pid_file.exists(),
+        "the pid file is removed with the child"
+    );
+    assert_eq!(
+        s.tick(&mut f.host),
+        Tick::Closed,
+        "nothing starts after shutdown"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn it_respawns_once_then_writes_the_deferral_and_stops_respawning() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    let first = match s.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!("expected a start, got {other:?}"),
+    };
+    assert!(wait_until(10, || healthy(f.port)));
+    crash(&s, f.port);
+    std::thread::sleep(Duration::from_millis(300));
+    let second = match s.tick(&mut f.host) {
+        Tick::Respawned(pid) => pid,
+        other => panic!("expected the one respawn, got {other:?}"),
+    };
+    assert_ne!(second, first);
+    assert!(
+        wait_until(10, || healthy(f.port)),
+        "the respawned server answers"
+    );
+    assert!(
+        f.host.emits.is_empty(),
+        "no deferral while the budget lasts"
+    );
+    crash(&s, f.port);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.tick(&mut f.host), Tick::GaveUp);
+    assert_eq!(f.host.emits.len(), 1, "the deferral is written once");
+    assert!(
+        f.host.emits[0].contains(&f.host.log.display().to_string()),
+        "the deferral names the server's log"
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.tick(&mut f.host), Tick::GaveUp);
+    assert_eq!(s.tick(&mut f.host), Tick::GaveUp);
+    assert_eq!(f.host.emits.len(), 1, "and not again");
+    assert!(
+        refused(f.port),
+        "nothing was started after the second death"
+    );
+    assert!(s.held_pid().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn paused_means_no_respawn() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    assert!(matches!(s.tick(&mut f.host), Tick::Started(_)));
+    assert!(wait_until(10, || healthy(f.port)));
+    crash(&s, f.port);
+    f.host.paused = true;
+    std::thread::sleep(Duration::from_millis(300));
+    for _ in 0..3 {
+        assert_eq!(s.tick(&mut f.host), Tick::Paused);
+    }
+    assert!(refused(f.port), "a paused server is not restarted");
+    assert!(s.held_pid().is_none());
+    assert!(f.host.emits.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn pausing_a_running_server_stops_the_held_child() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    let pid = match s.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!("expected a start, got {other:?}"),
+    };
+    assert!(wait_until(10, || healthy(f.port)));
+    f.host.paused = true;
+    assert_eq!(s.tick(&mut f.host), Tick::Paused);
+    assert!(wait_until(10, || refused(f.port)));
+    assert!(!pid_is_alive(pid) || s.held_pid().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_ends_only_the_held_child() {
+    let Some(mut f) = fixture() else { return };
+    // A process the test owns, alive beside the supervised one.
+    let bystander = Owned(
+        Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep"),
+    );
+    let bystander_pid = bystander.id();
+    let mut s = sup();
+    let pid = match s.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!("expected a start, got {other:?}"),
+    };
+    assert!(wait_until(10, || healthy(f.port)));
+    assert_eq!(s.stop_held(), Some(pid));
+    assert!(
+        wait_until(10, || refused(f.port)),
+        "the held server is gone"
+    );
+    assert!(
+        pid_is_alive(bystander_pid),
+        "a process this hub did not start is left alone"
+    );
+    assert!(!f.host.paths.pid_file.exists());
+    assert_eq!(s.stop_held(), None, "nothing held, nothing stopped");
+    end(bystander);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_foreign_server_on_the_port_is_neither_adopted_nor_stopped() {
+    let Some(mut f) = fixture() else { return };
+    let foreign = foreign_server(&f);
+    let foreign_pid = foreign.id();
+    let mut s = sup();
+    assert_eq!(s.tick(&mut f.host), Tick::PortTaken(f.port));
+    assert_eq!(s.tick(&mut f.host), Tick::PortTaken(f.port));
+    assert!(s.held_pid().is_none(), "nothing adopted");
+    assert_eq!(s.stop_held(), None, "stop has nothing to stop");
+    assert_eq!(s.close(), None);
+    assert!(
+        pid_is_alive(foreign_pid),
+        "the foreign server keeps running"
+    );
+    assert!(healthy(f.port));
+    assert!(!f.host.paths.pid_file.exists(), "no pid file claims it");
+    end(foreign);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_launch_descriptor_starts_nothing() {
+    let Some(mut f) = fixture() else { return };
+    std::fs::remove_file(&f.host.paths.launch).unwrap();
+    let mut s = sup();
+    match s.tick(&mut f.host) {
+        Tick::Refused(why) => assert!(why.contains("no launch descriptor"), "{why}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(s.held_pid().is_none());
+    assert!(refused(f.port));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_malformed_launch_descriptor_starts_nothing() {
+    let Some(mut f) = fixture() else { return };
+    let exe = f.exe.to_string_lossy().to_string();
+    let bodies = [
+        "{not json".to_string(),
+        serde_json::json!({"exe": exe, "argv": [], "env": {}, "cwd": ""}).to_string(),
+        serde_json::json!({"exe": exe, "argv": "--port 1", "env": {}, "cwd": "", "port": f.port})
+            .to_string(),
+        serde_json::json!({"exe": exe, "argv": [], "env": {}, "cwd": "", "port": 0}).to_string(),
+        serde_json::json!({"exe": "llama-server", "argv": [], "env": {}, "cwd": "", "port": f.port})
+            .to_string(),
+        serde_json::json!({"exe": exe, "argv": [], "env": {"A=B": "x"}, "cwd": "", "port": f.port})
+            .to_string(),
+    ];
+    for body in bodies {
+        write_raw_launch(&f, &body);
+        let mut s = sup();
+        assert!(
+            matches!(s.tick(&mut f.host), Tick::Refused(_)),
+            "refused: {body}"
+        );
+        assert!(s.held_pid().is_none());
+    }
+    assert!(refused(f.port));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_exe_outside_the_runtime_root_starts_nothing() {
+    let Some(mut f) = fixture() else { return };
+    // A real, runnable file — just not one VCO placed.
+    let outside = f.root.join("elsewhere").join("llama-server");
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::fs::copy(&f.exe, &outside).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    write_launch(&f, &outside.to_string_lossy());
+    let mut s = sup();
+    match s.tick(&mut f.host) {
+        Tick::Refused(why) => assert!(why.contains("outside the VCO runtime root"), "{why}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    // A link INSIDE the root that resolves outside it is outside too.
+    let link = f.host.paths.runtime_root.join("cpu").join("linked-server");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    write_launch(&f, &link.to_string_lossy());
+    assert!(matches!(s.tick(&mut f.host), Tick::Refused(_)));
+    // A runtime-root path that climbs out with `..` too.
+    let climb = f
+        .host
+        .paths
+        .runtime_root
+        .join("..")
+        .join("elsewhere")
+        .join("llama-server");
+    write_launch(&f, &climb.to_string_lossy());
+    assert!(matches!(s.tick(&mut f.host), Tick::Refused(_)));
+    assert!(s.held_pid().is_none());
+    assert!(refused(f.port));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_container_row_keeps_the_loop_inactive() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    for r in [
+        None,
+        Some(row(
+            EndpointBackend::Container,
+            EndpointMode::VcoManaged,
+            f.port,
+        )),
+        Some(row(
+            EndpointBackend::Native,
+            EndpointMode::AdoptedExternal,
+            f.port,
+        )),
+        Some({
+            let mut r = row(EndpointBackend::Native, EndpointMode::VcoManaged, f.port);
+            r.enabled = false;
+            r
+        }),
+    ] {
+        f.host.row = r;
+        assert_eq!(s.tick(&mut f.host), Tick::Inactive);
+    }
+    assert!(s.held_pid().is_none());
+    assert!(refused(f.port), "nothing was spawned");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_row_that_stops_being_native_stops_the_held_child() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    let pid = match s.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!("expected a start, got {other:?}"),
+    };
+    assert!(wait_until(10, || healthy(f.port)));
+    f.host.row = Some(row(
+        EndpointBackend::Container,
+        EndpointMode::VcoManaged,
+        f.port,
+    ));
+    assert_eq!(s.tick(&mut f.host), Tick::Stopped(Some(pid)));
+    assert!(wait_until(10, || refused(f.port)));
+    assert_eq!(s.tick(&mut f.host), Tick::Inactive);
+}
+
+#[cfg(unix)]
+#[test]
+fn auto_restart_off_means_no_respawn() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    assert!(matches!(s.tick(&mut f.host), Tick::Started(_)));
+    assert!(wait_until(10, || healthy(f.port)));
+    crash(&s, f.port);
+    f.host.auto_restart = false;
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.tick(&mut f.host), Tick::NotRestarting);
+    assert!(refused(f.port));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_spawn_that_fails_is_bounded_like_a_death() {
+    let Some(mut f) = fixture() else { return };
+    // Present, inside the root, but not executable: the spawn itself fails.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&f.exe, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let mut s = sup();
+    assert!(matches!(s.tick(&mut f.host), Tick::StartFailed(_)));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        s.tick(&mut f.host),
+        Tick::GaveUp,
+        "one retry, which fails too"
+    );
+    assert_eq!(f.host.emits.len(), 1);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.tick(&mut f.host), Tick::GaveUp);
+    assert_eq!(f.host.emits.len(), 1);
+}
+
+#[test]
+fn the_paths_reply_is_parsed_strictly() {
+    let ok = parse_paths_reply(
+        r#"{"ok": true, "launch": "/v/local-models/launch.json",
+            "runtime_root": "/v/local-models-runtime", "pid_file": "/v/state/local-models.pid"}"#,
+    )
+    .unwrap();
+    assert_eq!(ok.launch, PathBuf::from("/v/local-models/launch.json"));
+    assert_eq!(ok.runtime_root, PathBuf::from("/v/local-models-runtime"));
+    assert_eq!(ok.pid_file, PathBuf::from("/v/state/local-models.pid"));
+    assert!(parse_paths_reply("not json").is_err());
+    assert!(parse_paths_reply(r#"{"ok": false}"#).is_err());
+    assert!(parse_paths_reply(r#"{"ok": true, "launch": "/x"}"#).is_err());
+}
+
+/// The reply shape comes from the Python home itself, not a re-typed copy.
+#[test]
+fn the_python_paths_command_answers_the_shape_parsed_here() {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let Some(python) =
+        vct_launcher_core::python_resolve::resolve_python_for_vco_lib().or_else(python3)
+    else {
+        return;
+    };
+    let state = tempfile::tempdir().unwrap();
+    let out = Command::new(python)
+        .args(["-m", "vco_lib.local_model_server.launch", "paths", "--json"])
+        .current_dir(&repo)
+        // Child-only env: the test process's own environment is untouched.
+        .env("VCT_STATE_DIR", state.path())
+        .output()
+        .expect("run python");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let p = parse_paths_reply(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    assert_eq!(p.runtime_root, state.path().join("local-models-runtime"));
+    assert_eq!(
+        p.pid_file,
+        state.path().join("state").join("local-models.pid")
+    );
+    assert_eq!(
+        p.launch,
+        state.path().join("local-models").join("launch.json")
+    );
+}
+
+#[test]
+fn only_a_managed_native_row_is_supervised() {
+    assert!(is_native_managed(Some(&row(
+        EndpointBackend::Native,
+        EndpointMode::VcoManaged,
+        1
+    ))));
+    assert!(!is_native_managed(Some(&row(
+        EndpointBackend::Container,
+        EndpointMode::VcoManaged,
+        1
+    ))));
+    assert!(!is_native_managed(Some(&row(
+        EndpointBackend::Native,
+        EndpointMode::AdoptedContainer,
+        1
+    ))));
+    assert!(!is_native_managed(None));
+}

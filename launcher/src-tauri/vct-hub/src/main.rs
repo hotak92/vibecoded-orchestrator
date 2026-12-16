@@ -154,6 +154,11 @@ async fn run_foreground() {
     wait_for_shutdown_signal().await;
 
     tracing::info!("[vct-hub] shutting down");
+    // v0.2.111 PN-5: stop the native local model server this hub holds
+    // BEFORE the lockfile goes — uninstall's quiesce (`vct-hub --stop`) relies
+    // on it, and a server left behind would hold the runtime root open. Off
+    // the runtime: it waits (bounded) for the child to exit.
+    let _ = tokio::task::spawn_blocking(vct_hub::local_models_native::shutdown).await;
     // v0.3.0 (WP-K): best-effort graceful close of the persistent keychain
     // Secret-Service connection (Linux). One clean client disconnect at a
     // controlled moment instead of an abrupt teardown mid-op — a mitigation of

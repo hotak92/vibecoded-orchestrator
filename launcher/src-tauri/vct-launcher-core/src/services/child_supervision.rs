@@ -1,0 +1,620 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 VibeCoded Tools
+//! The supervised-child core: pid file, `/health`, ONE respawn (v0.2.111 PN-5).
+//!
+//! Lifted out of the launcher's `commands/model_gateway.rs`, where it was
+//! written for the model gateway the GUI starts, so the hub's native local
+//! model server supervisor (`vct-hub/src/local_models_native.rs`) uses the
+//! SAME rules instead of a second copy — the hub crate cannot import the
+//! launcher crate, so the shared home is this core crate. Both callers keep
+//! their own spawn recipe and their own log lines; what lives here is the
+//! decision logic they must not disagree on:
+//!
+//! * a held child is reaped when it exits and its death time recorded
+//!   ([`poll`]);
+//! * a dead child is restarted ONCE, and only after [`RESPAWN_BACKOFF`]
+//!   measured across polls, never slept through ([`supervise_with`]);
+//! * a restart or stop acts only on the child this process HOLDS — never on
+//!   a pid read from a file ([`restart_held_child_with`], [`take`]);
+//! * a pid file is classified honestly, including the stale case
+//!   ([`probe_pid_file`]);
+//! * a loopback `/health` read distinguishes "nothing listening" from "could
+//!   not tell" ([`health_status`]).
+//!
+//! The functions take the slot (`Mutex<Option<Supervised>>`) rather than a
+//! wrapper type so each caller keeps its own registry type (the launcher's
+//! `GatewaySupervisor` is Tauri state) while sharing every rule.
+
+use std::path::Path;
+use std::process::Child;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use crate::process::pid_is_alive;
+
+/// How long a supervised child that died must stay dead before it is
+/// restarted. Not a sleep: the wait is measured across status polls, so no
+/// caller thread blocks on it. It exists so a child that dies during startup
+/// (a port taken in the same instant, a state dir on a mount that is still
+/// appearing) is retried once the cause has had a moment to clear.
+pub const RESPAWN_BACKOFF: Duration = Duration::from_secs(2);
+
+/// Respawns allowed per supervising process session. ONE, deliberately: a
+/// single restart covers the transient death, and anything that dies twice is
+/// a real fault the user must see rather than a loop this process hides.
+pub const MAX_RESPAWNS: u8 = 1;
+
+/// A child THIS process started, and what is needed to bring it back.
+pub struct Supervised {
+    /// `None` once the child has exited and been reaped.
+    pub child: Option<Child>,
+    /// The port it was started on. A respawn MUST land on the same one: every
+    /// client that already resolved the port names it, so a restart somewhere
+    /// else is a server nobody can find.
+    pub port: u16,
+    /// When the child was found dead — the clock for [`RESPAWN_BACKOFF`].
+    pub dead_since: Option<Instant>,
+    pub respawns: u8,
+}
+
+impl Supervised {
+    /// A freshly started child on `port`, with the whole respawn budget.
+    pub fn new(child: Child, port: u16) -> Self {
+        Supervised {
+            child: Some(child),
+            port,
+            dead_since: None,
+            respawns: 0,
+        }
+    }
+
+    /// A start on `port` that failed before any child existed: recorded as a
+    /// death NOW, so the one respawn (after the backoff) is all that follows
+    /// — a spawn that keeps failing is bounded like a child that keeps dying.
+    pub fn failed_start(port: u16) -> Self {
+        Supervised {
+            child: None,
+            port,
+            dead_since: Some(Instant::now()),
+            respawns: 0,
+        }
+    }
+}
+
+/// Reap an exited child so a long-lived supervisor does not accumulate a
+/// zombie, and report whether a live supervised child remains.
+pub fn poll(slot: &Mutex<Option<Supervised>>) -> Option<u32> {
+    let mut guard = slot.lock().ok()?;
+    let entry = guard.as_mut()?;
+    let child = entry.child.as_mut()?;
+    match child.try_wait() {
+        Ok(Some(_)) => {
+            entry.child = None;
+            entry.dead_since = Some(Instant::now());
+            None
+        }
+        Ok(None) => Some(child.id()),
+        Err(_) => Some(child.id()),
+    }
+}
+
+/// What one [`supervise_with`] call found or did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Supervision {
+    /// Nothing is held (never started, or stopped).
+    Empty,
+    /// A live child is held.
+    Alive(u32),
+    /// The child is dead and the backoff has not elapsed yet (or its death
+    /// has not been observed by [`poll`] yet).
+    NotDue,
+    /// The child is dead and its respawn budget is spent.
+    BudgetSpent,
+    /// The child was dead; it has been started again.
+    Respawned { pid: u32, port: u16 },
+    /// The child was dead and the restart failed. The budget is now spent.
+    RespawnFailed { port: u16, error: String },
+}
+
+impl Supervision {
+    /// The live pid after this call, if any.
+    pub fn pid(&self) -> Option<u32> {
+        match self {
+            Supervision::Alive(pid) | Supervision::Respawned { pid, .. } => Some(*pid),
+            _ => None,
+        }
+    }
+}
+
+/// [`poll`], plus ONE restart (through `spawn`, on the same port) of a held
+/// child that died at least [`RESPAWN_BACKOFF`] ago.
+pub fn supervise_with<F>(slot: &Mutex<Option<Supervised>>, spawn: F) -> Supervision
+where
+    F: FnOnce(u16) -> Result<Child, String>,
+{
+    supervise_with_backoff(slot, RESPAWN_BACKOFF, spawn)
+}
+
+/// [`supervise_with`] with the backoff passed in — for tests that cannot
+/// spend the production backoff on every case.
+pub fn supervise_with_backoff<F>(
+    slot: &Mutex<Option<Supervised>>,
+    backoff: Duration,
+    spawn: F,
+) -> Supervision
+where
+    F: FnOnce(u16) -> Result<Child, String>,
+{
+    if let Some(pid) = poll(slot) {
+        return Supervision::Alive(pid);
+    }
+    let Ok(mut guard) = slot.lock() else {
+        return Supervision::Empty;
+    };
+    let Some(entry) = guard.as_mut() else {
+        return Supervision::Empty;
+    };
+    if entry.child.is_some() {
+        // `poll` could not decide (a lock race); the next call will.
+        return Supervision::NotDue;
+    }
+    if entry.respawns >= MAX_RESPAWNS {
+        return Supervision::BudgetSpent;
+    }
+    match entry.dead_since {
+        Some(at) if at.elapsed() >= backoff => {}
+        // Either it has not been dead long enough, or we never saw it die
+        // (an entry with no clock is one `poll` has not reaped yet).
+        _ => return Supervision::NotDue,
+    }
+    let port = entry.port;
+    match spawn(port) {
+        Ok(child) => {
+            let pid = child.id();
+            entry.child = Some(child);
+            entry.dead_since = None;
+            entry.respawns += 1;
+            Supervision::Respawned { pid, port }
+        }
+        Err(error) => {
+            entry.respawns = MAX_RESPAWNS;
+            Supervision::RespawnFailed { port, error }
+        }
+    }
+}
+
+/// Restart the child this process HOLDS, on the same port. `Ok(None)` when no
+/// live child is held, or when the held child is not `expected_pid` (the child
+/// a caller's decision was made about may have been replaced meanwhile, and the
+/// replacement is left alone). The comparison happens under the SAME lock the
+/// stop happens under, so nothing can swap the child between the two.
+pub fn restart_held_child_with<F>(
+    slot: &Mutex<Option<Supervised>>,
+    expected_pid: u32,
+    spawn: F,
+) -> Result<Option<(u32, u16)>, String>
+where
+    F: FnOnce(u16) -> Result<Child, String>,
+{
+    if poll(slot).is_none() {
+        return Ok(None);
+    }
+    let mut guard = slot
+        .lock()
+        .map_err(|_| "the child supervisor lock is poisoned".to_string())?;
+    let Some(entry) = guard.as_mut() else {
+        return Ok(None);
+    };
+    if entry.child.as_ref().map(|c| c.id()) != Some(expected_pid) {
+        return Ok(None);
+    }
+    let Some(mut child) = entry.child.take() else {
+        return Ok(None);
+    };
+    // An already-exited child makes `kill` fail harmlessly; `wait` reaps.
+    let _ = child.kill();
+    let _ = child.wait();
+    let port = entry.port;
+    match spawn(port) {
+        Ok(new_child) => {
+            let pid = new_child.id();
+            entry.child = Some(new_child);
+            entry.dead_since = None;
+            Ok(Some((pid, port)))
+        }
+        Err(e) => {
+            // Stopped but not restarted. Record the death so the single
+            // respawn gets its chance, rather than the entry claiming a child
+            // that no longer exists.
+            entry.dead_since = Some(Instant::now());
+            Err(e)
+        }
+    }
+}
+
+/// EMPTY the slot and report the live pid it was holding (`None` when the
+/// child had already died). A stop is also a cancellation of any pending
+/// respawn: `poll` alone reaps a dead child but leaves the ENTRY, and the next
+/// supervise call would bring back what was just stopped.
+pub fn take(slot: &Mutex<Option<Supervised>>) -> (Option<Supervised>, Option<u32>) {
+    let taken = slot.lock().ok().and_then(|mut g| g.take());
+    let pid = taken
+        .as_ref()
+        .and_then(|entry| entry.child.as_ref().map(|child| child.id()));
+    (taken, pid)
+}
+
+// ─── Pid file ─────────────────────────────────────────────────────────────
+
+/// What a pid file says, plus the one state neither "running" nor "stopped"
+/// describes honestly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessState {
+    Running,
+    /// Pid file present, the process it names is gone: it crashed or was
+    /// killed without removing its own file.
+    StalePidFile,
+    NotRunning,
+}
+
+impl ProcessState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProcessState::Running => "running",
+            ProcessState::StalePidFile => "stale_pid_file",
+            ProcessState::NotRunning => "not_running",
+        }
+    }
+}
+
+/// The pid on the FIRST line of a pid file: a bare number, or a JSON object's
+/// `pid` field (the hub's native-server record). `None` when neither parses.
+pub fn read_pid(raw: &str) -> Option<u32> {
+    let first = raw.lines().next()?.trim();
+    if let Ok(pid) = first.parse::<u32>() {
+        return Some(pid);
+    }
+    serde_json::from_str::<serde_json::Value>(raw.trim())
+        .ok()?
+        .get("pid")?
+        .as_u64()
+        .and_then(|p| u32::try_from(p).ok())
+}
+
+/// Read the pid file at `path` and classify. Never fails; an unreadable or
+/// unparseable file is `NotRunning` (its writer overwrites it on its next
+/// start).
+pub fn probe_pid_file(path: &Path) -> (ProcessState, Option<u32>) {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return (ProcessState::NotRunning, None);
+    };
+    let Some(pid) = read_pid(&raw) else {
+        return (ProcessState::NotRunning, None);
+    };
+    if pid_is_alive(pid) {
+        (ProcessState::Running, Some(pid))
+    } else {
+        (ProcessState::StalePidFile, Some(pid))
+    }
+}
+
+// ─── /health ──────────────────────────────────────────────────────────────
+
+/// One loopback `GET /health`, read synchronously.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealthReading {
+    /// The connection was REFUSED: authoritatively nothing listening.
+    Refused,
+    /// Something answered with this HTTP status.
+    Status(u16),
+    /// Timeout, or an answer that was not HTTP. "Could not tell" — never
+    /// collapsed into "down".
+    Unreadable,
+}
+
+impl HealthReading {
+    /// A 2xx answer.
+    pub fn healthy(self) -> bool {
+        matches!(self, HealthReading::Status(s) if (200..300).contains(&s))
+    }
+}
+
+/// `GET http://127.0.0.1:<port>/health`, bounded by `timeout` per step. A
+/// blocking read with no HTTP client behind it, so a caller on a plain thread
+/// (or inside `spawn_blocking`) needs no runtime. Only the status line is read.
+pub fn health_status(port: u16, timeout: Duration) -> HealthReading {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = match TcpStream::connect_timeout(&addr, timeout) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            return HealthReading::Refused
+        }
+        Err(_) => return HealthReading::Unreadable,
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let request =
+        format!("GET /health HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(request.as_bytes()).is_err() {
+        return HealthReading::Unreadable;
+    }
+    let mut head = Vec::with_capacity(64);
+    let mut buf = [0u8; 64];
+    while !head.contains(&b'\n') && head.len() < 1024 {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => head.extend_from_slice(&buf[..n]),
+            Err(_) => return HealthReading::Unreadable,
+        }
+    }
+    parse_status_line(&head).map_or(HealthReading::Unreadable, HealthReading::Status)
+}
+
+/// The status code of an `HTTP/1.x NNN …` status line.
+fn parse_status_line(head: &[u8]) -> Option<u16> {
+    let text = String::from_utf8_lossy(head);
+    let line = text.lines().next()?;
+    let mut parts = line.split_whitespace();
+    if !parts.next()?.starts_with("HTTP/") {
+        return None;
+    }
+    parts.next()?.parse::<u16>().ok()
+}
+
+/// Is anything accepting connections on `127.0.0.1:<port>`? A refused connect
+/// is `false`; anything else (accepted, or a timeout that cannot rule a
+/// listener out) is `true` — the conservative answer for "may I start a server
+/// on this port".
+pub fn port_occupied(port: u16, timeout: Duration) -> bool {
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    match TcpStream::connect_timeout(&addr, timeout) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::ConnectionRefused,
+    }
+}
+
+// ─── Detached spawn and tree stop ─────────────────────────────────────────
+
+/// Detach `cmd` from the supervisor's console the way a supervised child must
+/// be: no console window on Windows (`CREATE_NO_WINDOW`, the `.silent()`
+/// marker), its own process group on POSIX (a terminal signal to the
+/// supervisor's group does not reach it, and [`stop_child_tree`] can signal
+/// the child together with anything it started).
+pub fn detach(cmd: std::process::Command) -> std::process::Command {
+    use crate::process::CommandExt as _;
+    #[allow(unused_mut)]
+    let mut cmd = cmd.silent();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
+    cmd
+}
+
+/// Stop a HELD child together with the processes it started, and reap it.
+///
+/// POSIX: the child leads its own process group ([`detach`]); SIGTERM goes to
+/// the group, then SIGKILL to the group after `grace`. The group is signalled
+/// ONLY while the leader is still unreaped — an unreaped child's pid (and so
+/// its group id) cannot be handed to another process — so a recycled id is
+/// never signalled. Windows: `taskkill /T /F` on the held pid (the handle we
+/// hold keeps the pid from being reused), then the handle's own kill.
+/// Returns whether the child is gone and reaped.
+pub fn stop_child_tree(child: &mut Child, grace: Duration) -> bool {
+    if let Ok(Some(_)) = child.try_wait() {
+        return true;
+    }
+    let pid = child.id();
+    #[cfg(unix)]
+    {
+        if pid == 0 || pid > i32::MAX as u32 || pid == std::process::id() {
+            return false;
+        }
+        // SAFETY: kill(2) with a negative pid signals the process group whose
+        // id is `pid`; the group is this held, unreaped child's own.
+        unsafe {
+            libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
+        }
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => return true,
+                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                Err(_) => break,
+            }
+        }
+        if let Ok(None) = child.try_wait() {
+            // SAFETY: as above — still unreaped, so the group id is ours.
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use crate::process::CommandExt as _;
+        let _ = grace;
+        let _ = std::process::Command::new("taskkill")
+            .silent()
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    child.wait().is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn slot() -> Mutex<Option<Supervised>> {
+        Mutex::new(None)
+    }
+
+    #[test]
+    fn an_empty_slot_never_spawns() {
+        let s = slot();
+        let out = supervise_with(&s, |_| panic!("must not spawn"));
+        assert_eq!(out, Supervision::Empty);
+    }
+
+    #[test]
+    fn a_failed_start_is_one_death_with_the_whole_budget_left() {
+        let s = slot();
+        *s.lock().unwrap() = Some(Supervised::failed_start(4242));
+        let entry = s.lock().unwrap();
+        let e = entry.as_ref().unwrap();
+        assert!(e.child.is_none());
+        assert!(e.dead_since.is_some());
+        assert_eq!(e.respawns, 0);
+    }
+
+    #[test]
+    fn a_spawn_failure_spends_the_budget() {
+        let s = slot();
+        *s.lock().unwrap() = Some(Supervised {
+            child: None,
+            port: 1,
+            dead_since: Some(Instant::now() - Duration::from_secs(60)),
+            respawns: 0,
+        });
+        let out = supervise_with(&s, |_| Err("nope".to_string()));
+        assert_eq!(
+            out,
+            Supervision::RespawnFailed {
+                port: 1,
+                error: "nope".to_string()
+            }
+        );
+        assert_eq!(
+            supervise_with(&s, |_| panic!("must not spawn")),
+            Supervision::BudgetSpent
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dead_child_is_respawned_once_after_the_backoff() {
+        let s = slot();
+        let first = Command::new("true").spawn().expect("spawn true");
+        *s.lock().unwrap() = Some(Supervised::new(first, 7));
+        // Let it exit, then observe the death.
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(poll(&s), None);
+        let out = supervise_with_backoff(&s, Duration::ZERO, |port| {
+            assert_eq!(port, 7, "respawned on the SAME port");
+            Command::new("true").spawn().map_err(|e| e.to_string())
+        });
+        assert!(matches!(out, Supervision::Respawned { port: 7, .. }));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(poll(&s), None);
+        assert_eq!(
+            supervise_with_backoff(&s, Duration::ZERO, |_| panic!("second respawn")),
+            Supervision::BudgetSpent
+        );
+    }
+
+    #[test]
+    fn pid_files_read_bare_and_json_shapes() {
+        assert_eq!(read_pid("1234\n"), Some(1234));
+        assert_eq!(
+            read_pid("{\"pid\": 77, \"start_token\": \"proc:1\"}"),
+            Some(77)
+        );
+        assert_eq!(read_pid("garbage"), None);
+        assert_eq!(read_pid(""), None);
+    }
+
+    #[test]
+    fn a_missing_pid_file_is_not_running() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            probe_pid_file(&dir.path().join("x.pid")),
+            (ProcessState::NotRunning, None)
+        );
+    }
+
+    #[test]
+    fn the_status_line_parser_reads_the_code_only() {
+        assert_eq!(parse_status_line(b"HTTP/1.1 503 Loading\r\n"), Some(503));
+        assert_eq!(parse_status_line(b"HTTP/1.0 200 OK\r\n"), Some(200));
+        assert_eq!(parse_status_line(b"SSH-2.0-OpenSSH\r\n"), None);
+    }
+
+    #[test]
+    fn a_closed_port_reads_as_refused_and_free() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        assert_eq!(
+            health_status(port, Duration::from_millis(500)),
+            HealthReading::Refused
+        );
+        assert!(!port_occupied(port, Duration::from_millis(500)));
+    }
+
+    #[test]
+    fn a_listener_answering_http_is_read() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 256];
+            let _ = s.read(&mut buf);
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .unwrap();
+        });
+        assert_eq!(
+            health_status(port, Duration::from_secs(2)),
+            HealthReading::Status(200)
+        );
+        server.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_a_tree_ends_the_child_and_what_it_started() {
+        // `sh` starts a grandchild `sleep`, then waits on it. The tree stop
+        // must end both — the grandchild is in the child's process group.
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("grandchild.pid");
+        let script = format!("sleep 30 & echo $! > '{}'; wait", marker.display());
+        let mut child = detach({
+            let mut c = Command::new("sh");
+            c.arg("-c").arg(script);
+            c
+        })
+        .spawn()
+        .expect("spawn sh");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !marker.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let grandchild: u32 = std::fs::read_to_string(&marker)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(pid_is_alive(grandchild));
+        assert!(stop_child_tree(&mut child, Duration::from_secs(2)));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pid_is_alive(grandchild) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            !pid_is_alive(grandchild),
+            "the grandchild in the held child's group was stopped too"
+        );
+    }
+}

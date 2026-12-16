@@ -457,6 +457,14 @@ pub async fn start_hub_server() -> Result<u16, String> {
     // point rather than a second copy of the start logic.
     gateway_watchdog::spawn_gateway_watchdog(launcher_state.clone());
 
+    // v0.2.111 PN-5: the NATIVE local model server (a `local_models` row with
+    // `backend = 'native'`, Windows / macOS) is a process this hub holds, not
+    // a container — so neither loop above touches it. Mirrors the gateway
+    // child's rules (`child_supervision`): start from `launch.json`, ONE
+    // respawn, then the `local_models_native_unsupervised` deferral; stop
+    // only the child this hub holds. Inactive for a container row.
+    super::local_models_native::spawn_local_models_native(launcher_state.clone());
+
     // v0.2.106 (owner ruling 2026-11-11): the hub is the ONE owner of how
     // long Ollama keeps a model loaded. VCO's callers send a long, bounded
     // keep_alive (the fail-safe when the hub is down); this task unloads a
