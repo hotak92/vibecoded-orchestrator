@@ -27,7 +27,10 @@
 //!   output to `<logs>/local-models-native.log` (the previous run's kept as
 //!   `.1`; truncated when it passes [`LOG_CAP_BYTES`]) and record the pid file
 //!   `<vct_root>/state/local-models.pid`.
-//! * **Held and alive** — `GET /health` on its port, logged on change.
+//! * **Held and alive** — `GET /health` on its port, logged on change. The
+//!   first healthy answer in a hub session clears a [`DEFERRAL_ID`] row an
+//!   earlier session wrote (paired-resolution: this is the site its registry
+//!   row names) — once per session, never in a session that wrote it.
 //! * **Held and dead** — ONE respawn per hub session after the backoff
 //!   (`child_supervision`, the gateway's rules); after a second death the
 //!   deferral [`DEFERRAL_ID`] is written and nothing is restarted again.
@@ -352,6 +355,8 @@ pub trait NativeHost {
     fn log_path(&self) -> PathBuf;
     /// Write the [`DEFERRAL_ID`] row.
     fn emit_unsupervised(&mut self, detected: &str) -> Result<(), String>;
+    /// Clear the [`DEFERRAL_ID`] row (a no-op when it is absent).
+    fn resolve_unsupervised(&mut self) -> Result<(), String>;
 }
 
 /// What one tick found or did.
@@ -389,6 +394,10 @@ pub struct NativeSupervisor {
     backoff: Duration,
     deferral_emitted: bool,
     deferral_attempts: u8,
+    /// The [`DEFERRAL_ID`] row was cleared this session (positive evidence:
+    /// the held child answered `/health`).
+    resolved: bool,
+    resolve_attempts: u8,
     closed: bool,
     last_note: Option<String>,
     last_health: Option<HealthReading>,
@@ -411,6 +420,8 @@ impl NativeSupervisor {
             backoff,
             deferral_emitted: false,
             deferral_attempts: 0,
+            resolved: false,
+            resolve_attempts: 0,
             closed: false,
             last_note: None,
             last_health: None,
@@ -553,7 +564,7 @@ impl NativeSupervisor {
 
     fn supervise_entry(&mut self, host: &mut dyn NativeHost) -> Tick {
         if let Some(pid) = cs::poll(&self.slot) {
-            self.watch_alive(pid);
+            self.watch_alive(host, pid);
             return Tick::Alive(pid);
         }
         if let Some(h) = self.held.take() {
@@ -652,7 +663,26 @@ impl NativeSupervisor {
         }
     }
 
-    fn watch_alive(&mut self, pid: u32) {
+    /// The held child answered `/health`: clear the [`DEFERRAL_ID`] row an
+    /// earlier hub session wrote. Once per session (bounded retries when the
+    /// write fails) and never in the session that wrote the row.
+    fn clear_unsupervised(&mut self, host: &mut dyn NativeHost) {
+        if self.resolved || self.deferral_emitted || self.resolve_attempts >= MAX_DEFERRAL_ATTEMPTS
+        {
+            return;
+        }
+        self.resolve_attempts += 1;
+        match host.resolve_unsupervised() {
+            Ok(()) => self.resolved = true,
+            Err(e) => tracing::warn!(
+                "[vct-hub] native local model server: serving, but clearing `{}` failed: {}",
+                DEFERRAL_ID,
+                e
+            ),
+        }
+    }
+
+    fn watch_alive(&mut self, host: &mut dyn NativeHost, pid: u32) {
         let port = self
             .slot
             .lock()
@@ -660,6 +690,9 @@ impl NativeSupervisor {
             .and_then(|g| g.as_ref().map(|e| e.port));
         if let Some(port) = port {
             let reading = cs::health_status(port, PROBE_TIMEOUT);
+            if reading.healthy() {
+                self.clear_unsupervised(host);
+            }
             if self.last_health != Some(reading) {
                 match reading {
                     r if r.healthy() => tracing::info!(
@@ -843,6 +876,12 @@ impl NativeHost for HubHost {
                 severity: "warning",
             },
         )
+    }
+
+    fn resolve_unsupervised(&mut self) -> Result<(), String> {
+        let root = vct_launcher_core::orchestrator_manifest::orchestrator_install_root()
+            .ok_or("cannot locate the orchestrator clone for the deferral record")?;
+        deferral_bridge::resolve_deferral_conditions(&root, &root, &[DEFERRAL_ID])
     }
 }
 

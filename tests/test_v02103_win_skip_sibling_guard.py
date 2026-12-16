@@ -147,7 +147,10 @@ SAME_TEST_PS1 = "this test's [ps1] param"
 #: unprivileged symlinks are not creatable there.
 #: 206 -> 207 (v0.2.111 heavy-run): tests/test_heavy_run.py POSIX_ONLY (flock + exec slot
 #: inheritance); the Windows twin is vco_lib/heavy_run_win32.py, tested by its WINDOWS_ONLY marks.
-NON_CONVENTION_BASELINE = 207
+#: 207 -> 209 (v0.2.111 PN-3/PN-4 review fix 09d0b6e8): tests/test_v02111_gpu_verify.py -- the
+#: doctor test load's process-group stop, exercised through a #!/bin/sh fixture and POSIX process
+#: groups; no .ps1 sibling exists for that Python primitive.
+NON_CONVENTION_BASELINE = 209
 
 
 # -- which conditions skip on Windows --------------------------------------

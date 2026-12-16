@@ -322,7 +322,7 @@ def _plan_state_files(plan: Plan, vct_root: Path) -> None:
     _add_file(plan, logs / ENGINE_START_STDERR_LOG, "container-engine start stderr", vct_root)
     # v0.2.111 PN-3: the native local model server runtime (llama.cpp builds
     # VCO downloaded and verified); the directory name has ONE home
-    from vco_lib.local_model_server.native import RUNTIME_DIRNAME
+    from vco_lib.local_model_server.launch import RUNTIME_DIRNAME
 
     runtime = vct_root / RUNTIME_DIRNAME
     if runtime.is_symlink():

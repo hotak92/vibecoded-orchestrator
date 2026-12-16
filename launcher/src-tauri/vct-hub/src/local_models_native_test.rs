@@ -18,6 +18,7 @@ struct FakeHost {
     paths: NativePaths,
     log: PathBuf,
     emits: Vec<String>,
+    resolves: usize,
 }
 
 impl NativeHost for FakeHost {
@@ -38,6 +39,10 @@ impl NativeHost for FakeHost {
     }
     fn emit_unsupervised(&mut self, detected: &str) -> Result<(), String> {
         self.emits.push(detected.to_string());
+        Ok(())
+    }
+    fn resolve_unsupervised(&mut self) -> Result<(), String> {
+        self.resolves += 1;
         Ok(())
     }
 }
@@ -115,6 +120,7 @@ fn fixture() -> Option<Fixture> {
             paths,
             log: root.join("logs").join(LOG_BASENAME),
             emits: Vec::new(),
+            resolves: 0,
         },
         _dir: dir,
         root,
@@ -647,4 +653,52 @@ fn only_a_managed_native_row_is_supervised() {
         1
     ))));
     assert!(!is_native_managed(None));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_healthy_child_clears_the_unsupervised_row_once_per_session() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    let pid = match s.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!("expected a start, got {other:?}"),
+    };
+    assert_eq!(f.host.resolves, 0, "a start alone is no evidence");
+    assert!(wait_until(10, || healthy(f.port)));
+    assert_eq!(s.tick(&mut f.host), Tick::Alive(pid));
+    assert_eq!(
+        f.host.resolves, 1,
+        "the first healthy answer clears the row"
+    );
+    assert_eq!(s.tick(&mut f.host), Tick::Alive(pid));
+    assert_eq!(s.tick(&mut f.host), Tick::Alive(pid));
+    assert_eq!(f.host.resolves, 1, "once per hub session");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_child_that_does_not_answer_health_clears_nothing() {
+    let Some(mut f) = fixture() else { return };
+    // The child runs but listens elsewhere: /health on the descriptor's port
+    // is refused, so there is no positive evidence.
+    let elsewhere = free_port();
+    let body = serde_json::json!({
+        "exe": f.exe.to_string_lossy(),
+        "argv": ["--host", "127.0.0.1", "--port", elsewhere.to_string()],
+        "env": {},
+        "cwd": "",
+        "port": f.port,
+    });
+    write_raw_launch(&f, &body.to_string());
+    let mut s = sup();
+    let pid = match s.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!("expected a start, got {other:?}"),
+    };
+    assert!(wait_until(10, || healthy(elsewhere)), "the child is up");
+    for _ in 0..3 {
+        assert_eq!(s.tick(&mut f.host), Tick::Alive(pid));
+    }
+    assert_eq!(f.host.resolves, 0, "no /health answer, no clear");
 }

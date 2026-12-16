@@ -159,6 +159,17 @@ def test_native_rendering_changes_only_model_lines_and_preserves_spaces(tmp_path
 
 
 def test_native_launch_descriptor_equals_the_compose_command(tmp_path):
+    """The native argv IS the compose router command except three values:
+
+    * ``--models-preset``: the host path of the native preset (the container
+      reads its mounted copy);
+    * ``--host``: ``127.0.0.1`` — inside the container ``0.0.0.0`` is the
+      container's own namespace reached only through the published port; on
+      the host it would expose an unauthenticated server on every interface;
+    * ``--port``: the ``local_models`` endpoint row's HOST port (what every
+      client's ``LOCAL_MODELS_URL`` names) — the container listens on 11434
+      only because compose publishes it on the row's port.
+    """
     from vco_lib.local_model_server import launch
 
     models_dir = tmp_path / "models with spaces"
@@ -166,16 +177,36 @@ def test_native_launch_descriptor_equals_the_compose_command(tmp_path):
     descriptor = launch.native_launch_descriptor(
         executable,
         models_dir,
+        port=11435,
         env={"VCO_TEST_NATIVE": "value with spaces"},
     )
 
-    expected = list(_service("docker-compose.yml")["command"])
+    compose = list(_service("docker-compose.yml")["command"])
+    assert compose[compose.index("--host") + 1] == "0.0.0.0", "the container keeps 0.0.0.0"
+    assert compose[compose.index("--port") + 1] == str(ps.CONTAINER_PORT)
+    expected = list(compose)
     expected[expected.index("--models-preset") + 1] = str(models_dir / launch.NATIVE_PRESET_FILENAME)
+    expected[expected.index("--host") + 1] = "127.0.0.1"
+    expected[expected.index("--port") + 1] = "11435"
     assert list(descriptor.argv) == expected
+    differing = [i for i, (a, b) in enumerate(zip(compose, descriptor.argv)) if a != b]
+    assert [compose[i - 1] for i in differing] == ["--models-preset", "--host", "--port"]
+    assert launch.NATIVE_HOST == "127.0.0.1"
     assert descriptor.exe == str(executable)
     assert descriptor.cwd == str(executable.parent)
-    assert descriptor.port == ps.CONTAINER_PORT
+    assert descriptor.port == 11435
     assert descriptor.env == {"VCO_TEST_NATIVE": "value with spaces"}
+
+
+@pytest.mark.parametrize("port", [11435, 23456])
+def test_native_launch_descriptor_listens_on_the_given_port(tmp_path, port):
+    from vco_lib.local_model_server import launch
+
+    descriptor = launch.native_launch_descriptor(tmp_path / "llama-server", tmp_path, port=port)
+    argv = list(descriptor.argv)
+    assert descriptor.port == port and argv[argv.index("--port") + 1] == str(port)
+    with pytest.raises(ValueError):
+        launch.native_launch_descriptor(tmp_path / "llama-server", tmp_path, port=0)
 
 
 def test_native_launch_descriptor_writes_the_supervisor_json(tmp_path):
@@ -185,6 +216,7 @@ def test_native_launch_descriptor_writes_the_supervisor_json(tmp_path):
     descriptor = launch.native_launch_descriptor(
         tmp_path / "runtime with spaces" / "llama-server",
         models_dir,
+        port=11435,
     )
 
     path = launch.write_native_launch(descriptor, models_dir)
@@ -194,7 +226,7 @@ def test_native_launch_descriptor_writes_the_supervisor_json(tmp_path):
     assert set(payload) == {"exe", "argv", "env", "cwd", "port"}
     assert payload == descriptor.to_dict()
     assert payload["argv"][1] == str(models_dir / launch.NATIVE_PRESET_FILENAME)
-    assert payload["env"] == {} and payload["port"] == ps.CONTAINER_PORT
+    assert payload["env"] == {} and payload["port"] == 11435
 
 
 def test_an_unknown_source_or_sampling_key_is_a_broken_install():

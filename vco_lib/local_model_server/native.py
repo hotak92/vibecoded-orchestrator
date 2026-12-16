@@ -63,17 +63,18 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable, Mapping, Optional, Sequence
 
 from vco_lib import gpu_verify as gv
+# The runtime root (``<vct root>/local-models-runtime``, beside the model dir
+# ``local-models``) has ONE home, the launch module the hub's supervisor asks
+# (``python -m vco_lib.local_model_server.launch paths --json``).
+from vco_lib.local_model_server.launch import runtime_root
 
 __all__ = [
     "AMD_DRIVER_URL", "CID_GPU_UNAVAILABLE", "CID_RUNTIME_MISSING", "Asset", "Host", "NVIDIA_DRIVER_URL",
-    "NVIDIA_MIN_DRIVER", "PIN_TABLE", "Pins", "ProvisionResult", "RUNTIME_DIRNAME",
-    "install_step", "ladder", "load_pins", "provision", "runtime_root",
+    "NVIDIA_MIN_DRIVER", "PIN_TABLE", "Pins", "ProvisionResult",
+    "install_step", "ladder", "load_pins", "provision",
 ]
 
 PIN_TABLE = Path(__file__).resolve().parent / "native_assets.toml"
-#: ``<vct root>/local-models-runtime`` — beside the model dir ``local-models``.
-#: The uninstaller removes it with VCO's state (``vco_lib.uninstall_artifacts``).
-RUNTIME_DIRNAME = "local-models-runtime"
 STAGING_DIRNAME = ".staging"
 DOWNLOADS_DIRNAME = "downloads"
 MARKER_NAME = ".vco-runtime.json"
@@ -292,14 +293,6 @@ def default_run(argv: Sequence[str], *, cwd: Optional[str] = None, timeout: int 
     except (OSError, subprocess.SubprocessError) as exc:
         return -1, str(exc)
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
-
-
-def runtime_root(vct_root: Optional[Path] = None) -> Path:
-    if vct_root is None:
-        from vco_lib.paths import vct_root_dir
-
-        vct_root = vct_root_dir()
-    return Path(vct_root) / RUNTIME_DIRNAME
 
 
 # --------------------------------------------------------------------------
@@ -560,9 +553,13 @@ def provision(
     opener: Optional[Callable[[str], Any]] = None,
     log: Callable[[str], None] = print,
     pins: Optional[Pins] = None,
+    local_models_port: Optional[int] = None,
 ) -> ProvisionResult:
     """The whole pass (module docstring). ``record_root`` is the orchestrator
-    root holding the profile record (``None``: nothing recorded — tests)."""
+    root holding the profile record (``None``: nothing recorded — tests).
+    ``local_models_port`` is the port the launch descriptor listens on;
+    ``None`` reads it from the ``local_models`` endpoint row
+    (:func:`_row_port`)."""
     pins = pins or load_pins()
     root = runtime_root(vct_root)
     result = ProvisionResult()
@@ -572,7 +569,7 @@ def provision(
         log(f"  No native local model server build for {host.os}/{host.arch or 'this CPU'}.")
         result.deferrals.append(_runtime_missing(
             f"No pinned llama.cpp {pins.release} build exists for {host.os}/{host.arch or 'this CPU'}."))
-        return _finish(result, host, pins, record_root, models_dir)
+        return _finish(result, host, pins, record_root, models_dir, local_models_port)
 
     if host.os == "windows" and host.gpu_vendor == "nvidia" and rungs == ("cpu",):
         if interactive:
@@ -597,7 +594,8 @@ def provision(
     marker = _placed(root, best, pins, pins.for_backend(host.os, host.arch, best))
     if marker is not None:
         log(f"  Local model server runtime: {best} build {pins.release} already in place.")
-        return _use_placed(result, root, best, marker, pins, host, record_root, models_dir)
+        return _use_placed(result, root, best, marker, pins, host, record_root, models_dir,
+                           local_models_port)
 
     asked: Optional[bool] = None
     failures: list[_Failed] = []
@@ -617,7 +615,8 @@ def provision(
                 continue
         if marker is not None:
             log(f"  Local model server runtime: {backend} build {pins.release} already in place.")
-            return _use_placed(result, root, backend, marker, pins, host, record_root, models_dir)
+            return _use_placed(result, root, backend, marker, pins, host, record_root, models_dir,
+                               local_models_port)
         if backend == "cpu" and host.os == "windows":
             log("  " + cpu_notice(pins, host, gpu_present=gpu_present))
         try:
@@ -638,7 +637,7 @@ def provision(
     else:
         log("  No local model server runtime was placed.")
     _failure_deferrals(result, failures, host)
-    return _finish(result, host, pins, record_root, models_dir)
+    return _finish(result, host, pins, record_root, models_dir, local_models_port)
 
 
 def _failure_deferrals(result: ProvisionResult, failures: Sequence[_Failed], host: Host) -> None:
@@ -664,16 +663,27 @@ def _default_opener(url: str) -> Any:
 
 
 def _use_placed(result: ProvisionResult, root: Path, backend: str, marker: Mapping[str, Any], pins: Pins,
-                host: Host, record_root: Optional[Path], models_dir: Optional[Path]) -> ProvisionResult:
+                host: Host, record_root: Optional[Path], models_dir: Optional[Path],
+                local_models_port: Optional[int]) -> ProvisionResult:
     main = pins.for_backend(host.os, host.arch, backend)[0]
     result.gpu = str(marker.get("gpu") or backend)
     result.backend, result.exe = backend, root / backend / str(marker["exe"])
     result.asset, result.sha256 = main.name, main.sha256
-    return _finish(result, host, pins, record_root, models_dir)
+    return _finish(result, host, pins, record_root, models_dir, local_models_port)
+
+
+def _row_port() -> int:
+    """The ``local_models`` endpoint row's port — the one every client's
+    ``LOCAL_MODELS_URL`` names (its compiled default, 11435, when launcher.db
+    holds no row yet: the row install writes later in the same run carries that
+    same default)."""
+    from vco_lib.service_endpoints import machine_service_urls
+
+    return int(machine_service_urls()["local_models_port"])
 
 
 def _finish(result: ProvisionResult, host: Host, pins: Pins, record_root: Optional[Path],
-            models_dir: Optional[Path]) -> ProvisionResult:
+            models_dir: Optional[Path], port: Optional[int]) -> ProvisionResult:
     """Record what is in place (plan §6 "Placement") and the launch descriptor."""
     if record_root is not None:
         from vco_lib.embedding_pull_plan import record_runtime
@@ -691,7 +701,9 @@ def _finish(result: ProvisionResult, host: Host, pins: Pins, record_root: Option
             from vco_lib.local_model_server.provision_wire import default_local_models_dir
 
             models_dir = default_local_models_dir()
-        write_native_launch(native_launch_descriptor(result.exe, models_dir), models_dir)
+        descriptor = native_launch_descriptor(
+            result.exe, models_dir, port=_row_port() if port is None else port)
+        write_native_launch(descriptor, models_dir)
     return result
 
 

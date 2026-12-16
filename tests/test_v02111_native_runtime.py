@@ -28,6 +28,7 @@ import pytest
 
 from vco_lib import embedding_pull_plan, install_prompts, launcher_acquire, uninstall_artifacts, uninstall_state
 from vco_lib.local_model_server import native
+from vco_lib.local_model_server.launch import RUNTIME_DIRNAME
 from vco_lib.safe_extract import UnsafeArchive, safe_extract
 
 REPO = Path(__file__).resolve().parents[1]
@@ -127,7 +128,7 @@ class World:
 
     @property
     def root(self) -> Path:
-        return self.vct / native.RUNTIME_DIRNAME
+        return self.vct / RUNTIME_DIRNAME
 
     def record(self) -> dict:
         return json.loads((self.orc / embedding_pull_plan.RECORD_REL).read_text())
@@ -442,6 +443,13 @@ def test_correct_prefix_is_promoted_and_recorded(tmp_path):
     assert rec["exe"] == str(placed / "llama-server.exe")
     launch = json.loads((w.models / "launch.json").read_text())
     assert launch["exe"] == str(placed / "llama-server.exe") and launch["cwd"] == str(placed)
+    # the row's port (conftest seeds every row at the unroutable sentinel), on loopback
+    from vco_lib.service_endpoints import machine_service_urls
+
+    row_port = machine_service_urls()["local_models_port"]
+    assert launch["port"] == row_port
+    assert launch["argv"][launch["argv"].index("--port") + 1] == str(row_port)
+    assert launch["argv"][launch["argv"].index("--host") + 1] == "127.0.0.1"
     # the check ran FROM STAGING, never from the placed dir
     assert len(w.ran_server()) == 1 and native.STAGING_DIRNAME in w.ran_server()[0][0]
     assert list((w.root / native.STAGING_DIRNAME / native.DOWNLOADS_DIRNAME).iterdir()) == []
@@ -774,14 +782,14 @@ def test_step7_record_keeps_the_runtime_keys(tmp_path):
 
 def test_uninstall_plans_the_runtime_root(tmp_path):
     vct = tmp_path / ".vct"
-    (vct / native.RUNTIME_DIRNAME / "cuda").mkdir(parents=True)
-    (vct / native.RUNTIME_DIRNAME / "cuda" / "llama-server.exe").write_bytes(b"MZ")
+    (vct / RUNTIME_DIRNAME / "cuda").mkdir(parents=True)
+    (vct / RUNTIME_DIRNAME / "cuda" / "llama-server.exe").write_bytes(b"MZ")
     plan = uninstall_artifacts.build_plan(os_name="Windows", home=tmp_path, vct_root=vct, env={})
-    tree = [r for r in plan.remove if r.path == vct / native.RUNTIME_DIRNAME]
+    tree = [r for r in plan.remove if r.path == vct / RUNTIME_DIRNAME]
     assert tree and tree[0].kind == "tree"
     uninstall_artifacts.execute(plan, hub_running=lambda: False, runner=lambda *a, **k: 0)
-    assert not (vct / native.RUNTIME_DIRNAME).exists()
-    assert native.RUNTIME_DIRNAME in uninstall_state.VCO_OWNED_NAMES
+    assert not (vct / RUNTIME_DIRNAME).exists()
+    assert RUNTIME_DIRNAME in uninstall_state.VCO_OWNED_NAMES
 
 
 def test_uninstall_removes_a_runtime_link_not_its_target(tmp_path):
@@ -790,10 +798,10 @@ def test_uninstall_removes_a_runtime_link_not_its_target(tmp_path):
     target = tmp_path / "elsewhere"
     target.mkdir()
     (target / "keep").write_text("mine")
-    (vct / native.RUNTIME_DIRNAME).symlink_to(target)
+    (vct / RUNTIME_DIRNAME).symlink_to(target)
     plan = uninstall_artifacts.build_plan(os_name="Linux", home=tmp_path, vct_root=vct, env={})
     uninstall_artifacts.execute(plan, hub_running=lambda: False, runner=lambda *a, **k: 0)
-    assert (target / "keep").read_text() == "mine" and not (vct / native.RUNTIME_DIRNAME).exists()
+    assert (target / "keep").read_text() == "mine" and not (vct / RUNTIME_DIRNAME).exists()
 
 
 # --------------------------------------------------------------------------
@@ -902,3 +910,39 @@ def test_session_l1_row_survives_a_linux_update_and_a_verified_gpu_install_clear
     assert ids() == [native.CID_GPU_UNAVAILABLE]
     run_install(None, World(tmp_path / "w", _windows_archives()))
     assert ids() == []
+
+
+def test_the_launch_descriptor_follows_a_moved_local_models_row(tmp_path, monkeypatch):
+    """PN-2 bug (found by PN-5): the descriptor listened on the container port
+    11434 while every client reaches the row's port. A moved row moves it."""
+    from tests.common.launcher_db_fixture import make_launcher_db
+    from vco_lib import service_endpoints as se
+
+    db = make_launcher_db(tmp_path / "moved" / "launcher.db")
+    se.write_rows([se.EndpointRow(service="local_models", mode="vco_managed", host="127.0.0.1",
+                                  port=23456, source="install_probe", backend="native")], db_path=db)
+    monkeypatch.setenv("VCT_LAUNCHER_DB_PATH", str(db))
+    w = World(tmp_path, _windows_archives())
+    w.provision(NVIDIA)
+    launch = json.loads((w.models / "launch.json").read_text())
+    assert launch["port"] == 23456
+    assert launch["argv"][launch["argv"].index("--port") + 1] == "23456"
+
+
+def test_an_explicit_port_wins_over_the_row(tmp_path):
+    w = World(tmp_path, _windows_archives())
+    native.provision(NVIDIA, consent=lambda _t: True, interactive=True, record_root=w.orc,
+                     vct_root=w.vct, models_dir=w.models, fetch=w.fetch, run=w.run,
+                     opener=w.opened.append, log=w.logs.append, pins=w.pins, local_models_port=31337)
+    assert json.loads((w.models / "launch.json").read_text())["port"] == 31337
+
+
+def test_the_runtime_root_has_one_home():
+    """The runtime dir name and root are launch's (the module the hub's
+    ``paths --json`` serves); native, the uninstaller and quiesce use it."""
+    from vco_lib.local_model_server import launch
+
+    assert native.runtime_root is launch.runtime_root
+    assert not hasattr(native, "RUNTIME_DIRNAME")
+    assert uninstall_state.RUNTIME_DIRNAME is launch.RUNTIME_DIRNAME
+    assert launch.RUNTIME_DIRNAME in uninstall_state.VCO_OWNED_NAMES

@@ -6,8 +6,18 @@ Python owns every router argument and writes ``launch.json`` beside the native
 preset in VCO's model directory. The hub supervisor executes that descriptor;
 it does not grow a second list of llama-server flags. The container remains
 the reference behavior: :func:`native_launch_descriptor` substitutes the host
-executable and preset path and chooses the host working directory; every other
-``argv`` value matches the compose ``local_models.command`` values.
+executable and preset path, chooses the host working directory, and differs in
+exactly two more ``argv`` values:
+
+* ``--host`` is :data:`NATIVE_HOST` (``127.0.0.1``), not the container's
+  ``0.0.0.0``. Inside the container ``0.0.0.0`` is the container's own network
+  namespace and only the published port reaches it; on the host it would be
+  every interface of the machine, and llama-server has no authentication.
+* ``--port`` is the ``local_models`` endpoint row's HOST port (default 11435,
+  :func:`vco_lib.service_endpoints.machine_service_urls`), passed in by the
+  caller — the port every client's ``LOCAL_MODELS_URL`` names. The container
+  listens on :data:`~vco_lib.local_model_server.preset.CONTAINER_PORT` (11434)
+  only because compose publishes it on the row's port.
 
 The JSON object has exactly ``exe``, ``argv``, ``env``, ``cwd`` and ``port``.
 ``argv`` excludes ``exe`` and keeps each argument as its own array item, so a
@@ -30,14 +40,13 @@ from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
 from vco_lib.atomic import atomic_write_json
-from vco_lib.local_model_server.preset import CONTAINER_PORT
 
 __all__ = [
     "LAUNCH_FILENAME",
     "MODELS_MAX",
     "NATIVE_PRESET_FILENAME",
+    "NATIVE_HOST",
     "PID_FILENAME",
-    "ROUTER_HOST",
     "RUNTIME_DIRNAME",
     "LaunchDescriptor",
     "launch_path",
@@ -51,7 +60,10 @@ __all__ = [
 
 LAUNCH_FILENAME = "launch.json"
 NATIVE_PRESET_FILENAME = "models.ini"
-ROUTER_HOST = "0.0.0.0"
+#: The native server listens on loopback only (module docstring). The
+#: container's own ``--host 0.0.0.0`` (infrastructure/docker-compose.yml) is
+#: deliberately NOT this value.
+NATIVE_HOST = "127.0.0.1"
 MODELS_MAX = 4
 #: ``<vct root>/local-models-runtime`` — the native ``llama-server`` builds,
 #: one directory per backend (beside the model dir ``local-models``).
@@ -67,9 +79,9 @@ class LaunchDescriptor:
 
     exe: str
     argv: tuple[str, ...]
+    port: int
     env: dict[str, str] = field(default_factory=dict)
     cwd: str = ""
-    port: int = CONTAINER_PORT
 
     def to_dict(self) -> dict[str, object]:
         """The JSON shape consumed by the hub (arrays, never a shell string)."""
@@ -86,23 +98,31 @@ def native_launch_descriptor(
     executable: Path,
     models_dir: Path,
     *,
+    port: int,
     env: Optional[Mapping[str, str]] = None,
 ) -> LaunchDescriptor:
-    """Describe the native router over the provisioned ``models_dir``.
+    """Describe the native router over the provisioned ``models_dir``,
+    listening on ``127.0.0.1:<port>``. ``port`` is the ``local_models``
+    endpoint row's port, resolved by the caller (there is no default: a
+    descriptor on any other port is one no client reaches).
 
     The executable and preset paths are expanded but otherwise kept verbatim;
     they need not exist yet while provisioning assembles the descriptor. The
     working directory is the executable's parent so native libraries beside it
     resolve on every supported OS.
     """
+    port = int(port)
+    if not 0 < port < 65536:
+        raise ValueError(f"not a TCP port: {port}")
     exe = Path(executable).expanduser()
     models = Path(models_dir).expanduser()
-    # MUST MATCH infrastructure/docker-compose.yml's local_models.command;
+    # MUST MATCH infrastructure/docker-compose.yml's local_models.command
+    # except the preset path, --host and --port (module docstring);
     # tests/test_v02111_local_models_runtime.py pins every value and order.
     argv = (
         "--models-preset", str(models / NATIVE_PRESET_FILENAME),
-        "--host", ROUTER_HOST,
-        "--port", str(CONTAINER_PORT),
+        "--host", NATIVE_HOST,
+        "--port", str(port),
         "--models-max", str(MODELS_MAX),
         "--no-webui",
     )
@@ -111,7 +131,7 @@ def native_launch_descriptor(
         argv=argv,
         env=dict(env or {}),
         cwd=str(exe.parent),
-        port=CONTAINER_PORT,
+        port=port,
     )
 
 

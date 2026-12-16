@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
-from vco_lib.local_model_server.native import RUNTIME_DIRNAME
+from vco_lib.local_model_server.launch import RUNTIME_DIRNAME
 from vco_lib.uninstall_artifacts import _is_reparse
 
 __all__ = ["StatePlan", "build_plan", "plan_lines", "confirm_prompt", "execute", "unsafe_reason",
