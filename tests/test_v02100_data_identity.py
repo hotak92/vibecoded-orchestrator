@@ -307,7 +307,7 @@ def test_up_and_build_rejected_manual_commands_use_the_platform_formatter(world,
 
     def format_spy(*args, **kwargs):
         rendered = real_format(*args, **kwargs)
-        formatted.append(rendered)
+        formatted.append((rendered, dict(kwargs)))
         return rendered
 
     lines = []
@@ -319,7 +319,8 @@ def test_up_and_build_rejected_manual_commands_use_the_platform_formatter(world,
                          runtime="podman", db_path=db, run=box.run, out=lines.append)
     assert res.composed is True
     assert len(formatted) == 2, "normal manual command + build-rejected rebuild command"
-    assert lines[-1] == formatted[-1]
+    assert formatted[0][1]["cwd"] == infra
+    assert lines[-1] == formatted[-1][0]
 
 
 def test_a_missing_container_with_a_recorded_bind_is_recreated_on_that_bind(world):

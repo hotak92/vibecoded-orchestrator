@@ -826,7 +826,14 @@ def test_native_windows_stdlib_stop_forces_only_after_identity(monkeypatch, tmp_
     assert uq._default_native_stopper(5, tmp_path / "llama-server.exe") is True
     assert signals == [True]
 
+    # force_immediately is Windows-only: POSIX keeps graceful SIGTERM first.
     signals.clear()
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert uq._default_native_stopper(5, tmp_path / "llama-server.exe") is True
+    assert signals == [False]
+
+    signals.clear()
+    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(uq, "_launcher_still_ours_stdlib", lambda pid, exe: False)
     assert uq._default_native_stopper(5, tmp_path / "llama-server.exe") is False
     assert signals == []

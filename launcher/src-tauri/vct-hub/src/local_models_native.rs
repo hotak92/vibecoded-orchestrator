@@ -768,9 +768,9 @@ impl NativeSupervisor {
                         self.replace_gave_up = true;
                         let why = format!(
                             "the previous-runtime orphan (pid {pid}) could not be confirmed stopped; \
-                             leaving it untouched rather than launching a second server. No further \
-                             replacement will be attempted this hub session; stop the recorded process \
-                             and restart the hub before retrying"
+                             leaving it untouched rather than launching a second server. Replacement \
+                             is paused while that process keeps the port occupied; once it exits, a \
+                             later hub tick retries the current descriptor automatically"
                         );
                         self.note(&why);
                         self.report_unsupervised(host, why);

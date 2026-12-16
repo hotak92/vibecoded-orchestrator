@@ -56,8 +56,18 @@ fn row(backend: EndpointBackend, mode: EndpointMode, port: u16) -> ServiceEndpoi
 }
 
 fn free_port() -> u16 {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().port()
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(20000);
+    // bind(:0) + release lets two parallel tests receive the SAME ephemeral
+    // port. Allocate distinct numbers first, then bind-check each candidate.
+    for _ in 0..40000 {
+        let candidate = NEXT.fetch_add(1, Ordering::Relaxed);
+        let port = if candidate < 20000 { 20000 } else { candidate };
+        if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+            return listener.local_addr().unwrap().port();
+        }
+    }
+    panic!("no unique local test port available")
 }
 
 fn python3() -> Option<PathBuf> {
@@ -81,6 +91,23 @@ struct Fixture {
     exe: PathBuf,
 }
 
+/// Install an interpreter without leaving a destination WRITE fd in this
+/// test process. A forked sibling inheriting that fd makes exec fail ETXTBSY.
+fn install_interpreter(source: &Path, destination: &Path) {
+    if std::fs::hard_link(source, destination).is_ok() {
+        return;
+    }
+    let status = Command::new(source)
+        .args(["-c", "import shutil,sys; shutil.copyfile(sys.argv[1],sys.argv[2])"])
+        .arg(source)
+        .arg(destination)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("run the separate interpreter-copy process");
+    assert!(status.success(), "copy {} to {}", source.display(), destination.display());
+}
+
 /// A runtime root with the fake server as its `llama-server`, and a valid
 /// `launch.json` for it. `None` when no `python3` is on PATH.
 fn fixture() -> Option<Fixture> {
@@ -94,7 +121,7 @@ fn fixture() -> Option<Fixture> {
     // A copied interpreter is a real executable image at the descriptor path.
     // That lets the orphan test prove the LIVE exe identity, not merely a
     // shell wrapper whose /proc/<pid>/exe would name /usr/bin/python.
-    std::fs::copy(&python, &exe).unwrap();
+    install_interpreter(&python, &exe);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -528,7 +555,7 @@ fn a_previous_runtime_orphan_is_stopped_and_replaced_by_the_current_descriptor()
         .runtime_root
         .join("cpu")
         .join("old-llama-server");
-    std::fs::copy(&f.exe, &old_exe).unwrap();
+    install_interpreter(&f.exe, &old_exe);
     let orphan = orphan_server(&f, &old_exe, &f.host.paths.api_key, u32::MAX);
     let old_pid = orphan.pid;
     std::fs::remove_file(&old_exe).unwrap(); // the update's deleted running image
@@ -620,7 +647,7 @@ fn another_live_pid_of_the_same_hub_executable_blocks_re_adoption() {
 fn an_unconfirmed_replace_stop_is_reported_and_never_retried_in_a_loop() {
     let Some(mut f) = fixture() else { return };
     let old_exe = f.host.paths.runtime_root.join("cpu").join("old-llama-server");
-    std::fs::copy(&f.exe, &old_exe).unwrap();
+    install_interpreter(&f.exe, &old_exe);
     // Identity proof succeeds, but stop_adopted_tree refuses a process outside
     // its own group. This drives the REAL "could not be confirmed stopped" arm.
     let orphan = orphan_server_with_group(
@@ -876,7 +903,7 @@ fn an_exe_outside_the_runtime_root_starts_nothing() {
     // A real, runnable file — just not one VCO placed.
     let outside = f.root.join("elsewhere").join("llama-server");
     std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
-    std::fs::copy(&f.exe, &outside).unwrap();
+    install_interpreter(&f.exe, &outside);
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();

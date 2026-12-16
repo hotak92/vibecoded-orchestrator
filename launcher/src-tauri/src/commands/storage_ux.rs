@@ -2461,7 +2461,6 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
     //    the OLD image first (vco_lib.weaviate_raft_guard) — else the first
     //    start can drop live collections. Refused → nothing is stopped.
     let root = orchestrator_root()?;
-    let bind_host = validated_bind_host(&root)?;
     let prep_root = root.clone();
     tokio::task::spawn_blocking(move || {
         crate::services::vco_lib_bridge::weaviate_upgrade_prepare(&prep_root)
@@ -2478,15 +2477,26 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
         "Stopping containers",
     );
     let compose_dir = root.join("infrastructure");
-    let compose_status = migration_compose_command(
+    let mut stop_child = None;
+    let bind_host = migration_stop_with(
+        &root,
         &runtime,
         &compose_dir,
-        &bind_host,
-        &["compose", "stop"],
-    )
-    .status()
-    .await
-    .map_err(|e| format!("compose stop spawn: {}", e))?;
+        validated_bind_host,
+        |mut command| {
+            stop_child = Some(
+                command
+                    .spawn()
+                    .map_err(|e| format!("compose stop spawn: {e}"))?,
+            );
+            Ok(())
+        },
+    )?;
+    let compose_status = stop_child
+        .expect("the stop runner spawned the command")
+        .wait()
+        .await
+        .map_err(|e| format!("compose stop wait: {}", e))?;
     if !compose_status.success() {
         emit_phase(
             &app,
@@ -2705,6 +2715,23 @@ fn validated_bind_host(root: &Path) -> Result<String, String> {
             String::from_utf8_lossy(&out.stderr).to_string(),
         ))
     })
+}
+
+fn migration_stop_with(
+    root: &Path,
+    runtime: &str,
+    compose_dir: &Path,
+    resolve: impl FnOnce(&Path) -> Result<String, String>,
+    stop: impl FnOnce(tokio::process::Command) -> Result<(), String>,
+) -> Result<String, String> {
+    let bind_host = resolve(root)?;
+    stop(migration_compose_command(
+        runtime,
+        compose_dir,
+        &bind_host,
+        &["compose", "stop"],
+    ))?;
+    Ok(bind_host)
 }
 
 fn migration_compose_command(
@@ -5481,6 +5508,46 @@ mod volumes_tests {
             });
             assert_eq!(valid.unwrap(), host);
         }
+    }
+
+    #[test]
+    fn migration_validates_before_stop_and_refusal_never_issues_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = std::cell::RefCell::new(Vec::new());
+        let host = migration_stop_with(
+            dir.path(),
+            "podman",
+            dir.path(),
+            |_| {
+                events.borrow_mut().push("validate");
+                Ok("127.0.0.1".into())
+            },
+            |command| {
+                events.borrow_mut().push("stop");
+                assert!(command.as_std().get_args().any(|arg| arg == "stop"));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(host, "127.0.0.1");
+        assert_eq!(&*events.borrow(), &["validate", "stop"]);
+
+        events.borrow_mut().clear();
+        let refused = migration_stop_with(
+            dir.path(),
+            "podman",
+            dir.path(),
+            |_| {
+                events.borrow_mut().push("validate");
+                Err("refused".into())
+            },
+            |_| {
+                events.borrow_mut().push("stop");
+                Ok(())
+            },
+        );
+        assert_eq!(refused.unwrap_err(), "refused");
+        assert_eq!(&*events.borrow(), &["validate"]);
     }
 
     #[test]

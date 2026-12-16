@@ -222,6 +222,37 @@ def test_bind_host_cli_is_the_cross_language_ssot(monkeypatch, capsys):
     assert capsys.readouterr().out.strip() == "127.0.0.1"
 
 
+def test_powershell_manual_command_preserves_every_argv_element(tmp_path):
+    import shutil
+    from tests.common.pwsh import PWSH_BASE_FLAGS
+    from vco_lib import compose_env
+
+    pwsh = shutil.which("pwsh")
+    if pwsh is None:
+        pytest.skip("pwsh is not available")
+    directory = tmp_path / "O'Brien Dev"
+    directory.mkdir()
+    script = directory / "argv callee.py"
+    script.write_text(
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "Path(os.environ['PN7_ARGV_OUTPUT']).write_text(json.dumps(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+    expected = ["plain", "two words", "a;b & $x", "C:\\Users\\O'Brien Dev\\docker-compose.yml"]
+    output = tmp_path / "argv.json"
+    command = compose_env.manual_compose_command(
+        [sys.executable, str(script), *expected], platform="win32",
+        app_state=lambda _key: "127.0.0.1",
+    )
+    env = dict(os.environ)
+    env["PN7_ARGV_OUTPUT"] = str(output)
+    result = subprocess.run([pwsh, *PWSH_BASE_FLAGS, "-NonInteractive", "-Command", command],
+                            capture_output=True, text=True, timeout=30, env=env, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(output.read_text(encoding="utf-8")) == expected
+
+
 def test_printed_manual_compose_commands_carry_the_validated_bind_host():
     import shutil
     from tests.common.pwsh import PWSH_BASE_FLAGS
@@ -240,7 +271,7 @@ def test_printed_manual_compose_commands_carry_the_validated_bind_host():
     assert compose_env.manual_compose_command(
         ["podman-compose", "up", "-d"], cwd="/work dir", app_state=reader, platform="win32",
     ) == ("Set-Location -LiteralPath '/work dir'; "
-          "$env:VCT_BIND_HOST = '0.0.0.0'; podman-compose up -d")
+          "$env:VCT_BIND_HOST = '0.0.0.0'; & 'podman-compose' 'up' '-d'")
     pwsh = shutil.which("pwsh")
     if pwsh is not None:
         check = powershell + "; if ($env:VCT_BIND_HOST -ne '0.0.0.0') { exit 9 }"
@@ -375,6 +406,42 @@ $rc = Invoke-ComposeWithValidatedBindHost -Invocation $invocation -UpArgs @('up'
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'RC=7' in result.stdout, result.stdout + result.stderr
     assert marker.read_text(encoding='utf-8') == '0.0.0.0'
+
+
+def test_ps1_compose_drains_large_stdout_and_stderr_before_waiting(tmp_path):
+    import shutil
+    from tests.common.pwsh import PWSH_BASE_FLAGS
+
+    pwsh = shutil.which('pwsh')
+    if pwsh is None:
+        pytest.skip('pwsh is not available')
+    driver = r'''
+. $env:PN7_TEST_SCRIPT
+function Write-StackLog { param($Message) }
+function Invoke-StackPy {
+    param($Python, $Arguments)
+    return [pscustomobject]@{ Rc = 0; Stdout = "127.0.0.1`n"; Stderr = '' }
+}
+$invocation = [pscustomobject]@{
+    Command = $env:PN7_TEST_PYTHON
+    Args = @('-c', "import sys; sys.stdout.write('x' * 1000000); sys.stdout.flush(); sys.stderr.write('y' * 1000000); sys.stderr.flush()")
+}
+$script:VctStackWorkingDir = $env:PN7_TEST_TMP
+$rc = Invoke-ComposeWithValidatedBindHost -Invocation $invocation -UpArgs @('up', '-d') -StackPy 'unused'
+[Console]::Out.WriteLine("RC=$rc")
+'''
+    env = dict(os.environ)
+    env.update({
+        'PN7_TEST_SCRIPT': str(REPO_ROOT / 'scripts' / 'launch-claude-mcp-stack.ps1'),
+        'PN7_TEST_PYTHON': sys.executable,
+        'PN7_TEST_TMP': str(tmp_path),
+        'VCT_STACK_LOG_FILE': str(tmp_path / 'stack.log'),
+        'TEMP': str(tmp_path),
+    })
+    result = subprocess.run([pwsh, *PWSH_BASE_FLAGS, '-NonInteractive', '-Command', driver],
+                            capture_output=True, text=True, timeout=15, env=env, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'RC=0' in result.stdout, result.stdout + result.stderr
 
 
 def test_compose_config_uses_the_validated_child_environment(tmp_path, monkeypatch):

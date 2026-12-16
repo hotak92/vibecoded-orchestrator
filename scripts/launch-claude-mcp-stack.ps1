@@ -1049,12 +1049,13 @@ function Invoke-ComposeWithValidatedBindHost {
     $rc = 0
     try {
         $proc = [System.Diagnostics.Process]::Start($psi)
-        # Stream stdout/stderr to our log + console live-ish. We
-        # ReadToEnd at the end to avoid pipe-fill deadlocks on
-        # chatty compose output.
+        # Start BOTH async drains BEFORE waiting: a chatty child must never
+        # block on a full stdout/stderr pipe while we wait for it to exit.
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
         $proc.WaitForExit()
-        $stdout = $proc.StandardOutput.ReadToEnd()
-        $stderr = $proc.StandardError.ReadToEnd()
+        $stdout = $stdoutTask.GetAwaiter().GetResult()
+        $stderr = $stderrTask.GetAwaiter().GetResult()
         $rc = $proc.ExitCode
         if (-not [string]::IsNullOrEmpty($stdout)) {
             foreach ($line in $stdout -split "`n") {

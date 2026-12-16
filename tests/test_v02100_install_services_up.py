@@ -207,7 +207,7 @@ def test_build_flag_rejected_retries_once_and_warns_with_the_full_command(tmp_pa
     formatted = []
     def spy(*args, **kwargs):
         rendered = real(*args, **kwargs)
-        formatted.append(rendered)
+        formatted.append((rendered, dict(kwargs)))
         return rendered
     monkeypatch.setattr(compose_env, "manual_compose_command", spy)
     outcome, out = w.go()
@@ -215,7 +215,8 @@ def test_build_flag_rejected_retries_once_and_warns_with_the_full_command(tmp_pa
     assert "--build" not in w.compose_calls[1]
     assert "NOT rebuilt" in out
     assert shlex.join(w.compose_calls[0]) in out  # the full argv, WITH --build
-    assert any("--build" in command and command in out for command in formatted)
+    assert any("--build" in command and command in out and kwargs.get("cwd") == w.infra
+               for command, kwargs in formatted)
 
 
 def test_real_build_failure_is_surfaced_not_silently_retried(tmp_path):
@@ -327,11 +328,12 @@ def test_w1r10_manual_command_is_the_last_argv_after_a_build_drop(tmp_path, monk
     formatted = []
     def spy(*args, **kwargs):
         rendered = real(*args, **kwargs)
-        formatted.append(rendered)
+        formatted.append((rendered, dict(kwargs)))
         return rendered
     monkeypatch.setattr(compose_env, "manual_compose_command", spy)
     outcome, out = w.go()
     assert outcome == isu.FAIL and "--build" not in w.compose_calls[-1]
     manual = out.split("Try starting manually:")[1].splitlines()[1].strip()
     assert "--build" not in manual and "compose" in manual
-    assert formatted[-1] == manual
+    assert formatted[-1][0] == manual
+    assert formatted[-1][1].get("cwd") == w.infra

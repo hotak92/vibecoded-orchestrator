@@ -163,9 +163,18 @@ def manual_compose_command(
     host. Callers pass no OS choice; ``platform`` is the behavior-test seam.
     ``cwd`` also belongs here so Windows never receives POSIX ``cd ... &&``.
     """
-    rendered = command if isinstance(command, str) else shlex.join(command)
+    windows = (platform or sys.platform) == "win32"
+    if isinstance(command, str):
+        rendered = command
+    elif windows:
+        # PowerShell's literal form: single-quote EVERY argv element and double
+        # embedded apostrophes. The call operator invokes the quoted exe path.
+        rendered = "& " + " ".join(
+            "'" + str(arg).replace("'", "''") + "'" for arg in command)
+    else:
+        rendered = shlex.join(command)
     host = network_bind_host(app_state)
-    if (platform or sys.platform) == "win32":
+    if windows:
         body = f"$env:{BIND_HOST_KEY} = '{host}'; {rendered}"
         if cwd is not None:
             location = str(cwd).replace("'", "''")

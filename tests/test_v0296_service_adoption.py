@@ -1249,6 +1249,8 @@ class RebuildCommandOwningNameTests(unittest.TestCase):
                 "/any/root", "podman compose", self.IDENTITY,
                 services=["code_embed", "weaviate"])
         self.assertEqual(formatted.call_count, 1)
+        self.assertIsNone(formatted.call_args.kwargs["cwd"])
+        self.assertNotIn("cd /home/u", cmd)
         self.assertTrue(
             cmd.endswith("--profile gpu up -d --build --force-recreate "
                          "code_embed weaviate"), cmd)
@@ -1269,6 +1271,7 @@ class RebuildCommandOwningNameTests(unittest.TestCase):
                 "/any/root", "podman compose", None,
                 services=["code_embed", "weaviate"])
         self.assertEqual(formatted.call_count, 1)
+        self.assertEqual(formatted.call_args.kwargs["cwd"], Path("/any/root/infrastructure"))
         self.assertIn("/any/root/infrastructure", cmd)
         self.assertTrue(cmd.endswith("--force-recreate code_embed weaviate"),
                         cmd)
