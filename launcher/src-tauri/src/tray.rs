@@ -677,28 +677,50 @@ mod tests {
 
     #[test]
     fn label_all_running_owned() {
-        let s = snap(&[("Weaviate", true), ("Local models", true), ("code-embed", true)]);
+        let s = snap(&[
+            ("Weaviate", true),
+            ("Local models", true),
+            ("code-embed", true),
+        ]);
         assert_eq!(format_label(&s, false), "Services: 3/3 running");
     }
 
     #[test]
     fn label_all_running_externally_managed() {
-        let s = snap(&[("Weaviate", true), ("Local models", true), ("code-embed", true)]);
+        let s = snap(&[
+            ("Weaviate", true),
+            ("Local models", true),
+            ("code-embed", true),
+        ]);
         assert_eq!(format_label(&s, true), "Services: managed externally");
     }
 
     #[test]
     fn label_partial_running_lists_names() {
-        let s = snap(&[("Weaviate", true), ("Local models", true), ("code-embed", false)]);
+        let s = snap(&[
+            ("Weaviate", true),
+            ("Local models", true),
+            ("code-embed", false),
+        ]);
         // Even if startup snapshot was "all up", a later partial state is
         // never "managed externally" — it's a real partial outage.
-        assert_eq!(format_label(&s, true), "Services: 2/3 (Weaviate, Local models)");
-        assert_eq!(format_label(&s, false), "Services: 2/3 (Weaviate, Local models)");
+        assert_eq!(
+            format_label(&s, true),
+            "Services: 2/3 (Weaviate, Local models)"
+        );
+        assert_eq!(
+            format_label(&s, false),
+            "Services: 2/3 (Weaviate, Local models)"
+        );
     }
 
     #[test]
     fn label_single_running() {
-        let s = snap(&[("Weaviate", false), ("Local models", true), ("code-embed", false)]);
+        let s = snap(&[
+            ("Weaviate", false),
+            ("Local models", true),
+            ("code-embed", false),
+        ]);
         assert_eq!(format_label(&s, false), "Services: 1/3 (Local models)");
     }
 

@@ -317,10 +317,8 @@ where
     R: FnOnce(
             LauncherDbHandle,
             &'static str,
-        ) -> Result<
-            super::local_models_native::UserActionOutcome,
-            String,
-        > + Send
+        ) -> Result<super::local_models_native::UserActionOutcome, String>
+        + Send
         + 'static,
 {
     use vct_launcher_core::services::service_endpoints::{machine_row, CoreService};
@@ -854,12 +852,8 @@ mod tests {
             EndpointBackend, EndpointMode, ServiceEndpointRow,
         };
         let (_base, h) = spawn_lifecycle_api_hub().await;
-        let mut row = ServiceEndpointRow::new(
-            "local_models",
-            EndpointMode::VcoManaged,
-            "localhost",
-            11435,
-        );
+        let mut row =
+            ServiceEndpointRow::new("local_models", EndpointMode::VcoManaged, "localhost", 11435);
         row.backend = EndpointBackend::Native;
         h.0.service_endpoint_seed_for_tests(&row).unwrap();
         let resp = native_service_action_with(
@@ -888,12 +882,8 @@ mod tests {
             EndpointBackend, EndpointMode, ServiceEndpointRow,
         };
         let (_base, h) = spawn_lifecycle_api_hub().await;
-        let mut row = ServiceEndpointRow::new(
-            "local_models",
-            EndpointMode::VcoManaged,
-            "localhost",
-            11435,
-        );
+        let mut row =
+            ServiceEndpointRow::new("local_models", EndpointMode::VcoManaged, "localhost", 11435);
         row.backend = EndpointBackend::Native;
         h.0.service_endpoint_seed_for_tests(&row).unwrap();
         let resp = native_service_action_with(

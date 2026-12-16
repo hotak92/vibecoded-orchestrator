@@ -457,7 +457,7 @@ fn group_members(pid: u32) -> Vec<GroupMember> {
 /// poll calls this BEFORE reaping its leader whenever that ancestry is available.
 #[cfg(unix)]
 fn extend_proven_members(known: &[GroupMember], current: Vec<GroupMember>) -> Vec<GroupMember> {
-    use crate::process::{StartTokenVerdict, start_token_verdict};
+    use crate::process::{start_token_verdict, StartTokenVerdict};
     let mut proven: Vec<GroupMember> = current
         .iter()
         .filter(|candidate| {
@@ -488,9 +488,9 @@ fn extend_proven_members(known: &[GroupMember], current: Vec<GroupMember>) -> Ve
                 .parent_pid
                 .is_some_and(|parent| proven.iter().any(|member| member.pid == parent));
             let same_image = candidate.exe.is_some()
-                && known.iter().any(|member| {
-                    member.start_token.is_some() && member.exe == candidate.exe
-                });
+                && known
+                    .iter()
+                    .any(|member| member.start_token.is_some() && member.exe == candidate.exe);
             if ancestry || same_image {
                 proven.push(candidate.clone());
                 changed = true;
@@ -553,7 +553,7 @@ fn signal_group(pid: u32, signal: libc::c_int) {
 /// Every initial action requires an EXACT token match and the same own-group
 /// guards as a held child. No name or port is used.
 pub fn stop_adopted_tree(pid: u32, start_token: &str, grace: Duration) -> bool {
-    use crate::process::{StartTokenVerdict, process_start_token, start_token_verdict};
+    use crate::process::{process_start_token, start_token_verdict, StartTokenVerdict};
     if start_token_verdict(Some(start_token), process_start_token(pid).as_deref())
         != StartTokenVerdict::Same
     {
@@ -994,7 +994,10 @@ while :; do sleep 1; done
         while pid_is_alive(late) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(!pid_is_alive(late), "the late-forked descendant was stopped");
+        assert!(
+            !pid_is_alive(late),
+            "the late-forked descendant was stopped"
+        );
     }
 
     #[cfg(unix)]

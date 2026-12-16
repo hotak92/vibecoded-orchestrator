@@ -63,8 +63,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use vct_launcher_core::db::service_endpoints::{EndpointBackend, EndpointMode, ServiceEndpointRow};
 use vct_launcher_core::process::{
-    CommandExt as _, StartTokenVerdict, pid_is_alive, process_cmdline, process_exe,
-    process_start_token, start_token_verdict,
+    pid_is_alive, process_cmdline, process_exe, process_start_token, start_token_verdict,
+    CommandExt as _, StartTokenVerdict,
 };
 use vct_launcher_core::services::child_supervision::{
     self as cs, HealthReading, Supervised, Supervision,
@@ -455,8 +455,7 @@ fn proven_dead_hub_orphan(paths: &NativePaths, launch: &Launch) -> Result<Orphan
     }
     let live_argv = process_cmdline(record.pid).ok_or("the live server argv cannot be read")?;
     for flag in ["--api-key-file", "--host", "--port"] {
-        let expected =
-            one_arg_value(&launch.argv, flag, "the descriptor argv")?;
+        let expected = one_arg_value(&launch.argv, flag, "the descriptor argv")?;
         let actual = one_arg_value(&live_argv, flag, "the live argv")?;
         if flag == "--api-key-file" {
             let expected_key = dunce::canonicalize(&paths.api_key)
@@ -1203,12 +1202,9 @@ impl NativeSupervisor {
             if tree_stopped {
                 stopped = Some(pid);
             } else {
-                let why = format!(
-                    "the held native server tree (pid {pid}) could not be confirmed empty"
-                );
-                self.note(&format!(
-                    "{why}; not reporting a successful tree stop"
-                ));
+                let why =
+                    format!("the held native server tree (pid {pid}) could not be confirmed empty");
+                self.note(&format!("{why}; not reporting a successful tree stop"));
                 failure = Some(why);
             }
         }
@@ -1374,10 +1370,7 @@ pub fn supervisor_available() -> bool {
 /// The existing `/services/local_models/{action}` route's production entry.
 /// Synchronous because process identity checks and child waits are blocking;
 /// the HTTP handler runs it on Tokio's blocking pool.
-pub fn service_action(
-    db: LauncherDbHandle,
-    action: &str,
-) -> Result<UserActionOutcome, String> {
+pub fn service_action(db: LauncherDbHandle, action: &str) -> Result<UserActionOutcome, String> {
     let supervisor = SUPERVISOR
         .get()
         .ok_or("the native local model server supervisor is not running in this hub")?

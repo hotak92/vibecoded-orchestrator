@@ -2064,7 +2064,8 @@ mod tests {
         // line here so a rename of the script's message will fail this
         // test (compared to silently mis-classifying every run as
         // "succeeded" or "failed" in production).
-        let canonical = "  KG-summary: no backend available (no claude CLI, no local model server at \
+        let canonical =
+            "  KG-summary: no backend available (no claude CLI, no local model server at \
                          http://localhost:11435, no ANTHROPIC_API_KEY). Skipping.";
         assert!(canonical.contains(NO_BACKEND_MARKER));
     }

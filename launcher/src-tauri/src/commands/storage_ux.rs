@@ -65,14 +65,14 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Emitter, command};
+use tauri::{command, AppHandle, Emitter};
 use vct_launcher_core::process::CommandExt as _;
 use vct_launcher_core::services::container_runtime::{self, RuntimePinSource};
 
 use super::installer::ExistingVolume;
 use super::storage_models_guard::{
-    LocalModelsLocation, ModelsGuard, current_models_location, storage_models_guard,
-    storage_models_guard_blocking, storage_root,
+    current_models_location, storage_models_guard, storage_models_guard_blocking, storage_root,
+    LocalModelsLocation, ModelsGuard,
 };
 
 // ---------------------------------------------------------------------------
@@ -1940,7 +1940,7 @@ async fn existing_volumes_owned_by(
     rt: &super::storage_ux::StorageRuntime,
     action: &str,
 ) -> Result<Vec<ExistingVolume>, String> {
-    use super::storage_ux::{VolumeProbe, probe_volume};
+    use super::storage_ux::{probe_volume, VolumeProbe};
     use vct_launcher_core::services::container_runtime::{check_runtime_owns, other_runtime};
     let other = other_runtime(&rt.name);
     let mut owned: Vec<ExistingVolume> = Vec::new();
@@ -2691,7 +2691,10 @@ fn resolve_bind_host(
         .current_dir(root);
     let (success, stdout, stderr) = run(&mut cmd)?;
     if !success {
-        return Err(format!("vco_lib.compose_env bind-host failed: {}", stderr.trim()));
+        return Err(format!(
+            "vco_lib.compose_env bind-host failed: {}",
+            stderr.trim()
+        ));
     }
     let host = stdout.trim().to_string();
     if host != "127.0.0.1" && host != "0.0.0.0" {
@@ -2808,7 +2811,7 @@ struct HealthTarget {
 /// literals 8081 / 11435 it used before timed out on a machine whose
 /// services live elsewhere.
 fn healthy_probe_targets() -> Vec<HealthTarget> {
-    use vct_launcher_core::services::service_endpoints::{CoreService, machine_row_from_disk};
+    use vct_launcher_core::services::service_endpoints::{machine_row_from_disk, CoreService};
     use vct_launcher_core::services::service_status::health_url;
     [
         (CoreService::Weaviate, "Weaviate"),
@@ -3691,7 +3694,7 @@ pub(crate) mod fake_runtime_support {
     #[cfg(unix)]
     #[test]
     fn a_panicking_future_does_not_leak_the_deferral_root_override() {
-        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::panic::{catch_unwind, AssertUnwindSafe};
         let dir = tempfile::tempdir().unwrap();
         let prior_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {})); // silence the expected panic
@@ -3805,10 +3808,9 @@ mod tests {
             Some("docker"),
             migrate_to_bind_path("weaviate_data".into(), target.path().display().to_string()),
         );
-        assert!(
-            out.unwrap_err()
-                .contains("refusing to migrate data out of volume")
-        );
+        assert!(out
+            .unwrap_err()
+            .contains("refusing to migrate data out of volume"));
     }
 
     /// Leave-alone: the pinned runtime owns the volume → its mountpoint, no
@@ -4850,9 +4852,9 @@ mod volumes_tests {
     // ----- v0.2.97 owner ruling "Honour the pin" ---------------------------
 
     #[cfg(unix)]
-    use crate::commands::storage_ux::StorageRuntime;
-    #[cfg(unix)]
     use crate::commands::storage_ux::fake_runtime_support::{fake_runtime, with_fake_runtimes};
+    #[cfg(unix)]
+    use crate::commands::storage_ux::StorageRuntime;
     #[cfg(unix)]
     use vct_launcher_core::services::container_runtime::RuntimePinSource;
 
@@ -5499,7 +5501,10 @@ mod volumes_tests {
             let invalid = resolve_bind_host(root, Some("python".into()), |_| {
                 Ok((true, output.into(), String::new()))
             });
-            assert!(invalid.unwrap_err().contains("invalid bind host"), "{output:?}");
+            assert!(
+                invalid.unwrap_err().contains("invalid bind host"),
+                "{output:?}"
+            );
         }
         for host in ["127.0.0.1", "0.0.0.0"] {
             let valid = resolve_bind_host(root, Some("python".into()), |cmd| {
@@ -5557,12 +5562,8 @@ mod volumes_tests {
             Ok((true, "0.0.0.0\n".into(), String::new()))
         })
         .unwrap();
-        let stop = migration_compose_command(
-            "podman",
-            dir.path(),
-            &bind_host,
-            &["compose", "stop"],
-        );
+        let stop =
+            migration_compose_command("podman", dir.path(), &bind_host, &["compose", "stop"]);
         let up = compose_up_command("podman", dir.path(), &bind_host);
         for command in [&stop, &up] {
             let command = command.as_std();
@@ -5783,8 +5784,8 @@ mod volumes_tests {
     /// A mock health endpoint that answers 503 to its first `slow_for`
     /// requests and 200 afterwards — Weaviate still loading its shards.
     async fn slow_then_healthy(slow_for: usize) -> String {
-        use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
         let hits = Arc::new(AtomicUsize::new(0));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();

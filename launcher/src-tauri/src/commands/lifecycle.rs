@@ -1089,11 +1089,7 @@ pub(crate) fn restart_delegated_to_native_hub(
 async fn service_restart_with_origin(name: &str, origin: RestartOrigin) -> Result<(), String> {
     let name = validate_service_name(name)?;
     let service = CoreService::from_name(name).ok_or("unknown service")?;
-    if restart_delegated_to_native_hub(
-        service,
-        machine_row_from_disk(service).as_ref(),
-        origin,
-    ) {
+    if restart_delegated_to_native_hub(service, machine_row_from_disk(service).as_ref(), origin) {
         // The hub's native supervisor is the ONE automatic restarter. Do not
         // race it from the launcher watcher or let this path clear a pause
         // marker written after the watcher's paused check.
@@ -1106,9 +1102,8 @@ async fn service_restart_with_origin(name: &str, origin: RestartOrigin) -> Resul
     Ok(())
 }
 
-type NativePostFuture = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<serde_json::Value, String>> + Send>,
->;
+type NativePostFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<serde_json::Value, String>> + Send>>;
 
 /// Native route with the HTTP boundary injected for behavioral wiring tests.
 async fn native_service_action_with_post<F>(

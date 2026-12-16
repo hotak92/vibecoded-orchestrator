@@ -102,14 +102,22 @@ fn install_interpreter(source: &Path, destination: &Path) {
         return;
     }
     let status = Command::new(source)
-        .args(["-c", "import shutil,sys; shutil.copyfile(sys.argv[1],sys.argv[2])"])
+        .args([
+            "-c",
+            "import shutil,sys; shutil.copyfile(sys.argv[1],sys.argv[2])",
+        ])
         .arg(source)
         .arg(destination)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .expect("run the separate interpreter-copy process");
-    assert!(status.success(), "copy {} to {}", source.display(), destination.display());
+    assert!(
+        status.success(),
+        "copy {} to {}",
+        source.display(),
+        destination.display()
+    );
 }
 
 /// A runtime root with the fake server as its `llama-server`, and a valid
@@ -529,7 +537,9 @@ fn user_stop_and_start_leave_a_foreign_listener_alone() {
     let foreign_pid = foreign.id();
     let mut s = sup();
 
-    let stopped = s.user_action(&mut f.host, "stop").expect("pause with no child");
+    let stopped = s
+        .user_action(&mut f.host, "stop")
+        .expect("pause with no child");
     assert!(!stopped.running);
     assert!(f.host.paused);
     assert!(pid_is_alive(foreign_pid));
@@ -555,7 +565,10 @@ fn start_recovers_after_a_restart_whose_stop_was_unconfirmed() {
 
     let why = s.user_action(&mut f.host, "restart").unwrap_err();
     assert!(why.contains("could not be confirmed"), "{why}");
-    assert!(f.host.paused, "the failed Restart remains deliberately paused");
+    assert!(
+        f.host.paused,
+        "the failed Restart remains deliberately paused"
+    );
 
     let started = s.user_action(&mut f.host, "start").expect("Start recovers");
     assert!(started.running);
@@ -567,11 +580,14 @@ fn start_recovers_after_a_restart_whose_stop_was_unconfirmed() {
 #[test]
 fn user_start_retries_the_proven_previous_runtime_replacement() {
     let Some(mut f) = fixture() else { return };
-    let old_exe = f.host.paths.runtime_root.join("cpu").join("old-llama-server");
+    let old_exe = f
+        .host
+        .paths
+        .runtime_root
+        .join("cpu")
+        .join("old-llama-server");
     install_interpreter(&f.exe, &old_exe);
-    let orphan = orphan_server_with_group(
-        &f, &old_exe, &f.host.paths.api_key, u32::MAX, false,
-    );
+    let orphan = orphan_server_with_group(&f, &old_exe, &f.host.paths.api_key, u32::MAX, false);
     let mut s = sup();
     assert_eq!(s.tick(&mut f.host), Tick::PortTaken(f.port));
     assert_eq!(s.tick(&mut f.host), Tick::GaveUp);
@@ -582,7 +598,9 @@ fn user_start_retries_the_proven_previous_runtime_replacement() {
     // rather than returning the bare automatic GaveUp state forever.
     let retry = orphan_server(&f, &old_exe, &f.host.paths.api_key, u32::MAX);
     let old_pid = retry.pid;
-    let started = s.user_action(&mut f.host, "start").expect("user replacement retry");
+    let started = s
+        .user_action(&mut f.host, "start")
+        .expect("user replacement retry");
     assert!(started.running);
     assert_ne!(started.pid, Some(old_pid));
     assert!(wait_until(10, || healthy(f.port)));
@@ -608,7 +626,10 @@ fn user_stop_with_a_stale_adopted_token_leaves_the_process_and_entry() {
     let why = s.user_action(&mut f.host, "stop").unwrap_err();
     assert!(why.contains("could not be confirmed stopped"), "{why}");
     assert!(f.host.paused);
-    assert!(pid_is_alive(foreign_pid), "no signal without an exact token");
+    assert!(
+        pid_is_alive(foreign_pid),
+        "no signal without an exact token"
+    );
     assert_eq!(s.adopted.as_ref().map(|h| h.pid), Some(foreign_pid));
     end(foreign);
 }
@@ -617,11 +638,14 @@ fn user_stop_with_a_stale_adopted_token_leaves_the_process_and_entry() {
 #[test]
 fn user_retry_reports_an_unconfirmed_proven_orphan_stop() {
     let Some(mut f) = fixture() else { return };
-    let old_exe = f.host.paths.runtime_root.join("cpu").join("old-llama-server");
+    let old_exe = f
+        .host
+        .paths
+        .runtime_root
+        .join("cpu")
+        .join("old-llama-server");
     install_interpreter(&f.exe, &old_exe);
-    let orphan = orphan_server_with_group(
-        &f, &old_exe, &f.host.paths.api_key, u32::MAX, false,
-    );
+    let orphan = orphan_server_with_group(&f, &old_exe, &f.host.paths.api_key, u32::MAX, false);
     let old_pid = orphan.pid;
     let mut s = sup();
     assert_eq!(s.tick(&mut f.host), Tick::PortTaken(f.port));
@@ -661,7 +685,10 @@ fn a_current_hub_pid_record_names_the_exact_recovery_command() {
         ),
         "{why}"
     );
-    assert!(pid_is_alive(descendant_pid), "the unproven listener is untouched");
+    assert!(
+        pid_is_alive(descendant_pid),
+        "the unproven listener is untouched"
+    );
     end(descendant);
 }
 
@@ -828,7 +855,10 @@ fn another_live_pid_of_the_same_hub_executable_blocks_re_adoption() {
     let mut s = sup();
     assert_eq!(s.tick(&mut f.host), Tick::PortTaken(f.port));
     assert!(s.held_pid().is_none());
-    assert!(pid_is_alive(recording_hub.id()), "the live recording hub is untouched");
+    assert!(
+        pid_is_alive(recording_hub.id()),
+        "the live recording hub is untouched"
+    );
     assert!(pid_is_alive(orphan_pid), "its server is left alone");
     assert_eq!(f.host.emits.len(), 1);
     drop(orphan);
@@ -838,25 +868,38 @@ fn another_live_pid_of_the_same_hub_executable_blocks_re_adoption() {
 #[test]
 fn an_unconfirmed_replace_stop_is_reported_and_never_retried_in_a_loop() {
     let Some(mut f) = fixture() else { return };
-    let old_exe = f.host.paths.runtime_root.join("cpu").join("old-llama-server");
+    let old_exe = f
+        .host
+        .paths
+        .runtime_root
+        .join("cpu")
+        .join("old-llama-server");
     install_interpreter(&f.exe, &old_exe);
     // Identity proof succeeds, but stop_adopted_tree refuses a process outside
     // its own group. This drives the REAL "could not be confirmed stopped" arm.
-    let orphan = orphan_server_with_group(
-        &f, &old_exe, &f.host.paths.api_key, u32::MAX, false,
-    );
+    let orphan = orphan_server_with_group(&f, &old_exe, &f.host.paths.api_key, u32::MAX, false);
     let old_pid = orphan.pid;
     let mut s = sup();
     assert_eq!(s.tick(&mut f.host), Tick::PortTaken(f.port));
     assert!(f.host.emits[0].contains("could not be confirmed stopped"));
     assert!(pid_is_alive(old_pid));
     assert!(s.held_pid().is_none());
-    assert_eq!(s.tick(&mut f.host), Tick::GaveUp, "one bounded Replace attempt");
+    assert_eq!(
+        s.tick(&mut f.host),
+        Tick::GaveUp,
+        "one bounded Replace attempt"
+    );
     assert_eq!(s.tick(&mut f.host), Tick::GaveUp);
     assert_eq!(f.host.emits.len(), 1);
-    assert!(pid_is_alive(old_pid), "the unconfirmed process was never signalled");
+    assert!(
+        pid_is_alive(old_pid),
+        "the unconfirmed process was never signalled"
+    );
     drop(orphan);
-    assert!(wait_until(10, || refused(f.port)), "the orphan eventually exits");
+    assert!(
+        wait_until(10, || refused(f.port)),
+        "the orphan eventually exits"
+    );
     let new_pid = match s.tick(&mut f.host) {
         Tick::Started(pid) => pid,
         other => panic!("a freed port self-heals, got {other:?}"),
@@ -996,8 +1039,8 @@ fn a_descriptor_without_exactly_one_host_and_port_is_refused_at_load() {
             }
             body["argv"] = serde_json::Value::Array(args);
             write_raw_launch(&f, &body.to_string());
-            let error = load_launch(&f.host.paths)
-                .expect_err("a descriptor gap is refused before spawn");
+            let error =
+                load_launch(&f.host.paths).expect_err("a descriptor gap is refused before spawn");
             assert!(error.contains(flag), "{flag} {case}: {error}");
             assert!(error.contains("descriptor"), "{flag} {case}: {error}");
         }

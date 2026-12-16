@@ -469,7 +469,11 @@ pub fn process_cmdline(pid: u32) -> Option<Vec<String>> {
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
     };
-    if args.is_empty() { None } else { Some(args) }
+    if args.is_empty() {
+        None
+    } else {
+        Some(args)
+    }
 }
 
 /// End the process `pid` that was identified by `start_token`: a graceful
@@ -1350,9 +1354,7 @@ mod bounded_tests {
             failure_evidence(&out.status, &stderr, StderrKeep::FirstLine),
             "exit status: 3: boom"
         );
-        assert!(
-            failure_evidence(&out.status, &stderr, StderrKeep::Whole).ends_with("boom  \nmore")
-        );
+        assert!(failure_evidence(&out.status, &stderr, StderrKeep::Whole).ends_with("boom  \nmore"));
         assert_eq!(
             failure_evidence(&out.status, "  \n", StderrKeep::FirstLine),
             "exit status: 3: no stderr"
