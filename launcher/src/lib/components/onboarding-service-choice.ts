@@ -5,8 +5,9 @@
 // the install receives (the wizard markup is wiring only).
 //
 // Owner ruling Q1 (v0.2.97 plan §10; a third-party model server is NEVER
-// adopted since v0.2.111 — the installer refuses the `adopt` choice for it): a third-party Ollama is adopted
-// WITHOUT asking — shown as an info line; a third-party Weaviate holding no
+// adopted since v0.2.111 — the installer refuses the `adopt` choice for it, and
+// this module emits `local_models=vco` instead): until v0.2.110 a third-party
+// Ollama was adopted WITHOUT asking — shown as an info line; a third-party Weaviate holding no
 // VCO data is never adopted silently — the wizard asks "use this instance
 // or run VCO's own copy" and passes the answer to install.py through the
 // `--service <svc>=<choice>` flags (grammar validated Rust-side by
@@ -59,8 +60,8 @@ function toQuestion(service: CoreServiceName, c: DetectedCandidate): WizardServi
  *
  * `includeUnknown`: an `unknown`-ownership Weaviate is still asked about
  * (a question too many is cheap); an `unknown`-ownership model server is NOT
- * auto-adopted, because adopting means VCO pulls models into it — never
- * silently for something we could not identify.
+ * reported: the question used to mean adoption (VCO placing models into it) —
+ * never silently for something we could not identify.
  */
 function thirdPartyCandidate(
   detection: DetectionReport | null,
@@ -92,8 +93,10 @@ export function wizardServiceQuestions(detection: DetectionReport | null): Wizar
 
 /**
  * The `SVC=CHOICE` values for `InstallConfig.service_choices`, in argv
- * order. The local-models flag is present whenever its question exists (adopted
- * unattended, ruling Q1); the Weaviate flag follows the user's answer —
+ * order. The local-models flag is `local_models=vco` whenever its question exists
+ * (VCO's own server on a free port — the foreign one is left alone since
+ * v0.2.111; adopted unattended under ruling Q1 before); the Weaviate flag follows
+ * the user's answer —
  * `null` while unanswered is the wizard's signal to gate the Install button,
  * and this function must not be called that way.
  */
@@ -105,7 +108,7 @@ export function wizardServiceChoiceValues(
   if (questions.weaviate) {
     out.push(weaviateChoice === 'use_this' ? `weaviate=${questions.weaviate.adoptValue}` : 'weaviate=vco');
   }
-  if (questions.local_models) out.push(`local_models=${questions.local_models.adoptValue}`);
+  if (questions.local_models) out.push('local_models=vco');
   return out;
 }
 

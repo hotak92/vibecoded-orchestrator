@@ -316,7 +316,8 @@ def apply_recreate_guard(
             f"reach it. See UPDATE_DEFERRED.md ({CID_FOREIGN_IDENTITY})."
         )
     if set(foreign) - set(ledgered):
-        print("      (a Weaviate / local model server another compose project runs is used as it is — "
+        print("      (a Weaviate another compose project runs is used as it is; a local model\n"
+              "       server another project runs is left untouched while VCO runs its own — "
               "`python -m vco_lib.service_endpoints show`)")
     entry = emit_foreign_compose_identity_deferral(
         deferral_report, ledgered, runtime, infra_dir,

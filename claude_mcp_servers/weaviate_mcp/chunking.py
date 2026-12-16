@@ -179,7 +179,7 @@ class TokenCounter:
 
 
 # v0.2.47 RL-7.5 / chunker-preset-overhaul (2026-06-04): re-cast MODEL_TOKEN_LIMITS
-# as **`num_ctx` we send to Ollama**,
+# as **`num_ctx` we send to the local model server**,
 # NOT the model's architectural max input. This is the chunker routing key —
 # we want chunks to fit comfortably inside the context window we actually
 # request from the backend, not the theoretical ceiling.
@@ -213,7 +213,7 @@ class TokenCounter:
 # on the maintainer's machine), so their rows were dead selectable-surface.
 #
 # To raise any of these: bump the value here AND ensure the embedding adapter
-# sends the new `num_ctx` to Ollama (see vco_lib/embedding_providers/local_models.py).
+# sends the new `num_ctx` to the local model server (see vco_lib/embedding_providers/local_models.py).
 # Chars-per-token heuristics — ONE home (v0.2.92 duplication-merge, wave-3
 # register #50). Three modules used to declare their own: `code_truncation.py`
 # (3.5, "conservative for code"), `vco_lib/embedding_service.py` (4, English
@@ -273,7 +273,7 @@ _BUDGET_SAFETY_MARGIN_RATIO: float = 0.1
 # matching sharper. qwen3-embedding's window (MODEL_TOKEN_LIMITS: 10 240;
 # model arch 32k) is wider than this ceiling ON PURPOSE — do NOT read the
 # gap as unused capacity to "optimise" into; it is load-bearing. This value
-# also pairs with the num_ctx actually sent to Ollama (R40): the window is
+# also pairs with the num_ctx actually sent to the local model server (R40): the window is
 # sized to the workload (~8k chunks), not to the model's ceiling.
 CHUNK_TOKEN_POLICY_CEILING: int = 8_192
 

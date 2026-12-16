@@ -21,9 +21,9 @@ At 161M params the model runs fast enough on CPU for incremental code-graph inde
 
 ## Where the orchestrator uses it
 
-- **CPU fallback for code embeddings**: when the host has no CUDA GPU, `install.py` selects the ollama-text + ollama-code preset, which places `unclemusclez/jina-embeddings-v2-base-code:latest` for the local model server (`ollama pull` before v0.2.111) and points the code-embedding service at it via `CODE_EMBED_BACKEND=ollama` + `CODE_EMBED_MODEL=unclemusclez/jina-embeddings-v2-base-code:latest`.
+- **CPU fallback for code embeddings**: when the host has no CUDA GPU, `install.py` selects the `cpu` (or `low_resource`) preset with the `ollama` code backend (`CODE_EMBED_BACKEND=ollama` — the backend id is kept from the Ollama era) and `CODE_EMBED_MODEL=unclemusclez/jina-embeddings-v2-base-code:latest`. The model file is placed for the local model server (`ollama pull` before v0.2.111) and the CLIENT embeds Jina directly through it; the `code_embed` container is not part of a CPU-only install (`vco_lib/code_embed_serving.py::code_embed_in_stack`).
 - **`ollama_code_embed` named-vector slot**: Weaviate code collections register the named vector `ollama_code_embed` (768-dim) for jina-embedded entries, alongside the `codesage_embed` (2048-dim) slot — same dual-vector pattern as the text side.
-- **Compose**: `infrastructure/docker-compose.yml` defaults the `code_embed` container to `CODE_EMBED_BACKEND=gpu`; CPU-only machines set `CODE_EMBED_BACKEND=ollama` (with `CODE_EMBED_MODEL=unclemusclez/jina-embeddings-v2-base-code:latest`) in `.env` to route the container at the jina backend instead of building the CUDA image.
+- **Compose**: `infrastructure/docker-compose.yml` defaults the `code_embed` container to `CODE_EMBED_BACKEND=gpu` under the `gpu` profile. It is started only on a GPU host whose code model in use is CodeSage (served by that container); a CPU-only install runs no `code_embed` container at all — Jina's vectors come from the local model server through the `ollama` backend id.
 
 ## Why this model for the fallback
 

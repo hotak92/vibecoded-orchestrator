@@ -334,5 +334,41 @@ class HashParityTest(unittest.TestCase):
         )
 
 
+class PlaceModelRemedyTest(unittest.TestCase):
+    """v0.2.111 (wording-sweep review, MED): the release tool's remedy names the
+    model THIS run needs and the per-model placement command. The machine plan
+    behind ``embedding_pull_plan ensure`` need not hold an explicitly requested
+    model, so a generic "ensure" is not a complete remedy."""
+
+    def test_remedy_names_the_requested_model_and_the_per_model_command(self):
+        gen = _generator()
+        for model in gen.DEFAULT_SLOT_MODELS.values():
+            cmd = gen.place_model_command(model)
+            self.assertIn(f"--model {model} --dest", cmd, cmd)
+            self.assertIn("python -m vco_lib.local_model_server.provision", cmd)
+            self.assertIn("restart vco_local_models", cmd)
+            self.assertNotIn("embedding_pull_plan ensure", cmd)
+            self.assertNotIn("ollama pull", cmd)
+
+    def test_a_model_absent_from_the_machine_plan_is_still_named(self):
+        from vco_lib.embedding_pull_plan import plan
+
+        # Precondition: with the arctic secondary opt-in off, the machine plan
+        # does not place arctic at all.
+        machine = plan(
+            kg_active="qwen3", dual_write_all=False, dual_arctic_secondary=False,
+            code_backend="gpu", code_model="codesage-large-v2",
+            capability_tier=(), profile_override=None, local_summary_model=False,
+        )
+        self.assertNotIn("snowflake-arctic-embed2:latest", machine.embedding)
+        cmd = _generator().place_model_command("snowflake-arctic-embed2:latest")
+        self.assertIn("--model snowflake-arctic-embed2:latest --dest", cmd, cmd)
+
+    def test_both_exit_messages_carry_it(self):
+        src = GENERATOR_PATH.read_text(encoding="utf-8")
+        self.assertIn("{place_model_command(model_id)}", src)
+        self.assertNotIn("ollama pull", src)
+
+
 if __name__ == "__main__":
     unittest.main()

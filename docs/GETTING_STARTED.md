@@ -158,7 +158,7 @@ If anything goes wrong during install, see the troubleshooting table in [README.
 
 The installer is safe by default if you already have a Weaviate, Ollama, or other vco-managed service running on the canonical ports (`8081`, `11435`, `11440`) — regardless of who started it.
 
-Before bringing up its own containers, `install.py` probes each port and content-fingerprints the response (it does not rely on container names; the probe inspects the `/v1/schema` and `/api/tags` payloads):
+Before bringing up its own containers, `install.py` probes each port and content-fingerprints the response (it does not rely on container names; the probe inspects the `/v1/schema` and `/v1/models` payloads; `/api/tags` before v0.2.111):
 
 - **Nothing on the port** → start our service on the default port.
 - **A service holding VCO data** (a prior vco install, or a Weaviate with VCO's marker classes) → adopt it. No new container, no re-prompt; the running service is recorded as an adopted row in the launcher.db `service_endpoints` table.

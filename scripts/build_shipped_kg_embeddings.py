@@ -75,7 +75,7 @@ file is written atomically via ``vco_lib.atomic.atomic_write_text``.
 
 Usage
 -----
-    # Regenerate BOTH canonical slot files (needs local Ollama serving
+    # Regenerate BOTH canonical slot files (needs the local model server serving
     # qwen3-embedding:0.6b AND snowflake-arctic-embed2), then self-verify:
     python scripts/build_shipped_kg_embeddings.py
 
@@ -394,6 +394,33 @@ def render_sidecar_json(data: dict) -> str:
     return json.dumps(data, separators=(",", ":"), ensure_ascii=False) + "\n"
 
 
+#: Where install puts model files by default since v0.2.111
+#: (``VCT_LOCAL_MODELS_SOURCE`` names another folder when install set one).
+DEFAULT_MODEL_DIR = "~/.vct/local-models"
+
+
+def place_model_command(model_id: str) -> str:
+    """The command that places ONE model for VCO's local model server (llama.cpp).
+
+    ``python -m vco_lib.embedding_pull_plan ensure`` places the MACHINE's plan,
+    which need not hold the model this run asks for (an explicit ``--model``, or
+    arctic while its secondary opt-in is off). The per-model path is
+    ``python -m vco_lib.local_model_server.provision``: it places the file only,
+    so the server is restarted afterwards to read it.
+    """
+    try:
+        from vco_lib.containers import runtime_command_hint  # noqa: PLC0415
+
+        restart = runtime_command_hint("restart vco_local_models")
+    except Exception:  # noqa: BLE001 — a hint, never a reason to fail the tool
+        restart = "<podman|docker> restart vco_local_models"
+    return (
+        "`python -m vco_lib.local_model_server.provision --model "
+        f"{model_id} --dest {DEFAULT_MODEL_DIR}` (or the install's "
+        f"`VCT_LOCAL_MODELS_SOURCE` folder), then `{restart}`"
+    )
+
+
 def _build_embedding_service(slot: str, model_id: str):
     """Construct the per-slot EmbeddingService with LOUD preflight checks.
 
@@ -426,8 +453,8 @@ def _build_embedding_service(slot: str, model_id: str):
         raise SystemExit(
             f"❌ embedding backend unreachable at {ollama_url} for model "
             f"{model_id!r}. This is a RELEASE tool: the backend is REQUIRED "
-            f"(start the local model server and place the model: "
-            f"`python -m vco_lib.embedding_pull_plan ensure`)."
+            f"(start the local model server; this model is placed with "
+            f"{place_model_command(model_id)})."
         )
     # Preflight embed: proves the MODEL is actually present (reachability
     # alone doesn't) and that the returned dim matches the slot map.
@@ -436,7 +463,8 @@ def _build_embedding_service(slot: str, model_id: str):
     except Exception as exc:
         raise SystemExit(
             f"❌ preflight embed failed for model {model_id!r} at {ollama_url}: "
-            f"{exc}\n   (is the model pulled? `ollama pull {model_id}`)"
+            f"{exc}\n   (is the model placed for the local model server? "
+            f"{place_model_command(model_id)}, then restart the server)"
         )
     if len(probe) != svc.text_dim:
         raise SystemExit(

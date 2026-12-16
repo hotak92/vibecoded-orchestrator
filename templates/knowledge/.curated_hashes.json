@@ -533,7 +533,8 @@
   "models/jina-embeddings-v2-base-code.md": [
    "3a05468cd2cf6a4b1c7c02fb048d4e0418bcea719448a862202d64c031f0822b",
    "4bc2308ac180ce77e70720ddc77823097e5a3341cf08ec251d95c51f212637bc",
-   "84cfa1ba6e519717bbf4ca81b3a1d4a030f91d69124723956c334fd4fd7ee644"
+   "84cfa1ba6e519717bbf4ca81b3a1d4a030f91d69124723956c334fd4fd7ee644",
+   "b37cecadd36a53748628e7f1aefcde929f01be5f9977a260b9341e41b8112131"
   ],
   "models/qwen3-embedding.md": [
    "80569f5fb34d3c2a19b1cbeadc7054d5bfb1cfbfced1e3e939baf9b010e8c02a",
@@ -619,6 +620,6 @@
    "f677af0f4e90801d9a080061d0abd443a6391316950bfa057e13466f11bf2b08"
   ]
  },
- "generated_at": "2026-12-16T08:22:01Z",
+ "generated_at": "2026-12-16T11:18:54Z",
  "schema_version": 1
 }

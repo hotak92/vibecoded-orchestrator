@@ -11591,7 +11591,7 @@ def _start_services(
     # Bug 29: shared containers across installs.
     # Before running `compose up -d` (which would bind to host ports), probe
     # the default ports. If a service is already up, reuse it — installs share
-    # one Weaviate / Ollama / code_embed per machine. Per-install isolation
+    # one Weaviate / local model server / code_embed per machine. Per-install isolation
     # comes from KG_COLLECTION namespacing inside the shared Weaviate.
     #
     # Escape hatch: VCT_FORCE_SEPARATE_CONTAINERS=1 brings up every service
@@ -11623,7 +11623,7 @@ def _start_services(
     # v0.2.102 W6-B2 (owner rule 2026-10-10 — serving follows the model): the
     # code_embed container serves ONLY CodeSage, so it is started on a GPU
     # host where a code model in use is CodeSage; jina / qwen3 graphs are
-    # embedded by Ollama directly. ONE decision
+    # embedded by the local model server directly. ONE decision
     # (vco_lib.code_embed_serving.code_embed_in_stack), also projected to
     # infrastructure/.env as CODE_EMBED_IN_STACK for the hub watchdog.
     from vco_lib.compose_env import code_embed_container_in_stack  # noqa: PLC0415
@@ -12014,7 +12014,7 @@ def _emit_dual_ollama_deferral(
 # ---------------------------------------------------------------------------
 
 # Minimal Weaviate class definitions for the collections this install needs.
-# Vectorizer is "none" — we feed pre-computed vectors from Ollama / CodeSage.
+# Vectorizer is "none" — we feed pre-computed vectors from the local model server / CodeSage.
 # These are intentionally property-light: the MCP server (server.py) uses the
 # v4 client `client.collections.get(name)` which doesn't require a strict
 # property list to insert; richer schemas can be added later without
@@ -12751,7 +12751,7 @@ def _ensure_collections(embed_config: dict,
 # undermines the orchestrator's "search just works" promise. Seed at
 # install time so it's invisible to adopters.
 #
-# Soft-fail policy: if Weaviate or Ollama isn't yet reachable (timing
+# Soft-fail policy: if Weaviate or the local model server isn't yet reachable (timing
 # race on first-boot pulls), print a clear hint and continue. The
 # install itself succeeds; the user can re-run seeding later via
 #   .claude/scripts/kg-sync --all       (handles knowledge/ + docs/)
@@ -14032,7 +14032,7 @@ def _seed_weaviate_impl(
     #
     # Idempotency: sync_knowledge_graph.py upserts per file (delete+insert
     # by file_path), so re-running on unchanged content yields the same
-    # collection state. The cost on a 50-node tree is ~30s on warm Ollama.
+    # collection state. The cost on a 50-node tree is ~30s on a warm local model server.
     #
     # Honor SHARED_KG_WRITE_DISABLED=true at install time too (skip seeding)
     # so power-users who explicitly gated shared-KG writes don't get the
@@ -16360,8 +16360,8 @@ def _check_ollama_mcp_remnants(
                     "# Remove the `ollama` block from ~/.claude.json manually:\n"
                     f"# Edit {claude_json} and delete the `\"ollama\": {{...}}` "
                     "entry under `mcpServers`.\n"
-                    "# Ollama as embedding infrastructure (Weaviate vectorizers) "
-                    "is UNCHANGED — only the MCP tool-surface is removed."
+                    "# The local model server VCO runs for embeddings is UNCHANGED "
+                    "— only the MCP tool-surface is removed."
                 ),
                 severity="info",
                 kg_node_refs=[
@@ -20344,7 +20344,7 @@ def _write_env_config(embed_config: dict, args: argparse.Namespace) -> None:
     telemetry_enabled = _telemetry_consent(args)
 
     # Bug 29: these URLs always point at localhost. With shared containers
-    # there is exactly one Weaviate / Ollama / code_embed per machine; every
+    # there is exactly one Weaviate / local model server / code_embed per machine; every
     # install — wherever it lives on disk — reaches them via 127.0.0.1 on the
     # default ports. Per-install isolation comes from KG_COLLECTION (set by
     # the launcher's `config_projection apply` projection), NOT from
