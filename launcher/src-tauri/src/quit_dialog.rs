@@ -34,7 +34,8 @@ const BTN_TRAY: &str = "Reduce to tray";
 const BTN_CANCEL: &str = "Cancel";
 
 const TITLE: &str = "Quit VCT Launcher?";
-const BODY: &str = "Closing the launcher will stop VCT services (Weaviate, Ollama, etc.) \
+const BODY: &str = "Closing the launcher will stop VCT services (Weaviate, the local model \
+                    server, etc.) \
                     and other VibeCoded Tools apps will lose access to them. Are you sure?";
 
 /// Global "skip the dialog" flag. Set by [`force_quit`] before triggering
@@ -348,7 +349,8 @@ pub(crate) fn notify_hidden_to_tray_once<R: Runtime>(app: &AppHandle<R>) {
 
 const TRAY_NOTICE_TITLE: &str = "VCT Launcher is still running";
 const TRAY_NOTICE_BODY: &str = "The launcher window closed to the system tray — VCT services \
-                                (Weaviate, Ollama, the hub) keep running so your other \
+                                (Weaviate, the local model server, the hub) keep \
+                                running so your other \
                                 VibeCoded Tools apps stay connected.\n\n\
                                 • Left-click the tray icon to bring the window back.\n\
                                 • Right-click the tray icon → Quit to exit for real.\n\n\

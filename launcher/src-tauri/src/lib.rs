@@ -2457,7 +2457,7 @@ pub fn run() {
                     tracing::warn!("[vct] openai startup recheck warning (non-fatal): {}", e);
                 }
             });
-            // Auto-start the shared compose stack (Weaviate / Ollama /
+            // Auto-start the shared compose stack (Weaviate / local model server /
             // code_embed). Runs in the background — must NOT block the
             // tray or main window from rendering. Surfaces progress via
             // the `vct-services-lifecycle` event; surfaces externally-
@@ -3249,7 +3249,7 @@ pub fn run() {
             commands::local_models_lifetime_prefs::ollama_models_status,
             commands::local_models_lifetime_prefs::ollama_unload_model,
             commands::local_models_lifetime_prefs::list_local_models,
-            // v0.2.111: the Keep loaded list (Preferences → Ollama model
+            // v0.2.111: the Keep loaded list (Preferences → Local model
             // unloading) — the models the hub never unloads for being idle.
             commands::local_models_lifetime_prefs::get_local_models_keep_loaded,
             commands::local_models_lifetime_prefs::set_local_models_keep_loaded,

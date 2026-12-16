@@ -23,8 +23,8 @@
 //!   3. Otherwise: walk `<project>/knowledge/**/*.md` and shell out to
 //!      `<venv-python> generate-kg-summary.py <file>` for each. Stream
 //!      progress to the GUI banner as we go.
-//!   4. The summariser has a built-in fallback chain (claude CLI → Ollama
-//!      → ANTHROPIC_API_KEY → silent skip). On the "silent skip" path the
+//!   4. The summariser has a built-in fallback chain (claude CLI → the local
+//!      model server, tier id `ollama` → ANTHROPIC_API_KEY → silent skip). On the "silent skip" path the
 //!      script logs `KG-summary: no backend available` to stdout and
 //!      exits 0; we detect that on the FIRST node, transition the row to
 //!      `skipped` with an actionable error_message, and stop early (no
@@ -145,7 +145,7 @@ pub async fn get_kg_summary_status(
 /// v0.2.102 W5-D: the machine's local summary model and the tier table it is
 /// chosen from, as `python -m vco_lib.summary_model --json` reports them
 /// (`{"model", "source", "tiers": [{"model", "when"}]}`). The Preferences
-/// page renders `tiers` as its "No Ollama models installed" hint, so the
+/// page renders `tiers` as its "No models on the local model server" hint, so the
 /// models it names come from the ONE tier table
 /// (`vco_lib.embedding_selection.summary_model_tiers`) and never from a
 /// literal list in the UI.
@@ -1404,7 +1404,7 @@ fn parse_backend_from_stdout(stdout: &str) -> Option<String> {
 /// The install hint — correct only when nothing is installed.
 const NO_BACKEND_INSTALL_HINT: &str =
     "no backend available — install the `claude` CLI (preferred), start \
-     Ollama at the configured URL, or set ANTHROPIC_API_KEY. Summaries will \
+     the local model server at the configured URL, or set ANTHROPIC_API_KEY. Summaries will \
      also generate incrementally as you edit nodes in Claude Code sessions.";
 
 /// Substring that distinguishes "every tier is cooling down" from "nothing
@@ -1940,7 +1940,7 @@ mod tests {
         // The LEAVE-ALONE case: a genuinely empty machine still gets told what
         // to install.
         let log = "--- knowledge/a.md ---\n\
-                   \x20 KG-summary: no backend available (no claude CLI, no Ollama at \
+                   \x20 KG-summary: no backend available (no claude CLI, no local model server at \
                    http://localhost:11435, no OPENAI_API_KEY, no ANTHROPIC_API_KEY). \
                    Skipping.\n";
         let reason = no_backend_reason(log);
@@ -2064,7 +2064,7 @@ mod tests {
         // line here so a rename of the script's message will fail this
         // test (compared to silently mis-classifying every run as
         // "succeeded" or "failed" in production).
-        let canonical = "  KG-summary: no backend available (no claude CLI, no Ollama at \
+        let canonical = "  KG-summary: no backend available (no claude CLI, no local model server at \
                          http://localhost:11435, no ANTHROPIC_API_KEY). Skipping.";
         assert!(canonical.contains(NO_BACKEND_MARKER));
     }

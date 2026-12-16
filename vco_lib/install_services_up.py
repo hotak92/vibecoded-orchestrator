@@ -207,7 +207,7 @@ def _ambiguity_check(plan: Step5Plan, hooks: Step5Hooks,
             detected=("Both nvidia-smi and rocm-smi report a live GPU, and both NVIDIA and AMD "
                       "ROCm compose overlay files exist. Cannot safely pick an overlay "
                       "automatically."),
-            why_deferred=("Picking the wrong overlay causes Ollama to silently run CPU-only. "
+            why_deferred=("Picking the wrong overlay causes the local model server to silently run CPU-only. "
                           "User must specify the GPU vendor."),
             command_to_apply=("# For NVIDIA:\nVCT_GPU_VENDOR=nvidia python install.py --gpu --update\n"
                               "# For AMD ROCm:\nVCT_GPU_VENDOR=amd python install.py --gpu --update"),

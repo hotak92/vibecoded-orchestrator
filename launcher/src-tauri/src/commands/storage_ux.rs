@@ -2726,7 +2726,7 @@ async fn restart_services_for_rollback(
 
 // ── Step 5: the post-switch health wait (v0.2.101 review S7) ─────────────
 
-/// How long `migrate_volumes` waits for Weaviate and Ollama to answer after
+/// How long `migrate_volumes` waits for Weaviate and the local model server to answer after
 /// `compose up -d` on the new bind-mounts, before it rolls back.
 ///
 /// It was a flat 60 s — a ceiling set by a fast dev machine. Weaviate loads
@@ -2755,7 +2755,7 @@ struct HealthTarget {
     url: String,
 }
 
-/// Weaviate and Ollama at their `service_endpoints` rows (v0.2.97) — the
+/// Weaviate and the local model server at their `service_endpoints` rows (v0.2.97) — the
 /// literals 8081 / 11435 it used before timed out on a machine whose
 /// services live elsewhere.
 fn healthy_probe_targets() -> Vec<HealthTarget> {
@@ -2763,7 +2763,7 @@ fn healthy_probe_targets() -> Vec<HealthTarget> {
     use vct_launcher_core::services::service_status::health_url;
     [
         (CoreService::Weaviate, "Weaviate"),
-        (CoreService::LocalModels, "Ollama"),
+        (CoreService::LocalModels, "Local models"),
     ]
     .into_iter()
     .map(|(s, label)| HealthTarget {
@@ -5544,7 +5544,7 @@ mod volumes_tests {
         );
     }
 
-    /// SE-4 red-proof (6): `wait_for_health` (over `healthy_probe_targets`) polls Weaviate and Ollama
+    /// SE-4 red-proof (6): `wait_for_health` (over `healthy_probe_targets`) polls Weaviate and the local model server
     /// where their `service_endpoints` ROWS say — here two live mocks on
     /// non-default ports. Red against the literal 8081 / 11435 it polled
     /// before (nothing answers there in a harness; it would time out).

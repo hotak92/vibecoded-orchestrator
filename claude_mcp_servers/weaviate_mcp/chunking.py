@@ -99,7 +99,7 @@ class TokenCounter:
     WHY not a "real" tokenizer: these counts are compared against budgets
     that are capacities of the EMBEDDING model's window (the
     ``MODEL_TOKEN_LIMITS`` num_ctx, per standing ruling R29), and the
-    embedding model's own tokenizer is not callable in-process — Ollama
+    embedding model's own tokenizer is not callable in-process — the local model server
     exposes no token-count endpoint, and counting via an embed call would
     pay the full embedding cost per sentence. The only alternatives are a
     WRONG tokenizer or this approximation:
@@ -179,7 +179,7 @@ class TokenCounter:
 
 
 # v0.2.47 RL-7.5 / chunker-preset-overhaul (2026-06-04): re-cast MODEL_TOKEN_LIMITS
-# as **`num_ctx` we send to Ollama**,
+# as **`num_ctx` we send to the local model server**,
 # NOT the model's architectural max input. This is the chunker routing key —
 # we want chunks to fit comfortably inside the context window we actually
 # request from the backend, not the theoretical ceiling.
@@ -213,7 +213,7 @@ class TokenCounter:
 # on the maintainer's machine), so their rows were dead selectable-surface.
 #
 # To raise any of these: bump the value here AND ensure the embedding adapter
-# sends the new `num_ctx` to Ollama (see vco_lib/embedding_providers/local_models.py).
+# sends the new `num_ctx` to the local model server (see vco_lib/embedding_providers/local_models.py).
 # Chars-per-token heuristics — ONE home (v0.2.92 duplication-merge, wave-3
 # register #50). Three modules used to declare their own: `code_truncation.py`
 # (3.5, "conservative for code"), `vco_lib/embedding_service.py` (4, English
@@ -273,7 +273,7 @@ _BUDGET_SAFETY_MARGIN_RATIO: float = 0.1
 # matching sharper. qwen3-embedding's window (MODEL_TOKEN_LIMITS: 10 240;
 # model arch 32k) is wider than this ceiling ON PURPOSE — do NOT read the
 # gap as unused capacity to "optimise" into; it is load-bearing. This value
-# also pairs with the num_ctx actually sent to Ollama (R40): the window is
+# also pairs with the num_ctx actually sent to the local model server (R40): the window is
 # sized to the workload (~8k chunks), not to the model's ceiling.
 CHUNK_TOKEN_POLICY_CEILING: int = 8_192
 
@@ -575,7 +575,7 @@ def chunking_preset_for_model(model_name: str) -> tuple[int, int, int]:
     """Return (min_tokens, max_tokens, target_tokens) for a given model.
 
     The model's MODEL_TOKEN_LIMITS value is the ``num_ctx`` we actually
-    send to Ollama (NOT the model's architectural max input). Tier
+    send to the local model server (NOT the model's architectural max input). Tier
     boundaries are picked so each preset packs comfortably inside its
     associated num_ctx window — and, since v0.2.92 (D16 + R39), are CLAMPED
     to ``min(CHUNK_TOKEN_POLICY_CEILING, int(num_ctx *

@@ -29,7 +29,7 @@ Backend ladder (in order; one home: templates/scripts/summary_backends.py):
   2. z.ai GLM                  → only when the vendor key resolves through the gateway
                                  registry (subscription — no consent gate).
   3. QwenCloud                 → same rule as z.ai (subscription — no consent gate).
-  4. Ollama (local, FREE)      → http://localhost:11435; skipped when the model is not
+  4. Local model server       → http://localhost:11435; skipped when the model is not
                                  pulled (never pulled at runtime); deferred while a
                                  code-graph walk runs or free VRAM is below the floor
                                  sized from the model (not applied when already loaded).
@@ -46,14 +46,14 @@ Env overrides:
   KG_SUMMARY_BACKEND        → force "cli" | "zai" | "qwen" | "ollama" | "openai" | "api" | "skip"
                               (auto-detect default; "api" = Anthropic, "openai" = OpenAI).
                               Unset: the launcher Preferences backend pin
-  KG_SUMMARY_OLLAMA_MODEL   → Ollama model tag. Unset: the machine's generation
+  KG_SUMMARY_OLLAMA_MODEL   → model tag (Ollama-style id; env name kept). Unset: the machine's generation
                               model (vco_lib.summary_model — Preferences pick,
                               else the model install recorded and pulled, else
                               the hardware tier: the strongest model whose
                               free-VRAM floor the card meets — qwen3.5:9b,
                               else qwen3.5:4b; gemma4:e4b on a capable CPU
                               with no GPU; qwen3.5:0.8b floor)
-  KG_SUMMARY_OLLAMA_URL     → Ollama base URL (default: http://localhost:11435)
+  KG_SUMMARY_OLLAMA_URL     → local model server base URL (default: http://localhost:11435)
   KG_SUMMARY_OPENAI_MODEL   → OpenAI model name (default: gpt-4o-mini — cheapest
                               summary-capable model as of 2026-05-21)
   KG_SUMMARY_TIMEOUT        → per-call timeout seconds (default: 180)
@@ -141,7 +141,7 @@ def __getattr__(name: str):
     # namespace (the "keep every name reachable" contract above) but is
     # resolved LAZILY on first access — summary_backends resolves the
     # machine's generation model (and, when vco_lib is missing from the
-    # interpreter, prints its stderr line) only when the Ollama tier is
+    # interpreter, prints its stderr line) only when the local tier is
     # actually consulted, not on every per-node import.
     if name == "OLLAMA_DEFAULT_MODEL":
         return getattr(_sb, name)

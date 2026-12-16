@@ -88,7 +88,7 @@ pub(crate) async fn hub_get(path: &str) -> Result<Value, String> {
 
 /// POST a JSON body to the hub (same discovery + bearer as [`hub_get`]). A
 /// non-2xx reply is an `Err` carrying the hub's error envelope text, so the
-/// GUI can show the reason (e.g. Ollama refused an unload).
+/// GUI can show the reason (e.g. the local model server refused an unload).
 pub(crate) async fn hub_post(path: &str, body: &Value) -> Result<Value, String> {
     let port = hub_port()?;
     let token = hub_token()?;

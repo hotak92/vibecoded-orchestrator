@@ -3,7 +3,7 @@ title: Orchestrator Code Graph
 type: concept
 tags: [mid-level-architecture, vibecoded-orchestrator, code-analysis, weaviate, semantic-search]
 created: 2026-04-27T18:30:00Z
-updated: 2026-11-19T00:00:00Z
+updated: 2026-12-16T12:00:00Z
 status: active
 ---
 
@@ -39,7 +39,7 @@ Source repository
         |     Only re-analyze changed files
         |
         +-- Embed via the code-embedding service
-        |   (CodeSage-Large-v2 on GPU, jina-embeddings-v2-base-code on CPU via Ollama)
+        |   (CodeSage-Large-v2 on GPU, jina-embeddings-v2-base-code on CPU via the local model server)
         |
         +-- Upsert to Weaviate per-project collections
 ```
@@ -115,7 +115,7 @@ Cross-service or cross-module call.
 Code entities embed via the orchestrator's code-embedding service (port 11440). Two backends:
 
 - **GPU (default if CUDA available)**: [[CodeSage-Large-v2]] — 2048-dim, 1.3B params, Apache 2.0.
-- **CPU fallback** (`CODE_EMBED_BACKEND=ollama`): `unclemusclez/jina-embeddings-v2-base-code` via Ollama (768-dim). Set `CODE_EMBED_MODEL` to override the Ollama model (e.g. `qwen3-embedding:0.6b`).
+- **CPU fallback** (`CODE_EMBED_BACKEND=ollama`): `unclemusclez/jina-embeddings-v2-base-code` via the local model server (768-dim). Set `CODE_EMBED_MODEL` to override the model (e.g. `qwen3-embedding:0.6b`).
 
 Each code collection registers named vectors `codesage_embed` (2048-dim, active) and the legacy `ollama_code_embed` (768-dim), plus an optional `openai_embed` (1536-dim), so existing entries remain searchable after a backend switch. KG nodes use a separate text embedding ([[Qwen3 Embedding]]); the two embedding spaces are kept disjoint.
 

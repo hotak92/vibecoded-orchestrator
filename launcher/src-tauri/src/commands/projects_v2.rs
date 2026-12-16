@@ -1236,7 +1236,7 @@ pub(crate) async fn apply_post_bundle_steps(
     //
     // Failure isolation: a DB error on the pending insert is logged
     // (cosmetic — the user just won't see a sync pill); never propagated.
-    // Sync failure (Weaviate down, Ollama down, embedding model missing,
+    // Sync failure (Weaviate down, the local model server down, embedding model missing,
     // network glitch) lands in `kg_syncs.error_message` and surfaces as
     // a "Retry sync" affordance on the GUI pill — project create itself
     // is already committed.

@@ -476,5 +476,5 @@ for entry in "${zombies[@]}"; do
 done
 log_run recovered
 
-echo "   recovery complete; first KG/Ollama call may take 20-30s while services warm up"
+echo "   recovery complete; first KG/local-model call may take 20-30s while services warm up"
 exit 0

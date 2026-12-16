@@ -74,7 +74,7 @@ def _emit_migrate_required_deferral(
 ) -> None:
     """Emit `schema_migration_required`: a Weaviate dry-run plan revealed
     one or more collections need a LOSSY `rebuild` (drop + re-embed via
-    Ollama) to reach the target schema. `rebuild` regenerates vectors
+    the local model server) to reach the target schema. `rebuild` regenerates vectors
     rather than preserving them, so we DO NOT auto-apply it — we surface a
     deferral entry that names each collection + its required action and tells
     the user the explicit command to consent.

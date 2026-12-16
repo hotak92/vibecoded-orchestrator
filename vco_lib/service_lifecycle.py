@@ -26,16 +26,16 @@ launcher read the same rows):
   installer's default (empty) volume;
 * :func:`compose_up_args` — the ``up`` argv for an explicit service list
   (``--no-deps`` always: code_embed's ``depends_on: ollama`` must never create
-  an Ollama when Ollama is adopted);
+  an Ollama-era container);
 * :func:`migrate_managed_service` — a ``vco_managed`` service re-created
   WITH its data (plan invariant I2): code-embed's migration, and the port
-  ``move`` of VCO's own Weaviate / Ollama / code-embed. The live data mount
+  ``move`` of VCO's own Weaviate / local model server / code-embed. The live data mount
   is recorded in the row, projected into ``infrastructure/.env`` as the
   data-source knob, verified in the effective config (Python merge AND
   ``compose config``) before anything is stopped, and verified again on the
   new container after the up (same mount, the row's ports, the service
   answering — the same data inventory as before the recreate: Weaviate's
-  class list, Ollama's model list); a mismatch refuses, or
+  class list, the local model server's model list); a mismatch refuses, or
   rolls back under the previous owner. :func:`migrate_code_embed` is its
   code-embed wrapper (install.py's entry).
 
@@ -593,7 +593,7 @@ def migrate_managed_service(
     project, on the SAME data mount, answering where *row* says (plan §4c,
     §4g, invariant I2). The one home for every such recreate: code-embed's
     migration (foreign owner, stale image, port move) and the port move of
-    VCO's own Weaviate / Ollama.
+    VCO's own Weaviate / local model server.
 
     *row* is the service's row AS IT SHOULD END: its ``port`` (and, for
     Weaviate, ``grpc_port``) is where the new container must answer.
@@ -623,7 +623,7 @@ def migrate_managed_service(
        (stop → rm the container only → up under the installer → verify →
        rollback under the owning invocation) — on its CURRENT port only (the
        adoption keeps the live port, so a port change is ``refused`` until
-       it runs under the installer); a Weaviate / Ollama is ``refused``
+       it runs under the installer); a Weaviate is ``refused``
        (taking it over is the explicit ``hand-to-vco`` step, owner ruling
        Q2). One the installer already owns is re-created in
        place: ``up -d --force-recreate --no-deps <service>`` (``--build``

@@ -494,4 +494,4 @@ foreach ($z in $zombies) {
 }
 Write-VcoPortCheckLog -Action "recovered"
 
-Write-Output "   recovery complete; first KG/Ollama call may take 20-30s while services warm up"
+Write-Output "   recovery complete; first KG/local-model call may take 20-30s while services warm up"

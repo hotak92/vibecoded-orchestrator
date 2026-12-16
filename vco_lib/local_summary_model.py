@@ -2,11 +2,11 @@
 # Copyright (c) 2026 VibeCoded Tools
 """The "local summary model" switch (v0.2.106, owner ruling 2026-11-12).
 
-VCO downloads exactly ONE local text-generation model into Ollama
+VCO downloads exactly ONE local text-generation model for the local model server
 (:mod:`vco_lib.embedding_pull_plan` — ``qwen3.5:0.8b`` on a small host, up
 to ``qwen3.5:9b`` ≈ 6 GB) as the fallback tier of the KG-summary ladder
 (``templates/scripts/summary_backends.py``: claude CLI → z.ai → QwenCloud →
-**local Ollama** → OpenAI → Anthropic API). A machine with little free disk
+**the local model server** → OpenAI → Anthropic API). A machine with little free disk
 may not want it. This module is the ONE home of that choice:
 
 * **the setting** — :func:`resolve`: ``VCT_LOCAL_SUMMARY_MODEL`` (``on`` /
@@ -21,11 +21,11 @@ may not want it. This module is the ONE home of that choice:
   OFF → no text-generation model in the plan, so install, update, the
   launcher's "ensure" and the deferral retry all skip it) and the summary
   ladder (``summary_backends.ollama_available``: OFF → the local tier is
-  skipped without asking Ollama for a model that was deliberately not
+  skipped without asking the server for a model that was deliberately not
   pulled), plus ``process_documents``' direct local summary.
 * **status** — :func:`status` (the launcher's Preferences row and
   ``vco doctor``'s ``local_summary_model`` probe): the setting, where it came
-  from, the model and whether Ollama holds it (with its size).
+  from, the model and whether the server holds it (with its size).
 * **remove** — :func:`remove`: turning the switch OFF never deletes a model
   already on disk (it is the user's data). The Preferences page offers an
   explicit, confirmed removal, which this function performs only when the
@@ -252,7 +252,7 @@ def _ollama_url(launcher_db: Optional[Path]) -> str:
 
 
 def _owner_check(root: Path, launcher_db: Optional[Path]) -> tuple[bool, str]:
-    """``(VCO owns this Ollama, why)`` — the ONE ownership predicate
+    """``(VCO owns this model server, why)`` — the ONE ownership predicate
     (:func:`vco_lib.local_models_ops.service_container`, as ``restart_owned_local_models``)."""
     from vco_lib import containers, local_models_ops, service_endpoints
 
@@ -567,7 +567,7 @@ def remove(
             "VCO cannot confirm the model is unloaded, so the file stays where it is"))
     if spec.served_as in health.models_to_unload(management):
         return refuse("in_use", (
-            f"{model} is loaded or loading — use Services → Ollama models → Unload now first; "
+            f"{model} is loaded or loading — use Services → Local models → Unload now first; "
             "the file stays where it is"))
     busy, unknown = _busy_models(url, get_json, management)
     if unknown:

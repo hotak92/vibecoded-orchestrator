@@ -3,7 +3,7 @@ title: Orchestrator Security Model
 type: concept
 tags: [mid-level-architecture, vibecoded-orchestrator, security, hooks]
 created: 2026-04-27T18:30:00Z
-updated: 2026-12-13T00:00:00Z
+updated: 2026-12-16T12:00:00Z
 status: active
 ---
 
@@ -51,7 +51,7 @@ The canonical list lives in `.claude/hooks/_lib/scrub-env.sh` (`VCT_SCRUB_SECRET
 
 Blocked as internal: `localhost` / `*.localhost`, and IPv4 `0/8`, `10/8`, `127/8`, `100.64/10` (CGNAT), `169.254/16` (cloud metadata), `172.16/12`, `192.0.0/24`, `192.168/16`, `198.18/15` and `224/4` upward; IPv6 `::` / `::1`, `fc00::/7`, `fe80::/10`, `fec0::/10`, `ff00::/8`, plus an IPv4 address embedded in IPv4-mapped, NAT64 or 6to4 form, judged as IPv4. A non-ASCII host that cannot be converted is blocked too.
 
-Allowed local services are DERIVED at run time from the projected service env, never from a hand-edited list: Weaviate, Ollama, code-embed and vct-hub at their configured ports, the fixed historical pairs `:8082` and Gradio `:7860`, and any loopback ports the project declares for its own services (`VCT_SSRF_EXTRA_LOCAL_PORTS`, set on the launcher's Identity tab and allowed for that project only). There is nothing to edit in the hook.
+Allowed local services are DERIVED at run time from the projected service env, never from a hand-edited list: Weaviate, the local model server, code-embed and vct-hub at their configured ports, the fixed historical pairs `:8082` and Gradio `:7860`, and any loopback ports the project declares for its own services (`VCT_SSRF_EXTRA_LOCAL_PORTS`, set on the launcher's Identity tab and allowed for that project only). There is nothing to edit in the hook.
 
 The guard fails CLOSED: no Python, an unparseable payload, a missing helper or an unrecognised answer blocks the call with the fix named. A blocked call exits 2 and is logged to `.claude/logs/security_events.jsonl`. Details: the "WebFetch SSRF guard" section of `docs/CONFIGURATION.md`.
 

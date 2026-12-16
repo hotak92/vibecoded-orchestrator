@@ -2971,7 +2971,7 @@ where
 
     // Detect runtime + invoke the ONE core reaper pass (v0.2.100 WP-06,
     // L2-F17): module-name filter AND the DB verdict AND this install's
-    // launcher label — never Weaviate / Ollama / the user's containers, and
+    // launcher label — never Weaviate / the local model server / the user's containers, and
     // never a container this launcher cannot prove it created.
     let runtime = match detect_container_runtime().await {
         Ok(r) => r,

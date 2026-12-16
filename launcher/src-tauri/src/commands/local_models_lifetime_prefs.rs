@@ -4,7 +4,7 @@
 //! long the local model server keeps a model loaded"; v0.2.111 (llama.cpp)
 //! adds which models it keeps loaded for good.
 //!
-//! * Preferences → **Ollama model unloading**: one machine-wide idle time in
+//! * Preferences → **Local model unloading**: one machine-wide idle time in
 //!   `app_state[local_models.idle_unload]`, or `never`. The hub
 //!   (`vct_hub::local_models_lifetime`) reads it on every check (every 5–30 s), so
 //!   a change takes effect on the hub's next check — no project refresh, no
@@ -16,7 +16,7 @@
 //!   the way to keep a model loaded for good): the server's own idle timer is
 //!   off and no caller sends a keep-alive any more, so the list is the one
 //!   home of that choice.
-//! * Services → **Ollama models**: the hub's list of loaded models (who
+//! * Services → **Local models**: the hub's list of loaded models (who
 //!   holds each one, when the hub will unload it) and its "Unload now"
 //!   route. Both go through the hub, never to the server directly, so the
 //!   list and the unloader share one tracker.
@@ -156,7 +156,7 @@ pub async fn set_local_models_keep_loaded(
     set_local_models_keep_loaded_with_db(&db, models.as_deref())
 }
 
-/// The hub's list of loaded Ollama models (`GET /api/v1/ollama/models`).
+/// The hub's list of loaded local models (`GET /api/v1/ollama/models` — the route id is kept).
 #[command]
 pub async fn ollama_models_status() -> Result<Value, String> {
     crate::commands::hub_proxy::hub_get("/ollama/models").await

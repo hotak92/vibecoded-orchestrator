@@ -12,7 +12,7 @@ actual model being used."
   ollama`` ⇒ the container is not part of the stack — says the same);
 * an OpenAI model → the OpenAI API;
 * every other code model (jina-v2-base-code, qwen3-embedding, any Ollama tag) →
-  Ollama directly.
+  the local model server directly (Ollama before v0.2.111).
 
 Stdlib only: ``vco_lib.compose_env`` and ``vco_lib.service_adoption`` sit on
 install.py's BOOTSTRAP path (before the venv exists) and decide the container's
@@ -65,7 +65,7 @@ def container_pairing(code_model: str) -> "tuple[str, str] | None":
     """``(CODE_EMBED_BACKEND, CODE_EMBED_MODEL)`` for the code_embed container
     when ``code_model`` is the install's code model: CodeSage → ``gpu`` +
     the CodeSage id; an Ollama model → ``ollama`` + that model (the container
-    only proxies it — the client embeds it through Ollama directly); an OpenAI
+    only proxies it — the client embeds it through the local model server directly); an OpenAI
     model → None (no container role). The pair is always one the container
     can serve."""
     serving = code_serving_backend(code_model)
@@ -131,7 +131,7 @@ def code_embed_in_stack(has_gpu: bool, models) -> bool:
     is selected): install / compose start ``code_embed`` — and the hub
     watchdog supervises it, through the ``CODE_EMBED_IN_STACK`` marker — only
     on a GPU host where a model in use is served by the container. jina /
-    qwen3 graphs are embedded by Ollama, OpenAI ones by OpenAI."""
+    qwen3 graphs are embedded by the local model server, OpenAI ones by OpenAI."""
     return bool(has_gpu) and any(
         code_serving_backend(m) == CODE_SERVED_BY_CONTAINER for m in models or ()
     )

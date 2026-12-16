@@ -26,7 +26,7 @@ re-index may need:
                                  serves ONLY this summary fallback (owner ruling
                                  2026-10-14) — no lane, review or other consumer
                                  may grow on it.
-  4. Ollama (local, FREE)      → http://localhost:11435, no extra dep beyond what
+  4. Local model server       → http://localhost:11435, no extra dep beyond what
                                  the orchestrator already requires for embeddings.
                                  v0.2.103 8c: DEFERRED (tier reads unavailable, the
                                  caller records owed work) while a code-graph
@@ -52,7 +52,7 @@ falls back to ``KG_SUMMARY_BACKEND`` via the ``env_keys`` parameter):
                               cloud vendor tiers). Unset: the launcher
                               Preferences → KG Summaries backend pin
                               (app_state kg_summary_backend_override)
-  KG_SUMMARY_OLLAMA_MODEL   → Ollama model tag. Unset: the machine's generation
+  KG_SUMMARY_OLLAMA_MODEL   → model tag (Ollama-style id; env name kept). Unset: the machine's generation
                               model, resolved by vco_lib.summary_model — the
                               launcher Preferences pick, else what install
                               recorded and pulled, else the hardware tier
@@ -60,7 +60,7 @@ falls back to ``KG_SUMMARY_BACKEND`` via the ``env_keys`` parameter):
                               card meets: qwen3.5:9b, else qwen3.5:4b;
                               gemma4:e4b on a capable CPU with no GPU;
                               qwen3.5:0.8b floor)
-  KG_SUMMARY_OLLAMA_URL     → Ollama base URL (default: http://localhost:11435)
+  KG_SUMMARY_OLLAMA_URL     → local model server base URL (default: http://localhost:11435)
   KG_SUMMARY_OPENAI_MODEL   → OpenAI model name (default: gpt-4o-mini)
   KG_SUMMARY_TIMEOUT        → per-call timeout seconds (default: 180)
   VCO_SUMMARY_BREAKER       → "off"/"0"/"false"/"no" disables the usage-limit
@@ -163,7 +163,7 @@ working mid-run.
    Observability: every demotion, every skipped tier and every fallback
    prints a line naming the tier and the reason, and the sidecar entry's
    ``backend`` field records the tier that actually answered — a summary
-   produced by Ollama is never reported as one produced by the CLI.
+   produced by the local model server is never reported as one produced by the CLI.
    A FORCED backend (``KG_SUMMARY_BACKEND=...``) is never auto-demoted:
    the operator asked for that tier by name, so the call fails loudly
    instead of silently substituting a different model.
@@ -242,7 +242,7 @@ def _resolve_ollama_model() -> str:
             f"[summary_backends] vco_lib is not importable from this interpreter "
             f"({sys.executable}): {exc}. VCO scripts must run under the "
             "orchestrator's own venv (the one install.py builds) — the local "
-            "Ollama summary tier is unavailable\n")
+            "local model server summary tier is unavailable\n")
         return ""
     return resolve_model()
 
@@ -1350,7 +1350,7 @@ def cli_available() -> bool:
     binary exists but the user hasn't logged in / set ANTHROPIC_API_KEY)
     used to be picked as the backend, then every summary call would
     fail with an auth error and the script would not retry against
-    Ollama. The smoke-test catches this case at backend-selection
+    the local model server. The smoke-test catches this case at backend-selection
     time.
 
     The smoke-test is cheap (~1-2 s with `--max-turns 1` against
@@ -2553,7 +2553,7 @@ def select_backend(
       3. z.ai GLM — only when the z.ai key resolves (the model gateway's
          own registry + resolver); no key → skipped silently.
       4. QwenCloud — same shape, the qwen key.
-      5. Ollama reachable at OLLAMA_URL and not VRAM-deferred (8c).
+      5. The local model server reachable at OLLAMA_URL and not VRAM-deferred (8c).
       6. OpenAI (requires OPENAI_API_KEY AND consent — either via the
          launcher Preferences app_state key, or via the ``force_api``
          operator flag, i.e. the caller's --force-api).
@@ -2667,7 +2667,7 @@ def select_backend(
     else:
         _log(
             f"  {label}: no backend available (no claude CLI, no cloud-vendor "
-            f"key (z.ai / QwenCloud), no Ollama at {OLLAMA_URL} or VRAM-"
+            f"key (z.ai / QwenCloud), no local model server at {OLLAMA_URL} or VRAM-"
             f"deferred, no OPENAI_API_KEY, no ANTHROPIC_API_KEY). Skipping."
         )
     return "skip"
@@ -2727,7 +2727,7 @@ def call_llm(
     ``forbid`` (v0.2.103 R2, M-1): tier ids this PROMPT must not descend
     to, whatever the ladder's health. A batch envelope up to
     ``BATCH_CHAR_BUDGET`` (~48k chars ≈ 12-16k tokens) does not fit the
-    shared Ollama ``num_ctx`` (8 192) — sending it there would silently
+    shared server ``num_ctx`` (8 192) — sending it there would silently
     truncate the front of the prompt, lose the envelope instructions, fail
     the parse and re-run every entity. A caller holding such a prompt
     passes ``forbid=("ollama",)`` and handles the raise by SPLITTING to

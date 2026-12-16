@@ -59,7 +59,7 @@ an empty scan. Properties are fetched per collection from its own schema
 (``n_callers``) no longer fails the CodeClass scan.
 
 Backends: the shared 4-tier ladder (``summary_backends.py`` — claude CLI →
-Ollama → OpenAI-with-consent → Anthropic API → skip). No backend → logs +
+the local model server (tier id ``ollama``) → OpenAI-with-consent → Anthropic API → skip). No backend → logs +
 exits 0 (sidecar untouched; the renderer keeps today's behaviour).
 ``CODE_SUMMARY_BACKEND`` forces the backend, falling back to
 ``KG_SUMMARY_BACKEND``.

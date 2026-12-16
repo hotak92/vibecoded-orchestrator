@@ -50,7 +50,7 @@ subsystem) —
                                 (the ``kg_summaries_degraded`` pending set;
                                 REPORTED — the module owns the lifecycle)
     local_summary_model         ``vco_lib.local_summary_model.status`` (the
-                                user's on/off switch + whether Ollama holds
+                                user's on/off switch + whether the local model server holds
                                 the model; informational, never a problem)
 
 v0.2.92 WP-14/WP-7 — what the last five close

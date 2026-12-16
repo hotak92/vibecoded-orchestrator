@@ -108,7 +108,7 @@ _kg_query_core.bind_into(globals(), (
 
 
 async def get_ollama_embedding(text: str) -> list[float] | None:
-    """Get embedding from Ollama using the active text model.
+    """Get embedding from the local model server using the active text model.
 
     v0.2.18: prefers EmbeddingService (which picks ollama or openai
     based on env). Falls through to the inline Ollama call when the
@@ -120,13 +120,13 @@ async def get_ollama_embedding(text: str) -> list[float] | None:
     from . import server
     svc = server._get_embedding_service()
     if svc is not None and "openai" not in svc.text_vector_slot:
-        # Active text backend IS Ollama — safe to dispatch through the
+        # Active text backend IS the local model server — safe to dispatch through the
         # service. Run sync embed in a thread so we don't block the
         # event loop.
         try:
             return await asyncio.to_thread(svc.embed_text, text)
         except Exception as e:
-            server.logger.warning("EmbeddingService.embed_text failed (%s); falling back to inline Ollama", e)
+            server.logger.warning("EmbeddingService.embed_text failed (%s); falling back to the inline local model server call", e)
     # Inline fallback: a direct call to the local model server (preserves the
     # pre-v0.2.18 "this helper hits the local model" contract).
     return await local_server_embed(server.EMBEDDING_MODEL, text)
@@ -257,7 +257,7 @@ async def get_embedding(text: str) -> list[float] | None:
 
 
 async def _get_both_embeddings(text: str) -> tuple[list[float] | None, list[float] | None]:
-    """Get both Ollama (qwen3) and OpenAI embeddings concurrently.
+    """Get both local model server (qwen3) and OpenAI embeddings concurrently.
 
     Returns (ollama_vec, openai_vec). Either may be None on failure.
     Legacy compatibility: the 'ollama_vec' here is now from qwen3-embedding.
@@ -742,13 +742,14 @@ async def get_code_query_embedding(text: str, task: str | None = None) -> list[f
     exactly as the CLI does. The CLI's
     ``query_code_graph.py::generate_code_embedding`` routes ALL slots
     through ``svc.embed_code_query`` (which resolves the slot's backend —
-    CodeSage :11440, qwen3 → Ollama :11435, jina → Ollama, openai) and
+    CodeSage :11440, qwen3 → the local model server :11435, jina → the local model
+    server, openai) and
     only falls back to raw CodeEmbed HTTP when EmbeddingService is
     unavailable. This function MIRRORS that contract so
     ``search_code_graph`` produces the same query vector the CLI would.
 
     v0.2.101: ``embed_code_query`` applies the active code model's query
-    prefix (client-side on the OpenAI/Ollama legs; the SERVICE applies it for
+    prefix (client-side on the OpenAI/local-model-server legs; the SERVICE applies it for
     the CodeSage/jina legs — see ``EmbeddingService.embed_code_query``).
     Documents still embed through ``embed_code`` (unprefixed).
 
@@ -794,7 +795,7 @@ def _active_code_query_slot() -> str:
 
 
 async def get_legacy_code_embedding(text: str) -> list[float] | None:
-    """Get code embedding from legacy Jina model via Ollama (768-dim).
+    """Get code embedding from legacy Jina model via the local model server (768-dim).
 
     Used to populate the old 'ollama_code_embed' named vector for backward compatibility.
     """

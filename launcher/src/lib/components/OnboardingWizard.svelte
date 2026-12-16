@@ -163,7 +163,7 @@
   // `detect_existing_services` above only probes default ports; the
   // endpoint detector classifies OWNERSHIP, so it is the one that can say
   // "someone else's Weaviate with no VCO data" (ask) and "a third-party
-  // Ollama" (adopt unattended, info line). Soft-fail: without a reply no
+  // model server" (never adopted since v0.2.111; adopted unattended before). Soft-fail: without a reply no
   // question is shown and install.py runs its own detection flow.
   let endpointDetection = $state<DetectionReport | null>(null);
   let endpointDetectionError = $state<string | null>(null);
@@ -1383,7 +1383,8 @@
 
           <!-- v0.2.97 (lane Y), owner ruling Q1: a third-party Weaviate with
                no VCO data is NEVER adopted silently — ask; a third-party
-               Ollama IS adopted without asking and shown as info. The answer
+               model server is never adopted (v0.2.111; its flag is
+               `local_models=vco`). The answer
                reaches install.py as `--service` flags via
                InstallConfig.service_choices. -->
           {#if serviceQuestions.weaviate}
@@ -1415,9 +1416,8 @@
           {/if}
           {#if serviceQuestions.local_models}
             <p class="ow-secondary">
-              Local model server found at <code class="ow-mono">{serviceQuestions.local_models.url}</code> —
-              this install will use it. VCO starts and stops it by name;
-              nothing else about it changes.
+              Another local model server found at <code class="ow-mono">{serviceQuestions.local_models.url}</code>.
+              VCO leaves it alone and runs its own on a free port.
             </p>
           {/if}
           {#if endpointDetectionError}

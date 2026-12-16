@@ -526,7 +526,7 @@ zombie_recreated=()
 # image survives every update and keeps silently truncating over-window code
 # at HTTP 200. When THIS container is among the missing ones we are creating
 # it anyway, so `--build` costs a cache hit when the image is current and
-# rebuilds it when it is not. Deliberately NOT set when only weaviate/ollama
+# rebuilds it when it is not. Deliberately NOT set when only weaviate/local-models
 # are missing: an unconditional `--build` on a session-start hook would
 # rebuild (CUDA: 6 GB base) every time any container went away.
 needs_code_embed_build=false
@@ -584,7 +584,7 @@ for i in "${!VCO_LC_CONTAINER[@]}"; do
 done
 
 # Bring up EXACTLY the queued services — prefer the CDI-wait wrapper for GPU
-# services (Bug J: nvidia-cdi-refresh race kills ollama/code_embed on cold
+# services (Bug J: nvidia-cdi-refresh race kills local_models/code_embed on cold
 # start), else direct compose. Never the whole stack.
 #
 # NOTE (not a parity directive — the hook-os-parity gate only reads the first

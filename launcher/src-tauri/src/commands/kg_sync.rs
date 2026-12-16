@@ -3382,7 +3382,7 @@ mod tests {
     // ─── v0.2.71 Piece 5a — global single-flight KG-sync semaphore ──────
     //
     // These tests pin the concurrency-cap contract WITHOUT spawning real
-    // `sync_knowledge_graph.py` subprocesses (which need Weaviate/Ollama).
+    // `sync_knowledge_graph.py` subprocesses (which need Weaviate/the local model server).
     // They exercise the SAME `acquire_kg_sync_permit()` chokepoint the
     // production `run_sync_task` uses, so a regression that removes the
     // acquire (or widens the permit count) fails here.

@@ -248,7 +248,7 @@ pub(crate) async fn await_refresh_gate(
 // One path changed → one global SIGHUP (reloads are process-wide anyway).
 
 /// The `.claude/settings.json` `env` keys whose VALUES the orchestrator
-/// MCPs actually CONSUME (or whose change alters the Weaviate/Ollama/
+/// MCPs actually CONSUME (or whose change alters the Weaviate/local model server/
 /// code-embed connection the MCPs depend on). Hashing only these values —
 /// rather than the whole file — is what lets an idempotent re-projection
 /// produce an unchanged hash and skip the needless SIGHUP.

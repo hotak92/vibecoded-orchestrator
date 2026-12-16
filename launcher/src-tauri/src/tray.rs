@@ -432,7 +432,7 @@ fn recent_projects_submenu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Subm
 
 /// Snapshot of the three shared services we care about. Mirrors the
 /// shape of `installer::ServicesStatus` but with display names attached
-/// so the formatter can render "Weaviate, Ollama" without re-deriving
+/// so the formatter can render "Weaviate, Local models" without re-deriving
 /// them from URLs.
 struct ServiceSnapshot {
     services: Vec<(&'static str, bool)>,
@@ -505,7 +505,7 @@ async fn probe_services() -> ServiceSnapshot {
     );
 
     ServiceSnapshot {
-        services: vec![("Weaviate", w), ("Ollama", o), ("code-embed", c)],
+        services: vec![("Weaviate", w), ("Local models", o), ("code-embed", c)],
     }
 }
 
@@ -667,7 +667,7 @@ mod tests {
     fn label_none_running() {
         let s = snap(&[
             ("Weaviate", false),
-            ("Ollama", false),
+            ("Local models", false),
             ("code-embed", false),
         ]);
         assert_eq!(format_label(&s, false), "No services running");
@@ -677,29 +677,29 @@ mod tests {
 
     #[test]
     fn label_all_running_owned() {
-        let s = snap(&[("Weaviate", true), ("Ollama", true), ("code-embed", true)]);
+        let s = snap(&[("Weaviate", true), ("Local models", true), ("code-embed", true)]);
         assert_eq!(format_label(&s, false), "Services: 3/3 running");
     }
 
     #[test]
     fn label_all_running_externally_managed() {
-        let s = snap(&[("Weaviate", true), ("Ollama", true), ("code-embed", true)]);
+        let s = snap(&[("Weaviate", true), ("Local models", true), ("code-embed", true)]);
         assert_eq!(format_label(&s, true), "Services: managed externally");
     }
 
     #[test]
     fn label_partial_running_lists_names() {
-        let s = snap(&[("Weaviate", true), ("Ollama", true), ("code-embed", false)]);
+        let s = snap(&[("Weaviate", true), ("Local models", true), ("code-embed", false)]);
         // Even if startup snapshot was "all up", a later partial state is
         // never "managed externally" — it's a real partial outage.
-        assert_eq!(format_label(&s, true), "Services: 2/3 (Weaviate, Ollama)");
-        assert_eq!(format_label(&s, false), "Services: 2/3 (Weaviate, Ollama)");
+        assert_eq!(format_label(&s, true), "Services: 2/3 (Weaviate, Local models)");
+        assert_eq!(format_label(&s, false), "Services: 2/3 (Weaviate, Local models)");
     }
 
     #[test]
     fn label_single_running() {
-        let s = snap(&[("Weaviate", false), ("Ollama", true), ("code-embed", false)]);
-        assert_eq!(format_label(&s, false), "Services: 1/3 (Ollama)");
+        let s = snap(&[("Weaviate", false), ("Local models", true), ("code-embed", false)]);
+        assert_eq!(format_label(&s, false), "Services: 1/3 (Local models)");
     }
 
     /// A status whose remote check SUCCEEDED — so `available` / `count` are

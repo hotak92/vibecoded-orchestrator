@@ -60,10 +60,10 @@ pub(crate) fn installer_step_to_user_label(step: &str, detail: &str) -> String {
         ("3", "") => "Creating Python virtual environment…".to_string(),
         ("4", "") => "Installing Python dependencies…".to_string(),
         ("4", "b") => "Installing Weaviate MCP package…".to_string(),
-        ("5", "") => "Starting containers (Weaviate, Ollama)…".to_string(),
-        ("6", "") => "Waiting for Ollama to be ready…".to_string(),
-        ("7", "") => "Pulling embedding models from Ollama…".to_string(),
-        ("7", "b") => "Configuring Ollama (this can take a minute)…".to_string(),
+        ("5", "") => "Starting containers (Weaviate, local model server)…".to_string(),
+        ("6", "") => "Waiting for the local model server to be ready…".to_string(),
+        ("7", "") => "Placing embedding models for the local model server…".to_string(),
+        ("7", "b") => "Configuring the local model server (this can take a minute)…".to_string(),
         // v0.2.101: the KG seed is DETACHED — install.py only enqueues it
         // and returns within seconds, and the owed work surfaces through
         // the deferral ledger rows this step emits (kg_sync_*_pending),

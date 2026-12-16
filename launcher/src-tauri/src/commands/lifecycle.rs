@@ -2578,8 +2578,8 @@ mod services_lifecycle_tests {
     // ---- boot ----------------------------------------------------------
 
     /// Boot asks only about undecided endpoints: a missing row, or the
-    /// Weaviate confirmation-pending row. An unattended Ollama adoption, a
-    /// VCO-data Weaviate adopted as ours, and a CPU host's disabled
+    /// Weaviate confirmation-pending row. A foreign model server (never
+    /// adopted since v0.2.111), a VCO-data Weaviate adopted as ours, and a CPU host's disabled
     /// code-embed are not questions. Red if the gate stops reading the rows.
     #[test]
     fn boot_asks_only_when_an_endpoint_is_undecided() {

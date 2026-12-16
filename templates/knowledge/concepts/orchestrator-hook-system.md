@@ -3,7 +3,7 @@ title: Orchestrator Hook System
 type: concept
 tags: [mid-level-architecture, vibecoded-orchestrator, hooks, automation, workflow]
 created: 2026-04-27T18:30:00Z
-updated: 2026-11-20T00:00:00Z
+updated: 2026-12-16T12:00:00Z
 status: active
 ---
 
@@ -65,12 +65,12 @@ Context nearing limit
 - Guards against a recursive hook-spawn pattern before any container/service work runs.
 
 **ensure-containers.sh** (background)
-- Checks Podman/Docker container health for Weaviate, Ollama, code-embedding service.
+- Checks Podman/Docker container health for Weaviate, the local model server, code-embedding service.
 - Starts any stopped containers via `podman-compose up -d` or `docker compose up -d`.
 - Non-blocking — runs in background so it does not delay the first prompt.
 
 **verify-container-ports.sh**
-- Confirms the expected service ports (Weaviate, Ollama, code-embed) are reachable.
+- Confirms the expected service ports (Weaviate, the local model server, code-embed) are reachable.
 
 **ensure-code-embed-service.sh** (background)
 - Checks if the code-embedding FastAPI server (port 11440) is up; starts it if not.
@@ -151,7 +151,7 @@ Context nearing limit
 - Historical note (v0.2.77 9-bis): this hook previously wrote every tool call to a `.claude/logs/toucan_dataset.jsonl` "TOUCAN dataset" log. That collector had zero consumers (never wired into RL training — RL training data lives in `launcher.db rl_events` + the citation drain), so it was retired to drop the per-tool-call I/O.
 
 **SSRF guard** (inside `pre-tool-use.sh`, matcher: `*`, acts on `WebFetch`)
-- Inspects `WebFetch` target URLs and blocks private/internal addresses unless whitelisted (Weaviate 8081, Ollama 11435, code-embed 11440, Gradio 7860).
+- Inspects `WebFetch` target URLs and blocks private/internal addresses unless whitelisted (Weaviate 8081, local model server 11435, code-embed 11440, Gradio 7860).
 
 **Shell injection scan** (inside `pre-tool-use.sh`, acts on `Bash`)
 - Blocks fetch-piped-to-shell patterns (`curl|sh`, `eval $(curl …)`, `base64 -d | sh`), then delegates to `bash_security.py` (a flat list of ~24 regex rules covering disk-destroy, credential exfil, secret-file reads, world-writable chmod, remote installs, reverse shells, etc.).

@@ -50,7 +50,7 @@ Env / CLI:
   --project-root PATH  project root containing state/ (default: cwd)
   --log-path PATH      JSONL event log path (``RL_LOG_PATH``; default:
                        ``rl_client.rl_logger.default_rl_log_path()``)
-  --reranker-model STR Ollama model for cross-encoder reranking (optional)
+  --reranker-model STR local model server model for cross-encoder reranking (optional)
   --weights-dir PATH   bundled-weights root (``RL_WEIGHTS_DIR``; ``/app/weights`` in
                        the image). Layout + manifest: ``bundled_weights.py``. With
                        no checkpoint shipped for the active profile the server

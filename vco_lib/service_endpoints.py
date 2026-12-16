@@ -580,7 +580,7 @@ def awaits_choice(service: str, row: Optional[EndpointRow]) -> bool:
     Weaviate's "waiting for your choice" row — ``vco_managed`` with
     ``enabled=0``, the owner-ruling-Q1 parking state
     (``service_reconcile._decide_third_party``) → yes; anything else → no
-    (a disabled Ollama/code_embed is a plain "not run", not a pending choice)."""
+    (a disabled local model server/code_embed is a plain "not run", not a pending choice)."""
     if row is None:
         return True
     return service == "weaviate" and row.mode == "vco_managed" and not row.enabled
@@ -1165,7 +1165,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     printed ``python -m vco_lib.service_endpoints …`` remedy against."""
     parser = argparse.ArgumentParser(
         prog="python -m vco_lib.service_endpoints",
-        description="Where Weaviate / Ollama / code-embed are reached (launcher.db service_endpoints).",
+        description="Where Weaviate / the local model server / code-embed are reached (launcher.db service_endpoints).",
     )
     sub = parser.add_subparsers(dest="verb", required=True)
 
@@ -1204,7 +1204,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         p.add_argument("--root", type=Path, default=None,
                        help="orchestrator root (default: this checkout)")
 
-    p_cand = sub.add_parser("candidates", help="every Weaviate/Ollama/code-embed found, and whether VCO can use it")
+    p_cand = sub.add_parser("candidates", help="every Weaviate/local-model-server/code-embed found, and whether VCO can use it")
     p_cand.add_argument("--service", choices=SERVICES, default=None, type=current_service_name)
     p_cand.add_argument("--json", action="store_true")
     p_cand.set_defaults(handler=reconcile_verb("candidates"))
@@ -1236,7 +1236,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
     p_move = sub.add_parser(
         "move", help="follow an adopted Weaviate to its new endpoint, or move VCO's own "
-                     "Weaviate/Ollama/code-embed to a new port (re-created with its data)")
+                     "Weaviate/local-model-server/code-embed to a new port (re-created with its data)")
     p_move.add_argument("--service", required=True, choices=SERVICES, type=current_service_name)
     p_move.add_argument("--port", type=int, default=None)
     p_move.add_argument("--url", default=None, help="an external endpoint's new URL")

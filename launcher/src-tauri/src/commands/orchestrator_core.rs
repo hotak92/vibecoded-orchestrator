@@ -34,7 +34,7 @@
 // global state would need a separate migration (out of scope here).
 //
 // Health/logs commands take NO project_id because they cover the
-// orchestrator-wide infrastructure (Weaviate, Ollama, code-embed
+// orchestrator-wide infrastructure (Weaviate, the local model server, code-embed
 // service, and the user's `~/.claude/logs/` directory).
 //
 // Soft-fail philosophy: subprocess failures surface as `Err(String)` to

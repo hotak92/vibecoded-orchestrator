@@ -3495,7 +3495,7 @@ pub async fn set_module_enabled_v2(
 //
 // Modules in this codebase are the installable orchestrator add-ons (RL
 // Reranker, etc., listed in `modules/catalog`). Independent of the
-// underlying container services (Weaviate / Ollama / etc., which live
+// underlying container services (Weaviate / local model server / etc., which live
 // in `commands/lifecycle.rs::services_*`). A module is "running" when
 // the orchestrator is actively using it for a given project; "stopped"
 // means the binding stays in place but no work is dispatched to it.

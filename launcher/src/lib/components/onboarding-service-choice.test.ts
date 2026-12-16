@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // v0.2.97 (lane Y) — the OnboardingWizard's third-party-service decision:
-// owner ruling Q1 (Ollama adopted unattended, Weaviate asked) and the EXACT
+// owner ruling Q1 (a third-party Ollama adopted unattended until v0.2.111, never
+// since; Weaviate asked) and the EXACT
 // `--service` argv install.py receives for both answers.
 
 import { describe, expect, it } from 'vitest';
@@ -46,7 +47,7 @@ describe('wizardServiceQuestions (ruling Q1)', () => {
     expect(q.local_models).toBeNull();
   });
 
-  it('adopts a third-party Ollama without asking (info line)', () => {
+  it('reports a third-party model server (info line); it is never adopted', () => {
     const q = wizardServiceQuestions(
       report({ local_models: [cand({ service: 'local_models', url: 'http://ollama.lan:11434', host: 'ollama.lan', port: 11434 })] }),
     );
@@ -70,7 +71,7 @@ describe('wizardServiceQuestions (ruling Q1)', () => {
     expect(wizardServiceQuestions(detection)).toEqual({ weaviate: null, local_models: null });
   });
 
-  it('asks about an unknown-ownership Weaviate but never auto-adopts an unknown Ollama', () => {
+  it('asks about an unknown-ownership Weaviate but never reports an unknown-ownership model server', () => {
     const detection = report({
       weaviate: [cand({ ownership: 'unknown' })],
       local_models: [cand({ service: 'local_models', ownership: 'unknown' })],
@@ -94,21 +95,21 @@ describe('the exact --service argv (both choices)', () => {
     }),
   );
 
-  it("'Use this instance' adopts both endpoints", () => {
+  it("'Use this instance' adopts the Weaviate and runs VCO's own model server", () => {
     expect(serviceChoiceArgv(wizardServiceChoiceValues(questions, 'use_this'))).toEqual([
       '--service',
       'weaviate=adopt:container:their_weaviate',
       '--service',
-      'local_models=adopt:url:http://ollama.lan:11434',
+      'local_models=vco',
     ]);
   });
 
-  it("'Run VCO's own copy' still adopts the Ollama (ruling Q1)", () => {
+  it("'Run VCO's own copy' also runs VCO's own model server", () => {
     expect(serviceChoiceArgv(wizardServiceChoiceValues(questions, 'vco_copy'))).toEqual([
       '--service',
       'weaviate=vco',
       '--service',
-      'local_models=adopt:url:http://ollama.lan:11434',
+      'local_models=vco',
     ]);
   });
 
@@ -120,6 +121,19 @@ describe('the exact --service argv (both choices)', () => {
       '--service',
       'weaviate=adopt:url:http://weaviate.lan:8080',
     ]);
+  });
+
+  // v0.2.111 regression: a foreign model server is never adopted. install.py and
+  // `commands::installer::service_choice_args` both reject `local_models=adopt:…`
+  // ("a foreign Ollama is never adopted"), so the wizard must never emit one —
+  // whichever answer the user gives, and whichever compatible candidate the
+  // detector reports.
+  it('never emits a local_models=adopt: value', () => {
+    for (const choice of ['use_this', 'vco_copy'] as const) {
+      const argv = serviceChoiceArgv(wizardServiceChoiceValues(questions, choice));
+      expect(argv.filter((v) => v.startsWith('local_models='))).toEqual(['local_models=vco']);
+      expect(argv.some((v) => v.startsWith('local_models=adopt:'))).toBe(false);
+    }
   });
 
   it('no questions means no flags at all', () => {
