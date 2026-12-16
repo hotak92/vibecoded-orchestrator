@@ -162,7 +162,7 @@ unique_results = list(seen_nodes.values())[:limit]
 
 ## Testing Checklist
 
-- [ ] Verify the active embedding model is loaded: `ollama list`
+- [ ] Verify the active embedding model is served: `python -m vco_lib.local_models_ops ollama-health` (the local model server; `curl -s http://localhost:11435/v1/models` lists what it serves)
 - [ ] Test with content under the model's chunk budget (should store as one object)
 - [ ] Test with content over the budget (should chunk)
 - [ ] Test chunk reassembly and deduplication

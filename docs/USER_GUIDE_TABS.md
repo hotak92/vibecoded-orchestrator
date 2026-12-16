@@ -698,7 +698,7 @@ same function as KG bindings.
 | Column | Meaning |
 |---|---|
 | `collection_prefix` | Prefix prepended to `_CodeFunction` etc. Must be alphanumeric, starting with a letter. |
-| `embedding_model` | `codesage-large-v2` default (2048-dim, served by the code embedding service on port 11440). Legacy alternative: `unclemusclez/jina-embeddings-v2-base-code` (768-dim, CPU-only Ollama fallback). |
+| `embedding_model` | `codesage-large-v2` default (2048-dim, served by the code embedding service on port 11440). Legacy alternative: `unclemusclez/jina-embeddings-v2-base-code` (768-dim, CPU-only fallback, served by the local model server on the `ollama` code-embed backend). |
 | `embedding_dim` | 2048 (CodeSage) or 768 (Jina). Must match the model. |
 | `last_analyzed_commit` | Git SHA of the last `code-graph-analyze` run. Used to decide whether re-analysis is needed. |
 | `last_analyzed_at` | Unix-millis of the last analysis. |

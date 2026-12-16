@@ -30,7 +30,7 @@ WHAT THE USER PASTED BELOW
 The user filled in the report template from
 `<INSTALL_ROOT>/docs/post-install/POST-INSTALL-HEALTH-AUDIT.md` (or
 will paste it right after this prompt). The 6 items are:
-  1 = containers (Weaviate :8081, Ollama :11435, code-embed :11440)
+  1 = containers (Weaviate :8081, local models :11435, code-embed :11440)
   2 = vct-hub on :7700 at /api/v1/health
   3 = MCPs registered (`claude mcp list`)
   4 = Weaviate collections present + correctly cased

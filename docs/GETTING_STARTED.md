@@ -100,12 +100,16 @@ python3 install.py --bootstrap                            # human-readable summa
 
 1. Creates a Python venv at `.venv/` (project root)
 2. Detects your hardware (NVIDIA / AMD / CPU / Apple Silicon) and chooses the embedding backend. AMD/ROCm layers `infrastructure/docker-compose.rocm.yml` on top; the precedence order is user override → Apple Silicon → NVIDIA+VRAM → AMD+VRAM → CPU
-3. Starts Weaviate and the local model server in containers and waits for them to be ready
+3. Starts Weaviate in a container (and the local model server in one too on Linux; on Windows and macOS the local model server runs natively — see below) and waits for them to be ready
 4. Pulls embedding models (`qwen3-embedding:0.6b` by default; CodeSage-Large-v2 on GPU installs; the code backend's fallback chain is CodeSage → qwen3 → Jina, picked at construction time), plus ONE local text-generation model as the fallback KG-summary tier (`qwen3.5:0.8b` on a small host, up to `qwen3.5:9b` ≈ 6 GB). Short on disk? Set `VCT_LOCAL_SUMMARY_MODEL=off` before running the installer (or turn off Preferences → KG Summaries → "Local summary model" in the launcher) and that model is never downloaded; summaries then use Claude / cloud tiers only
 5. Writes `.env`, `.claude/settings.json` (canonical MCP-env channel — propagates to MCP subprocesses on every Claude Code surface), and `.claude/env` (POSIX shell-sourceable copy). `.vscode/settings.json` is touched only for VS Code editor preferences (Pylance/watcher excludes); `.vscode/tasks.json` is written so that opening the folder in VS Code runs the same `session-start-ensure-hub` hook Claude Code runs on `SessionStart` — which ensures `vct-hub`, the model gateway (when one is registered) and the launcher GUI (when session-autostart is on)
 6. Copies the default agent templates into `.claude/agents/` and the default skill templates into `.claude/skills/` (the lists are in [`templates/README.md`](../templates/README.md)); renders 52 hooks (both `.sh` and `.ps1` per hook on every OS — cross-OS workflows don't get stale orphans) into `.claude/hooks/`
 7. Registers two MCP servers in `~/.claude.json`: `weaviate-kg` (semantic + graph search) is **enabled by default per project**, and `playwright` (browser automation) is **enabled by default** and invoked separately via `npx -y @playwright/mcp@<pin> --browser chromium` (pinned in `vco_lib/bundled_mcp_versions.toml`); install.py pre-caches the pinned package and the Chromium revision it requests at `_install_playwright_browsers`, deferring `playwright_browser_missing` if the browser is still absent. Opt out with `VCT_SKIP_PLAYWRIGHT=1`. Being registered as a bare `npx` command, it is only spawnable when `npx` resolves on PATH — the doctor phase at the end of every install/update checks exactly that and defers `npx_missing_mcp_unspawnable` when it does not. Disable either server for a single project in the launcher's Permissions tab: it writes `~/.claude.json` `projects[<project>].disabledMcpServers`, the channel Claude Code honours for user-scope servers. (v0.2.101 removed the `search` paper MCP; v0.2.102 removed the `mermaid`/`excalidraw` diagram wrapper MCPs entirely — a leftover entry from an older install is scrubbed automatically by the ordinary install/update, with one notice line.) The code-embedding service is a backend HTTP service on `:11440`, not an MCP — it's started in step 3 alongside Weaviate/the local model server.
 8. Deploys the detached `vct-hub` binary alongside the launcher, invokes `vct-hub --start-if-not-running`, probes `/api/v1/health`. The hub listens on `127.0.0.1:7700` by default (`VCT_HUB_PORT` to override); auth via fresh-per-startup bearer token at `<vct_root>/hub.token` (mode `0o600`)
+
+### The local model server on Windows and macOS (v0.2.111)
+
+On Linux the local model server is the container `vco_local_models`. On Windows and macOS it is a native `llama-server` (llama.cpp) that `install.py` downloads at step `[2c/10]` — on a first install and at every `--update` — from the official llama.cpp release on GitHub, after checking each file's size and SHA-256 against the pins in `vco_lib/local_model_server/native_assets.toml`. To use a GPU it asks once, in the terminal, and only an interactive **yes** counts: `--yes`, `--quiet` or a run without a terminal gets the CPU path (on macOS, no local model server until the build is accepted) and a `local_models_runtime_missing` entry. To accept later, run `python install.py --update` in a terminal. An NVIDIA GPU on Windows needs driver 528.33 or newer; VCO never installs graphics drivers itself. Sizes per machine, what is stored where, and the entries to expect: [TROUBLESHOOTING.md](TROUBLESHOOTING.md) ("Native local model server on Windows and macOS").
 
 ### Code-embedding backend by host
 
@@ -158,7 +162,7 @@ Before bringing up its own containers, `install.py` probes each port and content
 
 - **Nothing on the port** → start our service on the default port.
 - **A service holding VCO data** (a prior vco install, or a Weaviate/Ollama with VCO's marker classes/models) → adopt it. No new container, no re-prompt; the running service is recorded as an adopted row in the launcher.db `service_endpoints` table.
-- **A third-party Ollama on the port** → adopted without asking (an informational record names it and gives the one command to switch to a VCO copy).
+- **A third-party Ollama on the port** → left alone (since v0.2.111): it is only described, never adopted, stopped or written to. VCO's local model server (llama.cpp) is never an adopted Ollama; VCO starts its own on the next free port when the Ollama keeps `11435`, and the record names both. (Before v0.2.111 a third-party Ollama was adopted without asking.)
 - **A third-party Weaviate with no VCO data** → VCO neither adopts nor duplicates it unattended. Interactive runs prompt (default **Use it**); unattended runs record an `action_required` deferral (`service_adoption_confirmation_required`) naming both choices — adopt this instance, or let VCO run its own on another port — until you answer via the launcher dialog, `python -m vco_lib.service_endpoints adopt|use-vco-copy`, or `install.py --service weaviate=…`.
 - **A foreign service you choose not to adopt** → **alt-port**: VCO's own copy runs on the next free port, next to the existing service. Your service is never stopped, modified, or written to.
 
@@ -207,7 +211,7 @@ Each service's resolved state — mode (`vco_managed` / `adopted_container` / `a
 
 ```bash
 python -m vco_lib.service_endpoints show         # every service's endpoint (and its row)
-python -m vco_lib.service_endpoints candidates   # every Weaviate/Ollama/code-embed found
+python -m vco_lib.service_endpoints candidates   # every Weaviate/local-models/code-embed found
 python -m vco_lib.service_endpoints adopt --service weaviate --url http://localhost:8081
 python -m vco_lib.service_endpoints use-vco-copy --service local_models
 ```

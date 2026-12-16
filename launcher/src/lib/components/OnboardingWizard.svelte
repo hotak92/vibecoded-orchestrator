@@ -1453,7 +1453,7 @@
                 </ul>
               {:else}
                 <p class="ow-secondary">
-                  Where Weaviate's vector index, Ollama's models, and the
+                  Where Weaviate's vector index, local model files, and the
                   code-embed cache live. Defaults to your container engine's
                   standard location. Move it if you have limited disk on
                   <code class="ow-mono">$HOME</code>.

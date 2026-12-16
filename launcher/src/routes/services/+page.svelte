@@ -36,6 +36,9 @@
   // through the hub. Shown in the local models section, whether or not the
   // container table has loaded: it reads the hub, not the snapshot.
   import OllamaModelsCard from '$lib/components/OllamaModelsCard.svelte';
+  // v0.2.111 (PN-6): the last "GPU used" verdict of the local model server,
+  // cached by the session-start check and read once here (no probe, no poll).
+  import { getLocalModelsGpuVerdict, type LocalModelsGpuVerdict } from '$lib/api/local_models_gpu';
   import { projects } from '$lib/stores/projects';
   import { describeStatus } from '$lib/api/model_gateway';
   import {
@@ -90,6 +93,8 @@
   let weaviateUncapped = $derived(uncappedBanner(snapshot, containerFacts));
   let pollerHandle: (() => void) | null = null;
   let unlistenProgress: (() => void) | null = null;
+  // v0.2.111 (PN-6): null = no verdict yet (or unreadable) — nothing is shown.
+  let gpuVerdict = $state<LocalModelsGpuVerdict | null>(null);
 
   // ─── Model gateway (v0.2.92 WP-12) ────────────────────────────────────
   // Shared by its four sections; see `$lib/services/gateway-controller`.
@@ -167,6 +172,15 @@
       error = null;
     } catch (e) {
       error = String(e);
+    }
+  }
+
+  /** The cached GPU verdict; a failed read shows nothing. */
+  async function refreshGpuVerdict() {
+    try {
+      gpuVerdict = await getLocalModelsGpuVerdict();
+    } catch {
+      gpuVerdict = null;
     }
   }
 
@@ -267,6 +281,7 @@
     void orchestrator.detectSystem();
     await refresh();
     void refreshContainerFacts();
+    void refreshGpuVerdict();
     // Model gateway: its own probes, on the same 5 s cadence as the table.
     await gateway.refreshGateway();
     await gateway.refreshAgentsGate();
@@ -366,6 +381,7 @@
           {loading}
           {onRowAction}
           {openMove}
+          {gpuVerdict}
         >
           {#if name === 'weaviate' && snapshot}
             <ServicesSchemaSection />

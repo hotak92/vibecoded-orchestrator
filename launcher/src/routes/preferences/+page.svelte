@@ -97,6 +97,14 @@
     resolveServicesWatcher,
     servicesWatcherHint,
   } from '$lib/services-watcher';
+  // v0.2.111 (PN-6): the network-exposure switch (`network.bind_host`).
+  import {
+    bindHostValue,
+    networkBindHostHint,
+    networkBindHostWarning,
+    resolveBindAll,
+    type NetworkBindHostState,
+  } from '$lib/network-bind-host';
   import {
     resolveModuleUpdateAutoCheck,
     moduleUpdateAutoCheckHint,
@@ -1939,6 +1947,41 @@
     }
   }
 
+  // v0.2.111 (PN-6, owner ruling 2026-12-16): "Allow other devices on my
+  // network to reach VCO's services" — the GUI switch for the
+  // `network.bind_host` app_state row. Off = loopback (the default); on =
+  // every interface. install.py reads the row into `VCT_BIND_HOST`, so it
+  // takes effect at the next update — nothing is restarted here.
+  let networkBindHost = $state<NetworkBindHostState | null>(null);
+  let networkBindHostBusy = $state(false);
+  let networkBindHostError = $state<string | null>(null);
+  let networkBindAll = $derived(resolveBindAll(networkBindHost));
+
+  async function loadNetworkBindHost() {
+    try {
+      networkBindHost = await PREF_LOADERS.networkBindHost.load();
+    } catch (e) {
+      // Unreachable command: the shipped default (off) is what install does.
+      networkBindHost = null;
+      console.warn('get_network_bind_host failed', e);
+    }
+  }
+
+  async function toggleNetworkBindHost(event: Event) {
+    const target = event.currentTarget as HTMLInputElement;
+    const enable = target.checked;
+    networkBindHostBusy = true;
+    networkBindHostError = null;
+    try {
+      networkBindHost = await invoke('set_network_bind_host', { value: bindHostValue(enable) });
+    } catch (e) {
+      networkBindHostError = e instanceof Error ? e.message : String(e);
+      target.checked = networkBindAll;
+    } finally {
+      networkBindHostBusy = false;
+    }
+  }
+
   // ── Module updates: the 24 h automatic check (v0.2.100) ───────────────
   // Opt-out for `spawn_module_update_check_loop`. The shipped default is ON;
   // the switch renders that default while the read is in flight or fails.
@@ -2411,6 +2454,7 @@
     sessionAutostart: loadSessionAutostart,
     engineAutostart: loadEngineAutostart,
     servicesWatcher: loadServicesWatcher,
+    networkBindHost: loadNetworkBindHost,
     moduleUpdateAutoCheck: loadModuleUpdateAutoCheck,
     services: refreshServices,
     activeEmbedding: loadActiveEmbedding,
@@ -4035,7 +4079,7 @@
               <strong>Container data location</strong>
               <span class="pr-onboarding-hint">
                 Choose named volumes (recommended) or a custom bind path for
-                Weaviate, Ollama, and code-embed data. Pre-existing volumes
+                Weaviate, local model, and code-embed data. Pre-existing volumes
                 from earlier installs can be reused in place.
               </span>
             </div>
@@ -4087,7 +4131,7 @@
           <h2 class="pr-section-title" id="pr-volumes-title">Volume location</h2>
           <p class="pr-plain">Move the data of the local services to another folder or disk.</p>
           <p class="pr-hint">
-            Where Weaviate's vector index, Ollama's models, and the
+            Where Weaviate's vector index, the local model files, and the
             code-embed cache live. Changing this safely copies all data,
             verifies new bind-mounts come up healthy, then removes the old
             volumes. On any failure the migration rolls back without
@@ -4211,7 +4255,7 @@
              BOTH automatic restarters (the launcher's services watcher and the
              hub's infra watchdog); a Stop from the Services page pauses both
              until Start, independent of this switch. -->
-        <section class="pr-section" use:lazySection={{ loaders, keys: ['servicesWatcher'] }} aria-labelledby="pr-services-watcher-title">
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['servicesWatcher', 'networkBindHost'] }} aria-labelledby="pr-services-watcher-title">
           <h2 class="pr-section-title" id="pr-services-watcher-title">Services</h2>
           <p class="pr-plain">Restart the local services by themselves when they stop.</p>
           <div class="pr-onboarding-row">
@@ -4230,6 +4274,26 @@
               checked={servicesWatcher}
               disabled={servicesWatcherBusy}
               onchange={toggleServicesWatcher}
+            />
+          </div>
+          <!-- v0.2.111 (PN-6): the network-exposure switch. -->
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Allow other devices on my network to reach VCO's services</strong>
+              <span class="pr-onboarding-hint">{networkBindHostWarning()}</span>
+              <span class="pr-onboarding-hint">
+                {networkBindHostHint(networkBindHost)}
+              </span>
+              {#if networkBindHostError}
+                <span class="pr-onboarding-hint pr-startup-error">{networkBindHostError}</span>
+              {/if}
+            </div>
+            <input
+              type="checkbox"
+              data-testid="network-bind-all"
+              checked={networkBindAll}
+              disabled={networkBindHostBusy}
+              onchange={toggleNetworkBindHost}
             />
           </div>
           <!-- v0.2.107 (A-003): the machine's owed-work queue (read-only). -->

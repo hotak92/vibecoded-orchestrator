@@ -519,6 +519,63 @@ The by-hand route places the file only; the server reads it at its next start (`
 
 > The canonical container name is `vco_local_models` since v0.2.111 (per `vco_lib/containers.py::CANONICAL_CONTAINERS`). The older names `vco_ollama` and `ollama_claude` are kept as aliases in `HISTORICAL_ALIASES` so an existing container is still found — docs and tooling use the canonical form.
 
+## The local model server does not use the GPU (v0.2.111)
+
+A GPU can be detected, handed to the server and still sit idle: llama.cpp loads each backend best-effort and falls back to the CPU without a word when a runtime is missing, and a model can be listed on a GPU and still load with every layer on the CPU. Since v0.2.111 VCO checks the result in three layers:
+
+| Layer | Question | How | Where it runs |
+|---|---|---|---|
+| Device | did the GPU device reach the container `vco_local_models`? | the container runtime's own inspect | install (after `compose up`, when the GPU overlay was used) and every session start; Linux container rows only |
+| Backend | does `llama-server` see a hardware GPU of the kind this install uses (CUDA, ROCm/HIP, Vulkan, Metal)? | `llama-server --list-devices` — inside the container, or the native binary on Windows/macOS. A software renderer (llvmpipe, lavapipe, SwiftShader) never counts | install step `[2c]` on Windows/macOS (from the staging folder, before the runtime is placed), every session start, `vco doctor` |
+| Model | does a loaded model put its layers on the GPU? | ONE short test load beside the running server (the smallest model file already on disk), reading its `offloaded N/M layers to GPU` line, then stopped | `vco doctor` only — never install or session start |
+
+An install recorded as CPU expects no GPU and is not checked. A check that cannot tell is **unknown** and writes nothing: only a positive reading is a verdict, and a CPU run is never silent — each failed layer writes the entry below that names the fix. The last session-start verdict is cached in `<install root>/.claude/state/local_models_gpu.json` and shown on the launcher's **Services → Local models** page ("GPU in use", or "GPU not in use — running on the CPU"); no file means no session has checked yet.
+
+```bash
+vco doctor                                          # all three layers, including the short test load
+python -m vco_lib.gpu_verify --session --json       # the session-start check by hand: {"kind": "ok" | "missing" | "skip" | "unknown", ...}
+```
+
+| Entry | Written when | What to do |
+|---|---|---|
+| `compose_gpu_device_missing` | The device did not reach the container (Linux). | The entry's recipe recreates the stack with a CDI-capable compose tool (podman-compose) and regenerates the nvidia-ctk CDI spec; then `python install.py --update`. |
+| `local_models_gpu_unavailable` | The GPU build in use lists no hardware GPU of its kind: the NVIDIA driver is missing or older than 528.33 (the CUDA 12.4 build's minimum), or `--list-devices` lists nothing, only devices of another kind, or only a software renderer. Written by install step `[2c]` on Windows/macOS and by the session-start check on every OS. | Install or update the graphics driver (VCO never does: <https://www.nvidia.com/drivers> or <https://www.amd.com/en/support>), then `python install.py --update`. The server runs on the CPU meanwhile. The entry clears only when a check really sees the GPU. |
+| `local_models_gpu_not_offloading` | The GPU is listed, but a model loaded with every layer requested on it places none there (not enough free GPU memory, or a driver problem). Written by `vco doctor` only. | Free GPU memory or close what holds it (or pick a smaller chat model), then run `vco doctor` again: a test load that offloads clears the entry. A test load that cannot tell writes nothing. |
+
+## Native local model server on Windows and macOS (v0.2.111)
+
+Linux runs the local model server in its container (the image carries the GPU runtime). Windows and macOS run the same `llama-server` build (llama.cpp release `b13043`, the build the container images use) as a native process that the hub starts and supervises. `install.py` places it at step `[2c/10]`, on a first install and at every `--update`:
+
+| Machine | What is downloaded (from the upstream llama.cpp release on GitHub) | Size |
+|---|---|---|
+| Windows, NVIDIA (driver 528.33 or newer) | CUDA 12.4 build of `llama-server` + NVIDIA's CUDA runtime libraries | ~376 MB + ~391 MB |
+| Windows, AMD | ROCm build, which includes AMD's HIP runtime libraries; the Vulkan build if that one cannot use the GPU | ~315 MB; ~39 MB |
+| Windows, no supported GPU | CPU build | ~26 MB |
+| macOS, Apple Silicon | Metal build | ~17 MB |
+| macOS, Intel | x64 build (CPU; used through Metal when it lists a Metal device) | ~13 MB |
+
+- **Consent.** A GPU runtime on Windows and every macOS download need an interactive **yes** — `--yes`, `--quiet` or a run without a terminal is not consent. Windows then runs the CPU build; macOS has no local model server until the Metal build is accepted. Either way `local_models_runtime_missing` is written. The Windows CPU build is downloaded without a question. To accept later: `python install.py --update` in a terminal.
+- **NVIDIA driver missing or too old.** An interactive install opens <https://www.nvidia.com/drivers> and asks whether to continue on the CPU for now; answering **no** stops the install before anything changed (update the driver, then `python install.py --update`). VCO never downloads or installs graphics drivers.
+- **Checked before anything runs.** Each file is streamed over HTTPS, refused past its pinned size, and its SHA-256 checked against the pins in `vco_lib/local_model_server/native_assets.toml` before it is extracted or run. It is unpacked with a path-safe extractor into a staging folder, and a GPU build is placed only when `llama-server --list-devices`, run from staging, lists a hardware GPU of its kind — otherwise the next build in the table's order is tried, ending on the CPU build. A GPU build that cannot see the GPU writes `local_models_gpu_unavailable`.
+- **macOS.** After the consent line, VCO removes the download-quarantine flag from the verified files only. If macOS still refuses to run it, allow it in System Settings → Privacy & Security → Open Anyway.
+- **Licences.** llama.cpp is MIT; NVIDIA's CUDA runtime libraries are under the NVIDIA CUDA Toolkit EULA (Attachment A); the AMD HIP libraries are under the AMD HIP SDK terms. VCO downloads them from the llama.cpp release and never re-hosts them. Details: [`THIRD_PARTY.md`](../THIRD_PARTY.md).
+
+Where it lives (`<vct_root>` is `~/.vct`, or `VCT_STATE_DIR`):
+
+| Path | What |
+|---|---|
+| `~/.vct/local-models-runtime/<backend>/` | The placed runtime, one folder per backend (`cuda`, `hip`, `vulkan`, `metal`, `cpu`). Removed by the uninstaller together with VCO's state. |
+| `~/.vct/local-models/` | The model files, and `launch.json` — the launch descriptor the hub executes (no flag list of its own). |
+| `<vct_root>/state/local-models.pid` | The pid record of the server the hub holds. |
+| `<vct_root>/logs/local-models-native.log` | The server's output (the previous run is kept as `.1`). Read this first when the server does not come up. |
+
+The hub supervises it like the model gateway: a `/health` check every 10 s, and a server that died is started again **once** per hub session. The automatic-restart switch (Preferences → Services) switches respawns off; a Stop from the Services page keeps it stopped until Start. The server binds all interfaces there because a container in the engine's VM reaches the host only that way; it is protected by the local model server's API key, so a firewall prompt for `llama-server` is expected.
+
+| Entry | Written when | What to do |
+|---|---|---|
+| `local_models_runtime_missing` | The native runtime was not placed for this machine's GPU: the consent question was declined or could not be asked (`--yes`, `--quiet`, no terminal), the NVIDIA driver is missing or older than 528.33, or a download, size check, SHA-256 check, extraction or placement failed. The entry's text says which. | Run `python install.py --update` in a terminal (without `--yes` / `--quiet`) and answer Y. Windows runs the CPU build meanwhile; macOS has no local model server until then. Every update asks again and drops the entry once the runtime is in place. |
+| `local_models_native_unsupervised` | The native server died twice in one hub session; the hub no longer restarts it. | Read `<vct_root>/logs/local-models-native.log`, fix the cause (a model file, the driver, the GPU memory), then restart the hub — `vct-hub --stop`, then `vct-hub --start-if-not-running` — or run `python install.py --update`, which restarts it. The entry clears when the hub's first health check of a later session sees the server answer. |
+
 ## MCP connection failures in Claude Code
 
 Symptom: Claude says "MCP server weaviate-kg is not connected" or tool calls like `hybrid_search` fail.
@@ -588,7 +645,6 @@ An explicit `VCT_HUB_BIND_ALL` setting wins in **both** directions: `VCT_HUB_BIN
 
 **"My module's container can't read from the hub"** — the module-start log prints a `container→hub reachability` line; a failure names the cause (also recorded as a `module_hub_reachability_failed` audit row). The usual fix is a hub restart so the widened bind takes effect (the module install/start path does this automatically; do it manually after e.g. unsetting a stray `VCT_HUB_BIND_ALL=0`):
 
-```bash
 ### Service ports bind loopback; the local model server needs its key (v0.2.111)
 
 Since v0.2.111 every port VCO's compose publishes — Weaviate (`8081` and gRPC `50052`), the local model server (`11435`)
@@ -623,6 +679,9 @@ never the key). To see the path: `python -m vco_lib.local_model_server.api_key p
   container in the engine's VM reaches the host only through a non-loopback address; it is key-gated, so only
   `/health` answers without the key.
 
+**Another device cannot reach Weaviate, the local model server or code-embed** — they bind `127.0.0.1` by default. In the launcher switch on **Preferences → Services → "Allow other devices on my network to reach VCO's services"**, then run `python install.py --update` (or the launcher's update). Weaviate has no password: only do this on a network you trust.
+
+```bash
 # POSIX shells                          # PowerShell
 unset VCT_HUB_BIND_ALL                  # Remove-Item Env:VCT_HUB_BIND_ALL
 vct-hub --stop                          # vct-hub --stop

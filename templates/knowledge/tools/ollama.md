@@ -14,7 +14,7 @@ Local LLM inference server wrapping llama.cpp with a Go-based REST API. Provides
 ## Architecture
 
 - **Core**: Go server wrapping llama.cpp inference engine
-- **Default endpoint**: `http://localhost:11434` (Ollama's own default). The orchestrator's containerized Ollama maps host port `11435` → container `11434`, so on a VCO install the host-facing endpoint is `http://localhost:11435`.
+- **Default endpoint**: `http://localhost:11434` (Ollama's own default). Before v0.2.111 the orchestrator ran Ollama in a container that mapped host port `11435` → container `11434`. Since v0.2.111 VCO's local model server on `http://localhost:11435` is llama.cpp's `llama-server` (no `ollama` CLI there); port `11435` on a VCO install is NOT an Ollama server.
 - **GPU backends**: CUDA (NVIDIA), Metal (Apple Silicon), ROCm (AMD)
 - **Model format**: GGUF (quantized: Q4_K_M, Q8_0; full-precision: FP16/FP32)
 - **Processing model**: Sequential request processing (single-user optimized)

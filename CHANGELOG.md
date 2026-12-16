@@ -212,12 +212,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file is also linked from the old Ollama store, it reports that no space was freed. A model in an
   old Ollama store, or on a server VCO does not run, is never deleted; the row says which tool to
   use instead. The page re-reads the model's state after every attempt, a failed one included.
+- **VCO checks that the local model server really uses the GPU.** A GPU can be detected and still sit idle: the
+  server lists a device, then loads every model on the CPU without a word. Every session start now asks the
+  server which devices it sees (a software renderer such as llvmpipe never counts), the install repeats that
+  question before it places a GPU build on Windows and macOS, and `vco doctor` adds one short test load that
+  reads how many model layers went to the GPU. A GPU install that fails a check gets an entry naming the fix
+  (`local_models_gpu_unavailable`, `local_models_gpu_not_offloading`); a check that cannot tell writes nothing.
+  The launcher's Services page shows, under Local models, where the server runs (a container, or the native
+  process) and the last verdict.
+- **On Windows and macOS the hub starts and supervises the native local model server.** It runs the launch
+  description the install wrote, checks the server's health every 10 seconds and starts it again once per hub
+  session. After a second stop it writes `local_models_native_unsupervised` and leaves the server down; the
+  entry names the server's log (`~/.vct/logs/local-models-native.log`) and clears itself when a later hub
+  session sees the server answer.
+- **The model-selection table in each `CLAUDE.md` is re-scored** from this cycle's reviewed-lane records: GLM-5.4
+  and Kimi K3.1 Pro are now measured on most axes (GLM-5.4: Debug 7, Review 8, Instruction 6, Docs 6, Bulk 5,
+  Cost 6; Kimi K3.1 Pro: Code 8, Debug 8, Review 9), so the guidance on which model to pick for a task rests
+  on newer evidence.
 
 ### Changed
 
 - **VCO's services no longer answer the LAN, and the local model server needs a key.** Every port the compose stack
   publishes — Weaviate (`8081`, gRPC `50052`), the local model server (`11435`) and code-embed (`11440`) — now binds
-  `127.0.0.1`; one launcher preference (`app_state` `network.bind_host` = `0.0.0.0`, written into
+  `127.0.0.1`; one launcher switch (Preferences → Services → "Allow other devices on my network to reach VCO's
+  services", the `app_state` row `network.bind_host` = `0.0.0.0`, written into
   `infrastructure/.env` as `VCT_BIND_HOST`) opts in to every interface. `llama-server` — the container and the native
   Windows/macOS server — runs with `--api-key-file`: install creates one key per machine in
   `~/.vct/keys/local-models.key` (owner-only; never rotated silently, removed by uninstall), compose mounts the FILE

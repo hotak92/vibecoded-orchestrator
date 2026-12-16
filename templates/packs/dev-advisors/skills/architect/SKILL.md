@@ -119,7 +119,7 @@ Structure the deliverable as:
 
 **For deep research**: run `hybrid_search("<system design topic>")` (Weaviate MCP)
 
-**Development env**: Python 3.12, Weaviate on :8081, Ollama on :11435; activate the project's own venv (`source .venv/bin/activate`) for project code.
+**Development env**: Python 3.12, Weaviate on :8081, local model server on :11435; activate the project's own venv (`source .venv/bin/activate`) for project code.
 
 ## Integration with Knowledge Graph
 

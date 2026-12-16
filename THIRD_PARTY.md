@@ -15,11 +15,10 @@ For the launcher binary's compiled-in Rust crates, see `launcher/dist/THIRD_PART
 
 ## Embedding / inference
 
-### Ollama (text + code embeddings)
+### Ollama (Python package only)
 
+- **What:** the `ollama` Python package, a declared dependency of `vco_lib` (`pyproject.toml`). VCO does not ship, pull or start the Ollama server: since v0.2.111 its local model server is llama.cpp's `llama-server` (next section).
 - **License:** MIT
-- **Runtime:** dynamically started by the orchestrator's `ensure-containers` hook
-- **Models loaded by default:** `qwen3-embedding:0.6b` (Apache 2.0)
 - **Upstream:** <https://github.com/ollama/ollama>
 
 ### Local model server (llama.cpp) — native runtime on Windows and macOS

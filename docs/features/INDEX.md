@@ -71,7 +71,7 @@ These exist but are **not** in the OSS bundle:
 | **KG** | Knowledge Graph — the Obsidian-style `.md` node store in `knowledge/`, backed by Weaviate |
 | **MAO** | Tier-name and DB host value (`projects.host = "mao"`) for the multi-agent stack tier; the actual multi-agent runtime is not in the OSS bundle. |
 | **Weaviate** | Open-source vector database used for semantic search over KG nodes, docs, and code |
-| **Ollama** | Local LLM server; powers free inference (`qwen3`) and text embeddings |
+| **Local model server** | llama.cpp's `llama-server` (Ollama before v0.2.111); runs as the container `vco_local_models` on Linux and as a native process on Windows/macOS; powers free inference (`qwen3`) and text embeddings |
 | **CodeSage** | CodeSage-Large-v2 — 1.3B-parameter code embedding model (GPU service, Apache 2.0) |
 | **RAG** | Retrieval-Augmented Generation — feeding search results into an LLM context |
 | **GraphRAG** | Graph-augmented RAG — follows typed WikiLinks between KG nodes to expand context |
