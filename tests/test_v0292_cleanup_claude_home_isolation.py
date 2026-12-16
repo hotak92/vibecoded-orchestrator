@@ -382,6 +382,22 @@ def test_tripwire_leaves_everything_outside_the_real_claude_dir_alone(tmp_path):
     assert _suite_conftest.consume_claude_access_attempts() == []
 
 
+def test_tripwire_judges_a_symlink_by_the_path_it_creates(tmp_path):
+    """``os.symlink(src, dst)`` creates only ``dst``. A link IN a temp dir that
+    POINTS into the real ``~/.claude`` (a test linking the ``rm`` it found on
+    PATH, which Claude Code may serve from ``~/.claude/rm-guard/<id>/``) writes
+    nothing there; a link CREATED inside the real ``~/.claude`` is refused."""
+    os.symlink(_REAL_CLAUDE_DIR / "__w_claude_link_target__", tmp_path / "link")
+    assert _suite_conftest.consume_claude_access_attempts() == []
+    victim = _REAL_CLAUDE_DIR / "__w_claude_link_probe__"
+    with pytest.raises(_suite_conftest.RealClaudeHomeWriteBlocked):
+        os.symlink(tmp_path / "anything", victim)
+    assert not victim.is_symlink()
+    assert _suite_conftest.consume_claude_access_attempts() == [
+        ("write", str(victim))
+    ]
+
+
 def test_a_swallowed_refusal_still_reds_the_test():
     """The writers here soft-fail (`_write_failure_jsonl` catches `OSError`,
     `doctor` catches `Exception`), so a refusal that was only RAISED could be

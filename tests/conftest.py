@@ -1731,6 +1731,12 @@ def _user_state_audit_hook(event: str, args) -> None:
         return
     if not args:
         return
+    if event in ("os.symlink", "os.link") and len(args) > 1:
+        # (src, dst, ...): only ``dst`` is created. ``src`` is the link's
+        # target and is neither written nor read — e.g. a test linking the
+        # `rm` it found on PATH, which Claude Code may serve from
+        # ``~/.claude/rm-guard/<id>/``. Judge the created path only.
+        args = tuple(args[1:])
     mode = args[1] if event == "open" and len(args) > 1 else None
     flags = args[2] if event == "open" and len(args) > 2 else None
     is_write = event != "open" or _open_is_write(mode, flags)
