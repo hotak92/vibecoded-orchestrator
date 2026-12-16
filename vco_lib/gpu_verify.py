@@ -93,7 +93,8 @@ __all__ = [
     "LOCAL_MODELS_CONTAINER", "OLLAMA_CONTAINER", "checked_container",
     "REASON_OVERLAY", "REASON_DEGRADED", "REASON_NO_CDI_TOOL",
     "GPUVerdict", "probe", "decide", "deferral_entry", "main",
-    "GPU_DEVICE_PREFIXES", "GPU_STATE_REL", "parse_list_devices", "parse_l1", "probe_l1",
+    "GPU_DEVICE_PREFIXES", "GPU_STATE_REL", "ListedDevice", "is_software_device",
+    "parse_device_list", "l1_verdict", "parse_l1", "probe_l1",
     "l1_deferral_entry", "probe_l2_test_load", "test_load_args", "parse_offload",
     "smallest_present_model", "l2_deferral_entry", "container_gpu_kind",
     "verify_gpu", "resolve_gpu_row", "verdict_deferral_entry", "recorded_gpu_row",
@@ -568,8 +569,9 @@ GPU_STATE_REL = Path(".claude") / "state" / "local_models_gpu.json"
 #: lane's on-machine L1). The HIP build of ggml-cuda registers its devices
 #: under ``GGML_CUDA_NAME`` = ``ROCm``, and ggml-metal names its device
 #: ``MTL<n>``; the plan's spellings ``HIP`` / ``Metal`` are kept beside them.
-#: Must match ``[backends.*].device_prefixes`` in
-#: ``vco_lib/local_model_server/native_assets.toml`` (PN-3).
+#: The ONE prefix table: PN-3's native promotion
+#: (:mod:`vco_lib.local_model_server.native`) decides through
+#: :func:`l1_verdict` too, so no second copy exists.
 GPU_DEVICE_PREFIXES: Mapping[str, tuple[str, ...]] = {
     "cuda": ("CUDA",),
     "hip": ("ROCm", "HIP"),
@@ -603,21 +605,43 @@ def _gpu_kind(gpu: Optional[str]) -> str:
     return (gpu or "cpu").strip().lower()
 
 
-def parse_list_devices(text: str) -> Optional[list[str]]:
-    """Device names from ``llama-server --list-devices``: the indented block
+@dataclass(frozen=True)
+class ListedDevice:
+    """One ``--list-devices`` entry: ``name`` (``ggml_backend_dev_name``,
+    e.g. ``Vulkan0``) and ``description`` (``ggml_backend_dev_description``,
+    e.g. the GPU's product name — or ``llvmpipe (LLVM 15.0.6, 256 bits)``)."""
+
+    name: str
+    description: str
+
+
+#: A device that is a CPU rasteriser, not a GPU: Mesa's llvmpipe / lavapipe /
+#: softpipe and Google's SwiftShader register as Vulkan devices. The name
+#: prefix alone (``Vulkan0``) cannot tell them apart from hardware; the
+#: description can. Matched for EVERY gpu kind (Kimi review 2026-12-16 #1).
+_SOFTWARE_DEVICE = re.compile(r"\b(llvmpipe|lavapipe|softpipe|swiftshader)\b|software rasteri[sz]er",
+                              re.IGNORECASE)
+
+
+def is_software_device(device: ListedDevice) -> bool:
+    """Whether *device* is a software renderer (:data:`_SOFTWARE_DEVICE`)."""
+    return bool(_SOFTWARE_DEVICE.search(device.description) or _SOFTWARE_DEVICE.search(device.name))
+
+
+def parse_device_list(text: str) -> Optional[list[ListedDevice]]:
+    """The devices ``llama-server --list-devices`` prints: the indented block
     after ``Available devices:``, one ``NAME: DESC (N MiB, M MiB free)`` line
     per device or ``(none)`` (CPU-type devices are never printed).
 
     ``[]`` for ``(none)``; ``None`` when the output is no device list (no
     block, a block with no parseable entry, or ``(none)`` beside devices) —
-    the caller's UNKNOWN. The one parser for the container (``exec``) and the
-    native probe; same contract as PN-3's ``native.parse_list_devices``, which
-    the merge folds into this one."""
+    the caller's UNKNOWN. The ONE parser: the container (``exec``) probe, the
+    native probe and PN-3's staging check before promotion all read it."""
     lines = (text or "").splitlines()
     start = next((i for i, line in enumerate(lines) if line.strip() == "Available devices:"), None)
     if start is None:
         return None
-    names: list[str] = []
+    devices: list[ListedDevice] = []
     none_seen = False
     for line in lines[start + 1:]:
         if not line.strip() or not line.startswith((" ", "\t")):
@@ -627,19 +651,22 @@ def parse_list_devices(text: str) -> Optional[list[str]]:
             continue
         match = _DEVICE_LINE.match(line)
         if match:
-            names.append(match.group(1))
-    if none_seen and names:
+            devices.append(ListedDevice(match.group(1), match.group(2)))
+    if none_seen and devices:
         return None
-    if not names and not none_seen:
+    if not devices and not none_seen:
         return None
-    return names
+    return devices
 
 
-def parse_l1(output: str, gpu: str) -> GPUVerdict:
-    """L1 verdict for the row's ``gpu`` kind: OK when a listed device name
-    starts with one of :data:`GPU_DEVICE_PREFIXES`; MISSING for ``(none)`` or
-    only other-kind devices (a software Vulkan device never satisfies a CUDA
-    row); UNKNOWN when the output is no device list; SKIP for a CPU row."""
+def l1_verdict(devices: Optional[Sequence[ListedDevice]], gpu: str, *, failure: str = "") -> GPUVerdict:
+    """THE L1 decision for the row's ``gpu`` kind, over a parsed device list:
+    OK when a listed device's name starts with one of
+    :data:`GPU_DEVICE_PREFIXES` and it is not a software renderer; MISSING for
+    ``(none)``, only other-kind devices (a Vulkan device never satisfies a CUDA
+    row) or only software ones (llvmpipe never satisfies a Vulkan row);
+    UNKNOWN when there is no device list (*failure* names why); SKIP for a
+    CPU row. PN-3's promotion and every L1 probe decide here."""
     kind = _gpu_kind(gpu)
     if kind == "cpu":
         return GPUVerdict(GPU_SKIP, "L1: CPU row, no GPU device expected", layer="L1",
@@ -648,24 +675,35 @@ def parse_l1(output: str, gpu: str) -> GPUVerdict:
     if prefixes is None:
         return GPUVerdict(GPU_UNKNOWN, f"L1: unknown local-models gpu kind {gpu!r}", layer="L1",
                           condition_id=CID_LOCAL_MODELS_GPU_UNAVAILABLE)
-    devices = parse_list_devices(output)
     if devices is None:
-        return GPUVerdict(GPU_UNKNOWN, "L1: llama-server printed no readable device list",
+        return GPUVerdict(GPU_UNKNOWN, f"L1: {failure or 'llama-server printed no readable device list'}",
                           layer="L1", condition_id=CID_LOCAL_MODELS_GPU_UNAVAILABLE)
     if not devices:
         return GPUVerdict(GPU_MISSING, f"L1: llama-server lists no device ((none)); a {kind} "
                           f"device ({'/'.join(prefixes)}…) was expected",
                           evidence="(none)", layer="L1",
                           condition_id=CID_LOCAL_MODELS_GPU_UNAVAILABLE)
-    matches = [name for name in devices if name.startswith(prefixes)]
+    of_kind = [d for d in devices if d.name.startswith(prefixes)]
+    matches = [d.name for d in of_kind if not is_software_device(d)]
     if matches:
         return GPUVerdict(GPU_OK, f"L1: llama-server sees {', '.join(matches)} ({kind})",
                           evidence=", ".join(matches), layer="L1",
                           condition_id=CID_LOCAL_MODELS_GPU_UNAVAILABLE)
-    return GPUVerdict(GPU_MISSING, f"L1: llama-server lists {', '.join(devices)} — none of "
-                      f"them a {kind} device ({'/'.join(prefixes)}…)",
-                      evidence=", ".join(devices), layer="L1",
+    listed = ", ".join(f"{d.name} ({d.description})" for d in devices)
+    software = (" — a software renderer is the CPU, not a GPU" if of_kind else "")
+    return GPUVerdict(GPU_MISSING, f"L1: llama-server lists {listed} — none of "
+                      f"them a hardware {kind} device ({'/'.join(prefixes)}…){software}",
+                      evidence=", ".join(d.name for d in devices), layer="L1",
                       condition_id=CID_LOCAL_MODELS_GPU_UNAVAILABLE)
+
+
+def parse_l1(output: str, gpu: str, *, returncode: int = 0) -> GPUVerdict:
+    """:func:`l1_verdict` over ``--list-devices`` *output*. A run that exited
+    non-zero is UNKNOWN whatever it printed (a device list from a failed run
+    proves nothing)."""
+    if returncode != 0:
+        return l1_verdict(None, gpu, failure=f"llama-server --list-devices failed (exit {returncode})")
+    return l1_verdict(parse_device_list(output), gpu)
 
 
 def _failed_tail(result: Any) -> str:
@@ -703,8 +741,7 @@ def probe_l1(
         return GPUVerdict(GPU_UNKNOWN, f"L1: {label} could not run ({exc})", layer="L1",
                           condition_id=CID_LOCAL_MODELS_GPU_UNAVAILABLE)
     if result.returncode != 0:
-        return GPUVerdict(GPU_UNKNOWN, f"L1: {label} failed: {_failed_tail(result)}", layer="L1",
-                          condition_id=CID_LOCAL_MODELS_GPU_UNAVAILABLE)
+        return l1_verdict(None, gpu, failure=f"{label} failed: {_failed_tail(result)}")
     return parse_l1(result.stdout or "", gpu)
 
 
@@ -939,25 +976,28 @@ def _stop_test_load(
 ) -> str:
     """Stop ONLY the test load: in the container its own process group by
     the pid it printed (never pid 1, the running server), natively the
-    process this module spawned. Returns ``""`` when it is confirmed gone,
-    else a note for the verdict."""
+    process group this module spawned it in — the child and anything it
+    started (:func:`vco_lib.hook_supervisor.stop_process_group`). Returns
+    ``""`` when it is confirmed gone, else a note for the verdict."""
+    if container_argv is None:
+        from vco_lib.hook_supervisor import stop_process_group  # noqa: PLC0415
+
+        note = stop_process_group(proc, grace_s=10.0)
+        return f"the test load was not confirmed stopped: {note}" if note else ""
     note = ""
-    if container_argv is not None:
-        if pid is not None and pid > 1:
-            argv = [*container_argv, "/bin/sh", "-c", _CONTAINER_STOP, f"{_TEST_LOAD_TAG}-stop", str(pid)]
-            try:
-                result = run(argv, capture_output=True, text=True, timeout=_TEST_LOAD_STOP_TIMEOUT_S)
-                if result.returncode != 0:
-                    note = (f"the test load (pid {pid} in the container) was not confirmed stopped; "
-                            "its in-container timeout ends it")
-            except (subprocess.TimeoutExpired, OSError) as exc:
-                note = (f"stopping the test load (pid {pid} in the container) failed ({exc}); "
+    if pid is not None and pid > 1:
+        argv = [*container_argv, "/bin/sh", "-c", _CONTAINER_STOP, f"{_TEST_LOAD_TAG}-stop", str(pid)]
+        try:
+            result = run(argv, capture_output=True, text=True, timeout=_TEST_LOAD_STOP_TIMEOUT_S)
+            if result.returncode != 0:
+                note = (f"the test load (pid {pid} in the container) was not confirmed stopped; "
                         "its in-container timeout ends it")
-        elif proc.poll() is None:
-            note = "the test load printed no pid; its in-container timeout ends it"
-            proc.kill()
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            note = (f"stopping the test load (pid {pid} in the container) failed ({exc}); "
+                    "its in-container timeout ends it")
     elif proc.poll() is None:
-        proc.terminate()
+        note = "the test load printed no pid; its in-container timeout ends it"
+        proc.kill()
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
@@ -989,8 +1029,8 @@ def probe_l2_test_load(
     GPU`` and stopped as soon as that line (or a load failure) appears, or at
     *timeout_s*. Container: ``<runtime> exec <container> /bin/sh -c …
     /app/llama-server …`` — a NEW process beside the running server, stopped
-    by its own process group; native: the placed binary, stopped by its own
-    process. OK when N > 0, NOT_OFFLOADING when N is 0; UNKNOWN (writes
+    by its own process group; native: the placed binary, stopped with its
+    own process group. OK when N > 0, NOT_OFFLOADING when N is 0; UNKNOWN (writes
     nothing) for no line, a failed load, a timeout or no model file. A CPU
     row spawns nothing."""
     kind = _gpu_kind(gpu)
@@ -1251,14 +1291,18 @@ def session(
 ) -> GPUVerdict:
     """The session-start check (plan §5): L1, plus L0 for a Linux container
     row; never L2. A CPU row spawns no probe. Each failed layer emits its
-    row; each OK layer resolves its own condition; UNKNOWN does neither and
-    leaves the cache as it was. The overall verdict (kind, detail, time) is
+    row; each OK layer resolves its own condition; SKIP and UNKNOWN resolve
+    nothing, and UNKNOWN also leaves the cache as it was. The overall verdict
+    (kind, detail, time) is
     written to *state_path* — the Services page's source."""
     resolved = resolve_gpu_row(row, runtime=runtime, run=run, which=which)
     verdicts = verify_gpu(resolved, include_l0=True, include_l2=False, runtime=runtime,
                           run=run, which=which, platform_name=platform_name)
     for verdict in verdicts:
-        if verdict.kind in (GPU_OK, GPU_SKIP) and resolve is not None and verdict.condition_id:
+        # Only a positive reading clears a row: a CPU row's SKIP (PN-3 placed
+        # the CPU build after the GPU build listed no device) and UNKNOWN are
+        # no evidence the GPU works (Kimi review 2026-12-16 #4).
+        if verdict.kind == GPU_OK and resolve is not None and verdict.condition_id:
             resolve(verdict.condition_id)
         if emit is not None:
             entry = verdict_deferral_entry(verdict, resolved, runtime=runtime)

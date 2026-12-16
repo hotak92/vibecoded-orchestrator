@@ -21,6 +21,12 @@ the rules are strict and decided BEFORE anything is written:
   always refused — ``zipfile`` would silently write it as a text file;
 * a member whose path runs THROUGH a symlink extracted earlier is refused, so
   a link to an inside directory cannot be used as a stepping stone;
+* two members that name ONE path on a case-insensitive file system (Windows,
+  default macOS: ``A.dll`` / ``a.dll``, a file ``lib`` beside a directory
+  ``LIB/``, a link ``Lib`` beside ``lib/x``, or the same name twice) are
+  refused — compared by a portable key (NFC, case-folded) for the member, its
+  ancestors and its links, and, for a second archive into the same staging
+  dir, against what is already there;
 * the total uncompressed size and the member count are capped (an archive
   bomb is refused before a byte is written).
 
@@ -39,6 +45,7 @@ import posixpath
 import shutil
 import stat
 import tarfile
+import unicodedata
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -149,25 +156,65 @@ def _tar_members(tf: tarfile.TarFile) -> list[_Member]:
     return out
 
 
-def _check_set(members: list[_Member], max_total_bytes: int, max_members: int) -> None:
+def _fold(name: str) -> str:
+    """The portable identity of a relative ``/`` path: one key for every
+    spelling a case-insensitive (and, on macOS, normalisation-insensitive)
+    file system treats as the same path."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _existing_keys(staging: Path) -> dict[str, bool]:
+    """``{folded relative path: is a real directory}`` for what is already in
+    ``staging`` (a link, even to a directory, is NOT a directory here)."""
+    out: dict[str, bool] = {}
+    for root, dirs, files in os.walk(staging):
+        rel = os.path.relpath(root, staging)
+        for name in (*dirs, *files):
+            path = os.path.join(root, name)
+            key = name if rel == "." else f"{rel.replace(os.sep, '/')}/{name}"
+            out[_fold(key)] = os.path.isdir(path) and not os.path.islink(path)
+    return out
+
+
+def _check_set(members: list[_Member], max_total_bytes: int, max_members: int,
+               existing: Optional[dict[str, bool]] = None) -> None:
     if len(members) > max_members:
         raise UnsafeArchive(f"archive holds {len(members)} members (limit {max_members})")
     total = sum(m.size for m in members)
     if total > max_total_bytes:
         raise UnsafeArchive(f"archive expands to {total} bytes (limit {max_total_bytes})")
+    existing = existing or {}
     regular_before: set[str] = set()
-    links: set[str] = set()
+    links: set[str] = set()           # folded keys of symlink members
+    seen: dict[str, bool] = {}        # folded key -> is a directory (explicit or implied)
     for m in members:
-        # a member whose path runs through a symlink member is refused
-        parts = m.name.split("/")
+        key = _fold(m.name)
+        parts = key.split("/")
         for i in range(1, len(parts)):
-            if "/".join(parts[:i]) in links:
+            ancestor = "/".join(parts[:i])
+            # a member whose path runs through a symlink member is refused
+            if ancestor in links:
                 raise UnsafeArchive(f"member {m.name!r} runs through a symlink member")
+            if seen.get(ancestor, True) is False or existing.get(ancestor, True) is False:
+                raise UnsafeArchive(f"member {m.name!r} would be written under a file or link of "
+                                    "the same name (case-insensitively)")
+        is_dir = m.kind == "dir"
+        prior, there = seen.get(key), existing.get(key)
+        if is_dir:
+            if prior is False or there is False:
+                raise UnsafeArchive(f"directory member {m.name!r} names the same path as a file or "
+                                    "link (case-insensitively)")
+        elif prior is not None or there is not None:
+            raise UnsafeArchive(f"member {m.name!r} names a path already taken (case-insensitively, "
+                                "or the same name twice)")
+        for i in range(1, len(parts)):
+            seen.setdefault("/".join(parts[:i]), True)
+        seen[key] = is_dir
         if m.kind == "hardlink" and m.link not in regular_before:
             raise UnsafeArchive(
                 f"tar hardlink {m.name!r} -> {m.link!r} names no earlier regular-file member")
         if m.kind == "symlink":
-            links.add(m.name)
+            links.add(key)
         if m.kind == "file":
             regular_before.add(m.name)
 
@@ -235,7 +282,8 @@ def safe_extract(
     a refusal raises :class:`UnsafeArchive` with nothing written.
     ``require_empty=False`` lets a SECOND archive of the same staging dir land
     beside the first (the CUDA build and its runtime DLLs share one
-    directory); a member that would replace an existing path is refused.
+    directory); a member that would replace an existing path — compared
+    case-insensitively, before anything is written — is refused.
     """
     staging = Path(staging)
     if staging.is_symlink() or not staging.is_dir():
@@ -243,6 +291,7 @@ def safe_extract(
     if require_empty and any(staging.iterdir()):
         raise UnsafeArchive(f"staging dir {staging} is not empty")
     real_staging = os.path.realpath(staging)
+    existing = None if require_empty else _existing_keys(staging)
     archive = Path(archive)
     name = archive.name.lower()
     written: list[Path] = []
@@ -253,7 +302,7 @@ def safe_extract(
             raise UnsafeArchive(f"{archive.name} is not a readable zip ({exc})") from None
         with zf:
             members = _zip_members(zf)
-            _check_set(members, max_total_bytes, max_members)
+            _check_set(members, max_total_bytes, max_members, existing)
             for m in _iter_writes(members):
                 dest = _dest(staging, real_staging, m.name)
                 if m.kind == "dir":
@@ -271,7 +320,7 @@ def safe_extract(
             raise UnsafeArchive(f"{archive.name} is not a readable tar ({exc})") from None
         with tf:
             members = _tar_members(tf)
-            _check_set(members, max_total_bytes, max_members)
+            _check_set(members, max_total_bytes, max_members, existing)
             for m in _iter_writes(members):
                 dest = _dest(staging, real_staging, m.name)
                 if m.kind == "dir":

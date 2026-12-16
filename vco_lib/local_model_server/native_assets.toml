@@ -23,26 +23,10 @@
 release = "b13043"
 url_prefix = "https://github.com/ggml-org/llama.cpp/releases/download/b13043/"
 
-# Device-name prefixes `llama-server --list-devices` prints for a backend's
-# devices (`NAME: DESC (N MiB, M MiB free)`; CPU-type devices are not printed).
-# Only `CUDA` is verified on hardware (P0 spike, `CUDA0`). `ROCm` is the name
-# the HIP build of ggml-cuda registers (`HIP` is kept for the plan's spelling);
-# `MTL` is ggml-metal's device name (`Metal` kept likewise). UNVERIFIED on
-# Windows AMD and on macOS until PN-7's owner-machine runs.
-[backends.cuda]
-device_prefixes = ["CUDA"]
-
-[backends.hip]
-device_prefixes = ["ROCm", "HIP"]
-
-[backends.vulkan]
-device_prefixes = ["Vulkan"]
-
-[backends.metal]
-device_prefixes = ["MTL", "Metal"]
-
-[backends.cpu]
-device_prefixes = []
+# The device-name prefixes `llama-server --list-devices` prints per backend are
+# NOT here: they live once, in `vco_lib.gpu_verify.GPU_DEVICE_PREFIXES`, the
+# table the staging check before promotion, the session check and the doctor
+# all decide with (`gpu_verify.l1_verdict`).
 
 [[assets]]
 name = "llama-b13043-bin-win-cuda-12.4-x64.zip"

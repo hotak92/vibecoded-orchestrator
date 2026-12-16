@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +33,11 @@ TEST_LOAD_NO_DEVICE = (FIXTURES / "test_load_no_device.txt").read_text(encoding=
 LLVMPIPE = "  Vulkan0: llvmpipe (LLVM 15.0.6, 256 bits) (1024 MiB, 512 MiB free)"
 
 
+def _names(output):
+    devices = gv.parse_device_list(output)
+    return None if devices is None else [d.name for d in devices]
+
+
 def _cp(argv, rc=0, out="", err=""):
     return subprocess.CompletedProcess(argv, rc, out, err)
 
@@ -40,7 +46,7 @@ def _cp(argv, rc=0, out="", err=""):
 
 
 def test_real_cuda_list_is_a_cuda_device():
-    assert gv.parse_list_devices(CUDA_DEVICES) == ["CUDA0"]
+    assert _names(CUDA_DEVICES) == ["CUDA0"]
     verdict = gv.parse_l1(CUDA_DEVICES, "cuda")
     assert verdict.kind == gv.GPU_OK
     assert verdict.evidence == "CUDA0"
@@ -48,7 +54,7 @@ def test_real_cuda_list_is_a_cuda_device():
 
 
 def test_real_none_list_emits_gpu_unavailable():
-    assert gv.parse_list_devices(NO_DEVICES) == []
+    assert _names(NO_DEVICES) == []
     verdict = gv.parse_l1(NO_DEVICES, "cuda")
     assert verdict.kind == gv.GPU_MISSING
     entry = gv.l1_deferral_entry(verdict, gpu="cuda", runtime="podman",
@@ -60,7 +66,7 @@ def test_real_none_list_emits_gpu_unavailable():
 
 def test_wrong_prefix_only_never_satisfies_a_cuda_row():
     output = f"Available devices:\n{LLVMPIPE}\n"
-    assert gv.parse_list_devices(output) == ["Vulkan0"]
+    assert _names(output) == ["Vulkan0"]
     assert gv.parse_l1(output, "cuda").kind == gv.GPU_MISSING
 
 
@@ -681,3 +687,124 @@ def test_new_deferral_ids_are_registered_action_required():
     for cid in ("local_models_gpu_not_offloading", "local_models_native_unsupervised"):
         assert dr.matches_registered_pattern(cid)
         assert dr.disposition_for(cid) == "action_required"
+
+
+# ── PN-3/PN-4 fix round (Kimi review 2026-12-16) ────────────────────────────
+
+#: Software Vulkan implementations: Mesa's llvmpipe (the shape PN-4's fixture
+#: above already used), Mesa lavapipe's own device name, and Google's
+#: SwiftShader. Each is a CPU rasterizer that registers as a Vulkan device.
+SOFTWARE_VULKAN = (
+    LLVMPIPE,
+    "  Vulkan0: llvmpipe (LLVM 17.0.6, 256 bits) (32000 MiB, 31000 MiB free)",
+    "  Vulkan0: lavapipe (LLVM 15.0.6, 256 bits) (1024 MiB, 512 MiB free)",
+    "  Vulkan0: SwiftShader Device (Subzero) (1024 MiB, 1024 MiB free)",
+)
+
+
+@pytest.mark.parametrize("line", SOFTWARE_VULKAN)
+def test_a_software_vulkan_device_never_satisfies_a_vulkan_row(line):
+    output = "Available devices:\n" + line + "\n"
+    verdict = gv.parse_l1(output, "vulkan")
+    assert verdict.kind == gv.GPU_MISSING
+    assert "software" in verdict.detail
+    assert gv.l1_deferral_entry(verdict, gpu="vulkan") is not None
+
+
+def test_a_hardware_vulkan_device_beside_llvmpipe_still_passes():
+    output = ("Available devices:\n" + LLVMPIPE + "\n"
+              "  Vulkan1: AMD Radeon RX 7900 XTX (RADV NAVI31) (24560 MiB, 24000 MiB free)\n")
+    verdict = gv.parse_l1(output, "vulkan")
+    assert verdict.kind == gv.GPU_OK and verdict.evidence == "Vulkan1"
+
+
+def test_the_parser_keeps_each_devices_description():
+    devices = gv.parse_device_list("Available devices:\n" + LLVMPIPE + "\n")
+    assert devices == [gv.ListedDevice("Vulkan0", "llvmpipe (LLVM 15.0.6, 256 bits)")]
+    assert devices is not None and gv.is_software_device(devices[0])
+
+
+def test_a_device_list_from_a_failed_run_is_unknown():
+    verdict = gv.parse_l1(CUDA_DEVICES, "cuda", returncode=1)
+    assert verdict.kind == gv.GPU_UNKNOWN and "exit 1" in verdict.detail
+    assert gv.l1_deferral_entry(verdict, gpu="cuda") is None
+
+
+def test_session_cpu_skip_resolves_no_gpu_condition(tmp_path):
+    # PN-3 records gpu=cpu after a GPU build listed no device and the CPU
+    # build was placed; that CPU row's SKIP is no evidence the GPU works.
+    resolved, emitted = [], []
+    verdict = gv.session({"backend": "native", "gpu": "cpu", "exe": "/rt/llama-server"},
+                         state_path=tmp_path / "c.json", platform_name="Windows",
+                         run=lambda argv, **_kw: pytest.fail(f"spawned {argv}"),
+                         emit=emitted.append, resolve=resolved.append)
+    assert verdict.kind == gv.GPU_SKIP
+    assert resolved == [] and emitted == []
+
+
+def test_doctor_cpu_row_skip_resolves_nothing(tmp_path):
+    from vco_lib import doctor
+
+    findings = _doctor_findings(tmp_path, {"gpu": "cpu", "backend": "native", "exe": "/rt/llama-server"})
+    assert [f.status for f in findings] == ["ok", "ok"]  # SKIP is not a problem to report…
+    report = _report(tmp_path, findings)
+    assert doctor.healthy_condition_ids(report) == []  # …and not evidence the GPU works
+    assert doctor.deferral_entries_for(report) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_native_test_load_stop_ends_the_whole_process_group(tmp_path, monkeypatch):
+    """A REAL child that started a descendant: stopping the test load must
+    end both (the default spawn puts them in their own process group)."""
+    monkeypatch.setattr(gv, "_TEST_LOAD_MIN_S", 0)
+    pid_file = tmp_path / "descendant.pid"
+    exe = tmp_path / "llama-server"
+    exe.write_text(f"#!/bin/sh\nsleep 300 &\necho $! > '{pid_file}'\necho loading\nwait\n",
+                   encoding="utf-8")
+    exe.chmod(0o755)
+    verdict = gv.probe_l2_test_load("cuda", backend="native", exe=str(exe),
+                                    models_dir=_models_dir(tmp_path), timeout_s=1.0)
+    assert verdict.kind == gv.GPU_UNKNOWN
+    descendant = int(pid_file.read_text(encoding="utf-8").strip())
+    assert _gone(descendant), f"descendant {descendant} of the test load survived"
+
+
+def _gone(pid: int, wait_s: float = 5.0) -> bool:
+    import os
+    import time
+
+    end = time.monotonic() + wait_s
+    while time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        try:  # a zombie awaiting its (re)parent's reap is already gone
+            if Path(f"/proc/{pid}/stat").read_text().split(") ", 1)[1].startswith("Z"):
+                return True
+        except (OSError, IndexError):
+            pass
+        time.sleep(0.05)
+    try:
+        os.kill(pid, 9)  # never leave the test's own sleeper behind
+    except ProcessLookupError:
+        pass
+    return False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_a_child_in_our_own_group_is_never_group_signalled():
+    """`stop_process_group` signals a group only when it provably is the
+    child's OWN (started with a new session): a child sharing our group is
+    stopped alone, so the caller's own group is never signalled."""
+    from vco_lib import hook_supervisor as hs
+
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert hs._owned_group(proc) is None
+        assert hs.stop_process_group(proc, grace_s=5) == ""
+        assert proc.returncode is not None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()

@@ -366,9 +366,23 @@ _V02111_OWNED_ADDITIONS = frozenset({
     "local_models_migration_incomplete",
     "local_models_switch_owed",
     # PN-3: the native runtime step [2c] (vco_lib.local_model_server.native)
-    # runs inside install.py and re-detects both on every update.
+    # runs inside install.py and re-detects it on every update.
     "local_models_runtime_missing",
+    # local_models_gpu_unavailable is NOT here (Kimi review 2026-12-16 #7):
+    # the session-start check (vco_lib.gpu_verify --session) emits it too, on
+    # every OS, while step [2c] is a no-op on Linux — install ownership would
+    # drop a session-emitted L1 row without re-running L1. It is a
+    # paired-resolution row, pinned in _V02111_PAIRED below.
+})
+
+# v0.2.111 PN-3 + PN-4: rows with an emitter OUTSIDE an install.py run (the
+# session-start GPU check, the doctor, the hub's native supervisor) are
+# cleared only by positive evidence at a named site — pinned the other way
+# round so a later edit cannot hand them to install.py ownership.
+_V02111_PAIRED = frozenset({
     "local_models_gpu_unavailable",
+    "local_models_gpu_not_offloading",
+    "local_models_native_unsupervised",
 })
 
 
@@ -868,6 +882,12 @@ class TestOwnershipMigrationPin(unittest.TestCase):
             "one-shot records, catastrophic for anything whose emitter runs "
             "INSIDE an install.py run. Justify the change and update this pin.",
         )
+
+    def test_v02111_gpu_rows_are_paired_resolution(self):
+        from vco_lib import deferral_registry as dr
+
+        for cid in sorted(_V02111_PAIRED):
+            self.assertEqual(dr.clear_probe_for(cid), "paired-resolution", cid)
 
     def test_launcher_and_hub_rows_are_kept_true_by_their_emitters(self):
         from vco_lib import deferral_registry as dr  # noqa: PLC0415

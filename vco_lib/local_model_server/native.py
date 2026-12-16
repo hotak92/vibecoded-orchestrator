@@ -29,9 +29,12 @@ One pass, :func:`provision`:
    ``<runtime root>/.staging/<sha256>/``;
 6. macOS only (D6): clear ``com.apple.quarantine`` on the files just
    extracted from the verified archive, then warn if ``codesign -dv`` fails;
-7. **check** ``llama-server --list-devices`` FROM STAGING: a GPU backend is
-   promoted only when a device with its expected prefix shows (a build that
-   lists ``(none)`` is never placed: the ladder goes down a rung);
+7. **check** ``llama-server --list-devices`` FROM STAGING through the ONE L1
+   decision (:func:`vco_lib.gpu_verify.l1_verdict` — the parser and prefix
+   table the session and doctor checks use): a GPU backend is promoted only
+   when the run exits 0 and lists a HARDWARE device of its kind (``(none)``,
+   other-kind devices, a software renderer such as llvmpipe, or a failed run
+   are never placed: the ladder goes down a rung);
 8. **promote** by rename to ``<runtime root>/<backend>/`` and record
    ``backend, release, asset, sha256, gpu, exe`` in the local-models profile
    record (:func:`vco_lib.embedding_pull_plan.record_runtime`) and the launch
@@ -59,10 +62,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Mapping, Optional, Sequence
 
+from vco_lib import gpu_verify as gv
+
 __all__ = [
     "AMD_DRIVER_URL", "CID_GPU_UNAVAILABLE", "CID_RUNTIME_MISSING", "Asset", "Host", "NVIDIA_DRIVER_URL",
     "NVIDIA_MIN_DRIVER", "PIN_TABLE", "Pins", "ProvisionResult", "RUNTIME_DIRNAME",
-    "install_step", "ladder", "load_pins", "parse_list_devices", "provision", "runtime_root",
+    "install_step", "ladder", "load_pins", "provision", "runtime_root",
 ]
 
 PIN_TABLE = Path(__file__).resolve().parent / "native_assets.toml"
@@ -114,7 +119,6 @@ class Pins:
     release: str
     url_prefix: str
     assets: tuple[Asset, ...]
-    device_prefixes: Mapping[str, tuple[str, ...]]
 
     def for_backend(self, os_name: str, arch: str, backend: str) -> tuple[Asset, ...]:
         """The assets of one backend, the server archive first."""
@@ -136,11 +140,9 @@ def load_pins(path: Path = PIN_TABLE) -> Pins:
         raise PinTableError(f"release {release!r} is not a llama.cpp build tag")
     if prefix != f"https://github.com/ggml-org/llama.cpp/releases/download/{release}/":
         raise PinTableError(f"url_prefix {prefix!r} is not the release's download URL")
-    prefixes: dict[str, tuple[str, ...]] = {}
-    for backend, spec in (raw.get("backends") or {}).items():
-        if backend not in BACKENDS:
-            raise PinTableError(f"unknown backend {backend!r}")
-        prefixes[backend] = tuple(str(p) for p in (spec or {}).get("device_prefixes") or ())
+    if "backends" in raw:
+        raise PinTableError("the pin table declares no backends table: device prefixes live in "
+                            "vco_lib.gpu_verify.GPU_DEVICE_PREFIXES")
     assets = []
     for row in raw.get("assets") or []:
         a = Asset(name=str(row["name"]), size=int(row["size"]), sha256=str(row["sha256"]),
@@ -152,15 +154,12 @@ def load_pins(path: Path = PIN_TABLE) -> Pins:
             raise PinTableError(f"asset {a.name}: sha256/size invalid")
         if a.url != prefix + a.name:
             raise PinTableError(f"asset {a.name}: URL is not under the release download URL")
-        if a.backend not in prefixes or a.role not in ("server", "runtime"):
+        if a.backend not in BACKENDS or a.role not in ("server", "runtime"):
             raise PinTableError(f"asset {a.name}: backend/role invalid")
         if a.os not in ("windows", "macos") or a.arch not in ("x64", "arm64"):
             raise PinTableError(f"asset {a.name}: os/arch invalid")
         assets.append(a)
-    for gpu in GPU_BACKENDS:
-        if gpu in prefixes and not prefixes[gpu]:
-            raise PinTableError(f"GPU backend {gpu!r} declares no device prefix")
-    return Pins(release=release, url_prefix=prefix, assets=tuple(assets), device_prefixes=prefixes)
+    return Pins(release=release, url_prefix=prefix, assets=tuple(assets))
 
 
 # --------------------------------------------------------------------------
@@ -266,35 +265,6 @@ def decline_text(host: Host) -> str:
 
 
 # --------------------------------------------------------------------------
-# --list-devices
-# --------------------------------------------------------------------------
-
-def parse_list_devices(text: str) -> Optional[list[str]]:
-    """Device names from ``llama-server --list-devices`` (``common/arg.cpp``:
-    ``Available devices:`` then ``  NAME: DESC (…)`` lines or ``  (none)``).
-    ``None`` when the block is absent (the binary did not run as expected)."""
-    lines = text.splitlines()
-    for i, line in enumerate(lines):
-        if line.strip() == "Available devices:":
-            names: list[str] = []
-            for nxt in lines[i + 1:]:
-                if not nxt.startswith((" ", "\t")) or not nxt.strip():
-                    break
-                entry = nxt.strip()
-                if entry == "(none)":
-                    continue
-                name = entry.split(":", 1)[0].strip()
-                if name:
-                    names.append(name)
-            return names
-    return None
-
-
-def _has_device(devices: Sequence[str], prefixes: Sequence[str]) -> bool:
-    return any(d.startswith(p) for d in devices for p in prefixes)
-
-
-# --------------------------------------------------------------------------
 # I/O defaults (injectable)
 # --------------------------------------------------------------------------
 
@@ -356,6 +326,10 @@ class ProvisionResult:
     deferrals: list[Any] = field(default_factory=list)
     abort: bool = False
     notes: list[str] = field(default_factory=list)
+    #: THIS run's staging ``--list-devices`` positively listed a hardware
+    #: device of the placed GPU backend — the only evidence on which install
+    #: step [2c] clears ``local_models_gpu_unavailable`` (paired-resolution).
+    gpu_verified: bool = False
 
 
 def _real_dir(path: Path, mode: int = 0o700) -> Path:
@@ -497,20 +471,23 @@ def _try_backend(backend: str, host: Host, pins: Pins, root: Path, *, fetch: Fet
                     f"({out.strip()[:200]}). If macOS refuses to run it, allow it in System Settings → "
                     "Privacy & Security → Open Anyway (https://support.apple.com/en-us/102445).")
         rc, out = run([str(exe), "--list-devices"], cwd=str(exe.parent), timeout=120)
-        devices = parse_list_devices(out)
+        # A device list from a run that exited non-zero proves nothing.
+        devices = gv.parse_device_list(out) if rc == 0 else None
         if devices is None:
             raise _Failed("run", f"{backend}: llama-server --list-devices did not answer (exit {rc}): "
                                  f"{out.strip()[:300]}")
         gpu = backend
-        if backend == "metal" and not _has_device(devices, pins.device_prefixes.get(backend, ())):
-            gpu = "cpu"  # the only macOS build: placed, it serves on the CPU (owed a deferral)
-        elif backend in GPU_BACKENDS and not _has_device(devices, pins.device_prefixes.get(backend, ())):
-            raise _Failed("no_device", f"the {backend} build lists no {backend} device from staging "
-                                       f"(devices: {', '.join(devices) or '(none)'})")
-        if backend == "cpu" and host.os == "macos" and _has_device(devices, pins.device_prefixes.get("metal", ())):
+        if backend in GPU_BACKENDS:
+            verdict = gv.l1_verdict(devices, backend)
+            if verdict.kind != gv.GPU_OK and backend == "metal":
+                gpu = "cpu"  # the only macOS build: placed, it serves on the CPU (owed a deferral)
+            elif verdict.kind != gv.GPU_OK:
+                raise _Failed("no_device", f"the {backend} build lists no usable {backend} device from "
+                                           f"staging ({verdict.detail})")
+        elif host.os == "macos" and gv.l1_verdict(devices, "metal").kind == gv.GPU_OK:
             gpu = "metal"  # Intel Mac whose x64 build sees a Metal device (plan §4)
         marker = {"release": pins.release, "backend": backend, "gpu": gpu, "assets": _expected(assets),
-                  "exe": exe.relative_to(stage).as_posix(), "devices": devices}
+                  "exe": exe.relative_to(stage).as_posix(), "devices": [d.name for d in devices]}
         (stage / MARKER_NAME).write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
         target = root / backend
         _promote(stage, target, staging)
@@ -654,6 +631,7 @@ def provision(
                                                  "on the CPU"))
         main = assets[0]
         result.gpu, result.backend, result.exe = gpu, backend, exe
+        result.gpu_verified = gpu in GPU_BACKENDS
         result.asset, result.sha256 = main.name, main.sha256
         log(f"  Local model server runtime placed: {backend} ({exe}).")
         break
@@ -758,6 +736,12 @@ def install_step(args: Any, sysinfo: Any, report: Any = None, *, record_root: Pa
     if report is not None:
         for entry in result.deferrals:
             report.add_entry(entry)
+        if result.gpu_verified and CID_GPU_UNAVAILABLE not in {e.condition_id for e in result.deferrals}:
+            # paired-resolution (deferral_conditions.toml): this run's staging
+            # check listed a hardware GPU device — positive L1 evidence. A
+            # re-run on an already-placed build ran no check and clears nothing;
+            # the session check (vco_lib.gpu_verify --session) clears it then.
+            report.mark_resolved(CID_GPU_UNAVAILABLE)
     if result.abort:
         raise SystemExit(1)
     return result

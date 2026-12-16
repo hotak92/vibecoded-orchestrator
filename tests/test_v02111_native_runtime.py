@@ -22,6 +22,7 @@ import zipfile
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -45,9 +46,10 @@ def _devices(*lines: str) -> str:
     return "Available devices:\n" + "".join(f"  {ln}\n" for ln in lines)
 
 
-def _script(output: str) -> bytes:
+def _script(output: str, rc: int = 0) -> bytes:
     return ("import sys\nif '--list-devices' in sys.argv:\n"
-            f"    sys.stdout.write({output!r})\n").encode()
+            f"    sys.stdout.write({output!r})\n"
+            f"    sys.exit({rc})\n").encode()
 
 
 def _zip(files: dict[str, bytes]) -> bytes:
@@ -287,6 +289,73 @@ def test_safe_extract_second_archive_lands_beside_but_never_replaces(tmp_path):
     assert (staging / "a.dll").read_bytes() == b"1"
 
 
+#: Names that are one path on a case-insensitive file system (Windows,
+#: default macOS): every pair must be refused BEFORE the first write.
+COLLIDING_ZIPS = {
+    "file-file": [(zipfile.ZipInfo("A.dll"), b"1"), (zipfile.ZipInfo("a.dll"), b"2")],
+    "exact-duplicate": [(zipfile.ZipInfo("a.dll"), b"1"), (zipfile.ZipInfo("a.dll"), b"2")],
+    "dir-file": [(zipfile.ZipInfo("Lib/x.dll"), b"1"), (zipfile.ZipInfo("lib"), b"2")],
+    "file-dir": [(zipfile.ZipInfo("lib"), b"1"), (zipfile.ZipInfo("LIB/x.dll"), b"2")],
+    "explicit-dir-file": [(zipfile.ZipInfo("Bin/"), b""), (zipfile.ZipInfo("bin"), b"2")],
+}
+
+COLLIDING_TARS = {
+    "link-path": [(_tinfo("real/x"), b"1"), (_tinfo("Lib", tarfile.SYMTYPE, "real"), b""),
+                  (_tinfo("lib/y"), b"evil")],
+    "link-file": [(_tinfo("libggml.0.dylib"), b"1"),
+                  (_tinfo("LIBGGML.0.DYLIB", tarfile.SYMTYPE, "libggml.0.dylib"), b"")],
+    "hardlink-file": [(_tinfo("a"), b"1"), (_tinfo("A", tarfile.LNKTYPE, "a"), b"")],
+}
+
+
+@pytest.mark.parametrize("case", sorted(COLLIDING_ZIPS))
+def test_safe_extract_refuses_a_case_colliding_zip_and_writes_nothing(tmp_path, case):
+    box, staging = _box(tmp_path)
+    archive = tmp_path / "a.zip"
+    archive.write_bytes(_raw_zip(COLLIDING_ZIPS[case]))
+    with pytest.raises(UnsafeArchive):
+        safe_extract(archive, staging)
+    assert sorted(p.name for p in box.rglob("*")) == ["staging"]
+
+
+@pytest.mark.parametrize("case", sorted(COLLIDING_TARS))
+def test_safe_extract_refuses_a_case_colliding_tar_and_writes_nothing(tmp_path, case):
+    box, staging = _box(tmp_path)
+    archive = tmp_path / "a.tar.gz"
+    archive.write_bytes(_raw_tar(COLLIDING_TARS[case]))
+    with pytest.raises(UnsafeArchive):
+        safe_extract(archive, staging)
+    assert sorted(p.name for p in box.rglob("*")) == ["staging"]
+
+
+@pytest.mark.parametrize("existing,incoming", [
+    ({"a.dll": b"1"}, {"b.dll": b"new", "A.DLL": b"evil"}),       # file/file
+    ({"lib/x.dll": b"1"}, {"b.dll": b"new", "LIB": b"evil"}),     # dir/file
+    ({"lib": b"1"}, {"b.dll": b"new", "Lib/x.dll": b"evil"}),     # file/dir
+])
+def test_safe_extract_second_archive_refuses_a_case_collision_with_what_is_there(tmp_path, existing, incoming):
+    _, staging = _box(tmp_path)
+    first, second = tmp_path / "1.zip", tmp_path / "2.zip"
+    first.write_bytes(_zip(existing))
+    second.write_bytes(_zip(incoming))
+    safe_extract(first, staging)
+    before = sorted(p.relative_to(staging).as_posix() for p in staging.rglob("*"))
+    with pytest.raises(UnsafeArchive):
+        safe_extract(second, staging, require_empty=False)
+    assert sorted(p.relative_to(staging).as_posix() for p in staging.rglob("*")) == before
+
+
+def test_safe_extract_still_accepts_case_distinct_and_shared_dirs(tmp_path):
+    _, staging = _box(tmp_path)
+    archive = tmp_path / "ok.zip"
+    archive.write_bytes(_zip({"bin/a.dll": b"1", "bin/b.dll": b"2", "lib/a.dll": b"3"}))
+    safe_extract(archive, staging)
+    more = tmp_path / "more.zip"
+    more.write_bytes(_zip({"bin/c.dll": b"4"}))
+    safe_extract(more, staging, require_empty=False)  # a shared directory is not a collision
+    assert (staging / "bin" / "c.dll").read_bytes() == b"4"
+
+
 # --------------------------------------------------------------------------
 # the pin table
 # --------------------------------------------------------------------------
@@ -314,8 +383,19 @@ def test_pin_table_is_complete_and_matches_the_image_build():
         assert a.url == prefix + a.name
         assert pins.release in a.name or a.name.startswith("cudart-"), a.name
     assert [a.name for a in pins.for_backend("windows", "x64", "cuda")] == [CUDA, CUDART]
+
+
+def test_one_device_prefix_table_and_one_parser():
+    """Kimi review 2026-12-16 merge checklist: the `--list-devices` parser and
+    the prefix table live once, in vco_lib.gpu_verify; the pin table carries
+    no second copy and native.py no parser of its own."""
+    from vco_lib import gpu_verify as gv
+
+    assert "device_prefixes" not in native.PIN_TABLE.read_text(encoding="utf-8")
+    assert not hasattr(native.load_pins(), "device_prefixes")
+    assert not hasattr(native, "parse_list_devices") and not hasattr(native, "_has_device")
     for gpu in native.GPU_BACKENDS:
-        assert pins.device_prefixes[gpu], gpu
+        assert gv.GPU_DEVICE_PREFIXES[gpu], gpu
 
 
 def test_pin_table_validation_refuses_a_foreign_url(tmp_path):
@@ -556,9 +636,13 @@ class _Tty:
 class _Report:
     def __init__(self):
         self.entries: list = []
+        self.resolved: list = []
 
     def add_entry(self, entry) -> None:
         self.entries.append(entry)
+
+    def mark_resolved(self, cid) -> None:
+        self.resolved.append(cid)
 
 
 @pytest.mark.parametrize("flags,tty,answer,downloads", [
@@ -710,3 +794,111 @@ def test_uninstall_removes_a_runtime_link_not_its_target(tmp_path):
     plan = uninstall_artifacts.build_plan(os_name="Linux", home=tmp_path, vct_root=vct, env={})
     uninstall_artifacts.execute(plan, hub_running=lambda: False, runner=lambda *a, **k: 0)
     assert (target / "keep").read_text() == "mine" and not (vct / native.RUNTIME_DIRNAME).exists()
+
+
+# --------------------------------------------------------------------------
+# PN-3/PN-4 fix round (Kimi review 2026-12-16)
+# --------------------------------------------------------------------------
+
+LLVMPIPE_OUT = _devices("Vulkan0: llvmpipe (LLVM 15.0.6, 256 bits) (1024 MiB, 512 MiB free)")
+
+
+def test_a_software_vulkan_device_is_never_promoted(tmp_path):
+    w = World(tmp_path, _windows_archives(rocm_out=NONE, vulkan_out=LLVMPIPE_OUT))
+    res = w.provision(AMD)
+    assert not (w.root / "vulkan").exists()
+    assert res.backend == "cpu" and res.gpu == "cpu"
+    assert _cids(res) == [native.CID_GPU_UNAVAILABLE]
+    assert "llvmpipe" in res.deferrals[0].detected
+
+
+def test_a_device_list_from_a_failing_run_is_never_promoted(tmp_path):
+    cuda_ok_but_exit_1 = {**_windows_archives(), CUDA: _zip({
+        "llama-server.exe": _script(_devices("CUDA0: NVIDIA GeForce RTX 4080 (16375 MiB, 15000 MiB free)"), rc=1),
+        "ggml-cuda.dll": b"cuda"})}
+    w = World(tmp_path, cuda_ok_but_exit_1)
+    res = w.provision(NVIDIA)
+    assert not (w.root / "cuda").exists()
+    assert res.backend == "cpu" and res.gpu == "cpu"
+    assert _cids(res) == [native.CID_RUNTIME_MISSING]
+    assert "exit 1" in res.deferrals[0].detected
+
+
+def _windows_step(w: World, report: Any, monkeypatch, vendor: str = "nvidia"):
+    monkeypatch.setattr(sys, "stdin", _Tty(True))
+    monkeypatch.setattr("builtins.input", lambda _text: "y")
+
+    def run(argv, *, cwd=None, timeout=120):
+        if argv[0] == "nvidia-smi":
+            return 0, "552.22\n"
+        return w.run(argv, cwd=cwd, timeout=timeout)
+
+    return native.install_step(SimpleNamespace(yes=False, quiet=False),
+                               SimpleNamespace(os_name="Windows", gpu_vendor=vendor, gpu_name="GPU"),
+                               report, record_root=w.orc, machine="AMD64", run=run, vct_root=w.vct,
+                               models_dir=w.models, fetch=w.fetch, log=w.logs.append, pins=w.pins)
+
+
+def test_install_step_resolves_gpu_unavailable_only_on_a_verified_gpu_build(tmp_path, monkeypatch):
+    """`local_models_gpu_unavailable` is paired-resolution (install step [2c]
+    AND the session check emit it): install clears it only when THIS run's
+    staging `--list-devices` positively listed a GPU device."""
+    w = World(tmp_path / "ok", _windows_archives())
+    report = _Report()
+    assert _windows_step(w, report, monkeypatch).gpu == "cuda"
+    assert report.resolved == [native.CID_GPU_UNAVAILABLE]
+
+    report = _Report()  # a re-run on the already-placed build ran no L1: no evidence, no clear
+    _windows_step(w, report, monkeypatch)
+    assert report.resolved == []
+
+    w2 = World(tmp_path / "none", _windows_archives(cuda_out=NONE))
+    report = _Report()
+    assert _windows_step(w2, report, monkeypatch).gpu == "cpu"
+    assert report.resolved == []
+    assert [e.condition_id for e in report.entries] == [native.CID_GPU_UNAVAILABLE]
+
+    w3 = World(tmp_path / "nogpu", _windows_archives())
+    report = _Report()
+    assert _windows_step(w3, report, monkeypatch, vendor="").gpu == "cpu"
+    assert report.resolved == []
+
+
+def test_session_l1_row_survives_a_linux_update_and_a_verified_gpu_install_clears_it(tmp_path, monkeypatch):
+    """Real order (Kimi review 2026-12-16 #7): the session check writes
+    `local_models_gpu_unavailable` to the ledger; an `install.py --update` on
+    Linux (step [2c] a no-op) must NOT drop it at finalize; a later install
+    whose staging check lists a hardware GPU device clears it."""
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    import install
+    from vco_lib import deferral_emit, install_deferral_flow as idf
+    from vco_lib import gpu_verify as gv
+    from vco_lib.deferral_report import DeferralReport
+
+    root = tmp_path / "root"
+    (root / ".claude" / "context").mkdir(parents=True)
+    verdict = gv.parse_l1(NONE, "cuda")
+    entry = gv.l1_deferral_entry(verdict, gpu="cuda")
+    assert entry is not None
+    deferral_emit.emit(root, entry)
+
+    def ids() -> list[str]:
+        return [e.condition_id for e in DeferralReport.read(root).entries]
+
+    def run_install(sysinfo, w=None) -> None:
+        flow = idf.InstallDeferralFlow(root, owned_ids=install._INSTALL_OWNED_CONDITION_IDS,
+                                       owned_prefixes=install._INSTALL_OWNED_CONDITION_PREFIXES)
+        flow.seed()
+        if w is None:
+            native.install_step(SimpleNamespace(yes=False, quiet=False), sysinfo, flow.report,
+                                record_root=tmp_path / "orc")
+        else:
+            _windows_step(w, flow.report, monkeypatch)
+        flow.finalize()
+
+    assert ids() == [native.CID_GPU_UNAVAILABLE]
+    run_install(SimpleNamespace(os_name="Linux"))
+    assert ids() == [native.CID_GPU_UNAVAILABLE]
+    run_install(None, World(tmp_path / "w", _windows_archives()))
+    assert ids() == []

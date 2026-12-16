@@ -590,10 +590,10 @@ notes = "v0.2.111 (PN-3): on Windows or macOS the native local model server runt
 
 [conditions.local_models_gpu_unavailable]
 class = "action_required"
-owner = "install.py"
-clear_probe = "owned-drop-when-absent"
+owner = "install.py (step [2c], vco_lib.local_model_server.native) + vco_lib.gpu_verify --session (session-start L1)"
+clear_probe = "paired-resolution"
 emit_surfaces = ["ledger", "gui_badge"]
-notes = "v0.2.111 (PN-3, plan §5 L1): the local model server's GPU build cannot use the GPU — the NVIDIA driver is missing or too old for the CUDA 12.4 build, or `llama-server --list-devices` run from staging listed no device of the expected kind (`(none)`), so that build was not placed (Windows falls to the next rung: ROCm → Vulkan → CPU, CUDA → CPU; a Metal build without a Metal device is placed and serves on the CPU). VCO never installs graphics drivers; the row names the vendor's driver page and `python install.py --update`. Emitted by `vco_lib.local_model_server.native` from install.py step [2c]; every update re-detects it."
+notes = "v0.2.111 (PN-3 + PN-4, plan §5 L1): the local model server's GPU build cannot use the GPU. TWO emitters: install.py step [2c] (`vco_lib.local_model_server.native`, Windows/macOS) when the NVIDIA driver is missing or older than 528.33, or when `llama-server --list-devices` run from staging lists no hardware device of the expected kind — `(none)`, other-kind devices, or only a software renderer such as llvmpipe — so that build was not placed (Windows falls to the next rung: ROCm → Vulkan → CPU, CUDA → CPU; a Metal build without a Metal device is placed and serves on the CPU); and the session-start check `python -m vco_lib.gpu_verify --session` (every OS, container or native row) when its L1 `--list-devices` finds no such device. The doctor REPORTS L1 but never emits or clears this row. Paired resolution, positive evidence only: install step [2c] clears it when that run's staging check listed a hardware GPU device of the placed build (`native.install_step`, `ProvisionResult.gpu_verified`); the session check clears it on an L1 OK. Neither clears it on a CPU row's SKIP or on UNKNOWN, so a declined or fallen-back GPU never runs silently on CPU: the row persists until the GPU path actually works. Not install-owned: on Linux step [2c] is a no-op, so an update must not drop the session's L1 row without re-running L1. VCO never installs graphics drivers; the row names the driver page or the check command and `python install.py --update`."
 
 [conditions.services_stop_incomplete]
 class = "action_required"

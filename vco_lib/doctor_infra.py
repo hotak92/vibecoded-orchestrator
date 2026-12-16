@@ -185,11 +185,19 @@ def probe_local_models_gpu(folder: Path, res, ctx: dict) -> list:
         entry = gv.verdict_deferral_entry(
             verdict, gpu_row, runtime=runtime, infra_dir=Path(folder) / "infrastructure",
         ) if problem else None
+        # A SKIP (a CPU row: no GPU expected) is no problem to report, and no
+        # evidence either: it maps to NO condition, so the doctor's
+        # resolve-on-OK (`doctor.healthy_condition_ids`) can never clear
+        # `local_models_gpu_not_offloading` without a test load's offload
+        # line (Kimi review 2026-12-16 #5).
+        cid = verdict.condition_id
+        if verdict.kind == gv.GPU_SKIP:
+            cid = ""
         findings.append(d.Finding(
             probe=f"local_models_gpu_{(verdict.layer or 'L1').lower()}",
             status=status,
             summary=verdict.detail,
-            condition_id=verdict.condition_id,
+            condition_id=cid,
             command=entry.command_to_apply if entry is not None else "",
             detail={"layer": verdict.layer, "kind": verdict.kind, "evidence": verdict.evidence,
                     "gpu": gpu_row.get("gpu"), "backend": gpu_row.get("backend"),
