@@ -410,7 +410,7 @@ Controls which named vector is used for KG searches. Recognized values in `claud
 ## Requirements
 
 ### `requirements.txt` — production dependencies
-Pinned floors: `mcp>=1.0`, `fastmcp>=0.1`, `weaviate-client>=4.9`, `aiohttp>=3.9`, `httpx>=0.27`, `requests>=2.31`, `pydantic>=2.0`, `pyyaml>=6.0`, `watchdog>=4.0`, `asyncpg>=0.29`, `ollama>=0.3`, `sentence-transformers>=3.0`, `transformers>=4.40.0,<5.0.0` (capped for CodeSage Conv1D compatibility), `torch>=2.0`, `fastapi>=0.111`, `uvicorn>=0.30`, `psutil>=5.9`. All licenses MIT, Apache 2.0, or BSD-3-Clause.
+Pinned floors: `mcp>=1.0`, `fastmcp>=0.1`, `weaviate-client>=4.9`, `aiohttp>=3.9`, `httpx>=0.27`, `requests>=2.31`, `pydantic>=2.0`, `pyyaml>=6.0`, `watchdog>=4.0`, `asyncpg>=0.29`, `sentence-transformers>=3.0`, `transformers>=4.40.0,<5.0.0` (capped for CodeSage Conv1D compatibility), `torch>=2.0`, `fastapi>=0.111`, `uvicorn>=0.30`, `psutil>=5.9`. All licenses MIT, Apache 2.0, or BSD-3-Clause.
 
 ---
 
