@@ -51,6 +51,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
+from vco_lib.local_model_server.native import RUNTIME_DIRNAME
 from vco_lib.uninstall_artifacts import _is_reparse
 
 __all__ = ["StatePlan", "build_plan", "plan_lines", "confirm_prompt", "execute", "unsafe_reason",
@@ -74,6 +75,7 @@ VCO_OWNED_NAMES = frozenset({
     "summary_backend_breaker.json", "summary-cli-isolation-cache.json", "codegraph-parsers.json",
     "license.key", "rl_archive", "bundled_manifests", "wait_guard",
     "diagrams.token", "rl_project_identity_cache.json", "orchestrator.json", "projects.json",
+    RUNTIME_DIRNAME,  # v0.2.111 PN-3: the native local model server runtime
 })
 #: Derived names VCO writes beside those entries, as EXACT shapes — never an
 #: open prefix, so a user's ``hub.db-notes.txt`` in a shared dir stays

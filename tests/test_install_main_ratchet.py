@@ -436,7 +436,12 @@ _MAIN_SPAN_MAX = 1426
 # `wc -l`): `_persist_storage_choice` became a shim over
 # `vco_lib.install_storage.persist_storage_choice` (the pre-venv storage step,
 # its CLI-refusal handling and the fallback's models-directory refusal).
-_TOTAL_LINES_MAX = 21555
+# v0.2.111 PN-3 — re-pinned DOWN 21555 -> 21552 (measured with `wc -l`): the
+# podman install question went through `vco_lib.install_prompts.consent` (the
+# one "TTY asks; --yes/--quiet/no TTY is not consent" rule), which paid for the
+# one-line step [2c] call (`vco_lib.local_model_server.native.install_step`)
+# and its import; main()'s span is unchanged (the step 2b comment moved inline).
+_TOTAL_LINES_MAX = 21552
 
 
 def _measure() -> tuple:
