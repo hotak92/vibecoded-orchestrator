@@ -62,8 +62,15 @@ const GPU_NAMES: Record<string, string> = {
 
 /**
  * The verdict as one line, or `null` when there is nothing to say: no verdict
- * yet (no session check has run), an unknown kind, or a check that could not
- * tell. `ok` and `skip` are facts; only `missing` is a warning.
+ * yet (no session check has run), a check that could not tell (`unknown` —
+ * which the session check caches in its own right, so it REPLACES an earlier
+ * verdict instead of leaving a stale one), or an unknown kind. `ok` and
+ * `skip` are facts; only `missing` is a warning.
+ *
+ * What the cache holds is L1 and only L1: does `llama-server --list-devices`
+ * list a hardware GPU of the install's kind. That a LOADED model put its
+ * layers on it is L2 (`vco doctor` only, cached nowhere), so no line here
+ * says "in use" or "offloaded".
  */
 export function gpuVerdictLine(v: LocalModelsGpuVerdict | null | undefined): GpuVerdictLine | null {
   if (!v || typeof v.kind !== 'string') return null;
@@ -71,11 +78,11 @@ export function gpuVerdictLine(v: LocalModelsGpuVerdict | null | undefined): Gpu
   const title = v.detail || '';
   switch (v.kind) {
     case 'ok':
-      return { tone: 'ok', text: `GPU in use${gpu}`, title };
+      return { tone: 'ok', text: `GPU visible to the local model server${gpu}`, title };
     case 'missing':
       return {
         tone: 'warn',
-        text: `GPU not in use${gpu} — running on the CPU`,
+        text: `No GPU visible to the local model server${gpu} — it runs on the CPU`,
         title: title ? `${title} Run vco doctor, or see docs/TROUBLESHOOTING.md.` : '',
       };
     case 'skip':

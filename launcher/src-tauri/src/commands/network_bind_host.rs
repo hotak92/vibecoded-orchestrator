@@ -11,6 +11,12 @@
 //! The default lives in code on both sides (absent row = `127.0.0.1`); only
 //! the two values below are ever written, and anything else a hand-edited
 //! row holds is shown as invalid and read as loopback by the Python reader.
+//!
+//! Everything here describes the STORED row. The launcher never reads the
+//! running services (they follow whatever the last update wrote), so no
+//! field says what is live. A read that FAILS is an `Err`, never "no row":
+//! the page shows an error state and keeps the switch disabled instead of
+//! rendering a broken database as OFF.
 
 use serde::Serialize;
 use tauri::{command, State};
@@ -20,7 +26,7 @@ use crate::db::Db;
 /// `app_state` key holding the preference.
 ///
 /// MUST MATCH `vco_lib/launcher_db_reader.py::APP_STATE_KEY_NETWORK_BIND_HOST`
-/// (pinned on the Python side by `tests/test_v02111_network_bind_host.py`).
+/// (pinned on the Python side by `tests/test_v02111_pn6_gui_parity.py`).
 pub const APP_STATE_NETWORK_BIND_HOST: &str = "network.bind_host";
 
 /// Loopback: the services answer this machine only (the shipped default).
@@ -38,10 +44,13 @@ pub const BIND_HOST_ALL: &str = "0.0.0.0";
 pub struct NetworkBindHostState {
     /// The stored value (`None` = no row: the default applies).
     pub stored: Option<String>,
-    /// Whether the services are published on every interface.
+    /// Whether the STORED preference asks for every interface. install.py
+    /// applies it at the next update; this is not a reading of the running
+    /// services.
     pub bind_all: bool,
     /// A stored value that is neither of the two (hand-edited row): the
-    /// default applies, the GUI shows the switch OFF and says so.
+    /// installer reads it as loopback at the next update, the GUI shows the
+    /// switch OFF and names the value.
     pub stored_invalid: bool,
 }
 
@@ -68,25 +77,28 @@ fn state_from(stored: Option<String>) -> NetworkBindHostState {
     }
 }
 
-/// Free-function core of [`get_network_bind_host`].
-pub fn network_bind_host_state(db: &Db) -> NetworkBindHostState {
-    state_from(
-        db.app_state_get(APP_STATE_NETWORK_BIND_HOST)
-            .unwrap_or(None),
-    )
+/// Free-function core of [`get_network_bind_host`]. `Err` only when the
+/// database cannot be read (`Db::app_state_get_strict`): a failed read must
+/// not be mistaken for an absent row.
+pub fn network_bind_host_state(db: &Db) -> Result<NetworkBindHostState, String> {
+    Ok(state_from(
+        db.app_state_get_strict(APP_STATE_NETWORK_BIND_HOST)?,
+    ))
 }
 
 /// Validate and store ONE of the two values. Refuses anything else rather
-/// than storing a value the installer would not honour.
+/// than storing a value the installer would not honour. The caller switches
+/// it only once the stored value was READ: nothing is written over a row
+/// this build could not show.
 pub fn set_network_bind_host_with_db(db: &Db, value: &str) -> Result<NetworkBindHostState, String> {
     let value = validate_bind_host(value)?;
     db.app_state_set(APP_STATE_NETWORK_BIND_HOST, value)?;
-    Ok(network_bind_host_state(db))
+    network_bind_host_state(db)
 }
 
 #[command]
 pub async fn get_network_bind_host(db: State<'_, Db>) -> Result<NetworkBindHostState, String> {
-    Ok(network_bind_host_state(&db))
+    network_bind_host_state(&db)
 }
 
 /// `value` is `127.0.0.1` or `0.0.0.0`; anything else is refused and nothing
@@ -111,7 +123,7 @@ mod tests {
     #[test]
     fn the_key_and_the_two_values_match_the_python_reader() {
         // Cross-language pin; the Python side asserts the same literals
-        // against this file (tests/test_v02111_network_bind_host.py).
+        // against this file (tests/test_v02111_pn6_gui_parity.py).
         assert_eq!(APP_STATE_NETWORK_BIND_HOST, "network.bind_host");
         assert_eq!(BIND_HOST_LOOPBACK, "127.0.0.1");
         assert_eq!(BIND_HOST_ALL, "0.0.0.0");
@@ -141,7 +153,7 @@ mod tests {
     #[test]
     fn no_row_means_loopback() {
         let db = Db::open_in_memory().unwrap();
-        let state = network_bind_host_state(&db);
+        let state = network_bind_host_state(&db).unwrap();
         assert_eq!(
             state,
             NetworkBindHostState {
@@ -187,8 +199,28 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         db.app_state_set(APP_STATE_NETWORK_BIND_HOST, "0.0.0.0; rm -rf /")
             .unwrap();
-        let state = network_bind_host_state(&db);
+        let state = network_bind_host_state(&db).unwrap();
         assert!(state.stored_invalid);
         assert!(!state.bind_all);
+    }
+
+    #[test]
+    fn a_database_that_cannot_be_read_is_an_error_never_off() {
+        // Kimi review 2026-12-16: `Db::app_state_get` folds every error into
+        // "no row", which this switch would render as OFF with "the default".
+        // Drop the table to make the read fail for real.
+        let db = Db::open_in_memory().unwrap();
+        db.lock().execute_batch("DROP TABLE app_state").unwrap();
+        let err = network_bind_host_state(&db).unwrap_err();
+        assert!(err.contains("app_state_get(network.bind_host)"), "{err}");
+        // The strict reader tells "no row" and "cannot read" apart; the
+        // permissive one does not (why this command does not use it).
+        let whole = Db::open_in_memory().unwrap();
+        assert_eq!(
+            whole.app_state_get_strict("network.bind_host").unwrap(),
+            None
+        );
+        assert!(db.app_state_get_strict("network.bind_host").is_err());
+        assert_eq!(db.app_state_get("network.bind_host").unwrap(), None);
     }
 }

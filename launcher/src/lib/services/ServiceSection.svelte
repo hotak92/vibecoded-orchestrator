@@ -83,8 +83,10 @@
     {@const move = moveOffer(svc)}
     {@const owner = ownershipLine(svc, containerOf(containerFacts, svc))}
     <!-- v0.2.111 (PN-6): local models only — where it runs (container, or the
-         native server the hub supervises) and the last GPU verdict. No verdict
-         yet, or one the check could not tell, shows no pill. -->
+         native server the hub supervises) and the last GPU verdict (L1: does
+         the server's binary list a hardware GPU — not whether a loaded model
+         offloads to it). No verdict yet, or one the check could not tell,
+         shows no pill. -->
     {@const backend = name === 'local_models' ? backendLabel(svc.endpoint) : ''}
     {@const gpu = name === 'local_models' ? gpuVerdictLine(gpuVerdict) : null}
     {#if svc.zombie}
@@ -116,7 +118,7 @@
     </div>
     {#if backend || gpu}
       <div class="kv" data-testid="local-models-runtime">
-        <div class="kv-label">Backend and GPU<small>How the local model server runs, and whether it uses the GPU</small></div>
+        <div class="kv-label">Backend and GPU<small>How the local model server runs, and whether its server binary can see a GPU</small></div>
         <div class="kv-value">
           {#if backend}<span class="ownership">{backend}</span>{/if}
           {#if gpu}

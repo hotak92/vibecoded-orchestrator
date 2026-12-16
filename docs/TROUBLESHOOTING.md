@@ -529,7 +529,7 @@ A GPU can be detected, handed to the server and still sit idle: llama.cpp loads 
 | Backend | does `llama-server` see a hardware GPU of the kind this install uses (CUDA, ROCm/HIP, Vulkan, Metal)? | `llama-server --list-devices` — inside the container, or the native binary on Windows/macOS. A software renderer (llvmpipe, lavapipe, SwiftShader) never counts | install step `[2c]` on Windows/macOS (from the staging folder, before the runtime is placed), every session start, `vco doctor` |
 | Model | does a loaded model put its layers on the GPU? | ONE short test load beside the running server (the smallest model file already on disk), reading its `offloaded N/M layers to GPU` line, then stopped | `vco doctor` only — never install or session start |
 
-An install recorded as CPU expects no GPU and is not checked. A check that cannot tell is **unknown** and writes nothing: only a positive reading is a verdict, and a CPU run is never silent — each failed layer writes the entry below that names the fix. The last session-start verdict is cached in `<install root>/.claude/state/local_models_gpu.json` and shown on the launcher's **Services → Local models** page ("GPU in use", or "GPU not in use — running on the CPU"); no file means no session has checked yet.
+An install recorded as CPU expects no GPU and is not checked. A check that cannot tell is **unknown** and writes no entry: only a positive reading is a verdict, and a CPU run is never silent — each failed layer writes the entry below that names the fix. The last session-start verdict is cached in `<install root>/.claude/state/local_models_gpu.json` and shown on the launcher's **Services → Local models** page as the device check it is: "GPU visible to the local model server (<kind>)", or the warning "No GPU visible to the local model server (<kind>) — it runs on the CPU" (a CPU install shows "No GPU expected for this install"). It says nothing about whether a loaded model puts its layers on the GPU — that is `vco doctor`'s test load. A check that could not tell replaces the cached verdict with `unknown`, which shows no pill; no file means no session has checked yet.
 
 ```bash
 vco doctor                                          # all three layers, including the short test load
@@ -600,7 +600,7 @@ claude mcp list
 
 1. **Editor opened before containers started**: restart your Claude Code session (VS Code window reload, restart the CLI, or reopen Claude Desktop) once `docker ps` / `podman ps` shows Weaviate + local models running.
 2. **Wrong Python in MCP config**: `MCP_PYTHON` must point at the `install.py`-created venv, not system Python — check `.claude/settings.json` → `env` (the canonical channel; CLI / Desktop app / VS Code extension all read it, and MCP subprocesses inherit from it). Do NOT put these keys in `.vscode/settings.json` `claude-code.env` — that block does not propagate to MCP subprocesses on Linux (empirical sentinel testing confirmed). If your project has keys there, copy them into `.claude/settings.json` `env` — same shape, different file.
-3. **Embedding model mismatch**: `ACTIVE_EMBEDDING` must match a model the local model server can serve. Default is `qwen3` with model `qwen3-embedding:0.6b` (served as `qwen3-embedding-0.6b`). Verify with `curl -s http://localhost:11435/v1/models` — a model listed without `context_length` has no readable file — and `python -m vco_lib.embedding_pull_plan show` for the models this machine should have (see "A model is missing or does not load" above).
+3. **Embedding model mismatch**: `ACTIVE_EMBEDDING` must match a model the local model server can serve. Default is `qwen3` with model `qwen3-embedding:0.6b` (served as `qwen3-embedding-0.6b`). Verify with `curl -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/.vct/keys/local-models.key") http://127.0.0.1:11435/v1/models` (since v0.2.111 the server answers `401` without its key; the pattern reads the key from its file and never puts it on the command line — "A curl by hand answers 401" below) — a model listed without `context_length` has no readable file — and `python -m vco_lib.embedding_pull_plan show` for the models this machine should have (see "A model is missing or does not load" above).
 4. **`npx` is not on PATH** (v0.2.91): `playwright` is registered as the bare command `npx`, which Claude Code resolves from the spawn PATH at MCP-launch time. With no Node.js installed there is nothing to resolve, so the server never starts and `claude mcp list` shows only "Failed to connect". This was silent for months in the field; it is now surfaced in three places:
 
    ```bash
@@ -645,6 +645,13 @@ An explicit `VCT_HUB_BIND_ALL` setting wins in **both** directions: `VCT_HUB_BIN
 
 **"My module's container can't read from the hub"** — the module-start log prints a `container→hub reachability` line; a failure names the cause (also recorded as a `module_hub_reachability_failed` audit row). The usual fix is a hub restart so the widened bind takes effect (the module install/start path does this automatically; do it manually after e.g. unsetting a stray `VCT_HUB_BIND_ALL=0`):
 
+```bash
+# POSIX shells                          # PowerShell
+unset VCT_HUB_BIND_ALL                  # Remove-Item Env:VCT_HUB_BIND_ALL
+vct-hub --stop                          # vct-hub --stop
+vct-hub --start-if-not-running          # vct-hub --start-if-not-running
+```
+
 ### Service ports bind loopback; the local model server needs its key (v0.2.111)
 
 Since v0.2.111 every port VCO's compose publishes — Weaviate (`8081` and gRPC `50052`), the local model server (`11435`)
@@ -679,14 +686,7 @@ never the key). To see the path: `python -m vco_lib.local_model_server.api_key p
   container in the engine's VM reaches the host only through a non-loopback address; it is key-gated, so only
   `/health` answers without the key.
 
-**Another device cannot reach Weaviate, the local model server or code-embed** — they bind `127.0.0.1` by default. In the launcher switch on **Preferences → Services → "Allow other devices on my network to reach VCO's services"**, then run `python install.py --update` (or the launcher's update). Weaviate has no password: only do this on a network you trust.
-
-```bash
-# POSIX shells                          # PowerShell
-unset VCT_HUB_BIND_ALL                  # Remove-Item Env:VCT_HUB_BIND_ALL
-vct-hub --stop                          # vct-hub --stop
-vct-hub --start-if-not-running          # vct-hub --start-if-not-running
-```
+**Another device cannot reach Weaviate, the local model server or code-embed** — they bind `127.0.0.1` by default. In the launcher switch on **Preferences → Services → "Allow other devices on my network to reach VCO's services"**, then run `python install.py --update` (or the launcher's update). Weaviate has no password: only do this on a network you trust. Switching it off again has the same delay: the services stay reachable from other devices until that update has re-created them.
 
 ### `vct-hub` won't start
 

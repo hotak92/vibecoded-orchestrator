@@ -14,7 +14,9 @@
 //! Soft-fail throughout: an unresolvable install root, an absent file (no
 //! session check ran yet), an unreadable one, or a `kind` this build does not
 //! know all answer `None` — the page then shows nothing. "Unknown" is never
-//! rendered as a problem (the check's own rule: UNKNOWN writes nothing).
+//! rendered as a problem: the session check caches an unsure result as kind
+//! `unknown` IN PLACE of the earlier verdict (it writes no ledger row), and
+//! the page shows no pill for that kind.
 
 use std::path::{Path, PathBuf};
 

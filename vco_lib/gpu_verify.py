@@ -26,8 +26,9 @@ probe, every dependency injectable):
   check, no row); expected + device present → ``ok``; expected + the
   container answers with NO matching device → ``missing``; the probe could
   not tell (container absent, inspect failed, unparseable output) →
-  ``unknown`` — and UNKNOWN DOES NOTHING (the conservative default; no
-  ledger row on uncertainty).
+  ``unknown`` — and UNKNOWN WRITES NO LEDGER ROW (the conservative
+  default; no ledger row on uncertainty — the session cache does record
+  it, see :func:`session`).
 * :func:`deferral_entry` renders the ``compose_gpu_device_missing`` row
   (registered in ``vco_lib/deferral_conditions.toml``) with the recipe
   that repairs it: a compose tool that keeps the CDI ``devices:`` spec,
@@ -556,7 +557,8 @@ def deferral_entry(
 # v0.2.111 PN-4 — L1 (does the BACKEND see the GPU?) and L2 (did a LOADED
 # model offload layers to it?), plan PLAN-V02111-NATIVE-GPU §5. L0 above stays
 # the container-device check; all three share GPUVerdict and the rule that
-# UNKNOWN writes nothing.
+# UNKNOWN writes no ledger row (the session CACHE does record ``unknown``:
+# it replaces the earlier verdict instead of leaving a stale one).
 # ---------------------------------------------------------------------------
 
 #: The session verdict cache, beside the install record
@@ -1300,9 +1302,11 @@ def session(
     """The session-start check (plan §5): L1, plus L0 for a Linux container
     row; never L2. A CPU row spawns no probe. Each failed layer emits its
     row; each OK layer resolves its own condition; SKIP and UNKNOWN resolve
-    nothing, and UNKNOWN also leaves the cache as it was. The overall verdict
-    (kind, detail, time) is
-    written to *state_path* — the Services page's source."""
+    nothing. The overall verdict (kind, detail, time) is written to
+    *state_path* — the Services page's source — for EVERY kind, ``unknown``
+    included: a session that could not tell replaces the earlier verdict
+    (a stale ``missing`` or ``ok`` would otherwise stay on the page until a
+    check succeeded again; the page renders ``unknown`` as no pill)."""
     resolved = resolve_gpu_row(row, runtime=runtime, run=run, which=which)
     verdicts = verify_gpu(resolved, include_l0=True, include_l2=False, runtime=runtime,
                           run=run, which=which, platform_name=platform_name)
@@ -1327,7 +1331,7 @@ def session(
     detail = "; ".join(v.detail for v in verdicts if v.detail)
     l1 = next((v for v in verdicts if v.layer == "L1"), None)
     result = GPUVerdict(kind, detail, evidence=l1.evidence if l1 is not None else "", layer="session")
-    if kind != GPU_UNKNOWN and state_path is not None:
+    if state_path is not None:
         stamp = (now or (lambda: datetime.now(timezone.utc)))().isoformat()
         try:
             from vco_lib.atomic import atomic_write_text  # noqa: PLC0415

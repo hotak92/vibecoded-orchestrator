@@ -834,7 +834,7 @@ class CliMigrateCommandTests(unittest.TestCase):
             self.assertIn("rebuild", body)
             # The false claim must be gone; the corrected framing present.
             self.assertNotIn("drops the collection mid-swap", body)
-            self.assertIn("re-embeds every object via Ollama", body)
+            self.assertIn("re-embeds every object via the local model server", body)
 
     def test_v0270_mixed_copy_and_rebuild_defers_only_rebuild(self):
         """v0.2.70 (Bug A, boundary): a plan with BOTH a `copy` and a

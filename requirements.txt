@@ -36,10 +36,6 @@ watchdog>=6.0.0
 # asyncpg (Apache 2.0) — optional, for persistent state
 asyncpg>=0.31.0
 
-# ─── Ollama client ───
-# Ollama Python client (MIT) — for local LLM inference MCP
-ollama>=0.6.2
-
 # ─── Code embedding service (runs in container, but needed for CPU fallback) ───
 # sentence-transformers (Apache 2.0)
 sentence-transformers>=5.4.1

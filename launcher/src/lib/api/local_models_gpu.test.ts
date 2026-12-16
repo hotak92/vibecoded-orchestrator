@@ -37,19 +37,30 @@ describe('where the local model server runs', () => {
 describe('the last GPU verdict (v0.2.111 PN-6)', () => {
   beforeEach(() => vi.mocked(invoke).mockReset());
 
-  it('ok: the GPU is in use, naming its kind', () => {
+  // The cache holds L1 only (does `llama-server --list-devices` list a
+  // hardware GPU?): the line may claim exactly that — never that a loaded
+  // model put its layers on it (L2, `vco doctor` only, cached nowhere).
+  it('ok: the GPU is VISIBLE to the local model server, naming its kind', () => {
     const line = gpuVerdictLine(verdict('ok'));
-    expect(line).toMatchObject({ tone: 'ok', text: 'GPU in use (CUDA)' });
+    expect(line).toMatchObject({ tone: 'ok', text: 'GPU visible to the local model server (CUDA)' });
     expect(line?.title).toBe('L1: ok');
-    expect(gpuVerdictLine(verdict('ok', 'metal'))?.text).toBe('GPU in use (Metal)');
+    expect(gpuVerdictLine(verdict('ok', 'metal'))?.text).toBe('GPU visible to the local model server (Metal)');
     // An unknown kind string is dropped, never shown raw.
-    expect(gpuVerdictLine(verdict('ok', 'quantum'))?.text).toBe('GPU in use');
+    expect(gpuVerdictLine(verdict('ok', 'quantum'))?.text).toBe('GPU visible to the local model server');
   });
 
-  it('missing: a warning that says it runs on the CPU', () => {
+  it('missing: a warning that says no GPU is visible, so it runs on the CPU', () => {
     const line = gpuVerdictLine(verdict('missing'));
-    expect(line).toMatchObject({ tone: 'warn', text: 'GPU not in use (CUDA) — running on the CPU' });
+    expect(line).toMatchObject({ tone: 'warn', text: 'No GPU visible to the local model server (CUDA) — it runs on the CPU' });
     expect(line?.title).toContain('vco doctor');
+  });
+
+  it('never claims offload: "in use" is L2, which the cache does not hold', () => {
+    for (const v of [verdict('ok'), verdict('missing'), verdict('ok', null)]) {
+      const text = gpuVerdictLine(v)?.text ?? '';
+      expect(text).not.toMatch(/in use/i);
+      expect(text).not.toMatch(/offload|layers/i);
+    }
   });
 
   it('skip: a neutral fact, not a warning', () => {

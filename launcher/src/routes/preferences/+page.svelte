@@ -101,9 +101,12 @@
   import {
     bindHostValue,
     networkBindHostHint,
+    networkBindHostSwitchDisabled,
     networkBindHostWarning,
     resolveBindAll,
+    unreadableNetworkBindHost,
     type NetworkBindHostState,
+    type NetworkBindHostUnreadable,
   } from '$lib/network-bind-host';
   import {
     resolveModuleUpdateAutoCheck,
@@ -1951,18 +1954,25 @@
   // network to reach VCO's services" — the GUI switch for the
   // `network.bind_host` app_state row. Off = loopback (the default); on =
   // every interface. install.py reads the row into `VCT_BIND_HOST`, so it
-  // takes effect at the next update — nothing is restarted here.
-  let networkBindHost = $state<NetworkBindHostState | null>(null);
+  // takes effect at the next update — nothing is restarted here, and this
+  // page never reads the running services: what it shows is the STORED value.
+  // `null` = not read yet; an unreadable row is its own state — never "off",
+  // and nothing is written over it.
+  let networkBindHost = $state<NetworkBindHostState | NetworkBindHostUnreadable | null>(null);
   let networkBindHostBusy = $state(false);
   let networkBindHostError = $state<string | null>(null);
   let networkBindAll = $derived(resolveBindAll(networkBindHost));
+  let networkBindHostDisabled = $derived(
+    networkBindHostBusy || networkBindHostSwitchDisabled(networkBindHost),
+  );
 
   async function loadNetworkBindHost() {
     try {
       networkBindHost = await PREF_LOADERS.networkBindHost.load();
     } catch (e) {
-      // Unreachable command: the shipped default (off) is what install does.
-      networkBindHost = null;
+      // Not the shipped default: a failed read means the stored value is
+      // unknown (a broken launcher.db must not be shown as "Off").
+      networkBindHost = unreadableNetworkBindHost(e instanceof Error ? e.message : String(e));
       console.warn('get_network_bind_host failed', e);
     }
   }
@@ -1970,6 +1980,12 @@
   async function toggleNetworkBindHost(event: Event) {
     const target = event.currentTarget as HTMLInputElement;
     const enable = target.checked;
+    // The checkbox is disabled while the stored value is unknown; the guard
+    // here keeps that true for the handler itself.
+    if (networkBindHostSwitchDisabled(networkBindHost)) {
+      target.checked = networkBindAll;
+      return;
+    }
     networkBindHostBusy = true;
     networkBindHostError = null;
     try {
@@ -4292,7 +4308,7 @@
               type="checkbox"
               data-testid="network-bind-all"
               checked={networkBindAll}
-              disabled={networkBindHostBusy}
+              disabled={networkBindHostDisabled}
               onchange={toggleNetworkBindHost}
             />
           </div>

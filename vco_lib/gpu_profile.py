@@ -88,7 +88,7 @@ def _rebuilt_description(config: dict, *, has_gpu: Optional[bool] = None) -> str
         serving = {
             "code_embed": "best quality",
             "openai": "via the OpenAI API",
-            "ollama": "both via Ollama",
+            "ollama": "both via the local model server",
         }.get(code_serving_backend(str(config.get("code_model") or "")), "")
     except Exception:  # noqa: BLE001 — a label never raises
         serving = ""

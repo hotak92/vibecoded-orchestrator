@@ -212,7 +212,7 @@ def test_the_label_rebuild_keeps_the_profile_prefix_and_serving():
         cfg, code_pick=_CODE_BACKEND_QWEN3, kg_pick=_KG_BACKEND_ARCTIC,
         model_dims={_CODE_BACKEND_QWEN3: 1024, _KG_BACKEND_ARCTIC: 1024},
         text_model_active_embedding={})
-    assert cfg["description"] == "Low-resource (Arctic text + qwen3 code, both via Ollama)"
+    assert cfg["description"] == "Low-resource (Arctic text + qwen3 code, both via the local model server)"
 
 
 def test_an_unswapped_profile_keeps_its_stock_description():
@@ -431,7 +431,7 @@ def test_the_rebuilt_label_never_says_cpu_only_on_a_gpu_host(install, monkeypatc
         cfg = _choose(install, monkeypatch, vram, 32.0, 8, vendor)
         assert cfg["code_model"] == QWEN3
         assert cfg["description"].startswith("GPU-accelerated ("), cfg["description"]
-        assert "qwen3 code, both via Ollama" in cfg["description"]
+        assert "qwen3 code, both via the local model server" in cfg["description"]
         assert "CPU-only" not in cfg["description"]
 
 
