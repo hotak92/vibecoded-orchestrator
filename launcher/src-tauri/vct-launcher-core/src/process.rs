@@ -415,6 +415,27 @@ pub fn start_token_verdict(recorded: Option<&str>, current: Option<&str>) -> Sta
     }
 }
 
+/// The executable image currently running as `pid`, or `None` when that
+/// identity cannot be read. Used with a start token when adopting a process:
+/// a pid file's pathname alone is not proof of what the live pid executes.
+pub fn process_exe(pid: u32) -> Option<std::path::PathBuf> {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use sysinfo::{Pid, ProcessesToUpdate, System};
+        let target = Pid::from_u32(pid);
+        let mut sys = System::new();
+        sys.refresh_processes(ProcessesToUpdate::Some(&[target]), true);
+        return sys.process(target)?.exe().map(std::path::Path::to_path_buf);
+    }
+}
+
 /// The command line of `pid`, or `None` when it cannot be read (gone, no
 /// permission, sentinel pid) or is empty (a zombie, a kernel thread).
 ///
@@ -448,11 +469,7 @@ pub fn process_cmdline(pid: u32) -> Option<Vec<String>> {
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
     };
-    if args.is_empty() {
-        None
-    } else {
-        Some(args)
-    }
+    if args.is_empty() { None } else { Some(args) }
 }
 
 /// End the process `pid` that was identified by `start_token`: a graceful
@@ -1333,7 +1350,9 @@ mod bounded_tests {
             failure_evidence(&out.status, &stderr, StderrKeep::FirstLine),
             "exit status: 3: boom"
         );
-        assert!(failure_evidence(&out.status, &stderr, StderrKeep::Whole).ends_with("boom  \nmore"));
+        assert!(
+            failure_evidence(&out.status, &stderr, StderrKeep::Whole).ends_with("boom  \nmore")
+        );
         assert_eq!(
             failure_evidence(&out.status, "  \n", StderrKeep::FirstLine),
             "exit status: 3: no stderr"

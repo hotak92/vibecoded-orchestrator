@@ -15,6 +15,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from vco_lib.local_model_server import api_key
 import requests
 
 from tests.common.fake_llama_server import (
@@ -474,8 +476,10 @@ def test_container_batch_timeout_scales_with_the_batch(monkeypatch):
     ces = _code_embed_server()
     seen = []
 
-    def _post(url, json, timeout):  # noqa: A002
+    def _post(url, json, timeout, headers=None):  # noqa: A002
         seen.append(timeout)
+        # v0.2.111 NETX: the host-process leg sends the machine key.
+        assert headers == api_key.auth_headers()
         data = [{"index": i, "embedding": [0.1, 0.2]} for i in range(len(json["input"]))]
         return SimpleNamespace(status_code=200, json=lambda: {"data": data})
 
@@ -492,7 +496,7 @@ def test_container_upstream_timeout_is_the_structured_502(monkeypatch, error):
 
     ces = _code_embed_server()
 
-    def _post(url, json=None, timeout=None):  # noqa: A002
+    def _post(url, json=None, timeout=None, headers=None):  # noqa: A002
         if error == "timeout":
             raise requests.Timeout("read timed out")
         raise requests.ConnectionError("connection refused")

@@ -670,6 +670,11 @@ def compose_up_with_recovery(
     ``compose_run`` runs the compose command itself (default
     ``subprocess.run``, looked up at call time); ``run`` the probes/heals."""
     _log = log or (lambda msg: print(msg, flush=True))
+    from vco_lib.compose_env import compose_process_env
+
+    # ONE compose-up home: Compose's process env outranks .env, so every
+    # caller (including callers that pass no env) gets the validated bind host.
+    env = compose_process_env(env)
     cur = list(argv)
     out = UpResult(returncode=None, argv=cur)
     heals_left = max_heals

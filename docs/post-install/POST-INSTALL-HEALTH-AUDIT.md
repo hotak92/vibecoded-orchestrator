@@ -22,7 +22,7 @@ Weaviate, local models, Code-embed. Grey/red = click row for last status.
 
 ```bash
 curl -s http://localhost:8081/v1/.well-known/ready && echo " weaviate OK"
-curl -s http://localhost:11435/v1/models >/dev/null && echo "local models OK"
+curl -s http://localhost:11435/health >/dev/null && echo "local models OK"
 curl -s http://localhost:11440/health >/dev/null && echo "code-embed OK"
 ```
 

@@ -315,6 +315,10 @@ class _Resp(io.BytesIO):
 
 def test_summary_ollama_tier_needs_the_model_present_and_never_pulls(monkeypatch, tmp_path):
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path))
+    from vco_lib import service_probe_http
+    from vco_lib.local_model_server.api_key import auth_headers, ensure_key
+
+    ensure_key()  # v0.2.111 NETX: every install has the local model server's key
     sb = _summary_backends()
     # Pin the tier model: unpinned, OLLAMA_DEFAULT_MODEL is resolved at import
     # from the machine's hardware tier, and a GPU-less CI runner lands on the
@@ -335,8 +339,9 @@ def test_summary_ollama_tier_needs_the_model_present_and_never_pulls(monkeypatch
         from vco_lib.local_model_server.registry import served_name
 
         def urlopen(url, timeout=0):
-            urls.append(url)
-            u = str(url)
+            u = getattr(url, "full_url", str(url))
+            assert url.get_header("Authorization") == auth_headers()["Authorization"]
+            urls.append(u)
             if u.endswith("/v1/models"):
                 data = [{"id": served_name(m), "object": "model", "owned_by": "llamacpp",
                          "context_length": 8192, "status": {"value": "unloaded"}} for m in held]
@@ -346,9 +351,9 @@ def test_summary_ollama_tier_needs_the_model_present_and_never_pulls(monkeypatch
             raise AssertionError(f"unexpected url {url}")
         return urlopen
 
-    monkeypatch.setattr(sb.urllib.request, "urlopen", tags(["qwen3.5:0.8b"]))
+    monkeypatch.setattr(service_probe_http, "open_no_redirect", tags(["qwen3.5:0.8b"]))
     assert sb.ollama_available() is False                 # the tier model is absent → degrade
-    monkeypatch.setattr(sb.urllib.request, "urlopen", tags([sb.OLLAMA_DEFAULT_MODEL]))
+    monkeypatch.setattr(service_probe_http, "open_no_redirect", tags([sb.OLLAMA_DEFAULT_MODEL]))
     assert sb.ollama_available() is True
     # Read-only probes only — /v1/models (presence) and /models (residency,
     # v0.2.103 R2's already-loaded check) — never a provisioning/download call.

@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Windows and macOS get a native local model server runtime.** `install.py` (first install and every
+  `--update`) now downloads the `llama-server` build of llama.cpp b13043 — the same build as the container images —
+  from the upstream GitHub release, checks each file's size and SHA-256 against the pins in
+  `vco_lib/local_model_server/native_assets.toml` before anything is unpacked or run, unpacks it with a path-safe
+  extractor into a staging folder, and places it in `~/.vct/local-models-runtime/<backend>/` only after
+  `llama-server --list-devices` run from staging shows a GPU of the expected kind. Windows: NVIDIA uses the CUDA 12.4
+  build plus NVIDIA's CUDA runtime bundle (driver 528.33 or newer; an older driver opens NVIDIA's driver page —
+  VCO never installs drivers), AMD tries the ROCm build, then Vulkan, then the CPU build, other machines use the CPU
+  build. macOS: Apple Silicon uses the Metal build, Intel Macs the x64 build; after the question says so, VCO clears
+  the download-quarantine flag on the verified files only. GPU runtimes and every macOS download need an interactive
+  yes — `--yes`, `--quiet` or no terminal is not consent; the run then records the CPU path and the deferral
+  `local_models_runtime_missing`, and a GPU build that cannot see the GPU writes `local_models_gpu_unavailable`.
+  Licences (also in `THIRD_PARTY.md`): llama.cpp MIT; NVIDIA CUDA runtime under the NVIDIA CUDA Toolkit EULA
+  (Attachment A); AMD HIP libraries, `rocm_kpack.dll` included, under the AMD HIP SDK terms — downloaded from the
+  llama.cpp release, never re-hosted by VCO. The uninstaller removes the runtime folder with VCO's state.
 - **Heavy jobs now share RAM-sized slots across every VCO project and session.** Run full test suites,
   builds, model loads and other memory-heavy commands as `<project>/.claude/scripts/vco-heavy-run <cap> <command…>`
   (`vco-heavy-run.ps1` on Windows; the cap needs a unit, such as `512M` or `8G`). Caps up to 4G use light slots
@@ -199,6 +214,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   use instead. The page re-reads the model's state after every attempt, a failed one included.
 
 ### Changed
+
+- **VCO's services no longer answer the LAN, and the local model server needs a key.** Every port the compose stack
+  publishes — Weaviate (`8081`, gRPC `50052`), the local model server (`11435`) and code-embed (`11440`) — now binds
+  `127.0.0.1`; one launcher preference (`app_state` `network.bind_host` = `0.0.0.0`, written into
+  `infrastructure/.env` as `VCT_BIND_HOST`) opts in to every interface. `llama-server` — the container and the native
+  Windows/macOS server — runs with `--api-key-file`: install creates one key per machine in
+  `~/.vct/keys/local-models.key` (owner-only; never rotated silently, removed by uninstall), compose mounts the FILE
+  read-only, and every VCO client (embeddings, chat, the probes and listings, the hub's idle unload, the launcher's
+  service checks, code-embed's CPU backend) sends it; only `/health` stays public. A missing or broken key is an
+  error naming `python install.py --update`, never an unauthenticated retry. The native server binds `0.0.0.0` on
+  Windows/macOS (a container in the engine's VM cannot reach host loopback). Existing installs switch over at their
+  next update, which re-creates the VCO-managed services. See TROUBLESHOOTING.md ("Service ports bind loopback").
 
 - **Subscription usage is back on the launcher's Home page.** The bars and reset countdowns per
   provider had moved to Preferences only with the new Home layout; they show on Home again, above

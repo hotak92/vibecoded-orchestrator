@@ -804,6 +804,9 @@ def _provider_config(argv: list[str], env_extra: dict) -> dict:
         (ctx / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("VCT_", "WEAVIATE_", "OLLAMA_", "CODE_EMBED_"))}
+        # v0.2.111 NETX: install always states the key file's path (the
+        # stanzas refuse to interpolate without it).
+        env["VCT_LOCAL_MODELS_KEY_FILE"] = str(tmp / "keys" / "local-models.key")
         env.update(env_extra)
         res = subprocess.run([*argv, "-f", "docker-compose.yml", "--profile", "gpu", "config"],
                              cwd=infra, env=env, capture_output=True, text=True, timeout=60)
@@ -862,6 +865,19 @@ class ComposeRenderTests(unittest.TestCase):
                 doc = _provider_config(argv, {"WEAVIATE_PORT": "18081", "WEAVIATE_GRPC_PORT": "15052"})
                 self.assertIn("18081", json.dumps(doc["services"]["weaviate"]["ports"]))
                 self.assertIn("15052", json.dumps(doc["services"]["weaviate"]["ports"]))
+
+    def test_every_port_binds_loopback_unless_the_opt_in_is_set(self):
+        """v0.2.111 NETX, rendered by the real providers (their own
+        interpolation, short or long port syntax)."""
+        for argv in _providers():
+            for bind in ("", "0.0.0.0"):
+                with self.subTest(provider=argv, bind=bind):
+                    doc = _provider_config(argv, {"VCT_BIND_HOST": bind} if bind else {})
+                    want = bind or "127.0.0.1"
+                    for name in ("weaviate", "local_models", "code_embed"):
+                        for port in doc["services"][name]["ports"]:
+                            ip = port.get("host_ip") if isinstance(port, dict) else port.split(":")[0]
+                            self.assertEqual(ip, want, (name, port))
 
 
 if __name__ == "__main__":  # pragma: no cover

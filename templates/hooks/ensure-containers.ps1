@@ -131,6 +131,30 @@ if (-not $RunPy) {
     Write-Output "ensure-containers: no Python interpreter for vco_lib.containers (broken VCO install?); skipping"
     exit 0
 }
+# v0.2.111 PN-4 (parity with vco_spawn_gpu_session_check in the .sh sibling,
+# the rationale is there): `python -m vco_lib.gpu_verify --session` decides
+# everything (CPU rows probe nothing; L1 plus Linux-container L0; never L2),
+# spawned detached on BOTH ways out of the locked run — the end of a resolved
+# run and the no-runtime exit. MUST MATCH ensure-containers.sh.
+function Start-VcoGpuSessionCheck {
+    $GpuPsLib = Join-Path $ScriptDir "_lib\resolve-powershell.ps1"
+    if (-not (Get-Command Start-VcoDetachedProcess -ErrorAction SilentlyContinue) -and (Test-Path $GpuPsLib)) {
+        try { . $GpuPsLib } catch { }
+    }
+    $GpuVerifyArgs = @('-m', 'vco_lib.gpu_verify', '--session')
+    if (Get-Command Start-VcoDetachedProcess -ErrorAction SilentlyContinue) {
+        Start-VcoDetachedProcess -FilePath $RunPy -ArgumentList $GpuVerifyArgs -WorkingDirectory $RepoRoot
+    } else {
+        # A damaged hooks folder without the spawn helper: plain hidden
+        # Start-Process, as the engine-start fallback does.
+        try {
+            $startArgs = @{ FilePath = $RunPy; ArgumentList = $GpuVerifyArgs
+                            WorkingDirectory = $RepoRoot; WindowStyle = 'Hidden' }
+            if ($IsWindows -eq $false) { $startArgs.Remove('WindowStyle') }
+            Start-Process @startArgs | Out-Null
+        } catch { }
+    }
+}
 # v0.2.97 (R7a F10, parity with the .sh sibling — the rationale is there):
 # "reconcile -> plan -> act" runs under the per-user session lock shared with
 # verify-container-ports. Busy past 6 s: nothing is done this session.
@@ -294,6 +318,7 @@ if ($VcoRt.state -ne "resolved") {
             } catch { }
         }
     }
+    Start-VcoGpuSessionCheck
     exit 0
 }
 $Runtime = $VcoRt.runtime
@@ -784,4 +809,6 @@ if (Get-Command Start-VcoDetachedProcess -ErrorAction SilentlyContinue) {
 
 if ($started -gt 0) { Write-Output "Started $started container(s) via $Runtime" }
 if ($recovered -gt 0) { Write-Output "Recovered $recovered zombie container(s) via $Runtime" }
+# v0.2.111 PN-4: the GPU session check (see Start-VcoGpuSessionCheck).
+Start-VcoGpuSessionCheck
 exit 0

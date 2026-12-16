@@ -664,7 +664,9 @@ async fn probe_http(url: String) -> Option<String> {
         std::time::Duration::from_secs(2),
     )
     .ok()?;
-    match client.get(&url).send().await {
+    // v0.2.111 NETX: the local model server's listing carries its key.
+    let request = vct_launcher_core::services::probe_http::get(&client, &url).ok()?;
+    match request.send().await {
         Ok(resp) if vct_launcher_core::services::probe_http::answered(resp.status()) => Some(url),
         _ => None,
     }

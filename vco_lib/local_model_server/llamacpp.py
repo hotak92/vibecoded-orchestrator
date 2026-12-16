@@ -15,6 +15,12 @@ The ONE home for the llama-server wire shape on the embedding path:
 * ``GET /health`` — liveness.
 * ``GET /models`` — ``{"data": [{"id": <served name>, "status": {"value": ...}}]}``.
 
+Every request carries the machine's API key (v0.2.111 NETX,
+:func:`vco_lib.local_model_server.api_key.auth_headers`): the server answers
+401 to everything but ``/health`` without it. A missing key raises
+:class:`~vco_lib.local_model_server.api_key.LocalModelsKeyError` — never an
+unauthenticated retry.
+
 The pure wire helpers (:func:`embeddings_url`, :func:`embeddings_request_body`,
 :func:`parse_embeddings_response`, :func:`http_error`) are stdlib-only so the
 inline legs that use another HTTP client (the weaviate MCP's aiohttp legs) and
@@ -34,6 +40,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
+from vco_lib.local_model_server.api_key import auth_headers
 from vco_lib.local_model_server.provider import (
     EmbedResult,
     LocalModelHTTPError,
@@ -50,6 +57,7 @@ if TYPE_CHECKING:  # pragma: no cover
 __all__ = [
     "EMBEDDINGS_PATH",
     "HEALTH_PATH",
+    "KEY_GATED_PROBE_PATHS",
     "MODELS_LIST_PATH",
     "MODELS_PATH",
     "LlamaServerBackend",
@@ -67,6 +75,10 @@ MODELS_PATH = "/models"
 #: answer it, so readiness, presence, inventory and the watchdog read it (the
 #: ONE home of this path in Python — review round 2, L1-L3).
 MODELS_LIST_PATH = "/v1/models"
+#: The listing paths a SERVICE PROBE (:func:`vco_lib.service_probe_http.open_probe`)
+#: asks the local model server — they need its key (v0.2.111 NETX; only
+#: ``/health`` is public). Weaviate and code-embed have no such route.
+KEY_GATED_PROBE_PATHS = (MODELS_LIST_PATH, MODELS_PATH)
 
 #: llama-server's error ``type`` for an input that does not fit the window.
 _OVERFLOW_ERROR_TYPES = ("exceed_context_size_error",)
@@ -189,6 +201,7 @@ class LlamaServerBackend:
                 embeddings_url(self.base_url),
                 json=embeddings_request_body(model, texts[0] if len(texts) == 1 else texts),
                 timeout=self.timeout,
+                headers=auth_headers(),
             )
         except requests.RequestException as exc:
             raise LocalModelUnreachable(
@@ -209,7 +222,8 @@ class LlamaServerBackend:
         import requests
 
         try:
-            response = self.session.get(f"{self.base_url}{path}", timeout=min(self.timeout, 5.0))
+            response = self.session.get(f"{self.base_url}{path}", timeout=min(self.timeout, 5.0),
+                                        headers=auth_headers())
         except requests.RequestException:
             return None
         return response

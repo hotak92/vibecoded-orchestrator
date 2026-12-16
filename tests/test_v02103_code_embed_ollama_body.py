@@ -79,7 +79,9 @@ if job.get("health"):
             return {"data": [{"embedding": [0.1] * 768, "index": 0}]}
 
     sent = []
-    def _post(url, json=None, timeout=None):
+    def _post(url, json=None, timeout=None, headers=None):
+        # v0.2.111 NETX: the key read from the mounted file reaches the server.
+        assert headers == {"Authorization": "Bearer " + job["health"]["key"]}, headers
         sent.append(json)
         return _Resp()
 
@@ -101,7 +103,7 @@ def _image_dir(tmp_path: Path) -> Path:
     return d
 
 
-def _run_child(tmp_path: Path, job: dict) -> dict:
+def _run_child(tmp_path: Path, job: dict, key_file: "Path | None" = None) -> dict:
     # DELIBERATELY UNPINNED (no `child_env()`): the child must NOT have the
     # checkout on its path — it simulates the image, where vco_lib is absent
     # (allowlisted in tests/test_v0292_fixround_child_env_lint.py).
@@ -113,6 +115,8 @@ def _run_child(tmp_path: Path, job: dict) -> dict:
         "CODE_EMBED_BACKEND": "ollama",
         "WEAVIATE_URL": "http://127.0.0.1:9",
     })
+    if key_file is not None:  # v0.2.111 NETX: the key file compose mounts
+        env["LOCAL_MODELS_API_KEY_FILE"] = str(key_file)
     proc = subprocess.run(
         [sys.executable, "-c", _CHILD], input=json.dumps(job), capture_output=True,
         text=True, env=env, cwd=str(tmp_path), timeout=120,
@@ -190,10 +194,12 @@ def test_health_on_the_ollama_backend_is_ok_without_vco_lib(tmp_path):
     from vco_lib.local_models_embed_body import container_body_template, embed_request_body
 
     m = "unclemusclez/jina-embeddings-v2-base-code:latest"
+    key = "c" * 43  # vco-secret-scan: test-placeholder
+    (tmp_path / "mounted.key").write_text(key + "\n", encoding="utf-8")
     out = _run_child(tmp_path, {
         "text": "t", "templates": {},
-        "health": {"model": m, "template": container_body_template(m)},
-    })
+        "health": {"model": m, "template": container_body_template(m), "key": key},
+    }, key_file=tmp_path / "mounted.key")
     health = out["health"]
     assert health["status"] == "ok", health
     assert health["backend"] == "ollama" and health["dim"] == 768

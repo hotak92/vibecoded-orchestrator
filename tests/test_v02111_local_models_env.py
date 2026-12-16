@@ -232,7 +232,7 @@ def test_a_native_row_still_carries_no_data_knob(tmp_path: Path) -> None:
 
 def test_the_compose_file_reads_the_new_names() -> None:
     text = (REPO / "infrastructure" / "docker-compose.yml").read_text(encoding="utf-8")
-    assert '"${LOCAL_MODELS_PORT:-11435}:11434"' in text
+    assert '"${VCT_BIND_HOST:-127.0.0.1}:${LOCAL_MODELS_PORT:-11435}:11434"' in text
     assert 'LOCAL_MODELS_URL: "${CODE_EMBED_LOCAL_MODELS_URL:-http://vco_local_models:11434}"' in text
     assert "${OLLAMA_PORT" not in text and "${CODE_EMBED_OLLAMA_URL" not in text
     assert compose_env.SERVICE_PORT_KEYS["local_models"] == "LOCAL_MODELS_PORT"

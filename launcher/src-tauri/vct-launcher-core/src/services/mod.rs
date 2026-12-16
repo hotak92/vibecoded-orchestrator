@@ -78,6 +78,9 @@ pub mod local_models_keep_loaded;
 // v0.2.97 (R7a F7): the ONE service-probe HTTP client rule — no redirect is
 // followed, only a 2xx is "answers" (mirror of vco_lib/service_probe_http.py).
 pub mod probe_http;
+// v0.2.111 NETX: the local model server API key for Rust clients (path via
+// the Python bridge; one `authorize` for every request).
+pub mod local_models_key;
 
 // v0.2.97 (R7b F19): the ONE client for a request to this machine — the hub,
 // the gateway, a module's loopback port, VCO's own services: no proxy, no
@@ -151,6 +154,10 @@ pub mod boot_token;
 // is what makes the deliberate-stop signal actually reach the watchdog —
 // the BLOCKER-1 remediation (marker had a consumer but no producer).
 pub mod watchdog_pause;
+// v0.2.111 PN-5: the supervised-child core (pid file, `/health`, ONE
+// respawn, stop only a held child) shared by the launcher's model-gateway
+// child and the hub's native local model server child.
+pub mod child_supervision;
 // v0.2.100 WP-02 (AD-2): the ONE install-root resolver (cached root, then a
 // bounded identity-checked exe walk; standby-aware, never writes launcher.db
 // while install.py holds it). Every launcher/hub root resolver delegates here.

@@ -65,14 +65,14 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use tauri::{command, AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, command};
 use vct_launcher_core::process::CommandExt as _;
 use vct_launcher_core::services::container_runtime::{self, RuntimePinSource};
 
 use super::installer::ExistingVolume;
 use super::storage_models_guard::{
-    current_models_location, storage_models_guard, storage_models_guard_blocking, storage_root,
-    LocalModelsLocation, ModelsGuard,
+    LocalModelsLocation, ModelsGuard, current_models_location, storage_models_guard,
+    storage_models_guard_blocking, storage_root,
 };
 
 // ---------------------------------------------------------------------------
@@ -785,7 +785,7 @@ async fn mountpoint_on_owning_runtime(
                 "could not tell whether {} holds volume `{volume}` ({why}); refusing to \
                  {action} it until `{} volume inspect {volume}` answers",
                 rt.name, rt.name
-            ))
+            ));
         }
         VolumeProbe::Missing => {}
     }
@@ -1940,7 +1940,7 @@ async fn existing_volumes_owned_by(
     rt: &super::storage_ux::StorageRuntime,
     action: &str,
 ) -> Result<Vec<ExistingVolume>, String> {
-    use super::storage_ux::{probe_volume, VolumeProbe};
+    use super::storage_ux::{VolumeProbe, probe_volume};
     use vct_launcher_core::services::container_runtime::{check_runtime_owns, other_runtime};
     let other = other_runtime(&rt.name);
     let mut owned: Vec<ExistingVolume> = Vec::new();
@@ -2461,6 +2461,7 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
     //    the OLD image first (vco_lib.weaviate_raft_guard) — else the first
     //    start can drop live collections. Refused → nothing is stopped.
     let root = orchestrator_root()?;
+    let bind_host = validated_bind_host(&root)?;
     let prep_root = root.clone();
     tokio::task::spawn_blocking(move || {
         crate::services::vco_lib_bridge::weaviate_upgrade_prepare(&prep_root)
@@ -2481,6 +2482,7 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
         .silent()
         .args(["compose", "stop"])
         .current_dir(&compose_dir)
+        .env("VCT_BIND_HOST", &bind_host)
         .status()
         .await
         .map_err(|e| format!("compose stop spawn: {}", e))?;
@@ -2519,7 +2521,7 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
             );
             // Failure BEFORE we changed anything substantive — try to
             // bring services back up with the old volumes and bail.
-            let _ = restart_services_for_rollback(&runtime, &compose_dir).await;
+            let _ = restart_services_for_rollback(&runtime, &compose_dir, &bind_host).await;
             return Err(format!(
                 "create dest {}: {} (rolled back; old volumes intact)",
                 dest.display(),
@@ -2545,7 +2547,7 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
                 // we haven't at this point), and bring services up with
                 // old volumes.
                 let _ = remove_compose_override();
-                let _ = restart_services_for_rollback(&runtime, &compose_dir).await;
+                let _ = restart_services_for_rollback(&runtime, &compose_dir, &bind_host).await;
                 return Err(format!(
                     "cp -a {} -> {} failed: {:?} (rolled back; old volumes intact)",
                     ev.mountpoint,
@@ -2569,7 +2571,7 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
             MigratePhase::RollingBack { reason: e.clone() },
             "Rolling back",
         );
-        let _ = restart_services_for_rollback(&runtime, &compose_dir).await;
+        let _ = restart_services_for_rollback(&runtime, &compose_dir, &bind_host).await;
         return Err(format!("{} (rolled back; old volumes intact)", e));
     }
     if let Err(e) = write_volumes_env_var(&target, None) {
@@ -2579,7 +2581,7 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
             "Rolling back",
         );
         let _ = remove_compose_override();
-        let _ = restart_services_for_rollback(&runtime, &compose_dir).await;
+        let _ = restart_services_for_rollback(&runtime, &compose_dir, &bind_host).await;
         return Err(format!("{} (rolled back; old volumes intact)", e));
     }
 
@@ -2590,10 +2592,7 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
         MigratePhase::StartingContainers,
         "Starting containers",
     );
-    let up_status = tokio::process::Command::new(&runtime)
-        .silent()
-        .args(["compose", "up", "-d"])
-        .current_dir(&compose_dir)
+    let up_status = compose_up_command(&runtime, &compose_dir, &bind_host)
         .status()
         .await;
     let up_ok = matches!(&up_status, Ok(s) if s.success());
@@ -2606,7 +2605,7 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
             "Rolling back",
         );
         let _ = remove_compose_override();
-        let _ = restart_services_for_rollback(&runtime, &compose_dir).await;
+        let _ = restart_services_for_rollback(&runtime, &compose_dir, &bind_host).await;
         return Err(format!(
             "compose up -d with new bind-mounts failed: {:?} (rolled back; old volumes intact)",
             up_status
@@ -2628,7 +2627,7 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
     .await
     {
         let _ = remove_compose_override();
-        let _ = restart_services_for_rollback(&runtime, &compose_dir).await;
+        let _ = restart_services_for_rollback(&runtime, &compose_dir, &bind_host).await;
         return Err(format!(
             "{} on the new bind-mounts (rolled back; old volumes intact)",
             reason
@@ -2667,14 +2666,55 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
     Ok(())
 }
 
+/// Resolve Compose's publish host through the Python SSOT (A of A>B>C).
+/// No interpreter, failed command, or unknown output refuses the migration
+/// before anything is stopped; an inherited environment value is never used.
+fn validated_bind_host(root: &Path) -> Result<String, String> {
+    let python = vct_launcher_core::python_resolve::resolve_python_for_vco_lib()
+        .ok_or("no Python interpreter for vco_lib.compose_env")?;
+    let mut cmd = std::process::Command::new(python).silent();
+    cmd.args(["-m", "vco_lib.compose_env", "bind-host"])
+        .current_dir(root);
+    let out = vct_launcher_core::process::output_bounded(
+        &mut cmd,
+        None,
+        std::time::Duration::from_secs(30),
+    )
+    .map_err(|e| format!("vco_lib.compose_env bind-host: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "vco_lib.compose_env bind-host failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let host = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if host != "127.0.0.1" && host != "0.0.0.0" {
+        return Err("vco_lib.compose_env returned an invalid bind host".into());
+    }
+    Ok(host)
+}
+
+fn compose_up_command(
+    runtime: &str,
+    compose_dir: &Path,
+    bind_host: &str,
+) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(runtime).silent();
+    cmd.args(["compose", "up", "-d"])
+        .current_dir(compose_dir)
+        .env("VCT_BIND_HOST", bind_host);
+    cmd
+}
+
 /// Tries to `compose up -d` again after a migration step failed. Best
 /// effort — used during rollback so even if it fails the user knows
 /// what to do (run `podman-compose up -d` themselves).
-async fn restart_services_for_rollback(runtime: &str, compose_dir: &Path) -> Result<(), String> {
-    let status = tokio::process::Command::new(runtime)
-        .silent()
-        .args(["compose", "up", "-d"])
-        .current_dir(compose_dir)
+async fn restart_services_for_rollback(
+    runtime: &str,
+    compose_dir: &Path,
+    bind_host: &str,
+) -> Result<(), String> {
+    let status = compose_up_command(runtime, compose_dir, bind_host)
         .status()
         .await
         .map_err(|e| format!("rollback compose up spawn: {}", e))?;
@@ -2719,7 +2759,7 @@ struct HealthTarget {
 /// literals 8081 / 11435 it used before timed out on a machine whose
 /// services live elsewhere.
 fn healthy_probe_targets() -> Vec<HealthTarget> {
-    use vct_launcher_core::services::service_endpoints::{machine_row_from_disk, CoreService};
+    use vct_launcher_core::services::service_endpoints::{CoreService, machine_row_from_disk};
     use vct_launcher_core::services::service_status::health_url;
     [
         (CoreService::Weaviate, "Weaviate"),
@@ -2760,7 +2800,14 @@ async fn pending_health_targets(targets: &[HealthTarget]) -> Result<Vec<&'static
             std::time::Duration::from_secs(2),
         )
         .map_err(|e| format!("{} health URL {}: {}", t.label, t.url, e))?;
-        match client.get(t.url.as_str()).send().await {
+        // v0.2.111 NETX: the local model server's listing carries its key
+        // (no readable key → still pending; the key helper logs the fix).
+        let Ok(request) = vct_launcher_core::services::probe_http::get(&client, t.url.as_str())
+        else {
+            pending.push(t.label);
+            continue;
+        };
+        match request.send().await {
             Ok(r) if vct_launcher_core::services::probe_http::answered(r.status()) => {}
             _ => pending.push(t.label),
         }
@@ -3595,7 +3642,7 @@ pub(crate) mod fake_runtime_support {
     #[cfg(unix)]
     #[test]
     fn a_panicking_future_does_not_leak_the_deferral_root_override() {
-        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use std::panic::{AssertUnwindSafe, catch_unwind};
         let dir = tempfile::tempdir().unwrap();
         let prior_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {})); // silence the expected panic
@@ -3709,9 +3756,10 @@ mod tests {
             Some("docker"),
             migrate_to_bind_path("weaviate_data".into(), target.path().display().to_string()),
         );
-        assert!(out
-            .unwrap_err()
-            .contains("refusing to migrate data out of volume"));
+        assert!(
+            out.unwrap_err()
+                .contains("refusing to migrate data out of volume")
+        );
     }
 
     /// Leave-alone: the pinned runtime owns the volume → its mountpoint, no
@@ -4753,9 +4801,9 @@ mod volumes_tests {
     // ----- v0.2.97 owner ruling "Honour the pin" ---------------------------
 
     #[cfg(unix)]
-    use crate::commands::storage_ux::fake_runtime_support::{fake_runtime, with_fake_runtimes};
-    #[cfg(unix)]
     use crate::commands::storage_ux::StorageRuntime;
+    #[cfg(unix)]
+    use crate::commands::storage_ux::fake_runtime_support::{fake_runtime, with_fake_runtimes};
     #[cfg(unix)]
     use vct_launcher_core::services::container_runtime::RuntimePinSource;
 
@@ -5374,6 +5422,19 @@ mod volumes_tests {
     // The Rust copy cut this file at a gated helper (~line 2218) and installer.rs at
     // its gated `use`, so most production code went unscanned.
 
+    #[test]
+    fn compose_up_explicitly_carries_the_validated_bind_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let cmd = compose_up_command("podman", dir.path(), "127.0.0.1");
+        let bind = cmd
+            .as_std()
+            .get_envs()
+            .find(|(key, _)| *key == std::ffi::OsStr::new("VCT_BIND_HOST"))
+            .and_then(|(_, value)| value)
+            .and_then(|value| value.to_str());
+        assert_eq!(bind, Some("127.0.0.1"));
+    }
+
     /// Bug 31 dry-run: simulates a migration plan without mutating
     /// anything. We can't easily inject fake volumes (the detector
     /// shells out to podman/docker) but we CAN verify the returned plan
@@ -5500,7 +5561,34 @@ mod volumes_tests {
             port
         }
         let weaviate_port = mock("/v1/meta").await;
-        let ollama_port = mock("/v1/models").await;
+        // v0.2.111 NETX: the local model server's listing answers only with
+        // its API key (b13043 with --api-key-file); the wait must send it.
+        let key = vct_launcher_core::test_env::install_local_models_test_key();
+        let ollama_port = {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let want = format!("Bearer {key}");
+            tokio::spawn(async move {
+                let app = axum::Router::new().route(
+                    "/v1/models",
+                    axum::routing::get(move |headers: axum::http::HeaderMap| {
+                        let ok = headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            == Some(want.as_str());
+                        async move {
+                            if ok {
+                                (axum::http::StatusCode::OK, "{}")
+                            } else {
+                                (axum::http::StatusCode::UNAUTHORIZED, "Invalid API Key")
+                            }
+                        }
+                    }),
+                );
+                let _ = axum::serve(listener, app).await;
+            });
+            port
+        };
         let db = crate::db::Db::open().unwrap();
         use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
         let mut w = ServiceEndpointRow::new(
@@ -5544,8 +5632,8 @@ mod volumes_tests {
     /// A mock health endpoint that answers 503 to its first `slow_for`
     /// requests and 200 afterwards — Weaviate still loading its shards.
     async fn slow_then_healthy(slow_for: usize) -> String {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let hits = Arc::new(AtomicUsize::new(0));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();

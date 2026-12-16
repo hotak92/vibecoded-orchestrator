@@ -63,6 +63,9 @@ def metrics_home(tmp_path, monkeypatch):
     (claude / "metrics").mkdir(parents=True)
     monkeypatch.setenv("VCT_STATE_DIR", str(state))
     monkeypatch.setenv("VCT_CLAUDE_DIR", str(claude))
+    from vco_lib.local_model_server.api_key import ensure_key
+
+    ensure_key()  # v0.2.111 NETX: every install has the local model server's key
     fid.reset_run_state()
     monkeypatch.setattr(fid, "_ATEXIT_REGISTERED", True)  # no real atexit here
     yield state / "metrics" / "embedding_failures.jsonl"

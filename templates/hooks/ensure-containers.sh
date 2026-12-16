@@ -142,6 +142,18 @@ if [ -z "$RUN_PY" ] || [ ! -x "$RUN_PY" ]; then
     echo "ensure-containers: no Python interpreter for vco_lib.containers (broken VCO install?); skipping"
     exit 0
 fi
+# v0.2.111 PN-4: does the local model server's backend really see its GPU?
+# `python -m vco_lib.gpu_verify --session` decides everything (plan §5): it
+# probes nothing on a CPU row, runs L1 (`llama-server --list-devices`, in the
+# container or the native binary) plus L0 for a Linux container row, never
+# L2, bounds each probe and caches the verdict. Detached double-fork, like
+# the other session-start work here, so it never blocks or fails this hook.
+# Spawned on BOTH ways out of the locked run: the end of a resolved run
+# (after the containers were started) and the no-runtime exit (a native
+# server needs no container runtime). MUST MATCH ensure-containers.ps1.
+vco_spawn_gpu_session_check() {
+    ( "$RUN_PY" -m vco_lib.gpu_verify --session </dev/null >/dev/null 2>&1 & )
+}
 # v0.2.97 (R7a F10): this hook and verify-container-ports both act on the
 # containers at session start, and both are `async` — they ran concurrently,
 # and the watchdog could act on the plan before this hook's reconcile had
@@ -245,6 +257,7 @@ if [ "$VCO_RUNTIME_STATE" != "resolved" ]; then
         fi
         unset __vct_sd __vct_engine_err_dir __vct_engine_err
     fi
+    vco_spawn_gpu_session_check
     exit 0
 fi
 RUNTIME="$VCO_RUNTIME"
@@ -638,4 +651,6 @@ if [ "$recovered" -gt 0 ]; then
     echo "Recovered $recovered zombie container(s) via $RUNTIME"
 fi
 
+# v0.2.111 PN-4: the GPU session check (see vco_spawn_gpu_session_check).
+vco_spawn_gpu_session_check
 exit 0

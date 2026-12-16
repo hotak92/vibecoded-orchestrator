@@ -24,6 +24,9 @@ The two helpers:
   ``CODE_EMBED_MAX_CONCURRENT`` cap.
   v0.2.105 adds ``VCT_WEAVIATE_MEM_LIMIT`` (Weaviate's container memory
   limit, :mod:`vco_lib.weaviate_memory`).
+  v0.2.111 NETX adds ``VCT_BIND_HOST`` (the host address every published
+  port binds, :func:`network_bind_host`) and ``VCT_LOCAL_MODELS_KEY_FILE``
+  (the HOST path of the local model server's key file — never the key).
 - :func:`write_infrastructure_env` — persist those keys to
   ``<infra_dir>/.env`` with managed-line replacement so user lines
   survive re-runs.
@@ -116,6 +119,52 @@ def read_code_embed_in_stack(infra_dir: Path) -> Optional[bool]:
     if v in ("false", "0"):
         return False
     return None
+
+
+#: v0.2.111 NETX (owner ruling 2026-12-16): the host address every
+#: compose-published port binds (``${VCT_BIND_HOST:-127.0.0.1}`` in
+#: infrastructure/docker-compose.yml).
+BIND_HOST_KEY = "VCT_BIND_HOST"
+BIND_HOST_LOOPBACK = "127.0.0.1"
+BIND_HOST_ALL = "0.0.0.0"
+#: The only values :func:`network_bind_host` returns.
+BIND_HOST_VALUES = (BIND_HOST_LOOPBACK, BIND_HOST_ALL)
+
+
+def network_bind_host(app_state: Any = None) -> str:
+    """The bind host from its ONE source, the launcher preference
+    ``app_state[network.bind_host]``
+    (:data:`vco_lib.launcher_db_reader.APP_STATE_KEY_NETWORK_BIND_HOST`):
+    ``0.0.0.0`` only when the user opted in, else loopback. An unknown value is
+    reported on stderr and read as loopback (never a wider bind than asked).
+    ``app_state`` is the reader seam (``key -> Optional[str]``)."""
+    from vco_lib.launcher_db_reader import APP_STATE_KEY_NETWORK_BIND_HOST  # noqa: PLC0415
+
+    reader = app_state
+    if reader is None:
+        from vco_lib.launcher_db_reader import read_app_state_value as reader  # noqa: PLC0415
+    raw = (reader(APP_STATE_KEY_NETWORK_BIND_HOST) or "").strip()
+    if not raw:
+        return BIND_HOST_LOOPBACK
+    if raw in BIND_HOST_VALUES:
+        return raw
+    print(f"  [warn] launcher preference {APP_STATE_KEY_NETWORK_BIND_HOST}={raw!r} is not one of "
+          f"{', '.join(BIND_HOST_VALUES)} — publishing the services on {BIND_HOST_LOOPBACK}",
+          file=sys.stderr)
+    return BIND_HOST_LOOPBACK
+
+
+def compose_process_env(environ: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+    """The environment for EVERY VCO compose render/up child.
+
+    Compose gives its process environment precedence over ``.env``. Overwrite
+    (rather than merely writing the file) so an inherited ``VCT_BIND_HOST``
+    cannot bypass the closed-set launcher preference; all other variables keep
+    their ordinary inheritance. The input mapping is never mutated.
+    """
+    child = dict(os.environ if environ is None else environ)
+    child[BIND_HOST_KEY] = network_bind_host()
+    return child
 
 
 def compose_substitution_env(embed_config: dict, *,
@@ -212,6 +261,25 @@ def compose_substitution_env(embed_config: dict, *,
         # protects before install is exactly the one written here.
         env[key] = (provision_wire.installed_source(infra_dir, {}) if infra_dir is not None
                     else str(provision_wire.default_local_models_dir()))
+    # v0.2.111 PN-4: ROCm's HSA_GFX override is a card-specific workaround,
+    # never a default for every AMD GPU. Persist/export only an explicit opt-in;
+    # both ROCm overlays substitute an empty value when it is absent.
+    rocm_gfx = os.environ.get("VCT_ROCM_GFX_VERSION", "").strip()
+    if rocm_gfx:
+        env["VCT_ROCM_GFX_VERSION"] = rocm_gfx
+    # v0.2.111 NETX: the published ports' bind host (ONE source: the launcher
+    # preference — no env override here, so the GUI toggle is the only
+    # switch) and the local model server key FILE compose mounts read-only.
+    # The key is created by write_infrastructure_env before this is written;
+    # a key FILE that does not exist is not named (compose then stops on the
+    # stanza's `:?` with the fix, where Docker would create a directory at a
+    # missing bind source).
+    env[BIND_HOST_KEY] = network_bind_host()
+    from vco_lib.local_model_server import api_key  # noqa: PLC0415
+
+    key_file = api_key.key_path()
+    if key_file.is_file():
+        env[api_key.KEY_FILE_ENV_KEY] = str(key_file)
     return env
 
 
@@ -238,6 +306,16 @@ def write_infrastructure_env(
     (``VCT_LOCAL_MODELS_SOURCE``) is created here — compose refuses a bind
     whose source does not exist (podman) or creates it root-owned (docker).
     """
+    # v0.2.111 NETX: the key compose mounts must exist before .env names it
+    # (compose would otherwise bind a missing source). A key that cannot be
+    # created or locked down fails the write loudly — never an env that
+    # starts an unauthenticated server.
+    from vco_lib.local_model_server import api_key  # noqa: PLC0415
+
+    try:
+        api_key.ensure_key()
+    except api_key.LocalModelsKeyError as exc:
+        return False, str(exc)
     managed = compose_substitution_env(embed_config, infra_dir=infra_dir)
     from vco_lib.local_model_server import provision_wire  # noqa: PLC0415
 
@@ -251,6 +329,28 @@ def write_infrastructure_env(
             return False, f"could not create the local model directory {models_source}: {exc}" + (
                 "" if ok else f"; {msg}")
     return _write_managed_keys(infra_dir, managed)
+
+
+def write_network_keys(infra_dir: Path) -> "tuple[bool, str]":
+    """v0.2.111 NETX: create the local model server key and write ONLY the two
+    network keys (``VCT_BIND_HOST``, ``VCT_LOCAL_MODELS_KEY_FILE``) into
+    ``<infra_dir>/.env``, keeping every other line.
+
+    Install calls this at step 2, before ANY compose render — the update's
+    Ollama-era switch (step 5d) and the data-identity ``compose config`` run
+    before :func:`write_infrastructure_env`, and the key mount does not
+    interpolate without its path. :func:`write_infrastructure_env` writes the
+    same two values again with the rest."""
+    from vco_lib.local_model_server import api_key  # noqa: PLC0415
+
+    try:
+        key_file = api_key.ensure_key()
+    except api_key.LocalModelsKeyError as exc:
+        return False, str(exc)
+    return _write_managed_keys(infra_dir, {
+        BIND_HOST_KEY: network_bind_host(),
+        api_key.KEY_FILE_ENV_KEY: str(key_file),
+    })
 
 
 def code_embed_body_template_drifted(infra_dir: Path, embed_config: dict) -> bool:
@@ -900,7 +1000,11 @@ def _main(argv: "list[str] | None" = None) -> int:
     p_ref = sub.add_parser("refresh-code-embed-marker",
                            help="recompute CODE_EMBED_IN_STACK after a code-model selection change")
     p_ref.add_argument("--infra-dir", required=True)
+    sub.add_parser("bind-host", help="print the validated compose publish bind host")
     args = parser.parse_args(argv)
+    if args.cmd == "bind-host":
+        print(network_bind_host())
+        return 0
     if args.cmd == "refresh-code-embed-marker":
         result = refresh_code_embed_marker(Path(args.infra_dir))
         print(json.dumps(result))

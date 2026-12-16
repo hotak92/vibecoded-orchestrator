@@ -276,7 +276,10 @@ def effective_compose_mount(infra_dir: Path, service: str, compose_argv: Sequenc
     argv = [*compose_argv, *chain, *(["-p", proj] if proj else []), "--profile", "gpu", "config"]
     _run = run or _tsd.run
     try:
-        res = _run(argv, capture_output=True, text=True, timeout=120, cwd=str(infra))
+        from vco_lib.compose_env import compose_process_env
+
+        res = _run(argv, capture_output=True, text=True, timeout=120, cwd=str(infra),
+                   env=compose_process_env())
     except (subprocess.TimeoutExpired, OSError) as exc:
         return Effective(error=f"`compose config` could not run: {exc}", argv=tuple(argv))
     if res.returncode != 0:

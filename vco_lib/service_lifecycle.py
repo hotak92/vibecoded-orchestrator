@@ -67,6 +67,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from vco_lib import service_endpoints as _se
+from vco_lib.local_model_server.api_key import LocalModelsKeyError
 from vco_lib.service_probe_http import open_probe
 
 __all__ = [
@@ -359,6 +360,8 @@ def _default_fetch_json(url: str, timeout: float) -> Optional[dict]:
             if int(resp.status) != 200:
                 return None
             body = json.loads(resp.read().decode("utf-8", "replace") or "{}")
+    except LocalModelsKeyError:
+        raise  # v0.2.111 NETX: a missing key is a broken install, never "not answering"
     except Exception:  # noqa: BLE001 — every failure is "not answering (yet)"
         return None
     return body if isinstance(body, dict) else None
@@ -926,7 +929,10 @@ def migrate_managed_service(
     back = [*compose_argv, *chain, "-p", own_project, *back_args]
     result.argv_log.append(list(back))
     try:
-        res = run(back, capture_output=True, text=True, timeout=600, cwd=str(infra))
+        from vco_lib.compose_env import compose_process_env
+
+        res = run(back, capture_output=True, text=True, timeout=600, cwd=str(infra),
+                  env=compose_process_env())
         rollback = "re-up under the installer project " + ("done" if res.returncode == 0 else "FAILED")
     except (subprocess.TimeoutExpired, OSError) as exc:
         rollback = f"re-up under the installer project could not run: {exc}"

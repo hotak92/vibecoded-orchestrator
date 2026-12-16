@@ -81,6 +81,10 @@ pub mod modules_api;
 // v0.2.106 (owner ruling 2026-11-11): the hub owns how long Ollama keeps a
 // model loaded — unloads idle models, serves the Services card's model list.
 pub mod local_models_lifetime;
+// v0.2.111 PN-5: the hub holds the NATIVE local model server (Windows /
+// macOS) as its child when the `local_models` row is `backend = 'native'`:
+// starts it from `launch.json`, restarts it once, then records a deferral.
+pub mod local_models_native;
 // v0.2.76 Part 4 — per-project resolver tokens (`hub.token.<id>`) minted
 // at startup so `/env` + `/config` callers present a project-scoped
 // credential instead of the coarse hub-wide `hub.token`.

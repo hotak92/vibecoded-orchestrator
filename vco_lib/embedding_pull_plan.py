@@ -257,22 +257,61 @@ def _merged_code_embedding(plans: Sequence[PullPlan]) -> tuple[str, ...]:
 # ── the recorded profile ────────────────────────────────────────────────────
 
 
+#: The native local model server runtime keys of the record (v0.2.111 PN-3,
+#: plan §6 "Placement"), written by install step [2c]
+#: (:mod:`vco_lib.local_model_server.native`) through :func:`record_runtime`:
+#: ``backend`` (``native``), ``release`` (the llama.cpp tag), ``asset`` and
+#: ``sha256`` (the placed server archive), ``gpu`` (``cuda`` | ``hip`` |
+#: ``vulkan`` | ``metal`` | ``cpu``) and ``exe`` (the placed ``llama-server``).
+#: Step 7's :func:`record_profile` keeps them.
+RUNTIME_KEYS = ("backend", "release", "asset", "sha256", "gpu", "exe")
+
+
+def _write_record(root: Path, rec: Mapping[str, Any]) -> None:
+    path = Path(root) / RECORD_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    from vco_lib.atomic import atomic_write_text
+
+    atomic_write_text(path, json.dumps(dict(rec), indent=2) + "\n")
+
+
 def record_profile(root: Path, embed_config: Mapping[str, Any],
                    capability_tier: Sequence[str]) -> dict[str, Any]:
-    """Persist the install profile the plan derives from (install step 7)."""
-    rec = {
+    """Persist the install profile the plan derives from (install step 7).
+    The runtime keys step [2c] recorded (:data:`RUNTIME_KEYS`) are kept."""
+    rec: dict[str, Any] = {
         "text_model": embed_config.get("text_model"),
         "code_backend": embed_config.get("code_backend"),
         "code_model": embed_config.get("code_model"),
         "capability_tier": list(capability_tier),
         "profile_override": list(embed_config.get("inference_models_override") or []),
     }
-    path = Path(root) / RECORD_REL
-    path.parent.mkdir(parents=True, exist_ok=True)
-    from vco_lib.atomic import atomic_write_text
-
-    atomic_write_text(path, json.dumps(rec, indent=2) + "\n")
+    prior = _read_new_record(root)
+    rec.update({k: prior[k] for k in RUNTIME_KEYS if k in prior})
+    _write_record(root, rec)
     return rec
+
+
+def record_runtime(root: Path, runtime: Mapping[str, Any]) -> dict[str, Any]:
+    """Merge the native runtime keys (:data:`RUNTIME_KEYS`, nothing else) into
+    the recorded profile, keeping every other key (install step [2c])."""
+    unknown = set(runtime) - set(RUNTIME_KEYS)
+    if unknown:
+        raise ValueError(f"not runtime keys of the profile record: {sorted(unknown)}")
+    rec = _read_new_record(root)
+    rec.update(runtime)
+    _write_record(root, rec)
+    return rec
+
+
+def _read_new_record(root: Path) -> dict[str, Any]:
+    """The current record file (never the legacy one), ``{}`` when absent or
+    unreadable — the merge base of the two writers above."""
+    try:
+        rec = json.loads((Path(root) / RECORD_REL).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return rec if isinstance(rec, dict) else {}
 
 
 def read_record(root: Path) -> Optional[dict[str, Any]]:
@@ -585,7 +624,7 @@ __all__ = [
     "CODE_EMBED_ADOPTED_UNAVAILABLE_CID", "CODE_EMBED_UNAVAILABLE_CID",
     "KgSelection", "PlanUnavailable", "PullPlan", "code_embed_unavailable_entry",
     "kg_model_for", "kg_secondary_models", "machine_kg_selections", "merge", "plan",
-    "plan_for_install", "plan_from_machine", "read_record", "record_profile",
+    "plan_for_install", "plan_from_machine", "read_record", "record_profile", "record_runtime",
 ]
 
 if __name__ == "__main__":  # pragma: no cover

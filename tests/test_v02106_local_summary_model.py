@@ -42,6 +42,7 @@ from tests.common.launcher_db_fixture import make_launcher_db  # noqa: E402
 from vco_lib import doctor  # noqa: E402
 from vco_lib import embedding_pull_plan as epp  # noqa: E402
 from vco_lib import local_summary_model as lsm  # noqa: E402
+from vco_lib import service_probe_http  # noqa: E402
 
 TIER = "qwen3.5:9b"
 EMBED = "qwen3-embedding:0.6b"
@@ -208,7 +209,7 @@ def test_ladder_off_skips_ollama_without_asking_it(monkeypatch):
 def test_ladder_on_still_asks_the_local_server(monkeypatch):
     sb = _load_sb()
     calls: list = []
-    monkeypatch.setattr(sb.urllib.request, "urlopen", _urlopen_spy(calls))
+    monkeypatch.setattr(service_probe_http, "open_no_redirect", _urlopen_spy(calls))
     monkeypatch.setattr(sb, "OLLAMA_DEFAULT_MODEL", TIER, raising=False)
     monkeypatch.setenv(lsm.ENV_SWITCH, "on")
     with pytest.raises(_Asked):
@@ -230,7 +231,7 @@ def test_the_local_tier_against_vcos_llama_server_says_why(monkeypatch):
     sb = _load_sb()
     lines: list[str] = []
     sb.set_logger(lines.append)
-    monkeypatch.setattr(sb.urllib.request, "urlopen", _not_found)
+    monkeypatch.setattr(service_probe_http, "open_no_redirect", _not_found)
     monkeypatch.setattr(sb, "OLLAMA_DEFAULT_MODEL", TIER, raising=False)
     monkeypatch.setenv(lsm.ENV_SWITCH, "on")
     assert sb.ollama_available() is False

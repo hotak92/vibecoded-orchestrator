@@ -52,12 +52,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tauri::{command, State};
 
 use vct_launcher_core::paths::vct_root_dir;
+#[cfg(test)]
 use vct_launcher_core::process::pid_is_alive;
 use vct_launcher_core::process::CommandExt as _;
 use vct_launcher_core::python_resolve::resolve_python_for_vco_lib;
@@ -165,35 +168,23 @@ const DOGFOOD_TIMEOUT: Duration = Duration::from_secs(45);
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(1500);
 
 // ─── Supervised-child registry ────────────────────────────────────────────
-
-/// How long a supervised child that died must stay dead before it is
-/// restarted. Not a sleep: the wait is measured across status polls, so the
-/// GUI thread never blocks on it. It exists so a gateway that dies during
-/// startup (a port taken in the same instant, a state dir on a mount that is
-/// still appearing) is retried once the cause has had a moment to clear.
-const RESPAWN_BACKOFF: Duration = Duration::from_secs(2);
-
-/// Respawns allowed per launcher session. ONE, deliberately: a single restart
-/// covers the transient death, and anything that dies twice is a real fault
-/// the user must see rather than a loop this process hides. Continuous
-/// supervision is the boot service's job — it has systemd/launchd behind it,
-/// including a start-limit — and duplicating that here would be a second
-/// supervisor with different rules.
-const MAX_RESPAWNS: u8 = 1;
-
-/// A gateway THIS launcher started, and what is needed to bring it back.
-struct Supervised {
-    /// `None` once the child has exited and been reaped.
-    child: Option<Child>,
-    /// The port it was started on. A respawn MUST land on the same one: the
-    /// port file, the VS Code settings and every resolver that already read
-    /// them name that port, so a restart somewhere else is a gateway nobody
-    /// can find.
-    port: u16,
-    /// When the child was found dead — the clock for [`RESPAWN_BACKOFF`].
-    dead_since: Option<Instant>,
-    respawns: u8,
-}
+//
+// The rules — one respawn after a backoff measured across polls, restart and
+// stop only of a child this process HOLDS — live in
+// `vct_launcher_core::services::child_supervision` (v0.2.111 PN-5), shared
+// with the hub's native local model server supervisor. This module keeps the
+// gateway's own spawn recipe and log lines and delegates every decision.
+//
+// Why the launcher restarts a child ONCE: a single restart covers the
+// transient death, and anything that dies twice is a real fault the user must
+// see rather than a loop this process hides. Continuous supervision is the
+// boot service's job — it has systemd/launchd behind it, including a
+// start-limit — and duplicating that here would be a second supervisor with
+// different rules.
+use vct_launcher_core::services::child_supervision;
+use vct_launcher_core::services::child_supervision::{Supervised, Supervision};
+#[cfg(test)]
+use vct_launcher_core::services::child_supervision::{MAX_RESPAWNS, RESPAWN_BACKOFF};
 
 /// Handles for gateways THIS launcher started. Registered as Tauri state in
 /// `lib.rs`; empty after a launcher restart, which is exactly why
@@ -205,18 +196,7 @@ impl GatewaySupervisor {
     /// Reap an exited child so a long-lived launcher does not accumulate a
     /// zombie, and report whether a live supervised child remains.
     fn poll(&self) -> Option<u32> {
-        let mut guard = self.0.lock().ok()?;
-        let entry = guard.as_mut()?;
-        let child = entry.child.as_mut()?;
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                entry.child = None;
-                entry.dead_since = Some(Instant::now());
-                None
-            }
-            Ok(None) => Some(child.id()),
-            Err(_) => Some(child.id()),
-        }
+        child_supervision::poll(&self.0)
     }
 
     /// [`poll`](Self::poll), plus ONE restart of a child that died.
@@ -233,24 +213,8 @@ impl GatewaySupervisor {
     /// that only wants the fact — `model_gateway_stop` — cannot start a
     /// process by asking a question.
     fn supervise(&self) -> Option<u32> {
-        if let Some(pid) = self.poll() {
-            return Some(pid);
-        }
-        let mut guard = self.0.lock().ok()?;
-        let entry = guard.as_mut()?;
-        if entry.child.is_some() || entry.respawns >= MAX_RESPAWNS {
-            return None;
-        }
-        match entry.dead_since {
-            Some(at) if at.elapsed() >= RESPAWN_BACKOFF => {}
-            // Either it has not been dead long enough, or we never saw it
-            // die (an entry with no clock is one `poll` has not reaped yet).
-            _ => return None,
-        }
-        let port = entry.port;
-        match spawn_gateway_child(port) {
-            Ok(child) => {
-                let pid = child.id();
+        match child_supervision::supervise_with(&self.0, spawn_gateway_child) {
+            Supervision::Respawned { pid, port } => {
                 tracing::warn!(
                     "[vct] model gateway: the child this launcher started \
                      exited; restarted it on port {} (pid {}). A second death \
@@ -259,21 +223,18 @@ impl GatewaySupervisor {
                     port,
                     pid
                 );
-                entry.child = Some(child);
-                entry.dead_since = None;
-                entry.respawns += 1;
                 Some(pid)
             }
-            Err(e) => {
+            Supervision::RespawnFailed { port, error } => {
                 tracing::error!(
                     "[vct] model gateway: the child this launcher started \
                      exited and could not be restarted on port {}: {}",
                     port,
-                    e
+                    error
                 );
-                entry.respawns = MAX_RESPAWNS;
                 None
             }
+            other => other.pid(),
         }
     }
 }
@@ -321,43 +282,7 @@ impl GatewaySupervisor {
     where
         F: FnOnce(u16) -> Result<Child, String>,
     {
-        if self.poll().is_none() {
-            return Ok(None);
-        }
-        let mut guard = self
-            .0
-            .lock()
-            .map_err(|_| "the gateway supervisor lock is poisoned".to_string())?;
-        let Some(entry) = guard.as_mut() else {
-            return Ok(None);
-        };
-        // Compared under the SAME lock the stop happens under, so nothing can
-        // swap the child between the comparison and the kill.
-        if entry.child.as_ref().map(|c| c.id()) != Some(expected_pid) {
-            return Ok(None);
-        }
-        let Some(mut child) = entry.child.take() else {
-            return Ok(None);
-        };
-        // An already-exited child makes `kill` fail harmlessly; `wait` reaps.
-        let _ = child.kill();
-        let _ = child.wait();
-        let port = entry.port;
-        match spawn(port) {
-            Ok(new_child) => {
-                let pid = new_child.id();
-                entry.child = Some(new_child);
-                entry.dead_since = None;
-                Ok(Some((pid, port)))
-            }
-            Err(e) => {
-                // Stopped but not restarted. Record the death so the status
-                // poll's single respawn gets its chance, rather than the entry
-                // claiming a child that no longer exists.
-                entry.dead_since = Some(Instant::now());
-                Err(e)
-            }
-        }
+        child_supervision::restart_held_child_with(&self.0, expected_pid, spawn)
     }
 }
 
@@ -494,45 +419,17 @@ pub(crate) fn resolved_base_url(port: Option<u16>) -> String {
 // ─── Process state ────────────────────────────────────────────────────────
 
 /// Tri-state, plus the one state a pid file can be in that neither "running"
-/// nor "stopped" describes honestly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProcessState {
-    Running,
-    /// Pid file present, the process it names is gone. The daemon removes
-    /// its own pid file on a clean exit, so this means it crashed or was
-    /// killed — worth showing, because it is also the state in which the
-    /// gateway refuses to start until the file is dealt with.
-    StalePidFile,
-    NotRunning,
-}
-
-impl ProcessState {
-    fn as_str(self) -> &'static str {
-        match self {
-            ProcessState::Running => "running",
-            ProcessState::StalePidFile => "stale_pid_file",
-            ProcessState::NotRunning => "not_running",
-        }
-    }
-}
+/// nor "stopped" describes honestly (`StalePidFile`: the daemon removes its
+/// own pid file on a clean exit, so this means it crashed or was killed —
+/// worth showing, because it is also the state in which the gateway refuses
+/// to start until the file is dealt with). One home with the hub's native
+/// server supervisor: `vct_launcher_core::services::child_supervision`.
+pub use vct_launcher_core::services::child_supervision::ProcessState;
 
 /// Read the pid file and classify. Never fails; an unreadable or unparseable
 /// file is `NotRunning` (the daemon overwrites it on its next start).
 pub fn probe_process() -> (ProcessState, Option<u32>) {
-    let Ok(raw) = std::fs::read_to_string(pid_path()) else {
-        return (ProcessState::NotRunning, None);
-    };
-    let Some(first) = raw.lines().next() else {
-        return (ProcessState::NotRunning, None);
-    };
-    let Ok(pid) = first.trim().parse::<u32>() else {
-        return (ProcessState::NotRunning, None);
-    };
-    if pid_is_alive(pid) {
-        (ProcessState::Running, Some(pid))
-    } else {
-        (ProcessState::StalePidFile, Some(pid))
-    }
+    child_supervision::probe_pid_file(&pid_path())
 }
 
 // ─── /health ──────────────────────────────────────────────────────────────
@@ -1519,11 +1416,7 @@ fn run_dogfood(port: u16) -> Option<serde_json::Value> {
 /// poll cheerfully respawned what the user had just stopped. A stop is also a
 /// cancellation of any pending respawn, whatever else it reports.
 fn take_for_stop(supervisor: &GatewaySupervisor) -> (Option<Supervised>, Option<u32>) {
-    let taken = supervisor.0.lock().ok().and_then(|mut g| g.take());
-    let pid = taken
-        .as_ref()
-        .and_then(|entry| entry.child.as_ref().map(|child| child.id()));
-    (taken, pid)
+    child_supervision::take(&supervisor.0)
 }
 
 #[derive(Debug, Serialize)]

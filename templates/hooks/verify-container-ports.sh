@@ -263,10 +263,12 @@ WATCH=(
     # Local model server (`local_models` service; llama-server since v0.2.111).
     # /v1/models: the one listing it AND an adopted Ollama answer — MUST
     # MATCH vco_lib.service_adoption.HEALTH_PATHS["local_models"].
-    "vco_local_models|$LOCAL_MODELS_PROBE_PORT|http|/v1/models"
-    "vco_ollama|$LOCAL_MODELS_PROBE_PORT|http|/v1/models"
-    "ollama|$LOCAL_MODELS_PROBE_PORT|http|/v1/models"
-    "ollama_claude|$LOCAL_MODELS_PROBE_PORT|http|/v1/models"
+    # v0.2.111 NETX: "httpkey" — the listing needs the server's API key
+    # (only /health is public); see probe_port.
+    "vco_local_models|$LOCAL_MODELS_PROBE_PORT|httpkey|/v1/models"
+    "vco_ollama|$LOCAL_MODELS_PROBE_PORT|httpkey|/v1/models"
+    "ollama|$LOCAL_MODELS_PROBE_PORT|httpkey|/v1/models"
+    "ollama_claude|$LOCAL_MODELS_PROBE_PORT|httpkey|/v1/models"
     # Code-embedding service
     "vco_code_embed|$CODE_EMBED_PROBE_PORT|tcp|"
     "vct_code_embed|$CODE_EMBED_PROBE_PORT|tcp|"
@@ -283,11 +285,28 @@ WATCH=(
 
 VERBOSE="${VCT_PORT_WATCHDOG_VERBOSE:-0}"
 
+# v0.2.111 NETX: the local model server's key FILE (its path has ONE home,
+# vco_lib.local_model_server.api_key). The key goes to curl through a header
+# FILE (process substitution; printf is a builtin), never through argv. No
+# readable key → the local-models rows are skipped with the fix named, never
+# probed without the key.
+LM_KEY_FILE="$("$RUN_PY" -m vco_lib.local_model_server.api_key path 2>/dev/null)"
+if [ -z "$LM_KEY_FILE" ] || [ ! -r "$LM_KEY_FILE" ]; then
+    echo "verify-container-ports: the local model server API key ${LM_KEY_FILE:-(path unresolved)} is not readable - run python install.py --update; its port is not probed"
+    LM_KEY_FILE=""
+fi
+
 probe_port() {
     local kind="$1" port="$2" endpoint="${3:-}"
     case "$kind" in
         http)
             curl -sf --max-time 3 -o /dev/null "http://localhost:${port}${endpoint}" 2>/dev/null
+            ;;
+        httpkey)
+            [ -n "$LM_KEY_FILE" ] || return 1
+            curl -sf --max-time 3 -o /dev/null \
+                -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$LM_KEY_FILE")") \
+                "http://localhost:${port}${endpoint}" 2>/dev/null
             ;;
         tcp)
             ( exec 3<>/dev/tcp/localhost/${port} ) 2>/dev/null

@@ -40,6 +40,17 @@ shape verified against build b13119 in the P0 spike:
 * Anything else (``/api/embed``, ``/api/embeddings``, ``/api/tags``) → 404, and
   RECORDED — so a test can assert no Ollama-wire call was made.
 
+**API key (v0.2.111 NETX).** Like b13043 started with ``--api-key-file``
+(fixture ``tests/fixtures/local_models_api_key_probe/``), the fake answers
+``401 {"error": {"message": "Invalid API Key", "type":
+"authentication_error", "code": 401}}`` to every route but ``/health`` and
+``/v1/health`` unless the request carries ``Authorization: Bearer <api_key>``.
+:func:`fake_llama_server` defaults ``api_key`` to the machine key the client
+helper reads (``vco_lib.local_model_server.api_key.read_key`` — the test
+session's redirected state dir), so every test that drives a VCO client
+against this fake proves that client sends the key; ``api_key=None`` turns the
+gate off. Rejected requests are recorded in ``unauthorized``.
+
 Knobs (set on the instance between requests): ``fail_next`` (a list of
 ``(status, body)`` answers served before the normal path), ``poison``
 (``"zero"`` | ``"nan"`` — the next vectors come back unusable with HTTP 200),
@@ -49,6 +60,15 @@ for BOS); vectors are deterministic per (model, text) and L2-normalised.
 
 Later phases (chat, unload, health) extend THIS fake rather than adding a
 second one.
+
+**Standalone (v0.2.111 PN-5)** — the hub's native-server supervisor tests run
+it as the ``llama-server`` process itself: ``python fake_llama_server.py
+--host H --port N [any other router flags, ignored]`` serves
+:data:`DEFAULT_MODELS` in the foreground. Only there, ``GET /test/exit``
+answers and then ends the process (exit code 3) — the crash a supervisor must
+see — and ``FAKE_LLAMA_ENV_PROBE`` (an env var naming a file) makes it write
+that file at start-up, so a test can prove the launch env reached it. Stdlib
+only: it runs on any ``python3``.
 """
 
 from __future__ import annotations
@@ -56,7 +76,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import socket
+import sys
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -126,6 +148,12 @@ class FakeLlamaServer:
     #: thinking-mode leak (content empty, reasoning_content non-empty).
     chat_reply: Optional[str] = None
     reasoning_only: bool = False
+    #: Standalone mode only: ``GET /test/exit`` ends the PROCESS (a crash).
+    exit_route: bool = False
+    #: The key every route but /health demands (None: no gate).
+    api_key: Optional[str] = None
+    #: ``(method, path)`` of every request refused for a missing/wrong key.
+    unauthorized: list[tuple[str, str]] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     # ---- inspection --------------------------------------------------
@@ -139,6 +167,16 @@ class FakeLlamaServer:
         return [p for p in self.paths() if p.startswith("/api/")]
 
     # ---- answers -----------------------------------------------------
+    def authorized(self, method: str, path: str, authorization: Optional[str]) -> bool:
+        """b13043's gate: ``/health`` is public, everything else needs the key."""
+        if self.api_key is None or path.partition("?")[0] in PUBLIC_PATHS:
+            return True
+        if authorization == f"Bearer {self.api_key}":
+            return True
+        with self._lock:
+            self.unauthorized.append((method, path))
+        return False
+
     def answer(self, method: str, path: str, body: Any) -> tuple[int, Any]:
         with self._lock:
             self.requests.append((method, path, body))
@@ -263,6 +301,12 @@ class FakeLlamaServer:
                                "total_tokens": prompt_tokens}}
 
 
+#: The routes b13043 serves without the key.
+PUBLIC_PATHS = ("/health", "/v1/health")
+#: b13043's 401 body (measured).
+UNAUTHORIZED_BODY = {"error": {"message": "Invalid API Key", "type": "authentication_error", "code": 401}}
+
+
 def _handler_for(fake: FakeLlamaServer) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 — keep test output quiet
@@ -277,11 +321,21 @@ def _handler_for(fake: FakeLlamaServer) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(data)
 
         def do_GET(self) -> None:  # noqa: N802 — http.server API
+            if fake.exit_route and self.path == "/test/exit":
+                self._send(200, {"exiting": True})
+                self.wfile.flush()
+                os._exit(3)
+            if not fake.authorized("GET", self.path, self.headers.get("Authorization")):
+                self._send(401, UNAUTHORIZED_BODY)
+                return
             self._send(*fake.answer("GET", self.path, None))
 
         def do_POST(self) -> None:  # noqa: N802 — http.server API
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length) if length else b""
+            if not fake.authorized("POST", self.path, self.headers.get("Authorization")):
+                self._send(401, UNAUTHORIZED_BODY)
+                return
             try:
                 body: Any = json.loads(raw) if raw else None
             except ValueError:
@@ -291,10 +345,19 @@ def _handler_for(fake: FakeLlamaServer) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
+_MACHINE_KEY = object()
+
+
 @contextmanager
-def fake_llama_server(models: tuple[FakeModel, ...] = DEFAULT_MODELS) -> Iterator[FakeLlamaServer]:
-    """Run a :class:`FakeLlamaServer` for the duration of the ``with`` block."""
-    fake = FakeLlamaServer(models={m.served_as: m for m in models})
+def fake_llama_server(models: tuple[FakeModel, ...] = DEFAULT_MODELS, *,
+                      api_key: Any = _MACHINE_KEY) -> Iterator[FakeLlamaServer]:
+    """Run a :class:`FakeLlamaServer` for the duration of the ``with`` block,
+    gated by the machine key by default (module docstring)."""
+    if api_key is _MACHINE_KEY:
+        from vco_lib.local_model_server.api_key import read_key
+
+        api_key = read_key()
+    fake = FakeLlamaServer(models={m.served_as: m for m in models}, api_key=api_key)
     server = ThreadingHTTPServer(("127.0.0.1", 0), _handler_for(fake))
     server.daemon_threads = True
     fake.url = f"http://127.0.0.1:{server.server_address[1]}"
@@ -314,3 +377,33 @@ def refused_url() -> str:
     port = sock.getsockname()[1]
     sock.close()
     return f"http://127.0.0.1:{port}"
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    """Standalone mode (module docstring): serve until killed or told to exit."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description="A fake llama-server router.")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--api-key-file", default=None)
+    args, _router_flags = parser.parse_known_args(argv)
+    api_key = None
+    if args.api_key_file:  # as llama-server: the first non-comment line
+        with open(args.api_key_file, encoding="utf-8") as fh:
+            api_key = next((ln.strip() for ln in fh if ln.strip() and not ln.startswith("#")), None)
+    probe = os.environ.get("FAKE_LLAMA_ENV_PROBE")
+    if probe:
+        with open(probe, "w", encoding="utf-8") as fh:
+            fh.write(str(os.getpid()))
+    fake = FakeLlamaServer(models={m.served_as: m for m in DEFAULT_MODELS}, exit_route=True,
+                           api_key=api_key)
+    server = ThreadingHTTPServer((args.host, args.port), _handler_for(fake))
+    server.daemon_threads = True
+    fake.url = f"http://{args.host}:{args.port}"
+    server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

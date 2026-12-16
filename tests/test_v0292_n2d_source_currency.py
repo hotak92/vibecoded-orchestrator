@@ -851,6 +851,9 @@ class ProbeRegistrationTests(unittest.TestCase):
             # v0.2.106: the local-summary-model status may probe the hardware
             # tier (nvidia-smi) when no install record names the model.
             local_summary_status=lambda: None,
+            # v0.2.111 PN-4: the local model server GPU check execs/inspects
+            # the container and reads its logs — injected like the others.
+            local_models_gpu=lambda: None,
         )
         with TemporaryDirectory() as td:
             root = Path(td)

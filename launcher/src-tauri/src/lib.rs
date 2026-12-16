@@ -3248,6 +3248,7 @@ pub fn run() {
             commands::local_models_lifetime_prefs::set_ollama_idle_unload,
             commands::local_models_lifetime_prefs::ollama_models_status,
             commands::local_models_lifetime_prefs::ollama_unload_model,
+            commands::local_models_lifetime_prefs::list_local_models,
             // v0.2.111: the Keep loaded list (Preferences → Ollama model
             // unloading) — the models the hub never unloads for being idle.
             commands::local_models_lifetime_prefs::get_local_models_keep_loaded,

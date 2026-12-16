@@ -566,6 +566,19 @@ Why two knobs and not one: compose classifies a short-syntax source as a **bind*
 
 **Who writes them: VCO, not you.** Since v0.2.97 `infrastructure/.env` is written from the `service_endpoints` rows by `vco_lib/compose_env.py::write_service_keys` — the port keys (`WEAVIATE_PORT`, `WEAVIATE_GRPC_PORT`, `LOCAL_MODELS_PORT`, `CODE_EMBED_PORT`) for `vco_managed` rows, and the data-source knobs (`VCT_OLLAMA_DATA_SOURCE`, `VCT_CODE_EMBED_CACHE_SOURCE`, …) for every row that records an observed mount — adopted containers included, so a recreate outside `install.py` still binds the recorded data (v0.2.101) — inside one marker-delimited block that every row change rewrites. Never hand-edit the file: a line outside the block that assigns a key the rows state is superseded on the next write, because the row is the source of truth and compose must never see two assignments. The code_embed row stores the observed `/cache` mount (bind path or volume name) and projects it as `VCT_CODE_EMBED_CACHE_SOURCE` / `VCT_CODE_EMBED_VOLUME_NAME`; every recreate of the container verifies the mount before and after, and a mismatch refuses or rolls back — an existing model cache is never bypassed. To change a service's data source, change its row (`python -m vco_lib.service_endpoints adopt|move|hand-to-vco`, or the launcher's Services page): the mount identity travels with the row. When the local models service is not `vco_managed`, the same writer states `CODE_EMBED_LOCAL_MODELS_URL` (renamed from `CODE_EMBED_OLLAMA_URL`; an old line is renamed in `.env`) so the code-embed container reaches it through the runtime's loopback alias (`host.containers.internal` on podman, `host.docker.internal:host-gateway` on docker) instead of the in-network name. On SELinux-enforcing hosts a swapped-in bind source needs the `:Z` flag — see [SELinux: bind-mount layouts need a `:Z` flag](TROUBLESHOOTING.md) in the troubleshooting guide.
 
+### Published ports and the local model server key (v0.2.111)
+
+`vco_lib/compose_env.py` also writes two keys into `infrastructure/.env` on every install/update:
+
+| Key | Value | Source |
+|---|---|---|
+| `VCT_BIND_HOST` | `127.0.0.1` (default) or `0.0.0.0` | the launcher preference `app_state[network.bind_host]` — the ONE switch; every published port (`${VCT_BIND_HOST:-127.0.0.1}:<port>:<container port>`) follows it |
+| `VCT_LOCAL_MODELS_KEY_FILE` | the HOST path of `<vct_root>/keys/local-models.key` | `vco_lib.local_model_server.api_key` — the key FILE compose mounts read-only at `/run/vco/local-models.key` for `llama-server --api-key-file` and code-embed; never the key itself |
+
+The key is created once by install (`python -m vco_lib.local_model_server.api_key ensure` does the same and prints
+only the path), never rotated silently, and removed by uninstall. The native server's `launch.json` names the same
+file. Details and error messages: [TROUBLESHOOTING.md](TROUBLESHOOTING.md) ("Service ports bind loopback").
+
 ### Weaviate raft snapshots before a move (v0.2.106)
 
 Before VCO re-creates a Weaviate container that would move its data from Weaviate 1.28 or older onto a newer release, it runs the old image once on the same data until a raft snapshot holds the whole schema history (see [Weaviate collections lose their data at every restart](TROUBLESHOOTING.md)). Two knobs, both read by `vco_lib/weaviate_raft_guard.py`:
@@ -659,6 +672,7 @@ Set these before running `bash first-install.sh` (or export them for the duratio
 | `VCO_UPSTREAM_URL=<url>` | Override the git remote a release-zip install bootstraps from (`vco_lib/git_bootstrap.py`; the launcher's `self_update` reads the same name). For an enterprise mirror or a fork: the install clones/fetches THIS URL instead of the compiled default. Empty / whitespace-only values are ignored. |
 | `VCO_INSTALL_RELEASE_TAG=<tag>` | Pin the release tag a release-zip install checks out (`v0.2.110`-style). An explicit value wins over the tag derived from the archive name; empty / whitespace-only is ignored. Mostly useful for reproducing an install at a known version. |
 | `VCO_SKIP_GIT_BOOTSTRAP=1` | Skip the git-checkout bootstrap of a release-zip install entirely, leaving the extracted archive in place. Intended for offline / air-gapped hosts with no `git` and no reachable remote. A bootstrap failure otherwise stops the install with the git error. |
+| `VCT_ROCM_GFX_VERSION=<gfx>` | AMD ROCm only: sets `HSA_OVERRIDE_GFX_VERSION` in the local model container (`infrastructure/docker-compose.rocm.yml` / `podman-compose.rocm.yml`). A workaround for a card ROCm does not support — for example `10.3.0` on an RDNA2 card — never a default: unset or empty (the default since v0.2.111), the container gets an empty value and ROCm uses the card's own gfx id. `install.py` writes an explicit value to `infrastructure/.env`, which keeps it for later compose runs; remove the line there to drop it. When the server lists no ROCm device, `local_models_gpu_unavailable` names this knob. |
 
 The five `VCT_INSTALL_*` names below are **internal — do not set them**. `install.py` sets them itself when it
 relaunches under the install's `.venv` (the launcher starts it with the system `python3`, which cannot import the

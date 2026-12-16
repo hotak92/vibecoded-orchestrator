@@ -524,6 +524,9 @@ def test_zero_vector_query_is_loud_load_crash_and_writes_only_a_marker(
     monkeypatch, tmp_path
 ):
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path))
+    from vco_lib.local_model_server.api_key import ensure_key
+
+    ensure_key()  # v0.2.111 NETX: every install has the server's key; the fake demands it
     monkeypatch.setattr(eo, "_hint", lambda args: f"podman {args}")
     monkeypatch.setattr(eo, "watchdog_state", lambda _c: "watchdog running")
     adapter = _adapter_with_payload(monkeypatch, _v1([[0.0, 0.0]]))

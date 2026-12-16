@@ -345,6 +345,12 @@ def test_real_post_edit_hook_reconciles_its_own_project_not_the_checkout(tmp_pat
         "VCT_EDIT_POST_CHECK_SECS": "1",
     }
 
+    # v0.2.111 NETX: the fixture state dir is a healthy install's — it holds
+    # the local model server's API key (install creates it).
+    from vco_lib.local_model_server.api_key import ensure_key
+
+    ensure_key(tmp_path / "state")
+
     before_claude_md = _repo_claude_md_sha()
     before_ledger = _ledger_state(REPO_ROOT)
 

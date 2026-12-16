@@ -45,6 +45,7 @@ __all__ = [
     "relay_detached",
     "run_supervised",
     "signal_group",
+    "stop_process_group",
 ]
 
 #: Seconds a forwarded signal (or the ceiling's SIGTERM) gets before SIGKILL
@@ -70,9 +71,118 @@ def signal_group(proc: Any, sig: int) -> None:
             else:
                 proc.terminate()
             return
+        if int(proc.pid) <= 1:
+            return  # never pid 0 (our own group) or 1 (init)
         os.killpg(proc.pid, sig)
     except (ProcessLookupError, PermissionError, OSError):
         pass  # the group is already gone
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # it exists (EPERM): not provably gone
+    return True
+
+
+def _wait_group_gone(pgid: int, seconds: float, *, poll_s: float = 0.05) -> bool:
+    """Whether every member of process group *pgid* is gone within
+    *seconds* (a descendant reparented to init or a subreaper stays a member
+    until that reaper collects it)."""
+    end = time.monotonic() + seconds
+    while True:
+        if not _group_alive(pgid):
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(poll_s)
+
+
+def _owned_group(proc: Any) -> Optional[int]:
+    """*proc*'s process group id when it provably is a group THIS process
+    started: a ``subprocess.Popen`` child not yet reaped (so its pid cannot
+    have been reused), pid > 1, leading its own group (started with
+    ``start_new_session``), and not our own group. ``None`` otherwise."""
+    if os.name == "nt" or not isinstance(proc, subprocess.Popen) or proc.returncode is not None:
+        return None
+    pid = int(proc.pid)
+    if pid <= 1:
+        return None
+    try:
+        pgid = os.getpgid(pid)
+    except OSError:
+        return None
+    if pgid != pid or pgid == os.getpgrp():
+        return None
+    return pgid
+
+
+def _reap(proc: Any, grace_s: float) -> str:
+    """terminate → wait → kill → wait for *proc* alone; ``""`` when it exited."""
+    if proc.poll() is None:
+        proc.terminate()
+    try:
+        proc.wait(timeout=grace_s)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=grace_s)
+        except subprocess.TimeoutExpired:
+            return f"process {getattr(proc, 'pid', '?')} did not exit after kill"
+    return ""
+
+
+def stop_process_group(
+    proc: Any,
+    *,
+    grace_s: float = SUPERVISE_GRACE_S,
+    run: Optional[Callable[..., Any]] = None,
+) -> str:
+    """Stop a child THIS process started in its own process group, AND every
+    process in that group (what the child started). Returns ``""`` once that
+    is confirmed, else a note naming what could not be confirmed.
+
+    POSIX: when :func:`_owned_group` proves the group is ours, SIGTERM to the
+    group, wait *grace_s* for the child and for the group to empty, then
+    SIGKILL to the group and the same wait. Windows: ``taskkill /T /F`` on the
+    child's tree while it still runs (its pid is ours as long as the Popen
+    holds its handle), then the child alone as below. Anything not provably
+    ours (an already-reaped child, a stand-in object) is stopped as the child
+    alone — terminate, wait, kill — never by a group id that might have been
+    reused."""
+    if os.name == "nt":
+        pid = int(getattr(proc, "pid", 0) or 0)
+        if isinstance(proc, subprocess.Popen) and proc.poll() is None and pid > 1:
+            from vco_lib.windowless_spawn import no_window_popen_kwargs  # noqa: PLC0415
+
+            try:
+                (run or subprocess.run)(  # noqa: S603 — fixed argv, our own child's pid
+                    ["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, text=True,
+                    timeout=max(grace_s, 5.0), **no_window_popen_kwargs())
+            except (subprocess.TimeoutExpired, OSError):
+                pass  # the child-alone stop below still runs
+        return _reap(proc, grace_s)
+    pgid = _owned_group(proc)
+    if pgid is None:
+        return _reap(proc, grace_s)
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        signal_group(proc, int(sig))
+        try:
+            proc.wait(timeout=grace_s)
+        except subprocess.TimeoutExpired:
+            continue
+        if _wait_group_gone(pgid, grace_s):
+            return ""
+    try:
+        proc.wait(timeout=grace_s)
+    except subprocess.TimeoutExpired:
+        return f"process {proc.pid} did not exit after SIGKILL to its group"
+    if _wait_group_gone(pgid, grace_s):
+        return ""
+    return f"process group {pgid} still has members after SIGKILL"
 
 
 def run_supervised(

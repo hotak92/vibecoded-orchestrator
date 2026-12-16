@@ -64,7 +64,9 @@ def test_embed_requests_carry_no_keep_alive_since_llamacpp():
     sent. P4 moved the CHAT body to llama.cpp too — no request carries one."""
     captured = {}
 
-    def _fake_bounded_post(session, url, json=None, timeout=None):  # noqa: A002
+    def _fake_bounded_post(session, url, json=None, timeout=None, headers=None):  # noqa: A002
+        from vco_lib.local_model_server.api_key import auth_headers as _auth  # v0.2.111 NETX
+        assert headers == _auth(), "the local model server request carries its key"
         captured["json"] = json
         return _FakeResp()
 

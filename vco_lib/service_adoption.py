@@ -384,6 +384,7 @@ class MountSpec:
     source: str        # host path (bind) or volume NAME (volume)
     destination: str   # container-side path
     options: str       # "Z" when SELinux relabelled, else ""
+    read_only: bool = False  # inspect RW=false / Options or Mode containing ro
 
     def render_short(self) -> str:
         """The compose short syntax for this mount (storage_ux.rs shape)."""
@@ -463,7 +464,10 @@ def mount_from_inspect(entry: Any) -> Optional[MountSpec]:
     destination = str(entry.get("Destination", "") or "")
     if not source or not destination:
         return None
-    return MountSpec(kind, source, destination, "Z" if relabel else "")
+    read_only = (entry.get("RW") is False
+                 or any(str(o).strip() == "ro" for o in options)
+                 or "ro" in {p.strip() for p in mode.split(",")})
+    return MountSpec(kind, source, destination, "Z" if relabel else "", read_only)
 
 
 def live_service_state(ref: str, runtime: str, run: RunFn) -> Optional[LiveServiceState]:
@@ -557,16 +561,20 @@ def choose_gpu_vendor(evidence: Sequence[Optional[str]],
 # Compose-side: parse / substitute / merge
 # ===========================================================================
 
-_SUBST_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?))?\}")
+_SUBST_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::([-?])(.*?))?\}")
 
 
 def _substitute_str(value: str, env: dict) -> str:
+    """``${VAR}``, ``${VAR:-default}`` and ``${VAR:?error}`` (v0.2.111 NETX:
+    the local model server key mount). An unset ``:?`` variable reads as
+    empty here — this is a read-only model of the config; compose itself
+    stops on it with the message when anything is created."""
     def repl(m: "re.Match[str]") -> str:
-        name, default = m.group(1), m.group(2)
+        name, op, arg = m.group(1), m.group(2), m.group(3)
         got = env.get(name, "")
         if got != "":
             return got
-        return default if default is not None else ""
+        return arg if op == "-" else ""
 
     return _SUBST_RE.sub(repl, value)
 
@@ -908,9 +916,12 @@ def reconcile_service(service: str, live: LiveServiceState, cfg_service: dict,
     effective_ports: dict[str, str] = {}
     for entry in cfg_ports:
         if isinstance(entry, str):
+            # `[ip:]host:container[/proto]` — v0.2.111 NETX: every VCO port
+            # carries the bind ip (`127.0.0.1:8081:8080`), so the host port is
+            # the second-to-last field, never the first.
             parts = entry.split(":")
             if len(parts) >= 2:
-                host, cont = parts[0], parts[-1].split("/")[0]
+                host, cont = parts[-2], parts[-1].split("/")[0]
                 effective_ports[cont] = host
         elif isinstance(entry, dict):
             cont = str(entry.get("target", "") or "").split("/")[0]
@@ -961,10 +972,31 @@ def _mount_problems(final_service: dict, final_top_volumes: dict,
                 f"volume {dest}: live {live_mount.source} would become {got.source}"
             )
     for dest in set(final) - set(live_by_dest):
+        if _is_key_file_mount(final[dest]):
+            continue
         problems.append(
             f"mount {dest} absent live would be ADDED by the reconciled config"
         )
     return problems
+
+
+def _is_key_file_mount(mount: MountSpec) -> bool:
+    """Exactly THIS machine's canonical key file, read-only at its one target.
+
+    A different read-only bind source at that destination is not a credential
+    VCO installed and receives no exemption.
+    """
+    from vco_lib.local_model_server.api_key import CONTAINER_KEY_PATH, key_path  # noqa: PLC0415
+
+    options = {o.strip() for o in (mount.options or "").split(",")}
+    # Canonical host filesystem paths on BOTH sides: compose may spell the
+    # same source with `..` or a symlink. Docker Desktop/WSL may instead
+    # report a backend-translated path; VCO does not guess a reverse mapping —
+    # an unresolved mismatch remains a refusal rather than over-approving it.
+    source = Path(mount.source).expanduser().resolve(strict=False)
+    expected = key_path().expanduser().resolve(strict=False)
+    return (mount.destination == CONTAINER_KEY_PATH and mount.kind == "bind"
+            and source == expected and (mount.read_only or "ro" in options))
 
 
 def _verify_final_mounts(fragments: dict, cfg_service: dict, top_volumes: dict,
@@ -1296,11 +1328,14 @@ HEALTH_PATHS: dict[str, str] = {
 
 
 def _default_fetch(url: str, timeout: float) -> Optional[int]:
+    from vco_lib.local_model_server.api_key import LocalModelsKeyError  # noqa: PLC0415
     from vco_lib.service_probe_http import open_probe  # noqa: PLC0415
 
     try:
         with open_probe(url, timeout) as resp:  # a redirect is an error, never followed
             return int(resp.status)
+    except LocalModelsKeyError:
+        raise  # v0.2.111 NETX: a missing key is a broken install, never "not answering"
     except Exception:  # noqa: BLE001 — every failure is "not answering (yet)"
         return None
 
@@ -1597,7 +1632,8 @@ def _plan_all(root: Path, runtime: str, run: RunFn, log: LogFn,
             probe.extend(["-f", str(path)])
         probe.append("config")
         try:
-            res = run(probe, capture_output=True, text=True, timeout=60)
+            res = run(probe, capture_output=True, text=True, timeout=60,
+                      env=_compose_env.compose_process_env())
             parses = res.returncode == 0
         except (subprocess.TimeoutExpired, OSError):
             parses = False
@@ -1657,7 +1693,7 @@ def _up_under_installer(compose_argv: list[str], files: Sequence[Path],
 
     try:
         up = _compose_recovery.compose_up_with_recovery(
-            argv, env=None, timeout=timeout, runtime=runtime,
+            argv, env=_compose_env.compose_process_env(), timeout=timeout, runtime=runtime,
             provider=_compose_provider.detect(runtime, argv=compose_argv, run=run),
             run=logged, compose_run=logged, log=lambda _msg: None)
     except OSError as exc:
@@ -1682,7 +1718,7 @@ def _rollback_under_owner(plan: ServicePlan, compose_argv: Sequence[str],
     cwd = working_dir or None
     try:
         res = _run_logged(argv, run, result, capture_output=True, text=True,
-                          cwd=cwd, timeout=600)
+                          cwd=cwd, timeout=600, env=_compose_env.compose_process_env())
     except (subprocess.TimeoutExpired, OSError) as exc:
         return f"rollback under the owning project failed to run: {exc}"
     if res.returncode != 0:
@@ -1714,6 +1750,11 @@ def _post_verify(plan: ServicePlan, own_project: str, runtime: str, run: RunFn,
         return "could not re-read the adopted container's state"
     before = {m.destination: m.key() for m in (plan.live.mounts if plan.live else ())}
     after = {m.destination: m.key() for m in live.mounts}
+    added = set(after) - set(before)
+    for mount in live.mounts:
+        if mount.destination in added and _is_key_file_mount(mount):
+            after.pop(mount.destination, None)
+            added.discard(mount.destination)
     if before != after:
         return f"mounts changed across the adoption: {before} → {after}"
     host_port = live_http_host_port(plan.service, plan.live)
