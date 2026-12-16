@@ -49,6 +49,15 @@ for BOS); vectors are deterministic per (model, text) and L2-normalised.
 
 Later phases (chat, unload, health) extend THIS fake rather than adding a
 second one.
+
+**Standalone (v0.2.111 PN-5)** — the hub's native-server supervisor tests run
+it as the ``llama-server`` process itself: ``python fake_llama_server.py
+--host H --port N [any other router flags, ignored]`` serves
+:data:`DEFAULT_MODELS` in the foreground. Only there, ``GET /test/exit``
+answers and then ends the process (exit code 3) — the crash a supervisor must
+see — and ``FAKE_LLAMA_ENV_PROBE`` (an env var naming a file) makes it write
+that file at start-up, so a test can prove the launch env reached it. Stdlib
+only: it runs on any ``python3``.
 """
 
 from __future__ import annotations
@@ -56,7 +65,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import socket
+import sys
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -126,6 +137,8 @@ class FakeLlamaServer:
     #: thinking-mode leak (content empty, reasoning_content non-empty).
     chat_reply: Optional[str] = None
     reasoning_only: bool = False
+    #: Standalone mode only: ``GET /test/exit`` ends the PROCESS (a crash).
+    exit_route: bool = False
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     # ---- inspection --------------------------------------------------
@@ -277,6 +290,10 @@ def _handler_for(fake: FakeLlamaServer) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(data)
 
         def do_GET(self) -> None:  # noqa: N802 — http.server API
+            if fake.exit_route and self.path == "/test/exit":
+                self._send(200, {"exiting": True})
+                self.wfile.flush()
+                os._exit(3)
             self._send(*fake.answer("GET", self.path, None))
 
         def do_POST(self) -> None:  # noqa: N802 — http.server API
@@ -314,3 +331,27 @@ def refused_url() -> str:
     port = sock.getsockname()[1]
     sock.close()
     return f"http://127.0.0.1:{port}"
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    """Standalone mode (module docstring): serve until killed or told to exit."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description="A fake llama-server router.")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, required=True)
+    args, _router_flags = parser.parse_known_args(argv)
+    probe = os.environ.get("FAKE_LLAMA_ENV_PROBE")
+    if probe:
+        with open(probe, "w", encoding="utf-8") as fh:
+            fh.write(str(os.getpid()))
+    fake = FakeLlamaServer(models={m.served_as: m for m in DEFAULT_MODELS}, exit_route=True)
+    server = ThreadingHTTPServer((args.host, args.port), _handler_for(fake))
+    server.daemon_threads = True
+    fake.url = f"http://{args.host}:{args.port}"
+    server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

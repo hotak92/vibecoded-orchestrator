@@ -1,0 +1,912 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 VibeCoded Tools
+//
+//! Hub supervision of the NATIVE local model server (v0.2.111 PN-5).
+//!
+//! On Windows and macOS the local model server is not a container: install
+//! places a `llama-server` build under `<vct_root>/local-models-runtime/` and
+//! writes ONE launch descriptor, `launch.json` = `{exe, argv, env, cwd, port}`
+//! (`vco_lib/local_model_server/launch.py`). The hub is the always-on service,
+//! so it holds that server as its child — mirroring the launcher's model
+//! gateway child (plan decision D8: no boot unit of its own).
+//!
+//! ## When it acts
+//!
+//! Only while the `local_models` endpoint row is `backend = 'native'`, mode
+//! `vco_managed` and enabled ([`is_native_managed`]). A container row is the
+//! infra watchdog's; this loop then does nothing (and stops a child it still
+//! holds from an earlier native row, so the container can have the port).
+//!
+//! ## One tick
+//!
+//! * **Nothing held** — resolve the paths (Python, once per session:
+//!   `python -m vco_lib.local_model_server.launch paths --json`), load and
+//!   check `launch.json` ([`load_launch`]: present, well-formed, `exe` an
+//!   existing file INSIDE the runtime root), refuse when anything already
+//!   answers on its port (adopt nothing, spawn nothing), else spawn it with
+//!   output to `<logs>/local-models-native.log` (the previous run's kept as
+//!   `.1`; truncated when it passes [`LOG_CAP_BYTES`]) and record the pid file
+//!   `<vct_root>/state/local-models.pid`.
+//! * **Held and alive** — `GET /health` on its port, logged on change.
+//! * **Held and dead** — ONE respawn per hub session after the backoff
+//!   (`child_supervision`, the gateway's rules); after a second death the
+//!   deferral [`DEFERRAL_ID`] is written and nothing is restarted again.
+//!
+//! The service pause marker (`watchdog-paused/ollama`, the shared one every
+//! automatic restarter honours) means "stopped on purpose": the held child
+//! is stopped and nothing is started or respawned while it exists. The
+//! launcher's auto-restart toggle switches respawns off (the first start is
+//! the hub's job either way: no other starter exists for a native row).
+//!
+//! ## Stop
+//!
+//! Only the child THIS hub holds — the `Child` handle, its pid checked
+//! against the pid file record and its process start token — is ever
+//! signalled; nothing is killed by name or by port. The hub's graceful
+//! shutdown ([`shutdown`], called from `main.rs` after SIGTERM — which is what
+//! `vct-hub --stop` and uninstall's quiesce step send) stops it too.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use vct_launcher_core::db::service_endpoints::{EndpointBackend, EndpointMode, ServiceEndpointRow};
+use vct_launcher_core::process::{
+    process_start_token, start_token_verdict, CommandExt as _, StartTokenVerdict,
+};
+use vct_launcher_core::services::child_supervision::{
+    self as cs, HealthReading, Supervised, Supervision,
+};
+use vct_launcher_core::services::deferral_bridge;
+use vct_launcher_core::services::service_endpoints::{self, CoreService};
+
+use crate::infra_watchdog::{parse_enabled, parse_interval_with, watcher_enabled};
+use crate::modules_api::LauncherDbHandle;
+
+/// The deferral written once the respawn budget is spent. Registered in
+/// `vco_lib/deferral_conditions.toml` by the GPU-check lane (PN-4).
+pub const DEFERRAL_ID: &str = "local_models_native_unsupervised";
+
+/// Env var that disables this supervisor when set to `0`/`false`/`no`/`off`.
+pub const ENV_ENABLED: &str = "VCT_HUB_LOCAL_MODELS_NATIVE";
+/// Env var overriding the tick interval (seconds).
+pub const ENV_INTERVAL: &str = "VCT_HUB_LOCAL_MODELS_NATIVE_INTERVAL_SECS";
+pub const DEFAULT_INTERVAL_SECS: u64 = 10;
+pub const MIN_INTERVAL_SECS: u64 = 2;
+
+/// The server's output, under the VCO logs dir.
+pub const LOG_BASENAME: &str = "local-models-native.log";
+/// A running server's log is truncated once it passes this size.
+pub const LOG_CAP_BYTES: u64 = 16 * 1024 * 1024;
+
+/// SIGTERM-to-SIGKILL grace when stopping the held server. Short enough that a
+/// `vct-hub --stop` (which waits 10 s for the hub to exit) is not outlasted.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+const PATHS_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a failed path resolution (no Python, no install root) is not
+/// retried — the tick must not start an interpreter every few seconds.
+const PATHS_RETRY: Duration = Duration::from_secs(600);
+/// Deferral-write attempts before the supervisor stops trying.
+const MAX_DEFERRAL_ATTEMPTS: u8 = 3;
+
+/// Does `row` hand the local model server to this supervisor?
+pub fn is_native_managed(row: Option<&ServiceEndpointRow>) -> bool {
+    row.is_some_and(|r| {
+        r.backend == EndpointBackend::Native && r.mode == EndpointMode::VcoManaged && r.enabled
+    })
+}
+
+// ─── Paths and the launch descriptor ────────────────────────────────────
+
+/// Where the descriptor, the runtime root and the pid file are — decided by
+/// `vco_lib.local_model_server.launch` (the one home of those rules).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativePaths {
+    pub launch: PathBuf,
+    pub runtime_root: PathBuf,
+    pub pid_file: PathBuf,
+}
+
+/// Parse `launch paths --json`.
+pub fn parse_paths_reply(stdout: &str) -> Result<NativePaths, String> {
+    let v: serde_json::Value = serde_json::from_str(stdout.trim())
+        .map_err(|e| format!("launch paths: not JSON ({e}): {}", stdout.trim()))?;
+    if v.get("ok").and_then(|o| o.as_bool()) != Some(true) {
+        return Err(format!("launch paths: not ok: {}", stdout.trim()));
+    }
+    let field = |k: &str| -> Result<PathBuf, String> {
+        v.get(k)
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| format!("launch paths: no `{k}` in {}", stdout.trim()))
+    };
+    Ok(NativePaths {
+        launch: field("launch")?,
+        runtime_root: field("runtime_root")?,
+        pid_file: field("pid_file")?,
+    })
+}
+
+/// `launch.json` as written by `vco_lib.local_model_server.launch`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Descriptor {
+    exe: String,
+    argv: Vec<String>,
+    env: BTreeMap<String, String>,
+    cwd: String,
+    port: u16,
+}
+
+/// A descriptor that passed every check, ready to spawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    /// Canonical, inside the runtime root.
+    pub exe: PathBuf,
+    pub argv: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub cwd: PathBuf,
+    pub port: u16,
+}
+
+/// Read and check `paths.launch`. `Err` carries the refusal, worded for the
+/// log: missing, malformed, or an `exe` that is not an existing file inside
+/// the runtime root.
+pub fn load_launch(paths: &NativePaths) -> Result<Launch, String> {
+    let raw = match std::fs::read_to_string(&paths.launch) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!(
+                "no launch descriptor at {} — the native runtime is not provisioned \
+                 (`python install.py --update` places it)",
+                paths.launch.display()
+            ))
+        }
+        Err(e) => return Err(format!("cannot read {}: {e}", paths.launch.display())),
+    };
+    let d: Descriptor = serde_json::from_str(&raw).map_err(|e| {
+        format!(
+            "{} is not a valid launch descriptor: {e}",
+            paths.launch.display()
+        )
+    })?;
+    let malformed = |why: &str| format!("{} is malformed: {why}", paths.launch.display());
+    if d.port == 0 {
+        return Err(malformed("port 0"));
+    }
+    let exe = PathBuf::from(&d.exe);
+    if d.exe.is_empty() || !exe.is_absolute() {
+        return Err(malformed("`exe` is not an absolute path"));
+    }
+    if d.env
+        .iter()
+        .any(|(k, v)| k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0'))
+        || d.argv.iter().any(|a| a.contains('\0'))
+    {
+        return Err(malformed(
+            "an env name or argument cannot be passed to a process",
+        ));
+    }
+    let root = dunce::canonicalize(&paths.runtime_root).map_err(|e| {
+        format!(
+            "the native runtime root {} is not there ({e}); refusing {}",
+            paths.runtime_root.display(),
+            d.exe
+        )
+    })?;
+    let exe =
+        dunce::canonicalize(&exe).map_err(|e| format!("`exe` {} is not there ({e})", d.exe))?;
+    if !exe.starts_with(&root) || exe == root {
+        return Err(format!(
+            "`exe` {} is outside the VCO runtime root {}; refused",
+            exe.display(),
+            root.display()
+        ));
+    }
+    if !exe.is_file() {
+        return Err(format!("`exe` {} is not a file; refused", exe.display()));
+    }
+    let cwd = if d.cwd.is_empty() {
+        exe.parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| root.clone())
+    } else {
+        PathBuf::from(&d.cwd)
+    };
+    if !cwd.is_dir() {
+        return Err(malformed(&format!(
+            "`cwd` {} is not a directory",
+            cwd.display()
+        )));
+    }
+    Ok(Launch {
+        exe,
+        argv: d.argv,
+        env: d.env,
+        cwd,
+        port: d.port,
+    })
+}
+
+// ─── Spawn, log, pid file ───────────────────────────────────────────────
+
+/// Open the log for a new run: the previous run's log becomes `<log>.1`
+/// (replacing the one before it), the new one starts empty.
+fn open_log_for_spawn(log: &Path) -> Result<std::fs::File, String> {
+    if let Some(dir) = log.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    }
+    if log.exists() {
+        let mut old = log.as_os_str().to_owned();
+        old.push(".1");
+        let _ = std::fs::remove_file(&old);
+        let _ = std::fs::rename(log, &old);
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(log)
+        .and_then(|f| {
+            // Reopened in append mode, so a truncation by
+            // `bound_log` lands the child's next write at the new end.
+            drop(f);
+            std::fs::OpenOptions::new().append(true).open(log)
+        })
+        .map_err(|e| format!("open {}: {e}", log.display()))
+}
+
+/// Truncate a running server's log that has passed [`LOG_CAP_BYTES`].
+fn bound_log(log: &Path) {
+    let Ok(meta) = std::fs::metadata(log) else {
+        return;
+    };
+    if meta.len() <= LOG_CAP_BYTES {
+        return;
+    }
+    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(log) {
+        let _ = f.set_len(0);
+        tracing::info!(
+            "[vct-hub] native local model server: {} passed {} MiB and was truncated.",
+            log.display(),
+            LOG_CAP_BYTES / (1024 * 1024)
+        );
+    }
+}
+
+/// Spawn `launch`, detached, its output to `log`.
+pub fn spawn_launch(launch: &Launch, log: &Path) -> Result<Child, String> {
+    let out = open_log_for_spawn(log)?;
+    let err = out
+        .try_clone()
+        .map_err(|e| format!("open {}: {e}", log.display()))?;
+    let mut cmd = Command::new(&launch.exe).silent();
+    cmd.args(&launch.argv)
+        .envs(&launch.env)
+        .current_dir(&launch.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err));
+    cs::detach(cmd)
+        .spawn()
+        .map_err(|e| format!("could not start {}: {e}", launch.exe.display()))
+}
+
+/// What this hub records about the child it holds.
+#[derive(Debug, Clone)]
+struct Held {
+    pid: u32,
+    start_token: Option<String>,
+    pid_file: PathBuf,
+}
+
+fn write_pid_file(held: &Held, exe: &Path, port: u16) {
+    let body = serde_json::json!({
+        "pid": held.pid,
+        "start_token": held.start_token,
+        "exe": exe.to_string_lossy(),
+        "port": port,
+        "hub_pid": std::process::id(),
+    })
+    .to_string();
+    if let Err(e) = vct_launcher_core::services::boot_token::write_token_file(
+        &held.pid_file,
+        &format!("{body}\n"),
+    ) {
+        tracing::warn!(
+            "[vct-hub] native local model server: could not write {}: {}",
+            held.pid_file.display(),
+            e
+        );
+    }
+}
+
+/// Remove the pid file only while it still names `held` (a newer record is
+/// left alone).
+fn remove_pid_file(held: &Held) {
+    let names_us = std::fs::read_to_string(&held.pid_file)
+        .ok()
+        .and_then(|raw| cs::read_pid(&raw))
+        == Some(held.pid);
+    if names_us {
+        let _ = std::fs::remove_file(&held.pid_file);
+    }
+}
+
+// ─── The supervisor ─────────────────────────────────────────────────────
+
+/// What the supervisor needs from its surroundings — the hub's database and
+/// files in production ([`HubHost`]), a fake in the tests.
+pub trait NativeHost {
+    /// The `local_models` endpoint row.
+    fn row(&self) -> Option<ServiceEndpointRow>;
+    /// The launcher's auto-restart toggle (shared by every restarter).
+    fn auto_restart_enabled(&self) -> bool;
+    /// The local model server's watchdog pause marker is present.
+    fn paused(&self) -> bool;
+    fn paths(&mut self) -> Result<NativePaths, String>;
+    fn log_path(&self) -> PathBuf;
+    /// Write the [`DEFERRAL_ID`] row.
+    fn emit_unsupervised(&mut self, detected: &str) -> Result<(), String>;
+}
+
+/// What one tick found or did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tick {
+    /// [`shutdown`] ran; nothing is started any more.
+    Closed,
+    /// The row is not a VCO-managed native row.
+    Inactive,
+    /// Paused: nothing runs (a held child was stopped when the marker appeared).
+    Paused,
+    /// The held child was stopped because the row stopped being native/managed.
+    Stopped(Option<u32>),
+    /// Nothing started: the descriptor or its paths were refused.
+    Refused(String),
+    /// Nothing started: something this hub does not hold answers on the port.
+    PortTaken(u16),
+    Started(u32),
+    /// The first start failed; one respawn follows after the backoff.
+    StartFailed(String),
+    Alive(u32),
+    Respawned(u32),
+    /// Dead, waiting out the backoff.
+    NotDue,
+    /// Dead, and the auto-restart toggle is off.
+    NotRestarting,
+    /// Dead after its one respawn (or the respawn failed): the deferral is
+    /// written and nothing is restarted again this session.
+    GaveUp,
+}
+
+pub struct NativeSupervisor {
+    slot: Mutex<Option<Supervised>>,
+    held: Option<Held>,
+    backoff: Duration,
+    deferral_emitted: bool,
+    deferral_attempts: u8,
+    closed: bool,
+    last_note: Option<String>,
+    last_health: Option<HealthReading>,
+    log: Option<PathBuf>,
+}
+
+impl Default for NativeSupervisor {
+    fn default() -> Self {
+        Self::with_backoff(cs::RESPAWN_BACKOFF)
+    }
+}
+
+impl NativeSupervisor {
+    /// A supervisor whose respawn waits `backoff` (production: the shared
+    /// [`cs::RESPAWN_BACKOFF`]).
+    pub fn with_backoff(backoff: Duration) -> Self {
+        NativeSupervisor {
+            slot: Mutex::new(None),
+            held: None,
+            backoff,
+            deferral_emitted: false,
+            deferral_attempts: 0,
+            closed: false,
+            last_note: None,
+            last_health: None,
+            log: None,
+        }
+    }
+
+    /// The pid of the live child this hub holds.
+    pub fn held_pid(&self) -> Option<u32> {
+        cs::poll(&self.slot)
+    }
+
+    fn has_entry(&self) -> bool {
+        self.slot.lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    /// Log `msg` once — a steady refusal is one line, not one per tick.
+    fn note(&mut self, msg: &str) {
+        if self.last_note.as_deref() != Some(msg) {
+            tracing::warn!("[vct-hub] native local model server: {}", msg);
+            self.last_note = Some(msg.to_string());
+        }
+    }
+
+    pub fn tick(&mut self, host: &mut dyn NativeHost) -> Tick {
+        if self.closed {
+            return Tick::Closed;
+        }
+        if !is_native_managed(host.row().as_ref()) {
+            if self.has_entry() {
+                let pid = self.stop_held();
+                tracing::info!(
+                    "[vct-hub] native local model server: the local_models row is no longer \
+                     a VCO-managed native row; stopped the server this hub held ({:?}).",
+                    pid
+                );
+                return Tick::Stopped(pid);
+            }
+            return Tick::Inactive;
+        }
+        if host.paused() {
+            if self.has_entry() {
+                let pid = self.stop_held();
+                tracing::info!(
+                    "[vct-hub] native local model server: paused (stopped on purpose); \
+                     stopped the server this hub held ({:?}) and starting nothing.",
+                    pid
+                );
+            }
+            return Tick::Paused;
+        }
+        if self.has_entry() {
+            return self.supervise_entry(host);
+        }
+        self.first_start(host)
+    }
+
+    fn first_start(&mut self, host: &mut dyn NativeHost) -> Tick {
+        let paths = match host.paths() {
+            Ok(p) => p,
+            Err(e) => {
+                self.note(&format!(
+                    "cannot resolve its paths, so nothing is started: {e}"
+                ));
+                return Tick::Refused(e);
+            }
+        };
+        let launch = match load_launch(&paths) {
+            Ok(l) => l,
+            Err(e) => {
+                self.note(&format!("not started: {e}"));
+                return Tick::Refused(e);
+            }
+        };
+        if cs::port_occupied(launch.port, PROBE_TIMEOUT) {
+            let (state, pid) = cs::probe_pid_file(&paths.pid_file);
+            let recorded = match (state, pid) {
+                (cs::ProcessState::Running, Some(pid)) => format!(
+                    " ({} records pid {pid}, a server this hub did not start)",
+                    paths.pid_file.display()
+                ),
+                _ => String::new(),
+            };
+            self.note(&format!(
+                "port {} already answers{recorded}; this hub does not hold that process, \
+                 so it adopts nothing and starts nothing.",
+                launch.port
+            ));
+            return Tick::PortTaken(launch.port);
+        }
+        if let Some(row) = host.row() {
+            if row.port != launch.port {
+                self.note(&format!(
+                    "launch.json serves port {} while the local_models row names port {}; \
+                     clients of the row will not reach it.",
+                    launch.port, row.port
+                ));
+            }
+        }
+        let log = host.log_path();
+        match spawn_launch(&launch, &log) {
+            Ok(child) => {
+                let pid = child.id();
+                if let Ok(mut g) = self.slot.lock() {
+                    *g = Some(Supervised::new(child, launch.port));
+                }
+                self.record_held(pid, &launch, &paths);
+                self.log = Some(log.clone());
+                self.last_note = None;
+                self.last_health = None;
+                tracing::info!(
+                    "[vct-hub] native local model server: started {} (pid {}) on port {}; \
+                     output in {}.",
+                    launch.exe.display(),
+                    pid,
+                    launch.port,
+                    log.display()
+                );
+                Tick::Started(pid)
+            }
+            Err(e) => {
+                if let Ok(mut g) = self.slot.lock() {
+                    *g = Some(Supervised::failed_start(launch.port));
+                }
+                tracing::error!("[vct-hub] native local model server: {}", e);
+                Tick::StartFailed(e)
+            }
+        }
+    }
+
+    fn record_held(&mut self, pid: u32, launch: &Launch, paths: &NativePaths) {
+        let held = Held {
+            pid,
+            start_token: process_start_token(pid),
+            pid_file: paths.pid_file.clone(),
+        };
+        write_pid_file(&held, &launch.exe, launch.port);
+        self.held = Some(held);
+    }
+
+    fn supervise_entry(&mut self, host: &mut dyn NativeHost) -> Tick {
+        if let Some(pid) = cs::poll(&self.slot) {
+            self.watch_alive(pid);
+            return Tick::Alive(pid);
+        }
+        if let Some(h) = self.held.take() {
+            tracing::warn!(
+                "[vct-hub] native local model server: the server this hub started (pid {}) \
+                 exited.",
+                h.pid
+            );
+            remove_pid_file(&h);
+        }
+        if !host.auto_restart_enabled() {
+            self.note("it exited and auto-restart is off in the launcher; not restarting.");
+            return Tick::NotRestarting;
+        }
+        let log = host.log_path();
+        let mut started: Option<(Launch, NativePaths)> = None;
+        let outcome = cs::supervise_with_backoff(&self.slot, self.backoff, |port| {
+            let paths = host.paths()?;
+            let launch = load_launch(&paths)?;
+            if launch.port != port {
+                return Err(format!(
+                    "launch.json now names port {} but the server ran on {}; not moved",
+                    launch.port, port
+                ));
+            }
+            if cs::port_occupied(port, PROBE_TIMEOUT) {
+                return Err(format!(
+                    "port {port} answers for a process this hub does not hold; adopting nothing"
+                ));
+            }
+            let child = spawn_launch(&launch, &log)?;
+            started = Some((launch, paths));
+            Ok(child)
+        });
+        match outcome {
+            Supervision::Respawned { pid, port } => {
+                if let Some((launch, paths)) = started {
+                    self.record_held(pid, &launch, &paths);
+                }
+                self.log = Some(log);
+                self.last_health = None;
+                tracing::warn!(
+                    "[vct-hub] native local model server: restarted it once on port {} (pid {}). \
+                     A second death is not restarted.",
+                    port,
+                    pid
+                );
+                Tick::Respawned(pid)
+            }
+            Supervision::RespawnFailed { port, error } => {
+                tracing::error!(
+                    "[vct-hub] native local model server: the restart on port {} failed: {}",
+                    port,
+                    error
+                );
+                self.give_up(host, &format!("its restart failed: {error}"));
+                Tick::GaveUp
+            }
+            Supervision::BudgetSpent => {
+                self.give_up(host, "it exited again after its one restart");
+                Tick::GaveUp
+            }
+            Supervision::NotDue => Tick::NotDue,
+            Supervision::Alive(pid) => Tick::Alive(pid),
+            Supervision::Empty => Tick::Inactive,
+        }
+    }
+
+    fn give_up(&mut self, host: &mut dyn NativeHost, why: &str) {
+        if self.deferral_emitted || self.deferral_attempts >= MAX_DEFERRAL_ATTEMPTS {
+            return;
+        }
+        self.deferral_attempts += 1;
+        let log = host.log_path();
+        let detected = format!(
+            "The native local model server this hub started stopped running ({why}); the hub \
+             restarts it once per session and will not restart it again. Its output: {}",
+            log.display()
+        );
+        match host.emit_unsupervised(&detected) {
+            Ok(()) => {
+                self.deferral_emitted = true;
+                tracing::error!(
+                    "[vct-hub] native local model server: GIVING UP ({}); recorded `{}`.",
+                    why,
+                    DEFERRAL_ID
+                );
+            }
+            Err(e) => tracing::error!(
+                "[vct-hub] native local model server: GIVING UP ({}); the `{}` record could \
+                 not be written: {}",
+                why,
+                DEFERRAL_ID,
+                e
+            ),
+        }
+    }
+
+    fn watch_alive(&mut self, pid: u32) {
+        let port = self
+            .slot
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|e| e.port));
+        if let Some(port) = port {
+            let reading = cs::health_status(port, PROBE_TIMEOUT);
+            if self.last_health != Some(reading) {
+                match reading {
+                    r if r.healthy() => tracing::info!(
+                        "[vct-hub] native local model server: serving on port {} (pid {}).",
+                        port,
+                        pid
+                    ),
+                    HealthReading::Status(code) => tracing::info!(
+                        "[vct-hub] native local model server: /health answers {} (pid {}; \
+                         loading or busy).",
+                        code,
+                        pid
+                    ),
+                    HealthReading::Refused => tracing::info!(
+                        "[vct-hub] native local model server: pid {} is running but nothing \
+                         listens on port {} yet.",
+                        pid,
+                        port
+                    ),
+                    HealthReading::Unreadable => tracing::debug!(
+                        "[vct-hub] native local model server: /health unreadable this tick."
+                    ),
+                }
+                self.last_health = Some(reading);
+            }
+        }
+        if let Some(log) = &self.log {
+            bound_log(log);
+        }
+    }
+
+    /// Stop the child this hub holds (if any) and cancel any pending respawn.
+    /// The process group is signalled only when the held pid matches this
+    /// hub's record AND its start token is not a different process's; the
+    /// handle's own kill is the fallback otherwise. Returns the stopped pid.
+    pub fn stop_held(&mut self) -> Option<u32> {
+        let (taken, _) = cs::take(&self.slot);
+        let held = self.held.take();
+        let mut stopped = None;
+        if let Some(mut child) = taken.and_then(|e| e.child) {
+            let pid = child.id();
+            let verified = held.as_ref().is_some_and(|h| {
+                h.pid == pid
+                    && start_token_verdict(
+                        h.start_token.as_deref(),
+                        process_start_token(pid).as_deref(),
+                    ) != StartTokenVerdict::Reused
+            });
+            if verified {
+                cs::stop_child_tree(&mut child, STOP_GRACE);
+            } else {
+                tracing::warn!(
+                    "[vct-hub] native local model server: the held pid {} does not match this \
+                     hub's record; stopping the handle only.",
+                    pid
+                );
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            stopped = Some(pid);
+        }
+        if let Some(h) = held {
+            remove_pid_file(&h);
+        }
+        self.last_health = None;
+        stopped
+    }
+
+    /// Hub shutdown: stop the held child and start nothing afterwards.
+    pub fn close(&mut self) -> Option<u32> {
+        self.closed = true;
+        self.stop_held()
+    }
+}
+
+// ─── Production host ────────────────────────────────────────────────────
+
+/// The hub's database, pause marker, Python resolver and deferral writer.
+pub struct HubHost {
+    db: LauncherDbHandle,
+    paths: Option<NativePaths>,
+    paths_failed: Option<(Instant, String)>,
+}
+
+impl HubHost {
+    pub fn new(db: LauncherDbHandle) -> Self {
+        HubHost {
+            db,
+            paths: None,
+            paths_failed: None,
+        }
+    }
+}
+
+/// `python -m vco_lib.local_model_server.launch paths --json`, from the
+/// orchestrator clone (`vco_lib` resolves from that cwd).
+fn resolve_paths_via_python() -> Result<NativePaths, String> {
+    let root = vct_launcher_core::orchestrator_manifest::orchestrator_install_root()
+        .ok_or("cannot locate the orchestrator clone from the running hub binary")?;
+    let python = vct_launcher_core::python_resolve::resolve_python_for_vco_lib()
+        .ok_or("no Python interpreter for vco_lib (a broken install)")?;
+    let mut cmd = Command::new(&python).silent();
+    cmd.args(["-m", "vco_lib.local_model_server.launch", "paths", "--json"])
+        .current_dir(&root);
+    let out =
+        vct_launcher_core::process::output_bounded(&mut cmd, None, PATHS_TIMEOUT).map_err(|e| {
+            format!(
+                "{} -m vco_lib.local_model_server.launch: {e}",
+                python.display()
+            )
+        })?;
+    if !out.status.success() {
+        return Err(format!(
+            "vco_lib.local_model_server.launch paths exited {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    parse_paths_reply(&String::from_utf8_lossy(&out.stdout))
+}
+
+impl NativeHost for HubHost {
+    fn row(&self) -> Option<ServiceEndpointRow> {
+        service_endpoints::machine_row(&self.db.0, CoreService::LocalModels)
+    }
+
+    fn auto_restart_enabled(&self) -> bool {
+        watcher_enabled(&self.db)
+    }
+
+    fn paused(&self) -> bool {
+        vct_launcher_core::services::watchdog_pause::is_service_paused(
+            CoreService::LocalModels.name(),
+        )
+    }
+
+    fn paths(&mut self) -> Result<NativePaths, String> {
+        if let Some(p) = &self.paths {
+            return Ok(p.clone());
+        }
+        if let Some((at, why)) = &self.paths_failed {
+            if at.elapsed() < PATHS_RETRY {
+                return Err(why.clone());
+            }
+        }
+        match resolve_paths_via_python() {
+            Ok(p) => {
+                self.paths = Some(p.clone());
+                self.paths_failed = None;
+                Ok(p)
+            }
+            Err(e) => {
+                self.paths_failed = Some((Instant::now(), e.clone()));
+                Err(e)
+            }
+        }
+    }
+
+    fn log_path(&self) -> PathBuf {
+        vct_launcher_core::logging::log_dir().join(LOG_BASENAME)
+    }
+
+    fn emit_unsupervised(&mut self, detected: &str) -> Result<(), String> {
+        let root = vct_launcher_core::orchestrator_manifest::orchestrator_install_root()
+            .ok_or("cannot locate the orchestrator clone for the deferral record")?;
+        deferral_bridge::emit_deferral_entry(
+            &root,
+            &root,
+            &deferral_bridge::DeferralEntryFields {
+                condition_id: DEFERRAL_ID,
+                title: "The native local model server keeps stopping",
+                detected,
+                why_deferred: "The hub restarts the native local model server once per session. \
+                               It stopped again, so the hub stopped restarting it rather than \
+                               loop: something keeps it from staying up (a model that does not \
+                               fit in memory, a port, a damaged runtime), and only its output \
+                               says which.",
+                command_to_apply: "# Read the server's output (the path is in 'Detected' above), fix the cause, then:\n\
+                                   python install.py --update\n\
+                                   # (it re-checks the runtime and restarts the hub, which starts the server again)",
+                severity: "warning",
+            },
+        )
+    }
+}
+
+// ─── Loop ───────────────────────────────────────────────────────────────
+
+static SUPERVISOR: OnceLock<Arc<Mutex<NativeSupervisor>>> = OnceLock::new();
+
+/// Spawn the supervisor loop. Called once from `server::start_hub_server`.
+pub fn spawn_local_models_native(db: LauncherDbHandle) {
+    if !parse_enabled(std::env::var(ENV_ENABLED).ok().as_deref()) {
+        tracing::info!(
+            "[vct-hub] native local model server supervisor DISABLED via {}=0.",
+            ENV_ENABLED
+        );
+        return;
+    }
+    let interval = Duration::from_secs(parse_interval_with(
+        std::env::var(ENV_INTERVAL).ok().as_deref(),
+        DEFAULT_INTERVAL_SECS,
+        MIN_INTERVAL_SECS,
+    ));
+    let supervisor = SUPERVISOR
+        .get_or_init(|| Arc::new(Mutex::new(NativeSupervisor::default())))
+        .clone();
+    let host = Arc::new(Mutex::new(HubHost::new(db)));
+    tokio::spawn(async move {
+        // A short first wait (the hub has just bound), then the interval.
+        let mut wait = Duration::from_secs(MIN_INTERVAL_SECS);
+        loop {
+            tokio::time::sleep(wait).await;
+            wait = interval;
+            let supervisor = supervisor.clone();
+            let host = host.clone();
+            let ticked = tokio::task::spawn_blocking(move || {
+                let mut s = supervisor.lock().unwrap_or_else(|p| p.into_inner());
+                let mut h = host.lock().unwrap_or_else(|p| p.into_inner());
+                s.tick(&mut *h)
+            })
+            .await;
+            match ticked {
+                Ok(Tick::Closed) => return,
+                Ok(t) => tracing::trace!("[vct-hub] native local model server tick: {:?}", t),
+                Err(e) => {
+                    tracing::warn!("[vct-hub] native local model server: a tick failed: {}", e)
+                }
+            }
+        }
+    });
+}
+
+/// Hub shutdown: stop the native server this hub holds. Called from `main.rs`
+/// after the shutdown signal; a no-op when the loop never ran.
+pub fn shutdown() {
+    if let Some(s) = SUPERVISOR.get() {
+        let mut s = s.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(pid) = s.close() {
+            tracing::info!(
+                "[vct-hub] native local model server (pid {}) stopped with the hub.",
+                pid
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "local_models_native_test.rs"]
+mod tests;
