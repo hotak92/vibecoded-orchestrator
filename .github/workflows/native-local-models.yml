@@ -13,6 +13,7 @@ on:
       - "vco_lib/uninstall_quiesce.py"
       - "tests/test_v02111_native_ci_workflow.py"
       - ".github/workflows/native-local-models.yml"
+  workflow_dispatch: {}
   push:
     branches: ["release/**"]
     paths:

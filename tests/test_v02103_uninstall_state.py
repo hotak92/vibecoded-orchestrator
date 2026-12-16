@@ -814,6 +814,24 @@ def test_stdlib_stop_never_signals_a_process_that_is_not_ours(monkeypatch):
     assert uq._terminate_if_stdlib(5, lambda: False, grace=1.0) is False and signals == []
 
 
+def test_native_windows_stdlib_stop_forces_only_after_identity(monkeypatch, tmp_path):
+    import sys
+    signals: list = []
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(uq, "_psutil", lambda: None)
+    monkeypatch.setattr(uq, "_gone", lambda pid: False)
+    monkeypatch.setattr(uq, "_launcher_still_ours_stdlib", lambda pid, exe: True)
+    monkeypatch.setattr(uq, "_signal_stdlib", lambda pid, force: signals.append(force) or True)
+    monkeypatch.setattr(uq, "_wait_gone", lambda pid, seconds, sleep=None: True)
+    assert uq._default_native_stopper(5, tmp_path / "llama-server.exe") is True
+    assert signals == [True]
+
+    signals.clear()
+    monkeypatch.setattr(uq, "_launcher_still_ours_stdlib", lambda pid, exe: False)
+    assert uq._default_native_stopper(5, tmp_path / "llama-server.exe") is False
+    assert signals == []
+
+
 def test_without_psutil_the_default_stopper_takes_the_stdlib_path(monkeypatch, tmp_path):
     seen: list = []
     monkeypatch.setattr(uq, "_psutil", lambda: None)

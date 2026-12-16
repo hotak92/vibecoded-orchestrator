@@ -489,12 +489,12 @@ class ContainerEngine:
             argv, cwd=str(infra), timeout=900, runtime=self.runtime,
             provider=_cp.detect(self.runtime, argv=compose, run=self.run),
             run=self.run, compose_run=self.run, log=self.log)
-        manual = _compose_env.manual_compose_command(argv)
+        manual = _compose_env.manual_compose_command(argv, cwd=infra)
         if up.ok:
-            return True, f"cd {infra} && {manual}"
+            return True, manual
         tail = (up.first_stderr or up.stderr or "").strip().splitlines()[-1:]
         return False, (tail[0][:300] if tail else "compose up failed") \
-            + f" (cd {infra} && {manual})"
+            + f" ({manual})"
 
     def write_image_override(self, image: str) -> Path:
         return write_image_override(image)

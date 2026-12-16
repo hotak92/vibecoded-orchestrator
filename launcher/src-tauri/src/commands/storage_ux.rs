@@ -2478,14 +2478,15 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
         "Stopping containers",
     );
     let compose_dir = root.join("infrastructure");
-    let compose_status = tokio::process::Command::new(&runtime)
-        .silent()
-        .args(["compose", "stop"])
-        .current_dir(&compose_dir)
-        .env("VCT_BIND_HOST", &bind_host)
-        .status()
-        .await
-        .map_err(|e| format!("compose stop spawn: {}", e))?;
+    let compose_status = migration_compose_command(
+        &runtime,
+        &compose_dir,
+        &bind_host,
+        &["compose", "stop"],
+    )
+    .status()
+    .await
+    .map_err(|e| format!("compose stop spawn: {}", e))?;
     if !compose_status.success() {
         emit_phase(
             &app,
@@ -2706,16 +2707,25 @@ fn validated_bind_host(root: &Path) -> Result<String, String> {
     })
 }
 
+fn migration_compose_command(
+    runtime: &str,
+    compose_dir: &Path,
+    bind_host: &str,
+    args: &[&str],
+) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(runtime).silent();
+    cmd.args(args)
+        .current_dir(compose_dir)
+        .env("VCT_BIND_HOST", bind_host);
+    cmd
+}
+
 fn compose_up_command(
     runtime: &str,
     compose_dir: &Path,
     bind_host: &str,
 ) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(runtime).silent();
-    cmd.args(["compose", "up", "-d"])
-        .current_dir(compose_dir)
-        .env("VCT_BIND_HOST", bind_host);
-    cmd
+    migration_compose_command(runtime, compose_dir, bind_host, &["compose", "up", "-d"])
 }
 
 /// Tries to `compose up -d` again after a migration step failed. Best
@@ -5474,14 +5484,39 @@ mod volumes_tests {
     }
 
     #[test]
-    fn migration_validates_bind_host_before_stopping_any_container() {
-        let content = include_str!("storage_ux.rs");
-        let start = content.find("pub async fn migrate_volumes(").unwrap();
-        let body = &content[start..];
-        let validated = body.find("let bind_host = validated_bind_host(&root)?").unwrap();
-        let stopped = body.find(".args([\"compose\", \"stop\"])").unwrap();
-        assert!(validated < stopped, "a refusal must precede compose stop");
-        assert!(body.contains("compose_up_command(&runtime, &compose_dir, &bind_host)"));
+    fn migration_compose_children_carry_the_injected_validated_bind_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let bind_host = resolve_bind_host(dir.path(), Some("python".into()), |_| {
+            Ok((true, "0.0.0.0\n".into(), String::new()))
+        })
+        .unwrap();
+        let stop = migration_compose_command(
+            "podman",
+            dir.path(),
+            &bind_host,
+            &["compose", "stop"],
+        );
+        let up = compose_up_command("podman", dir.path(), &bind_host);
+        for command in [&stop, &up] {
+            let command = command.as_std();
+            assert_eq!(command.get_current_dir(), Some(dir.path()));
+            assert_eq!(
+                command
+                    .get_envs()
+                    .find(|(key, _)| *key == std::ffi::OsStr::new("VCT_BIND_HOST"))
+                    .and_then(|(_, value)| value)
+                    .and_then(|value| value.to_str()),
+                Some("0.0.0.0")
+            );
+        }
+        assert!(stop
+            .as_std()
+            .get_args()
+            .any(|arg| arg == std::ffi::OsStr::new("stop")));
+        assert!(up
+            .as_std()
+            .get_args()
+            .any(|arg| arg == std::ffi::OsStr::new("up")));
     }
 
     /// Bug 31 dry-run: simulates a migration plan without mutating

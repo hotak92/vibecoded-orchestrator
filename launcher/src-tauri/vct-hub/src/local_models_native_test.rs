@@ -637,6 +637,13 @@ fn an_unconfirmed_replace_stop_is_reported_and_never_retried_in_a_loop() {
     assert_eq!(f.host.emits.len(), 1);
     assert!(pid_is_alive(old_pid), "the unconfirmed process was never signalled");
     drop(orphan);
+    assert!(wait_until(10, || refused(f.port)), "the orphan eventually exits");
+    let new_pid = match s.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!("a freed port self-heals, got {other:?}"),
+    };
+    assert_ne!(new_pid, old_pid);
+    assert!(wait_until(10, || healthy(f.port)));
 }
 
 #[cfg(unix)]
@@ -749,15 +756,32 @@ fn a_descriptor_without_exactly_one_host_and_port_is_refused_at_load() {
     let original: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&f.host.paths.launch).unwrap()).unwrap();
     for flag in ["--host", "--port"] {
-        let mut body = original.clone();
-        let mut args = body["argv"].as_array().unwrap().clone();
-        let at = args.iter().position(|arg| arg == flag).unwrap();
-        args.drain(at..at + 2);
-        body["argv"] = serde_json::Value::Array(args);
-        write_raw_launch(&f, &body.to_string());
-        let error = load_launch(&f.host.paths).expect_err("a descriptor gap is refused before spawn");
-        assert!(error.contains(flag), "{flag}: {error}");
-        assert!(error.contains("descriptor"), "{flag}: {error}");
+        for case in ["missing", "duplicate", "valueless", "empty"] {
+            let mut body = original.clone();
+            let mut args = body["argv"].as_array().unwrap().clone();
+            let at = args.iter().position(|arg| arg == flag).unwrap();
+            match case {
+                "missing" => {
+                    args.drain(at..at + 2);
+                }
+                "duplicate" => {
+                    let value = args[at + 1].clone();
+                    args.push(serde_json::Value::from(flag));
+                    args.push(value);
+                }
+                "valueless" => {
+                    args.truncate(at + 1);
+                }
+                "empty" => args[at + 1] = serde_json::Value::from(""),
+                _ => unreachable!(),
+            }
+            body["argv"] = serde_json::Value::Array(args);
+            write_raw_launch(&f, &body.to_string());
+            let error = load_launch(&f.host.paths)
+                .expect_err("a descriptor gap is refused before spawn");
+            assert!(error.contains(flag), "{flag} {case}: {error}");
+            assert!(error.contains("descriptor"), "{flag} {case}: {error}");
+        }
     }
 }
 

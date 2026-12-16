@@ -200,13 +200,22 @@ def test_socket_error_with_a_healthy_socket_is_one_attempt_and_no_heal_event(tmp
     assert cr.CID_SOCKET_HEAL_FAILED not in w.ledger.cids
 
 
-def test_build_flag_rejected_retries_once_and_warns_with_the_full_command(tmp_path):
+def test_build_flag_rejected_retries_once_and_warns_with_the_full_command(tmp_path, monkeypatch):
     w = World(tmp_path, compose_results=((1, CORPUS["podman_compose_rejects_build"]), (0, "")))
+    from vco_lib import compose_env
+    real = compose_env.manual_compose_command
+    formatted = []
+    def spy(*args, **kwargs):
+        rendered = real(*args, **kwargs)
+        formatted.append(rendered)
+        return rendered
+    monkeypatch.setattr(compose_env, "manual_compose_command", spy)
     outcome, out = w.go()
     assert outcome == isu.OK
     assert "--build" not in w.compose_calls[1]
     assert "NOT rebuilt" in out
     assert shlex.join(w.compose_calls[0]) in out  # the full argv, WITH --build
+    assert any("--build" in command and command in out for command in formatted)
 
 
 def test_real_build_failure_is_surfaced_not_silently_retried(tmp_path):
@@ -310,10 +319,19 @@ def test_w1r09_unreachable_podman_shows_the_real_reason_not_ok(tmp_path):
     assert "(ok)" not in out and "database storage mismatch" in out
 
 
-def test_w1r10_manual_command_is_the_last_argv_after_a_build_drop(tmp_path):
+def test_w1r10_manual_command_is_the_last_argv_after_a_build_drop(tmp_path, monkeypatch):
     w = World(tmp_path, compose_results=((1, CORPUS["cobra_unknown_build_flag"]),
                                          (1, "Error: something else entirely\n")))
+    from vco_lib import compose_env
+    real = compose_env.manual_compose_command
+    formatted = []
+    def spy(*args, **kwargs):
+        rendered = real(*args, **kwargs)
+        formatted.append(rendered)
+        return rendered
+    monkeypatch.setattr(compose_env, "manual_compose_command", spy)
     outcome, out = w.go()
     assert outcome == isu.FAIL and "--build" not in w.compose_calls[-1]
-    manual = out.split("Try starting manually:")[1].splitlines()[2].strip()
+    manual = out.split("Try starting manually:")[1].splitlines()[1].strip()
     assert "--build" not in manual and "compose" in manual
+    assert formatted[-1] == manual

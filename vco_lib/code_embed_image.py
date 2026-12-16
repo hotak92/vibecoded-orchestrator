@@ -760,12 +760,10 @@ def rebuild_command(
                 f"--profile gpu up -d --build --force-recreate {service_list}",
             ) if fragment
         )
-        command = manual_compose_command(command)
-        return command if files else f"cd {working_dir} && {command}"
+        return manual_compose_command(command, cwd=None if files else working_dir)
     infra = Path(install_root) / "infrastructure"
-    return (
-        f"cd {infra} && {manual_compose_command(compose_cmd)} --profile gpu up -d --build "
-        f"--force-recreate {service_list}"
+    return manual_compose_command(
+        f"{compose_cmd} --profile gpu up -d --build --force-recreate {service_list}", cwd=infra,
     )
 
 

@@ -156,19 +156,23 @@ def network_bind_host(app_state: Any = None) -> str:
 
 
 def manual_compose_command(
-    command: "str | Sequence[str]", *, shell: str = "posix", app_state: Any = None,
+    command: "str | Sequence[str]", *, cwd: "Optional[Path | str]" = None,
+    app_state: Any = None, platform: Optional[str] = None,
 ) -> str:
-    """Render a printed compose command with the SAME validated bind host a
-    VCO compose child receives. ``command`` is argv or an already-rendered
-    command tail (without ``cd``); the caller adds its working-directory leg.
+    """Render a printed compose command for THIS OS with the validated bind
+    host. Callers pass no OS choice; ``platform`` is the behavior-test seam.
+    ``cwd`` also belongs here so Windows never receives POSIX ``cd ... &&``.
     """
     rendered = command if isinstance(command, str) else shlex.join(command)
     host = network_bind_host(app_state)
-    if shell == "posix":
-        return f"{BIND_HOST_KEY}={host} {rendered}"
-    if shell == "powershell":
-        return f"$env:{BIND_HOST_KEY} = '{host}'; {rendered}"
-    raise ValueError(f"unknown manual-command shell: {shell}")
+    if (platform or sys.platform) == "win32":
+        body = f"$env:{BIND_HOST_KEY} = '{host}'; {rendered}"
+        if cwd is not None:
+            location = str(cwd).replace("'", "''")
+            return f"Set-Location -LiteralPath '{location}'; {body}"
+        return body
+    body = f"{BIND_HOST_KEY}={host} {rendered}"
+    return f"cd {shlex.quote(str(cwd))} && {body}" if cwd is not None else body
 
 
 def compose_process_env(environ: Optional[Mapping[str, str]] = None) -> dict[str, str]:

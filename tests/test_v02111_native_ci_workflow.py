@@ -32,6 +32,7 @@ def test_native_smoke_targets_the_requested_runners_and_triggers() -> None:
     assert triggers is not None
     assert triggers["pull_request"]["branches"] == ["main"]
     assert triggers["push"]["branches"] == ["release/**"]
+    assert triggers["workflow_dispatch"] == {}
 
 
 def test_native_smoke_provisions_the_pinned_asset_through_the_install_entry_point() -> None:

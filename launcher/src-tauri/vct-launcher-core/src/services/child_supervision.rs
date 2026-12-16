@@ -437,14 +437,14 @@ fn group_members(pid: u32) -> Vec<GroupMember> {
         .filter_map(|(p, process)| {
             let member_pid = p.as_u32();
             // SAFETY: query only; membership is re-proved before every kill.
-            (unsafe { libc::getpgid(member_pid as libc::pid_t) } == pid as libc::pid_t).then_some(
+            (unsafe { libc::getpgid(member_pid as libc::pid_t) } == pid as libc::pid_t).then(|| {
                 GroupMember {
                     pid: member_pid,
                     start_token: crate::process::process_start_token(member_pid),
                     parent_pid: process.parent().map(|parent| parent.as_u32()),
                     exe: crate::process::process_exe(member_pid),
-                },
-            )
+                }
+            })
         })
         .collect()
 }
@@ -1087,6 +1087,28 @@ while :; do sleep 1; done
             },
         ];
         assert!(extend_proven_members(&known, current).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_current_parent_chain_proves_a_late_member_with_another_executable() {
+        let known = [GroupMember {
+            pid: 100,
+            start_token: Some("proc:1".into()),
+            parent_pid: None,
+            exe: Some("/bin/server".into()),
+        }];
+        let current = vec![
+            known[0].clone(),
+            GroupMember {
+                pid: 101,
+                start_token: Some("proc:2".into()),
+                parent_pid: Some(100),
+                exe: Some("/bin/worker".into()),
+            },
+        ];
+        let proven = extend_proven_members(&known, current);
+        assert!(proven.iter().any(|member| member.pid == 101));
     }
 
     #[cfg(unix)]

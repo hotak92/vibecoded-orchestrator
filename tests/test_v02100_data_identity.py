@@ -290,6 +290,38 @@ def test_no_container_and_no_recorded_mount_is_nothing_to_lose(world):
     assert box.calls("config") == [] and len(box.calls("up")) == 1
 
 
+def test_up_and_build_rejected_manual_commands_use_the_platform_formatter(world, monkeypatch):
+    root, infra, models, db = world
+    from vco_lib import code_embed_image, compose_env, compose_recovery
+
+    se.write_rows([_ollama_row()], db_path=db)
+    box = Box(infra, exists=False)
+    real_up = compose_recovery.compose_up_with_recovery
+    real_format = compose_env.manual_compose_command
+    formatted = []
+
+    def up_with_build_drop(*args, **kwargs):
+        result = real_up(*args, **kwargs)
+        result.build_dropped = True
+        return result
+
+    def format_spy(*args, **kwargs):
+        rendered = real_format(*args, **kwargs)
+        formatted.append(rendered)
+        return rendered
+
+    lines = []
+    monkeypatch.setattr(compose_recovery, "compose_up_with_recovery", up_with_build_drop)
+    monkeypatch.setattr(compose_env, "manual_compose_command", format_spy)
+    monkeypatch.setattr(code_embed_image, "build_rejected_lines",
+                        lambda _failure, manual, _infra: (manual,))
+    res = sl.up_services(["local_models"], compose_dir=infra, compose_argv=["podman", "compose"],
+                         runtime="podman", db_path=db, run=box.run, out=lines.append)
+    assert res.composed is True
+    assert len(formatted) == 2, "normal manual command + build-rejected rebuild command"
+    assert lines[-1] == formatted[-1]
+
+
 def test_a_missing_container_with_a_recorded_bind_is_recreated_on_that_bind(world):
     root, infra, models, db = world
     se.write_rows([_ollama_row(_bind(models))], db_path=db)

@@ -200,7 +200,7 @@ pub fn load_launch(paths: &NativePaths) -> Result<Launch, String> {
         ));
     }
     for flag in ["--host", "--port"] {
-        descriptor_arg_value(&d.argv, flag).map_err(|why| malformed(&why))?;
+        one_arg_value(&d.argv, flag, "the descriptor argv").map_err(|why| malformed(&why))?;
     }
     let root = dunce::canonicalize(&paths.runtime_root).map_err(|e| {
         format!(
@@ -380,33 +380,19 @@ enum OrphanProof {
     Replace(Held),
 }
 
-fn descriptor_arg_value<'a>(args: &'a [String], flag: &str) -> Result<&'a str, String> {
+fn one_arg_value<'a>(args: &'a [String], flag: &str, context: &str) -> Result<&'a str, String> {
     let positions: Vec<usize> = args
         .iter()
         .enumerate()
         .filter_map(|(i, arg)| (arg == flag).then_some(i))
         .collect();
     if positions.len() != 1 {
-        return Err(format!("the descriptor argv must contain exactly one {flag}"));
+        return Err(format!("{context} must contain exactly one {flag}"));
     }
     args.get(positions[0] + 1)
         .map(String::as_str)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| format!("{flag} has no value in the descriptor argv"))
-}
-
-fn one_arg_value<'a>(args: &'a [String], flag: &str) -> Result<&'a str, String> {
-    let positions: Vec<usize> = args
-        .iter()
-        .enumerate()
-        .filter_map(|(i, arg)| (arg == flag).then_some(i))
-        .collect();
-    if positions.len() != 1 {
-        return Err(format!("the live argv must contain exactly one {flag}"));
-    }
-    args.get(positions[0] + 1)
-        .map(String::as_str)
-        .ok_or_else(|| format!("{flag} has no value in the live argv"))
+        .ok_or_else(|| format!("{flag} has no value in {context}"))
 }
 
 fn recording_hub_gone_or_reused(hub_pid: u32) -> bool {
@@ -469,8 +455,8 @@ fn proven_dead_hub_orphan(paths: &NativePaths, launch: &Launch) -> Result<Orphan
     let live_argv = process_cmdline(record.pid).ok_or("the live server argv cannot be read")?;
     for flag in ["--api-key-file", "--host", "--port"] {
         let expected =
-            one_arg_value(&launch.argv, flag).map_err(|e| format!("descriptor {flag}: {e}"))?;
-        let actual = one_arg_value(&live_argv, flag)?;
+            one_arg_value(&launch.argv, flag, "the descriptor argv")?;
+        let actual = one_arg_value(&live_argv, flag, "the live argv")?;
         if flag == "--api-key-file" {
             let expected_key = dunce::canonicalize(&paths.api_key)
                 .map_err(|e| format!("the canonical key cannot be resolved: {e}"))?;
@@ -745,10 +731,16 @@ impl NativeSupervisor {
                 return Tick::Refused(why);
             }
         }
+        let port_occupied = cs::port_occupied(launch.port, PROBE_TIMEOUT);
         if self.replace_gave_up {
-            return Tick::GaveUp;
+            if port_occupied {
+                return Tick::GaveUp;
+            }
+            // The orphan eventually exited on its own: its failure must not
+            // block the descriptor for the rest of this hub session.
+            self.replace_gave_up = false;
         }
-        if cs::port_occupied(launch.port, PROBE_TIMEOUT) {
+        if port_occupied {
             match proven_dead_hub_orphan(&paths, &launch) {
                 Ok(OrphanProof::Adopt(held)) => {
                     let pid = held.pid;

@@ -1150,7 +1150,7 @@ def up_services(
     for path in files:
         chain += ["-f", str(path)]
     argv = [*compose_argv, *chain, *(["-p", project] if project else []), *args]
-    manual = f"cd {infra} && {_compose_env.manual_compose_command(argv)}"
+    manual = _compose_env.manual_compose_command(argv, cwd=infra)
     up = _cr.compose_up_with_recovery(
         argv, cwd=str(infra), timeout=900, runtime=runtime,
         provider=_cp.detect(runtime, argv=compose_argv, run=_run),
@@ -1160,7 +1160,7 @@ def up_services(
     if up.ok:
         out(f"Ran '{shlex.join(up.argv)}' in {infra}")
         if up.build_dropped:
-            for line in _cei.build_rejected_lines(up.failure, shlex.join(up.argv), infra):
+            for line in _cei.build_rejected_lines(up.failure, _compose_env.manual_compose_command(up.argv), infra):
                 out(line)
         return result
     shown = up.final_failure or up.failure

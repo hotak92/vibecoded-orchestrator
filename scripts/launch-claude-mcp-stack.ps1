@@ -1009,6 +1009,71 @@ function ConvertFrom-UpShell {
 #
 # Returns the exit code the script should propagate.
 # ---------------------------------------------------------------------------
+# Resolve the bind host and invoke compose only after validation succeeds.
+# Returning 5 before ProcessStartInfo is the no-compose failure contract.
+function Invoke-ComposeWithValidatedBindHost {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=$true)]$Invocation,
+        [Parameter(Mandatory=$true)][string[]]$UpArgs,
+        [Parameter(Mandatory=$true)][string]$StackPy
+    )
+
+    # Actually invoke compose with the explicit service list. Resolve the
+    # bind host through the SAME Python SSOT as the POSIX wrapper; process
+    # env outranks .env, so explicitly overwrite any inherited hostile value.
+    $bindRun = Invoke-StackPy -Python $stackPy -Arguments @('vco_lib.compose_env', 'bind-host')
+    $bindHost = if ($bindRun.Rc -eq 0) { $bindRun.Stdout.Trim() } else { '' }
+    if ($bindHost -ne '127.0.0.1' -and $bindHost -ne '0.0.0.0') {
+        Write-StackLog "FATAL: vco_lib.compose_env bind-host failed - nothing composed: $($bindRun.Stderr)"
+        return 5
+    }
+    $finalArgs = @($invocation.Args) + $upArgs
+    # Use Start-Process / .NET ProcessStartInfo so we can capture the
+    # real exit code (`&` in PS does not always preserve it cleanly
+    # for native-cmd outputs containing newlines).
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $invocation.Command
+    # See Invoke-WithTimeout: PS 5.1 needs the legacy Arguments
+    # string; we quote whitespace-bearing tokens by hand.
+    $quoted = $finalArgs | ForEach-Object {
+        if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+    }
+    $psi.Arguments = ($quoted -join ' ')
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.WorkingDirectory = $script:VctStackWorkingDir
+    $psi.EnvironmentVariables['VCT_BIND_HOST'] = $bindHost
+    $rc = 0
+    try {
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        # Stream stdout/stderr to our log + console live-ish. We
+        # ReadToEnd at the end to avoid pipe-fill deadlocks on
+        # chatty compose output.
+        $proc.WaitForExit()
+        $stdout = $proc.StandardOutput.ReadToEnd()
+        $stderr = $proc.StandardError.ReadToEnd()
+        $rc = $proc.ExitCode
+        if (-not [string]::IsNullOrEmpty($stdout)) {
+            foreach ($line in $stdout -split "`n") {
+                if ($line -ne '') { Write-StackLog "compose-stdout: $($line.TrimEnd())" }
+            }
+        }
+        if (-not [string]::IsNullOrEmpty($stderr)) {
+            foreach ($line in $stderr -split "`n") {
+                if ($line -ne '') { Write-StackLog "compose-stderr: $($line.TrimEnd())" }
+            }
+        }
+    } catch {
+        Write-StackLog "FATAL: failed to spawn $($invocation.Command): $_"
+        return 5
+    }
+    return $rc
+
+}
+
 function Invoke-Main {
     param([Parameter(ValueFromRemainingArguments=$true)][string[]] $RemainingArgs)
     # Optional leading verb: the launcher (lifecycle.rs::run_stack_wrapper)
@@ -1226,57 +1291,7 @@ function Invoke-Main {
         $argvString = Format-Invocation -Invocation $invocation
         Write-StackLog "exec: $argvString $($upArgs -join ' ')"
 
-        # Actually invoke compose with the explicit service list. Resolve the
-        # bind host through the SAME Python SSOT as the POSIX wrapper; process
-        # env outranks .env, so explicitly overwrite any inherited hostile value.
-        $bindRun = Invoke-StackPy -Python $stackPy -Arguments @('vco_lib.compose_env', 'bind-host')
-        $bindHost = if ($bindRun.Rc -eq 0) { $bindRun.Stdout.Trim() } else { '' }
-        if ($bindHost -ne '127.0.0.1' -and $bindHost -ne '0.0.0.0') {
-            Write-StackLog "FATAL: vco_lib.compose_env bind-host failed - nothing composed: $($bindRun.Stderr)"
-            return 5
-        }
-        $finalArgs = @($invocation.Args) + $upArgs
-        # Use Start-Process / .NET ProcessStartInfo so we can capture the
-        # real exit code (`&` in PS does not always preserve it cleanly
-        # for native-cmd outputs containing newlines).
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $invocation.Command
-        # See Invoke-WithTimeout: PS 5.1 needs the legacy Arguments
-        # string; we quote whitespace-bearing tokens by hand.
-        $quoted = $finalArgs | ForEach-Object {
-            if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
-        }
-        $psi.Arguments = ($quoted -join ' ')
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $psi.WorkingDirectory = $script:VctStackWorkingDir
-        $psi.EnvironmentVariables['VCT_BIND_HOST'] = $bindHost
-        $rc = 0
-        try {
-            $proc = [System.Diagnostics.Process]::Start($psi)
-            # Stream stdout/stderr to our log + console live-ish. We
-            # ReadToEnd at the end to avoid pipe-fill deadlocks on
-            # chatty compose output.
-            $proc.WaitForExit()
-            $stdout = $proc.StandardOutput.ReadToEnd()
-            $stderr = $proc.StandardError.ReadToEnd()
-            $rc = $proc.ExitCode
-            if (-not [string]::IsNullOrEmpty($stdout)) {
-                foreach ($line in $stdout -split "`n") {
-                    if ($line -ne '') { Write-StackLog "compose-stdout: $($line.TrimEnd())" }
-                }
-            }
-            if (-not [string]::IsNullOrEmpty($stderr)) {
-                foreach ($line in $stderr -split "`n") {
-                    if ($line -ne '') { Write-StackLog "compose-stderr: $($line.TrimEnd())" }
-                }
-            }
-        } catch {
-            Write-StackLog "FATAL: failed to spawn $($invocation.Command): $_"
-            return 5
-        }
+        $rc = Invoke-ComposeWithValidatedBindHost -Invocation $invocation -UpArgs $upArgs -StackPy $stackPy
 
         Write-StackLog "compose exited rc=$rc"
         # v0.2.101 (plan items 1+5): on success, verify the GPU actually

@@ -296,7 +296,8 @@ def _signal_stdlib(pid: int, *, force: bool) -> bool:
 
 
 def _terminate_if_stdlib(pid: int, still_ours: Callable[[], Optional[bool]], *,
-                         grace: float, sleep: Callable[[float], None] = time.sleep) -> bool:
+                         grace: float, sleep: Callable[[float], None] = time.sleep,
+                         force_immediately: bool = False) -> bool:
     """The psutil-free stop. ``still_ours()`` re-identifies the pid from the
     standard-library process readers (``None`` = it is gone); it is checked
     before the graceful request AND again before the forced one, so a pid
@@ -309,6 +310,13 @@ def _terminate_if_stdlib(pid: int, still_ours: Callable[[], Optional[bool]], *,
             return True
         if not verdict:
             return False
+        import sys
+        if force_immediately and sys.platform == "win32":
+            # A windowless llama-server does not answer console WM_CLOSE;
+            # taskkill without /F only spends the grace period launching CIM
+            # polls. Identity has just been proved above, so force promptly.
+            _signal_stdlib(pid, force=True)
+            return _wait_gone(pid, 5.0, sleep)
         _signal_stdlib(pid, force=False)  # bounded wait even if the request failed
         if _wait_gone(pid, grace, sleep):
             return True
@@ -324,13 +332,17 @@ def _terminate_if_stdlib(pid: int, still_ours: Callable[[], Optional[bool]], *,
 
 
 def _terminate_if(pid: int, still_ours: Callable[..., bool],
-                  still_ours_stdlib: Callable[[], Optional[bool]], *, grace: float = 10.0) -> bool:
+                  still_ours_stdlib: Callable[[], Optional[bool]], *, grace: float = 10.0,
+                  force_immediately: bool = False) -> bool:
     """Terminate ``pid`` only if it is still the identified process at that
     moment (guards a pid reused since it was identified). True when it is
     gone. ``still_ours(proc)`` is the psutil check; without psutil the stop
     goes through :func:`_terminate_if_stdlib` with ``still_ours_stdlib``."""
     psutil = _psutil()
     if psutil is None:
+        if force_immediately:
+            return _terminate_if_stdlib(
+                pid, still_ours_stdlib, grace=grace, force_immediately=True)
         return _terminate_if_stdlib(pid, still_ours_stdlib, grace=grace)
     try:
         proc = psutil.Process(pid)
@@ -363,13 +375,14 @@ def _launcher_still_ours_stdlib(pid: int, exe: Path) -> Optional[bool]:
     return None
 
 
-def _default_stopper(pid: int, exe: Path) -> bool:
+def _default_stopper(pid: int, exe: Path, *, force_immediately: bool = False) -> bool:
     """Terminate ``pid`` only if it STILL runs from ``exe`` (pid reuse)."""
     def ours(proc) -> bool:
         current = proc.exe()
         return bool(current) and _norm(Path(current)) == _norm(exe)
 
-    return _terminate_if(pid, ours, lambda: _launcher_still_ours_stdlib(pid, exe))
+    return _terminate_if(pid, ours, lambda: _launcher_still_ours_stdlib(pid, exe),
+                         force_immediately=force_immediately)
 
 
 def find_launchers(
@@ -815,6 +828,11 @@ def find_native_servers(
     return [p for p in procs if p.pid != own and p.exe is not None and _inside(p.exe, root)]
 
 
+def _default_native_stopper(pid: int, exe: Path) -> bool:
+    """Native Windows console children need /F after the same identity proof."""
+    return _default_stopper(pid, exe, force_immediately=True)
+
+
 def stop_native_servers(
     *,
     runtime_root: Optional[Path] = None,
@@ -832,7 +850,7 @@ def stop_native_servers(
                 "yourself before the state dir is removed"]
     if not found:
         return ["native local model server not running"] if report_idle else []
-    stop = stopper or _default_stopper
+    stop = stopper or _default_native_stopper
     audit: list[str] = []
     for p in found:
         assert p.exe is not None  # identified by exe
