@@ -806,6 +806,21 @@ stack_py() {
     PYTHONPATH="${root}${PYTHONPATH:+:$PYTHONPATH}" "$STACK_PY" -m "$@"
 }
 
+# Run compose with the ONE validated launcher preference. Process env wins
+# over .env in Compose, so an inherited VCT_BIND_HOST must never pass through.
+compose_with_validated_bind_host() {
+    local bind_host
+    if ! bind_host="$(stack_py vco_lib.compose_env bind-host)"; then
+        log "FATAL: vco_lib.compose_env bind-host failed — nothing composed"
+        return 5
+    fi
+    case "$bind_host" in
+        127.0.0.1|0.0.0.0) ;;
+        *) log "FATAL: invalid compose bind host from vco_lib — nothing composed"; return 5 ;;
+    esac
+    VCT_BIND_HOST="$bind_host" "$@"
+}
+
 # ---------------------------------------------------------------------------
 # select_services :: decide the compose service list (see the header).
 # Args: the service names from the command line (verb already stripped).
@@ -1116,7 +1131,7 @@ main() {
     # shellcheck disable=SC2086
     # Intentional word splitting — `argv` is a space-separated string
     # built from a controlled set of values inside `pick_compose_invocation`.
-    $argv "${up_args[@]}"
+    compose_with_validated_bind_host $argv "${up_args[@]}"
     local rc=$?
     log "compose exited rc=$rc"
     # v0.2.101 (plan items 1+5): on success, verify the GPU actually reached

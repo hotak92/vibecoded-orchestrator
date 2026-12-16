@@ -358,7 +358,9 @@ def test_generate_calls_carry_no_keep_alive_since_p4(monkeypatch):
         urllib_capture.append((req.full_url, json.loads(req.data.decode("utf-8"))))
         return _FakeUrlopenResp()
 
-    monkeypatch.setattr(sb.urllib.request, "urlopen", _fake_urlopen)
+    from vco_lib import service_probe_http
+
+    monkeypatch.setattr(service_probe_http, "open_no_redirect", _fake_urlopen)
     sb.call_ollama("prompt", model="qwen3.5:9b")
     url, body = urllib_capture[0]
     assert url.endswith("/v1/chat/completions"), url

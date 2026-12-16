@@ -61,8 +61,8 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use vct_launcher_core::db::service_endpoints::{EndpointBackend, EndpointMode, ServiceEndpointRow};
 use vct_launcher_core::process::{
-    CommandExt as _, StartTokenVerdict, pid_is_alive, process_exe, process_start_token,
-    start_token_verdict,
+    CommandExt as _, StartTokenVerdict, pid_is_alive, process_cmdline, process_exe,
+    process_start_token, start_token_verdict,
 };
 use vct_launcher_core::services::child_supervision::{
     self as cs, HealthReading, Supervised, Supervision,
@@ -370,10 +370,61 @@ struct PidRecord {
     hub_pid: u32,
 }
 
-/// Re-adopt ONLY the native server a dead VCO hub provably started. Every
-/// field participates; a foreign, reused, live-hub, or uncertain claimant is
-/// left untouched and the caller surfaces `local_models_native_unsupervised`.
-fn proven_dead_hub_orphan(paths: &NativePaths, launch: &Launch) -> Result<Held, String> {
+enum OrphanProof {
+    Adopt(Held),
+    /// Same start-token-proven VCO server, but an older/deleted runtime image.
+    /// Stop it and start the current descriptor rather than refusing forever.
+    Replace(Held),
+}
+
+fn one_arg_value<'a>(args: &'a [String], flag: &str) -> Result<&'a str, String> {
+    let positions: Vec<usize> = args
+        .iter()
+        .enumerate()
+        .filter_map(|(i, arg)| (arg == flag).then_some(i))
+        .collect();
+    if positions.len() != 1 {
+        return Err(format!("the live argv must contain exactly one {flag}"));
+    }
+    args.get(positions[0] + 1)
+        .map(String::as_str)
+        .ok_or_else(|| format!("{flag} has no value in the live argv"))
+}
+
+fn recording_hub_gone_or_reused(hub_pid: u32) -> bool {
+    if hub_pid == 0 || hub_pid == std::process::id() {
+        return false;
+    }
+    if !pid_is_alive(hub_pid) {
+        return true;
+    }
+    // A live pid running THIS hub executable is a real recording hub: leave
+    // its child alone. A live unrelated executable proves the number was
+    // recycled after the recording hub died.
+    let current = std::env::current_exe()
+        .ok()
+        .and_then(|p| dunce::canonicalize(p).ok());
+    let recorded = process_exe(hub_pid).and_then(|p| dunce::canonicalize(p).ok());
+    match (current, recorded) {
+        (Some(current), Some(recorded)) => current != recorded,
+        _ => false,
+    }
+}
+
+fn lexical_runtime_member(path: &Path, canonical_root: &Path) -> bool {
+    path.is_absolute()
+        && !path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        && path.starts_with(canonical_root)
+}
+
+/// Prove a dead hub's server before adopting it. The LIVE argv must carry the
+/// same single --api-key-file/--host/--port as the validated descriptor; a
+/// wrong key is never adopted. If the token-proven process instead runs an
+/// older runtime recorded inside VCO's root, Replace gives update a working
+/// remedy: stop that orphan and start the current descriptor.
+fn proven_dead_hub_orphan(paths: &NativePaths, launch: &Launch) -> Result<OrphanProof, String> {
     let raw = std::fs::read_to_string(&paths.pid_file)
         .map_err(|e| format!("no readable native-server pid record: {e}"))?;
     let record: PidRecord = serde_json::from_str(&raw)
@@ -381,7 +432,7 @@ fn proven_dead_hub_orphan(paths: &NativePaths, launch: &Launch) -> Result<Held, 
     if record.pid <= 1 || record.port != launch.port {
         return Err("the pid record's pid/port does not match this launch".to_string());
     }
-    if record.hub_pid == 0 || record.hub_pid == std::process::id() || pid_is_alive(record.hub_pid) {
+    if !recording_hub_gone_or_reused(record.hub_pid) {
         return Err(format!(
             "the recording hub pid {} is live or unverifiable; this is not a dead-hub orphan",
             record.hub_pid
@@ -397,23 +448,45 @@ fn proven_dead_hub_orphan(paths: &NativePaths, launch: &Launch) -> Result<Held, 
     {
         return Err("the recorded pid is dead, reused, or its start token cannot be proved".into());
     }
-    let recorded_exe = dunce::canonicalize(&record.exe)
-        .map_err(|e| format!("the recorded executable cannot be canonicalized: {e}"))?;
-    if recorded_exe != launch.exe {
-        return Err("the recorded executable is not the descriptor's canonical runtime exe".into());
+    let live_argv = process_cmdline(record.pid).ok_or("the live server argv cannot be read")?;
+    for flag in ["--api-key-file", "--host", "--port"] {
+        let expected =
+            one_arg_value(&launch.argv, flag).map_err(|e| format!("descriptor {flag}: {e}"))?;
+        let actual = one_arg_value(&live_argv, flag)?;
+        if flag == "--api-key-file" {
+            let expected_key = dunce::canonicalize(&paths.api_key)
+                .map_err(|e| format!("the canonical key cannot be resolved: {e}"))?;
+            let actual_key = dunce::canonicalize(actual)
+                .map_err(|e| format!("the live --api-key-file cannot be resolved: {e}"))?;
+            if actual_key != expected_key
+                || dunce::canonicalize(expected).ok() != Some(expected_key)
+            {
+                return Err("the live server uses a different API key file".into());
+            }
+        } else if actual != expected {
+            return Err(format!(
+                "the live server {flag} value differs from the descriptor"
+            ));
+        }
     }
-    let running_exe = process_exe(record.pid)
-        .and_then(|p| dunce::canonicalize(p).ok())
-        .ok_or("the live process executable cannot be read")?;
-    if running_exe != launch.exe {
-        return Err("the live pid does not execute the recorded runtime binary".into());
-    }
-    Ok(Held {
+    let held = Held {
         pid: record.pid,
         start_token: Some(token.to_string()),
         pid_file: paths.pid_file.clone(),
         port: launch.port,
-    })
+    };
+    let recorded_path = PathBuf::from(&record.exe);
+    let recorded_exe = dunce::canonicalize(&recorded_path).ok();
+    let running_exe = process_exe(record.pid).and_then(|p| dunce::canonicalize(p).ok());
+    if recorded_exe.as_ref() == Some(&launch.exe) && running_exe.as_ref() == Some(&launch.exe) {
+        return Ok(OrphanProof::Adopt(held));
+    }
+    let root = dunce::canonicalize(&paths.runtime_root)
+        .map_err(|e| format!("the runtime root cannot be resolved: {e}"))?;
+    if lexical_runtime_member(&recorded_path, &root) {
+        return Ok(OrphanProof::Replace(held));
+    }
+    Err("the live/recorded executable differs and the record is not confined to the VCO runtime root".into())
 }
 
 fn write_pid_file(held: &Held, exe: &Path, port: u16) {
@@ -631,6 +704,10 @@ impl NativeSupervisor {
             Ok(l) => l,
             Err(e) => {
                 self.note(&format!("not started: {e}"));
+                self.report_unsupervised(
+                    host,
+                    format!("The native launch descriptor was refused: {e}"),
+                );
                 return Tick::Refused(e);
             }
         };
@@ -648,7 +725,7 @@ impl NativeSupervisor {
         }
         if cs::port_occupied(launch.port, PROBE_TIMEOUT) {
             match proven_dead_hub_orphan(&paths, &launch) {
-                Ok(held) => {
+                Ok(OrphanProof::Adopt(held)) => {
                     let pid = held.pid;
                     // Re-point the existing record at THIS hub only after all
                     // identity checks passed. The process is not replaced.
@@ -663,6 +740,27 @@ impl NativeSupervisor {
                         pid
                     );
                     return Tick::Alive(pid);
+                }
+                Ok(OrphanProof::Replace(held)) => {
+                    let pid = held.pid;
+                    let stopped = held
+                        .start_token
+                        .as_deref()
+                        .is_some_and(|token| cs::stop_adopted_tree(pid, token, STOP_GRACE));
+                    if !stopped {
+                        let why = format!(
+                            "the previous-runtime orphan (pid {pid}) could not be confirmed stopped; \
+                             leaving it untouched rather than launching a second server"
+                        );
+                        self.note(&why);
+                        self.report_unsupervised(host, why);
+                        return Tick::PortTaken(launch.port);
+                    }
+                    remove_pid_file(&held);
+                    self.note(&format!(
+                        "stopped the start-token-proven previous-runtime orphan (pid {pid}); \
+                         starting the current descriptor"
+                    ));
                 }
                 Err(why) => {
                     let detected = format!(
@@ -1094,9 +1192,11 @@ impl NativeHost for HubHost {
                                identity-proven native server. Repeated deaths, a descriptor/row \
                                port mismatch, or a foreign or uncertain listener is surfaced \
                                rather than hidden by an unsafe launch, stop, or health clear.",
-                command_to_apply: "# Fix the cause named in 'Detected' (and inspect the native server log), then:\n\
-                                   python install.py --update\n\
-                                   # (it re-checks the runtime and restarts the hub, which starts the server again)",
+                command_to_apply: "# Fix the cause named in 'Detected' (and inspect the native server log).\n\
+                                   # A foreign/uncertain listener must be stopped through ITS OWNER, or move VCO's row:\n\
+                                   python -m vco_lib.service_endpoints move --service local_models --port <free-port>\n\
+                                   # A start-token-proven previous-runtime orphan is stopped and replaced automatically by:\n\
+                                   python install.py --update\n",
                 severity: "warning",
             },
         )

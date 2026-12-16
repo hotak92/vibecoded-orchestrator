@@ -1000,7 +1000,11 @@ def _main(argv: "list[str] | None" = None) -> int:
     p_ref = sub.add_parser("refresh-code-embed-marker",
                            help="recompute CODE_EMBED_IN_STACK after a code-model selection change")
     p_ref.add_argument("--infra-dir", required=True)
+    sub.add_parser("bind-host", help="print the validated compose publish bind host")
     args = parser.parse_args(argv)
+    if args.cmd == "bind-host":
+        print(network_bind_host())
+        return 0
     if args.cmd == "refresh-code-embed-marker":
         result = refresh_code_embed_marker(Path(args.infra_dir))
         print(json.dumps(result))

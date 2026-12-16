@@ -1004,7 +1004,9 @@ def test_install_takes_no_port_from_env(monkeypatch):
         urls.append(getattr(url, "full_url", url))  # v0.2.111 NETX: a Request carrying the key
         raise OSError("nothing there")
 
-    with mock.patch.object(install.urllib.request, "urlopen", side_effect=fake_urlopen), \
+    from vco_lib import service_probe_http
+
+    with mock.patch.object(service_probe_http, "open_no_redirect", side_effect=fake_urlopen), \
          mock.patch.object(install.time, "sleep", side_effect=Stop()), pytest.raises(Stop):
         install._wait_for_ollama()
     assert urls == ["http://localhost:11435/v1/models"]

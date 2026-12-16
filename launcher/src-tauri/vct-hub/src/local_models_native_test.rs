@@ -407,6 +407,29 @@ fn stop_ends_only_the_held_child() {
 
 #[cfg(unix)]
 #[test]
+fn an_unverified_held_token_uses_the_handle_only_and_reports_no_tree_success() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    let _pid = match s.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!("expected a start, got {other:?}"),
+    };
+    assert!(wait_until(10, || healthy(f.port)));
+    s.held.as_mut().unwrap().start_token = Some("proc:not-the-recorded-process".into());
+    assert_eq!(s.stop_held(), None, "an unproven tree stop is not success");
+    assert!(
+        wait_until(10, || refused(f.port)),
+        "the Child handle itself is stopped"
+    );
+    assert!(s.held_pid().is_none());
+    assert!(
+        f.host.paths.pid_file.exists(),
+        "the uncertain record is kept for diagnosis"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_foreign_server_on_the_port_is_neither_adopted_nor_stopped() {
     let Some(mut f) = fixture() else { return };
     let foreign = foreign_server(&f);
@@ -441,6 +464,114 @@ impl Drop for PidCleanup {
             Duration::from_millis(100),
         );
     }
+}
+
+#[cfg(unix)]
+fn orphan_server(f: &Fixture, exe: &Path, key_file: &Path, hub_pid: u32) -> PidCleanup {
+    let child = cs::detach({
+        let mut cmd = Command::new(exe);
+        cmd.arg(fake_server_script())
+            .args(["--host", "127.0.0.1", "--port", &f.port.to_string()])
+            .arg("--api-key-file")
+            .arg(key_file)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd
+    })
+    .spawn()
+    .expect("spawn orphan fake server");
+    assert!(wait_until(10, || healthy(f.port)), "orphan server up");
+    let pid = child.id();
+    let token = process_start_token(pid).unwrap();
+    let body = serde_json::json!({
+        "pid": pid,
+        "start_token": token,
+        "exe": exe.to_string_lossy(),
+        "port": f.port,
+        "hub_pid": hub_pid,
+    });
+    std::fs::create_dir_all(f.host.paths.pid_file.parent().unwrap()).unwrap();
+    std::fs::write(&f.host.paths.pid_file, body.to_string()).unwrap();
+    drop(child); // the recording hub is gone; retain only identity cleanup
+    PidCleanup { pid, token }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_orphan_whose_live_argv_has_the_wrong_key_is_left_alone_and_reported() {
+    let Some(mut f) = fixture() else { return };
+    let wrong_key = f.root.join("wrong.key");
+    std::fs::write(&wrong_key, "w".repeat(43)).unwrap();
+    let orphan = orphan_server(&f, &f.exe, &wrong_key, u32::MAX);
+    let orphan_pid = orphan.pid;
+    let mut s = sup();
+    assert_eq!(s.tick(&mut f.host), Tick::PortTaken(f.port));
+    assert!(s.held_pid().is_none());
+    assert!(pid_is_alive(orphan_pid));
+    assert_eq!(f.host.emits.len(), 1);
+    drop(orphan);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_previous_runtime_orphan_is_stopped_and_replaced_by_the_current_descriptor() {
+    let Some(mut f) = fixture() else { return };
+    let old_exe = f
+        .host
+        .paths
+        .runtime_root
+        .join("cpu")
+        .join("old-llama-server");
+    std::fs::copy(&f.exe, &old_exe).unwrap();
+    let orphan = orphan_server(&f, &old_exe, &f.host.paths.api_key, u32::MAX);
+    let old_pid = orphan.pid;
+    std::fs::remove_file(&old_exe).unwrap(); // the update's deleted running image
+    let mut s = sup();
+    let new_pid = match s.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!(
+            "expected stale-orphan replacement, got {other:?}; reports: {:?}",
+            f.host.emits
+        ),
+    };
+    assert_ne!(new_pid, old_pid);
+    assert!(wait_until(10, || healthy(f.port)));
+    assert!(wait_until(10, || !pid_is_alive(old_pid)
+        || process_cmdline(old_pid).is_none()));
+    drop(orphan);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hub_pid_reused_by_an_unrelated_process_does_not_block_re_adoption() {
+    let Some(mut f) = fixture() else { return };
+    let mut reused = Owned(Command::new("sleep").arg("30").spawn().unwrap());
+    let orphan = orphan_server(&f, &f.exe, &f.host.paths.api_key, reused.id());
+    let orphan_pid = orphan.pid;
+    let mut s = sup();
+    assert_eq!(s.tick(&mut f.host), Tick::Alive(orphan_pid));
+    assert!(
+        pid_is_alive(reused.id()),
+        "the unrelated pid-reuse witness is untouched"
+    );
+    assert_eq!(s.close(), Some(orphan_pid));
+    drop(orphan);
+    let _ = reused.0.kill();
+    let _ = reused.0.wait();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_live_recording_hub_is_never_treated_as_dead_or_reused() {
+    let Some(mut f) = fixture() else { return };
+    let orphan = orphan_server(&f, &f.exe, &f.host.paths.api_key, std::process::id());
+    let orphan_pid = orphan.pid;
+    let mut s = sup();
+    assert_eq!(s.tick(&mut f.host), Tick::PortTaken(f.port));
+    assert!(s.held_pid().is_none());
+    assert!(pid_is_alive(orphan_pid));
+    assert_eq!(f.host.emits.len(), 1);
+    drop(orphan);
 }
 
 #[cfg(unix)]
@@ -538,6 +669,11 @@ fn a_wide_bind_descriptor_without_its_key_flag_is_refused() {
         other => panic!("expected a key-flag refusal, got {other:?}"),
     }
     assert!(s.held_pid().is_none());
+    assert_eq!(
+        f.host.emits.len(),
+        1,
+        "a refused descriptor is ledgered too"
+    );
     assert!(refused(f.port));
 }
 

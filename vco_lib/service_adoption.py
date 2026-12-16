@@ -989,8 +989,14 @@ def _is_key_file_mount(mount: MountSpec) -> bool:
     from vco_lib.local_model_server.api_key import CONTAINER_KEY_PATH, key_path  # noqa: PLC0415
 
     options = {o.strip() for o in (mount.options or "").split(",")}
+    # Canonical host filesystem paths on BOTH sides: compose may spell the
+    # same source with `..` or a symlink. Docker Desktop/WSL may instead
+    # report a backend-translated path; VCO does not guess a reverse mapping —
+    # an unresolved mismatch remains a refusal rather than over-approving it.
+    source = Path(mount.source).expanduser().resolve(strict=False)
+    expected = key_path().expanduser().resolve(strict=False)
     return (mount.destination == CONTAINER_KEY_PATH and mount.kind == "bind"
-            and Path(mount.source) == key_path() and (mount.read_only or "ro" in options))
+            and source == expected and (mount.read_only or "ro" in options))
 
 
 def _verify_final_mounts(fragments: dict, cfg_service: dict, top_volumes: dict,

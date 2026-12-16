@@ -419,6 +419,66 @@ fn group_alive(pid: u32) -> bool {
 }
 
 #[cfg(unix)]
+#[derive(Clone)]
+struct GroupMember {
+    pid: u32,
+    start_token: Option<String>,
+}
+
+#[cfg(unix)]
+fn group_members(pid: u32) -> Vec<GroupMember> {
+    use sysinfo::{ProcessesToUpdate, System};
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    sys.processes()
+        .keys()
+        .filter_map(|p| {
+            let member_pid = p.as_u32();
+            // SAFETY: query only; membership is re-proved before every kill.
+            (unsafe { libc::getpgid(member_pid as libc::pid_t) } == pid as libc::pid_t).then_some(
+                GroupMember {
+                    pid: member_pid,
+                    start_token: crate::process::process_start_token(member_pid),
+                },
+            )
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn proven_group_alive(pid: u32, members: &[GroupMember]) -> bool {
+    members.iter().any(|member| {
+        // SAFETY: query only. A member pid recycled into another group fails;
+        // one recycled inside the group must also retain its exact start token.
+        (unsafe { libc::getpgid(member.pid as libc::pid_t) == pid as libc::pid_t })
+            && crate::process::process_cmdline(member.pid).is_some()
+            && crate::process::start_token_verdict(
+                member.start_token.as_deref(),
+                crate::process::process_start_token(member.pid).as_deref(),
+            ) == crate::process::StartTokenVerdict::Same
+    })
+}
+
+#[cfg(unix)]
+fn adopted_group_alive(pid: u32, members: &[GroupMember]) -> bool {
+    if proven_group_alive(pid, members) {
+        return true;
+    }
+    // An adopted zombie cannot be reaped by this supervisor. Re-read the
+    // CURRENT group: a descendant forked after the initial snapshot is live
+    // evidence and must never be reported stopped. A non-empty current list
+    // whose entries are all zombies is gone; an unreadable/empty list while
+    // kill(-pgid, 0) says alive remains uncertainty, never success.
+    let current = group_members(pid);
+    if current.is_empty() {
+        return group_alive(pid);
+    }
+    current
+        .iter()
+        .any(|member| crate::process::process_cmdline(member.pid).is_some())
+}
+
+#[cfg(unix)]
 fn signal_group(pid: u32, signal: libc::c_int) {
     // SAFETY: the caller proved this is the detached child's own group, never
     // the supervisor's. Negative pid selects that process group only.
@@ -442,25 +502,29 @@ pub fn stop_adopted_tree(pid: u32, start_token: &str, grace: Duration) -> bool {
         if !own_detached_group(pid) {
             return false;
         }
+        let members = group_members(pid);
         signal_group(pid, libc::SIGTERM);
         let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
-            if !group_alive(pid) {
+            if !adopted_group_alive(pid, &members) {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        if group_alive(pid) {
+        if adopted_group_alive(pid, &members) {
+            if !proven_group_alive(pid, &members) {
+                return false;
+            }
             signal_group(pid, libc::SIGKILL);
         }
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
-            if !group_alive(pid) {
+            if !adopted_group_alive(pid, &members) {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        return !group_alive(pid);
+        return !adopted_group_alive(pid, &members);
     }
     #[cfg(windows)]
     {
@@ -503,6 +567,7 @@ pub fn stop_child_tree(child: &mut Child, grace: Duration) -> bool {
         // Do not move this after try_wait: an already-exited leader can still
         // have live descendants in the group, and reaping first would strand
         // them. The unreaped leader also pins the group id for this signal.
+        let members = group_members(pid);
         signal_group(pid, libc::SIGTERM);
         let deadline = Instant::now() + grace;
         loop {
@@ -516,6 +581,13 @@ pub fn stop_child_tree(child: &mut Child, grace: Duration) -> bool {
             std::thread::sleep(Duration::from_millis(50));
         }
         if group_alive(pid) {
+            if !proven_group_alive(pid, &members) {
+                let _ = child.wait();
+                return false;
+            }
+            // The leader may have been reaped above; SIGKILL is permitted
+            // only while a token-matching snapshot member still proves THIS
+            // process group. Never signal a bare, possibly recycled pgid.
             signal_group(pid, libc::SIGKILL);
         }
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -731,8 +803,10 @@ mod tests {
         fn drop(&mut self) {
             // Every process in this group was spawned by this test. This is
             // the failure-path backstop; the fixed stop has already emptied it.
-            unsafe {
-                libc::kill(-(self.0 as libc::pid_t), libc::SIGKILL);
+            if group_alive(self.0) && own_detached_group(self.0) {
+                unsafe {
+                    libc::kill(-(self.0 as libc::pid_t), libc::SIGKILL);
+                }
             }
         }
     }
@@ -812,9 +886,80 @@ mod tests {
         while pid_is_alive(descendant) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
+        assert!(!pid_is_alive(descendant));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adopted_stop_refuses_a_reused_token_without_signalling_the_process() {
+        let mut child = detach({
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        })
+        .spawn()
+        .unwrap();
+        let pid = child.id();
+        assert!(!stop_adopted_tree(
+            pid,
+            "proc:not-this-process",
+            Duration::ZERO
+        ));
+        assert!(pid_is_alive(pid));
+        assert!(stop_child_tree(&mut child, Duration::from_millis(100)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_outside_its_own_group_is_left_alone_by_both_stop_paths() {
+        let mut adopted = Command::new("sleep").arg("30").spawn().unwrap();
+        let adopted_pid = adopted.id();
+        let token = crate::process::process_start_token(adopted_pid).unwrap();
+        assert!(!stop_adopted_tree(adopted_pid, &token, Duration::ZERO));
+        assert!(pid_is_alive(adopted_pid));
+        let _ = adopted.kill();
+        let _ = adopted.wait();
+
+        let mut held = Command::new("sleep").arg("30").spawn().unwrap();
+        let held_pid = held.id();
+        assert!(!stop_child_tree(&mut held, Duration::ZERO));
+        assert!(pid_is_alive(held_pid));
+        let _ = held.kill();
+        let _ = held.wait();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_lone_zombie_is_reaped_before_the_group_emptiness_decision() {
+        let mut child = detach(Command::new("true")).spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut zombie = false;
+        while Instant::now() < deadline {
+            zombie = std::fs::read_to_string(format!("/proc/{}/stat", child.id()))
+                .ok()
+                .and_then(|raw| raw.rsplit_once(')').map(|(_, tail)| tail.to_string()))
+                .and_then(|tail| tail.split_whitespace().next().map(str::to_string))
+                .as_deref()
+                == Some("Z");
+            if zombie {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(zombie);
+        let started = Instant::now();
+        assert!(stop_child_tree(&mut child, Duration::from_secs(5)));
         assert!(
-            !pid_is_alive(descendant),
-            "SIGKILL reached the descendant that ignored SIGTERM"
+            started.elapsed() < Duration::from_secs(1),
+            "try_wait must precede group_alive"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unproven_live_group_is_never_escalated() {
+        let my_group = unsafe { libc::getpgrp() } as u32;
+        assert!(group_alive(my_group));
+        assert!(!proven_group_alive(my_group, &[]));
     }
 }

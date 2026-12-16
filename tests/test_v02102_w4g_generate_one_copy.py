@@ -98,9 +98,11 @@ def _chat_urlopen(seen):
 
 
 def _summary_backends_body(monkeypatch):
+    from vco_lib import service_probe_http
+
     sb = importlib.import_module("summary_backends")
     seen: list = []
-    monkeypatch.setattr(sb.urllib.request, "urlopen", _chat_urlopen(seen))
+    monkeypatch.setattr(service_probe_http, "open_no_redirect", _chat_urlopen(seen))
     sb.call_ollama("prompt", model=MODEL)
     return seen[0]
 
@@ -114,6 +116,8 @@ def _process_documents_body(monkeypatch, model=MODEL):
     pd = importlib.import_module("process_documents")
     sb = importlib.import_module("summary_backends")
 
+    from vco_lib import service_probe_http
+
     monkeypatch.setattr(sb, "OLLAMA_DEFAULT_MODEL", model)
     asked: list = []
 
@@ -123,7 +127,7 @@ def _process_documents_body(monkeypatch, model=MODEL):
 
     monkeypatch.setattr(sb, "call_llm", _ladder_pinned_to_local)
     seen: list = []
-    monkeypatch.setattr(sb.urllib.request, "urlopen", _chat_urlopen(seen))
+    monkeypatch.setattr(service_probe_http, "open_no_redirect", _chat_urlopen(seen))
     assert pd.generate_document_summary(None, "Title", "content") == "ok"
     assert asked, "the summary went through the ladder"
     return seen[0]

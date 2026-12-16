@@ -1226,7 +1226,15 @@ function Invoke-Main {
         $argvString = Format-Invocation -Invocation $invocation
         Write-StackLog "exec: $argvString $($upArgs -join ' ')"
 
-        # Actually invoke compose with the explicit service list.
+        # Actually invoke compose with the explicit service list. Resolve the
+        # bind host through the SAME Python SSOT as the POSIX wrapper; process
+        # env outranks .env, so explicitly overwrite any inherited hostile value.
+        $bindRun = Invoke-StackPy -Python $stackPy -Arguments @('vco_lib.compose_env', 'bind-host')
+        $bindHost = if ($bindRun.Rc -eq 0) { $bindRun.Stdout.Trim() } else { '' }
+        if ($bindHost -ne '127.0.0.1' -and $bindHost -ne '0.0.0.0') {
+            Write-StackLog "FATAL: vco_lib.compose_env bind-host failed - nothing composed: $($bindRun.Stderr)"
+            return 5
+        }
         $finalArgs = @($invocation.Args) + $upArgs
         # Use Start-Process / .NET ProcessStartInfo so we can capture the
         # real exit code (`&` in PS does not always preserve it cleanly
@@ -1244,6 +1252,7 @@ function Invoke-Main {
         $psi.UseShellExecute = $false
         $psi.CreateNoWindow = $true
         $psi.WorkingDirectory = $script:VctStackWorkingDir
+        $psi.EnvironmentVariables['VCT_BIND_HOST'] = $bindHost
         $rc = 0
         try {
             $proc = [System.Diagnostics.Process]::Start($psi)

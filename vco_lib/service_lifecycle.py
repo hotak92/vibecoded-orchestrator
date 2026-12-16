@@ -929,7 +929,10 @@ def migrate_managed_service(
     back = [*compose_argv, *chain, "-p", own_project, *back_args]
     result.argv_log.append(list(back))
     try:
-        res = run(back, capture_output=True, text=True, timeout=600, cwd=str(infra))
+        from vco_lib.compose_env import compose_process_env
+
+        res = run(back, capture_output=True, text=True, timeout=600, cwd=str(infra),
+                  env=compose_process_env())
         rollback = "re-up under the installer project " + ("done" if res.returncode == 0 else "FAILED")
     except (subprocess.TimeoutExpired, OSError) as exc:
         rollback = f"re-up under the installer project could not run: {exc}"

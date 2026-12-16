@@ -197,6 +197,50 @@ def test_compose_child_environment_overwrites_a_hostile_inherited_bind_host(monk
     assert original["VCT_BIND_HOST"] == "not-an-ip"
 
 
+def test_compose_up_home_restamps_a_hostile_inherited_bind_host(monkeypatch):
+    from vco_lib import compose_env, compose_recovery
+
+    monkeypatch.setenv("VCT_BIND_HOST", "0.0.0.0")
+    monkeypatch.setattr(compose_env, "network_bind_host", lambda app_state=None: "127.0.0.1")
+    seen = {}
+
+    def compose_run(argv, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    result = compose_recovery.compose_up_with_recovery(
+        ["podman", "compose", "up", "-d"], runtime="podman", compose_run=compose_run)
+    assert result.ok
+    assert seen["env"]["VCT_BIND_HOST"] == "127.0.0.1"
+
+
+def test_bind_host_cli_is_the_cross_language_ssot(monkeypatch, capsys):
+    from vco_lib import compose_env
+
+    monkeypatch.setattr(compose_env, "network_bind_host", lambda app_state=None: "127.0.0.1")
+    assert compose_env._main(["bind-host"]) == 0
+    assert capsys.readouterr().out.strip() == "127.0.0.1"
+
+
+def test_shell_wrapper_overwrites_a_hostile_bind_host_for_the_real_compose_child():
+    script = REPO_ROOT / "scripts" / "launch-claude-mcp-stack.sh"
+    driver = r'''
+set -u
+source "$1"
+stack_py() {
+    [ "$1" = vco_lib.compose_env ] && [ "$2" = bind-host ] || return 9
+    printf '%s\n' '127.0.0.1'
+}
+fake_compose() { printf '%s\n' "$VCT_BIND_HOST"; }
+export VCT_BIND_HOST=0.0.0.0
+compose_with_validated_bind_host fake_compose
+'''
+    result = subprocess.run(["bash", "-c", driver, "driver", str(script)],
+                            capture_output=True, text=True, timeout=10, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "127.0.0.1"
+
+
 def test_compose_config_uses_the_validated_child_environment(tmp_path, monkeypatch):
     from vco_lib import compose_env, data_identity
 
@@ -690,6 +734,10 @@ def test_adoption_lets_the_key_file_mount_be_added_and_nothing_else():
     cfg = {"volumes": ["code_embed_cache:/cache", key_ro]}
     top = {"code_embed_cache": {"name": "vco_code_embed_cache"}}
     assert sa._mount_problems(cfg, top, live, "code_embed") == []
+    canonical_equivalent = str(api_key.key_path().parent / ".." / "keys" / api_key.KEY_FILENAME)
+    equivalent = {"volumes": ["code_embed_cache:/cache",
+                              f"{canonical_equivalent}:{api_key.CONTAINER_KEY_PATH}:ro"]}
+    assert sa._mount_problems(equivalent, top, live, "code_embed") == []
     wrong_source = {"volumes": ["code_embed_cache:/cache",
                                 f"{key_source}.other:{api_key.CONTAINER_KEY_PATH}:ro"]}
     assert sa._mount_problems(wrong_source, top, live, "code_embed"), \
