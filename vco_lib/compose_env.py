@@ -38,9 +38,10 @@ no install.py module-level state.
 from __future__ import annotations
 
 import os
+import shlex
 import sys
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 from vco_lib.code_embed_serving import (
     CODE_EMBED_IN_STACK_KEY,
     code_embed_in_stack,
@@ -152,6 +153,22 @@ def network_bind_host(app_state: Any = None) -> str:
           f"{', '.join(BIND_HOST_VALUES)} — publishing the services on {BIND_HOST_LOOPBACK}",
           file=sys.stderr)
     return BIND_HOST_LOOPBACK
+
+
+def manual_compose_command(
+    command: "str | Sequence[str]", *, shell: str = "posix", app_state: Any = None,
+) -> str:
+    """Render a printed compose command with the SAME validated bind host a
+    VCO compose child receives. ``command`` is argv or an already-rendered
+    command tail (without ``cd``); the caller adds its working-directory leg.
+    """
+    rendered = command if isinstance(command, str) else shlex.join(command)
+    host = network_bind_host(app_state)
+    if shell == "posix":
+        return f"{BIND_HOST_KEY}={host} {rendered}"
+    if shell == "powershell":
+        return f"$env:{BIND_HOST_KEY} = '{host}'; {rendered}"
+    raise ValueError(f"unknown manual-command shell: {shell}")
 
 
 def compose_process_env(environ: Optional[Mapping[str, str]] = None) -> dict[str, str]:

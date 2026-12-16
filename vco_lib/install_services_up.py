@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import os
 import platform
-import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
@@ -388,7 +387,7 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
         return NOTHING
     cmd.extend(up_args)
     # A printed command is shipped code: the exact argv, -f chain and -p included.
-    manual = shlex.join(cmd)
+    manual = _ce.manual_compose_command(cmd)
     _describe_recreate(plan)
 
     timeout = compose_timeout_s()
@@ -430,7 +429,8 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
 
     # W1R-10: "Try starting manually" names the LAST argv (after a rejected
     # `--build` was dropped); the rebuild hint keeps the original on purpose.
-    manual_last = shlex.join(result.argv) if getattr(result, "argv", None) else manual
+    manual_last = (_ce.manual_compose_command(result.argv)
+                  if getattr(result, "argv", None) else manual)
     _print_failure(result, plan, manual_last)
     first = result.failure
     hooks.log_event(

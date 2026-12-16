@@ -222,6 +222,19 @@ def test_bind_host_cli_is_the_cross_language_ssot(monkeypatch, capsys):
     assert capsys.readouterr().out.strip() == "127.0.0.1"
 
 
+def test_printed_manual_compose_commands_carry_the_validated_bind_host():
+    from vco_lib import compose_env
+
+    def reader(_key):
+        return "0.0.0.0"
+    assert compose_env.manual_compose_command(
+        ["podman", "compose", "up", "-d"], app_state=reader,
+    ) == "VCT_BIND_HOST=0.0.0.0 podman compose up -d"
+    assert compose_env.manual_compose_command(
+        "podman compose up -d", shell="powershell", app_state=reader,
+    ) == "$env:VCT_BIND_HOST = '0.0.0.0'; podman compose up -d"
+
+
 def test_shell_wrapper_overwrites_a_hostile_bind_host_for_the_real_compose_child():
     script = REPO_ROOT / "scripts" / "launch-claude-mcp-stack.sh"
     driver = r'''
@@ -239,6 +252,57 @@ compose_with_validated_bind_host fake_compose
                             capture_output=True, text=True, timeout=10, check=False)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "127.0.0.1"
+
+
+@pytest.mark.parametrize(('rc', 'output'), [(1, ''), (0, '192.168.1.5\n')])
+def test_shell_wrapper_bind_host_failure_composes_nothing(rc, output):
+    script = REPO_ROOT / 'scripts' / 'launch-claude-mcp-stack.sh'
+    driver = r'''
+set -u
+source "$1"
+expected_rc="$3"; expected_output="$4"; marker="$5"
+stack_py() {
+    [ "$1" = vco_lib.compose_env ] && [ "$2" = bind-host ] || return 9
+    [ "$expected_rc" -eq 0 ] && printf '%s\n' "$expected_output"
+    return "$expected_rc"
+}
+fake_compose() { printf '%s\n' called > "$marker"; }
+compose_with_validated_bind_host fake_compose
+'''
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        marker = Path(tmp) / 'compose-called'
+        result = subprocess.run(
+            ['bash', '-c', driver, 'driver', str(script), 'vco_lib.compose_env',
+             str(rc), output, str(marker)],
+            capture_output=True, text=True, timeout=10, check=False)
+        assert result.returncode == 5, result.stdout + result.stderr
+        assert not marker.exists(), result.stdout + result.stderr
+
+
+def test_ps1_wrapper_overwrites_the_hostile_bind_host_with_pwsh_when_available():
+    '''Execute the exact shipped overwrite line under pwsh; parse-pin without it.'''
+    import re
+    import shutil
+
+    script = REPO_ROOT / 'scripts' / 'launch-claude-mcp-stack.ps1'
+    match = re.search(r"^\s*(\$psi\.EnvironmentVariables\['VCT_BIND_HOST'\] = \$bindHost)\s*$",
+                      script.read_text(encoding='utf-8'), re.M)
+    assert match, 'the exact compose-child overwrite line is missing'
+    pwsh = shutil.which('pwsh')
+    if pwsh is None:
+        return
+    from tests.common.pwsh import PWSH_BASE_FLAGS
+
+    driver = (
+        "$psi = New-Object System.Diagnostics.ProcessStartInfo; "
+        "$psi.EnvironmentVariables['VCT_BIND_HOST'] = '0.0.0.0'; "
+        "$bindHost = '127.0.0.1'; " + match.group(1) + '; '
+        "if ($psi.EnvironmentVariables['VCT_BIND_HOST'] -ne '127.0.0.1') { exit 9 }"
+    )
+    result = subprocess.run([pwsh, *PWSH_BASE_FLAGS, '-NonInteractive', '-Command', driver],
+                            capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_compose_config_uses_the_validated_child_environment(tmp_path, monkeypatch):

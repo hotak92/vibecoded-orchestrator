@@ -1,0 +1,238 @@
+# v0.2.111 PN-7: exercise the REAL native install-step [2c] provisioning path
+# on the two platforms where the local model server runs natively. No model or
+# Python package is installed; only the pinned upstream runtime is downloaded.
+name: Native local model server smoke
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "vco_lib/local_model_server/**"
+      - "vco_lib/gpu_verify.py"
+      - "vco_lib/safe_extract.py"
+      - "vco_lib/uninstall_quiesce.py"
+      - "tests/test_v02111_native_ci_workflow.py"
+      - ".github/workflows/native-local-models.yml"
+  push:
+    branches: ["release/**"]
+    paths:
+      - "vco_lib/local_model_server/**"
+      - "vco_lib/gpu_verify.py"
+      - "vco_lib/safe_extract.py"
+      - "vco_lib/uninstall_quiesce.py"
+      - "tests/test_v02111_native_ci_workflow.py"
+      - ".github/workflows/native-local-models.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  native:
+    name: native runtime (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            host_os: windows
+            arch: x64
+            backend: cpu
+          - os: macos-14
+            host_os: macos
+            arch: arm64
+            backend: metal
+    env:
+      VCT_STATE_DIR: ${{ runner.temp }}/vco-native-local-models
+      CI_HOST_OS: ${{ matrix.host_os }}
+      CI_ARCH: ${{ matrix.arch }}
+      CI_BACKEND: ${{ matrix.backend }}
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Provision the pinned runtime through install step 2c's function
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import socket
+
+          from vco_lib.local_model_server import api_key, native
+
+          root = Path(os.environ["VCT_STATE_DIR"])
+          host_os = os.environ["CI_HOST_OS"]
+          arch = os.environ["CI_ARCH"]
+          backend = os.environ["CI_BACKEND"]
+          api_key.ensure_key(root)
+          pins = native.load_pins()
+          expected_assets = pins.for_backend(host_os, arch, backend)
+          assert expected_assets and expected_assets[0].role == "server"
+          with socket.socket() as sock:
+              sock.bind(("127.0.0.1", 0))
+              port = sock.getsockname()[1]
+          host = native.Host(
+              os=host_os,
+              arch=arch,
+              gpu_vendor="metal" if host_os == "macos" else "",
+          )
+          # install_step() calls this same function. macOS needs interactive
+          # consent; this disposable CI job explicitly supplies it. Windows'
+          # CPU runtime needs no consent and no GPU driver.
+          result = native.provision(
+              host,
+              consent=lambda _text: True,
+              interactive=True,
+              record_root=None,
+              vct_root=root,
+              models_dir=root / "local-models",
+              local_models_port=port,
+          )
+          assert result.backend == backend, result
+          assert result.asset == expected_assets[0].name
+          assert result.sha256 == expected_assets[0].sha256
+          assert result.exe is not None and result.exe.is_file()
+          models_dir = root / "local-models"
+          # Router mode needs no loaded model for /health or /v1/models.
+          # A version-only preset avoids a multi-GB model download in CI.
+          (models_dir / "models.ini").write_text("version = 1\n", encoding="utf-8")
+          (root / "smoke.json").write_text(json.dumps({
+              "exe": str(result.exe), "port": port, "backend": backend,
+          }), encoding="utf-8")
+          PY
+
+      - name: List and validate backend devices
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          from vco_lib import gpu_verify
+
+          root = Path(os.environ["VCT_STATE_DIR"])
+          smoke = json.loads((root / "smoke.json").read_text(encoding="utf-8"))
+          exe = Path(smoke["exe"])
+          proc = subprocess.run([str(exe), "--list-devices"], cwd=exe.parent,
+                                capture_output=True, text=True, timeout=60, check=False)
+          print(proc.stdout)
+          print(proc.stderr)
+          assert proc.returncode == 0, proc.returncode
+          devices = gpu_verify.parse_device_list(proc.stdout + proc.stderr)
+          assert devices is not None, "unreadable --list-devices response"
+          if smoke["backend"] == "cpu":
+              assert devices == [], "the Windows CPU build is expected to print (none)"
+          else:
+              prefixes = gpu_verify.GPU_DEVICE_PREFIXES["metal"]
+              assert all(device.name.startswith(prefixes)
+                         and not gpu_verify.is_software_device(device) for device in devices)
+              print(f"Metal device rows accepted (an empty/(none) list is allowed): {len(devices)}")
+          PY
+
+      - name: Start, assert health and 401/200, then stop through VCO
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import socket
+          import subprocess
+          import time
+          import urllib.error
+          import urllib.request
+
+          from vco_lib.local_model_server import api_key, launch
+          from vco_lib.uninstall_quiesce import stop_native_servers
+
+          root = Path(os.environ["VCT_STATE_DIR"])
+          smoke = json.loads((root / "smoke.json").read_text(encoding="utf-8"))
+          port = int(smoke["port"])
+          models_dir = root / "local-models"
+          launch_path = models_dir / launch.LAUNCH_FILENAME
+          descriptor = json.loads(launch_path.read_text(encoding="utf-8"))
+          argv = descriptor["argv"]
+          assert descriptor["port"] == port
+          assert "--api-key-file" in descriptor["argv"]
+          key_arg = argv[argv.index("--api-key-file") + 1]
+          assert Path(key_arg) == api_key.key_path(root)
+          assert argv[argv.index("--host") + 1] == "0.0.0.0"
+          log = (root / "llama-server.log").open("w", encoding="utf-8")
+          process = subprocess.Popen(
+              [descriptor["exe"], *argv],
+              cwd=descriptor["cwd"],
+              env={**os.environ, **descriptor["env"]},
+              stdin=subprocess.DEVNULL,
+              stdout=log,
+              stderr=subprocess.STDOUT,
+              start_new_session=os.name != "nt",
+              creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+          )
+          base = f"http://127.0.0.1:{port}"
+
+          def status(path, headers=None):
+              request = urllib.request.Request(base + path, headers=headers or {})
+              try:
+                  with urllib.request.urlopen(request, timeout=3) as response:
+                      return response.status
+              except urllib.error.HTTPError as exc:
+                  return exc.code
+              except (urllib.error.URLError, TimeoutError, OSError):
+                  return None
+
+          def port_is_free(number):
+              with socket.socket() as sock:
+                  sock.settimeout(1)
+                  return sock.connect_ex(("127.0.0.1", number)) != 0
+
+          deadline = time.monotonic() + 90
+          audit = []
+          try:
+              while time.monotonic() < deadline:
+                  if status("/health") == 200:
+                      break
+                  if process.poll() is not None:
+                      raise AssertionError(f"llama-server exited {process.returncode} before /health")
+                  time.sleep(0.25)
+              else:
+                  raise AssertionError("llama-server /health did not answer within 90s")
+              assert status("/health") == 200
+              try:
+                  urllib.request.urlopen(f"{base}/v1/models", timeout=10)
+              except urllib.error.HTTPError as caught:
+                  assert caught.value.code == 401
+              else:
+                  raise AssertionError("/v1/models without Authorization did not return 401")
+              request = urllib.request.Request(
+                  f"{base}/v1/models", headers=api_key.auth_headers(root))
+              with urllib.request.urlopen(request, timeout=10) as response:
+                  assert response.status == 200
+          finally:
+              audit = stop_native_servers(
+                  runtime_root=root / "local-models-runtime", report_idle=False)
+              for line in audit:
+                  print(line)
+              if process.poll() is None:
+                  process.wait(timeout=30)
+              log.close()
+          assert audit and all(line.startswith("stopped ") for line in audit), audit
+          deadline = time.monotonic() + 30
+          while not port_is_free(port) and time.monotonic() < deadline:
+              time.sleep(0.25)
+          assert port_is_free(port), f"port {port} is still occupied after the shipped stop"
+          PY

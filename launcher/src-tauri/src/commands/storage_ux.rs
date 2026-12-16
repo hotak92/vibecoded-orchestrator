@@ -2669,29 +2669,41 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
 /// Resolve Compose's publish host through the Python SSOT (A of A>B>C).
 /// No interpreter, failed command, or unknown output refuses the migration
 /// before anything is stopped; an inherited environment value is never used.
-fn validated_bind_host(root: &Path) -> Result<String, String> {
-    let python = vct_launcher_core::python_resolve::resolve_python_for_vco_lib()
-        .ok_or("no Python interpreter for vco_lib.compose_env")?;
+fn resolve_bind_host(
+    root: &Path,
+    python: Option<std::path::PathBuf>,
+    run: impl FnOnce(&mut std::process::Command) -> Result<(bool, String, String), String>,
+) -> Result<String, String> {
+    let python = python.ok_or("no Python interpreter for vco_lib.compose_env")?;
     let mut cmd = std::process::Command::new(python).silent();
     cmd.args(["-m", "vco_lib.compose_env", "bind-host"])
         .current_dir(root);
-    let out = vct_launcher_core::process::output_bounded(
-        &mut cmd,
-        None,
-        std::time::Duration::from_secs(30),
-    )
-    .map_err(|e| format!("vco_lib.compose_env bind-host: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "vco_lib.compose_env bind-host failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+    let (success, stdout, stderr) = run(&mut cmd)?;
+    if !success {
+        return Err(format!("vco_lib.compose_env bind-host failed: {}", stderr.trim()));
     }
-    let host = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let host = stdout.trim().to_string();
     if host != "127.0.0.1" && host != "0.0.0.0" {
         return Err("vco_lib.compose_env returned an invalid bind host".into());
     }
     Ok(host)
+}
+
+fn validated_bind_host(root: &Path) -> Result<String, String> {
+    let python = vct_launcher_core::python_resolve::resolve_python_for_vco_lib();
+    resolve_bind_host(root, python, |cmd| {
+        let out = vct_launcher_core::process::output_bounded(
+            cmd,
+            None,
+            std::time::Duration::from_secs(30),
+        )
+        .map_err(|e| format!("vco_lib.compose_env bind-host: {e}"))?;
+        Ok((
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        ))
+    })
 }
 
 fn compose_up_command(
@@ -5433,6 +5445,43 @@ mod volumes_tests {
             .and_then(|(_, value)| value)
             .and_then(|value| value.to_str());
         assert_eq!(bind, Some("127.0.0.1"));
+    }
+
+    #[test]
+    fn bind_host_resolution_refuses_every_unvalidated_branch() {
+        let root = std::path::Path::new("/unused");
+        let no_python = resolve_bind_host(root, None, |_| panic!("must not run"));
+        assert!(no_python.unwrap_err().contains("no Python interpreter"));
+        let failed_to_run = resolve_bind_host(root, Some("python".into()), |_| Err("boom".into()));
+        assert_eq!(failed_to_run.unwrap_err(), "boom");
+        let failed = resolve_bind_host(root, Some("python".into()), |_| {
+            Ok((false, String::new(), "bad install\n".into()))
+        });
+        assert!(failed.unwrap_err().contains("bad install"));
+        for output in ["", "192.168.1.5", "0.0.0.0\nextra"] {
+            let invalid = resolve_bind_host(root, Some("python".into()), |_| {
+                Ok((true, output.into(), String::new()))
+            });
+            assert!(invalid.unwrap_err().contains("invalid bind host"), "{output:?}");
+        }
+        for host in ["127.0.0.1", "0.0.0.0"] {
+            let valid = resolve_bind_host(root, Some("python".into()), |cmd| {
+                assert_eq!(cmd.get_current_dir(), Some(root));
+                Ok((true, format!("{host}\n"), String::new()))
+            });
+            assert_eq!(valid.unwrap(), host);
+        }
+    }
+
+    #[test]
+    fn migration_validates_bind_host_before_stopping_any_container() {
+        let content = include_str!("storage_ux.rs");
+        let start = content.find("pub async fn migrate_volumes(").unwrap();
+        let body = &content[start..];
+        let validated = body.find("let bind_host = validated_bind_host(&root)?").unwrap();
+        let stopped = body.find(".args([\"compose\", \"stop\"])").unwrap();
+        assert!(validated < stopped, "a refusal must precede compose stop");
+        assert!(body.contains("compose_up_command(&runtime, &compose_dir, &bind_host)"));
     }
 
     /// Bug 31 dry-run: simulates a migration plan without mutating

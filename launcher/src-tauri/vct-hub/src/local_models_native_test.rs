@@ -465,18 +465,27 @@ impl Drop for PidCleanup {
 
 #[cfg(unix)]
 fn orphan_server(f: &Fixture, exe: &Path, key_file: &Path, hub_pid: u32) -> PidCleanup {
-    let child = cs::detach({
-        let mut cmd = Command::new(exe);
-        cmd.arg(fake_server_script())
-            .args(["--host", "127.0.0.1", "--port", &f.port.to_string()])
-            .arg("--api-key-file")
-            .arg(key_file)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        cmd
-    })
-    .spawn()
-    .expect("spawn orphan fake server");
+    orphan_server_with_group(f, exe, key_file, hub_pid, true)
+}
+
+#[cfg(unix)]
+fn orphan_server_with_group(
+    f: &Fixture,
+    exe: &Path,
+    key_file: &Path,
+    hub_pid: u32,
+    detached: bool,
+) -> PidCleanup {
+    let mut cmd = Command::new(exe);
+    cmd.arg(fake_server_script())
+        .args(["--host", "127.0.0.1", "--port", &f.port.to_string()])
+        .arg("--api-key-file")
+        .arg(key_file)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let child = (if detached { cs::detach(cmd) } else { cmd })
+        .spawn()
+        .expect("spawn orphan fake server");
     assert!(wait_until(10, || healthy(f.port)), "orphan server up");
     let pid = child.id();
     let token = process_start_token(pid).unwrap();
@@ -489,7 +498,7 @@ fn orphan_server(f: &Fixture, exe: &Path, key_file: &Path, hub_pid: u32) -> PidC
     });
     std::fs::create_dir_all(f.host.paths.pid_file.parent().unwrap()).unwrap();
     std::fs::write(&f.host.paths.pid_file, body.to_string()).unwrap();
-    drop(child); // the recording hub is gone; retain only identity cleanup
+    drop(child);
     PidCleanup { pid, token }
 }
 
@@ -568,6 +577,65 @@ fn a_live_recording_hub_is_never_treated_as_dead_or_reused() {
     assert!(s.held_pid().is_none());
     assert!(pid_is_alive(orphan_pid));
     assert_eq!(f.host.emits.len(), 1);
+    drop(orphan);
+}
+
+#[test]
+fn same_exe_live_hub_witness() {
+    if std::env::var_os("PN7_TEST_SAME_EXE_WITNESS").is_some() {
+        std::thread::sleep(Duration::from_secs(30));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn another_live_pid_of_the_same_hub_executable_blocks_re_adoption() {
+    let Some(mut f) = fixture() else { return };
+    let recording_hub = Owned(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "local_models_native::tests::same_exe_live_hub_witness",
+                "--test-threads=1",
+            ])
+            .env("PN7_TEST_SAME_EXE_WITNESS", "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let orphan = orphan_server(&f, &f.exe, &f.host.paths.api_key, recording_hub.id());
+    let orphan_pid = orphan.pid;
+    let mut s = sup();
+    assert_eq!(s.tick(&mut f.host), Tick::PortTaken(f.port));
+    assert!(s.held_pid().is_none());
+    assert!(pid_is_alive(recording_hub.id()), "the live recording hub is untouched");
+    assert!(pid_is_alive(orphan_pid), "its server is left alone");
+    assert_eq!(f.host.emits.len(), 1);
+    drop(orphan);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unconfirmed_replace_stop_is_reported_and_never_retried_in_a_loop() {
+    let Some(mut f) = fixture() else { return };
+    let old_exe = f.host.paths.runtime_root.join("cpu").join("old-llama-server");
+    std::fs::copy(&f.exe, &old_exe).unwrap();
+    // Identity proof succeeds, but stop_adopted_tree refuses a process outside
+    // its own group. This drives the REAL "could not be confirmed stopped" arm.
+    let orphan = orphan_server_with_group(
+        &f, &old_exe, &f.host.paths.api_key, u32::MAX, false,
+    );
+    let old_pid = orphan.pid;
+    let mut s = sup();
+    assert_eq!(s.tick(&mut f.host), Tick::PortTaken(f.port));
+    assert!(f.host.emits[0].contains("could not be confirmed stopped"));
+    assert!(pid_is_alive(old_pid));
+    assert!(s.held_pid().is_none());
+    assert_eq!(s.tick(&mut f.host), Tick::GaveUp, "one bounded Replace attempt");
+    assert_eq!(s.tick(&mut f.host), Tick::GaveUp);
+    assert_eq!(f.host.emits.len(), 1);
+    assert!(pid_is_alive(old_pid), "the unconfirmed process was never signalled");
     drop(orphan);
 }
 
@@ -672,6 +740,25 @@ fn a_wide_bind_descriptor_without_its_key_flag_is_refused() {
         "a refused descriptor is ledgered too"
     );
     assert!(refused(f.port));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_descriptor_without_exactly_one_host_and_port_is_refused_at_load() {
+    let Some(f) = fixture() else { return };
+    let original: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&f.host.paths.launch).unwrap()).unwrap();
+    for flag in ["--host", "--port"] {
+        let mut body = original.clone();
+        let mut args = body["argv"].as_array().unwrap().clone();
+        let at = args.iter().position(|arg| arg == flag).unwrap();
+        args.drain(at..at + 2);
+        body["argv"] = serde_json::Value::Array(args);
+        write_raw_launch(&f, &body.to_string());
+        let error = load_launch(&f.host.paths).expect_err("a descriptor gap is refused before spawn");
+        assert!(error.contains(flag), "{flag}: {error}");
+        assert!(error.contains("descriptor"), "{flag}: {error}");
+    }
 }
 
 #[test]

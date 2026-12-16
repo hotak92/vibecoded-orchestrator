@@ -703,7 +703,8 @@ def test_doctor_registers_the_probe_full_only():
 def test_new_deferral_ids_are_registered_action_required():
     from vco_lib import deferral_registry as dr
 
-    for cid in ("local_models_gpu_not_offloading", "local_models_native_unsupervised"):
+    for cid in ("local_models_runtime_missing", "local_models_gpu_unavailable",
+                "local_models_gpu_not_offloading", "local_models_native_unsupervised"):
         assert dr.matches_registered_pattern(cid)
         assert dr.disposition_for(cid) == "action_required"
 

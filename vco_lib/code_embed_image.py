@@ -737,6 +737,8 @@ def rebuild_command(
     pins the same directory by the other means rather than emitting a bare
     invocation that would resolve against the caller's cwd.
     """
+    from vco_lib.compose_env import manual_compose_command  # noqa: PLC0415
+
     working_dir = (getattr(identity, "working_dir", "") or "").strip()
     config_files = (getattr(identity, "config_files", "") or "").strip()
     service_list = " ".join(services) if services else COMPOSE_SERVICE
@@ -758,10 +760,11 @@ def rebuild_command(
                 f"--profile gpu up -d --build --force-recreate {service_list}",
             ) if fragment
         )
+        command = manual_compose_command(command)
         return command if files else f"cd {working_dir} && {command}"
     infra = Path(install_root) / "infrastructure"
     return (
-        f"cd {infra} && {compose_cmd} --profile gpu up -d --build "
+        f"cd {infra} && {manual_compose_command(compose_cmd)} --profile gpu up -d --build "
         f"--force-recreate {service_list}"
     )
 

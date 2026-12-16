@@ -484,6 +484,7 @@ class EmbedWorld:
         self.fetch: Callable[[str, float], Optional[dict]] = self._healthy
         self.config_rc = 0
         self.all_argv: list[list[str]] = []
+        self.up_kwargs: list[dict] = []
 
     # -- provider render from the .env on disk --------------------------------
     def _knob_mount(self) -> dict:
@@ -516,6 +517,7 @@ class EmbedWorld:
                    "volumes": {"code_embed_cache": {"name": m.get("Name", "vco_code_embed_cache")}}}
             return _cp(argv, self.config_rc, yaml.safe_dump(doc), "" if not self.config_rc else "bad")
         if "up" in argv:
+            self.up_kwargs.append(dict(kw))
             if argv[-1] != "code_embed":
                 raise AssertionError(f"compose up named more than code_embed: {argv}")
             m = self.up_mount_override or self._knob_mount()
@@ -663,6 +665,15 @@ class MigrateCodeEmbedTests(unittest.TestCase):
         self.assertEqual(len(ups), 2)
         self.assertNotIn("--build", ups[1])
         self.assertNotIn("--force-recreate", ups[1])
+
+    def test_installer_owned_rollback_revalidates_the_bind_host(self):
+        w = self.world()
+        w.up_mount_override = {"Type": "volume", "Name": "vco_code_embed_cache"}
+        with mock.patch.object(compose_env, "network_bind_host", lambda app_state=None: "127.0.0.1"):
+            result = self.migrate(w)
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(len(self.ups(w)), 2)
+        self.assertEqual(w.up_kwargs[1]["env"]["VCT_BIND_HOST"], "127.0.0.1")
 
     def test_foreign_owned_post_check_mismatch_rolls_back_under_the_owner(self):
         w = self.world(project=OWNER)
