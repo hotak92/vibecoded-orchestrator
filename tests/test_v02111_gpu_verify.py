@@ -700,10 +700,20 @@ def test_doctor_registers_the_probe_full_only():
     assert scopes == (doctor.SCOPE_FULL,)
 
 
+def test_the_gpu_compose_recipe_uses_the_platform_formatter():
+    from unittest import mock
+
+    with mock.patch("vco_lib.compose_env.manual_compose_command", return_value="FORMATTED") as formatter:
+        recipe = gv._recipe("podman", "vco_local_models", "nvidia", Path("/infra"), "rerun")
+    assert formatter.call_count == 1
+    assert "FORMATTED" in recipe
+
+
 def test_new_deferral_ids_are_registered_action_required():
     from vco_lib import deferral_registry as dr
 
-    for cid in ("local_models_gpu_not_offloading", "local_models_native_unsupervised"):
+    for cid in ("local_models_runtime_missing", "local_models_gpu_unavailable",
+                "local_models_gpu_not_offloading", "local_models_native_unsupervised"):
         assert dr.matches_registered_pattern(cid)
         assert dr.disposition_for(cid) == "action_required"
 

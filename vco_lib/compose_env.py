@@ -38,9 +38,10 @@ no install.py module-level state.
 from __future__ import annotations
 
 import os
+import shlex
 import sys
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 from vco_lib.code_embed_serving import (
     CODE_EMBED_IN_STACK_KEY,
     code_embed_in_stack,
@@ -152,6 +153,35 @@ def network_bind_host(app_state: Any = None) -> str:
           f"{', '.join(BIND_HOST_VALUES)} — publishing the services on {BIND_HOST_LOOPBACK}",
           file=sys.stderr)
     return BIND_HOST_LOOPBACK
+
+
+def manual_compose_command(
+    command: "str | Sequence[str]", *, cwd: "Optional[Path | str]" = None,
+    app_state: Any = None, platform: Optional[str] = None,
+) -> str:
+    """Render a printed compose command for THIS OS with the validated bind
+    host. Callers pass no OS choice; ``platform`` is the behavior-test seam.
+    ``cwd`` also belongs here so Windows never receives POSIX ``cd ... &&``.
+    """
+    windows = (platform or sys.platform) == "win32"
+    if isinstance(command, str):
+        rendered = command
+    elif windows:
+        # PowerShell's literal form: single-quote EVERY argv element and double
+        # embedded apostrophes. The call operator invokes the quoted exe path.
+        rendered = "& " + " ".join(
+            "'" + str(arg).replace("'", "''") + "'" for arg in command)
+    else:
+        rendered = shlex.join(command)
+    host = network_bind_host(app_state)
+    if windows:
+        body = f"$env:{BIND_HOST_KEY} = '{host}'; {rendered}"
+        if cwd is not None:
+            location = str(cwd).replace("'", "''")
+            return f"Set-Location -LiteralPath '{location}'; {body}"
+        return body
+    body = f"{BIND_HOST_KEY}={host} {rendered}"
+    return f"cd {shlex.quote(str(cwd))} && {body}" if cwd is not None else body
 
 
 def compose_process_env(environ: Optional[Mapping[str, str]] = None) -> dict[str, str]:

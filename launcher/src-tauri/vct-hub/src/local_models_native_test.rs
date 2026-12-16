@@ -56,8 +56,18 @@ fn row(backend: EndpointBackend, mode: EndpointMode, port: u16) -> ServiceEndpoi
 }
 
 fn free_port() -> u16 {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().port()
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(20000);
+    // bind(:0) + release lets two parallel tests receive the SAME ephemeral
+    // port. Allocate distinct numbers first, then bind-check each candidate.
+    for _ in 0..40000 {
+        let candidate = NEXT.fetch_add(1, Ordering::Relaxed);
+        let port = if candidate < 20000 { 20000 } else { candidate };
+        if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+            return listener.local_addr().unwrap().port();
+        }
+    }
+    panic!("no unique local test port available")
 }
 
 fn python3() -> Option<PathBuf> {
@@ -81,6 +91,23 @@ struct Fixture {
     exe: PathBuf,
 }
 
+/// Install an interpreter without leaving a destination WRITE fd in this
+/// test process. A forked sibling inheriting that fd makes exec fail ETXTBSY.
+fn install_interpreter(source: &Path, destination: &Path) {
+    if std::fs::hard_link(source, destination).is_ok() {
+        return;
+    }
+    let status = Command::new(source)
+        .args(["-c", "import shutil,sys; shutil.copyfile(sys.argv[1],sys.argv[2])"])
+        .arg(source)
+        .arg(destination)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("run the separate interpreter-copy process");
+    assert!(status.success(), "copy {} to {}", source.display(), destination.display());
+}
+
 /// A runtime root with the fake server as its `llama-server`, and a valid
 /// `launch.json` for it. `None` when no `python3` is on PATH.
 fn fixture() -> Option<Fixture> {
@@ -94,7 +121,7 @@ fn fixture() -> Option<Fixture> {
     // A copied interpreter is a real executable image at the descriptor path.
     // That lets the orphan test prove the LIVE exe identity, not merely a
     // shell wrapper whose /proc/<pid>/exe would name /usr/bin/python.
-    std::fs::copy(&python, &exe).unwrap();
+    install_interpreter(&python, &exe);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -465,18 +492,27 @@ impl Drop for PidCleanup {
 
 #[cfg(unix)]
 fn orphan_server(f: &Fixture, exe: &Path, key_file: &Path, hub_pid: u32) -> PidCleanup {
-    let child = cs::detach({
-        let mut cmd = Command::new(exe);
-        cmd.arg(fake_server_script())
-            .args(["--host", "127.0.0.1", "--port", &f.port.to_string()])
-            .arg("--api-key-file")
-            .arg(key_file)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        cmd
-    })
-    .spawn()
-    .expect("spawn orphan fake server");
+    orphan_server_with_group(f, exe, key_file, hub_pid, true)
+}
+
+#[cfg(unix)]
+fn orphan_server_with_group(
+    f: &Fixture,
+    exe: &Path,
+    key_file: &Path,
+    hub_pid: u32,
+    detached: bool,
+) -> PidCleanup {
+    let mut cmd = Command::new(exe);
+    cmd.arg(fake_server_script())
+        .args(["--host", "127.0.0.1", "--port", &f.port.to_string()])
+        .arg("--api-key-file")
+        .arg(key_file)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let child = (if detached { cs::detach(cmd) } else { cmd })
+        .spawn()
+        .expect("spawn orphan fake server");
     assert!(wait_until(10, || healthy(f.port)), "orphan server up");
     let pid = child.id();
     let token = process_start_token(pid).unwrap();
@@ -489,7 +525,7 @@ fn orphan_server(f: &Fixture, exe: &Path, key_file: &Path, hub_pid: u32) -> PidC
     });
     std::fs::create_dir_all(f.host.paths.pid_file.parent().unwrap()).unwrap();
     std::fs::write(&f.host.paths.pid_file, body.to_string()).unwrap();
-    drop(child); // the recording hub is gone; retain only identity cleanup
+    drop(child);
     PidCleanup { pid, token }
 }
 
@@ -519,7 +555,7 @@ fn a_previous_runtime_orphan_is_stopped_and_replaced_by_the_current_descriptor()
         .runtime_root
         .join("cpu")
         .join("old-llama-server");
-    std::fs::copy(&f.exe, &old_exe).unwrap();
+    install_interpreter(&f.exe, &old_exe);
     let orphan = orphan_server(&f, &old_exe, &f.host.paths.api_key, u32::MAX);
     let old_pid = orphan.pid;
     std::fs::remove_file(&old_exe).unwrap(); // the update's deleted running image
@@ -569,6 +605,72 @@ fn a_live_recording_hub_is_never_treated_as_dead_or_reused() {
     assert!(pid_is_alive(orphan_pid));
     assert_eq!(f.host.emits.len(), 1);
     drop(orphan);
+}
+
+#[test]
+fn same_exe_live_hub_witness() {
+    if std::env::var_os("PN7_TEST_SAME_EXE_WITNESS").is_some() {
+        std::thread::sleep(Duration::from_secs(30));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn another_live_pid_of_the_same_hub_executable_blocks_re_adoption() {
+    let Some(mut f) = fixture() else { return };
+    let recording_hub = Owned(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "local_models_native::tests::same_exe_live_hub_witness",
+                "--test-threads=1",
+            ])
+            .env("PN7_TEST_SAME_EXE_WITNESS", "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let orphan = orphan_server(&f, &f.exe, &f.host.paths.api_key, recording_hub.id());
+    let orphan_pid = orphan.pid;
+    let mut s = sup();
+    assert_eq!(s.tick(&mut f.host), Tick::PortTaken(f.port));
+    assert!(s.held_pid().is_none());
+    assert!(pid_is_alive(recording_hub.id()), "the live recording hub is untouched");
+    assert!(pid_is_alive(orphan_pid), "its server is left alone");
+    assert_eq!(f.host.emits.len(), 1);
+    drop(orphan);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unconfirmed_replace_stop_is_reported_and_never_retried_in_a_loop() {
+    let Some(mut f) = fixture() else { return };
+    let old_exe = f.host.paths.runtime_root.join("cpu").join("old-llama-server");
+    install_interpreter(&f.exe, &old_exe);
+    // Identity proof succeeds, but stop_adopted_tree refuses a process outside
+    // its own group. This drives the REAL "could not be confirmed stopped" arm.
+    let orphan = orphan_server_with_group(
+        &f, &old_exe, &f.host.paths.api_key, u32::MAX, false,
+    );
+    let old_pid = orphan.pid;
+    let mut s = sup();
+    assert_eq!(s.tick(&mut f.host), Tick::PortTaken(f.port));
+    assert!(f.host.emits[0].contains("could not be confirmed stopped"));
+    assert!(pid_is_alive(old_pid));
+    assert!(s.held_pid().is_none());
+    assert_eq!(s.tick(&mut f.host), Tick::GaveUp, "one bounded Replace attempt");
+    assert_eq!(s.tick(&mut f.host), Tick::GaveUp);
+    assert_eq!(f.host.emits.len(), 1);
+    assert!(pid_is_alive(old_pid), "the unconfirmed process was never signalled");
+    drop(orphan);
+    assert!(wait_until(10, || refused(f.port)), "the orphan eventually exits");
+    let new_pid = match s.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!("a freed port self-heals, got {other:?}"),
+    };
+    assert_ne!(new_pid, old_pid);
+    assert!(wait_until(10, || healthy(f.port)));
 }
 
 #[cfg(unix)]
@@ -674,6 +776,42 @@ fn a_wide_bind_descriptor_without_its_key_flag_is_refused() {
     assert!(refused(f.port));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_descriptor_without_exactly_one_host_and_port_is_refused_at_load() {
+    let Some(f) = fixture() else { return };
+    let original: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&f.host.paths.launch).unwrap()).unwrap();
+    for flag in ["--host", "--port"] {
+        for case in ["missing", "duplicate", "valueless", "empty"] {
+            let mut body = original.clone();
+            let mut args = body["argv"].as_array().unwrap().clone();
+            let at = args.iter().position(|arg| arg == flag).unwrap();
+            match case {
+                "missing" => {
+                    args.drain(at..at + 2);
+                }
+                "duplicate" => {
+                    let value = args[at + 1].clone();
+                    args.push(serde_json::Value::from(flag));
+                    args.push(value);
+                }
+                "valueless" => {
+                    args.truncate(at + 1);
+                }
+                "empty" => args[at + 1] = serde_json::Value::from(""),
+                _ => unreachable!(),
+            }
+            body["argv"] = serde_json::Value::Array(args);
+            write_raw_launch(&f, &body.to_string());
+            let error = load_launch(&f.host.paths)
+                .expect_err("a descriptor gap is refused before spawn");
+            assert!(error.contains(flag), "{flag} {case}: {error}");
+            assert!(error.contains("descriptor"), "{flag} {case}: {error}");
+        }
+    }
+}
+
 #[test]
 fn rotation_bounds_the_previous_log_as_well_as_the_new_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -765,7 +903,7 @@ fn an_exe_outside_the_runtime_root_starts_nothing() {
     // A real, runnable file — just not one VCO placed.
     let outside = f.root.join("elsewhere").join("llama-server");
     std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
-    std::fs::copy(&f.exe, &outside).unwrap();
+    install_interpreter(&f.exe, &outside);
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();

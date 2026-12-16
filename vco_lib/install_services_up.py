@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import os
 import platform
-import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
@@ -314,7 +313,6 @@ def _print_failure(result: _cr.UpResult, plan: Step5Plan, manual: str) -> None:
         if not h.healed:
             print(f"  Recovery not applied: {h.reason}")
     print("\n  Try starting manually:")
-    print(f"    cd {plan.infra_dir}")
     print(f"    {manual}")
     shown = result.final_failure or result.failure
     if shown is not None:
@@ -388,7 +386,7 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
         return NOTHING
     cmd.extend(up_args)
     # A printed command is shipped code: the exact argv, -f chain and -p included.
-    manual = shlex.join(cmd)
+    manual = _ce.manual_compose_command(cmd, cwd=plan.infra_dir)
     _describe_recreate(plan)
 
     timeout = compose_timeout_s()
@@ -397,13 +395,12 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
         runtime=plan.runtime, provider=provider, run=hooks.run,
         compose_run=hooks.compose_run, heal_fn=hooks.heal or _cr.heal,
     )
-    for entry in _cr.deferral_entries(result, manual_cmd=f"cd {plan.infra_dir} && {manual}"):
+    for entry in _cr.deferral_entries(result, manual_cmd=manual):
         if plan.deferral_report is not None:
             plan.deferral_report.add_entry(entry)
     if result.timed_out:
         print(f"  FAIL (timed out after {timeout // 60} min)")
         print("  Container daemon may be hung. Try manually:")
-        print(f"    cd {plan.infra_dir}")
         print(f"    {manual}")
         print("  Or bump the timeout: VCT_INSTALL_DOCKER_TIMEOUT=1800 python install.py ...")
         hooks.log_event("5/10", "error", f"compose up timed out after {timeout // 60} min",
@@ -411,7 +408,7 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
         if plan.deferral_report is not None:
             plan.deferral_report.add_entry(_hard_stop_entry(
                 124, f"compose up timed out after {timeout // 60} min (daemon hung?)",
-                f"cd {plan.infra_dir} && {manual}", _rerun_cmd(plan)))
+                manual, _rerun_cmd(plan)))
         return FAIL
     if result.ok:
         if result.build_dropped:
@@ -430,7 +427,8 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
 
     # W1R-10: "Try starting manually" names the LAST argv (after a rejected
     # `--build` was dropped); the rebuild hint keeps the original on purpose.
-    manual_last = shlex.join(result.argv) if getattr(result, "argv", None) else manual
+    manual_last = (_ce.manual_compose_command(result.argv, cwd=plan.infra_dir)
+                  if getattr(result, "argv", None) else manual)
     _print_failure(result, plan, manual_last)
     first = result.failure
     hooks.log_event(
@@ -446,7 +444,7 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
         args=plan.args, detected=plan.detected, has_gpu=plan.has_gpu,
         deferral_report=plan.deferral_report, exit_code=result.returncode or 1,
         stderr=result.first_stderr or result.stderr,
-        manual_cmd=f"cd {plan.infra_dir} && {manual_last}",
+        manual_cmd=manual_last,
         log_event=hooks.log_event, install_root=plan.install_root,
         persist_on_hard_stop=plan.guard_rows,
     ):
@@ -456,7 +454,7 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
     if plan.deferral_report is not None:
         plan.deferral_report.add_entry(_hard_stop_entry(
             result.returncode or 1, result.first_stderr or result.stderr,
-            f"cd {plan.infra_dir} && {manual_last}", _rerun_cmd(plan)))
+            manual_last, _rerun_cmd(plan)))
     return FAIL
 
 

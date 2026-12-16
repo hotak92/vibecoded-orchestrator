@@ -423,6 +423,8 @@ fn group_alive(pid: u32) -> bool {
 struct GroupMember {
     pid: u32,
     start_token: Option<String>,
+    parent_pid: Option<u32>,
+    exe: Option<std::path::PathBuf>,
 }
 
 #[cfg(unix)]
@@ -431,18 +433,78 @@ fn group_members(pid: u32) -> Vec<GroupMember> {
     let mut sys = System::new();
     sys.refresh_processes(ProcessesToUpdate::All, true);
     sys.processes()
-        .keys()
-        .filter_map(|p| {
+        .iter()
+        .filter_map(|(p, process)| {
             let member_pid = p.as_u32();
             // SAFETY: query only; membership is re-proved before every kill.
-            (unsafe { libc::getpgid(member_pid as libc::pid_t) } == pid as libc::pid_t).then_some(
+            (unsafe { libc::getpgid(member_pid as libc::pid_t) } == pid as libc::pid_t).then(|| {
                 GroupMember {
                     pid: member_pid,
                     start_token: crate::process::process_start_token(member_pid),
-                },
-            )
+                    parent_pid: process.parent().map(|parent| parent.as_u32()),
+                    exe: crate::process::process_exe(member_pid),
+                }
+            })
         })
         .collect()
+}
+
+/// Extend the pre-SIGTERM snapshot with a late member only when (a) its CURRENT
+/// parent chain reaches a token-matching known member, or (b) a shell has already
+/// reparented it but its executable is the same as a token-matching known member's.
+/// Every accepted member has a readable start token. A different executable with
+/// no observable ancestry is left alone and the stop reports false. The held-child
+/// poll calls this BEFORE reaping its leader whenever that ancestry is available.
+#[cfg(unix)]
+fn extend_proven_members(known: &[GroupMember], current: Vec<GroupMember>) -> Vec<GroupMember> {
+    use crate::process::{StartTokenVerdict, start_token_verdict};
+    let mut proven: Vec<GroupMember> = current
+        .iter()
+        .filter(|candidate| {
+            candidate.start_token.is_some()
+                && known.iter().any(|old| {
+                    old.pid == candidate.pid
+                        && old.start_token.is_some()
+                        && start_token_verdict(
+                            old.start_token.as_deref(),
+                            candidate.start_token.as_deref(),
+                        ) == StartTokenVerdict::Same
+                })
+        })
+        .cloned()
+        .collect();
+    if proven.is_empty() {
+        return proven;
+    }
+    loop {
+        let mut changed = false;
+        for candidate in &current {
+            if candidate.start_token.is_none()
+                || proven.iter().any(|member| member.pid == candidate.pid)
+            {
+                continue;
+            }
+            let ancestry = candidate
+                .parent_pid
+                .is_some_and(|parent| proven.iter().any(|member| member.pid == parent));
+            let same_image = candidate.exe.is_some()
+                && known.iter().any(|member| {
+                    member.start_token.is_some() && member.exe == candidate.exe
+                });
+            if ancestry || same_image {
+                proven.push(candidate.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            return proven;
+        }
+    }
+}
+
+#[cfg(unix)]
+fn refresh_proven_members(pid: u32, known: &[GroupMember]) -> Vec<GroupMember> {
+    extend_proven_members(known, group_members(pid))
 }
 
 #[cfg(unix)]
@@ -502,15 +564,17 @@ pub fn stop_adopted_tree(pid: u32, start_token: &str, grace: Duration) -> bool {
         if !own_detached_group(pid) {
             return false;
         }
-        let members = group_members(pid);
+        let mut members = group_members(pid);
         signal_group(pid, libc::SIGTERM);
         let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
+            members = refresh_proven_members(pid, &members);
             if !adopted_group_alive(pid, &members) {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        members = refresh_proven_members(pid, &members);
         if adopted_group_alive(pid, &members) {
             if !proven_group_alive(pid, &members) {
                 return false;
@@ -567,10 +631,11 @@ pub fn stop_child_tree(child: &mut Child, grace: Duration) -> bool {
         // Do not move this after try_wait: an already-exited leader can still
         // have live descendants in the group, and reaping first would strand
         // them. The unreaped leader also pins the group id for this signal.
-        let members = group_members(pid);
+        let mut members = group_members(pid);
         signal_group(pid, libc::SIGTERM);
         let deadline = Instant::now() + grace;
         loop {
+            members = refresh_proven_members(pid, &members);
             let _ = child.try_wait();
             if !group_alive(pid) {
                 return child.wait().is_ok();
@@ -580,6 +645,7 @@ pub fn stop_child_tree(child: &mut Child, grace: Duration) -> bool {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        members = refresh_proven_members(pid, &members);
         if group_alive(pid) {
             if !proven_group_alive(pid, &members) {
                 let _ = child.wait();
@@ -891,6 +957,48 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_descendant_forked_by_the_term_handler_is_escalated() {
+        let dir = tempfile::tempdir().unwrap();
+        let late_marker = dir.path().join("late.pid");
+        let ready_marker = dir.path().join("ready");
+        let script = dir.path().join("fork-on-term.sh");
+        std::fs::write(
+            &script,
+            r#"late_marker="$1"
+trap "sh -c 'trap \"\" TERM; echo \$\$ > \"\$1\"; while :; do sleep 1; done' sh \"$late_marker\" & exit 0" TERM
+echo ready > "$2"
+while :; do sleep 1; done
+"#,
+        )
+        .unwrap();
+        let mut child = detach({
+            let mut c = Command::new("sh");
+            c.arg(&script).arg(&late_marker).arg(&ready_marker);
+            c
+        })
+        .spawn()
+        .unwrap();
+        let _cleanup = GroupKillOnDrop(child.id());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready_marker.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(ready_marker.exists(), "the TERM handler was installed");
+        assert!(stop_child_tree(&mut child, Duration::from_millis(300)));
+        let late: u32 = std::fs::read_to_string(&late_marker)
+            .expect("the TERM handler forked after the initial snapshot")
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pid_is_alive(late) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!pid_is_alive(late), "the late-forked descendant was stopped");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn adopted_stop_refuses_a_reused_token_without_signalling_the_process() {
         let mut child = detach({
             let mut c = Command::new("sleep");
@@ -953,6 +1061,54 @@ mod tests {
             started.elapsed() < Duration::from_secs(1),
             "try_wait must precede group_alive"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_late_member_without_a_current_token_matching_ancestor_is_not_proven() {
+        let known = [GroupMember {
+            pid: 100,
+            start_token: Some("proc:1".into()),
+            parent_pid: None,
+            exe: Some("/bin/server".into()),
+        }];
+        let current = vec![
+            GroupMember {
+                pid: 100,
+                start_token: Some("proc:reused".into()),
+                parent_pid: None,
+                exe: Some("/bin/server".into()),
+            },
+            GroupMember {
+                pid: 101,
+                start_token: Some("proc:2".into()),
+                parent_pid: None,
+                exe: Some("/bin/server".into()),
+            },
+        ];
+        assert!(extend_proven_members(&known, current).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_current_parent_chain_proves_a_late_member_with_another_executable() {
+        let known = [GroupMember {
+            pid: 100,
+            start_token: Some("proc:1".into()),
+            parent_pid: None,
+            exe: Some("/bin/server".into()),
+        }];
+        let current = vec![
+            known[0].clone(),
+            GroupMember {
+                pid: 101,
+                start_token: Some("proc:2".into()),
+                parent_pid: Some(100),
+                exe: Some("/bin/worker".into()),
+            },
+        ];
+        let proven = extend_proven_members(&known, current);
+        assert!(proven.iter().any(|member| member.pid == 101));
     }
 
     #[cfg(unix)]

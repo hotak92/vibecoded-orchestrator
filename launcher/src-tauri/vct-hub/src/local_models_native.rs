@@ -199,6 +199,9 @@ pub fn load_launch(paths: &NativePaths) -> Result<Launch, String> {
             "an env name or argument cannot be passed to a process",
         ));
     }
+    for flag in ["--host", "--port"] {
+        one_arg_value(&d.argv, flag, "the descriptor argv").map_err(|why| malformed(&why))?;
+    }
     let root = dunce::canonicalize(&paths.runtime_root).map_err(|e| {
         format!(
             "the native runtime root {} is not there ({e}); refusing {}",
@@ -377,18 +380,19 @@ enum OrphanProof {
     Replace(Held),
 }
 
-fn one_arg_value<'a>(args: &'a [String], flag: &str) -> Result<&'a str, String> {
+fn one_arg_value<'a>(args: &'a [String], flag: &str, context: &str) -> Result<&'a str, String> {
     let positions: Vec<usize> = args
         .iter()
         .enumerate()
         .filter_map(|(i, arg)| (arg == flag).then_some(i))
         .collect();
     if positions.len() != 1 {
-        return Err(format!("the live argv must contain exactly one {flag}"));
+        return Err(format!("{context} must contain exactly one {flag}"));
     }
     args.get(positions[0] + 1)
         .map(String::as_str)
-        .ok_or_else(|| format!("{flag} has no value in the live argv"))
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("{flag} has no value in {context}"))
 }
 
 fn recording_hub_gone_or_reused(hub_pid: u32) -> bool {
@@ -451,8 +455,8 @@ fn proven_dead_hub_orphan(paths: &NativePaths, launch: &Launch) -> Result<Orphan
     let live_argv = process_cmdline(record.pid).ok_or("the live server argv cannot be read")?;
     for flag in ["--api-key-file", "--host", "--port"] {
         let expected =
-            one_arg_value(&launch.argv, flag).map_err(|e| format!("descriptor {flag}: {e}"))?;
-        let actual = one_arg_value(&live_argv, flag)?;
+            one_arg_value(&launch.argv, flag, "the descriptor argv")?;
+        let actual = one_arg_value(&live_argv, flag, "the live argv")?;
         if flag == "--api-key-file" {
             let expected_key = dunce::canonicalize(&paths.api_key)
                 .map_err(|e| format!("the canonical key cannot be resolved: {e}"))?;
@@ -576,6 +580,9 @@ pub struct NativeSupervisor {
     /// A dead hub's identity-proven child. It has no `Child` handle, so it is
     /// tracked separately and stopped by pid + exact start token + own group.
     adopted: Option<Held>,
+    /// A failed Replace stop is not retried every watchdog tick. The one
+    /// emitted deferral tells the user to stop the recorded process/restart.
+    replace_gave_up: bool,
     backoff: Duration,
     deferral_emitted: bool,
     deferral_attempts: u8,
@@ -603,6 +610,7 @@ impl NativeSupervisor {
             slot: Mutex::new(None),
             held: None,
             adopted: None,
+            replace_gave_up: false,
             backoff,
             deferral_emitted: false,
             deferral_attempts: 0,
@@ -723,7 +731,16 @@ impl NativeSupervisor {
                 return Tick::Refused(why);
             }
         }
-        if cs::port_occupied(launch.port, PROBE_TIMEOUT) {
+        let port_occupied = cs::port_occupied(launch.port, PROBE_TIMEOUT);
+        if self.replace_gave_up {
+            if port_occupied {
+                return Tick::GaveUp;
+            }
+            // The orphan eventually exited on its own: its failure must not
+            // block the descriptor for the rest of this hub session.
+            self.replace_gave_up = false;
+        }
+        if port_occupied {
             match proven_dead_hub_orphan(&paths, &launch) {
                 Ok(OrphanProof::Adopt(held)) => {
                     let pid = held.pid;
@@ -748,9 +765,12 @@ impl NativeSupervisor {
                         .as_deref()
                         .is_some_and(|token| cs::stop_adopted_tree(pid, token, STOP_GRACE));
                     if !stopped {
+                        self.replace_gave_up = true;
                         let why = format!(
                             "the previous-runtime orphan (pid {pid}) could not be confirmed stopped; \
-                             leaving it untouched rather than launching a second server"
+                             leaving it untouched rather than launching a second server. Replacement \
+                             is paused while that process keeps the port occupied; once it exits, a \
+                             later hub tick retries the current descriptor automatically"
                         );
                         self.note(&why);
                         self.report_unsupervised(host, why);

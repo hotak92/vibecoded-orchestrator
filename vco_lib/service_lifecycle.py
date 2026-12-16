@@ -904,7 +904,8 @@ def migrate_managed_service(
             up, cwd=str(infra), timeout=1800, runtime=runtime,
             provider=_cp.detect(runtime, argv=compose_argv, run=run),
             run=run, compose_run=run, log=say)
-        result.entries.extend(_cr.deferral_entries(up_res, manual_cmd=shlex.join(up)))
+        result.entries.extend(_cr.deferral_entries(
+            up_res, manual_cmd=_compose_env.manual_compose_command(up)))
         if up_res.timed_out:
             problem = "compose up could not run: timed out"
         elif not up_res.ok:
@@ -1040,6 +1041,7 @@ def up_services(
     *protected_move*. No ledger row from here: the update that owns the move
     records why it was not made (or the user switched it off)."""
     from vco_lib import code_embed_image as _cei  # noqa: PLC0415
+    from vco_lib import compose_env as _compose_env  # noqa: PLC0415
     from vco_lib import compose_image_prepull as _pp  # noqa: PLC0415
     from vco_lib import compose_provider as _cp  # noqa: PLC0415
     from vco_lib import compose_recovery as _cr  # noqa: PLC0415
@@ -1148,7 +1150,7 @@ def up_services(
     for path in files:
         chain += ["-f", str(path)]
     argv = [*compose_argv, *chain, *(["-p", project] if project else []), *args]
-    manual = f"cd {infra} && {shlex.join(argv)}"
+    manual = _compose_env.manual_compose_command(argv, cwd=infra)
     up = _cr.compose_up_with_recovery(
         argv, cwd=str(infra), timeout=900, runtime=runtime,
         provider=_cp.detect(runtime, argv=compose_argv, run=_run),
@@ -1158,7 +1160,7 @@ def up_services(
     if up.ok:
         out(f"Ran '{shlex.join(up.argv)}' in {infra}")
         if up.build_dropped:
-            for line in _cei.build_rejected_lines(up.failure, shlex.join(up.argv), infra):
+            for line in _cei.build_rejected_lines(up.failure, _compose_env.manual_compose_command(up.argv), infra):
                 out(line)
         return result
     shown = up.final_failure or up.failure

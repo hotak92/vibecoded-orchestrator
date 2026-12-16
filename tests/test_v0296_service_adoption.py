@@ -841,9 +841,12 @@ class AdoptionFlowTests(_TempCase):
     def test_compose_render_and_up_never_inherit_a_hostile_bind_host(self):
         world = self.make_world()
         with mock.patch.dict(os.environ, {"VCT_BIND_HOST": "0.0.0.0"}), \
-                mock.patch.object(compose_env, "network_bind_host", return_value="127.0.0.1"):
+                mock.patch.object(compose_env, "network_bind_host", return_value="127.0.0.1"), \
+                mock.patch.object(compose_env, "manual_compose_command",
+                                  wraps=compose_env.manual_compose_command) as formatted:
             result, _ = world.adopt()
         self.assertEqual(len(result.adopted), 3)
+        self.assertEqual(formatted.call_count, 3)
         self.assertTrue(world.compose_envs)
         self.assertTrue(all(env is not None for env in world.compose_envs))
         self.assertTrue(all(env["VCT_BIND_HOST"] == "127.0.0.1"
@@ -1240,9 +1243,14 @@ class RebuildCommandOwningNameTests(unittest.TestCase):
         "compose.yaml,compose.override.yaml")
 
     def test_services_parameter_extends_the_recreate_list(self):
-        cmd = code_embed_image.rebuild_command(
-            "/any/root", "podman compose", self.IDENTITY,
-            services=["code_embed", "weaviate"])
+        with mock.patch("vco_lib.compose_env.manual_compose_command",
+                        wraps=compose_env.manual_compose_command) as formatted:
+            cmd = code_embed_image.rebuild_command(
+                "/any/root", "podman compose", self.IDENTITY,
+                services=["code_embed", "weaviate"])
+        self.assertEqual(formatted.call_count, 1)
+        self.assertIsNone(formatted.call_args.kwargs["cwd"])
+        self.assertNotIn("cd /home/u", cmd)
         self.assertTrue(
             cmd.endswith("--profile gpu up -d --build --force-recreate "
                          "code_embed weaviate"), cmd)
@@ -1257,9 +1265,13 @@ class RebuildCommandOwningNameTests(unittest.TestCase):
         self.assertNotIn("weaviate", cmd)
 
     def test_no_identity_still_uses_the_installers_infrastructure(self):
-        cmd = code_embed_image.rebuild_command(
-            "/any/root", "podman compose", None,
-            services=["code_embed", "weaviate"])
+        with mock.patch("vco_lib.compose_env.manual_compose_command",
+                        wraps=compose_env.manual_compose_command) as formatted:
+            cmd = code_embed_image.rebuild_command(
+                "/any/root", "podman compose", None,
+                services=["code_embed", "weaviate"])
+        self.assertEqual(formatted.call_count, 1)
+        self.assertEqual(formatted.call_args.kwargs["cwd"], Path("/any/root/infrastructure"))
         self.assertIn("/any/root/infrastructure", cmd)
         self.assertTrue(cmd.endswith("--force-recreate code_embed weaviate"),
                         cmd)

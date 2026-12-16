@@ -222,23 +222,226 @@ def test_bind_host_cli_is_the_cross_language_ssot(monkeypatch, capsys):
     assert capsys.readouterr().out.strip() == "127.0.0.1"
 
 
-def test_shell_wrapper_overwrites_a_hostile_bind_host_for_the_real_compose_child():
-    script = REPO_ROOT / "scripts" / "launch-claude-mcp-stack.sh"
+def test_powershell_manual_command_preserves_every_argv_element(tmp_path):
+    import shutil
+    from tests.common.pwsh import PWSH_BASE_FLAGS
+    from vco_lib import compose_env
+
+    pwsh = shutil.which("pwsh")
+    if pwsh is None:
+        pytest.skip("pwsh is not available")
+    directory = tmp_path / "O'Brien Dev"
+    directory.mkdir()
+    script = directory / "argv callee.py"
+    script.write_text(
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "Path(os.environ['PN7_ARGV_OUTPUT']).write_text(json.dumps(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+    expected = ["plain", "two words", "a;b & $x", "C:\\Users\\O'Brien Dev\\docker-compose.yml"]
+    output = tmp_path / "argv.json"
+    command = compose_env.manual_compose_command(
+        [sys.executable, str(script), *expected], platform="win32",
+        app_state=lambda _key: "127.0.0.1",
+    )
+    env = dict(os.environ)
+    env["PN7_ARGV_OUTPUT"] = str(output)
+    result = subprocess.run([pwsh, *PWSH_BASE_FLAGS, "-NonInteractive", "-Command", command],
+                            capture_output=True, text=True, timeout=30, env=env, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(output.read_text(encoding="utf-8")) == expected
+
+
+def test_printed_manual_compose_commands_carry_the_validated_bind_host():
+    import shutil
+    from tests.common.pwsh import PWSH_BASE_FLAGS
+    from vco_lib import compose_env
+
+    def reader(_key):
+        return "0.0.0.0"
+
+    assert compose_env.manual_compose_command(
+        ["podman", "compose", "up", "-d"], app_state=reader, platform="linux",
+    ) == "VCT_BIND_HOST=0.0.0.0 podman compose up -d"
+    powershell = compose_env.manual_compose_command(
+        "Write-Output compose", app_state=reader, platform="win32",
+    )
+    assert powershell == "$env:VCT_BIND_HOST = '0.0.0.0'; Write-Output compose"
+    assert compose_env.manual_compose_command(
+        ["podman-compose", "up", "-d"], cwd="/work dir", app_state=reader, platform="win32",
+    ) == ("Set-Location -LiteralPath '/work dir'; "
+          "$env:VCT_BIND_HOST = '0.0.0.0'; & 'podman-compose' 'up' '-d'")
+    pwsh = shutil.which("pwsh")
+    if pwsh is not None:
+        check = powershell + "; if ($env:VCT_BIND_HOST -ne '0.0.0.0') { exit 9 }"
+        result = subprocess.run([pwsh, *PWSH_BASE_FLAGS, "-NonInteractive", "-Command", check],
+                                capture_output=True, text=True, timeout=30, check=False)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "compose" in result.stdout
+
+
+@pytest.mark.parametrize(('rc', 'output'), [(1, ''), (0, '192.168.1.5\n')])
+def test_shell_wrapper_bind_host_failure_composes_nothing(rc, output):
+    script = REPO_ROOT / 'scripts' / 'launch-claude-mcp-stack.sh'
     driver = r'''
 set -u
 source "$1"
+expected_rc="$3"; expected_output="$4"; marker="$5"
 stack_py() {
     [ "$1" = vco_lib.compose_env ] && [ "$2" = bind-host ] || return 9
-    printf '%s\n' '127.0.0.1'
+    [ "$expected_rc" -eq 0 ] && printf '%s\n' "$expected_output"
+    return "$expected_rc"
 }
-fake_compose() { printf '%s\n' "$VCT_BIND_HOST"; }
-export VCT_BIND_HOST=0.0.0.0
+fake_compose() { printf '%s\n' called > "$marker"; }
 compose_with_validated_bind_host fake_compose
 '''
-    result = subprocess.run(["bash", "-c", driver, "driver", str(script)],
-                            capture_output=True, text=True, timeout=10, check=False)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "127.0.0.1"
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        marker = Path(tmp) / 'compose-called'
+        result = subprocess.run(
+            ['bash', '-c', driver, 'driver', str(script), 'vco_lib.compose_env',
+             str(rc), output, str(marker)],
+            capture_output=True, text=True, timeout=10, check=False)
+        assert result.returncode == 5, result.stdout + result.stderr
+        assert not marker.exists(), result.stdout + result.stderr
+
+
+def test_ps1_wrapper_overwrites_the_hostile_bind_host_with_pwsh_when_available():
+    '''Execute the exact shipped overwrite line under pwsh; parse-pin without it.'''
+    import re
+    import shutil
+
+    script = REPO_ROOT / 'scripts' / 'launch-claude-mcp-stack.ps1'
+    match = re.search(r"^\s*(\$psi\.EnvironmentVariables\['VCT_BIND_HOST'\] = \$bindHost)\s*$",
+                      script.read_text(encoding='utf-8'), re.M)
+    assert match, 'the exact compose-child overwrite line is missing'
+    pwsh = shutil.which('pwsh')
+    if pwsh is None:
+        return
+    from tests.common.pwsh import PWSH_BASE_FLAGS
+
+    driver = (
+        "$psi = New-Object System.Diagnostics.ProcessStartInfo; "
+        "$psi.EnvironmentVariables['VCT_BIND_HOST'] = '0.0.0.0'; "
+        "$bindHost = '127.0.0.1'; " + match.group(1) + '; '
+        "if ($psi.EnvironmentVariables['VCT_BIND_HOST'] -ne '127.0.0.1') { exit 9 }"
+    )
+    result = subprocess.run([pwsh, *PWSH_BASE_FLAGS, '-NonInteractive', '-Command', driver],
+                            capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_ps1_bind_host_validation_failure_returns_5_without_starting_compose(tmp_path):
+    import shutil
+    from tests.common.pwsh import PWSH_BASE_FLAGS
+
+    pwsh = shutil.which('pwsh')
+    if pwsh is None:
+        pytest.skip('pwsh is not available')
+    marker = tmp_path / 'compose-called'
+    driver = r'''
+. $env:PN7_TEST_SCRIPT
+function Invoke-StackPy {
+    param($Python, $Arguments)
+    return [pscustomobject]@{ Rc = 1; Stdout = ''; Stderr = 'deliberate validation failure' }
+}
+$invocation = [pscustomobject]@{
+    Command = $env:PN7_TEST_PYTHON
+    Args = @('-c', "from pathlib import Path; import os; Path(os.environ['PN7_TEST_MARKER']).write_text('called')")
+}
+$script:VctStackWorkingDir = $env:PN7_TEST_TMP
+$rc = Invoke-ComposeWithValidatedBindHost -Invocation $invocation -UpArgs @('up', '-d') -StackPy 'unused'
+[Console]::Out.WriteLine("RC=$rc")
+'''
+    env = dict(os.environ)
+    env.update({
+        'PN7_TEST_SCRIPT': str(REPO_ROOT / 'scripts' / 'launch-claude-mcp-stack.ps1'),
+        'PN7_TEST_PYTHON': sys.executable,
+        'PN7_TEST_MARKER': str(marker),
+        'PN7_TEST_TMP': str(tmp_path),
+        'VCT_STACK_LOG_FILE': str(tmp_path / 'stack.log'),
+        'TEMP': str(tmp_path),
+    })
+    result = subprocess.run([pwsh, *PWSH_BASE_FLAGS, '-NonInteractive', '-Command', driver],
+                            capture_output=True, text=True, timeout=60, env=env, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'RC=5' in result.stdout, result.stdout + result.stderr
+    assert not marker.exists(), 'compose started despite bind-host validation failing'
+
+
+def test_ps1_validated_compose_child_receives_bind_host_and_returns_its_rc(tmp_path):
+    import shutil
+    from tests.common.pwsh import PWSH_BASE_FLAGS
+
+    pwsh = shutil.which('pwsh')
+    if pwsh is None:
+        pytest.skip('pwsh is not available')
+    marker = tmp_path / 'bind-host'
+    driver = r'''
+. $env:PN7_TEST_SCRIPT
+function Invoke-StackPy {
+    param($Python, $Arguments)
+    return [pscustomobject]@{ Rc = 0; Stdout = "0.0.0.0`n"; Stderr = '' }
+}
+$invocation = [pscustomobject]@{
+    Command = $env:PN7_TEST_PYTHON
+    Args = @('-c', "from pathlib import Path; import os; Path(os.environ['PN7_TEST_MARKER']).write_text(os.environ['VCT_BIND_HOST']); raise SystemExit(7)")
+}
+$script:VctStackWorkingDir = $env:PN7_TEST_TMP
+$rc = Invoke-ComposeWithValidatedBindHost -Invocation $invocation -UpArgs @('up', '-d') -StackPy 'unused'
+[Console]::Out.WriteLine("RC=$rc")
+'''
+    env = dict(os.environ)
+    env.update({
+        'PN7_TEST_SCRIPT': str(REPO_ROOT / 'scripts' / 'launch-claude-mcp-stack.ps1'),
+        'PN7_TEST_PYTHON': sys.executable,
+        'PN7_TEST_MARKER': str(marker),
+        'PN7_TEST_TMP': str(tmp_path),
+        'VCT_STACK_LOG_FILE': str(tmp_path / 'stack.log'),
+        'TEMP': str(tmp_path),
+    })
+    result = subprocess.run([pwsh, *PWSH_BASE_FLAGS, '-NonInteractive', '-Command', driver],
+                            capture_output=True, text=True, timeout=60, env=env, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'RC=7' in result.stdout, result.stdout + result.stderr
+    assert marker.read_text(encoding='utf-8') == '0.0.0.0'
+
+
+def test_ps1_compose_drains_large_stdout_and_stderr_before_waiting(tmp_path):
+    import shutil
+    from tests.common.pwsh import PWSH_BASE_FLAGS
+
+    pwsh = shutil.which('pwsh')
+    if pwsh is None:
+        pytest.skip('pwsh is not available')
+    driver = r'''
+. $env:PN7_TEST_SCRIPT
+function Write-StackLog { param($Message) }
+function Invoke-StackPy {
+    param($Python, $Arguments)
+    return [pscustomobject]@{ Rc = 0; Stdout = "127.0.0.1`n"; Stderr = '' }
+}
+$invocation = [pscustomobject]@{
+    Command = $env:PN7_TEST_PYTHON
+    Args = @('-c', "import sys; sys.stdout.write('x' * 1000000); sys.stdout.flush(); sys.stderr.write('y' * 1000000); sys.stderr.flush()")
+}
+$script:VctStackWorkingDir = $env:PN7_TEST_TMP
+$rc = Invoke-ComposeWithValidatedBindHost -Invocation $invocation -UpArgs @('up', '-d') -StackPy 'unused'
+[Console]::Out.WriteLine("RC=$rc")
+'''
+    env = dict(os.environ)
+    env.update({
+        'PN7_TEST_SCRIPT': str(REPO_ROOT / 'scripts' / 'launch-claude-mcp-stack.ps1'),
+        'PN7_TEST_PYTHON': sys.executable,
+        'PN7_TEST_TMP': str(tmp_path),
+        'VCT_STACK_LOG_FILE': str(tmp_path / 'stack.log'),
+        'TEMP': str(tmp_path),
+    })
+    result = subprocess.run([pwsh, *PWSH_BASE_FLAGS, '-NonInteractive', '-Command', driver],
+                            capture_output=True, text=True, timeout=15, env=env, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'RC=0' in result.stdout, result.stdout + result.stderr
 
 
 def test_compose_config_uses_the_validated_child_environment(tmp_path, monkeypatch):

@@ -63,7 +63,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shlex
 import subprocess
 import sys
 import time
@@ -466,6 +465,7 @@ class ContainerEngine:
         ``-f`` chain from ``data_identity.compose_files``, the installer's
         ``-p``, ``compose_up_with_recovery``): that function runs its guard
         again when asked to compose, which would take a second raft snapshot."""
+        from vco_lib import compose_env as _compose_env  # noqa: PLC0415
         from vco_lib import compose_provider as _cp  # noqa: PLC0415
         from vco_lib import compose_recovery as _cr  # noqa: PLC0415
         from vco_lib import containers as _containers  # noqa: PLC0415
@@ -489,11 +489,12 @@ class ContainerEngine:
             argv, cwd=str(infra), timeout=900, runtime=self.runtime,
             provider=_cp.detect(self.runtime, argv=compose, run=self.run),
             run=self.run, compose_run=self.run, log=self.log)
+        manual = _compose_env.manual_compose_command(argv, cwd=infra)
         if up.ok:
-            return True, f"cd {infra} && {shlex.join(argv)}"
+            return True, manual
         tail = (up.first_stderr or up.stderr or "").strip().splitlines()[-1:]
         return False, (tail[0][:300] if tail else "compose up failed") \
-            + f" (cd {infra} && {shlex.join(argv)})"
+            + f" ({manual})"
 
     def write_image_override(self, image: str) -> Path:
         return write_image_override(image)
