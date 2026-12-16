@@ -52,26 +52,32 @@ the local model server (llama.cpp ``llama-server``), container or native:
   must list a device whose name starts with the prefix of the row's ``gpu``
   kind (:data:`GPU_DEVICE_PREFIXES`). ``(none)`` or only other-kind devices
   → ``local_models_gpu_unavailable``.
-* **L2** — did a LOADED model offload layers? Its ``/models`` child args
-  carry a positive ``-ngl`` and its log says ``offloaded N/M layers to GPU``
-  with N > 0. Otherwise → ``local_models_gpu_not_offloading``.
+* **L2** — does a model really offload layers? ``vco doctor`` only (owner
+  ruling 2026-12-16): ONE short test load of the smallest present model,
+  separate from the running server, at verbosity 4 with every layer
+  requested on the GPU; its ``offloaded N/M layers to GPU`` line with N > 0
+  passes, N = 0 → ``local_models_gpu_not_offloading``. No line, a failed
+  load, a timeout or no model file is UNKNOWN and writes nothing (the
+  shipped preset keeps the default verbosity, which prints no such line).
 
 Where they run: every session start (``templates/hooks/ensure-containers.
 {sh,ps1}`` → ``python -m vco_lib.gpu_verify --session``: L1, plus L0 for a
 Linux container row, never L2; CPU rows probe nothing; the verdict is cached
-in ``<install root>/.claude/state/local_models_gpu.json``) and ``vco doctor``
-(``vco_lib.doctor_infra.probe_local_models_gpu``: L0 + L1 + L2 on demand).
+in ``<install root>/.claude/state/local_models_gpu.json``) and the doctor
+(``vco_lib.doctor_infra.probe_local_models_gpu``: L0 + L1 in every full pass,
+install's doctor phase included; L2 only in the on-demand ``vco doctor``).
 """
 from __future__ import annotations
 
 import argparse
 import json
 import platform
+import queue
 import re
-import shlex
 import subprocess
 import sys
-import urllib.request
+import threading
+import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -88,7 +94,8 @@ __all__ = [
     "REASON_OVERLAY", "REASON_DEGRADED", "REASON_NO_CDI_TOOL",
     "GPUVerdict", "probe", "decide", "deferral_entry", "main",
     "GPU_DEVICE_PREFIXES", "GPU_STATE_REL", "parse_list_devices", "parse_l1", "probe_l1",
-    "l1_deferral_entry", "check_l2", "probe_l2", "l2_deferral_entry", "container_gpu_kind",
+    "l1_deferral_entry", "probe_l2_test_load", "test_load_args", "parse_offload",
+    "smallest_present_model", "l2_deferral_entry", "container_gpu_kind",
     "verify_gpu", "resolve_gpu_row", "verdict_deferral_entry", "recorded_gpu_row",
     "local_models_gpu_state_path", "session", "session_runtime",
     "vendors_of_devices", "vendor_of_devices", "vendor_of_compose_service",
@@ -588,10 +595,8 @@ _IMAGE_TAG_GPU = (
 #: ``  NAME: DESC (N MiB, M MiB free)`` — ``common/arg.cpp``'s printer.
 _DEVICE_LINE = re.compile(r"^\s+([A-Za-z][A-Za-z0-9_]*):\s+(.+?)\s+\((\d+) MiB,\s*(\d+) MiB free\)\s*$")
 #: ``load_tensors: offloaded 25/25 layers to GPU`` — llama.cpp's model loader;
-#: printed only at log verbosity >= 4 (b13043; see :func:`check_l2`).
+#: printed only at log verbosity >= 4 (b13043; see :func:`probe_l2_test_load`).
 _OFFLOADED_LINE = re.compile(r"offloaded\s+(\d+)\s*/\s*(\d+)\s+layers\s+to\s+GPU")
-#: The router prefixes every line of a child server with ``[<child port>]``.
-_CHILD_PREFIX = re.compile(r"^\[(\d+)\]\s?")
 
 
 def _gpu_kind(gpu: Optional[str]) -> str:
@@ -756,210 +761,329 @@ def l1_deferral_entry(
     )
 
 
-def _model_args(entry: Mapping[str, Any]) -> Any:
-    status = entry.get("status")
-    if isinstance(status, Mapping) and "args" in status:
-        return status["args"]
-    return entry.get("args")
+#: L2 — the doctor's on-demand TEST LOAD (owner ruling 2026-12-16, plan
+#: PLAN-V02111-NATIVE-GPU "L2 on demand"). The shipped preset keeps the default
+#: verbosity (3), at which llama-server b13043 prints no offload line, so the
+#: running server's log cannot prove anything. ``vco doctor`` instead starts
+#: ONE separate, short-lived ``llama-server`` on the smallest model already
+#: present, with every layer requested on the GPU and verbosity 4, reads its
+#: ``offloaded N/M layers to GPU`` line and stops it. The running server and
+#: its children are never touched. Flags verified against b13043 ``--help``:
+#: ``--port 0`` binds a free port (the kernel's pick: no clash with the router
+#: or its children), ``--fit off`` keeps ``--n-gpu-layers 99`` literal (as the
+#: preset's ``fit = off`` does), ``--no-warmup`` skips the empty first run.
+TEST_LOAD_TIMEOUT_S = 120
+#: Grace for the in-container ``timeout`` backstop beyond our own bound, and
+#: what a doctor probe keeps back from its deadline for the stop itself.
+_TEST_LOAD_BACKSTOP_S = 15
+_TEST_LOAD_MIN_S = 10
+_TEST_LOAD_STOP_TIMEOUT_S = 30
+_TEST_LOAD_TAG = "vco-gpu-test-load"
+_TEST_LOAD_PID_LINE = re.compile(r"^vco-gpu-test-load pid (\d+)\s*$")
+#: llama-server's own load-failure lines (b13043, a missing model file:
+#: ``failed to load model``, ``error loading model``, ``exiting due to model
+#: loading error``) — the load ended without an offload line: UNKNOWN.
+_LOAD_FAILED_LINE = re.compile(
+    r"failed to load model|error loading model|exiting due to model loading error")
+#: The load finished (b13043: ``srv  server_run_i: model loaded``, then
+#: ``listening on http://…``). Seen before any offload line, no line will
+#: come — a build with no usable GPU prints none at all (it warns ``no usable
+#: GPU found, --gpu-layers option will be ignored`` instead): UNKNOWN, at once.
+_LOADED_LINE = re.compile(r"\bmodel loaded\s*$|\blistening on http")
+#: llama-server's own "GPU layers ignored" warning, quoted in an UNKNOWN.
+_NO_GPU_WARNING = re.compile(r"no usable GPU found.*")
+#: The container start script: print our own pid (``$$``, which ``exec``
+#: hands to ``timeout`` — the process-group leader of the test load), then
+#: run llama-server under an in-container ``timeout`` so the test load ends
+#: by itself even if this process loses its exec client.
+_CONTAINER_START = ('echo "vco-gpu-test-load pid $$"; t="$1"; shift; '
+                    'exec timeout -k 10 "$t" /app/llama-server "$@"')
+#: The container stop script: TERM the test load's process GROUP (its own pid,
+#: never pid 1 — the running server), KILL it after 5 s, and exit 0 only once
+#: no process of that group is left.
+_CONTAINER_STOP = (
+    'pg="$1"; kill -TERM -"$pg" 2>/dev/null; i=0; '
+    'while kill -0 -"$pg" 2>/dev/null; do i=$((i+1)); '
+    '[ "$i" -eq 20 ] && kill -KILL -"$pg" 2>/dev/null; '
+    '[ "$i" -ge 40 ] && exit 1; sleep 0.25; done; exit 0'
+)
 
 
-def _model_loaded(entry: Mapping[str, Any]) -> bool:
-    status = entry.get("status")
-    if isinstance(status, Mapping):
-        return str(status.get("value", "")).lower() == "loaded"
-    return isinstance(status, str) and status.lower() == "loaded"
+def test_load_args(model_path: str) -> list[str]:
+    """The llama-server arguments of the L2 test load (b13043 flags)."""
+    return [
+        "-m", model_path,
+        "--n-gpu-layers", "99",
+        "--verbosity", "4",
+        "--fit", "off",
+        "-c", "256",
+        "-np", "1",
+        "--no-warmup",
+        "--no-webui",
+        "--host", "127.0.0.1",
+        "--port", "0",
+    ]
 
 
-def _arg_list(raw_args: Any) -> Optional[list[str]]:
-    if isinstance(raw_args, str):
-        try:
-            return shlex.split(raw_args)
-        except ValueError:
-            return None
-    if isinstance(raw_args, Sequence):
-        return [str(arg) for arg in raw_args]
-    return None
-
-
-def _arg_value(args: Sequence[str], names: Sequence[str]) -> Optional[str]:
-    """The LAST value given for any of *names* (``--x v`` or ``--x=v``)."""
-    value: Optional[str] = None
-    for index, arg in enumerate(args):
-        if arg in names:
-            value = args[index + 1] if index + 1 < len(args) else None
-            continue
-        for name in names:
-            if arg.startswith(name + "="):
-                value = arg.split("=", 1)[1]
-    return value
-
-
-def _positive_int(value: Optional[str]) -> bool:
-    try:
-        return value is not None and int(value) > 0
-    except ValueError:
-        return False
-
-
-def _child_log_lines(log_text: str, port: Optional[str]) -> list[str]:
-    """The log lines of ONE child: the router tags each child line with
-    ``[<port>]``. A log with no such tags (a single, non-router server) is
-    all one child's; a router log without this child's tag has none."""
-    lines = (log_text or "").splitlines()
-    if port:
-        tag = f"[{port}]"
-        own = [_CHILD_PREFIX.sub("", line, count=1) for line in lines if line.startswith(tag)]
-        if own:
-            return own
-    if any(_CHILD_PREFIX.match(line) for line in lines):
-        return []
-    return lines
-
-
-def _l2_one(entry: Mapping[str, Any], log_text: str) -> GPUVerdict:
-    name = str(entry.get("id") or "?")
-    args = _arg_list(_model_args(entry))
-    if args is None:
-        return GPUVerdict(GPU_UNKNOWN, f"L2: {name}: /models carries no readable child args",
-                          layer="L2", condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
-    ngl = _arg_value(args, ("-ngl", "--n-gpu-layers", "--gpu-layers"))
-    if not _positive_int(ngl):
-        return GPUVerdict(GPU_NOT_OFFLOADING,
-                          f"L2: {name} was started with "
-                          f"{'no -ngl/--n-gpu-layers' if ngl is None else f'--n-gpu-layers {ngl}'}"
-                          " — it runs on the CPU",
-                          evidence=f"n-gpu-layers={ngl}", layer="L2",
-                          condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
-    port = _arg_value(args, ("--port",))
-    found = [m for line in _child_log_lines(log_text, port) for m in _OFFLOADED_LINE.finditer(line)]
+def parse_offload(text: str) -> Optional[tuple[int, int]]:
+    """``(offloaded, total)`` from the LAST ``offloaded N/M layers to GPU``
+    line of *text*, else ``None`` (llama-server prints it at verbosity >= 4)."""
+    found = list(_OFFLOADED_LINE.finditer(text or ""))
     if not found:
-        return GPUVerdict(GPU_UNKNOWN,
-                          f"L2: {name} requests {ngl} GPU layers, but its log has no "
-                          "'offloaded N/M layers to GPU' line (llama-server prints it only at "
-                          "log verbosity 4 or more)",
-                          layer="L2", condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
-    last = found[-1]  # the latest load of this child
-    if int(last.group(1)) > 0:
-        return GPUVerdict(GPU_OK, f"L2: {name}: {last.group(0)}", evidence=last.group(0),
-                          layer="L2", condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
-    return GPUVerdict(GPU_NOT_OFFLOADING, f"L2: {name} requests {ngl} GPU layers, but the log "
-                      f"says {last.group(0)}", evidence=last.group(0), layer="L2",
-                      condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
+        return None
+    return int(found[-1].group(1)), int(found[-1].group(2))
 
 
-def check_l2(models: Any, log_text: str, gpu: str) -> GPUVerdict:
-    """L2 for every LOADED model of ``GET /models``: its child args carry a
-    positive ``-ngl``/``--n-gpu-layers`` AND that child's log reports a
-    positive ``offloaded N/M layers to GPU``.
+def smallest_present_model(models_dir: "Path | str", specs: Optional[Sequence[Any]] = None) -> Any:
+    """The smallest registered model whose file is already in *models_dir*
+    (the host directory both the container's ``/models`` and a native server
+    read), skipping a row the pinned build does not load; ``None`` when no
+    file is there. The registry is the one model table."""
+    if specs is None:
+        from vco_lib.local_model_server.registry import load_registry  # noqa: PLC0415
 
-    NOT_OFFLOADING when any loaded model lacks a positive layer count or its
-    latest offload line says 0; OK when every loaded model is proven; UNKNOWN
-    otherwise — nothing loaded, an unreadable response, or no offload line
-    (llama-server b13043 prints it only at verbosity >= 4, so a server at the
-    default verbosity 3 cannot confirm and is never reported as failing)."""
-    if _gpu_kind(gpu) == "cpu":
-        return GPUVerdict(GPU_SKIP, "L2: CPU row, no GPU layers expected", layer="L2",
-                          condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
+        specs = load_registry()
+    present = [s for s in specs
+               if getattr(s, "loads_on_pinned_build", True) and (Path(models_dir) / s.file).is_file()]
+    return min(present, key=lambda s: s.size_bytes, default=None)
+
+
+def _row_models_dir(row: Mapping[str, Any]) -> Optional[Path]:
+    """The row's host model directory: ``models_dir`` when given, else the one
+    install mounts as ``/models`` for the row's install root (``None`` when
+    that is a container volume or no root is known)."""
+    given = row.get("models_dir")
+    if given:
+        return Path(str(given))
+    root = row.get("_root")
+    if not root:
+        return None
+    from vco_lib.local_model_server.provision_wire import models_dir_as_installed  # noqa: PLC0415
+
+    return models_dir_as_installed(Path(str(root)) / "infrastructure")
+
+
+def _default_spawn(argv: Sequence[str]) -> Any:
+    """The test load's own process: a new session / process group (so a
+    terminal or hook signal aimed at the doctor's group is not what ends it —
+    :func:`_stop_test_load` is), and no console window on Windows."""
+    from vco_lib.windowless_spawn import detached_popen_kwargs  # noqa: PLC0415
+
+    return subprocess.Popen(  # noqa: S603 — fixed argv: the server binary or the runtime CLI
+        list(argv), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+        text=True, encoding="utf-8", errors="replace", **detached_popen_kwargs())
+
+
+def _effective_timeout(timeout_s: float, clock: Callable[[], float]) -> float:
+    """*timeout_s*, shortened to fit a doctor probe's own bound
+    (:mod:`vco_lib.probe_bound`) with room left for the stop."""
+    from vco_lib import probe_bound  # noqa: PLC0415
+
+    until = probe_bound.deadline()
+    if until is None:
+        return float(timeout_s)
+    return min(float(timeout_s), until - clock() - _TEST_LOAD_STOP_TIMEOUT_S)
+
+
+def _read_until_verdict(proc: Any, deadline: float, clock: Callable[[], float]) -> tuple[str, list[str], Optional[int]]:
+    """Read *proc*'s merged output until the offload line, a load-failure
+    line, end of output or *deadline*: ``(why, lines, container pid)``."""
+    from vco_lib import probe_bound  # noqa: PLC0415
+
+    lines_q: "queue.Queue[Optional[str]]" = queue.Queue()
+
+    def _pump() -> None:
+        try:
+            for line in proc.stdout:
+                lines_q.put(line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            lines_q.put(None)
+
+    threading.Thread(target=_pump, name=_TEST_LOAD_TAG, daemon=True).start()
+    lines: list[str] = []
+    pid: Optional[int] = None
+    while True:
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return "timeout", lines, pid
+        if probe_bound.cancelled():
+            return "cancelled", lines, pid
+        try:
+            line = lines_q.get(timeout=min(remaining, 0.5))
+        except queue.Empty:
+            continue
+        if line is None:
+            return "exited", lines, pid
+        line = line.rstrip("\r\n")
+        lines.append(line)
+        match = _TEST_LOAD_PID_LINE.match(line)
+        if match and pid is None:
+            pid = int(match.group(1))
+            continue
+        if _OFFLOADED_LINE.search(line):
+            return "offload", lines, pid
+        if _LOAD_FAILED_LINE.search(line):
+            return "failed", lines, pid
+        if _LOADED_LINE.search(line):
+            return "loaded", lines, pid
+
+
+def _stop_test_load(
+    proc: Any,
+    *,
+    container_argv: Optional[Sequence[str]],
+    pid: Optional[int],
+    run: Callable[..., Any],
+) -> str:
+    """Stop ONLY the test load: in the container its own process group by
+    the pid it printed (never pid 1, the running server), natively the
+    process this module spawned. Returns ``""`` when it is confirmed gone,
+    else a note for the verdict."""
+    note = ""
+    if container_argv is not None:
+        if pid is not None and pid > 1:
+            argv = [*container_argv, "/bin/sh", "-c", _CONTAINER_STOP, f"{_TEST_LOAD_TAG}-stop", str(pid)]
+            try:
+                result = run(argv, capture_output=True, text=True, timeout=_TEST_LOAD_STOP_TIMEOUT_S)
+                if result.returncode != 0:
+                    note = (f"the test load (pid {pid} in the container) was not confirmed stopped; "
+                            "its in-container timeout ends it")
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                note = (f"stopping the test load (pid {pid} in the container) failed ({exc}); "
+                        "its in-container timeout ends it")
+        elif proc.poll() is None:
+            note = "the test load printed no pid; its in-container timeout ends it"
+            proc.kill()
+    elif proc.poll() is None:
+        proc.terminate()
     try:
-        payload = json.loads(models) if isinstance(models, (str, bytes)) else models
-    except ValueError:
-        payload = None
-    entries = payload.get("data") if isinstance(payload, Mapping) else None
-    if not isinstance(entries, list):
-        return GPUVerdict(GPU_UNKNOWN, "L2: /models answered no data list", layer="L2",
-                          condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
-    loaded = [e for e in entries if isinstance(e, Mapping) and _model_loaded(e)]
-    if not loaded:
-        return GPUVerdict(GPU_UNKNOWN, "L2: no model is loaded right now (nothing to confirm)",
-                          layer="L2", condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
-    verdicts = [_l2_one(entry, log_text) for entry in loaded]
-    bad = [v for v in verdicts if v.kind == GPU_NOT_OFFLOADING]
-    if bad:
-        return GPUVerdict(GPU_NOT_OFFLOADING, "; ".join(v.detail for v in bad),
-                          evidence="; ".join(v.evidence for v in bad), layer="L2",
-                          condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
-    kind = GPU_OK if all(v.kind == GPU_OK for v in verdicts) else GPU_UNKNOWN
-    return GPUVerdict(kind, "; ".join(v.detail for v in verdicts),
-                      evidence="; ".join(v.evidence for v in verdicts if v.evidence), layer="L2",
-                      condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            note = note or f"the test load (pid {getattr(proc, 'pid', '?')}) did not exit after kill"
+    return note
 
 
-def _fetch_text(url: str, timeout_s: int) -> str:
-    with urllib.request.urlopen(url, timeout=timeout_s) as response:  # noqa: S310 — the local model server's own URL
-        return response.read().decode("utf-8")
-
-
-def probe_l2(
+def probe_l2_test_load(
     gpu: str,
     *,
-    models: Any = None,
-    log_text: Optional[str] = None,
+    backend: str = "container",
     runtime: str = "podman",
     container: Optional[str] = None,
-    base_url: Optional[str] = None,
+    exe: "Optional[Path | str]" = None,
+    models_dir: "Optional[Path | str]" = None,
+    specs: Optional[Sequence[Any]] = None,
+    spawn: Optional[Callable[[Sequence[str]], Any]] = None,
     run: Optional[Callable[..., Any]] = None,
     which: Optional[Callable[[str], Optional[str]]] = None,
-    fetch: Optional[Callable[[str], Any]] = None,
-    timeout_s: int = _PROBE_TIMEOUT_S,
+    timeout_s: float = TEST_LOAD_TIMEOUT_S,
+    clock: Optional[Callable[[], float]] = None,
 ) -> GPUVerdict:
-    """``GET <base_url>/models`` plus the server log — ``<runtime> logs
-    <container>``, or *log_text* (the native supervisor's capture) — into
-    :func:`check_l2`. A CPU row reads nothing."""
-    if _gpu_kind(gpu) == "cpu":
-        return check_l2(None, "", gpu)
-    if models is None:
-        if base_url is None:
-            from vco_lib.service_endpoints import machine_service_urls  # noqa: PLC0415
+    """L2: one short TEST LOAD of the smallest present model with every layer
+    requested on the GPU at verbosity 4, read for ``offloaded N/M layers to
+    GPU`` and stopped as soon as that line (or a load failure) appears, or at
+    *timeout_s*. Container: ``<runtime> exec <container> /bin/sh -c …
+    /app/llama-server …`` — a NEW process beside the running server, stopped
+    by its own process group; native: the placed binary, stopped by its own
+    process. OK when N > 0, NOT_OFFLOADING when N is 0; UNKNOWN (writes
+    nothing) for no line, a failed load, a timeout or no model file. A CPU
+    row spawns nothing."""
+    kind = _gpu_kind(gpu)
+    if kind == "cpu":
+        return GPUVerdict(GPU_SKIP, "L2: CPU row, no GPU layers expected", layer="L2",
+                          condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
 
-            base_url = str(machine_service_urls()["local_models_url"])
-        url = base_url.rstrip("/") + "/models"
-        try:
-            models = fetch(url) if fetch is not None else _fetch_text(url, timeout_s)
-        except (OSError, ValueError) as exc:
-            return GPUVerdict(GPU_UNKNOWN, f"L2: GET {url} failed: {exc}", layer="L2",
-                              condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
-    if log_text is None:
+    def unknown(detail: str) -> GPUVerdict:
+        return GPUVerdict(GPU_UNKNOWN, f"L2: {detail}", layer="L2",
+                          condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
+
+    if kind not in GPU_DEVICE_PREFIXES:
+        return unknown(f"unknown local-models gpu kind {gpu!r}")
+    native = backend == "native"
+    if native and not exe:
+        return unknown("the native row records no llama-server executable")
+    if models_dir is None:
+        return unknown("the host model directory is not known (no install root, or /models "
+                       "is a container volume), so no model can be test-loaded")
+    try:
+        spec = smallest_present_model(models_dir, specs)
+    except (OSError, RuntimeError) as exc:
+        return unknown(f"the model table could not be read ({exc})")
+    if spec is None:
+        return unknown(f"no registered model file is in {models_dir} yet, so none can be test-loaded")
+    _clock = clock or time.monotonic
+    budget = _effective_timeout(timeout_s, _clock)
+    if budget < _TEST_LOAD_MIN_S:
+        return unknown("not run — too little of this check's time bound is left for a test load")
+    _run = run or _tsd.run
+    if native:
+        from vco_lib.local_model_server.preset import native_model_path  # noqa: PLC0415
+
+        argv = [str(exe), *test_load_args(native_model_path(spec, Path(models_dir)))]
+        container_argv: Optional[list[str]] = None
+    else:
+        from vco_lib.local_model_server.preset import container_model_path  # noqa: PLC0415
+
         container = container or checked_container()
-        _run = run or _tsd.run
-        argv = [(which or _tsd.which)(runtime) or runtime, "logs", container]
-        try:
-            result = _run(argv, capture_output=True, text=True, timeout=timeout_s)
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            return GPUVerdict(GPU_UNKNOWN, f"L2: `{runtime} logs {container}` could not run ({exc})",
-                              layer="L2", condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
-        if result.returncode != 0:
-            return GPUVerdict(GPU_UNKNOWN, f"L2: `{runtime} logs {container}` failed: "
-                              f"{_failed_tail(result)}", layer="L2",
-                              condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
-        # The server logs to stderr; `<runtime> logs` replays it on stderr too.
-        log_text = (result.stdout or "") + (result.stderr or "")
-    return check_l2(models, log_text or "", gpu)
+        container_argv = [(which or _tsd.which)(runtime) or runtime, "exec", container]
+        argv = [*container_argv, "/bin/sh", "-c", _CONTAINER_START, _TEST_LOAD_TAG,
+                str(int(budget) + _TEST_LOAD_BACKSTOP_S), *test_load_args(container_model_path(spec))]
+    label = f"test load of {spec.served_as}"
+    try:
+        proc = (spawn or _default_spawn)(argv)
+    except OSError as exc:
+        return unknown(f"the {label} could not start ({exc})")
+    why, lines, pid = _read_until_verdict(proc, _clock() + budget, _clock)
+    stop_note = _stop_test_load(proc, container_argv=container_argv,
+                                pid=pid if not native else None, run=_run)
+    suffix = f" ({stop_note})" if stop_note else ""
+    offload = parse_offload("\n".join(lines)) if why == "offload" else None
+    if offload is None:
+        reason = {
+            "timeout": f"no offload line within {int(budget)} s",
+            "cancelled": "cancelled by the doctor's time bound",
+            "failed": f"the model did not load: {lines[-1].strip() if lines else ''}",
+            "exited": "llama-server exited without an offload line"
+                      + (f": {lines[-1].strip()}" if lines else ""),
+            "loaded": "the model loaded, but llama-server printed no offload line",
+        }.get(why, why)
+        warning = next((m.group(0) for m in map(_NO_GPU_WARNING.search, lines) if m), "")
+        if warning:
+            reason += f" (it warned: {warning.strip()})"
+        return unknown(f"{label}: {reason}{suffix}")
+    done, total = offload
+    evidence = f"offloaded {done}/{total} layers to GPU"
+    if done > 0:
+        return GPUVerdict(GPU_OK, f"L2: {label}: {evidence}{suffix}", evidence=evidence,
+                          layer="L2", condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
+    return GPUVerdict(GPU_NOT_OFFLOADING,
+                      f"L2: {label} with every layer requested on the {kind} device: "
+                      f"{evidence}{suffix}", evidence=evidence, layer="L2",
+                      condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING)
 
 
-def l2_deferral_entry(
-    verdict: GPUVerdict,
-    *,
-    gpu: str = "cuda",
-    runtime: str = "podman",
-    container: Optional[str] = None,
-    backend: str = "container",
-) -> Optional[DeferralEntry]:
+def l2_deferral_entry(verdict: GPUVerdict, *, gpu: str = "cuda") -> Optional[DeferralEntry]:
     """The ``local_models_gpu_not_offloading`` row for an L2 NOT_OFFLOADING;
     every other kind writes nothing."""
     if verdict.kind != GPU_NOT_OFFLOADING:
         return None
-    container = container or checked_container()
-    logs = (f"{runtime} logs {container}" if backend != "native"
-            else "# the native server's log: the hub log under ~/.vct/logs/")
+    kind = _gpu_kind(gpu)
     return DeferralEntry(
         condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING,
-        title="A local model is loaded without its GPU layers",
-        detected=(f"The {_gpu_kind(gpu)} device is there, but a loaded model is not using it, "
-                  f"so it runs on the CPU. {verdict.detail}"),
-        why_deferred=("Usually the GPU memory was full when the model loaded. Free GPU memory "
-                      "(close other GPU programs) or pick a smaller local chat model, then run "
-                      "`vco doctor` again; if it persists, report it with the log below."),
-        command_to_apply=f"{logs}\nvco doctor",
+        title="The local model server places no model layer on the GPU",
+        detected=(f"The local model server lists its {kind} device, but a test load of a local "
+                  f"model with every layer requested on the GPU placed none there, so models run "
+                  f"on the CPU. {verdict.detail}"),
+        why_deferred=("Usually the GPU memory is full (close other programs that use the GPU) or "
+                      "the GPU driver does not let the server allocate on the device. VCO does not "
+                      "change graphics drivers itself. `vco doctor` repeats the test load and "
+                      "clears this entry once layers reach the GPU."),
+        command_to_apply="vco doctor",
         severity="warning",
         kg_node_refs=[],
     )
@@ -1002,11 +1126,14 @@ def verify_gpu(
     runtime: str = "podman",
     run: Optional[Callable[..., Any]] = None,
     which: Optional[Callable[[str], Optional[str]]] = None,
-    fetch: Optional[Callable[[str], Any]] = None,
+    spawn: Optional[Callable[[Sequence[str]], Any]] = None,
     platform_name: Optional[str] = None,
 ) -> list[GPUVerdict]:
     """Run the requested layers for one local-models row (``gpu``,
-    ``backend``, ``exe``, ``container_name``; :func:`resolve_gpu_row`)."""
+    ``backend``, ``exe``, ``container_name``, ``_root`` / ``models_dir``;
+    :func:`resolve_gpu_row`). L2 is the test load
+    (:func:`probe_l2_test_load`), only on request — ``vco doctor`` — and
+    not after an L1 that found no device (it could only repeat L1)."""
     backend = str(row.get("backend") or "container").strip().lower()
     container = str(row.get("container_name") or checked_container())
     gpu = row.get("gpu")
@@ -1015,7 +1142,7 @@ def verify_gpu(
                            "(no recorded gpu, no readable container image)", layer="L1",
                            condition_id=CID_LOCAL_MODELS_GPU_UNAVAILABLE)]
     gpu = _gpu_kind(gpu)
-    # A CPU row: L0 has no vendor for it, probe_l1 / probe_l2 answer SKIP
+    # A CPU row: L0 has no vendor for it, probe_l1 / probe_l2_test_load answer SKIP
     # without spawning anything.
     verdicts: list[GPUVerdict] = []
     system = platform_name or platform.system()
@@ -1033,12 +1160,15 @@ def verify_gpu(
         verdicts.append(probe_l1(gpu, runtime=runtime, container=container, exe=exe,
                                  run=run, which=which))
     if include_l2:
-        verdicts.append(probe_l2(
-            gpu, models=row.get("models"),
-            log_text=row.get("log_text") if backend == "native" else None,
-            runtime=runtime, container=container, base_url=row.get("url"),
-            run=run, which=which, fetch=fetch,
-        ))
+        if verdicts[-1].kind == GPU_MISSING:
+            verdicts.append(GPUVerdict(
+                GPU_UNKNOWN, f"L2: not run — L1 found no {gpu} device to load layers onto",
+                layer="L2", condition_id=CID_LOCAL_MODELS_GPU_NOT_OFFLOADING))
+        else:
+            verdicts.append(probe_l2_test_load(
+                gpu, backend=backend, runtime=runtime, container=container, exe=exe,
+                models_dir=_row_models_dir(row), run=run, which=which, spawn=spawn,
+            ))
     return verdicts
 
 
@@ -1057,8 +1187,7 @@ def verdict_deferral_entry(
         return deferral_entry(verdict, runtime=runtime, container=container,
                               gpu_vendor=_GPU_L0_VENDORS.get(gpu), infra_dir=infra_dir)
     if verdict.layer == "L2":
-        return l2_deferral_entry(verdict, gpu=gpu, runtime=runtime, container=container,
-                                 backend=backend)
+        return l2_deferral_entry(verdict, gpu=gpu)
     return l1_deferral_entry(verdict, gpu=gpu, runtime=runtime, container=container,
                              backend=backend, exe=row.get("exe"))
 

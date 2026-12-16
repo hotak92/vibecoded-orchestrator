@@ -489,10 +489,10 @@ host."""
 
 [conditions.local_models_gpu_not_offloading]
 class = "action_required"
-owner = "vco_lib.doctor (probe local_models_gpu, vco_lib.doctor_infra; row built by vco_lib.gpu_verify.l2_deferral_entry)"
+owner = "vco_lib.doctor (probe local_models_gpu in the on-demand `vco doctor`, vco_lib.doctor_infra; test load and row in vco_lib.gpu_verify)"
 clear_probe = "paired-resolution"
 emit_surfaces = ["ledger"]
-notes = "v0.2.111 (PN-4, plan §5 L2): the local model server lists its GPU, but a LOADED model is not using it — its /models child args carry no positive -ngl/--n-gpu-layers, or that child's own log lines (the router tags them [<port>]) say `offloaded 0/N layers to GPU` at its latest load. The model then runs on the CPU, usually because GPU memory was full when it loaded; the row names freeing GPU memory or a smaller local chat model, the log command and `vco doctor`. Emitted by `vco doctor` (full scope, so also the doctor phase of every install/update) — L2 runs nowhere else — and resolved by the next doctor pass whose L2 is OK. UNKNOWN emits nothing: nothing loaded, an unreadable /models answer or log, or no offload line at all (llama-server b13043 prints it only at log verbosity >= 4)."
+notes = "v0.2.111 (PN-4, plan §5 L2; owner ruling 2026-12-16 \"L2 on demand\"): the local model server lists its GPU, but a model loaded with every layer requested on it places none there. The on-demand `vco doctor` (never install's doctor phase, never session start) runs ONE short test load beside the running server — the smallest model file already present, `--n-gpu-layers 99 --verbosity 4`, a container exec or the native binary — reads its `offloaded N/M layers to GPU` line and stops it; N = 0 emits this row (free GPU memory or check the driver, then `vco doctor`), N > 0 resolves it. UNKNOWN emits nothing: no offload line, a failed load, a timeout, no model file, or an L1 that found no device (the shipped preset keeps the default verbosity, at which llama-server b13043 prints no offload line, so the running server's log is never read)."
 
 [conditions.local_models_native_unsupervised]
 class = "action_required"

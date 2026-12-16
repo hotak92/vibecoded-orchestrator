@@ -161,6 +161,11 @@ FIX_DEFER = "defer"
 #: the CLI run. See :data:`PROBES` for what each excludes and why.
 SCOPE_FULL = "full"
 SCOPE_BOOT = "boot"
+#: Context key (v0.2.111 PN-4, owner ruling 2026-12-16): set ONLY by the
+#: on-demand ``vco doctor`` (:func:`run_from_args`). With it, the
+#: ``local_models_gpu`` probe adds L2 — one short llama-server test load;
+#: without it (install's doctor phase, any other caller) it runs L0 + L1 only.
+CTX_GPU_TEST_LOAD = "gpu_test_load"
 
 #: v0.2.95 F4. The exact command that (re)produces the bootstrap envelope a
 #: standalone ``vco doctor`` needs for ``prereqs`` / ``launcher_binary_fresh``.
@@ -514,10 +519,11 @@ class DoctorResolvers:
     #: raft / memory-cap probes run from a described Weaviate, no service.
     weaviate_raft_scan: Optional[Callable[[Path], Any]] = None
     weaviate_mem_cap: Optional[Callable[[], Any]] = None
-    #: () -> ``(row, runtime, verdicts)`` or None (v0.2.111 PN-4): the local
-    #: model server's L0/L1/L2 GPU reading. Injected so the probe runs from
-    #: described verdicts — no container exec/inspect/logs, no GET /models.
-    local_models_gpu: Optional[Callable[[], Any]] = None
+    #: (test_load=bool) -> ``(row, runtime, verdicts)`` or None (v0.2.111
+    #: PN-4): the local model server's L0/L1 GPU reading, plus the L2 test
+    #: load when ``test_load``. Injected so the probe runs from described
+    #: verdicts — no container exec/inspect, no test load.
+    local_models_gpu: Optional[Callable[..., Any]] = None
     #: () -> raw ``claude --version`` string or None (v0.2.110, lane HOOKEXEC).
     #: Injected so the minimum-version probe never shells out to a real CLI.
     claude_version: Optional[Callable[[], Optional[str]]] = None
@@ -572,10 +578,10 @@ class DoctorResolvers:
 
         return (self.weaviate_raft_scan or _rg.default_scan)(folder)
 
-    def resolve_local_models_gpu(self):
+    def resolve_local_models_gpu(self, *, test_load: bool = False):
         from vco_lib import doctor_infra  # noqa: PLC0415
 
-        return (self.local_models_gpu or doctor_infra.default_local_models_gpu)()
+        return (self.local_models_gpu or doctor_infra.default_local_models_gpu)(test_load=test_load)
 
     def resolve_weaviate_mem_cap(self):
         from vco_lib import weaviate_raft_guard as _rg  # noqa: PLC0415
@@ -5302,11 +5308,13 @@ PROBES: dict = {
     # for the boot-promise reason (the pair changes only through an
     # install/update or a hand edit the next full run reads).
     "compose_override_pair": (probe_compose_override_pair, (SCOPE_FULL,)),
-    # v0.2.111 PN-4: full-only — container exec/inspect/logs plus one local
-    # GET /models (the L2 read). Owns and self-resolves only the L2 cid
-    # `local_models_gpu_not_offloading` (L2 runs nowhere else); the L0/L1
-    # cids are REPORTED-not-owned (vco_lib.gpu_verify emits and resolves them
-    # at install and session start). Full-only, so no boot promise is touched.
+    # v0.2.111 PN-4: full-only — container inspect/exec (L0, L1), and only in
+    # the on-demand `vco doctor` (CTX_GPU_TEST_LOAD) the L2 test load: one
+    # short llama-server beside the running one, stopped by itself. Owns and
+    # self-resolves only the L2 cid `local_models_gpu_not_offloading` (L2 runs
+    # nowhere else); the L0/L1 cids are REPORTED-not-owned (vco_lib.gpu_verify
+    # emits and resolves them at install and session start). Full-only, so no
+    # boot promise is touched.
     "local_models_gpu": (probe_local_models_gpu, (SCOPE_FULL,)),
     # v0.2.102 W6-Z4: full-only — a directory scan of the npx cache + two
     # small JSON reads + one marker stat. Doctor-owned, self-resolving
@@ -6231,13 +6239,13 @@ def run_from_args(args: argparse.Namespace) -> int:
         # reconcile the ledger — with the reconcile honouring --no-emit and
         # the log line silenced (stdout is a machine contract on this path;
         # the cleared cids are observable through the payload's ledger probe).
-        ctx: dict = {}
+        ctx: dict = {CTX_GPU_TEST_LOAD: True}
         supply_missing_install_context(folder, ctx)
         if emit:
             reconcile_probe_cleared(
                 folder, extras=ctx.get("launcher_probe_extras") or {}, log=lambda _l: None
             )
-        report = run_doctor(folder, scope=args.scope, context=ctx or None)
+        report = run_doctor(folder, scope=args.scope, context=ctx)
         if emit:
             emit_findings(folder, report)
         print(json.dumps(report.to_dict()))
@@ -6249,6 +6257,8 @@ def run_from_args(args: argparse.Namespace) -> int:
         # retry dispatch. A retry is a bigger side effect than the entry it
         # would clear, so the quieter flag must not leave it armed.
         sink=None,
+        # The on-demand doctor is the one caller that runs the GPU test load.
+        context={CTX_GPU_TEST_LOAD: True},
         auto_fix=auto_fix and emit,
         emit=emit,
     )

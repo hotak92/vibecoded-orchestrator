@@ -18,8 +18,9 @@ lazily so this module never imports at ``doctor``'s import time.
   one condition for that state (it superseded the rename pass's
   ``compose_override_filename_conflict``).
 * :func:`probe_local_models_gpu` (v0.2.111 PN-4) — does the local model
-  server really use its GPU: L0 + L1 + L2 of :mod:`vco_lib.gpu_verify`, on
-  demand. Reported-not-owned conditions (``gpu_verify`` owns them).
+  server really use its GPU: L0 + L1 of :mod:`vco_lib.gpu_verify`, plus the
+  L2 test load in the on-demand ``vco doctor`` only. L0/L1 conditions are
+  reported-not-owned (``gpu_verify`` owns them).
 """
 
 from __future__ import annotations
@@ -123,34 +124,38 @@ def probe_compose_override_pair(folder: Path, res, ctx: dict) -> list:
 
 def default_local_models_gpu(
     *,
+    test_load=False,
     row=None,
     runtime=None,
     run=None,
     which=None,
-    fetch=None,
+    spawn=None,
     platform_name=None,
 ):
-    """The real L0 + L1 + L2 reading behind :func:`probe_local_models_gpu`
-    (the ``DoctorResolvers.local_models_gpu`` default): ``(row, runtime,
-    verdicts)``. The row is the install record's (:func:`vco_lib.gpu_verify.
-    recorded_gpu_row`) with its ``gpu`` resolved; every process and network
-    dependency is injectable."""
+    """The real reading behind :func:`probe_local_models_gpu` (the
+    ``DoctorResolvers.local_models_gpu`` default): ``(row, runtime,
+    verdicts)`` — L0 + L1, plus the L2 test load when ``test_load``. The row
+    is the install record's (:func:`vco_lib.gpu_verify.recorded_gpu_row`)
+    with its ``gpu`` resolved; every process dependency is injectable."""
     from vco_lib import gpu_verify as gv
 
     base = dict(row) if row is not None else gv.recorded_gpu_row()
     runtime = runtime or gv.session_runtime()
     gpu_row = gv.resolve_gpu_row(base, runtime=runtime, run=run, which=which)
     verdicts = gv.verify_gpu(
-        gpu_row, include_l0=True, include_l2=True, runtime=runtime,
-        run=run, which=which, fetch=fetch, platform_name=platform_name,
+        gpu_row, include_l0=True, include_l2=bool(test_load), runtime=runtime,
+        run=run, which=which, spawn=spawn, platform_name=platform_name,
     )
     return gpu_row, runtime, verdicts
 
 
 def probe_local_models_gpu(folder: Path, res, ctx: dict) -> list:
-    """v0.2.111 PN-4: L0 + L1 + L2 of :mod:`vco_lib.gpu_verify`, on demand —
-    the container's device (Linux), the backend's device list and a loaded
-    model's real layer offload. One finding per layer that ran; install
+    """v0.2.111 PN-4: L0 + L1 of :mod:`vco_lib.gpu_verify` — the
+    container's device (Linux) and the backend's device list — and, only
+    when the context carries ``doctor.CTX_GPU_TEST_LOAD`` (the on-demand
+    ``vco doctor``, never install's doctor phase; owner ruling 2026-12-16),
+    L2: one short test load whose ``offloaded N/M layers to GPU`` line
+    proves layers reach the GPU. One finding per layer that ran; install
     roots only (the local model server is the machine's, and its conditions
     live in the install root's ledger).
 
@@ -168,7 +173,7 @@ def probe_local_models_gpu(folder: Path, res, ctx: dict) -> list:
 
     if not _is_install_root(folder):
         return []
-    found = res.resolve_local_models_gpu()
+    found = res.resolve_local_models_gpu(test_load=bool(ctx.get(d.CTX_GPU_TEST_LOAD)))
     if found is None:
         return []
     gpu_row, runtime, verdicts = found
@@ -202,8 +207,7 @@ def local_models_gpu_entry(finding):
     detail = finding.detail or {}
     return gv.l2_deferral_entry(
         gv.GPUVerdict(gv.GPU_NOT_OFFLOADING, finding.summary, layer="L2"),
-        gpu=str(detail.get("gpu") or "cpu"), runtime=str(detail.get("runtime") or "podman"),
-        container=detail.get("container") or None, backend=str(detail.get("backend") or "container"),
+        gpu=str(detail.get("gpu") or "cpu"),
     )
 
 
