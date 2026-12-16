@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from tests.common.hosts import names_host
+from tests.common.pwsh import PWSH_BASE_FLAGS  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 SKILL = REPO / "templates" / "skills" / "rc-native" / "SKILL.md"
@@ -364,7 +365,7 @@ $script = [ScriptBlock]::Create($source)
         "VCO_TEST_SID": sid,
     })
     subprocess.run(
-        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", harness],
+        ["pwsh", *PWSH_BASE_FLAGS, "-NonInteractive", "-Command", harness],
         check=True,
         capture_output=True,
         text=True,

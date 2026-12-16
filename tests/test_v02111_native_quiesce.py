@@ -69,7 +69,9 @@ def test_quiesce_stops_the_native_server_after_the_hub_and_before_the_launcher(m
     monkeypatch.setattr(uq, "stop_hub", lambda bins: order.append("hub") or ["hub ok"])
     monkeypatch.setattr(uq, "_default_lister", lambda: [server] if table["native"] else [])
 
-    def stopper(pid, exe):
+    def stopper(pid, exe, *, force_immediately=False):
+        # The native path forces at once (PN-7: the server holds no state to flush).
+        assert force_immediately is True
         order.append(f"native {pid} {exe.name}")
         table["native"] = False
         return True
