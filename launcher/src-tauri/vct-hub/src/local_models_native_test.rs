@@ -61,10 +61,7 @@ fn free_port() -> u16 {
 }
 
 fn python3() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join("python3"))
-        .find(|p| p.is_file())
+    vct_launcher_core::paths::which_on_path("python3")
 }
 
 /// The ONE fake `llama-server` (`tests/common/fake_llama_server.py`, run in

@@ -23,6 +23,7 @@ import pytest
 
 from vco_lib import doctor_infra
 from vco_lib import gpu_verify as gv
+from tests.common.child_env import child_env
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "v02111_gpu_verify"
 CUDA_DEVICES = (FIXTURES / "list_devices_cuda.txt").read_text(encoding="utf-8")
@@ -799,7 +800,7 @@ def test_a_child_in_our_own_group_is_never_group_signalled():
     stopped alone, so the caller's own group is never signalled."""
     from vco_lib import hook_supervisor as hs
 
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], env=child_env())
     try:
         assert hs._owned_group(proc) is None
         assert hs.stop_process_group(proc, grace_s=5) == ""

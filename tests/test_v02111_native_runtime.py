@@ -30,6 +30,7 @@ from vco_lib import embedding_pull_plan, install_prompts, launcher_acquire, unin
 from vco_lib.local_model_server import native
 from vco_lib.local_model_server.launch import RUNTIME_DIRNAME
 from vco_lib.safe_extract import UnsafeArchive, safe_extract
+from tests.common.child_env import child_env
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -109,7 +110,7 @@ class World:
         self.ran.append(argv)
         if Path(argv[0]).name.startswith("llama-server"):
             proc = subprocess.run([sys.executable, *argv], cwd=cwd, capture_output=True, text=True,
-                                  timeout=60, check=False)
+                                  timeout=60, check=False, env=child_env())
             return proc.returncode, proc.stdout + proc.stderr
         if argv[0] == "xattr" and argv[1] == "-p":
             return 0, "0081;0;Python;"
