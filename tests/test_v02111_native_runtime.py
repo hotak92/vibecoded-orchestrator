@@ -954,11 +954,11 @@ def test_real_install_order_activates_native_and_aligns_the_descriptor_port(tmp_
     result = sr.reconcile(**kwargs)
     assert not result.abort
     row = se.load_rows(db)["local_models"]  # the row the hub supervisor reads
-    assert (row.mode, row.backend, row.port) == ("vco_managed", "native", 11436)
-    assert row.enabled and row.autostart  # the hub supervision predicate's remaining conditions
     descriptor = json.loads((w.models / "launch.json").read_text(encoding="utf-8"))
     assert descriptor["port"] == row.port == 11436
     assert descriptor["argv"][descriptor["argv"].index("--port") + 1] == "11436"
+    assert (row.mode, row.backend, row.port) == ("vco_managed", "native", 11436)
+    assert row.enabled and row.autostart  # the hub supervision predicate's remaining conditions
 
     # A later update keeps the native backend even after the port is free.
     kwargs["phase"] = "update"
