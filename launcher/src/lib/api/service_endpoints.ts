@@ -227,7 +227,7 @@ export function describeDataMount(m: DataMount | null): string {
 
 export type BadgeTone = 'managed' | 'adopted' | 'external' | 'pending';
 
-/** A native endpoint: a process the hub supervises, with no container lifecycle. */
+/** A native endpoint: a process the hub supervises, with no container. */
 export function isNative(row: ServiceEndpointRow | null | undefined): boolean {
   return row?.backend === 'native';
 }
@@ -258,8 +258,8 @@ export function modeBadge(s: ServiceRuntimeState): { label: string; tone: BadgeT
           label: row.enabled ? 'VCO-managed (native)' : 'VCO-managed (native, disabled)',
           tone: 'managed',
           title: row.enabled
-            ? 'VCO runs this as a native process supervised by the hub — not a container, so there is ' +
-              'no container to start, stop or restart here.'
+            ? 'VCO runs this as a native process supervised by the hub. Start, Stop and Restart ' +
+              'control that child process only; the hub itself keeps running.'
             : 'VCO is set up to run this as a native process supervised by the hub, but it is disabled ' +
               'on this machine. It is not a container: there is nothing to start, stop or restart here.',
         };
@@ -382,12 +382,14 @@ export type ServiceActionId = 'start' | 'stop' | 'restart' | 'recover' | 'change
  * opt-in ownership transfer is "Let VCO manage it" (owner ruling Q2), shown
  * exactly where the snapshot says `hand_to_vco_offered` for Weaviate. A legacy
  * adopted local-models row has no action here: update converts the row and a
- * foreign Ollama is left alone. A native row has none either: the hub
- * supervises its process and there is no container to start, stop, restart
- * or recover.
+ * foreign Ollama is left alone. An enabled native row gets the same three
+ * lifecycle buttons, routed to the hub's child supervisor; it never gets
+ * container recovery. A disabled native row has no lifecycle action.
  */
 export function serviceActions(s: ServiceRuntimeState): ServiceActionId[] {
-  if (isNative(s.endpoint)) return [];
+  if (isNative(s.endpoint)) {
+    return s.endpoint?.enabled ? ['start', 'stop', 'restart'] : [];
+  }
   const out: ServiceActionId[] = [];
   const mode: EndpointMode = s.endpoint?.mode ?? s.mode ?? 'vco_managed';
   const adoptable = s.name === 'weaviate';

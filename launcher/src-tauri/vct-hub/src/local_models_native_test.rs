@@ -33,6 +33,10 @@ impl NativeHost for FakeHost {
     fn paused(&self) -> bool {
         self.paused
     }
+    fn set_paused(&mut self, paused: bool) -> Result<(), String> {
+        self.paused = paused;
+        Ok(())
+    }
     fn paths(&mut self) -> Result<NativePaths, String> {
         Ok(self.paths.clone())
     }
@@ -440,7 +444,8 @@ fn an_unverified_held_token_uses_the_handle_only_and_reports_no_tree_success() {
     };
     assert!(wait_until(10, || healthy(f.port)));
     s.held.as_mut().unwrap().start_token = Some("proc:not-the-recorded-process".into());
-    assert_eq!(s.stop_held(), None, "an unproven tree stop is not success");
+    let why = s.stop_held_checked().unwrap_err();
+    assert!(why.contains("could not be confirmed empty"), "{why}");
     assert!(
         wait_until(10, || refused(f.port)),
         "the Child handle itself is stopped"
@@ -470,6 +475,55 @@ fn a_foreign_server_on_the_port_is_neither_adopted_nor_stopped() {
     );
     assert!(healthy(f.port));
     assert!(!f.host.paths.pid_file.exists(), "no pid file claims it");
+    end(foreign);
+}
+
+#[cfg(unix)]
+#[test]
+fn user_actions_stop_start_and_restart_only_the_held_child() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    let first = match s.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!("expected a start, got {other:?}"),
+    };
+    assert!(wait_until(10, || healthy(f.port)));
+
+    let stopped = s.user_action(&mut f.host, "stop").expect("user stop");
+    assert!(!stopped.running);
+    assert!(f.host.paused, "Stop leaves the shared pause marker set");
+    assert!(wait_until(10, || refused(f.port)));
+
+    let started = s.user_action(&mut f.host, "start").expect("user start");
+    assert!(started.running);
+    assert!(!f.host.paused, "Start clears the shared pause marker");
+    assert_ne!(started.pid, Some(first));
+    assert!(wait_until(10, || healthy(f.port)));
+
+    let restarted = s.user_action(&mut f.host, "restart").expect("user restart");
+    assert!(restarted.running);
+    assert!(!f.host.paused, "Restart leaves supervision enabled");
+    assert_ne!(restarted.pid, started.pid, "the child itself is replaced");
+    assert!(wait_until(10, || healthy(f.port)));
+}
+
+#[cfg(unix)]
+#[test]
+fn user_stop_and_start_leave_a_foreign_listener_alone() {
+    let Some(mut f) = fixture() else { return };
+    let foreign = foreign_server(&f);
+    let foreign_pid = foreign.id();
+    let mut s = sup();
+
+    let stopped = s.user_action(&mut f.host, "stop").expect("pause with no child");
+    assert!(!stopped.running);
+    assert!(f.host.paused);
+    assert!(pid_is_alive(foreign_pid));
+
+    let why = s.user_action(&mut f.host, "start").unwrap_err();
+    assert!(why.contains("port"), "{why}");
+    assert!(pid_is_alive(foreign_pid), "no stop/start signal reached it");
+    assert!(healthy(f.port));
     end(foreign);
 }
 

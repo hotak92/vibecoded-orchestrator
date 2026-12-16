@@ -826,12 +826,13 @@ def reload_hint(install_root: Optional[Path] = None, row: Any = None) -> str:
     no row reads as container, VCO's default). The router reads every preset
     model's GGUF header at start, so both backends need a restart. A
     ``container`` row: restart VCO's own container. A ``native`` row
-    (Windows/macOS): the hub holds that process and starts it with itself —
-    there is no per-service restart — so the hub is stopped and started again.
-    One home for every caller that tells a user how to reload the server."""
+    (Windows/macOS): the launcher's Services → Local models → Restart action
+    asks the hub to restart only its native server child; the hub keeps
+    running. One home for every caller that tells a user how to reload the
+    server."""
     if _is_native(row):
-        return ("make it read the file by stopping and starting the hub that holds it "
-                "(`vct-hub --stop`, then `python -m vco_lib.hub_ensure revive`)")
+        return ("make it read the file with the launcher's `Services → Local models → Restart` "
+                "action (only the native server child is restarted; the hub keeps running)")
     return (f"`{runtime_command_hint('restart vco_local_models', install_root=install_root)}` "
             "(the server reads the folder at start)")
 
