@@ -827,3 +827,30 @@ def test_a_child_in_our_own_group_is_never_group_signalled():
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_session_cli_writes_its_cache_only_on_an_installed_clone(tmp_path, monkeypatch, installed):
+    """A bare checkout (no ``state/install/``, no ``.claude/state/``) records
+    nothing: no verdict cache, so the session hook never grows a ``.claude/``
+    there; an installed clone gets the cache the Services page reads."""
+    if installed:
+        (tmp_path / "state" / "install").mkdir(parents=True)
+    seen = {}
+
+    def fake_session(row, *, runtime, state_path, emit, resolve):
+        seen["state_path"], seen["emit"] = state_path, emit
+        if state_path is not None:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            state_path.write_text("{}")
+        return gv.GPUVerdict("ok", "fake")
+
+    monkeypatch.setattr(gv, "session", fake_session)
+    assert gv.main(["--session", "--install-root", str(tmp_path), "--runtime", "podman", "--json"]) == 0
+    if installed:
+        assert seen["state_path"] == gv.local_models_gpu_state_path(tmp_path)
+        assert seen["emit"] is not None
+        assert (tmp_path / gv.GPU_STATE_REL).is_file()
+    else:
+        assert seen["state_path"] is None and seen["emit"] is None
+        assert not (tmp_path / ".claude").exists()

@@ -1366,6 +1366,13 @@ def _session_main(args: argparse.Namespace) -> int:
     runtime = args.runtime or session_runtime()
     emit: Optional[Callable[[DeferralEntry], Any]] = None
     resolve: Optional[Callable[[str], Any]] = None
+    # The verdict cache goes to an installed clone, or to a root that already
+    # keeps VCO state (``.claude/state/`` — e.g. the recorded native profile);
+    # the session hook never CREATES a ``.claude/`` tree in a bare checkout
+    # (test_v0292_code_embed_hook_build). The ledger stays installed-clone only.
+    cache: Optional[Path] = None
+    if _installed_clone(root) or (root / ".claude" / "state").is_dir():
+        cache = local_models_gpu_state_path(root)
     if _installed_clone(root):
         from vco_lib import deferral_emit as _de  # noqa: PLC0415 — the emitter home
 
@@ -1379,10 +1386,10 @@ def _session_main(args: argparse.Namespace) -> int:
             return _de.resolve_conditions(root, (cid,))
 
         emit, resolve = _emit, _resolve
-    cache = local_models_gpu_state_path(root)
     verdict = session(row, runtime=runtime, state_path=cache, emit=emit, resolve=resolve)
     if args.json:
-        print(json.dumps({"kind": verdict.kind, "detail": verdict.detail, "cache": str(cache)}))
+        print(json.dumps({"kind": verdict.kind, "detail": verdict.detail,
+                          "cache": str(cache) if cache is not None else None}))
     else:
         print(f"gpu-verify: session {verdict.kind} — {verdict.detail}")
     return 0
