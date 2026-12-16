@@ -47,6 +47,7 @@ probe fails is neither yes nor no. ``/health`` and the GUI status card show
 from __future__ import annotations
 
 import csv
+import ntpath
 import os
 import re
 import stat
@@ -75,6 +76,16 @@ _SID_SHAPE = re.compile(r"S-[0-9]+-[0-9]+(?:-[0-9]+)*\Z", re.IGNORECASE)
 
 def _valid_sid(value: str) -> bool:
     return _SID_SHAPE.fullmatch(value.strip()) is not None
+
+
+def _windows_system32_executable(name: str) -> str:
+    """An in-box tool by absolute path, never the Win32 cwd/PATH search."""
+    root = (os.environ.get("SystemRoot") or "").strip()
+    if not root or not ntpath.isabs(root):
+        raise PermissionHardeningError(
+            "cannot resolve Windows System32 tools: %SystemRoot% is unset or not absolute",
+        )
+    return ntpath.join(root, "System32", f"{name}.exe")
 
 
 def _last_windows_error() -> int:
@@ -160,16 +171,20 @@ def _current_user_sid_ctypes() -> str:
         buffer = (ctypes.c_byte * size.value)()
         if not get_info(token, 1, buffer, size, ctypes.byref(size)):
             raise OSError(_last_windows_error(), "GetTokenInformation(TokenUser) failed")
-        return _sid_string_from_pointer(buffer, advapi32, kernel32)
+        sid_ptr = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]
+        if not sid_ptr:
+            raise OSError("GetTokenInformation(TokenUser) returned a null PSID")
+        return _sid_string_from_pointer(sid_ptr, advapi32, kernel32)
     finally:
         close_handle(token)
 
 
 def _current_user_sid_whoami() -> str:
     """Last-resort token SID lookup when the ctypes Win32 path is unusable."""
+    whoami = _windows_system32_executable("whoami")
     try:
         completed = subprocess.run(  # noqa: S603 — fixed argv, no shell
-            ["whoami", "/user", "/fo", "csv", "/nh"],
+            [whoami, "/user", "/fo", "csv", "/nh"],
             capture_output=True,
             text=True,
             timeout=_ICACLS_TIMEOUT_S,
@@ -204,6 +219,11 @@ def _current_user_sid() -> str:
                 "cannot restrict file to owner: the current process token's "
                 f"user SID is unavailable (Win32: {ctypes_error}; {whoami_error})",
             ) from whoami_error
+
+
+def current_user_sid() -> str:
+    """Public token-SID resolver shared with Task Scheduler registration."""
+    return _current_user_sid()
 
 
 def _windows_grant_identity() -> str:
@@ -280,9 +300,10 @@ def _restrict_windows(path: Path) -> None:
     (no shell), so a path with spaces or metacharacters cannot inject.
     """
     grant = f"{_windows_grant_identity()}:(R,W)"
+    icacls = _windows_system32_executable("icacls")
     try:
         completed = subprocess.run(  # noqa: S603 — fixed argv, no shell
-            ["icacls", str(path), "/inheritance:r", "/grant:r", grant],
+            [icacls, str(path), "/inheritance:r", "/grant:r", grant],
             capture_output=True,
             text=True,
             timeout=_ICACLS_TIMEOUT_S,
@@ -330,11 +351,12 @@ def owner_only_state(path: Path) -> OwnerOnlyState:
         return "broader" if mode & 0o077 else "owner_only"
     try:
         owner_sid = _current_user_sid().lower()
+        icacls = _windows_system32_executable("icacls")
     except PermissionHardeningError:
         return "unknown"
     try:
         completed = subprocess.run(  # noqa: S603 — fixed argv, no shell
-            ["icacls", str(path)],
+            [icacls, str(path)],
             capture_output=True,
             text=True,
             timeout=_ICACLS_TIMEOUT_S,
@@ -347,13 +369,13 @@ def owner_only_state(path: Path) -> OwnerOnlyState:
     return _classify_icacls_output(completed.stdout, owner_sid, str(path))
 
 
-#: ACE principals every user-profile file carries and which are not evidence
-#: that another *user* can read the file.
-_WINDOWS_BENIGN_PRINCIPALS = (
-    "nt authority\\system",
-    "builtin\\administrators",
-    "owner rights",
-)
+#: Well-known SIDs every user-profile file may carry. Matching by SID keeps
+#: localized names (for example BUILTIN\Administratori) locale-invariant.
+_WINDOWS_BENIGN_SIDS = frozenset({
+    "s-1-5-18",  # LocalSystem
+    "s-1-5-32-544",  # Built-in Administrators
+    "s-1-3-4",  # Owner Rights
+})
 
 
 def _classify_icacls_output(
@@ -384,14 +406,14 @@ def _classify_icacls_output(
         if not principal:
             continue
         saw_any = True
-        if principal in _WINDOWS_BENIGN_PRINCIPALS:
-            continue
         try:
             ace_sid = resolve(principal)
         except (OSError, PermissionHardeningError):
             return "unknown"
         if not ace_sid or not _valid_sid(ace_sid):
             return "unknown"
+        if ace_sid.lower() in _WINDOWS_BENIGN_SIDS:
+            continue
         if ace_sid.lower() == expected_sid:
             continue
         return "broader"
@@ -401,6 +423,7 @@ def _classify_icacls_output(
 __all__ = [
     "OwnerOnlyState",
     "PermissionHardeningError",
+    "current_user_sid",
     "owner_only_state",
     "restrict_to_owner",
 ]

@@ -173,7 +173,18 @@ pub fn restrict_file_to_owner_windows(path: &Path) {
         // /inheritance:r removes inherited ACEs; /grant:r replaces grants so
         // only *<current-token-user-SID> receives Full. Separate argv entries
         // (never shell interpolation) prevent argument injection.
-        let output = std::process::Command::new("icacls")
+        let icacls = match crate::services::windows_identity::system32_executable("icacls") {
+            Ok(path) => path,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    path = %path.display(),
+                    "[boot_token] restrict_file_to_owner_windows: System32 icacls unavailable"
+                );
+                return;
+            }
+        };
+        let output = std::process::Command::new(icacls)
             .silent()
             .args(&args)
             .output();

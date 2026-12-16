@@ -371,7 +371,12 @@ $script = [ScriptBlock]::Create($source)
         env=env,
     )
     argv = json.loads(args_path.read_text(encoding="utf-8"))
-    assert argv[-1] == f"*{sid}:(OI)(CI)F"
+    assert argv == [
+        str(tmp_path / ".cache" / "rc-native"),
+        "/inheritance:r",
+        "/grant:r",
+        f"*{sid}:(OI)(CI)F",
+    ]
 
 
 @pytest.mark.parametrize("command", _RC_COMMANDS)

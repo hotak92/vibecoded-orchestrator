@@ -295,24 +295,19 @@ def run_quiet(cmd: Sequence[str], timeout: int = 15) -> Optional[int]:
 
 
 def windows_user_id() -> str:
-    """``DOMAIN\\user`` for the Task Scheduler logon trigger, UNESCAPED.
+    """Current process token's user SID for the Task Scheduler ``<UserId>``.
 
-    Escaping happens once, centrally, in :func:`register_windows` — every
-    value substituted into the Task XML goes through the same escape, so a
-    caller cannot forget one and no value can be escaped twice. Before
-    v0.2.92 this function escaped its own result and was the ONLY escaped
-    value, which is how ``WORKING_DIR`` / ``WRAPPER_SCRIPT`` stayed raw: an
-    install path containing ``&`` produced XML that ``schtasks /Create /XML``
-    rejects outright, the same class of defect v0.2.53 W-P1-5 fixed for
-    ``USERDOMAIN`` alone.
+    Task Scheduler accepts a SID, which remains valid in SSH/service sessions
+    where USERDOMAIN is WORKGROUP. Resolution is shared with ACL hardening; a
+    missing SID fails loudly rather than writing a task for a guessed principal.
+    XML escaping remains centralized in :func:`register_windows`.
     """
-    raw_domain = os.environ.get("USERDOMAIN", "")
-    raw_username = os.environ.get("USERNAME", "")
-    user_id = (raw_domain + ("\\" if raw_domain else "") + raw_username).strip("\\")
-    if user_id:
-        return user_id
-    # POSIX-style fallback (CI / WSL / Git Bash).
-    return os.environ.get("USER", "user")
+    from vco_lib.gateway_package import ensure_importable
+
+    ensure_importable()
+    from model_router.fileperms import current_user_sid  # pyright: ignore[reportMissingImports]
+
+    return current_user_sid()
 
 
 def xml_escape_content(value: object) -> str:

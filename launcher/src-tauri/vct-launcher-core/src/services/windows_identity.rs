@@ -2,6 +2,10 @@
 // Copyright (c) 2026 VibeCoded Tools
 //! Current-process Windows identity, shared by ACL writers and boot tasks.
 
+#[cfg(any(windows, test))]
+use std::ffi::OsStr;
+#[cfg(any(windows, test))]
+use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::process::Command;
 
@@ -10,6 +14,26 @@ use std::process::Command;
 pub enum SidLookupError {
     WhoamiUnavailable,
     SidLookupFailed,
+}
+
+/// Construct an in-box tool path without invoking Win32's cwd/PATH search.
+#[cfg(any(windows, test))]
+pub fn system32_executable_from_root(root: &OsStr, tool: &str) -> Result<PathBuf, String> {
+    let root = Path::new(root);
+    if root.as_os_str().is_empty() || !root.is_absolute() {
+        return Err("%SystemRoot% is unset or not absolute".to_string());
+    }
+    if !matches!(tool, "whoami" | "icacls") {
+        return Err("unsupported System32 tool".to_string());
+    }
+    Ok(root.join("System32").join(format!("{tool}.exe")))
+}
+
+/// Resolve an in-box tool from this process's absolute SystemRoot.
+#[cfg(windows)]
+pub fn system32_executable(tool: &str) -> Result<PathBuf, String> {
+    let root = std::env::var_os("SystemRoot").unwrap_or_default();
+    system32_executable_from_root(&root, tool)
 }
 
 /// A syntactically valid SID, never a DOMAIN\USER principal or argv fragment.
@@ -52,7 +76,8 @@ pub fn parse_whoami_user_sid(stdout: &str) -> Option<String> {
 pub fn current_user_sid() -> Result<String, SidLookupError> {
     use crate::process::CommandExt as _;
 
-    let out = Command::new("whoami")
+    let whoami = system32_executable("whoami").map_err(|_| SidLookupError::SidLookupFailed)?;
+    let out = Command::new(whoami)
         .silent()
         .args(["/user", "/fo", "list"])
         .output()
@@ -75,6 +100,23 @@ mod tests {
         assert!(!is_valid_sid(r"WORKGROUP\marti"));
         assert!(!is_valid_sid("S-1-5-21 /grant:r everyone:F"));
         assert!(!is_valid_sid(""));
+    }
+
+    #[test]
+    fn system32_tools_are_absolute_and_never_cwd_searched() {
+        use std::ffi::OsStr;
+        use std::path::Path;
+
+        assert_eq!(
+            system32_executable_from_root(OsStr::new("/Windows"), "whoami").unwrap(),
+            Path::new("/Windows/System32/whoami.exe")
+        );
+        assert_eq!(
+            system32_executable_from_root(OsStr::new("/Windows"), "icacls").unwrap(),
+            Path::new("/Windows/System32/icacls.exe")
+        );
+        assert!(system32_executable_from_root(OsStr::new(""), "whoami").is_err());
+        assert!(system32_executable_from_root(OsStr::new("relative"), "whoami").is_err());
     }
 
     #[test]

@@ -300,8 +300,7 @@ def test_macos_skips_launchctl_when_missing(tmp_path, monkeypatch):
 def test_windows_materializes_task_xml(tmp_path, monkeypatch):
     monkeypatch.setattr(install, "PROJECT_ROOT", Path(__file__).resolve().parent.parent)
     monkeypatch.setattr(install.platform, "system", lambda: "Windows")
-    monkeypatch.setenv("USERDOMAIN", "TESTDOM")
-    monkeypatch.setenv("USERNAME", "tester")
+    monkeypatch.setattr(install._boot_service, "windows_user_id", lambda: "S-1-5-21-111-222-333-1001")
     install_path = tmp_path / "install"
     install_path.mkdir()
     (install_path / "infrastructure").mkdir()
@@ -316,7 +315,7 @@ def test_windows_materializes_task_xml(tmp_path, monkeypatch):
     assert task_xml.is_file()
     body = task_xml.read_text()
     assert "<LogonTrigger>" in body
-    assert "TESTDOM\\tester" in body
+    assert "S-1-5-21-111-222-333-1001" in body
     # schtasks /Create /XML invocation fired.
     cmd_strs = [" ".join(c) for c in calls]
     assert any("schtasks" in s and "/Create" in s and "/XML" in s for s in cmd_strs)
@@ -325,6 +324,7 @@ def test_windows_materializes_task_xml(tmp_path, monkeypatch):
 def test_windows_skips_schtasks_when_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(install, "PROJECT_ROOT", Path(__file__).resolve().parent.parent)
     monkeypatch.setattr(install.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(install._boot_service, "windows_user_id", lambda: "S-1-5-21-111-222-333-1001")
     install_path = tmp_path / "install"
     install_path.mkdir()
     (install_path / "infrastructure").mkdir()
