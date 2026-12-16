@@ -63,7 +63,7 @@ observed data mount) through ``vco_lib.service_endpoints`` — it no longer
 drops ``services.toml`` rows. ``services=`` limits the flow to named
 services: it is automatic for code_embed only
 (``service_lifecycle.migrate_code_embed``) and an explicit opt-in ("Let VCO
-manage this container") for Weaviate/Ollama. A service whose data-source knob
+manage this container") for Weaviate (never the local model server, since v0.2.111). A service whose data-source knob
 (``compose_env.DATA_KNOBS``) is set in ``infrastructure/.env`` gets NO mount
 fragment in the generated override: the knob is the one home for its data
 identity, and the verification gates check the config it produces.

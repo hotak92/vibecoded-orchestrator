@@ -936,7 +936,7 @@ def _project_name(folder: Path) -> Optional[str]:
 
 
 def retry_ollama_models(ctx: RetryContext) -> RetryResult:
-    """v0.2.100 — the work a run that found Ollama down skipped (model pulls,
+    """v0.2.100 — the work a run that found the local model server down skipped (model placement,
     then the KG seed); ``ollama_not_ready_at_update`` /
     ``ollama_model_pull_failed``. ONE home for that work:
     :func:`vco_lib.local_models_ops.retry_owed_model_work`, which clears both rows

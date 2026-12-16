@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""The ONE home for "which Ollama models does this machine need" (v0.2.100 AD-6).
+"""The ONE home for "which local models does this machine need" (v0.2.100 AD-6).
 
 Owner rule (2026-09-29): pull ONLY the models VCO actually uses —
 
 * **KG** — its active text embedder (``qwen3-embedding:0.6b`` /
-  ``snowflake-arctic-embed2:latest``; OpenAI = no Ollama model), PLUS the
+  ``snowflake-arctic-embed2:latest``; OpenAI = no local model), PLUS the
   second KG embedder ONLY when the user opted into dual embeddings;
 * **code graph** — exactly ONE embedder, never dual: CodeSage runs in the
-  code_embed service (NO Ollama model); otherwise jina or qwen3 (shared with
+  code_embed service (NO local model); otherwise jina or qwen3 (shared with
   the KG);
 * **text generation** — the ONE model of the host's capability tier (no
   lower rungs);
@@ -71,9 +71,9 @@ CODE_EMBED_ADOPTED_UNAVAILABLE_CID = "code_embed_adopted_backend_unavailable"
 
 @dataclass(frozen=True)
 class PullPlan:
-    """The exact Ollama model set, split by consequence of a failed pull.
+    """The exact local model set, split by consequence of a failed pull.
 
-    ``embedding`` are every Ollama embedding model; of them only the
+    ``embedding`` are every local embedding model; of them only the
     knowledge graph's (:attr:`kg_embedding`) are load-bearing — a failed pull
     aborts the install — while a failed CODE-graph embedder
     (``code_embedding``) is recorded and the run continues (W3R-09).
@@ -137,8 +137,8 @@ def _is_openai(model: str) -> bool:
 
 
 def kg_model_for(active: str) -> Optional[str]:
-    """Ollama model for a KG active embedder given as a profile name
-    (``qwen3``/``arctic``/``openai``) or a model id; None when not Ollama."""
+    """Local model for a KG active embedder given as a profile name
+    (``qwen3``/``arctic``/``openai``) or a model id; None when it is not one."""
     if active in _KG_PROFILE_MODEL:
         return _KG_PROFILE_MODEL[active]
     return None if (not active or _is_openai(active)) else active
@@ -153,7 +153,7 @@ def kg_secondary_models(
     calls this): nothing without ``DUAL_EMBEDDING_WRITE_ALL_SLOTS``; with it,
     qwen3 unless qwen3 is already active, plus arctic when
     ``DUAL_EMBEDDING_ARCTIC_SECONDARY`` is also on and arctic is not active.
-    (The OpenAI secondary needs no Ollama model and stays in the service.)
+    (The OpenAI secondary needs no local model and stays in the service.)
     """
     if not write_all:
         return ()
@@ -187,7 +187,7 @@ def plan(
     ``_inference_models_for_capability``); ``profile_override`` is a profile's
     explicit inference cap (``low_resource``), which wins over the tier.
     ``code_embed_reachable=False`` flags a down CodeSage backend — it never
-    adds an Ollama code model in its place.
+    adds a local code model in its place.
     """
     why: list[str] = []
     kg = kg_model_for(kg_active)
@@ -201,9 +201,9 @@ def plan(
     code: Optional[str] = None
     unavailable = False
     if code_backend == "openai" or _is_openai(code_model):
-        why.append("code embedder: OpenAI (no Ollama model)")
+        why.append("code embedder: OpenAI (no local model)")
     elif code_model == CODE_CODESAGE:
-        why.append("code embedder: CodeSage via the code_embed service (no Ollama model)")
+        why.append("code embedder: CodeSage via the code_embed service (no local model)")
         if code_embed_reachable is False:
             unavailable = True
             why.append("code_embed service unreachable — reported, no substitute embedder")
@@ -587,14 +587,14 @@ def _repo_root() -> Path:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(
         prog="python -m vco_lib.embedding_pull_plan",
-        description="Show or ensure the exact Ollama model set this machine uses.",
+        description="Show or ensure the exact local model set this machine uses.",
     )
     ap.add_argument("verb", choices=("show", "ensure"))
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--root", type=Path, default=None, help="install root")
     ap.add_argument("--launcher-db", type=Path, default=None)
     ap.add_argument("--wait-s", type=float, default=30.0,
-                    help="ensure: bounded wait for Ollama to answer")
+                    help="ensure: bounded wait for the local model server to answer")
     args = ap.parse_args(argv)
     root = args.root or _repo_root()
     try:

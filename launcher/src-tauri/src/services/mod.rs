@@ -33,7 +33,7 @@ pub mod watcher;
 
 use tauri::{AppHandle, Runtime};
 
-/// Stop all VCT services (Weaviate, Ollama, etc.) — best-effort.
+/// Stop all VCT services (Weaviate, the local model server, etc.) — best-effort.
 ///
 /// SUPERSEDED (corrected v0.2.92): the claim that "no such dialog exists
 /// yet" was FALSE — `quit_dialog.rs::stop_services` exists and is the live

@@ -11,7 +11,7 @@ cosine similarity signals (stored in citation events).
 Why standalone?
 ---------------
 Embedding vectors are stored in the log at retrieval time, so:
-  - No Weaviate or Ollama required during training (fully offline).
+  - No Weaviate or local model server required during training (fully offline).
   - Reproducible: uses the exact vectors that were seen during the live session,
     even if node content has since changed in Weaviate.
 

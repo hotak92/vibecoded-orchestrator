@@ -506,7 +506,7 @@ class = "auto_retryable"
 owner = "install.py"
 clear_probe = "owned-drop-when-absent"
 emit_surfaces = ["ledger"]
-notes = "v0.2.100 (AD-6): Ollama did not answer within the step-6 wait during an update; the owed model work resolves once it answers. Registered ahead of its emitter (install.py step 6)."
+notes = "v0.2.100 (AD-6): the local model server (Ollama before v0.2.111) did not answer within the step-6 wait during an update; the owed model work resolves once it answers. Registered ahead of its emitter (install.py step 6)."
 retry_action = "retry:py:ollama_models"
 
 [conditions.ollama_model_pull_failed]

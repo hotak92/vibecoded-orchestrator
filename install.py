@@ -7,7 +7,7 @@ Usage:
 
 Options:
     --no-containers     Skip Docker/Podman service setup
-    --gpu               Enable GPU support for Ollama + code embeddings
+    --gpu               Enable GPU support for the local model server + code embeddings
     --cpu-only          Force CPU-only (skip GPU detection)
     --openai-key KEY    Use OpenAI embeddings instead of local models (the key is
                         stored in the launcher keychain / ~/.vct-secrets, never .env)
@@ -18,7 +18,7 @@ Options:
 
 Requirements:
     - Python 3.11+
-    - Docker or Podman (for Weaviate + Ollama containers)
+    - Docker or Podman (for Weaviate + local model server containers)
     - Claude Code CLI (npm install -g @anthropic-ai/claude-code)
 """
 
@@ -469,7 +469,7 @@ DEFAULT_CODE_EMBED_PORT = 11440
 # (v0.2.92 folded the code-side CODE_MODEL_TOKEN_LIMITS copy into it; that
 #  copy had drifted to a 4x-too-large jina budget before it was deleted.)
 # That is the single source of truth — do not re-declare chunk sizes here.
-# The Ollama pull list is NOT declared here either: vco_lib.embedding_pull_plan
+# The model pull list is NOT declared here either: vco_lib.embedding_pull_plan
 # derives it from the FINAL config (text/code model after tier overrides), the
 # dual-embedding opt-ins and the capability tier (v0.2.100 AD-6). A profile only
 # states an explicit inference cap (`inference_models_override`, low_resource).
@@ -547,7 +547,7 @@ WEAVIATE_READY_TIMEOUT = 150  # seconds
 
 class SystemInfo(NamedTuple):
     os_name: str        # "Linux", "Windows", "Darwin"
-    has_gpu: bool       # NVIDIA or AMD ROCm GPU usable by Ollama container
+    has_gpu: bool       # NVIDIA or AMD ROCm GPU usable by the local model server container
     has_metal: bool     # Apple Silicon (Metal)
     container_cmd: str  # "docker" or "podman" or ""
     gpu_name: str       # GPU model name or ""
@@ -5436,7 +5436,7 @@ def main() -> int:
     parser.add_argument("--no-containers", action="store_true",
                         help="Skip Docker/Podman service setup")
     parser.add_argument("--gpu", action="store_true",
-                        help="Enable GPU support for Ollama + code embeddings")
+                        help="Enable GPU support for the local model server + code embeddings")
     parser.add_argument("--cpu-only", action="store_true",
                         help="Force CPU-only mode (skip GPU detection)")
     parser.add_argument("--no-gpu-check", action="store_true",
@@ -5681,18 +5681,18 @@ def main() -> int:
                         help="Skip Weaviate collection bootstrap (Step 7b) but still seed. "
                              "Implied by --skip-seed. Useful when the user wants the MCP "
                              "server to create collections lazily.")
-    # Safe-by-default service handling. When a foreign Weaviate / Ollama is
-    # detected on the canonical port, the installer prompts the user. These
-    # flags resolve the prompt non-interactively for CI / scripting.
+    # Safe-by-default service handling. When a foreign Weaviate is detected on
+    # the canonical port, the installer prompts the user (a foreign model server
+    # is never adopted, v0.2.111). These flags resolve the prompt for CI/scripting.
     parser.add_argument("--on-conflict",
                         choices=["alt-port", "adopt", "abort"],
                         default=None,
-                        help="Answer for a Weaviate/Ollama found running that VCO did "
-                             "not start and that holds no VCO data. 'adopt': use it "
+                        help="Answer for a Weaviate found running that VCO did not "
+                             "start and that holds no VCO data. 'adopt': use it "
                              "(VCO adds its own collections to a Weaviate). 'alt-port': "
                              "run VCO's own copy on a free port beside it. 'abort': stop. "
-                             "Unset + unattended: an Ollama is used; a Weaviate waits "
-                             "for your choice (UPDATE_DEFERRED.md).")
+                             "Unset + unattended: a Weaviate waits for your choice "
+                             "(UPDATE_DEFERRED.md); a foreign model server is never adopted.")
     parser.add_argument("--service", action="append", default=[], metavar="SVC=CHOICE",
                         help="Explicit endpoint for one service (repeatable): "
                              "weaviate|local_models=adopt:container:<name>, "
@@ -6184,7 +6184,7 @@ def main() -> int:
         # re-extend the update-gate deadline before the collections/seed
         # phase. Pre-rider the FIRST refresh only fired after the seed, so
         # the initial 15-min window had to cover venv rebuild + container
-        # start + multi-GB Ollama pulls + the seed in one stretch.
+        # start + multi-GB model downloads + the seed in one stretch.
         _update_gate_flow.refresh("install_py")
 
         # Bug 29: with shared-container reuse, multiple installs hit the same
@@ -6267,7 +6267,7 @@ def main() -> int:
 
         # A-6: seed/collections phase done — re-extend the update-gate
         # deadline before the schema-migration + resync + binary-refresh
-        # tail (Ollama pulls during seed are a common 15-min-blower).
+        # tail (model downloads during seed are a common 15-min-blower).
         _update_gate_flow.refresh("install_py")
 
         # PR-24: schema-correctness migrations; v0.2.110 P4 defers the call
@@ -8181,7 +8181,7 @@ def _inference_models_for_capability(sysinfo: SystemInfo) -> list[str]:
     """The ONE text-generation model this host's tier uses (owner 2026-09-29:
     no lower rungs — a missing lower rung at runtime degrades to the next
     summary backend, never a pull). Derived from the SAME selector the runtime
-    uses (v0.2.23 C10), local tier only (CLI/OpenAI are not Ollama models):
+    uses (v0.2.23 C10), local tier only (CLI/OpenAI are not local model server models):
     ``qwen3.5:9b`` / ``qwen3.5:4b`` (whichever free-VRAM floor the card meets),
     ``gemma4:e4b`` (capable CPU, no GPU), else the floor ``qwen3.5:0.8b``.
     """
@@ -9372,7 +9372,7 @@ def _choose_embedding_config(sysinfo: SystemInfo, args: argparse.Namespace) -> d
     # Deliverable 2 (2026-04-28): persist the resolved choice so a
     # re-install with no CLI flags re-uses the same mode rather than
     # re-detecting GPU. Detection is normally fine but on machines
-    # where nvidia-smi flapped or Ollama was unreachable at first
+    # where nvidia-smi flapped or the local model server was unreachable at first
     # install, the user already picked a mode they want to stick.
     #
     # v0.2.23 C10 (2026-05-21): the auto-detection branch now consults
@@ -9450,7 +9450,7 @@ def _choose_embedding_config(sysinfo: SystemInfo, args: argparse.Namespace) -> d
     )
 
     # Map the per-tier picks back to a profile + overrides. The profile
-    # determines the shape (active_embedding slot + which Ollama models
+    # determines the shape (active_embedding slot + which local models
     # land in the pull list); the overrides surgically swap in the
     # tier-correct model when the profile's stock pick doesn't match.
     if has_gpu and code_pick == _CODE_BACKEND_CODESAGE:
@@ -9585,7 +9585,7 @@ def _preset_to_default_models(
 
     The source of truth is the chosen `EMBEDDING_CONFIGS` entry's
     `text_model` / `code_model` fields — i.e. exactly the models
-    install.py just pulled into Ollama / configured for the GPU
+    install.py just placed for the local model server / configured for the GPU
     code-embed service. This guarantees the GUI's pre-populated default
     matches what the user's machine can actually serve.
 
@@ -9961,7 +9961,7 @@ def _decide_reconciled_active_embedding(
     stale ``qwen3`` value wins at priority #1 in
     ``_resolve_active_embedding_for_install`` and the settings/.env writers
     re-cement it on every update → KG sync times out (qwen3-embedding on
-    CPU-only Ollama is ~30-60 s per embedding).
+    a CPU-only local model server is ~30-60 s per embedding).
 
     Reconciliation is intentionally NARROW + conservative — it fires only on
     the exact known-failure shape so deliberate user choices and every other
@@ -10988,7 +10988,7 @@ def _materialize_vct_secrets_shared_readme(install_root: Path) -> None:
 def _probe_http(url: str, timeout: float = 2.0) -> str | None:
     """Probe a URL with HEAD/GET. Returns the URL if reachable + status<400, else None.
 
-    Used to detect already-running shared services (Weaviate / Ollama / code_embed)
+    Used to detect already-running shared services (Weaviate / local model server / code_embed)
     so we don't try to start a duplicate container that would bind-conflict on the
     same host port.
     """
@@ -11279,7 +11279,7 @@ _STEP5_DECISION: dict = {
 def _reconcile_service_endpoints(
     args: argparse.Namespace, sysinfo: "SystemInfo", deferral_report, *, runtime: "str | None" = "auto",
 ) -> "dict | None":
-    """Step [5b]: record where Weaviate / Ollama / code-embed are reached.
+    """Step [5b]: record where Weaviate / the local model server / code-embed are reached.
 
     A thin shim over :func:`vco_lib.service_reconcile.reconcile` (detection,
     the evidence ranking, the one-time legacy import, consent). Afterwards this
@@ -11566,7 +11566,7 @@ def _start_services(
 
     if not compose_file.exists():
         print(f"  WARNING: {compose_file} not found, skipping.")
-        print("  Start Weaviate and Ollama manually.")
+        print("  Start Weaviate and the local model server manually.")
         _log_install_event(
             "5/10", "warn",
             "docker-compose.yml missing",
@@ -11611,7 +11611,7 @@ def _start_services(
             print("  Detected already-running services:")
             for label, url in (
                 ("Weaviate", detected["weaviate_url"]),
-                ("Ollama", detected["ollama_url"]),
+                ("local model server", detected["ollama_url"]),
                 ("code_embed", detected["code_embed_url"]),
             ):
                 if url:
@@ -11825,7 +11825,7 @@ def _wait_for_ollama(recover=None):
 
 def _ollama_models_step(embed_config: dict, sysinfo, report) -> int | None:
     """Steps 6+7 (v0.2.100 AD-6 + owner answers): exactly the models in use, the
-    plan on the FINAL config; Ollama down → restart it only if VCO owns it, else
+    plan on the FINAL config; the local model server down → restart it only if VCO owns it, else
     continue with pulls + the KG seed owed to the retry driver; an embedding
     pull failure → deferral + exit 1 (None = carry on)."""
     provision, after_provision = _local_models_ops.machine_provision(  # v0.2.111 P3: place by sha256, then reload
@@ -11920,8 +11920,9 @@ def _emit_dual_ollama_deferral(
     locates that memory; omitted ⇒ emit anyway (failing to suppress is noise,
     failing to emit hides state).
 
-    ``canonical_port`` defaults to the Ollama row's port (v0.2.97): an
-    adopted Ollama on 11434 IS the one VCO uses, not a second daemon.
+    ``canonical_port`` defaults to the local model server row's port (v0.2.97).
+    Before v0.2.111 an adopted Ollama on 11434 was the one VCO used, not a
+    second daemon; since v0.2.111 a foreign Ollama is never adopted.
     """
     try:
         if canonical_port is None:
@@ -12811,7 +12812,7 @@ def _maybe_prompt_rebuild_collections(
     print()
     print("Today's code requires these invariants. A missing named-vector slot")
     print("is added IN PLACE (add_slots: nothing dropped or copied); a missing")
-    print("indexNullState needs a COPY with vectors (no Ollama re-embed). The")
+    print("indexNullState needs a COPY with vectors (no re-embedding). The")
     print("smart migrate picks noop / patch_props / add_slots / copy / rebuild")
     print("per collection.")
     print()
@@ -13487,8 +13488,8 @@ def _seed_weaviate(
     global _DUAL_CLONE_DETECTED_THIS_RUN
     if _weaviate_awaits_confirmation("Weaviate seed"):
         return _install_weaviate.SKIPPED  # explicit — never read as a success (L1-F18)
-    if _SERVICE_ENDPOINTS.get("ollama_owed"):  # step 6: Ollama down → the retry driver seeds
-        print(f"[7c/10] Skipping the KG seed: Ollama is down ({_local_models_ops.NOT_READY_CID}).")
+    if _SERVICE_ENDPOINTS.get("ollama_owed"):  # step 6: local model server down → the retry driver seeds
+        print(f"[7c/10] Skipping the KG seed: the local model server is down ({_local_models_ops.NOT_READY_CID}).")
         return _install_weaviate.OWED
     try:
         _DUAL_CLONE_DETECTED_THIS_RUN = False
@@ -21303,7 +21304,7 @@ def _run_uninstall(args: argparse.Namespace) -> int:
     print("\n".join(_uninstall_containers.plan_lines(*legacy)))
 
     if not args.keep_data:
-        print("  [2] Remove container volumes (Weaviate KG data + Ollama models + code embeddings)")
+        print("  [2] Remove container volumes (Weaviate KG data + local models + code embeddings)")
         print("      Use --keep-data to preserve them.")
     else:
         print("  [2] [skip] Container volumes preserved (--keep-data)")

@@ -18,7 +18,7 @@ OOM kill ``restart: unless-stopped`` brings it back (both verified on a
 disposable container before shipping).
 
 The formula — 40% of the budget, floor 2 GiB, ceiling 32 GiB, rounded down to
-256 MiB — leaves the rest for what shares the machine: Ollama (embedding and
+256 MiB — leaves the rest for what shares the machine: the local model server (embedding and
 summary models; on a CPU-only host those sit in RAM), the code-embedding
 service, and the desktop, IDE and browser. The floor is the smallest size
 that starts Weaviate with a typical project's collections; the ceiling is

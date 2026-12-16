@@ -373,7 +373,7 @@ class ModelChoice:
             ``"text-embedding-3-small"``, ``"codesage-large-v2"``).
             This is the exact string the consumer sends to the backend.
         label: Human-readable label for the dropdown (includes dim hint
-            and backend, e.g. ``"qwen3-embedding (1024d, Ollama)"``).
+            and backend, e.g. ``"qwen3-embedding (1024d, local model server)"``).
         dim: Vector dimension. 0 if unknown (model not in the static
             dim table and no cheap probe available).
         slot: Named-vector slot in Weaviate this model writes to
@@ -590,7 +590,7 @@ Ask Claude to investigate the detailed failure log at:
   `{jsonl_path}`
 
 The log lists every attempt with the redacted env snapshot. Claude can
-read it, diagnose which service is down (Ollama not running, CodeEmbed
+read it, diagnose which service is down (the local model server not running, CodeEmbed
 container OOM'd, OpenAI key revoked, etc.), and walk you through the
 fix.
 
@@ -696,7 +696,7 @@ def _write_failure_deferral(exc: "NoEmbeddingBackendError") -> None:
         )
         why_deferred = (
             "Cannot auto-fix: the user must bring up a local backend "
-            "(Ollama / CodeEmbed) or store an OpenAI key in the secrets "
+            "(the local model server / CodeEmbed) or store an OpenAI key in the secrets "
             "panel — this project's dedicated vco_openai_api_key or the "
             "shared openai_api_key slot (v0.2.102). "
             "KG syncs and code-graph indexing that require fresh vectors "
@@ -704,7 +704,7 @@ def _write_failure_deferral(exc: "NoEmbeddingBackendError") -> None:
         )
         command_to_apply = (
             "bash claude_mcp_servers/start-all.sh   "
-            "# OR: launch Ollama via podman/docker, OR: store a key in VCO's "
+            "# OR: start the local model server via the container engine, OR: store a key in VCO's "
             "OpenAI slot (`vct set --shared --key openai_api_key`, value on "
             "stdin — never in argv or shell history — or the launcher's "
             "Preferences → Secrets → Shared (this user))"
@@ -1110,11 +1110,11 @@ SECONDARY_BREAKER_REPORT_EVERY = 500
 # the fix.
 _SECONDARY_SLOT_REMEDIES: dict[str, str] = {
     "qwen3_embed": (
-        "check Ollama is running and pull the model "
-        "(`ollama pull qwen3-embedding:0.6b`)"
+        "check the local model server is running and place the model "
+        "(`python -m vco_lib.embedding_pull_plan ensure`)"
     ),
     "arctic2_embed": (
-        "pull the model (`ollama pull snowflake-arctic-embed2`) or disable "
+        "place the model (`python -m vco_lib.embedding_pull_plan ensure`) or disable "
         "`DUAL_EMBEDDING_ARCTIC_SECONDARY`"
     ),
     "openai_text_embed": (
@@ -4028,7 +4028,7 @@ class EmbeddingService:
                 f"The code_embed container at {self.code_embed_url} serves "
                 f"{served!r}, not {self.code_model_id} — CodeSage is "
                 "only served by that container in its gpu backend (re-run the installer's "
-                "hardware selection to serve CodeSage, or select an Ollama code model). "
+                "hardware selection to serve CodeSage, or select a local model server code model). "
                 "No embedding is stored with another model's vectors.",
                 attempted_backends=["codeembed"],
                 error_per_backend={"codeembed": f"serves {served!r}"},
@@ -4270,7 +4270,7 @@ class EmbeddingService:
                 choices.append(
                     ModelChoice(
                         id=name,
-                        label=f"{name} ({dim}d, Ollama)",
+                        label=f"{name} ({dim}d, local model server)",
                         dim=dim,
                         slot=slot,
                         backend="ollama",
@@ -4278,11 +4278,11 @@ class EmbeddingService:
                     )
                 )
         else:
-            # Emit a placeholder so the GUI can show "Ollama not reachable"
+            # Emit a placeholder so the GUI can show "local model server not reachable"
             choices.append(
                 ModelChoice(
                     id="ollama-unreachable",
-                    label="Ollama (not reachable)",
+                    label="Local model server (not reachable)",
                     dim=0,
                     slot="",
                     backend="ollama",
@@ -4407,7 +4407,7 @@ class EmbeddingService:
                 choices.append(
                     ModelChoice(
                         id=name,
-                        label=f"{name} ({dim}d, Ollama code/fallback)",
+                        label=f"{name} ({dim}d, local model server code/fallback)",
                         dim=dim,
                         slot=slot,
                         backend="ollama",

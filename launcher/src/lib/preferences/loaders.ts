@@ -5,7 +5,7 @@
 //
 // Before this, `routes/preferences/+page.svelte` fired ~35 IPC calls from
 // `onMount` — every section's reads, including two slow probes
-// (`detect_existing_services`, which walks containers, and the Ollama tags
+// (`detect_existing_services`, which walks containers, and the local model listing
 // fetch) — whether or not the user ever scrolled to that section.
 //
 // Now every read the page makes lives in `PREF_LOADERS` below, ONE entry per

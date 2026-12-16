@@ -3,7 +3,7 @@ title: Orchestrator Context Management
 type: concept
 tags: [mid-level-architecture, vibecoded-orchestrator, context-management, memory, hook-system]
 created: 2026-04-27T18:30:00Z
-updated: 2026-06-25T00:00:00Z
+updated: 2026-12-16T12:00:00Z
 status: active
 ---
 
@@ -223,7 +223,7 @@ For multi-file operations (>10 files), spawn a sub-agent rather than reading fil
 
 ### Local analysis without an extra MCP
 
-There is no Ollama MCP exposed to Claude. For quick analysis and large-file reading, use Claude's native reasoning and the `Read` tool with `offset`/`limit` rather than routing through a separate local-LLM tool. Ollama still runs as infrastructure for Weaviate embeddings, but it is not a callable MCP.
+There is no MCP server for the local model server (or for Ollama) exposed to Claude. For quick analysis and large-file reading, use Claude's native reasoning and the `Read` tool with `offset`/`limit` rather than routing through a separate local-LLM tool. The local model server (llama.cpp since v0.2.111) still runs as infrastructure for Weaviate embeddings, but it is not a callable MCP.
 
 ## Active Plan Files
 

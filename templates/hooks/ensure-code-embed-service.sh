@@ -9,7 +9,7 @@
 # `plan --json` — never by editing a compose file (it ships active in
 # infrastructure/docker-compose.yml). When the plan does not list code_embed
 # as a VCO-managed, enabled service, this hook silently no-ops (a CPU host
-# falls back to Ollama for code embeddings). The probe PORT likewise comes
+# falls back to the local model server for code embeddings). The probe PORT likewise comes
 # from the plan (`VCO_CODE_EMBED_PORT`), never from env `CODE_EMBED_PORT` —
 # a retired input; env `*_PORT` values are projected outputs only.
 

@@ -514,7 +514,7 @@ def _retrieval_emit_has_consumer() -> bool:
 def _should_capture_citations(rl_enabled: bool) -> bool:
     """v0.2.73 Concern-A/C: True iff SOMETHING will consume the citation capture.
 
-    The answer monitor (which embeds every answer chunk via Ollama), the
+    The answer monitor (which embeds every answer chunk via the local model server), the
     citation cache, and the ``.claude/state/rl_pending`` pending file exist ONLY
     to PRODUCE a citation event that is consumed by exactly one of:
 

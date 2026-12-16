@@ -618,7 +618,7 @@ def enrich_collection_vectors(
             raise NoEmbeddingBackendError(
                 f"{kind} backend not reachable for enrichment of "
                 f"{collection_name!r}. Check that the corresponding "
-                f"service (Ollama / CodeEmbed / OpenAI) is running.",
+                f"service (the local model server / CodeEmbed / OpenAI) is running.",
                 attempted_backends=[kind],
                 error_per_backend={kind: f"{kind}_backend_ready() returned False"},
                 install_root=embedding_service.project_root,

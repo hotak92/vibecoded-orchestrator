@@ -26,7 +26,7 @@ So the question has ONE home now, in three layers:
   callers holding the authoritative object (``kg-sync``).
 * :func:`active_text_vector_slot` — the slot for the ACTIVE text model,
   derived from env / launcher.db WITHOUT constructing a service (so a
-  read-only tool never has to probe Ollama just to name a slot). Delegates
+  read-only tool never has to probe the local model server just to name a slot). Delegates
   to ``embedding_service.resolve_active_text_model_id`` + the ``TEXT_SLOT_MAP``
   so it cannot disagree with what ``kg-sync`` actually WROTE.
 * :func:`kg_query_target_vector` — the query-side decision for a specific
@@ -83,7 +83,7 @@ def active_text_vector_slot(service: Any = None, *, default: str = "") -> str:
          (``EMBEDDING_MODEL`` → ``ACTIVE_EMBEDDING`` → launcher.db
          ``app_state[embedding.active_profile]`` → ``qwen3``) mapped through
          ``TEXT_SLOT_MAP``. Network-free: no backend is probed, so a read-only
-         tool can name the slot with Ollama down.
+         tool can name the slot with the local model server down.
       3. *default* — only when step 2 resolves to an empty slot name.
 
     ``ImportError`` from ``vco_lib.embedding_service`` is NOT swallowed: a

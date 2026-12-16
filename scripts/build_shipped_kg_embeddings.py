@@ -426,7 +426,8 @@ def _build_embedding_service(slot: str, model_id: str):
         raise SystemExit(
             f"❌ embedding backend unreachable at {ollama_url} for model "
             f"{model_id!r}. This is a RELEASE tool: the backend is REQUIRED "
-            f"(start Ollama and `ollama pull {model_id}`)."
+            f"(start the local model server and place the model: "
+            f"`python -m vco_lib.embedding_pull_plan ensure`)."
         )
     # Preflight embed: proves the MODEL is actually present (reachability
     # alone doesn't) and that the returned dim matches the slot map.

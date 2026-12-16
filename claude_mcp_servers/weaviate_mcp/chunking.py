@@ -99,7 +99,7 @@ class TokenCounter:
     WHY not a "real" tokenizer: these counts are compared against budgets
     that are capacities of the EMBEDDING model's window (the
     ``MODEL_TOKEN_LIMITS`` num_ctx, per standing ruling R29), and the
-    embedding model's own tokenizer is not callable in-process — Ollama
+    embedding model's own tokenizer is not callable in-process — the local model server
     exposes no token-count endpoint, and counting via an embed call would
     pay the full embedding cost per sentence. The only alternatives are a
     WRONG tokenizer or this approximation:
@@ -575,7 +575,7 @@ def chunking_preset_for_model(model_name: str) -> tuple[int, int, int]:
     """Return (min_tokens, max_tokens, target_tokens) for a given model.
 
     The model's MODEL_TOKEN_LIMITS value is the ``num_ctx`` we actually
-    send to Ollama (NOT the model's architectural max input). Tier
+    send to the local model server (NOT the model's architectural max input). Tier
     boundaries are picked so each preset packs comfortably inside its
     associated num_ctx window — and, since v0.2.92 (D16 + R39), are CLAMPED
     to ``min(CHUNK_TOKEN_POLICY_CEILING, int(num_ctx *

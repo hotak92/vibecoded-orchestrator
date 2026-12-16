@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""What Weaviate / Ollama / code-embed services exist on this machine.
+"""What Weaviate / local model server / code-embed services exist on this machine.
 
 The ONE detector (v0.2.97, plan §4b). Before it there were three copies of
 the "is this ours?" fingerprint — install.py's ``_probe_service_identity``

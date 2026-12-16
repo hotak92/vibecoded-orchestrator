@@ -891,8 +891,8 @@ def read_app_state_active_embedding(
     Reads ``app_state[embedding.active_profile]``. The value, when set,
     is one of:
 
-      * ``"qwen3"`` — local Ollama qwen3-embedding:0.6b (default)
-      * ``"arctic"`` — local Ollama snowflake-arctic-embed2:latest
+      * ``"qwen3"`` — local qwen3-embedding:0.6b (default)
+      * ``"arctic"`` — local snowflake-arctic-embed2:latest
       * ``"openai"`` — OpenAI text-embedding-3-small
       * ``"codesage"`` — CodeSage-Large-v2 (code embeddings; rarely the
         text profile, but accepted for completeness)

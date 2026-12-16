@@ -19,7 +19,7 @@ For the install architecture design (why `--bootstrap` is additive and read-only
 
 ### Bootstrap envelope at `state/logs/bootstrap-prepass.json`
 
-The envelope is a system-detection JSON document conforming to `docs/schemas/install-bootstrap-envelope-v1.json` (schema_version=1). Fields cover OS / arch / RAM, Python / Node / npm / pnpm / Podman / Docker / Git / Brew / lean-ctx / claude CLI presence + versions, GPU detection (vendor / VRAM), Linux distro + pkg_mgr / Windows features / macOS features, resolved paths (install_root, venv_python, launcher_binary, vct_root_dir), per-OS package-manager advice, Weaviate / Ollama / code-embed / vct-hub endpoint URLs, missing_prereqs list, `ready_to_install` flag with `blocker_messages`.
+The envelope is a system-detection JSON document conforming to `docs/schemas/install-bootstrap-envelope-v1.json` (schema_version=1). Fields cover OS / arch / RAM, Python / Node / npm / pnpm / Podman / Docker / Git / Brew / lean-ctx / claude CLI presence + versions, GPU detection (vendor / VRAM), Linux distro + pkg_mgr / Windows features / macOS features, resolved paths (install_root, venv_python, launcher_binary, vct_root_dir), per-OS package-manager advice, Weaviate / local model server / code-embed / vct-hub endpoint URLs, missing_prereqs list, `ready_to_install` flag with `blocker_messages`.
 
 Side-effect policy (`install.py:1523-1582`, `_run_bootstrap`):
 - READ-ONLY by default. Spawns short read-only probes (`python3 --version`, `podman --version`, `nvidia-smi`, `getenforce`, `brew --prefix`, `podman machine list`). All probes timeout-bounded.

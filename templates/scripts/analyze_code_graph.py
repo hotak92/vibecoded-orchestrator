@@ -1139,7 +1139,7 @@ except ImportError as _exc:
 # duplicated the same logic across `generate_embedding`,
 # `embed_function`, `embed_class`, `embed_module` plus 5+ inline insert
 # sites. EmbeddingService.for_project() picks the right backend
-# (CodeEmbed service / Ollama / OpenAI) AND the right named-vector slot
+    # (CodeEmbed service / the local model server / OpenAI) AND the right named-vector slot
 # (codesage_embed / jina_embed / openai_code_embed / qwen3_embed
 # fallback) from env, so this module no longer hardcodes any of it.
 from vco_lib.embedding_service import (  # noqa: E402 - must follow the AuthlibDeprecationWarning filter block above, which MUST run before `import weaviate`
@@ -6528,13 +6528,13 @@ def main():
     # The vectorizer config + slot resolution both depend on it.
     #
     # Behaviour matrix:
-    #   * code backend reachable (codeembed / ollama / openai) → proceed
+    #   * code backend reachable (codeembed / local model server / openai) → proceed
     #   * NO embedding backend reachable → NoEmbeddingBackendError,
     #     write deferral + JSONL diagnostic, exit 0 (soft-fail per the
     #     KG-summary-no-backend pattern). The launcher / install.py
     #     surfaces UPDATE_DEFERRED.md to the user.
     #   * embedding service constructed, but code_backend_ready() is False
-    #     (e.g. CodeEmbed container down, machine has only an ollama text
+    #     (e.g. CodeEmbed container down, machine has only a local-server text
     #     model that can't serve code) → same soft-fail. Don't proceed:
     #     the embed_* helpers would just emit `None` per call and produce
     #     a code graph with no vectors at all.
@@ -6572,7 +6572,7 @@ def main():
             file=sys.stderr,
         )
         from vco_lib.containers import runtime_command_hint as _rt_hint  # v0.2.100: detected runtime
-        print(f"   Start CodeEmbed (`{_rt_hint('start vco_code_embed')}`) or Ollama "
+        print(f"   Start CodeEmbed (`{_rt_hint('start vco_code_embed')}`) or the local model server "
               "with a code-capable model before re-running.", file=sys.stderr)
         try:
             embedding_service.close()

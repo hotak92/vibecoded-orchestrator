@@ -163,7 +163,7 @@
   // `detect_existing_services` above only probes default ports; the
   // endpoint detector classifies OWNERSHIP, so it is the one that can say
   // "someone else's Weaviate with no VCO data" (ask) and "a third-party
-  // Ollama" (adopt unattended, info line). Soft-fail: without a reply no
+  // model server" (never adopted since v0.2.111; adopted unattended before). Soft-fail: without a reply no
   // question is shown and install.py runs its own detection flow.
   let endpointDetection = $state<DetectionReport | null>(null);
   let endpointDetectionError = $state<string | null>(null);
@@ -1383,7 +1383,7 @@
 
           <!-- v0.2.97 (lane Y), owner ruling Q1: a third-party Weaviate with
                no VCO data is NEVER adopted silently — ask; a third-party
-               Ollama IS adopted without asking and shown as info. The answer
+               model server is never adopted (v0.2.111). The answer
                reaches install.py as `--service` flags via
                InstallConfig.service_choices. -->
           {#if serviceQuestions.weaviate}

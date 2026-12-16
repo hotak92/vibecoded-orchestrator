@@ -28,7 +28,7 @@ export interface VolumeWithSize {
 
 /** The Storage card's label for a detected volume's role; an unrecognised
  *  role is "Other". The local model files are never "Other" and never the
- *  Ollama model store. */
+ *  the local model store (role key `ollama`). */
 export function storageRoleLabel(role: string): string {
   switch (role) {
     case 'weaviate': return 'Weaviate KG';

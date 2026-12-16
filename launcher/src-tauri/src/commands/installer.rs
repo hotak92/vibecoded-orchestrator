@@ -9128,7 +9128,7 @@ mod tests {
         assert_eq!(installer_step_to_user_label("garbage", "x"), "x");
         assert_eq!(
             installer_step_to_user_label("7", ""),
-            "Pulling embedding models from Ollama…"
+            "Placing embedding models for the local model server…"
         );
         // Multi-digit numeric prefix without slash — splits at first
         // non-digit (none) → ("99", "") → unknown.

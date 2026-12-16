@@ -26,7 +26,7 @@ manifest already bumped and hooks/hub/MCP/KG-seed/schema steps never run):
 Kept out of ``install.py`` on purpose (the monolith ratchet + the "one concern,
 one home" rule); ``install.py`` holds two thin call sites.
 
-v0.2.97 narrowed rule 1's LEDGER ROW to code-embed. A Weaviate/Ollama
+v0.2.97 narrowed rule 1's LEDGER ROW to code-embed. A Weaviate
 container another compose project created is ADOPTED by design now
 (``vco_lib.service_reconcile``: VCO starts/stops it by name and never
 recreates it), so it never reaches step 5's recreate list; the only
@@ -306,7 +306,8 @@ def apply_recreate_guard(
     for svc, why in sorted(foreign.items()):
         print(f"  [skip-recreate] {svc}: {why}")
     # v0.2.97: only code-embed's refusal is a ledger row. A foreign-owned
-    # Weaviate/Ollama is adopted by design; the next run's reconcile records
+    # Weaviate is adopted by design (a foreign model server never is, since
+    # v0.2.111); the next run's reconcile records
     # it as `adopted_container` (never recreated).
     ledgered = {s: w for s, w in foreign.items() if s == "code_embed"}
     if ledgered:
@@ -315,7 +316,7 @@ def apply_recreate_guard(
             f"reach it. See UPDATE_DEFERRED.md ({CID_FOREIGN_IDENTITY})."
         )
     if set(foreign) - set(ledgered):
-        print("      (a Weaviate/Ollama another compose project runs is used as it is — "
+        print("      (a Weaviate / local model server another compose project runs is used as it is — "
               "`python -m vco_lib.service_endpoints show`)")
     entry = emit_foreign_compose_identity_deferral(
         deferral_report, ledgered, runtime, infra_dir,

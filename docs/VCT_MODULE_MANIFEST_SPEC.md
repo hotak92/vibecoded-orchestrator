@@ -331,7 +331,7 @@ id) and `GET /api/v1/modules/{id}/status`.
   `runtime.ports` maps it to. Anything else is refused (logged once, shown as
   unknown). A URL naming a core service's port (`{weaviate_port}`,
   `{ollama_port}`, `{code_embed_port}`) whose `service_endpoints` row is on
-  another host (an adopted Weaviate or Ollama on a LAN machine) is not probed
+  another host (an adopted Weaviate on a LAN machine) is not probed
   and reads unknown ("runs on another host") — probing this machine's port
   would report a healthy remote service as down.
 - **Placeholders.** `{RL_SERVER_PORT}` and `{project_slug}` resolve to the

@@ -11,7 +11,7 @@ Supports two backends:
 
 Environment variables:
   CODE_EMBED_BACKEND      "gpu" | "ollama"  (default: "gpu")
-  CODE_EMBED_MODEL        HuggingFace model ID or Ollama model name
+  CODE_EMBED_MODEL        HuggingFace model ID or local model server model name
                           gpu default: "codesage/codesage-large-v2"
                           ollama default: "unclemusclez/jina-embeddings-v2-base-code:latest"
   CODE_EMBED_DEVICE       "cuda" | "mps" | "cpu" | "auto"  (default: "auto", gpu backend only)
@@ -53,7 +53,7 @@ Environment variables:
   CODE_EMBED_LOAD_OOM_BACKOFF_SECS  Seconds to wait between CUDA-OOM load retries
                           (after gc.collect() + empty_cache()). Generous by design —
                           VRAM held by another process can take MINUTES to release
-                          (Ollama's keep-alive alone is 5 min), so the default
+                          (the local model server's idle unload alone is minutes), so the default
                           budget is 12 × 30 s ≈ 6 min. When the budget is exhausted
                           the service returns 503 + Retry-After (never a 500
                           traceback) and starts a short cooldown in which queued
@@ -294,7 +294,7 @@ def _resolve_load_oom_retries() -> int:
 def _resolve_load_oom_backoff_secs() -> float:
     """Seconds to wait between CUDA-OOM load retries (after gc.collect() +
     empty_cache()). Generous by design: VRAM held by another process — e.g.
-    Ollama before its keep-alive expires — can take minutes to be released, and
+    the local model server before its idle unload — can take minutes to be released, and
     a slow machine's load is not the ceiling. A bad/negative value coerces to
     the default. Read once at import."""
     # ``max`` (not a bound): it maps nan to 0.0, exactly as before.
@@ -585,7 +585,7 @@ def _load_gpu_model_locked():
 
     On CUDA OOM: ``gc.collect()`` + ``empty_cache()`` (reclaim anything this
     process can) then a bounded backoff retry — VRAM held by ANOTHER process
-    (e.g. Ollama before its keep-alive expires) can be released during the wait,
+    (e.g. the local model server before its idle unload) can be released during the wait,
     so a retry that seemed hopeless can succeed. Only after the budget
     (``LOAD_OOM_RETRIES`` × ``LOAD_OOM_BACKOFF_SECS``) is exhausted does it raise
     ``_ModelLoadUnavailable``, which the endpoints map to a 503 + Retry-After —

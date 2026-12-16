@@ -4,7 +4,8 @@
 // decision, as pure functions so vitest can pin the EXACT `--service` argv
 // the install receives (the wizard markup is wiring only).
 //
-// Owner ruling Q1 (v0.2.97 plan §10): a third-party Ollama is adopted
+// Owner ruling Q1 (v0.2.97 plan §10; a third-party model server is NEVER
+// adopted since v0.2.111 — the installer refuses the `adopt` choice for it): a third-party Ollama is adopted
 // WITHOUT asking — shown as an info line; a third-party Weaviate holding no
 // VCO data is never adopted silently — the wizard asks "use this instance
 // or run VCO's own copy" and passes the answer to install.py through the
@@ -57,7 +58,7 @@ function toQuestion(service: CoreServiceName, c: DetectedCandidate): WizardServi
  * not adoption questions: the install reuses its own by default.
  *
  * `includeUnknown`: an `unknown`-ownership Weaviate is still asked about
- * (a question too many is cheap); an `unknown`-ownership Ollama is NOT
+ * (a question too many is cheap); an `unknown`-ownership model server is NOT
  * auto-adopted, because adopting means VCO pulls models into it — never
  * silently for something we could not identify.
  */
@@ -91,7 +92,7 @@ export function wizardServiceQuestions(detection: DetectionReport | null): Wizar
 
 /**
  * The `SVC=CHOICE` values for `InstallConfig.service_choices`, in argv
- * order. The Ollama flag is always present when its question exists (adopted
+ * order. The local-models flag is present whenever its question exists (adopted
  * unattended, ruling Q1); the Weaviate flag follows the user's answer —
  * `null` while unanswered is the wizard's signal to gate the Install button,
  * and this function must not be called that way.

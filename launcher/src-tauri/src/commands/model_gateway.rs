@@ -116,7 +116,7 @@ use vct_launcher_core::services::model_gateway_port::{
 /// service starts and cannot bind its own address. The claimed ports
 /// (v0.2.94 survey of shipped code):
 ///
-/// * 11435 — Ollama (`mcp_registration.rs::DEFAULT_OLLAMA_PORT`).
+/// * 11435 — the local model server (`mcp_registration.rs::DEFAULT_OLLAMA_PORT`).
 /// * 11436 — this gateway's own default ([`DEFAULT_GATEWAY_PORT`]).
 /// * 11438 — RL container-internal `RL_SERVER_PORT`.
 /// * 11439 — legacy RL server (`weaviate_mcp/server.py`'s `RL_SERVER_URL`).

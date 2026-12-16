@@ -2396,7 +2396,7 @@ def _embed_text_in_other_model(
     OTHER model's space so the cosine it logs against the OTHER slot's per-node
     vectors lives in the same space (a cross-space cosine is meaningless). This
     reuses the SAME backend adapters ``EmbeddingService.embed_text_all_configured``
-    drives its secondary fan-out through — ``svc.ollama.embed`` for the Ollama
+    drives its secondary fan-out through — ``svc.ollama.embed`` for the local model server
     families (qwen3 / arctic / legacy) and ``svc.openai.embed`` for the OpenAI
     slot — so a stored dual-write vector and an on-the-fly other-slot embed come
     from the identical backend path (no third embed implementation).
@@ -2624,7 +2624,7 @@ def _rl_refetch_node_vector(
          fails (no text / embed service down) does the caller drop the node.
          GATED by ``allow_regen`` (v0.2.73): the caller sets it False when the
          active slot is absent across the whole group, so this synchronous
-         Ollama embed is skipped rather than fired per-node (retrieval-lock
+         local model server embed is skipped rather than fired per-node (retrieval-lock
          guard — see ``_rl_enrich_nodes_with_linked_embs``' slot-presence probe).
 
     Pulls ONLY ``target_vector_name`` via ``_extract_obj_vector`` so a recovered
@@ -3606,7 +3606,7 @@ async def _resolve_dual_rl_log_inputs(
     ``embed_budget_s`` (v0.2.100, the hook/CLI path): cap the secondary query
     embed at this many seconds. The embed then runs on a DAEMON thread rather
     than the loop's default executor, because ``asyncio.run`` joins the default
-    executor on shutdown — a hung Ollama call would hold a short-lived hook
+    executor on shutdown — a hung embedding call would hold a short-lived hook
     process open past its budget even after ``wait_for`` gave up on it. ``None``
     (the MCP tools) keeps the unbounded ``asyncio.to_thread`` path.
 

@@ -3,7 +3,7 @@ title: Orchestrator MCP Servers
 type: concept
 tags: [mid-level-architecture, vibecoded-orchestrator, mcp, tools]
 created: 2026-04-27T18:30:00Z
-updated: 2026-10-13T00:00:00Z
+updated: 2026-12-16T12:00:00Z
 status: active
 ---
 
@@ -28,7 +28,7 @@ v0.2.101 retired the default REGISTRATION of the diagram wrapper MCPs (`mermaid`
 
 | Capability | Rationale |
 |---|---|
-| Ollama (chat, read_document, read_image) | Covered by Claude's native reasoning, the `Read` tool, and built-in vision. Ollama keeps running as infrastructure for Weaviate text embeddings and the code-embedding CPU fallback. |
+| Ollama (chat, read_document, read_image) | Covered by Claude's native reasoning, the `Read` tool, and built-in vision. The local model server (llama.cpp since v0.2.111; Ollama before) keeps running as infrastructure for Weaviate text embeddings and the code-embedding CPU fallback. |
 | Web search / page fetch | Covered by Claude's built-in WebSearch / WebFetch. |
 
 ## weaviate-kg
@@ -40,7 +40,7 @@ v0.2.101 retired the default REGISTRATION of the diagram wrapper MCPs (`mermaid`
 **Environment**:
 ```
 WEAVIATE_URL=http://localhost:8081
-OLLAMA_URL=http://localhost:11435
+LOCAL_MODELS_URL=http://localhost:11435   # OLLAMA_URL before v0.2.111
 EMBEDDING_MODEL=qwen3-embedding:0.6b
 KG_COLLECTION=<ProjectBasename>_KnowledgeGraph
 SHARED_KG_COLLECTION=VibeCodedOrchestrator_KnowledgeGraph
@@ -114,11 +114,11 @@ query_code_structure(
 ```
 Structural queries without reading source files. `path` type uses BFS (max depth 6) to find the shortest call path between two functions, format `"src.func->dst.func"`.
 
-## ollama (infrastructure, not an MCP)
+## Local model server (infrastructure, not an MCP)
 
-**Purpose**: Weaviate text embeddings (`qwen3-embedding:0.6b`) and the code-embedding service CPU fallback. KG-summary generation (`generate-kg-summary.py`) can also target Ollama directly when the Claude CLI is unavailable.
+**Purpose**: Weaviate text embeddings (`qwen3-embedding:0.6b`) and the code-embedding service CPU fallback. KG-summary generation (`generate-kg-summary.py`) can also target the local model server directly when the Claude CLI is unavailable.
 
-Ollama is not exposed as an MCP server. Claude's native reasoning, the `Read` tool, and built-in vision cover the chat / read-document / read-image use cases. Ollama runs at `http://localhost:11435` — its container is started by `ensure-containers.sh`.
+The local model server (llama.cpp's `llama-server` since v0.2.111; Ollama before) is not exposed as an MCP server. Claude's native reasoning, the `Read` tool, and built-in vision cover the chat / read-document / read-image use cases. It runs at `http://localhost:11435` — its container is started by `ensure-containers.sh`.
 
 ## code-embedding-service
 

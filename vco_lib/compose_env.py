@@ -52,7 +52,7 @@ def code_embed_service_model(embed_config: dict) -> Optional[str]:
     """The model the code_embed container must load for this install: the
     pairing from the ONE serving map (``vco_lib.code_embed_serving``) for the
     backend install chose — ``gpu`` → CodeSage; ``ollama`` → the tier table's
-    Ollama code model (never CodeSage, which Ollama does not serve); nothing
+    local model server code model (never CodeSage, which it does not serve); nothing
     otherwise (``openai`` runs no container)."""
     from vco_lib.code_embed_serving import (
         CODE_EMBED_GPU_MODEL,
@@ -703,7 +703,7 @@ def service_key_values(
                 notes.append(
                     f"{CODE_EMBED_LOCAL_MODELS_URL_KEY} not written: the container runtime is "
                     "unknown, so the host alias code_embed must use for this machine's "
-                    "Ollama cannot be chosen"
+                    "local model server cannot be chosen"
                 )
             else:
                 values[CODE_EMBED_LOCAL_MODELS_URL_KEY] = f"{ollama.scheme}://{alias}:{int(ollama.port)}"
@@ -797,7 +797,7 @@ def write_service_keys(
       Dropping it would make the next compose run recreate the service onto
       its default volume — v0.2.100 W2R-01: a batch that projected service
       B from a map still holding A's NULL row erased A's just-recorded knob;
-    * every key of a service with NO row (its port keys; for Ollama, the
+    * every key of a service with NO row (its port keys; for the local model server, the
       ``CODE_EMBED_LOCAL_MODELS_URL`` pair).
 
     A carried key that a line OUTSIDE the block also assigns is not carried
@@ -809,7 +809,7 @@ def write_service_keys(
     Every other byte of the file is kept.
 
     *runtime* (``podman``/``docker``) is needed only for a native or adopted
-    Ollama on this machine; ``None`` resolves it (``vco_lib.containers.resolve``) only
+    local model server on this machine; ``None`` resolves it (``vco_lib.containers.resolve``) only
     in that case. Raises ``ValueError`` for an unwritable value — including
     a data bind that overlaps the local model files directory
     (:func:`_refuse_data_binds_over_models`) — and ``OSError`` on a failed

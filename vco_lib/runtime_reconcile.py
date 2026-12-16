@@ -1367,7 +1367,7 @@ def containers_skipped_note(args: Any) -> str:
         return ("  NOTE: container setup was deferred: " + deferred + ".\n"
                 "  UPDATE_DEFERRED.md names what to start; the entry clears by itself once the\n"
                 "  runtime answers, and the next session start brings the stack up.")
-    return ("  NOTE: You skipped container setup. Start Weaviate and Ollama\n"
+    return ("  NOTE: You skipped container setup. Start Weaviate and the local model server\n"
             "  manually before using the orchestrator.")
 
 

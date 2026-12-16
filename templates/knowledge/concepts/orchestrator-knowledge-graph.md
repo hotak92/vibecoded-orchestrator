@@ -3,7 +3,7 @@ title: Orchestrator Knowledge Graph
 type: concept
 tags: [mid-level-architecture, vibecoded-orchestrator, knowledge-graph, weaviate, semantic-search]
 created: 2026-04-27T18:30:00Z
-updated: 2026-10-13T00:00:00Z
+updated: 2026-12-16T12:00:00Z
 status: active
 ---
 
@@ -86,7 +86,7 @@ sync_knowledge_graph.py
         +-- Parse YAML frontmatter (title, type, tags, links, dates, status)
         +-- Extract typed WikiLinks → stored as structured graph edges
         +-- Token-based chunking (1500 target / 2000 max tokens, sentence boundaries)
-        +-- Embed via Ollama (qwen3-embedding:0.6b by default, 1024 dimensions)
+        +-- Embed via the local model server (llama.cpp; Ollama before v0.2.111) (qwen3-embedding:0.6b by default, 1024 dimensions)
         +-- Upsert to Weaviate KG collection (skip if content identical)
 ```
 

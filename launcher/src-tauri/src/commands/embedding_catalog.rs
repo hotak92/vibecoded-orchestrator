@@ -18,7 +18,7 @@
 //! ─── Caching ─────────────────────────────────────────────────────────
 //!
 //! Python sub-process shell-out is ~200-400ms on a warm machine; cold
-//! Ollama probes can take longer. Without caching, rapid catalog re-
+//! local model server probes can take longer. Without caching, rapid catalog re-
 //! renders (Svelte $effect running on prop change) would queue subprocess
 //! spawns and pin a core.
 //!
@@ -26,7 +26,7 @@
 //! keyed by project_id (so a per-project catalog reading different env
 //! state caches separately from the no-project case). TTL is 30s — long
 //! enough to absorb a route's worth of re-renders, short enough that a
-//! user starting Ollama mid-session sees the new models on their next
+//! user starting the local model server mid-session sees the new models on their next
 //! dropdown open.
 //!
 //! ─── Catalog shape ───────────────────────────────────────────────────
@@ -70,7 +70,7 @@ use vct_launcher_core::process::CommandExt as _;
 // ─── Constants ───────────────────────────────────────────────────────────
 
 /// Subprocess timeout for the Python `discover` call. 5s headroom on the
-/// observed ~200-400ms warm path, accommodates a cold-Ollama first-probe.
+/// observed ~200-400ms warm path, accommodates a cold-server first-probe.
 const DISCOVER_TIMEOUT_SECS: u64 = 5;
 /// The code-embed status asks Weaviate for object counts (five aggregates per
 /// project whose target model is still filling) — long by design, it runs off

@@ -220,8 +220,8 @@ def get_text_embedding(text: str) -> list[float] | None:
     """Get embedding from the active text backend.
 
     v0.2.18: routes through EmbeddingService.embed_text() — picks
-    Ollama / OpenAI / etc. based on env. Falls back to direct Ollama
-    call (pre-v0.2.18 hardcode) when service unavailable.
+    the local model server / OpenAI / etc. based on env. Falls back to a direct
+    local model server call (pre-v0.2.18 hardcode) when service unavailable.
     """
     if HAS_EMBEDDING_SERVICE:
         try:
@@ -230,7 +230,7 @@ def get_text_embedding(text: str) -> list[float] | None:
         except NoEmbeddingBackendError as e:
             logger.warning("EmbeddingService unavailable for text embed: %s", e)
         except Exception as e:
-            logger.warning("EmbeddingService text embed failed (%s); falling back to inline Ollama", e)
+            logger.warning("EmbeddingService text embed failed (%s); falling back to the inline local model server call", e)
     # Fallback: a direct call to the local model server through the adapter.
     fallback_model = os.getenv("EMBEDDING_MODEL", "qwen3-embedding:0.6b")
     try:

@@ -10,14 +10,14 @@ tags:
 - AI
 - python
 created: 2026-01-28 19:00:00+00:00
-updated: 2026-06-25T00:00:00Z
+updated: 2026-12-16T12:00:00Z
 status: superseded
 superseded_by: "Weaviate"
 ---
 
 # Weaviate Usage Patterns
 
-**Purpose**: Practical patterns for using Weaviate with Ollama embeddings
+**Purpose**: Practical patterns for using Weaviate with local model server embeddings
 
 ## Links
 
@@ -36,7 +36,7 @@ superseded_by: "Weaviate"
 
 **Why this matters**:
 - Both storage AND queries must respect the active model's budget
-- Ollama silently truncates input beyond the embedder's effective context
+- Ollama silently truncated input beyond the embedder's effective context (the local model server refuses an over-window input instead, since v0.2.111)
 - Chunk content that exceeds the budget; truncate over-budget queries
 - Resolve the budget with `Chunker.for_model(active_model)` rather than hardcoding
 

@@ -839,7 +839,7 @@ def _chars_per_token_text() -> int:
 
 
 def token_estimate(text: str) -> int:
-    """Char→token estimate. Cheap: arithmetic, no tokenizer, no Ollama call.
+    """Char→token estimate. Cheap: arithmetic, no tokenizer, no embedding call.
 
     Same unit as the chunker's ``TokenCounter`` (D16, v0.2.92: both are
     ``len(text) // CHARS_PER_TOKEN_TEXT``), so a drain-side estimate and an
