@@ -413,6 +413,7 @@ def test_every_unit_render_goes_through_render_template(tmp_path, monkeypatch):
         boot_service.container_stack_spec(install, install / "infrastructure",
                                           os_key="Windows"),
         windows_task_xml_path=tmp_path / "task.xml")
+    monkeypatch.setattr(boot_service, "windows_user_id", lambda: "S-1-5-21-111-222-333-1001")
     boot_service.register_windows(spec, boot_service.read_template(REPO_ROOT,
                                                                    spec.template_windows))
     assert calls == [boot_service.unit_label(spec, o) for o in ("Linux", "Darwin", "Windows")]

@@ -93,9 +93,11 @@ if (-not (Test-Path $Dir)) {
     # umask 077 equivalent: the log holds the join URL (a capability), so
     # restrict the state dir to the current user. Best-effort — a locked-
     # down failure is reported by icacls itself and is not fatal; `logs`
-    # redacts the URL regardless.
+    # redacts the URL regardless. The process token's SID is invariant in
+    # SSH/service sessions where USERDOMAIN=WORKGROUP is not a valid principal.
     try {
-        & icacls $Dir /inheritance:r /grant:r "$env:USERNAME:(OI)(CI)F" | Out-Null
+        $CurrentUserSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        & icacls $Dir /inheritance:r /grant:r "*${CurrentUserSid}:(OI)(CI)F" | Out-Null
     } catch { }
 }
 

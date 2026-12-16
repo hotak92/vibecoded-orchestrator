@@ -20,6 +20,8 @@
 //   * constant-time comparison,
 //   * Bearer-scheme parsing from a raw header VALUE string.
 
+#[cfg(any(windows, test))]
+use std::ffi::OsString;
 use std::path::Path;
 
 use rand::TryRngCore;
@@ -98,6 +100,20 @@ pub fn write_token_file(path: &Path, token: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Build the fixed icacls argv with the token user's SID, not USERDOMAIN/USERNAME.
+#[cfg(any(windows, test))]
+fn windows_owner_acl_args(path: &Path, sid: &str) -> Result<Vec<OsString>, String> {
+    if !crate::services::windows_identity::is_valid_sid(sid) {
+        return Err("current Windows user SID is unavailable or invalid".to_string());
+    }
+    Ok(vec![
+        path.as_os_str().to_owned(),
+        OsString::from("/inheritance:r"),
+        OsString::from("/grant:r"),
+        OsString::from(format!("*{}:F", sid)),
+    ])
+}
+
 /// Best-effort tighten a file's DACL to owner-only on Windows.
 ///
 /// This is the SHARED Windows-ACL-hardening helper called by every
@@ -113,55 +129,64 @@ pub fn write_token_file(path: &Path, token: &str) -> Result<(), String> {
 /// a once-per-startup hardening step. `icacls` ships in-box on every
 /// supported Windows and expresses "strip inheritance, grant only the
 /// current user Full" in one command — dependency-light and robust.
-/// `%USERNAME%` is resolved via the `USERNAME` env var (present in every
-/// interactive/service session); if it's somehow absent we skip rather
-/// than guess an identity.
+/// The current process token's SID is resolved by the shared
+/// `windows_identity` helper. If it is unavailable we skip rather than guess
+/// an identity from `USERDOMAIN` / `USERNAME` (WORKGROUP is not a principal
+/// in SSH and service sessions).
 ///
-/// Contract: NEVER fails the caller. Any error (icacls missing, spawn
-/// failure, non-zero exit, missing `USERNAME`) is logged at warn/debug
-/// and swallowed — the file is already written and, per the default-ACL
-/// posture above, still same-user-readable in practice. On non-Windows
-/// this is a no-op (the Unix path already restricts via `mode(0o600)`).
-///
-/// Security note: we pass the username and path as separate argv entries
-/// (never shell-interpolated), so a hostile `USERNAME` cannot inject
-/// extra icacls arguments — `Command::arg` does no shell parsing.
+/// Contract: NEVER fails the caller. Any error (SID lookup, icacls missing,
+/// spawn failure or non-zero exit) is logged at warn/debug and swallowed — the
+/// file is already written and, per the default-ACL posture above, still
+/// same-user-readable in practice. On non-Windows this is a no-op (the Unix
+/// path already restricts via `mode(0o600)`).
 #[allow(unused_variables)]
 pub fn restrict_file_to_owner_windows(path: &Path) {
     #[cfg(windows)]
     {
         use crate::process::CommandExt as _;
 
-        let username = match std::env::var("USERNAME") {
-            Ok(u) if !u.trim().is_empty() => u,
-            _ => {
+        let sid = match crate::services::windows_identity::current_user_sid() {
+            Ok(sid) => sid,
+            Err(_) => {
                 // No stable identity to grant to — leave the default ACL
                 // in place rather than guess. Soft-fail.
                 tracing::warn!(
                     path = %path.display(),
-                    "[boot_token] restrict_file_to_owner_windows: USERNAME unset; \
+                    "[boot_token] restrict_file_to_owner_windows: current user SID unavailable; \
                      leaving default ACL"
                 );
                 return;
             }
         };
+        let args = match windows_owner_acl_args(path, &sid) {
+            Ok(args) => args,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    path = %path.display(),
+                    "[boot_token] restrict_file_to_owner_windows: invalid SID; leaving default ACL"
+                );
+                return;
+            }
+        };
 
-        // icacls <path> /inheritance:r /grant:r "<user>:F"
-        //   /inheritance:r  -> remove inherited ACEs (break inheritance)
-        //   /grant:r "<u>:F" -> replace grants: only <u> gets Full
-        // Result: owner-only DACL, no inherited-from-parent access.
-        let grant = format!("{}:F", username);
-        // `.silent()` consumes `self` (by value), so it must come FIRST on the
-        // freshly-constructed owned Command — chaining it after `.arg()` (which
-        // returns `&mut Command`) is E0507 "cannot move out of a mutable
-        // reference". This matches the established call pattern elsewhere
-        // (e.g. module_supervisor.rs: `Command::new(x).silent().arg(...)`).
-        let output = std::process::Command::new("icacls")
+        // /inheritance:r removes inherited ACEs; /grant:r replaces grants so
+        // only *<current-token-user-SID> receives Full. Separate argv entries
+        // (never shell interpolation) prevent argument injection.
+        let icacls = match crate::services::windows_identity::system32_executable("icacls") {
+            Ok(path) => path,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    path = %path.display(),
+                    "[boot_token] restrict_file_to_owner_windows: System32 icacls unavailable"
+                );
+                return;
+            }
+        };
+        let output = std::process::Command::new(icacls)
             .silent()
-            .arg(path)
-            .arg("/inheritance:r")
-            .arg("/grant:r")
-            .arg(&grant)
+            .args(&args)
             .output();
 
         match output {
@@ -370,6 +395,41 @@ mod tests {
         assert!(!constant_time_eq(b"abc", b"ab"));
         assert!(!constant_time_eq(b"", b"x"));
         assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn windows_acl_argv_grants_the_process_token_sid() {
+        let sid = "S-1-5-21-111-222-333-1001";
+        let args = windows_owner_acl_args(Path::new(r"C:\state\hub.token"), sid).unwrap();
+        let args: Vec<String> = args.into_iter().map(|s| s.into_string().unwrap()).collect();
+        assert_eq!(
+            args,
+            vec![
+                r"C:\state\hub.token",
+                "/inheritance:r",
+                "/grant:r",
+                "*S-1-5-21-111-222-333-1001:F",
+            ]
+        );
+        assert!(windows_owner_acl_args(Path::new("hub.token"), "").is_err());
+        assert!(windows_owner_acl_args(Path::new("hub.token"), r"WORKGROUP\marti").is_err());
+    }
+
+    #[test]
+    fn the_shared_whoami_parser_returns_only_a_valid_sid() {
+        assert_eq!(
+            crate::services::windows_identity::parse_whoami_user_sid(
+                "User Name: WORKGROUP\\marti\nSID: S-1-5-21-111-222-333-1001\n"
+            )
+            .as_deref(),
+            Some("S-1-5-21-111-222-333-1001")
+        );
+        assert_eq!(
+            crate::services::windows_identity::parse_whoami_user_sid(
+                "User Name: WORKGROUP\\marti\n"
+            ),
+            None
+        );
     }
 
     #[test]

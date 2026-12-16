@@ -46,12 +46,15 @@ probe fails is neither yes nor no. ``/health`` and the GUI status card show
 
 from __future__ import annotations
 
+import csv
+import ntpath
 import os
+import re
 import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import Literal
+from typing import Any, Callable, Literal
 
 #: Tri-state result of :func:`owner_only_state`.
 OwnerOnlyState = Literal["owner_only", "broader", "unknown"]
@@ -68,21 +71,199 @@ class PermissionHardeningError(RuntimeError):
     """Owner-only permissions could not be applied. Never swallowed."""
 
 
-def _windows_grant_identity() -> str:
-    """``DOMAIN\\USER`` when both are known, else ``USER``.
+_SID_SHAPE = re.compile(r"S-[0-9]+-[0-9]+(?:-[0-9]+)*\Z", re.IGNORECASE)
 
-    Raises :class:`PermissionHardeningError` when no identity is resolvable —
-    guessing one would either fail or, worse, grant the wrong principal.
-    """
-    user = (os.environ.get("USERNAME") or "").strip()
-    if not user:
+
+def _valid_sid(value: str) -> bool:
+    return _SID_SHAPE.fullmatch(value.strip()) is not None
+
+
+def _windows_system32_executable(name: str) -> str:
+    """An in-box tool by absolute path, never the Win32 cwd/PATH search."""
+    root = (os.environ.get("SystemRoot") or "").strip()
+    if not root or not ntpath.isabs(root):
         raise PermissionHardeningError(
-            "cannot restrict file to owner: %USERNAME% is unset, so there is "
-            "no identity to grant to. Run the gateway as a normal interactive "
-            "user, or set USERNAME in the service environment.",
+            "cannot resolve Windows System32 tools: %SystemRoot% is unset or not absolute",
         )
-    domain = (os.environ.get("USERDOMAIN") or "").strip()
-    return f"{domain}\\{user}" if domain else user
+    return ntpath.join(root, "System32", f"{name}.exe")
+
+
+def _last_windows_error() -> int:
+    import ctypes
+
+    return int(ctypes.get_last_error())  # type: ignore[attr-defined]
+
+
+def _set_last_windows_error(value: int) -> None:
+    import ctypes
+
+    ctypes.set_last_error(value)  # type: ignore[attr-defined]
+
+
+def _windows_sid_apis() -> tuple[Any, Any]:
+    """The two in-box Win32 DLLs used for SID operations (no dependency)."""
+    import ctypes
+
+    advapi32 = ctypes.WinDLL("Advapi32.dll", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32 = ctypes.WinDLL("Kernel32.dll", use_last_error=True)  # type: ignore[attr-defined]
+    return advapi32, kernel32
+
+
+def _sid_string_from_pointer(sid: Any, advapi32: Any, kernel32: Any) -> str:
+    """Convert a Win32 SID pointer to its invariant ``S-1-…`` spelling."""
+    import ctypes
+
+    convert = advapi32.ConvertSidToStringSidW
+    convert.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    convert.restype = ctypes.c_int
+    local_free = kernel32.LocalFree
+    local_free.argtypes = [ctypes.c_void_p]
+    local_free.restype = ctypes.c_void_p
+
+    text_ptr = ctypes.c_void_p()
+    if not convert(sid, ctypes.byref(text_ptr)):
+        raise OSError(_last_windows_error(), "ConvertSidToStringSidW failed")
+    try:
+        if not text_ptr.value:
+            raise OSError("ConvertSidToStringSidW returned an empty SID")
+        value = ctypes.wstring_at(text_ptr.value)
+    finally:
+        local_free(text_ptr)
+    if not _valid_sid(value):
+        raise OSError(f"Windows returned an invalid user SID: {value!r}")
+    return value
+
+
+def _current_user_sid_ctypes() -> str:
+    """Current PROCESS TOKEN's user SID via OpenProcessToken/TokenUser."""
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32, kernel32 = _windows_sid_apis()
+    get_current_process = kernel32.GetCurrentProcess
+    get_current_process.argtypes = []
+    get_current_process.restype = wintypes.HANDLE
+    open_token = advapi32.OpenProcessToken
+    open_token.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
+    ]
+    open_token.restype = wintypes.BOOL
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    close_handle.restype = wintypes.BOOL
+    get_info = advapi32.GetTokenInformation
+    get_info.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    get_info.restype = wintypes.BOOL
+
+    token = wintypes.HANDLE()
+    if not open_token(get_current_process(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+        raise OSError(_last_windows_error(), "OpenProcessToken failed")
+    try:
+        size = wintypes.DWORD()
+        _set_last_windows_error(0)
+        get_info(token, 1, None, 0, ctypes.byref(size))  # TokenUser
+        error = _last_windows_error()
+        if error != 122 or not size.value:  # ERROR_INSUFFICIENT_BUFFER
+            raise OSError(error, "GetTokenInformation(TokenUser) sizing failed")
+        buffer = (ctypes.c_byte * size.value)()
+        if not get_info(token, 1, buffer, size, ctypes.byref(size)):
+            raise OSError(_last_windows_error(), "GetTokenInformation(TokenUser) failed")
+        sid_ptr = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]
+        if not sid_ptr:
+            raise OSError("GetTokenInformation(TokenUser) returned a null PSID")
+        return _sid_string_from_pointer(sid_ptr, advapi32, kernel32)
+    finally:
+        close_handle(token)
+
+
+def _current_user_sid_whoami() -> str:
+    """Last-resort token SID lookup when the ctypes Win32 path is unusable."""
+    whoami = _windows_system32_executable("whoami")
+    try:
+        completed = subprocess.run(  # noqa: S603 — fixed argv, no shell
+            [whoami, "/user", "/fo", "csv", "/nh"],
+            capture_output=True,
+            text=True,
+            timeout=_ICACLS_TIMEOUT_S,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise PermissionHardeningError(
+            "cannot resolve the current process token's user SID: whoami failed",
+        ) from exc
+    if completed.returncode == 0:
+        for row in csv.reader(completed.stdout.splitlines()):
+            if len(row) >= 2 and _valid_sid(row[1]):
+                return row[1].strip()
+    raise PermissionHardeningError(
+        "cannot resolve the current process token's user SID: "
+        "whoami returned no SID",
+    )
+
+
+def _current_user_sid() -> str:
+    """Resolve the token user SID, preferring Win32 and never the environment."""
+    try:
+        sid = _current_user_sid_ctypes()
+        if _valid_sid(sid):
+            return sid
+        raise OSError("the Win32 token lookup returned an invalid SID")
+    except Exception as ctypes_error:  # noqa: BLE001 — the whole Win32 boundary may fail
+        try:
+            return _current_user_sid_whoami()
+        except PermissionHardeningError as whoami_error:
+            raise PermissionHardeningError(
+                "cannot restrict file to owner: the current process token's "
+                f"user SID is unavailable (Win32: {ctypes_error}; {whoami_error})",
+            ) from whoami_error
+
+
+def current_user_sid() -> str:
+    """Public token-SID resolver shared with Task Scheduler registration."""
+    return _current_user_sid()
+
+
+def _windows_grant_identity() -> str:
+    """icacls' SID syntax for the current process token's user (``*S-1-…``)."""
+    return f"*{_current_user_sid()}"
+
+
+def _windows_principal_sid(principal: str) -> str:
+    """Resolve an icacls-displayed principal to a SID with LookupAccountNameW."""
+    import ctypes
+    from ctypes import wintypes
+
+    candidate = principal[1:] if principal.startswith("*") else principal
+    if _valid_sid(candidate):
+        return candidate
+
+    advapi32, kernel32 = _windows_sid_apis()
+    lookup = advapi32.LookupAccountNameW
+    lookup.argtypes = [
+        wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p,
+        ctypes.POINTER(wintypes.DWORD), wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
+    ]
+    lookup.restype = wintypes.BOOL
+    sid_size = wintypes.DWORD()
+    domain_size = wintypes.DWORD()
+    sid_use = wintypes.DWORD()
+    _set_last_windows_error(0)
+    lookup(None, principal, None, ctypes.byref(sid_size), None, ctypes.byref(domain_size), ctypes.byref(sid_use))
+    error = _last_windows_error()
+    if error != 122 or not sid_size.value:  # ERROR_INSUFFICIENT_BUFFER
+        raise OSError(error, f"LookupAccountNameW sizing failed for {principal!r}")
+    sid_buffer = (ctypes.c_byte * sid_size.value)()
+    domain_buffer = (wintypes.WCHAR * max(1, domain_size.value))()
+    if not lookup(
+        None, principal, sid_buffer, ctypes.byref(sid_size), domain_buffer,
+        ctypes.byref(domain_size), ctypes.byref(sid_use),
+    ):
+        raise OSError(_last_windows_error(), f"LookupAccountNameW failed for {principal!r}")
+    return _sid_string_from_pointer(sid_buffer, advapi32, kernel32)
 
 
 def restrict_to_owner(path: Path) -> None:
@@ -119,9 +300,10 @@ def _restrict_windows(path: Path) -> None:
     (no shell), so a path with spaces or metacharacters cannot inject.
     """
     grant = f"{_windows_grant_identity()}:(R,W)"
+    icacls = _windows_system32_executable("icacls")
     try:
         completed = subprocess.run(  # noqa: S603 — fixed argv, no shell
-            ["icacls", str(path), "/inheritance:r", "/grant:r", grant],
+            [icacls, str(path), "/inheritance:r", "/grant:r", grant],
             capture_output=True,
             text=True,
             timeout=_ICACLS_TIMEOUT_S,
@@ -168,12 +350,13 @@ def owner_only_state(path: Path) -> OwnerOnlyState:
             return "unknown"
         return "broader" if mode & 0o077 else "owner_only"
     try:
-        identity = _windows_grant_identity().lower()
+        owner_sid = _current_user_sid().lower()
+        icacls = _windows_system32_executable("icacls")
     except PermissionHardeningError:
         return "unknown"
     try:
         completed = subprocess.run(  # noqa: S603 — fixed argv, no shell
-            ["icacls", str(path)],
+            [icacls, str(path)],
             capture_output=True,
             text=True,
             timeout=_ICACLS_TIMEOUT_S,
@@ -183,24 +366,31 @@ def owner_only_state(path: Path) -> OwnerOnlyState:
         return "unknown"
     if completed.returncode != 0:
         return "unknown"
-    return _classify_icacls_output(completed.stdout, identity, str(path))
+    return _classify_icacls_output(completed.stdout, owner_sid, str(path))
 
 
-#: ACE principals every user-profile file carries and which are not evidence
-#: that another *user* can read the file.
-_WINDOWS_BENIGN_PRINCIPALS = (
-    "nt authority\\system",
-    "builtin\\administrators",
-    "owner rights",
-)
+#: Well-known SIDs every user-profile file may carry. Matching by SID keeps
+#: localized names (for example BUILTIN\Administratori) locale-invariant.
+_WINDOWS_BENIGN_SIDS = frozenset({
+    "s-1-5-18",  # LocalSystem
+    "s-1-5-32-544",  # Built-in Administrators
+    "s-1-3-4",  # Owner Rights
+})
 
 
 def _classify_icacls_output(
     output: str,
-    identity: str,
+    owner_sid: str,
     path_str: str,
+    sid_resolver: Callable[[str], str | None] | None = None,
 ) -> OwnerOnlyState:
-    """Pure classifier for ``icacls <path>`` output. Unit-testable on any OS."""
+    """Classify icacls output by resolving every displayed name to its SID.
+
+    An unresolvable ACE makes the verdict ``unknown``: treating it as the owner
+    would be a false assurance, while calling it broader would invent a fact.
+    """
+    resolve = sid_resolver or _windows_principal_sid
+    expected_sid = owner_sid.removeprefix("*").lower()
     saw_any = False
     for raw_line in output.splitlines():
         line = raw_line.strip()
@@ -216,9 +406,15 @@ def _classify_icacls_output(
         if not principal:
             continue
         saw_any = True
-        if principal == identity:
+        try:
+            ace_sid = resolve(principal)
+        except (OSError, PermissionHardeningError):
+            return "unknown"
+        if not ace_sid or not _valid_sid(ace_sid):
+            return "unknown"
+        if ace_sid.lower() in _WINDOWS_BENIGN_SIDS:
             continue
-        if principal in _WINDOWS_BENIGN_PRINCIPALS:
+        if ace_sid.lower() == expected_sid:
             continue
         return "broader"
     return "owner_only" if saw_any else "unknown"
@@ -227,6 +423,7 @@ def _classify_icacls_output(
 __all__ = [
     "OwnerOnlyState",
     "PermissionHardeningError",
+    "current_user_sid",
     "owner_only_state",
     "restrict_to_owner",
 ]

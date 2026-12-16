@@ -22,7 +22,10 @@ it back" suggestion, or compat wording for gateway panels).
 """
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -329,6 +332,51 @@ _STRIP_KEYS = (
     "CLAUDE_CODE_SUBAGENT_MODEL",
     "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
 )
+
+
+def test_rc_native_windows_acl_grants_the_process_token_sid(tmp_path: Path):
+    """Execute the directory-creation path with only the Win32 SID API stubbed.
+
+    A WORKGROUP-style USERNAME must never become the icacls principal. The
+    fake icacls records the real argv the shipped ScriptBlock constructs.
+    """
+    sid = "S-1-5-21-111-222-333-1001"
+    args_path = tmp_path / "icacls.json"
+    harness = r"""
+$source = [IO.File]::ReadAllText($env:VCO_TEST_SCRIPT)
+$needle = '[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value'
+if ($source.Contains($needle)) {
+    $source = $source.Replace($needle, "'$env:VCO_TEST_SID'")
+}
+function icacls {
+    ConvertTo-Json -InputObject @($args) | Set-Content -LiteralPath $env:VCO_TEST_ARGS
+}
+$script = [ScriptBlock]::Create($source)
+& $script 'help' | Out-Null
+"""
+    env = os.environ.copy()
+    env.update({
+        "HOME": str(tmp_path),
+        "USERNAME": "marti",
+        "USERDOMAIN": "WORKGROUP",
+        "VCO_TEST_SCRIPT": str(SCRIPT_PS1),
+        "VCO_TEST_ARGS": str(args_path),
+        "VCO_TEST_SID": sid,
+    })
+    subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", harness],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    argv = json.loads(args_path.read_text(encoding="utf-8"))
+    assert argv == [
+        str(tmp_path / ".cache" / "rc-native"),
+        "/inheritance:r",
+        "/grant:r",
+        f"*{sid}:(OI)(CI)F",
+    ]
 
 
 @pytest.mark.parametrize("command", _RC_COMMANDS)
