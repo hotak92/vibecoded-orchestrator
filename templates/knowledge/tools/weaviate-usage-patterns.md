@@ -340,7 +340,7 @@ collection.data.insert_many(chunk_data)
 
 Before deploying Weaviate integration:
 
-- [ ] Verify the active embedding model is served: `curl -s http://localhost:11435/v1/models` (the local model server; send its API key with `Authorization: Bearer` — see `docs/TROUBLESHOOTING.md`)
+- [ ] Verify the active embedding model is served: `curl -s -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$(python -m vco_lib.local_model_server.api_key path)")") http://127.0.0.1:11435/v1/models` (the local model server; since v0.2.111 it answers `401` without its API key, and this pattern reads the key from its file, never from the command line — PowerShell form in `docs/TROUBLESHOOTING.md`)
 - [ ] Test with content under the model's chunk budget (stores as one object)
 - [ ] Test with content over the budget (should chunk)
 - [ ] Verify query truncation for long queries

@@ -494,7 +494,7 @@ EMBEDDING_CONFIGS = {
         "code_model": "unclemusclez/jina-embeddings-v2-base-code:latest",
         "code_dims": 768,
         "active_embedding": "qwen3",
-        "description": "CPU-only (qwen3 text + Jina V2 code, both via Ollama)",
+        "description": "CPU-only (qwen3 text + Jina V2 code, both via the local model server)",
     },
     "openai": {
         "text_model": "text-embedding-3-small",
@@ -508,7 +508,7 @@ EMBEDDING_CONFIGS = {
     # Lightest mode for low-RAM / low-VRAM machines.
     # Text uses Snowflake Arctic Embed v2 (smaller than qwen3, still 1024d, Apache 2.0).
     # Code uses Jina V2 base-code (768d, specialized for code).
-    # Both run via Ollama (no GPU code-embed service).
+    # Both run on the local model server (no GPU code-embed service).
     # Picks: --low-resource (explicit, keeps the inference cap below) or the
     # auto tier when KG picks arctic (cap dropped — the hardware ladder picks).
     "low_resource": {
@@ -523,7 +523,7 @@ EMBEDDING_CONFIGS = {
         # arctic → ollama_embed slot in the named-vector schema.
         # Maps to ACTIVE_EMBEDDING=arctic in weaviate_mcp/server.py.
         "active_embedding": "arctic",
-        "description": "Low-resource (Arctic text + Jina V2 code, both via Ollama)",
+        "description": "Low-resource (Arctic text + Jina V2 code, both via the local model server)",
     },
 }
 
@@ -5442,7 +5442,7 @@ def main() -> int:
     parser.add_argument("--no-gpu-check", action="store_true",
                         help="Skip GPU driver probing entirely (for environments where nvidia-smi/rocm-smi hangs)")
     parser.add_argument("--low-resource", action="store_true",
-                        help="Lightest mode: Jina V2 (768d) via Ollama. For low-RAM/low-VRAM machines.")
+                        help="Lightest mode: Jina V2 (768d) via the local model server. For low-RAM/low-VRAM machines.")
     # v0.2.9 (Bug K): VRAM threshold for auto GPU vs CPU mode pick.
     # Default 8.0 GB — see `_DEFAULT_GPU_VRAM_THRESHOLD_GB` rationale.
     parser.add_argument("--gpu-vram-threshold-gb", type=float,

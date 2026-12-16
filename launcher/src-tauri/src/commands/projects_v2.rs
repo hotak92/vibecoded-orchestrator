@@ -2656,7 +2656,7 @@ pub(crate) async fn run_migrate_dry_run(
                     "Weaviate schema drift detected — `schema_migration_required` \
                      deferral entry written to {}/.claude/context/UPDATE_DEFERRED.md. \
                      A data-rebuilding migration (`rebuild`) requires consent and \
-                     was NOT auto-applied (it re-embeds every object via Ollama).{} \
+                     was NOT auto-applied (it re-embeds every object via the local model server).{} \
                      Re-run `python -m vco_lib.project_init \
                      migrate-collections --name {:?} --force-rebuild` to consent.",
                     folder_str, additive_clause, project_name

@@ -207,7 +207,7 @@ def test_the_label_rebuild_keeps_the_profile_prefix_and_serving():
 
     cfg = {"text_model": ARCTIC, "text_dims": 1024, "code_model": JINA,
            "code_dims": 768, "code_backend": "ollama", "active_embedding": "arctic",
-           "description": "Low-resource (Arctic text + Jina V2 code, both via Ollama)"}
+           "description": "Low-resource (Arctic text + Jina V2 code, both via the local model server)"}
     gpu_profile.apply_tier_overrides(
         cfg, code_pick=_CODE_BACKEND_QWEN3, kg_pick=_KG_BACKEND_ARCTIC,
         model_dims={_CODE_BACKEND_QWEN3: 1024, _KG_BACKEND_ARCTIC: 1024},

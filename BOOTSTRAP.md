@@ -124,7 +124,7 @@ If anything fails, the installer prints what it tried and what failed. Re-run wi
 ```bash
 # Verify services
 curl -s http://localhost:8081/v1/.well-known/ready    # Weaviate
-curl -s http://localhost:11435/v1/models               # local models
+curl -s http://localhost:11435/health                  # local models (only /health answers without the API key)
 
 # Set up GitHub access (optional, for the git credential helper / hooks):
 mkdir -p ~/.vct-secrets/{shared,projects}
