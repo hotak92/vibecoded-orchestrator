@@ -461,7 +461,11 @@ async fn probe_one(url: &str) -> bool {
         Ok(c) => c,
         Err(_) => return false,
     };
-    matches!(client.get(url).send().await, Ok(r) if vct_launcher_core::services::probe_http::answered(r.status()))
+    // v0.2.111 NETX: the local model server's listing carries its key.
+    let Ok(request) = vct_launcher_core::services::probe_http::get(&client, url) else {
+        return false;
+    };
+    matches!(request.send().await, Ok(r) if vct_launcher_core::services::probe_http::answered(r.status()))
 }
 
 /// The tray's probe URLs: each service's health URL at its launcher.db

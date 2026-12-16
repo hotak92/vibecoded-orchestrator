@@ -215,6 +215,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **VCO's services no longer answer the LAN, and the local model server needs a key.** Every port the compose stack
+  publishes — Weaviate (`8081`, gRPC `50052`), the local model server (`11435`) and code-embed (`11440`) — now binds
+  `127.0.0.1`; one launcher preference (`app_state` `network.bind_host` = `0.0.0.0`, written into
+  `infrastructure/.env` as `VCT_BIND_HOST`) opts in to every interface. `llama-server` — the container and the native
+  Windows/macOS server — runs with `--api-key-file`: install creates one key per machine in
+  `~/.vct/keys/local-models.key` (owner-only; never rotated silently, removed by uninstall), compose mounts the FILE
+  read-only, and every VCO client (embeddings, chat, the probes and listings, the hub's idle unload, the launcher's
+  service checks, code-embed's CPU backend) sends it; only `/health` stays public. A missing or broken key is an
+  error naming `python install.py --update`, never an unauthenticated retry. The native server binds `0.0.0.0` on
+  Windows/macOS (a container in the engine's VM cannot reach host loopback). Existing installs switch over at their
+  next update, which re-creates the VCO-managed services. See TROUBLESHOOTING.md ("Service ports bind loopback").
+
 - **Subscription usage is back on the launcher's Home page.** The bars and reset countdowns per
   provider had moved to Preferences only with the new Home layout; they show on Home again, above
   the tool cards (Preferences keeps them too). A provider with several keys shows one set of bars

@@ -587,3 +587,21 @@ mod tests {
         assert!(read_locked("VCT_TEST_LOCK_PROBE").is_none());
     }
 }
+
+/// v0.2.111 NETX: the local model server's test API key. Every test in a
+/// process that drives a key-gated fake server installs THIS key (one file
+/// per process, created once) — `local_models_key`'s path is process-global,
+/// so two different test keys would race. Returns the key the fake must
+/// demand.
+pub fn install_local_models_test_key() -> &'static str {
+    const KEY: &str = "netx-test-key-0123456789abcdefghijklmnopqrstuv"; // vco-secret-scan: test-placeholder
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().expect("tempdir for the local model server test key");
+        std::fs::write(dir.path().join("local-models.key"), format!("{KEY}\n"))
+            .expect("write the local model server test key");
+        dir
+    });
+    crate::services::local_models_key::set_key_path(dir.path().join("local-models.key"));
+    KEY
+}

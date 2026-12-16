@@ -23,15 +23,26 @@ unlike a browser, does not exempt ``127.0.0.1`` / ``localhost`` on its own,
 so with a proxy exported a loopback probe was answered by the proxy. A URL
 whose host is loopback (:func:`is_loopback_host`) is opened without one; any
 other host keeps the environment's proxy (it may be the only route to it).
+
+A probe of the local model server's model listing carries its API key
+(v0.2.111 NETX): llama-server answers 401 to every route but ``/health``
+without it, so an unauthenticated probe would read VCO's own server as "not
+answering". The paths are the server's listing paths
+(:data:`vco_lib.local_model_server.llamacpp.KEY_GATED_PROBE_PATHS`) — routes
+neither Weaviate nor code-embed has, so no other service's probe sends it.
+The header comes from the one helper
+(:func:`vco_lib.local_model_server.api_key.auth_headers`); a missing key
+raises :class:`~vco_lib.local_model_server.api_key.LocalModelsKeyError`
+(the default fetchers re-raise it — never a silent "not answering").
 """
 from __future__ import annotations
 
 import ipaddress
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, Optional
 
-__all__ = ["is_loopback_host", "is_loopback_url", "open_probe"]
+__all__ = ["is_loopback_host", "is_loopback_url", "open_probe", "probe_headers", "probe_reachable"]
 
 
 def is_loopback_host(host: str) -> bool:
@@ -86,9 +97,45 @@ _OPENER = urllib.request.build_opener(_RefuseRedirects())
 _LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RefuseRedirects())
 
 
+def probe_headers(url: str) -> dict[str, str]:
+    """The local model server's key for a probe of its listing paths, else
+    nothing (module docstring)."""
+    from vco_lib.local_model_server.llamacpp import KEY_GATED_PROBE_PATHS  # noqa: PLC0415
+
+    try:
+        path = urllib.parse.urlsplit(url).path
+    except ValueError:
+        return {}
+    if path.rstrip("/") not in KEY_GATED_PROBE_PATHS:
+        return {}
+    from vco_lib.local_model_server.api_key import auth_headers  # noqa: PLC0415
+
+    return auth_headers()
+
+
 def open_probe(url: str, timeout: float) -> Any:
     """``urlopen(url, timeout=…)`` without following redirects, and without a
     proxy when *url* is loopback. Same return value and exceptions as
-    ``urlopen`` (a 3xx raises ``HTTPError``)."""
+    ``urlopen`` (a 3xx raises ``HTTPError``); the local model server's listing
+    carries its key (module docstring)."""
     opener = _LOOPBACK_OPENER if is_loopback_url(url) else _OPENER
-    return opener.open(url, timeout=timeout)  # noqa: S310 - service probe; scheme checked by callers
+    request = urllib.request.Request(url, headers=probe_headers(url))
+    return opener.open(request, timeout=timeout)  # noqa: S310 - service probe; scheme checked by callers
+
+
+def probe_reachable(url: str, timeout: float) -> Optional[str]:
+    """*url* when it answers with a status below 400 through
+    :func:`open_probe`, else ``None`` (refused, timed out, 4xx/5xx, a
+    redirect). install.py's "is a service already running here?" check
+    (``_detect_existing_services``). A missing local model server key is NOT
+    "not running": :class:`~vco_lib.local_model_server.api_key.LocalModelsKeyError`
+    propagates (v0.2.111 NETX)."""
+    from vco_lib.local_model_server.api_key import LocalModelsKeyError  # noqa: PLC0415
+
+    try:
+        with open_probe(url, timeout) as resp:
+            return url if int(resp.status) < 400 else None
+    except LocalModelsKeyError:
+        raise
+    except Exception:  # noqa: BLE001 — every failure is "not answering"
+        return None

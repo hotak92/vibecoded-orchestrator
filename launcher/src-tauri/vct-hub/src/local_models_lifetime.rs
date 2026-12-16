@@ -495,7 +495,11 @@ async fn get_json(base: &str, path: &str) -> Result<serde_json::Value, ReadError
     };
     let client = vct_launcher_core::services::loopback_http::client_for(&url, LIST_TIMEOUT)
         .map_err(answered)?;
-    let resp = client.get(&url).send().await.map_err(|e| ReadError {
+    // v0.2.111 NETX: every route but /health needs the server's key; no
+    // readable key is an error naming the fix, never an unauthenticated call.
+    let request = vct_launcher_core::services::local_models_key::authorize(client.get(&url))
+        .map_err(answered)?;
+    let resp = request.send().await.map_err(|e| ReadError {
         message: format!("GET {url}: {e}"),
         server_gone: server_gone(e.is_timeout(), e.is_connect() || e.is_request()),
     })?;
@@ -596,8 +600,8 @@ pub async fn fetch_models(base: &str) -> Result<Vec<RouterModel>, String> {
 pub async fn send_load(base: &str, model: &str) -> Result<(), String> {
     let url = format!("{base}{LOAD_PATH}");
     let client = vct_launcher_core::services::loopback_http::client_for(&url, LOAD_TIMEOUT)?;
-    let resp = client
-        .post(&url)
+    // v0.2.111 NETX: the server's key (see `get_json`).
+    let resp = vct_launcher_core::services::local_models_key::authorize(client.post(&url))?
         .json(&serde_json::json!({ "model": model }))
         .send()
         .await
@@ -619,8 +623,8 @@ pub async fn send_load(base: &str, model: &str) -> Result<(), String> {
 pub async fn send_unload(base: &str, model: &str) -> Result<(), String> {
     let url = format!("{base}{UNLOAD_PATH}");
     let client = vct_launcher_core::services::loopback_http::client_for(&url, UNLOAD_TIMEOUT)?;
-    let resp = client
-        .post(&url)
+    // v0.2.111 NETX: the server's key (see `get_json`).
+    let resp = vct_launcher_core::services::local_models_key::authorize(client.post(&url))?
         .json(&serde_json::json!({ "model": model }))
         .send()
         .await
@@ -1192,7 +1196,33 @@ mod tests {
         assert_eq!(urlencoding_component("a b/c:d"), "a%20b%2Fc%3Ad");
     }
 
+    /// v0.2.111 NETX: the key every test router demands — the one
+    /// process-wide test key (`test_env::install_local_models_test_key`).
+    fn install_test_key() -> &'static str {
+        vct_launcher_core::test_env::install_local_models_test_key()
+    }
+
+    /// The fake router answers like b13043 with a key file: 401 without
+    /// `Authorization: Bearer <key>` (only `/health` is public).
+    async fn require_test_key(
+        req: axum::extract::Request,
+        next: axum::middleware::Next,
+    ) -> axum::response::Response {
+        let ok = req.uri().path() == "/health"
+            || req
+                .headers()
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                == Some(format!("Bearer {}", install_test_key()).as_str());
+        if ok {
+            next.run(req).await
+        } else {
+            (StatusCode::UNAUTHORIZED, "Invalid API Key").into_response()
+        }
+    }
+
     fn api_for(base: &str) -> OllamaLifetimeApi {
+        install_test_key();
         let db = vct_launcher_core::db::Db::open_in_memory().unwrap();
         OllamaLifetimeApi {
             db: LauncherDbHandle(Arc::new(db)),
@@ -1506,7 +1536,8 @@ mod tests {
                         }
                     }
                 }),
-            );
+            )
+            .layer(axum::middleware::from_fn(require_test_key));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

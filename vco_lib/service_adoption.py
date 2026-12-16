@@ -557,16 +557,20 @@ def choose_gpu_vendor(evidence: Sequence[Optional[str]],
 # Compose-side: parse / substitute / merge
 # ===========================================================================
 
-_SUBST_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?))?\}")
+_SUBST_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::([-?])(.*?))?\}")
 
 
 def _substitute_str(value: str, env: dict) -> str:
+    """``${VAR}``, ``${VAR:-default}`` and ``${VAR:?error}`` (v0.2.111 NETX:
+    the local model server key mount). An unset ``:?`` variable reads as
+    empty here — this is a read-only model of the config; compose itself
+    stops on it with the message when anything is created."""
     def repl(m: "re.Match[str]") -> str:
-        name, default = m.group(1), m.group(2)
+        name, op, arg = m.group(1), m.group(2), m.group(3)
         got = env.get(name, "")
         if got != "":
             return got
-        return default if default is not None else ""
+        return arg if op == "-" else ""
 
     return _SUBST_RE.sub(repl, value)
 
@@ -908,9 +912,12 @@ def reconcile_service(service: str, live: LiveServiceState, cfg_service: dict,
     effective_ports: dict[str, str] = {}
     for entry in cfg_ports:
         if isinstance(entry, str):
+            # `[ip:]host:container[/proto]` — v0.2.111 NETX: every VCO port
+            # carries the bind ip (`127.0.0.1:8081:8080`), so the host port is
+            # the second-to-last field, never the first.
             parts = entry.split(":")
             if len(parts) >= 2:
-                host, cont = parts[0], parts[-1].split("/")[0]
+                host, cont = parts[-2], parts[-1].split("/")[0]
                 effective_ports[cont] = host
         elif isinstance(entry, dict):
             cont = str(entry.get("target", "") or "").split("/")[0]
@@ -961,10 +968,26 @@ def _mount_problems(final_service: dict, final_top_volumes: dict,
                 f"volume {dest}: live {live_mount.source} would become {got.source}"
             )
     for dest in set(final) - set(live_by_dest):
+        if _is_key_file_mount(final[dest]):
+            continue
         problems.append(
             f"mount {dest} absent live would be ADDED by the reconciled config"
         )
     return problems
+
+
+def _is_key_file_mount(mount: MountSpec) -> bool:
+    """v0.2.111 NETX: the local model server's API key FILE, bound read-only
+    at :data:`vco_lib.local_model_server.api_key.CONTAINER_KEY_PATH` — the one
+    mount a reconciled config may ADD to a container created before it. It
+    carries no data (an install-created credential file, never a store), so
+    adding it cannot lose or substitute what the gate protects; anything else
+    at that path, or writable, is still refused."""
+    from vco_lib.local_model_server.api_key import CONTAINER_KEY_PATH  # noqa: PLC0415
+
+    options = {o.strip() for o in (mount.options or "").split(",")}
+    return (mount.destination == CONTAINER_KEY_PATH and mount.kind == "bind"
+            and "ro" in options)
 
 
 def _verify_final_mounts(fragments: dict, cfg_service: dict, top_volumes: dict,
@@ -1296,11 +1319,14 @@ HEALTH_PATHS: dict[str, str] = {
 
 
 def _default_fetch(url: str, timeout: float) -> Optional[int]:
+    from vco_lib.local_model_server.api_key import LocalModelsKeyError  # noqa: PLC0415
     from vco_lib.service_probe_http import open_probe  # noqa: PLC0415
 
     try:
         with open_probe(url, timeout) as resp:  # a redirect is an error, never followed
             return int(resp.status)
+    except LocalModelsKeyError:
+        raise  # v0.2.111 NETX: a missing key is a broken install, never "not answering"
     except Exception:  # noqa: BLE001 — every failure is "not answering (yet)"
         return None
 

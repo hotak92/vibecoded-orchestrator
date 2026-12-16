@@ -746,6 +746,13 @@ APP_STATE_KEY_ACTIVE_EMBEDDING = "embedding.active_profile"
 #:     ::APP_STATE_DEFAULT_TEXT_EMBED (canonical string: "default_text_embedding")
 APP_STATE_KEY_DEFAULT_TEXT_EMBED = "default_text_embedding"
 
+#: v0.2.111 NETX: the host address the compose-published service ports bind —
+#: ``127.0.0.1`` (default; the key may be absent) or ``0.0.0.0`` (the user's
+#: deliberate opt-in). Read by :func:`vco_lib.compose_env.network_bind_host`,
+#: the one reader. The launcher's writer (the Preferences toggle) lands with
+#: plan item PN-6 and carries the Rust mirror constant of this string.
+APP_STATE_KEY_NETWORK_BIND_HOST = "network.bind_host"
+
 # ─── module_settings module id shared with the Rust launcher ──────────────
 #
 # Mirror: launcher/src-tauri/vct-launcher-core/src/db/module_settings_keys.rs

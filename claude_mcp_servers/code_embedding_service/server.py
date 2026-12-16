@@ -768,6 +768,44 @@ TEMPLATE_MODEL_KEY = "vco_model"
 #: ``vco_lib/local_model_server/llamacpp.py`` ``EMBEDDINGS_PATH`` (this
 #: container ships without vco_lib; a parity test pins the two).
 EMBEDDINGS_PATH = "/v1/embeddings"
+#: v0.2.111 NETX: the env var naming the local model server's API key FILE
+#: inside this container (compose mounts the host key read-only). MUST MATCH
+#: ``vco_lib/local_model_server/api_key.py`` ``CONTAINER_KEY_FILE_ENV`` and the
+#: ``code_embed`` environment in ``infrastructure/docker-compose.yml`` (pinned
+#: by tests/test_v02111_netx_exposure.py).
+LOCAL_MODELS_KEY_FILE_ENV = "LOCAL_MODELS_API_KEY_FILE"
+
+
+def _local_models_auth_headers() -> dict:
+    """The local model server's ``Authorization`` header (v0.2.111 NETX: the
+    server answers 401 to every embed without it).
+
+    * Container: the key FILE compose mounts, named by
+      :data:`LOCAL_MODELS_KEY_FILE_ENV` (the image has no vco_lib — a
+      documented copy of ``api_key.read_key``'s read, nothing else).
+    * Host process (``VCO_LIB_AVAILABLE``): the ONE helper,
+      ``vco_lib.local_model_server.api_key.auth_headers``.
+
+    A missing or empty key raises with the remedy — never an unauthenticated
+    request. The key is never logged or put in an error message."""
+    key_file = os.environ.get(LOCAL_MODELS_KEY_FILE_ENV, "").strip()
+    remedy = ("re-run `python install.py --update` (or the launcher's Update) so install "
+              "creates the local model server key and recreates the code_embed container")
+    if key_file:
+        try:
+            key = Path(key_file).read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise RuntimeError(
+                f"cannot read the local model server key file {key_file} "
+                f"({type(exc).__name__}) — {remedy}") from exc
+        if not key or any(ch.isspace() for ch in key):
+            raise RuntimeError(f"the local model server key file {key_file} is empty or malformed — {remedy}")
+        return {"Authorization": f"Bearer {key}"}
+    if VCO_LIB_AVAILABLE:
+        from vco_lib.local_model_server.api_key import auth_headers
+
+        return auth_headers()
+    raise RuntimeError(f"{LOCAL_MODELS_KEY_FILE_ENV} is not set — {remedy}")
 
 
 def _ollama_embed_request_body(model: str, text: "str | list[str]") -> dict:
@@ -845,10 +883,15 @@ def _embed_ollama(
     inputs = [instruction + t if is_query and instruction else t for t in texts]
     deadline = local_server_batch_timeout(len(inputs))
     try:
+        headers = _local_models_auth_headers()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=f"Local model server key unavailable: {exc}") from exc
+    try:
         resp = requests.post(
             f"{OLLAMA_URL.rstrip('/')}{EMBEDDINGS_PATH}",
             json=_ollama_embed_request_body(MODEL_NAME, inputs),
             timeout=deadline,
+            headers=headers,
         )
     except requests.Timeout as exc:
         raise HTTPException(

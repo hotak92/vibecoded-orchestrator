@@ -847,7 +847,15 @@ _CONTAINER_STOP = (
 
 
 def test_load_args(model_path: str) -> list[str]:
-    """The llama-server arguments of the L2 test load (b13043 flags)."""
+    """The llama-server arguments of the L2 test load (b13043 flags).
+
+    No ``--api-key-file`` (v0.2.111 NETX, decided): unlike the router, this
+    server is never asked anything over HTTP — the verdict is read from its
+    log — it binds ``127.0.0.1`` on a kernel-picked port (inside the
+    container: the container's OWN loopback, which no published port maps),
+    and it ends within :data:`TEST_LOAD_TIMEOUT_S` (an in-container
+    ``timeout`` backstop too). Nothing off this host can reach it, and a key
+    would add a credential read to a diagnostic that needs none."""
     return [
         "-m", model_path,
         "--n-gpu-layers", "99",

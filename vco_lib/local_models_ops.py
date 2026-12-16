@@ -193,10 +193,15 @@ _ERROR_BODY_MAX = 4000
 
 
 class UrllibHttp:
-    """The production layer: stdlib urllib, looked up at call time."""
+    """The production layer: stdlib urllib, looked up at call time. Every
+    request carries the local model server's key (v0.2.111 NETX,
+    :func:`vco_lib.local_model_server.api_key.auth_headers`; a missing key
+    raises, never an unauthenticated retry)."""
 
     def get_json(self, url: str, timeout: float) -> Any:
-        resp = urllib.request.urlopen(url, timeout=timeout)
+        from vco_lib.local_model_server.api_key import auth_headers
+
+        resp = urllib.request.urlopen(urllib.request.Request(url, headers=auth_headers()), timeout=timeout)
         try:
             status = getattr(resp, "status", 200)
             if status != 200:
@@ -209,9 +214,11 @@ class UrllibHttp:
 
     def post_json(self, url: str, payload: Mapping[str, Any], timeout: float) -> EmbedHttpResponse:
         """One bounded POST, returning an error status + body for classification."""
+        from vco_lib.local_model_server.api_key import auth_headers
+
         req = urllib.request.Request(
             url, data=json.dumps(dict(payload)).encode(),
-            headers={"Content-Type": "application/json"}, method="POST",
+            headers={"Content-Type": "application/json", **auth_headers()}, method="POST",
         )
         try:
             resp = urllib.request.urlopen(req, timeout=timeout)

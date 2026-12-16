@@ -443,13 +443,18 @@ def test_correct_prefix_is_promoted_and_recorded(tmp_path):
     assert rec["exe"] == str(placed / "llama-server.exe")
     launch = json.loads((w.models / "launch.json").read_text())
     assert launch["exe"] == str(placed / "llama-server.exe") and launch["cwd"] == str(placed)
-    # the row's port (conftest seeds every row at the unroutable sentinel), on loopback
+    # the row's port (conftest seeds every row at the unroutable sentinel); on
+    # Windows (this world's host) every interface, key-gated (v0.2.111 NETX)
     from vco_lib.service_endpoints import machine_service_urls
 
     row_port = machine_service_urls()["local_models_port"]
     assert launch["port"] == row_port
     assert launch["argv"][launch["argv"].index("--port") + 1] == str(row_port)
-    assert launch["argv"][launch["argv"].index("--host") + 1] == "127.0.0.1"
+    assert launch["argv"][launch["argv"].index("--host") + 1] == "0.0.0.0"
+    from vco_lib.local_model_server import api_key
+
+    assert launch["argv"][launch["argv"].index("--api-key-file") + 1] == str(api_key.key_path())
+    assert api_key.read_key() not in json.dumps(launch)
     # the check ran FROM STAGING, never from the placed dir
     assert len(w.ran_server()) == 1 and native.STAGING_DIRNAME in w.ran_server()[0][0]
     assert list((w.root / native.STAGING_DIRNAME / native.DOWNLOADS_DIRNAME).iterdir()) == []

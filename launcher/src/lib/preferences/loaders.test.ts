@@ -23,10 +23,16 @@ const calls: string[] = [];
 let servicesSnapshot: unknown = null;
 /** What the mocked `get_local_models_keep_loaded` answers (null = unreadable). */
 let keepLoadedState: unknown = null;
+/** What the mocked `list_local_models` answers (an Error = the command failed). */
+let localModelsListing: unknown = null;
 vi.mock('$lib/tauri', () => ({
   invoke: vi.fn(async (cmd: string) => {
     calls.push(cmd);
     if (cmd === 'services_status') return servicesSnapshot;
+    if (cmd === 'list_local_models') {
+      if (localModelsListing instanceof Error) throw localModelsListing;
+      return localModelsListing;
+    }
     return cmd === 'get_embedding_catalog' ? { text_models: [], code_models: [], errors: [] } : null;
   }),
   safeInvoke: vi.fn(async (cmd: string) => {
@@ -100,21 +106,19 @@ describe('mount budget', () => {
     ]);
   });
 
-  it('the local-model picker lists /v1/models at the service row URL, never the Ollama /api/tags (v0.2.111 P7)', async () => {
+  it('the local-model picker asks the launcher for the listing, never the server directly (v0.2.111 P7 + NETX)', async () => {
     const real = globalThis.fetch;
-    const asked: string[] = [];
-    const listing = { object: 'list', data: [{ id: 'qwen3.5-9b' }, { id: 'gemma4-e4b' }, { id: '' }, {}] };
+    const fetched: string[] = [];
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-      asked.push(String(input));
-      return new Response(JSON.stringify(listing), { status: 200 });
+      fetched.push(String(input));
+      return new Response('{}', { status: 200 });
     }) as typeof fetch;
     try {
-      // A moved / adopted server: the row's URL from `services_status` is asked.
-      servicesSnapshot = {
-        services: [{ name: 'local_models', url: 'http://gpu.lan:21435/' }],
-        runtime: null,
-        needs_podman_machine_start: false,
-        endpoints_missing: false,
+      // The launcher resolves the row's URL and sends the server's API key;
+      // the webview only parses what it answers.
+      localModelsListing = {
+        url: 'http://gpu.lan:21435',
+        data: { object: 'list', data: [{ id: 'qwen3.5-9b' }, { id: 'gemma4-e4b' }, { id: '' }, {}] },
       };
       // v0.2.111: the model table rides along (the pickers save VCO ids);
       // an unreadable table is an empty one, never a failed probe.
@@ -131,19 +135,15 @@ describe('mount budget', () => {
         registry: [{ id: 'qwen3.5:9b', served_as: 'qwen3.5-9b' }],
       });
       keepLoadedState = null;
-      // The second (table) probe asked the same URL; drop it from the tally below.
-      expect(asked.splice(1, 1)).toEqual(['http://gpu.lan:21435/v1/models']);
-      // No snapshot: the compiled default.
-      servicesSnapshot = null;
-      await expect(PREF_LOADERS.ollamaModels.load()).resolves.toMatchObject({ url: LOCAL_MODELS_URL });
+      // A failed listing (401 without a key, a 500, the server down) is the
+      // section's error, not an empty list.
+      localModelsListing = new Error('HTTP 401');
+      await expect(PREF_LOADERS.ollamaModels.load()).rejects.toThrow('HTTP 401');
+      expect(fetched).toEqual([]);
       expect(LOCAL_MODELS_URL).toBe('http://localhost:11435');
-      expect(asked).toEqual(['http://gpu.lan:21435/v1/models', 'http://localhost:11435/v1/models']);
-      expect(asked.some((u) => u.includes('/api/tags'))).toBe(false);
-      globalThis.fetch = vi.fn(async () => new Response('', { status: 500 })) as typeof fetch;
-      await expect(PREF_LOADERS.ollamaModels.load()).rejects.toThrow('HTTP 500');
     } finally {
       globalThis.fetch = real;
-      servicesSnapshot = null;
+      localModelsListing = null;
     }
   });
 

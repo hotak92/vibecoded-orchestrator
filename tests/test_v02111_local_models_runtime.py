@@ -158,44 +158,72 @@ def test_native_rendering_changes_only_model_lines_and_preserves_spaces(tmp_path
     assert str(models_dir) in native and " " in str(models_dir)
 
 
-def test_native_launch_descriptor_equals_the_compose_command(tmp_path):
-    """The native argv IS the compose router command except three values:
+@pytest.mark.parametrize(("platform", "host"), [
+    ("win32", "0.0.0.0"), ("darwin", "0.0.0.0"), ("linux", "127.0.0.1"),
+])
+def test_native_launch_descriptor_equals_the_compose_command(tmp_path, platform, host):
+    """The native argv IS the compose router command except these values:
 
     * ``--models-preset``: the host path of the native preset (the container
       reads its mounted copy);
-    * ``--host``: ``127.0.0.1`` — inside the container ``0.0.0.0`` is the
-      container's own namespace reached only through the published port; on
-      the host it would expose an unauthenticated server on every interface;
     * ``--port``: the ``local_models`` endpoint row's HOST port (what every
       client's ``LOCAL_MODELS_URL`` names) — the container listens on 11434
-      only because compose publishes it on the row's port.
+      only because compose publishes it on the row's port;
+    * ``--api-key-file``: the HOST path of the machine's key (the container
+      reads the same file mounted at ``api_key.CONTAINER_KEY_PATH``);
+    * ``--host`` — only where no VM-hosted container needs to reach it
+      (v0.2.111 NETX, owner ruling 2026-12-16): on Windows and macOS the
+      native server binds ``0.0.0.0`` like the container (a container in the
+      engine's VM never reaches host loopback; the server is key-gated);
+      elsewhere ``127.0.0.1``.
     """
-    from vco_lib.local_model_server import launch
+    from vco_lib.local_model_server import api_key, launch
 
     models_dir = tmp_path / "models with spaces"
     executable = tmp_path / "runtime with spaces" / "llama-server"
+    key_file = tmp_path / "keys with spaces" / "local-models.key"
     descriptor = launch.native_launch_descriptor(
         executable,
         models_dir,
         port=11435,
         env={"VCO_TEST_NATIVE": "value with spaces"},
+        api_key_file=key_file,
+        platform=platform,
     )
 
     compose = list(_service("docker-compose.yml")["command"])
     assert compose[compose.index("--host") + 1] == "0.0.0.0", "the container keeps 0.0.0.0"
     assert compose[compose.index("--port") + 1] == str(ps.CONTAINER_PORT)
+    assert compose[compose.index("--api-key-file") + 1] == api_key.CONTAINER_KEY_PATH
     expected = list(compose)
     expected[expected.index("--models-preset") + 1] = str(models_dir / launch.NATIVE_PRESET_FILENAME)
-    expected[expected.index("--host") + 1] = "127.0.0.1"
+    expected[expected.index("--host") + 1] = host
     expected[expected.index("--port") + 1] = "11435"
+    expected[expected.index("--api-key-file") + 1] = str(key_file)
     assert list(descriptor.argv) == expected
     differing = [i for i, (a, b) in enumerate(zip(compose, descriptor.argv)) if a != b]
-    assert [compose[i - 1] for i in differing] == ["--models-preset", "--host", "--port"]
-    assert launch.NATIVE_HOST == "127.0.0.1"
+    flags = ["--models-preset", "--port", "--api-key-file"] + ([] if host == "0.0.0.0" else ["--host"])
+    assert sorted(compose[i - 1] for i in differing) == sorted(flags)
+    assert launch.native_host(platform) == host
     assert descriptor.exe == str(executable)
     assert descriptor.cwd == str(executable.parent)
     assert descriptor.port == 11435
     assert descriptor.env == {"VCO_TEST_NATIVE": "value with spaces"}
+
+
+def test_native_launch_descriptor_names_the_machine_key_file_never_the_key(tmp_path):
+    """v0.2.111 NETX: by default the descriptor names the machine key's PATH
+    (``api_key.key_path()``); the key itself is in neither argv nor
+    ``launch.json``."""
+    from vco_lib.local_model_server import api_key, launch
+
+    descriptor = launch.native_launch_descriptor(tmp_path / "llama-server", tmp_path, port=11435)
+    argv = list(descriptor.argv)
+    assert argv[argv.index("--api-key-file") + 1] == str(api_key.key_path())
+    path = launch.write_native_launch(descriptor, tmp_path)
+    text = path.read_text(encoding="utf-8")
+    assert api_key.read_key() not in text
+    assert api_key.read_key() not in " ".join(argv)
 
 
 @pytest.mark.parametrize("port", [11435, 23456])
@@ -271,7 +299,7 @@ def test_the_service_runs_the_pinned_router_with_the_preset_and_a_read_only_stor
     cmd = svc["command"]
     assert cmd[cmd.index("--models-preset") + 1] == ps.PRESET_CONTAINER_PATH
     assert cmd[cmd.index("--port") + 1] == str(ps.CONTAINER_PORT)
-    assert svc["ports"] == [f"${{LOCAL_MODELS_PORT:-11435}}:{ps.CONTAINER_PORT}"]
+    assert svc["ports"] == [f"${{VCT_BIND_HOST:-127.0.0.1}}:${{LOCAL_MODELS_PORT:-11435}}:{ps.CONTAINER_PORT}"]
     assert f"${{VCT_OLLAMA_DATA_SOURCE:-ollama_data}}:{ps.OLLAMA_STORE_MOUNT}:ro" in svc["volumes"]
     assert f"./local-models.ini:{ps.PRESET_CONTAINER_PATH}:ro" in svc["volumes"]
     assert not any(str(k).startswith("OLLAMA_") for k in (svc.get("environment") or {}))
@@ -807,8 +835,9 @@ def test_the_watchdog_probes_the_one_listing_in_both_siblings():
     want = sa.HEALTH_PATHS["local_models"]
     assert want == op.MODELS_LIST_PATH == sl._MODELS_LIST_PATH  # one constant (L1-L3)
     for name in ("vco_local_models", "vco_ollama", "ollama", "ollama_claude"):
-        assert f'"{name}|$LOCAL_MODELS_PROBE_PORT|http|{want}"' in sh
-        assert re.search(rf'Name = "{name}";\s+Port = \$ol; Kind = "http"; Endpoint = "{want}"', ps1)
+        # v0.2.111 NETX: "httpkey" — the listing is probed WITH the server's key.
+        assert f'"{name}|$LOCAL_MODELS_PROBE_PORT|httpkey|{want}"' in sh
+        assert re.search(rf'Name = "{name}";\s+Port = \$ol; Kind = "httpkey"; Endpoint = "{want}"', ps1)
     assert "|/api/" not in sh and "Endpoint = \"/api/" not in ps1
 
 

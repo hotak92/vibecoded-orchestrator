@@ -29,6 +29,34 @@ pub fn answered(status: reqwest::StatusCode) -> bool {
     status.is_success()
 }
 
+/// v0.2.111 NETX: the local model server's listing paths, which need its API
+/// key (only `/health` is public). Weaviate and code-embed have no such
+/// route, so no other service's probe sends the key. MUST MATCH
+/// `KEY_GATED_PROBE_PATHS` in `vco_lib/local_model_server/llamacpp.py`
+/// (pinned by tests/test_v02111_netx_exposure.py).
+pub const KEY_GATED_PROBE_PATHS: [&str; 2] = ["/v1/models", "/models"];
+
+/// Does a probe of `url` need the local model server's key?
+pub fn needs_local_models_key(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .map(|u| KEY_GATED_PROBE_PATHS.contains(&u.path().trim_end_matches('/')))
+        .unwrap_or(false)
+}
+
+/// `GET url` on a probe client — with the local model server's key when the
+/// path is its listing ([`needs_local_models_key`]). The ONE probe request
+/// builder (mirror of `vco_lib.service_probe_http.open_probe`); `Err` when
+/// the key is needed but cannot be read — the probe reports that, never asks
+/// again without the key.
+pub fn get(client: &reqwest::Client, url: &str) -> Result<reqwest::RequestBuilder, String> {
+    let rb = client.get(url);
+    if needs_local_models_key(url) {
+        super::local_models_key::authorize(rb)
+    } else {
+        Ok(rb)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

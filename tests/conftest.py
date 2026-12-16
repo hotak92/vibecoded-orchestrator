@@ -1259,6 +1259,20 @@ def _tripwire_sqlite_connect(database, *args, **kwargs):
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _local_models_api_key_in_the_redirected_state():
+    """v0.2.111 NETX: every install creates the local model server's API key
+    (``vco_lib.local_model_server.api_key.ensure_key``) and every client of the
+    server sends it, so the redirected state dir carries one too — created
+    the same way, never the user's real key. The fake llama-server
+    (``tests/common/fake_llama_server.py``) demands it by default."""
+    from vco_lib.local_model_server import api_key
+
+    if not _ALLOW_REAL_STATE:
+        api_key.ensure_key(_VCO_STATE_REDIRECT)
+    yield
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _install_real_state_sqlite_tripwire():
     """Install the `sqlite3.connect` tripwire for the whole session."""
     if _ALLOW_REAL_STATE:

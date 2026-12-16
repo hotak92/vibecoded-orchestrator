@@ -1001,7 +1001,7 @@ def test_install_takes_no_port_from_env(monkeypatch):
     urls = []
 
     def fake_urlopen(url, **_k):
-        urls.append(url)
+        urls.append(getattr(url, "full_url", url))  # v0.2.111 NETX: a Request carrying the key
         raise OSError("nothing there")
 
     with mock.patch.object(install.urllib.request, "urlopen", side_effect=fake_urlopen), \

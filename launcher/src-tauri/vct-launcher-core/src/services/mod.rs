@@ -78,6 +78,9 @@ pub mod local_models_keep_loaded;
 // v0.2.97 (R7a F7): the ONE service-probe HTTP client rule — no redirect is
 // followed, only a 2xx is "answers" (mirror of vco_lib/service_probe_http.py).
 pub mod probe_http;
+// v0.2.111 NETX: the local model server API key for Rust clients (path via
+// the Python bridge; one `authorize` for every request).
+pub mod local_models_key;
 
 // v0.2.97 (R7b F19): the ONE client for a request to this machine — the hub,
 // the gateway, a module's loopback port, VCO's own services: no proxy, no

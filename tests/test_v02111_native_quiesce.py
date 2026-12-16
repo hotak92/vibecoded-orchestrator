@@ -31,7 +31,7 @@ def test_the_runtime_root_and_pid_file_come_from_the_launch_module(tmp_path):
     assert launch.launch_path(tmp_path / "m") == tmp_path / "m" / launch.LAUNCH_FILENAME
 
 
-def test_the_paths_command_prints_the_three_paths(tmp_path, monkeypatch, capsys):
+def test_the_paths_command_prints_the_native_paths_and_the_key_path(tmp_path, monkeypatch, capsys):
     import json
 
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path))
@@ -39,7 +39,9 @@ def test_the_paths_command_prints_the_three_paths(tmp_path, monkeypatch, capsys)
     reply = json.loads(capsys.readouterr().out)
     assert reply == {"ok": True, "launch": str(tmp_path / "local-models" / "launch.json"),
                      "runtime_root": str(tmp_path / "local-models-runtime"),
-                     "pid_file": str(tmp_path / "state" / "local-models.pid")}
+                     "pid_file": str(tmp_path / "state" / "local-models.pid"),
+                     # v0.2.111 NETX: the API key FILE every Rust client reads
+                     "api_key": str(tmp_path / "keys" / "local-models.key")}
 
 
 def test_only_executables_inside_the_runtime_root_are_the_native_server(tmp_path):

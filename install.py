@@ -169,7 +169,7 @@ from vco_lib import install_services_up as _isu  # noqa: E402
 from vco_lib import runtime_reconcile as _runtime_reconcile  # noqa: E402
 from vco_lib import install_services_guard as _svc_guard  # noqa: E402
 from vco_lib import install_prompts as _install_prompts  # noqa: E402
-from vco_lib.local_model_server import native as _native_runtime  # noqa: E402
+from vco_lib.local_model_server import api_key as _lm_api_key, native as _native_runtime  # noqa: E402
 from vco_lib import progress_event as _progress_event  # noqa: E402
 from vco_lib import openai_key as _openai_key  # noqa: E402
 from vco_lib import embedding_pull_plan as _embedding_pull_plan, local_models_ops as _local_models_ops  # noqa: E402
@@ -6052,8 +6052,8 @@ def main() -> int:
     if not _compose_prereq.install_preflight(sysinfo.container_cmd, update=bool(args.update), no_containers=bool(args.no_containers), log_event=_log_install_event):
         return 1  # v0.2.106: no compose provider — stop before anything changes the machine
     _print_system_info(sysinfo)
-
     _detect_optional_companions(args)  # Step 2b: optional companion tools (lean-ctx for context compression)
+    _lm_api_key.install_step(PROJECT_ROOT)  # v0.2.111 NETX: the server key, before any compose render or launch.json
     _native_runtime.install_step(args, sysinfo, _deferral_report, record_root=PROJECT_ROOT)  # Step 2c (PN-3): Windows/macOS
 
     # Step 3: Determine embedding configuration
@@ -10992,13 +10992,8 @@ def _probe_http(url: str, timeout: float = 2.0) -> str | None:
     so we don't try to start a duplicate container that would bind-conflict on the
     same host port.
     """
-    try:
-        resp = urllib.request.urlopen(url, timeout=timeout)
-        if resp.status < 400:
-            return url
-    except Exception:
-        pass
-    return None
+    from vco_lib.service_probe_http import probe_reachable  # v0.2.111 NETX: the one probe (key, no redirect)
+    return probe_reachable(url, timeout)
 
 
 def _detect_existing_services(weaviate_port: int = DEFAULT_WEAVIATE_PORT,

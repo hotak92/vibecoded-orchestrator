@@ -2760,7 +2760,14 @@ async fn pending_health_targets(targets: &[HealthTarget]) -> Result<Vec<&'static
             std::time::Duration::from_secs(2),
         )
         .map_err(|e| format!("{} health URL {}: {}", t.label, t.url, e))?;
-        match client.get(t.url.as_str()).send().await {
+        // v0.2.111 NETX: the local model server's listing carries its key
+        // (no readable key → still pending; the key helper logs the fix).
+        let Ok(request) = vct_launcher_core::services::probe_http::get(&client, t.url.as_str())
+        else {
+            pending.push(t.label);
+            continue;
+        };
+        match request.send().await {
             Ok(r) if vct_launcher_core::services::probe_http::answered(r.status()) => {}
             _ => pending.push(t.label),
         }
@@ -5500,7 +5507,34 @@ mod volumes_tests {
             port
         }
         let weaviate_port = mock("/v1/meta").await;
-        let ollama_port = mock("/v1/models").await;
+        // v0.2.111 NETX: the local model server's listing answers only with
+        // its API key (b13043 with --api-key-file); the wait must send it.
+        let key = vct_launcher_core::test_env::install_local_models_test_key();
+        let ollama_port = {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let want = format!("Bearer {key}");
+            tokio::spawn(async move {
+                let app = axum::Router::new().route(
+                    "/v1/models",
+                    axum::routing::get(move |headers: axum::http::HeaderMap| {
+                        let ok = headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            == Some(want.as_str());
+                        async move {
+                            if ok {
+                                (axum::http::StatusCode::OK, "{}")
+                            } else {
+                                (axum::http::StatusCode::UNAUTHORIZED, "Invalid API Key")
+                            }
+                        }
+                    }),
+                );
+                let _ = axum::serve(listener, app).await;
+            });
+            port
+        };
         let db = crate::db::Db::open().unwrap();
         use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
         let mut w = ServiceEndpointRow::new(

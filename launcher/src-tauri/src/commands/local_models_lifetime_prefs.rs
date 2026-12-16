@@ -176,9 +176,96 @@ pub async fn ollama_unload_model(model: String) -> Result<Value, String> {
     .await
 }
 
+/// The local model server's model listing path (OpenAI shape — the llama.cpp
+/// router AND an adopted Ollama answer it). MUST MATCH
+/// `vco_lib/local_model_server/llamacpp.py` `MODELS_LIST_PATH`.
+const LOCAL_MODELS_LIST_PATH: &str = "/v1/models";
+
+/// What [`list_local_models`] answers: the base URL it asked and the
+/// server's `/v1/models` body as is.
+#[derive(Debug, Serialize)]
+pub struct LocalModelsListing {
+    pub url: String,
+    pub data: Value,
+}
+
+/// Preferences' local-model pickers: `GET /v1/models` at the machine's
+/// `local_models` endpoint row (v0.2.111 NETX). The request is made HERE, not
+/// in the webview, because the server answers 401 without its API key — the
+/// key stays in Rust (`vct_launcher_core::services::local_models_key`), and
+/// the URL comes from the row, never from the caller, so the key is only ever
+/// sent to the configured server.
+#[command]
+pub async fn list_local_models() -> Result<LocalModelsListing, String> {
+    use vct_launcher_core::services::service_endpoints::{machine_url_from_disk, CoreService};
+    let base = machine_url_from_disk(CoreService::LocalModels)
+        .trim_end_matches('/')
+        .to_string();
+    list_local_models_at(&base).await
+}
+
+async fn list_local_models_at(base: &str) -> Result<LocalModelsListing, String> {
+    let url = format!("{base}{LOCAL_MODELS_LIST_PATH}");
+    let client = vct_launcher_core::services::loopback_http::client_for(
+        &url,
+        std::time::Duration::from_secs(10),
+    )?;
+    let resp = vct_launcher_core::services::probe_http::get(&client, &url)?
+        .send()
+        .await
+        .map_err(|e| format!("GET {url}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
+    let data = resp
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("GET {url}: unreadable reply: {e}"))?;
+    Ok(LocalModelsListing {
+        url: base.to_string(),
+        data,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.2.111 NETX: the picker's listing carries the server's key; a server
+    /// that demands it (as b13043 does) answers, and without a readable key
+    /// nothing is sent.
+    #[tokio::test]
+    async fn the_local_model_listing_is_asked_with_the_key() {
+        use std::io::{Read, Write};
+        let key = vct_launcher_core::test_env::install_local_models_test_key();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let want = format!("authorization: bearer {}", key.to_ascii_lowercase());
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let (status, body) = if req.contains(&want) {
+                    ("200 OK", r#"{"data":[{"id":"qwen3.5-9b"}]}"#)
+                } else {
+                    (
+                        "401 Unauthorized",
+                        r#"{"error":{"message":"Invalid API Key"}}"#,
+                    )
+                };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let base = format!("http://{addr}");
+        let got = list_local_models_at(&base).await.unwrap();
+        assert_eq!(got.url, base);
+        assert_eq!(got.data["data"][0]["id"], "qwen3.5-9b");
+    }
 
     #[test]
     fn unset_reports_the_default() {

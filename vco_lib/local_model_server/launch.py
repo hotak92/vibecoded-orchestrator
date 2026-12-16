@@ -9,15 +9,25 @@ the reference behavior: :func:`native_launch_descriptor` substitutes the host
 executable and preset path, chooses the host working directory, and differs in
 exactly two more ``argv`` values:
 
-* ``--host`` is :data:`NATIVE_HOST` (``127.0.0.1``), not the container's
-  ``0.0.0.0``. Inside the container ``0.0.0.0`` is the container's own network
-  namespace and only the published port reaches it; on the host it would be
-  every interface of the machine, and llama-server has no authentication.
+* ``--host`` is :func:`native_host`: ``0.0.0.0`` on Windows and macOS, the
+  only OSes the native server runs on today (owner ruling 2026-12-16): there
+  the container engine runs in a VM, and a container (code_embed, a module)
+  reaches the host as ``host.containers.internal`` — never the host's
+  loopback (repo precedent: the hub's widen, vct-hub ``module_supervisor.rs``
+  "REAL BIND CONTRACT"). The server is key-gated (``--api-key-file``), so the
+  wider bind exposes nothing unauthenticated but ``/health``. Anywhere else
+  (Linux, where no native server runs and containers use the compose network)
+  it stays ``127.0.0.1``.
 * ``--port`` is the ``local_models`` endpoint row's HOST port (default 11435,
   :func:`vco_lib.service_endpoints.machine_service_urls`), passed in by the
   caller — the port every client's ``LOCAL_MODELS_URL`` names. The container
   listens on :data:`~vco_lib.local_model_server.preset.CONTAINER_PORT` (11434)
   only because compose publishes it on the row's port.
+* ``--api-key-file`` is the HOST path of the machine's key
+  (:func:`vco_lib.local_model_server.api_key.key_path`); the container reads
+  the same file mounted read-only at
+  :data:`~vco_lib.local_model_server.api_key.CONTAINER_KEY_PATH`. The key
+  itself is never in ``argv`` or ``launch.json`` — only its path.
 
 The JSON object has exactly ``exe``, ``argv``, ``env``, ``cwd`` and ``port``.
 ``argv`` excludes ``exe`` and keeps each argument as its own array item, so a
@@ -35,6 +45,7 @@ second copy of the path rules.
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
@@ -45,12 +56,14 @@ __all__ = [
     "LAUNCH_FILENAME",
     "MODELS_MAX",
     "NATIVE_PRESET_FILENAME",
-    "NATIVE_HOST",
+    "NATIVE_HOST_LOOPBACK",
+    "NATIVE_HOST_VM",
     "PID_FILENAME",
     "RUNTIME_DIRNAME",
     "LaunchDescriptor",
     "launch_path",
     "main",
+    "native_host",
     "native_launch_descriptor",
     "native_paths",
     "pid_path",
@@ -60,10 +73,12 @@ __all__ = [
 
 LAUNCH_FILENAME = "launch.json"
 NATIVE_PRESET_FILENAME = "models.ini"
-#: The native server listens on loopback only (module docstring). The
-#: container's own ``--host 0.0.0.0`` (infrastructure/docker-compose.yml) is
-#: deliberately NOT this value.
-NATIVE_HOST = "127.0.0.1"
+#: :func:`native_host`'s two answers (module docstring).
+NATIVE_HOST_LOOPBACK = "127.0.0.1"
+NATIVE_HOST_VM = "0.0.0.0"
+#: ``sys.platform`` values whose container engine runs in a VM, so a container
+#: reaches a host server only on a non-loopback interface.
+_VM_ENGINE_PLATFORMS = ("win32", "darwin")
 MODELS_MAX = 4
 #: ``<vct root>/local-models-runtime`` — the native ``llama-server`` builds,
 #: one directory per backend (beside the model dir ``local-models``).
@@ -71,6 +86,11 @@ RUNTIME_DIRNAME = "local-models-runtime"
 #: ``<vct root>/state/local-models.pid`` — written by the hub for the native
 #: server it holds (``{"pid", "start_token", "exe", "port", "hub_pid"}``).
 PID_FILENAME = "local-models.pid"
+
+
+def native_host(platform: Optional[str] = None) -> str:
+    """``--host`` of the native server on *platform* (``sys.platform``)."""
+    return NATIVE_HOST_VM if (platform or sys.platform) in _VM_ENGINE_PLATFORMS else NATIVE_HOST_LOOPBACK
 
 
 @dataclass(frozen=True)
@@ -100,11 +120,14 @@ def native_launch_descriptor(
     *,
     port: int,
     env: Optional[Mapping[str, str]] = None,
+    api_key_file: Optional[Path] = None,
+    platform: Optional[str] = None,
 ) -> LaunchDescriptor:
     """Describe the native router over the provisioned ``models_dir``,
-    listening on ``127.0.0.1:<port>``. ``port`` is the ``local_models``
-    endpoint row's port, resolved by the caller (there is no default: a
-    descriptor on any other port is one no client reaches).
+    listening on ``<native_host(platform)>:<port>`` and gated by the key in
+    ``api_key_file`` (default: the machine's key path). ``port`` is the
+    ``local_models`` endpoint row's port, resolved by the caller (there is no
+    default: a descriptor on any other port is one no client reaches).
 
     The executable and preset paths are expanded but otherwise kept verbatim;
     they need not exist yet while provisioning assembles the descriptor. The
@@ -116,15 +139,21 @@ def native_launch_descriptor(
         raise ValueError(f"not a TCP port: {port}")
     exe = Path(executable).expanduser()
     models = Path(models_dir).expanduser()
+    if api_key_file is None:
+        from vco_lib.local_model_server.api_key import key_path
+
+        api_key_file = key_path()
     # MUST MATCH infrastructure/docker-compose.yml's local_models.command
-    # except the preset path, --host and --port (module docstring);
-    # tests/test_v02111_local_models_runtime.py pins every value and order.
+    # except the preset path, --host (off Windows/macOS), --port and the key
+    # file's path (module docstring); tests/test_v02111_local_models_runtime.py
+    # pins every value and order.
     argv = (
         "--models-preset", str(models / NATIVE_PRESET_FILENAME),
-        "--host", NATIVE_HOST,
+        "--host", native_host(platform),
         "--port", str(port),
         "--models-max", str(MODELS_MAX),
         "--no-webui",
+        "--api-key-file", str(Path(api_key_file).expanduser()),
     )
     return LaunchDescriptor(
         exe=str(exe),
@@ -175,14 +204,20 @@ def pid_path(vct_root: Optional[Path] = None) -> Path:
 
 
 def native_paths() -> dict[str, str]:
-    """The three paths the hub's native supervisor needs, as strings."""
+    """The paths the hub needs, as strings: the native supervisor's three, and
+    the local model server's API key FILE (v0.2.111 NETX: every Rust client of
+    the server reads the key from it — the path rule stays in
+    :mod:`.api_key`)."""
+    from vco_lib.local_model_server.api_key import key_path
+
     return {"launch": str(launch_path()), "runtime_root": str(runtime_root()),
-            "pid_file": str(pid_path())}
+            "pid_file": str(pid_path()), "api_key": str(key_path())}
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """``python -m vco_lib.local_model_server.launch paths --json``: print
-    ``{"ok": true, "launch": ..., "runtime_root": ..., "pid_file": ...}``."""
+    ``{"ok": true, "launch": ..., "runtime_root": ..., "pid_file": ...,
+    "api_key": ...}`` (paths only — never the key)."""
     import argparse
     import json
 

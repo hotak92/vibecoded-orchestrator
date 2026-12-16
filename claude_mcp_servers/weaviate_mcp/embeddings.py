@@ -144,6 +144,7 @@ async def local_server_embed(model: str, text: str, *, timeout_s: float = 30.0) 
     local-model-server errors on a non-2xx or poisoned answer.
     """
     from . import server
+    from vco_lib.local_model_server.api_key import auth_headers
     from vco_lib.local_model_server.llamacpp import (
         embeddings_url,
         http_error,
@@ -155,6 +156,8 @@ async def local_server_embed(model: str, text: str, *, timeout_s: float = 30.0) 
         async with session.post(
             embeddings_url(server.OLLAMA_URL),
             json=embed_request_body(model, input=text),
+            # v0.2.111 NETX: the server's key (one helper; missing → raises).
+            headers=auth_headers(),
             timeout=aiohttp.ClientTimeout(total=timeout_s),
         ) as response:
             if response.status != 200:

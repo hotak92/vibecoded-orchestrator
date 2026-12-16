@@ -31,11 +31,7 @@
 // a missing handler a type error), one `use:lazySection` on the section.
 
 import { invoke, safeInvoke, listen } from '$lib/tauri';
-import {
-  DEFAULT_LOCAL_MODELS_URL,
-  getServicesStatus,
-  localModelsUrl,
-} from '$lib/api/service_endpoints';
+import { DEFAULT_LOCAL_MODELS_URL } from '$lib/api/service_endpoints';
 import { getVersion } from '@tauri-apps/api/app';
 import { getModuleUpdateAutoCheckEnabled } from '$lib/api/module_updates';
 import type { KgReviewerModelInfo } from './kg_reviewer_model';
@@ -76,9 +72,6 @@ export const APP_STATE_KEY_HARDWARE_SNAPSHOT = 'launcher.hardware_snapshot';
  *  never collides with a user's own Ollama — see CLAUDE.md "Default ports").
  *  Shown until the probe has resolved the service's real URL. */
 export const LOCAL_MODELS_URL = DEFAULT_LOCAL_MODELS_URL;
-
-/** The local model server's model listing (llama.cpp router, OpenAI shape). */
-export const LOCAL_MODELS_LIST_PATH = '/v1/models';
 
 /** What the local-model probe returns: the URL it asked (the service's
  *  resolved endpoint), the router model names it lists, sorted, and VCO's
@@ -225,22 +218,19 @@ export const PREF_LOADERS = {
     eager: false,
     slow: true,
     section: 'KG Summaries + Code Graph Embeddings (shared local model list probe)',
-    /** v0.2.111 P7: the service's resolved URL (one `services_status` IPC —
-     *  the launcher.db row, so a moved or adopted server is asked where it
-     *  is), then plain HTTP `GET /v1/models` — the llama.cpp router's listing;
-     *  the Ollama-only `/api/tags` this probed before answers 404 there. Lazy:
-     *  the fetch can hang for the connect timeout while the server is down. */
+    /** v0.2.111 P7: `GET /v1/models` — the llama.cpp router's listing (the
+     *  Ollama-only `/api/tags` this probed before answers 404 there) — at the
+     *  service's launcher.db row, so a moved or adopted server is asked where
+     *  it is. v0.2.111 NETX: asked by the launcher (`list_local_models`), not
+     *  by this webview, because the server needs its API key and the key
+     *  stays in Rust; the command resolves the row itself. Lazy: the request
+     *  can hang for the connect timeout while the server is down. */
     load: async (): Promise<LocalModelList> => {
-      let url = DEFAULT_LOCAL_MODELS_URL;
-      try {
-        url = localModelsUrl(await getServicesStatus());
-      } catch {
-        // No snapshot (launcher state unreadable): the compiled default, as
-        // the Rust resolver answers for an absent row.
-      }
-      const resp = await fetch(`${url}${LOCAL_MODELS_LIST_PATH}`);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const data: { data?: Array<{ id?: unknown }> } = await resp.json();
+      const reply = await invoke<{ url: string; data: { data?: Array<{ id?: unknown }> } }>(
+        'list_local_models',
+      );
+      const url = reply.url;
+      const data = reply.data ?? {};
       const models = (data.data ?? [])
         .map((m) => m.id)
         .filter((id): id is string => typeof id === 'string' && id.length > 0)

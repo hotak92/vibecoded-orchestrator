@@ -589,6 +589,40 @@ An explicit `VCT_HUB_BIND_ALL` setting wins in **both** directions: `VCT_HUB_BIN
 **"My module's container can't read from the hub"** — the module-start log prints a `container→hub reachability` line; a failure names the cause (also recorded as a `module_hub_reachability_failed` audit row). The usual fix is a hub restart so the widened bind takes effect (the module install/start path does this automatically; do it manually after e.g. unsetting a stray `VCT_HUB_BIND_ALL=0`):
 
 ```bash
+### Service ports bind loopback; the local model server needs its key (v0.2.111)
+
+Since v0.2.111 every port VCO's compose publishes — Weaviate (`8081` and gRPC `50052`), the local model server (`11435`)
+and code-embed (`11440`) — binds **`127.0.0.1`**: the services answer this machine only, never the LAN (Weaviate runs
+with anonymous access). Containers on VCO's compose network still reach each other by service name (code-embed →
+`vco_local_models:11434`), whatever the bind. An existing install picks this up at its next `python install.py
+--update`: the update re-creates each VCO-managed service from the current compose file (`--force-recreate`).
+
+**Opting in to every interface.** One launcher preference decides it: `app_state` key `network.bind_host`, `127.0.0.1`
+(default) or `0.0.0.0`. Install writes it into `infrastructure/.env` as `VCT_BIND_HOST` (do not edit that line — it is
+rewritten from the preference) and the next update re-creates the services with it. Widen only when something off this
+machine, or a container that reaches a service through `host.containers.internal` on Linux (a third-party module
+whose manifest uses `{weaviate_port}` / `{local_models_url}`), must reach the port.
+
+**The local model server's API key.** `llama-server` (the container, and the native server on Windows/macOS) runs with
+`--api-key-file`: every route except `/health` answers `401 Invalid API Key` without `Authorization: Bearer <key>`.
+The key is generated once per machine by install, in `<vct_root>/keys/local-models.key` (owner-only: `0600` in a `0700`
+folder; an owner-only ACL on Windows). Every VCO client reads it from there; compose mounts the FILE read-only into the
+`local_models` and `code_embed` containers (`infrastructure/.env` holds its path as `VCT_LOCAL_MODELS_KEY_FILE`,
+never the key). To see the path: `python -m vco_lib.local_model_server.api_key path`.
+
+* **"the local model server key … is missing — run python install.py --update"** — the key file was deleted or never
+  created. Run the update; it creates a new key and re-creates the services that read it.
+* **"… is not a key VCO wrote (empty or malformed)"** — the file exists but is broken. VCO never replaces it on its
+  own: delete it, then run `python install.py --update`.
+* **compose stops with "the local model server key path is not set - run python install.py --update"** —
+  `infrastructure/.env` predates v0.2.111 (or was written without a key). Run the update.
+* **A curl by hand answers 401** — send the key from the file, not on the command line (argv is visible to every
+  process on the machine): `curl -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/.vct/keys/local-models.key)")
+  http://127.0.0.1:11435/v1/models`.
+* **Native server (Windows/macOS) and a firewall prompt** — the native server binds `0.0.0.0` there, because a
+  container in the engine's VM reaches the host only through a non-loopback address; it is key-gated, so only
+  `/health` answers without the key.
+
 # POSIX shells                          # PowerShell
 unset VCT_HUB_BIND_ALL                  # Remove-Item Env:VCT_HUB_BIND_ALL
 vct-hub --stop                          # vct-hub --stop

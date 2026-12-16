@@ -132,9 +132,15 @@ fn fixture() -> Option<Fixture> {
 }
 
 fn write_launch(f: &Fixture, exe: &str) {
+    // v0.2.111 NETX: the server is key-gated like the real descriptor
+    // (`--api-key-file`); the supervisor's `/health` liveness must still
+    // answer — the fake gates every other route, as b13043 does.
+    let key_file = f.root.join("local-models.key");
+    std::fs::write(&key_file, "netx-native-test-key-0123456789abcdefghijk\n").unwrap(); // vco-secret-scan: test-placeholder
     let body = serde_json::json!({
         "exe": exe,
-        "argv": ["--host", "127.0.0.1", "--port", f.port.to_string()],
+        "argv": ["--host", "127.0.0.1", "--port", f.port.to_string(),
+                 "--api-key-file", key_file.to_string_lossy()],
         "env": {"FAKE_LLAMA_ENV_PROBE": f.root.join("env-probe").to_string_lossy()},
         "cwd": "",
         "port": f.port,

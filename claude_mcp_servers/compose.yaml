@@ -39,9 +39,11 @@ services:
     # log) commands self-describing for ad-hoc CLI use.
     container_name: vco_weaviate
     restart: unless-stopped
+    # v0.2.111 NETX: loopback by default, the canonical file's rule
+    # (VCT_BIND_HOST — see infrastructure/docker-compose.yml).
     ports:
-      - "8081:8080"    # HTTP API
-      - "50052:50051"  # gRPC
+      - "${VCT_BIND_HOST:-127.0.0.1}:8081:8080"    # HTTP API
+      - "${VCT_BIND_HOST:-127.0.0.1}:50052:50051"  # gRPC
     environment:
       QUERY_DEFAULTS_LIMIT: 25
       AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "true"
@@ -171,8 +173,13 @@ services:
       - "--models-max"
       - "4"
       - "--no-webui"
+      # v0.2.111 NETX: key-gated like the canonical stanza. This file has no
+      # install-written .env: export VCT_LOCAL_MODELS_KEY_FILE (the path
+      # `python -m vco_lib.local_model_server.api_key ensure` prints).
+      - "--api-key-file"
+      - "/run/vco/local-models.key"
     ports:
-      - "11435:11434"
+      - "${VCT_BIND_HOST:-127.0.0.1}:11435:11434"
     volumes:
       # The embedders are read from the model store of the same bytes,
       # read-only (VCO never writes into it).
@@ -180,6 +187,7 @@ services:
       # Align with the canonical stanza: non-store GGUFs are read here.
       - ${VCT_LOCAL_MODELS_SOURCE:-local_models}:/models:ro
       - ../infrastructure/local-models.ini:/etc/vco/local-models.ini:ro
+      - ${VCT_LOCAL_MODELS_KEY_FILE:?the local model server key path is not set - run python -m vco_lib.local_model_server.api_key ensure and export VCT_LOCAL_MODELS_KEY_FILE}:/run/vco/local-models.key:ro
     # Uncomment for NVIDIA GPU support (with the server-cuda image above) —
     # the device syntax is ENGINE-SPECIFIC (v0.2.54 C-RT-8):
     #   * Podman (CDI form — docker compose can't parse this spec):
@@ -219,7 +227,7 @@ services:
   #   container_name: vco_code_embed
   #   restart: unless-stopped
   #   ports:
-  #     - "11440:11440"
+  #     - "127.0.0.1:11440:11440"
   #   devices:
   #     - nvidia.com/gpu=all
   #   environment:

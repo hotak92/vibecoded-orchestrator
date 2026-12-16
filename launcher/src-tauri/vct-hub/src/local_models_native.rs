@@ -89,7 +89,6 @@ pub const LOG_CAP_BYTES: u64 = 16 * 1024 * 1024;
 /// `vct-hub --stop` (which waits 10 s for the hub to exit) is not outlasted.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
-const PATHS_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a failed path resolution (no Python, no install root) is not
 /// retried — the tick must not start an interpreter every few seconds.
 const PATHS_RETRY: Duration = Duration::from_secs(600);
@@ -787,31 +786,17 @@ impl HubHost {
     }
 }
 
-/// `python -m vco_lib.local_model_server.launch paths --json`, from the
-/// orchestrator clone (`vco_lib` resolves from that cwd).
+/// `python -m vco_lib.local_model_server.launch paths --json` — the ONE
+/// Rust bridge (`vct_launcher_core::services::local_models_key`), whose reply
+/// also names the server's API key file (v0.2.111 NETX), recorded for the
+/// hub's other clients of the server.
 fn resolve_paths_via_python() -> Result<NativePaths, String> {
-    let root = vct_launcher_core::orchestrator_manifest::orchestrator_install_root()
-        .ok_or("cannot locate the orchestrator clone from the running hub binary")?;
-    let python = vct_launcher_core::python_resolve::resolve_python_for_vco_lib()
-        .ok_or("no Python interpreter for vco_lib (a broken install)")?;
-    let mut cmd = Command::new(&python).silent();
-    cmd.args(["-m", "vco_lib.local_model_server.launch", "paths", "--json"])
-        .current_dir(&root);
-    let out =
-        vct_launcher_core::process::output_bounded(&mut cmd, None, PATHS_TIMEOUT).map_err(|e| {
-            format!(
-                "{} -m vco_lib.local_model_server.launch: {e}",
-                python.display()
-            )
-        })?;
-    if !out.status.success() {
-        return Err(format!(
-            "vco_lib.local_model_server.launch paths exited {}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+    use vct_launcher_core::services::local_models_key;
+    let stdout = local_models_key::launch_paths_reply()?;
+    if let Ok(key) = local_models_key::parse_key_path(&stdout) {
+        local_models_key::set_key_path(key);
     }
-    parse_paths_reply(&String::from_utf8_lossy(&out.stdout))
+    parse_paths_reply(&stdout)
 }
 
 impl NativeHost for HubHost {

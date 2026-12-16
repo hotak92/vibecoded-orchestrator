@@ -70,6 +70,9 @@ def sb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
     target = tmp_path / "vct-state"
     target.mkdir()
     monkeypatch.setenv("VCT_STATE_DIR", str(target))
+    from vco_lib.local_model_server.api_key import ensure_key
+
+    ensure_key()  # v0.2.111 NETX: every install has the local model server's key
     for key in _SUMMARY_ENV:
         monkeypatch.delenv(key, raising=False)
     mod = _load("_v02103_sb")
@@ -336,7 +339,11 @@ def _tags_ok(sb, monkeypatch, *, model="qwen3.5:9b", resident=False, held=True):
     served = served_name(model)
 
     def _fake_urlopen(url, timeout=None):
-        u = str(url)
+        u = getattr(url, "full_url", str(url))
+        # v0.2.111 NETX: both listings are asked with the server's key.
+        from vco_lib.local_model_server.api_key import auth_headers
+
+        assert url.get_header("Authorization") == auth_headers()["Authorization"]
         if u.endswith("/v1/models"):
             entry = {"id": served, "object": "model", "owned_by": "llamacpp",
                      "status": {"value": "loaded"}}

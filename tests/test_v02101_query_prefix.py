@@ -405,7 +405,9 @@ def test_service_applies_instruction_only_on_query(monkeypatch):
         def json():
             return {"data": [{"embedding": [0.1, 0.2], "index": 0}]}
 
-    def _fake_post(url, json=None, timeout=None):
+    def _fake_post(url, json=None, timeout=None, headers=None):
+        from vco_lib.local_model_server.api_key import auth_headers as _auth  # v0.2.111 NETX
+        assert headers == _auth(), "the local model server request carries its key"
         captured.extend(json["input"])  # the /v1/embeddings body (v0.2.111)
         return _Resp()
 

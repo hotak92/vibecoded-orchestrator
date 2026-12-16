@@ -287,6 +287,9 @@ def _load_code_summary_generator(monkeypatch, tmp_path) -> types.ModuleType:
     state = tmp_path / "vct-state"
     state.mkdir()
     monkeypatch.setenv("VCT_STATE_DIR", str(state))
+    from vco_lib.local_model_server.api_key import ensure_key
+
+    ensure_key()  # v0.2.111 NETX: every install has the server's key; the fake demands it
     monkeypatch.setenv("KG_PROJECT_ROOT", str(tmp_path))
     path = REPO_ROOT / "templates" / "scripts" / "generate-code-summary.py"
     spec = importlib.util.spec_from_file_location("_p4_gen_code_summary", path)

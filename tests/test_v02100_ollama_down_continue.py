@@ -315,6 +315,9 @@ class _Resp(io.BytesIO):
 
 def test_summary_ollama_tier_needs_the_model_present_and_never_pulls(monkeypatch, tmp_path):
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path))
+    from vco_lib.local_model_server.api_key import auth_headers, ensure_key
+
+    ensure_key()  # v0.2.111 NETX: every install has the local model server's key
     sb = _summary_backends()
     # Pin the tier model: unpinned, OLLAMA_DEFAULT_MODEL is resolved at import
     # from the machine's hardware tier, and a GPU-less CI runner lands on the
@@ -335,8 +338,9 @@ def test_summary_ollama_tier_needs_the_model_present_and_never_pulls(monkeypatch
         from vco_lib.local_model_server.registry import served_name
 
         def urlopen(url, timeout=0):
-            urls.append(url)
-            u = str(url)
+            u = getattr(url, "full_url", str(url))
+            assert url.get_header("Authorization") == auth_headers()["Authorization"]
+            urls.append(u)
             if u.endswith("/v1/models"):
                 data = [{"id": served_name(m), "object": "model", "owned_by": "llamacpp",
                          "context_length": 8192, "status": {"value": "unloaded"}} for m in held]

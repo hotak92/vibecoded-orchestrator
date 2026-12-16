@@ -21,9 +21,17 @@ services:
     # already prefixes generated names, but pinning it makes lifecycle CLI
     # output self-describing.
     container_name: vco_weaviate
+    # v0.2.111 NETX (owner ruling 2026-12-16): every published port binds
+    # loopback by default — Weaviate's anonymous access is for THIS machine,
+    # never the LAN. VCT_BIND_HOST is written into .env by
+    # vco_lib/compose_env.py from ONE launcher preference (app_state
+    # `network.bind_host`: 127.0.0.1 | 0.0.0.0); 0.0.0.0 is the deliberate
+    # opt-in (e.g. a module container that reaches a service through
+    # host.containers.internal on Linux). Containers on this compose network
+    # keep reaching each other by service name whatever this value is.
     ports:
-      - "${WEAVIATE_PORT:-8081}:8080"
-      - "${WEAVIATE_GRPC_PORT:-50052}:50051"
+      - "${VCT_BIND_HOST:-127.0.0.1}:${WEAVIATE_PORT:-8081}:8080"
+      - "${VCT_BIND_HOST:-127.0.0.1}:${WEAVIATE_GRPC_PORT:-50052}:50051"
     volumes:
       # v0.2.97: the volume SOURCE is env-overridable (the
       # VCT_CODE_EMBED_BUILD_CONTEXT pattern) so a machine whose weaviate
@@ -277,8 +285,14 @@ services:
       - "--models-max"
       - "4"
       - "--no-webui"
+      # v0.2.111 NETX: every route but /health needs the machine's key
+      # (vco_lib/local_model_server/api_key.py). The FILE is mounted below;
+      # the key itself is never in this command, .env or the environment.
+      - "--api-key-file"
+      - "/run/vco/local-models.key"
+    # Loopback by default — see the weaviate note (VCT_BIND_HOST).
     ports:
-      - "${LOCAL_MODELS_PORT:-11435}:11434"
+      - "${VCT_BIND_HOST:-127.0.0.1}:${LOCAL_MODELS_PORT:-11435}:11434"
     volumes:
       # The Ollama store, from the same source the Ollama container used, at
       # the same path, READ-ONLY: VCO never writes into it. The router reads
@@ -307,6 +321,12 @@ services:
       - ${VCT_LOCAL_MODELS_SOURCE:-local_models}:/models:ro
       # The router preset, generated from the model table (see above).
       - ./local-models.ini:/etc/vco/local-models.ini:ro
+      # v0.2.111 NETX: the machine's API key FILE (owner-only on the host),
+      # read-only. install writes its HOST path into .env
+      # (VCT_LOCAL_MODELS_KEY_FILE, vco_lib/compose_env.py) after creating
+      # the key; without it compose stops here with the fix instead of
+      # starting an unauthenticated server.
+      - ${VCT_LOCAL_MODELS_KEY_FILE:?the local model server key path is not set - run python install.py --update}:/run/vco/local-models.key:ro
     # No OLLAMA_* server env any more: the window, the KV cache (q8_0), flash
     # attention and one slot per model are per-model preset entries. The idle
     # release is NOT the server's: the preset turns its own timer off
@@ -352,8 +372,9 @@ services:
     #   - launcher/src-tauri/src/commands/volumes.rs (volume_role)
     container_name: vco_code_embed
     restart: unless-stopped
+    # Loopback by default — see the weaviate note (VCT_BIND_HOST).
     ports:
-      - "${CODE_EMBED_PORT:-11440}:11440"
+      - "${VCT_BIND_HOST:-127.0.0.1}:${CODE_EMBED_PORT:-11440}:11440"
     environment:
       CODE_EMBED_BACKEND: "${CODE_EMBED_BACKEND:-gpu}"
       # v0.2.102 W6-B2: follows the backend (install writes it to .env from the
@@ -413,6 +434,9 @@ services:
       # `compose_env.write_service_keys` then writes CODE_EMBED_LOCAL_MODELS_URL
       # into infrastructure/.env from the `local_models` row.
       LOCAL_MODELS_URL: "${CODE_EMBED_LOCAL_MODELS_URL:-http://vco_local_models:11434}"
+      # v0.2.111 NETX: the local model server's key, read from the file
+      # mounted below (the image has no vco_lib; server.py reads this path).
+      LOCAL_MODELS_API_KEY_FILE: "/run/vco/local-models.key"
       HF_HOME: "/cache"
       HF_HUB_CACHE: "/cache"
       TRANSFORMERS_CACHE: "/cache"
@@ -441,6 +465,8 @@ services:
       # while the default named volume is empty. To reuse an existing
       # named volume instead, set VCT_CODE_EMBED_VOLUME_NAME below.
       - ${VCT_CODE_EMBED_CACHE_SOURCE:-code_embed_cache}:/cache
+      # v0.2.111 NETX: the local model server's key file (see local_models).
+      - ${VCT_LOCAL_MODELS_KEY_FILE:?the local model server key path is not set - run python install.py --update}:/run/vco/local-models.key:ro
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:11440/health')\""]
       interval: 30s

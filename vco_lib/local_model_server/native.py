@@ -695,14 +695,19 @@ def _finish(result: ProvisionResult, host: Host, pins: Pins, record_root: Option
             "exe": str(result.exe) if result.exe else None,
         })
     if result.exe is not None:
+        from vco_lib.local_model_server.api_key import ensure_key
         from vco_lib.local_model_server.launch import native_launch_descriptor, write_native_launch
 
+        # v0.2.111 NETX: the server reads its key from this file
+        # (--api-key-file); create it before the descriptor names it.
+        key_file = ensure_key()
         if models_dir is None:
             from vco_lib.local_model_server.provision_wire import default_local_models_dir
 
             models_dir = default_local_models_dir()
         descriptor = native_launch_descriptor(
-            result.exe, models_dir, port=_row_port() if port is None else port)
+            result.exe, models_dir, port=_row_port() if port is None else port,
+            api_key_file=key_file, platform=_SYS_PLATFORM.get(host.os))
         write_native_launch(descriptor, models_dir)
     return result
 
@@ -712,6 +717,9 @@ def _finish(result: ProvisionResult, host: Host, pins: Pins, record_root: Option
 # --------------------------------------------------------------------------
 
 _OS = {"Windows": "windows", "Darwin": "macos"}
+#: ``Host.os`` → ``sys.platform`` (the native server's bind host follows the
+#: host the descriptor is written for — launch.native_host).
+_SYS_PLATFORM = {"windows": "win32", "macos": "darwin"}
 _ARCH = {"amd64": "x64", "x86_64": "x64", "x64": "x64", "arm64": "arm64", "aarch64": "arm64"}
 
 

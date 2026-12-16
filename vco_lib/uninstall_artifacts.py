@@ -331,6 +331,14 @@ def _plan_state_files(plan: Plan, vct_root: Path) -> None:
         plan.remove.append(Removal(runtime, "tree", "native local model server runtime"))
     elif runtime.is_dir():
         plan.keep.append((runtime, "native local model server runtime behind a symlink or junction — not followed"))
+    # v0.2.111 NETX: the local model server's API key (owner-only; its path
+    # has ONE home) — a credential, removed with the rest of VCO's state.
+    from vco_lib.local_model_server.api_key import key_path
+
+    key = key_path(vct_root)
+    _add_file(plan, key, "local model server API key", vct_root)
+    if key.parent.is_dir() and _through_real_dirs(key, vct_root):
+        plan.prune_if_empty.append(key.parent)
     outside = vct_root / "backups" / "kg-reviewer-outside"
     if outside.exists():
         plan.keep.append((outside, "backups of your own files made by the KG reviewer"))

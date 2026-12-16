@@ -238,10 +238,10 @@ function Get-VcoWatchList {
     # Local model server (`local_models` service; llama-server since v0.2.111).
     # /v1/models: the one listing it AND an adopted Ollama answer — MUST
     # MATCH vco_lib.service_adoption.HEALTH_PATHS["local_models"].
-    @{ Name = "vco_local_models";    Port = $ol; Kind = "http"; Endpoint = "/v1/models" }
-    @{ Name = "vco_ollama";          Port = $ol; Kind = "http"; Endpoint = "/v1/models" }
-    @{ Name = "ollama";              Port = $ol; Kind = "http"; Endpoint = "/v1/models" }
-    @{ Name = "ollama_claude";       Port = $ol; Kind = "http"; Endpoint = "/v1/models" }
+    @{ Name = "vco_local_models";    Port = $ol; Kind = "httpkey"; Endpoint = "/v1/models" }
+    @{ Name = "vco_ollama";          Port = $ol; Kind = "httpkey"; Endpoint = "/v1/models" }
+    @{ Name = "ollama";              Port = $ol; Kind = "httpkey"; Endpoint = "/v1/models" }
+    @{ Name = "ollama_claude";       Port = $ol; Kind = "httpkey"; Endpoint = "/v1/models" }
     # Code-embedding service
     @{ Name = "vco_code_embed";      Port = $ce; Kind = "tcp";  Endpoint = "" }
     @{ Name = "vct_code_embed";      Port = $ce; Kind = "tcp";  Endpoint = "" }
@@ -263,6 +263,30 @@ function Test-PortHttp {
     param([int]$Port, [string]$Endpoint)
     try {
         $resp = Invoke-WebRequest -Uri "http://localhost:$Port$Endpoint" -TimeoutSec 3 -UseBasicParsing -ErrorAction Stop
+        return $resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400
+    } catch {
+        return $false
+    }
+}
+
+# v0.2.111 NETX: the local model server's key FILE (its path has ONE home,
+# vco_lib.local_model_server.api_key); the listing needs the key (only
+# /health is public). The key is read in-process, never put in argv. No
+# readable key -> the local-models rows are not probed, with the fix named.
+$LmKeyFile = ""
+try { $LmKeyFile = ((& $RunPy -m vco_lib.local_model_server.api_key path 2>$null | Out-String).Trim()) } catch { $LmKeyFile = "" }
+if (-not $LmKeyFile -or -not (Test-Path -LiteralPath $LmKeyFile -PathType Leaf)) {
+    Write-Output "verify-container-ports: the local model server API key $LmKeyFile is not readable - run python install.py --update; its port is not probed"
+    $LmKeyFile = ""
+}
+
+function Test-PortHttpKey {
+    param([int]$Port, [string]$Endpoint)
+    if (-not $LmKeyFile) { return $false }
+    try {
+        $key = (Get-Content -LiteralPath $LmKeyFile -Raw -ErrorAction Stop).Trim()
+        $resp = Invoke-WebRequest -Uri "http://localhost:$Port$Endpoint" -TimeoutSec 3 -UseBasicParsing `
+            -Headers @{ Authorization = "Bearer $key" } -ErrorAction Stop
         return $resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400
     } catch {
         return $false
@@ -324,7 +348,9 @@ foreach ($entry in (Get-VcoWatchList)) {
     # A dead main PID is a zombie whatever its port says; the port is probed
     # only for a live (or uncheckable) PID (parity with the .sh sibling).
     if (Test-ContainerPidAlive $name) {
-        $ok = if ($kind -eq "http") { Test-PortHttp $port $endpoint } else { Test-PortTcp $port }
+        $ok = if ($kind -eq "http") { Test-PortHttp $port $endpoint }
+              elseif ($kind -eq "httpkey") { Test-PortHttpKey $port $endpoint }
+              else { Test-PortTcp $port }
         if ($ok) {
             $script:healthy++
             Add-VcoLogContainer -Name $name -Port $port -Result "healthy"
