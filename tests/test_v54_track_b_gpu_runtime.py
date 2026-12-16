@@ -268,13 +268,39 @@ class RocmOverlayShipsTests(unittest.TestCase):
             "(candidate list probes it FIRST); it must ship",
         )
 
-    def test_overlay_carries_rocblas_workarounds(self):
-        body = self.OVERLAY.read_text(encoding="utf-8")
-        self.assertIn("SYS_PTRACE", body)
-        self.assertIn("HSA_OVERRIDE_GFX_VERSION", body)
-        self.assertIn("keep-groups", body)
-        self.assertIn("/dev/kfd", body)
-        self.assertIn("/dev/dri", body)
+    def test_overlay_carries_rocblas_workarounds_without_forcing_gfx_override(self):
+        import yaml
+
+        for name in ("podman-compose.rocm.yml", "docker-compose.rocm.yml"):
+            body = (REPO_ROOT / "infrastructure" / name).read_text(encoding="utf-8")
+            self.assertIn("SYS_PTRACE", body)
+            self.assertIn("/dev/kfd", body)
+            self.assertIn("/dev/dri", body)
+            self.assertIn('HSA_OVERRIDE_GFX_VERSION: "${VCT_ROCM_GFX_VERSION:-}"', body)
+            self.assertNotIn('HSA_OVERRIDE_GFX_VERSION: "10.3.0"', body)
+            # The default has no compatibility override; opting in renders the
+            # exact value requested through the compose substitution env.
+            default = yaml.safe_load(body.replace("${VCT_ROCM_GFX_VERSION:-}", ""))
+            opted_in = yaml.safe_load(body.replace("${VCT_ROCM_GFX_VERSION:-}", "10.3.0"))
+            env_key = ("services", "local_models", "environment", "HSA_OVERRIDE_GFX_VERSION")
+            default_env = default
+            opted_env = opted_in
+            for key in env_key:
+                default_env = default_env[key]
+                opted_env = opted_env[key]
+            self.assertFalse(default_env)
+            self.assertEqual(opted_env, "10.3.0")
+            if name.startswith("podman-"):
+                self.assertIn("keep-groups", body)
+
+    def test_rocm_gfx_override_is_written_only_when_explicitly_requested(self):
+        from vco_lib.compose_env import compose_substitution_env
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("VCT_ROCM_GFX_VERSION", None)
+            self.assertNotIn("VCT_ROCM_GFX_VERSION", compose_substitution_env({}))
+        with mock.patch.dict(os.environ, {"VCT_ROCM_GFX_VERSION": "10.3.0"}):
+            self.assertEqual(compose_substitution_env({})["VCT_ROCM_GFX_VERSION"], "10.3.0")
 
     def test_install_py_probes_short_name_first(self):
         # The overlay pick (v0.2.100: vco_lib.compose_provider, by the

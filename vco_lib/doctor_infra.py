@@ -17,6 +17,10 @@ lazily so this module never imports at ``doctor``'s import time.
   rename pass walks? Self-resolving ``compose_override_pair_diverged``, the
   one condition for that state (it superseded the rename pass's
   ``compose_override_filename_conflict``).
+* :func:`probe_local_models_gpu` (v0.2.111 PN-4) — does the local model
+  server really use its GPU: L0 + L1 of :mod:`vco_lib.gpu_verify`, plus the
+  L2 test load in the on-demand ``vco doctor`` only. L0/L1 conditions are
+  reported-not-owned (``gpu_verify`` owns them).
 """
 
 from __future__ import annotations
@@ -116,6 +120,95 @@ def probe_compose_override_pair(folder: Path, res, ctx: dict) -> list:
         command=cop.pair_remediation(pairs),
         detail=detail,
     )]
+
+
+def default_local_models_gpu(
+    *,
+    test_load=False,
+    row=None,
+    runtime=None,
+    run=None,
+    which=None,
+    spawn=None,
+    platform_name=None,
+):
+    """The real reading behind :func:`probe_local_models_gpu` (the
+    ``DoctorResolvers.local_models_gpu`` default): ``(row, runtime,
+    verdicts)`` — L0 + L1, plus the L2 test load when ``test_load``. The row
+    is the install record's (:func:`vco_lib.gpu_verify.recorded_gpu_row`)
+    with its ``gpu`` resolved; every process dependency is injectable."""
+    from vco_lib import gpu_verify as gv
+
+    base = dict(row) if row is not None else gv.recorded_gpu_row()
+    runtime = runtime or gv.session_runtime()
+    gpu_row = gv.resolve_gpu_row(base, runtime=runtime, run=run, which=which)
+    verdicts = gv.verify_gpu(
+        gpu_row, include_l0=True, include_l2=bool(test_load), runtime=runtime,
+        run=run, which=which, spawn=spawn, platform_name=platform_name,
+    )
+    return gpu_row, runtime, verdicts
+
+
+def probe_local_models_gpu(folder: Path, res, ctx: dict) -> list:
+    """v0.2.111 PN-4: L0 + L1 of :mod:`vco_lib.gpu_verify` — the
+    container's device (Linux) and the backend's device list — and, only
+    when the context carries ``doctor.CTX_GPU_TEST_LOAD`` (the on-demand
+    ``vco doctor``, never install's doctor phase; owner ruling 2026-12-16),
+    L2: one short test load whose ``offloaded N/M layers to GPU`` line
+    proves layers reach the GPU. One finding per layer that ran; install
+    roots only (the local model server is the machine's, and its conditions
+    live in the install root's ledger).
+
+    L2 runs nowhere else, so ``local_models_gpu_not_offloading`` is
+    doctor-owned and self-resolving (its entry is built by
+    :func:`local_models_gpu_entry` through ``gpu_verify``'s one builder). L0
+    and L1 are REPORTED-not-owned: ``compose_gpu_device_missing`` and
+    ``local_models_gpu_unavailable`` are emitted and resolved by install and
+    the session-start check, so this probe names them and their command but
+    writes no row for them. The reading comes through the
+    ``DoctorResolvers.local_models_gpu`` seam (default
+    :func:`default_local_models_gpu`)."""
+    from vco_lib import doctor as d
+    from vco_lib import gpu_verify as gv
+
+    if not _is_install_root(folder):
+        return []
+    found = res.resolve_local_models_gpu(test_load=bool(ctx.get(d.CTX_GPU_TEST_LOAD)))
+    if found is None:
+        return []
+    gpu_row, runtime, verdicts = found
+    findings = []
+    for verdict in verdicts:
+        problem = verdict.kind in (gv.GPU_MISSING, gv.GPU_NOT_OFFLOADING)
+        status = (d.STATUS_PROBLEM if problem else
+                  d.STATUS_UNKNOWN if verdict.kind == gv.GPU_UNKNOWN else d.STATUS_OK)
+        entry = gv.verdict_deferral_entry(
+            verdict, gpu_row, runtime=runtime, infra_dir=Path(folder) / "infrastructure",
+        ) if problem else None
+        findings.append(d.Finding(
+            probe=f"local_models_gpu_{(verdict.layer or 'L1').lower()}",
+            status=status,
+            summary=verdict.detail,
+            condition_id=verdict.condition_id,
+            command=entry.command_to_apply if entry is not None else "",
+            detail={"layer": verdict.layer, "kind": verdict.kind, "evidence": verdict.evidence,
+                    "gpu": gpu_row.get("gpu"), "backend": gpu_row.get("backend"),
+                    "runtime": runtime, "container": gpu_row.get("container_name") or ""},
+        ))
+    return findings
+
+
+def local_models_gpu_entry(finding):
+    """The ``local_models_gpu_not_offloading`` row an L2 problem finding owes
+    — rebuilt through :func:`vco_lib.gpu_verify.l2_deferral_entry`, the one
+    builder of that row."""
+    from vco_lib import gpu_verify as gv
+
+    detail = finding.detail or {}
+    return gv.l2_deferral_entry(
+        gv.GPUVerdict(gv.GPU_NOT_OFFLOADING, finding.summary, layer="L2"),
+        gpu=str(detail.get("gpu") or "cpu"),
+    )
 
 
 def compose_override_pair_entry(finding):

@@ -66,12 +66,27 @@ case "$verb" in
     printf '%s\\n' "$FAKE_RESOLVE_SHELL"
     exit 3 ;;
   vco_lib.service_lifecycle)
+    if [ "$3" = "plan" ]; then
+      for a in "$@"; do
+        if [ "$a" = "--json" ]; then
+          printf '%s\\n' "$FAKE_PLAN_JSON"
+          exit 0
+        fi
+      done
+      printf '%s\\n' "$FAKE_PLAN_SHELL"
+      exit 0
+    fi
+    if [ "$3" = "session-reconcile" ]; then
+      exit 0
+    fi
     while [ $# -gt 0 ]; do
       if [ "$1" = "--" ]; then shift; break; fi
       shift
     done
     export VCO_SESSION_LOCK_HELD=1 VCO_SESSION_DETACHED=1
     exec "$@" ;;
+  vco_lib.gpu_verify)
+    exit "${FAKE_GPU_RC:-0}" ;;
   vco_lib.container_engine_start)
     # FINAL2 L-2 leg: with FAKE_ENGINE_STDERR set, behave like a venv too
     # broken to import vco_lib — traceback text on stderr, exit 1.
@@ -114,7 +129,44 @@ RESOLVE_JSON_NOT_INSTALLED["installed"] = None
 RESOLVE_JSON_NOT_INSTALLED["reason"] = "fake: no container runtime installed"
 RESOLVE_JSON_NOT_INSTALLED = json.dumps(RESOLVE_JSON_NOT_INSTALLED)
 
+RESOLVE_SHELL_READY = """\
+VCO_RUNTIME_STATE=resolved
+VCO_RUNTIME=podman
+VCO_RUNTIME_INSTALLED=podman
+VCO_COMPOSE_CMD=podman-compose
+VCO_COMPOSE_ARGV=(podman-compose)
+VCO_RUNTIME_REASON=fake: runtime ready
+VCO_RUNTIME_REQUESTED=
+VCO_RUNTIME_REQUESTED_VIA=
+VCO_RUNTIME_REQUESTED_INSTALLED=0
+VCO_RUNTIME_ALTERNATIVE_USABLE=
+VCO_RUNTIME_RECONCILED=0
+"""
+RESOLVE_JSON_READY = json.dumps({
+    "state": "resolved", "runtime": "podman", "installed": "podman",
+    "compose": ["podman-compose"], "compose_form": "standalone",
+    "daemon_responsive": True, "reason": "fake: runtime ready",
+    "requested": None, "requested_via": None, "requested_installed": False,
+    "alternative_usable": None, "record_reconciled": False,
+})
+PLAN_SHELL_EMPTY = """\
+VCO_MANAGED_SERVICES=
+VCO_NATIVE_SERVICES=
+VCO_ADOPTED_CONTAINERS=
+"""
+PLAN_JSON_EMPTY = json.dumps({
+    "managed_services": [], "native_services": [], "adopted_containers": [], "services": {},
+})
+
+READY_ENV = {
+    "FAKE_RESOLVE_SHELL": RESOLVE_SHELL_READY,
+    "FAKE_RESOLVE_JSON": RESOLVE_JSON_READY,
+    "FAKE_PLAN_SHELL": PLAN_SHELL_EMPTY,
+    "FAKE_PLAN_JSON": PLAN_JSON_EMPTY,
+}
+
 ENGINE_LINE = "-m vco_lib.container_engine_start ensure"
+GPU_SESSION_LINE = "-m vco_lib.gpu_verify --session"
 
 #: What the fake "broken venv" writes on stderr (FINAL2 L-2 leg): the hook
 #: spawners must append it to the outcome log, not discard it.
@@ -182,6 +234,11 @@ class _HookCase(unittest.TestCase):
         return self.log.exists() and any(
             ln.strip() == ENGINE_LINE for ln in self.log.read_text().splitlines())
 
+    def _gpu_session_started(self, wait_s: float = 15.0) -> bool:
+        _wait_for_line(self.log, GPU_SESSION_LINE, timeout_s=wait_s)
+        return self.log.exists() and any(
+            ln.strip() == GPU_SESSION_LINE for ln in self.log.read_text().splitlines())
+
     def _engine_outcome_log(self) -> Path:
         """The CLI's OWN outcome log (sole ownership — the spawners never
         write it): resolved under the same ``VCT_STATE_DIR`` the test sets
@@ -211,6 +268,23 @@ class BashHookWiringTests(_HookCase):
         self.assertIn("skipping", proc.stdout)
         self.assertTrue(self._engine_started(),
                         "engine down: the hook must fire the auto-start CLI; "
+                        f"log:\n{self.log.read_text() if self.log.exists() else '<none>'}")
+
+    def test_no_runtime_still_spawns_the_gpu_session_check(self):
+        # A native local model server needs no container runtime, so the
+        # no-runtime exit spawns the check too (PN-4).
+        proc = self._run_sh(FAKE_RESOLVE_SHELL=RESOLVE_SHELL_NOT_INSTALLED,
+                             FAKE_RESOLVE_JSON=RESOLVE_JSON_NOT_INSTALLED, FAKE_GPU_RC="9")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(self._gpu_session_started(),
+                        "the no-runtime exit must spawn the GPU session check; "
+                        f"log:\n{self.log.read_text() if self.log.exists() else '<none>'}")
+
+    def test_session_gpu_check_is_detached_and_never_fails_the_hook(self):
+        proc = self._run_sh(**READY_ENV, FAKE_GPU_RC="9")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(self._gpu_session_started(),
+                        "the resolved session path must spawn the bounded L1 check; "
                         f"log:\n{self.log.read_text() if self.log.exists() else '<none>'}")
 
     def test_nothing_installed_fires_nothing(self):
@@ -265,6 +339,23 @@ class Ps1HookWiringTests(_HookCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(self._engine_started(),
                         "engine down: the .ps1 hook must fire the auto-start CLI; "
+                        f"log:\n{self.log.read_text() if self.log.exists() else '<none>'}")
+
+    def test_no_runtime_still_spawns_the_gpu_session_check(self):
+        # A native local model server needs no container runtime, so the
+        # no-runtime exit spawns the check too (PN-4).
+        proc = self._run_ps1(FAKE_RESOLVE_SHELL=RESOLVE_SHELL_NOT_INSTALLED,
+                             FAKE_RESOLVE_JSON=RESOLVE_JSON_NOT_INSTALLED, FAKE_GPU_RC="9")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(self._gpu_session_started(),
+                        "the .ps1 no-runtime exit must spawn the GPU session check; "
+                        f"log:\n{self.log.read_text() if self.log.exists() else '<none>'}")
+
+    def test_session_gpu_check_is_detached_and_never_fails_the_hook(self):
+        proc = self._run_ps1(**READY_ENV, FAKE_GPU_RC="9")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(self._gpu_session_started(),
+                        "the resolved .ps1 session path must spawn the bounded L1 check; "
                         f"log:\n{self.log.read_text() if self.log.exists() else '<none>'}")
 
     def test_nothing_installed_fires_nothing(self):

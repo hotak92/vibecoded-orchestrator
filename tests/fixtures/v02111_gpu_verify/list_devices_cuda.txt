@@ -1,0 +1,2 @@
+Available devices:
+  CUDA0: NVIDIA GeForce RTX 4080 SUPER (15923 MiB, 11393 MiB free)

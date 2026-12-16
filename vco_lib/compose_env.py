@@ -212,6 +212,12 @@ def compose_substitution_env(embed_config: dict, *,
         # protects before install is exactly the one written here.
         env[key] = (provision_wire.installed_source(infra_dir, {}) if infra_dir is not None
                     else str(provision_wire.default_local_models_dir()))
+    # v0.2.111 PN-4: ROCm's HSA_GFX override is a card-specific workaround,
+    # never a default for every AMD GPU. Persist/export only an explicit opt-in;
+    # both ROCm overlays substitute an empty value when it is absent.
+    rocm_gfx = os.environ.get("VCT_ROCM_GFX_VERSION", "").strip()
+    if rocm_gfx:
+        env["VCT_ROCM_GFX_VERSION"] = rocm_gfx
     return env
 
 
