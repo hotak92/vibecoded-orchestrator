@@ -42,7 +42,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
-__all__ = ["is_loopback_host", "is_loopback_url", "open_probe", "probe_headers", "probe_reachable"]
+__all__ = ["is_loopback_host", "is_loopback_url", "open_no_redirect", "open_probe", "probe_headers", "probe_reachable"]
 
 
 def is_loopback_host(host: str) -> bool:
@@ -113,14 +113,24 @@ def probe_headers(url: str) -> dict[str, str]:
     return auth_headers()
 
 
+def open_no_redirect(request: urllib.request.Request, timeout: float) -> Any:
+    """Open a prebuilt GET/POST request without EVER following a redirect.
+
+    This is the one urllib transport rule for keyed requests as well as
+    probes: a 3xx raises ``HTTPError`` at the original endpoint, so urllib
+    cannot copy Authorization to another origin. Loopback bypasses proxies.
+    """
+    opener = _LOOPBACK_OPENER if is_loopback_url(request.full_url) else _OPENER
+    return opener.open(request, timeout=timeout)  # noqa: S310 - scheme checked by callers
+
+
 def open_probe(url: str, timeout: float) -> Any:
     """``urlopen(url, timeout=…)`` without following redirects, and without a
     proxy when *url* is loopback. Same return value and exceptions as
     ``urlopen`` (a 3xx raises ``HTTPError``); the local model server's listing
     carries its key (module docstring)."""
-    opener = _LOOPBACK_OPENER if is_loopback_url(url) else _OPENER
     request = urllib.request.Request(url, headers=probe_headers(url))
-    return opener.open(request, timeout=timeout)  # noqa: S310 - service probe; scheme checked by callers
+    return open_no_redirect(request, timeout)
 
 
 def probe_reachable(url: str, timeout: float) -> Optional[str]:

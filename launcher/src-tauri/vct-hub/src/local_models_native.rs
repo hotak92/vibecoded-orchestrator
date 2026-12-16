@@ -22,11 +22,14 @@
 //! * **Nothing held** — resolve the paths (Python, once per session:
 //!   `python -m vco_lib.local_model_server.launch paths --json`), load and
 //!   check `launch.json` ([`load_launch`]: present, well-formed, `exe` an
-//!   existing file INSIDE the runtime root), refuse when anything already
-//!   answers on its port (adopt nothing, spawn nothing), else spawn it with
-//!   output to `<logs>/local-models-native.log` (the previous run's kept as
-//!   `.1`; truncated when it passes [`LOG_CAP_BYTES`]) and record the pid file
-//!   `<vct_root>/state/local-models.pid`.
+//!   existing file INSIDE the runtime root and exactly one canonical,
+//!   readable `--api-key-file`), and require descriptor port == row port. If
+//!   the port answers, re-adopt ONLY a live process whose pid record proves
+//!   pid + start token + canonical live exe + port + a dead recording hub;
+//!   otherwise leave it alone and emit the unsupervised deferral. Otherwise
+//!   spawn it with output to `<logs>/local-models-native.log` (the previous
+//!   run's kept as `.1`; both bounded at [`LOG_CAP_BYTES`], on death as well
+//!   as alive ticks) and record `<vct_root>/state/local-models.pid`.
 //! * **Held and alive** — `GET /health` on its port, logged on change. The
 //!   first healthy answer in a hub session clears a [`DEFERRAL_ID`] row an
 //!   earlier session wrote (paired-resolution: this is the site its registry
@@ -43,9 +46,9 @@
 //!
 //! ## Stop
 //!
-//! Only the child THIS hub holds — the `Child` handle, its pid checked
-//! against the pid file record and its process start token — is ever
-//! signalled; nothing is killed by name or by port. The hub's graceful
+//! Only the child THIS hub holds or re-adopted — its pid checked against the
+//! pid file record and its exact process start token — is ever signalled;
+//! nothing is killed by name or by port. The hub's graceful shutdown
 //! shutdown ([`shutdown`], called from `main.rs` after SIGTERM — which is what
 //! `vct-hub --stop` and uninstall's quiesce step send) stops it too.
 
@@ -58,7 +61,8 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use vct_launcher_core::db::service_endpoints::{EndpointBackend, EndpointMode, ServiceEndpointRow};
 use vct_launcher_core::process::{
-    process_start_token, start_token_verdict, CommandExt as _, StartTokenVerdict,
+    CommandExt as _, StartTokenVerdict, pid_is_alive, process_exe, process_start_token,
+    start_token_verdict,
 };
 use vct_launcher_core::services::child_supervision::{
     self as cs, HealthReading, Supervised, Supervision,
@@ -111,6 +115,7 @@ pub struct NativePaths {
     pub launch: PathBuf,
     pub runtime_root: PathBuf,
     pub pid_file: PathBuf,
+    pub api_key: PathBuf,
 }
 
 /// Parse `launch paths --json`.
@@ -131,6 +136,7 @@ pub fn parse_paths_reply(stdout: &str) -> Result<NativePaths, String> {
         launch: field("launch")?,
         runtime_root: field("runtime_root")?,
         pid_file: field("pid_file")?,
+        api_key: field("api_key")?,
     })
 }
 
@@ -166,7 +172,7 @@ pub fn load_launch(paths: &NativePaths) -> Result<Launch, String> {
                 "no launch descriptor at {} — the native runtime is not provisioned \
                  (`python install.py --update` places it)",
                 paths.launch.display()
-            ))
+            ));
         }
         Err(e) => return Err(format!("cannot read {}: {e}", paths.launch.display())),
     };
@@ -225,6 +231,40 @@ pub fn load_launch(paths: &NativePaths) -> Result<Launch, String> {
             cwd.display()
         )));
     }
+    let key_flags: Vec<usize> = d
+        .argv
+        .iter()
+        .enumerate()
+        .filter_map(|(i, arg)| (arg == "--api-key-file").then_some(i))
+        .collect();
+    if key_flags.len() != 1 {
+        return Err(malformed(
+            "exactly one `--api-key-file <canonical key path>` is required; refused",
+        ));
+    }
+    let key_arg = key_flags[0] + 1;
+    let Some(key_arg_value) = d.argv.get(key_arg) else {
+        return Err(malformed("`--api-key-file` has no path; refused"));
+    };
+    let expected_key = dunce::canonicalize(&paths.api_key).map_err(|e| {
+        format!(
+            "the local model server key {} cannot be resolved ({e}); run `python install.py --update`",
+            paths.api_key.display()
+        )
+    })?;
+    let named_key = dunce::canonicalize(key_arg_value).map_err(|e| {
+        malformed(&format!(
+            "`--api-key-file` path {key_arg_value:?} cannot be resolved ({e})"
+        ))
+    })?;
+    if named_key != expected_key {
+        return Err(malformed(
+            "`--api-key-file` does not name the canonical local model server key; refused",
+        ));
+    }
+    // Validate the bytes at the execution boundary without logging them. A
+    // missing/malformed key is a broken install, never an unauthenticated run.
+    vct_launcher_core::services::local_models_key::read_key(&expected_key)?;
     Ok(Launch {
         exe,
         argv: d.argv,
@@ -236,19 +276,31 @@ pub fn load_launch(paths: &NativePaths) -> Result<Launch, String> {
 
 // ─── Spawn, log, pid file ───────────────────────────────────────────────
 
+fn rotated_log_path(log: &Path) -> PathBuf {
+    let mut old = log.as_os_str().to_owned();
+    old.push(".1");
+    PathBuf::from(old)
+}
+
+fn bound_logs(log: &Path) {
+    bound_log(log);
+    bound_log(&rotated_log_path(log));
+}
+
 /// Open the log for a new run: the previous run's log becomes `<log>.1`
-/// (replacing the one before it), the new one starts empty.
+/// (replacing the one before it), the new one starts empty. Both files are
+/// bounded before and after rotation, including crash-only runs.
 fn open_log_for_spawn(log: &Path) -> Result<std::fs::File, String> {
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     }
+    bound_logs(log);
     if log.exists() {
-        let mut old = log.as_os_str().to_owned();
-        old.push(".1");
+        let old = rotated_log_path(log);
         let _ = std::fs::remove_file(&old);
         let _ = std::fs::rename(log, &old);
     }
-    std::fs::OpenOptions::new()
+    let opened = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
@@ -259,7 +311,9 @@ fn open_log_for_spawn(log: &Path) -> Result<std::fs::File, String> {
             drop(f);
             std::fs::OpenOptions::new().append(true).open(log)
         })
-        .map_err(|e| format!("open {}: {e}", log.display()))
+        .map_err(|e| format!("open {}: {e}", log.display()));
+    bound_logs(log);
+    opened
 }
 
 /// Truncate a running server's log that has passed [`LOG_CAP_BYTES`].
@@ -304,6 +358,62 @@ struct Held {
     pid: u32,
     start_token: Option<String>,
     pid_file: PathBuf,
+    port: u16,
+}
+
+#[derive(Debug, Deserialize)]
+struct PidRecord {
+    pid: u32,
+    start_token: Option<String>,
+    exe: String,
+    port: u16,
+    hub_pid: u32,
+}
+
+/// Re-adopt ONLY the native server a dead VCO hub provably started. Every
+/// field participates; a foreign, reused, live-hub, or uncertain claimant is
+/// left untouched and the caller surfaces `local_models_native_unsupervised`.
+fn proven_dead_hub_orphan(paths: &NativePaths, launch: &Launch) -> Result<Held, String> {
+    let raw = std::fs::read_to_string(&paths.pid_file)
+        .map_err(|e| format!("no readable native-server pid record: {e}"))?;
+    let record: PidRecord = serde_json::from_str(&raw)
+        .map_err(|e| format!("the native-server pid record is malformed: {e}"))?;
+    if record.pid <= 1 || record.port != launch.port {
+        return Err("the pid record's pid/port does not match this launch".to_string());
+    }
+    if record.hub_pid == 0 || record.hub_pid == std::process::id() || pid_is_alive(record.hub_pid) {
+        return Err(format!(
+            "the recording hub pid {} is live or unverifiable; this is not a dead-hub orphan",
+            record.hub_pid
+        ));
+    }
+    let token = record
+        .start_token
+        .as_deref()
+        .filter(|t| !t.is_empty())
+        .ok_or("the pid record has no process start token")?;
+    if start_token_verdict(Some(token), process_start_token(record.pid).as_deref())
+        != StartTokenVerdict::Same
+    {
+        return Err("the recorded pid is dead, reused, or its start token cannot be proved".into());
+    }
+    let recorded_exe = dunce::canonicalize(&record.exe)
+        .map_err(|e| format!("the recorded executable cannot be canonicalized: {e}"))?;
+    if recorded_exe != launch.exe {
+        return Err("the recorded executable is not the descriptor's canonical runtime exe".into());
+    }
+    let running_exe = process_exe(record.pid)
+        .and_then(|p| dunce::canonicalize(p).ok())
+        .ok_or("the live process executable cannot be read")?;
+    if running_exe != launch.exe {
+        return Err("the live pid does not execute the recorded runtime binary".into());
+    }
+    Ok(Held {
+        pid: record.pid,
+        start_token: Some(token.to_string()),
+        pid_file: paths.pid_file.clone(),
+        port: launch.port,
+    })
 }
 
 fn write_pid_file(held: &Held, exe: &Path, port: u16) {
@@ -390,6 +500,9 @@ pub enum Tick {
 pub struct NativeSupervisor {
     slot: Mutex<Option<Supervised>>,
     held: Option<Held>,
+    /// A dead hub's identity-proven child. It has no `Child` handle, so it is
+    /// tracked separately and stopped by pid + exact start token + own group.
+    adopted: Option<Held>,
     backoff: Duration,
     deferral_emitted: bool,
     deferral_attempts: u8,
@@ -416,6 +529,7 @@ impl NativeSupervisor {
         NativeSupervisor {
             slot: Mutex::new(None),
             held: None,
+            adopted: None,
             backoff,
             deferral_emitted: false,
             deferral_attempts: 0,
@@ -430,11 +544,21 @@ impl NativeSupervisor {
 
     /// The pid of the live child this hub holds.
     pub fn held_pid(&self) -> Option<u32> {
-        cs::poll(&self.slot)
+        if let Some(pid) = cs::poll(&self.slot) {
+            return Some(pid);
+        }
+        self.adopted.as_ref().and_then(|h| {
+            (start_token_verdict(
+                h.start_token.as_deref(),
+                process_start_token(h.pid).as_deref(),
+            ) == StartTokenVerdict::Same
+                && pid_is_alive(h.pid))
+            .then_some(h.pid)
+        })
     }
 
     fn has_entry(&self) -> bool {
-        self.slot.lock().map(|g| g.is_some()).unwrap_or(false)
+        self.adopted.is_some() || self.slot.lock().map(|g| g.is_some()).unwrap_or(false)
     }
 
     /// Log `msg` once — a steady refusal is one line, not one per tick.
@@ -442,6 +566,21 @@ impl NativeSupervisor {
         if self.last_note.as_deref() != Some(msg) {
             tracing::warn!("[vct-hub] native local model server: {}", msg);
             self.last_note = Some(msg.to_string());
+        }
+    }
+
+    fn report_unsupervised(&mut self, host: &mut dyn NativeHost, detected: String) {
+        if self.deferral_emitted || self.deferral_attempts >= MAX_DEFERRAL_ATTEMPTS {
+            return;
+        }
+        self.deferral_attempts += 1;
+        match host.emit_unsupervised(&detected) {
+            Ok(()) => self.deferral_emitted = true,
+            Err(e) => tracing::warn!(
+                "[vct-hub] native local model server: could not record `{}`: {}",
+                DEFERRAL_ID,
+                e
+            ),
         }
     }
 
@@ -495,29 +634,46 @@ impl NativeSupervisor {
                 return Tick::Refused(e);
             }
         };
-        if cs::port_occupied(launch.port, PROBE_TIMEOUT) {
-            let (state, pid) = cs::probe_pid_file(&paths.pid_file);
-            let recorded = match (state, pid) {
-                (cs::ProcessState::Running, Some(pid)) => format!(
-                    " ({} records pid {pid}, a server this hub did not start)",
-                    paths.pid_file.display()
-                ),
-                _ => String::new(),
-            };
-            self.note(&format!(
-                "port {} already answers{recorded}; this hub does not hold that process, \
-                 so it adopts nothing and starts nothing.",
-                launch.port
-            ));
-            return Tick::PortTaken(launch.port);
-        }
         if let Some(row) = host.row() {
             if row.port != launch.port {
-                self.note(&format!(
+                let why = format!(
                     "launch.json serves port {} while the local_models row names port {}; \
-                     clients of the row will not reach it.",
+                     refusing to launch or clear health on the wrong endpoint",
                     launch.port, row.port
-                ));
+                );
+                self.note(&why);
+                self.report_unsupervised(host, why.clone());
+                return Tick::Refused(why);
+            }
+        }
+        if cs::port_occupied(launch.port, PROBE_TIMEOUT) {
+            match proven_dead_hub_orphan(&paths, &launch) {
+                Ok(held) => {
+                    let pid = held.pid;
+                    // Re-point the existing record at THIS hub only after all
+                    // identity checks passed. The process is not replaced.
+                    write_pid_file(&held, &launch.exe, launch.port);
+                    self.adopted = Some(held);
+                    self.log = Some(host.log_path());
+                    self.last_note = None;
+                    self.last_health = None;
+                    tracing::warn!(
+                        "[vct-hub] native local model server: re-adopted the identity-proven \
+                         orphan (pid {}) left by the dead recording hub.",
+                        pid
+                    );
+                    return Tick::Alive(pid);
+                }
+                Err(why) => {
+                    let detected = format!(
+                        "Port {} answers, but its pid record is not a proven orphan of a dead \
+                         VCO hub ({why}); the process is left untouched and remains unsupervised.",
+                        launch.port
+                    );
+                    self.note(&detected);
+                    self.report_unsupervised(host, detected);
+                    return Tick::PortTaken(launch.port);
+                }
             }
         }
         let log = host.log_path();
@@ -556,15 +712,70 @@ impl NativeSupervisor {
             pid,
             start_token: process_start_token(pid),
             pid_file: paths.pid_file.clone(),
+            port: launch.port,
         };
         write_pid_file(&held, &launch.exe, launch.port);
         self.held = Some(held);
     }
 
     fn supervise_entry(&mut self, host: &mut dyn NativeHost) -> Tick {
+        let row_port = host.row().map(|r| r.port);
+        let active_port = self.adopted.as_ref().map(|h| h.port).or_else(|| {
+            self.slot
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|e| e.port))
+        });
+        if let (Some(row), Some(active)) = (row_port, active_port) {
+            if row != active {
+                let stopped = self.stop_held();
+                let why = if stopped.is_some() {
+                    format!(
+                        "the local_models row now names port {row} while the held server used \
+                         {active}; stopped only that held server and refusing the mismatch"
+                    )
+                } else {
+                    format!(
+                        "the local_models row now names port {row} while the held server used \
+                         {active}; its tree stop is NOT confirmed and the mismatch is refused"
+                    )
+                };
+                self.note(&why);
+                self.report_unsupervised(host, why.clone());
+                return Tick::Refused(why);
+            }
+        }
+        if let Some(h) = self.adopted.as_ref() {
+            let alive = pid_is_alive(h.pid)
+                && start_token_verdict(
+                    h.start_token.as_deref(),
+                    process_start_token(h.pid).as_deref(),
+                ) == StartTokenVerdict::Same;
+            if alive {
+                let pid = h.pid;
+                self.watch_alive(host, pid);
+                return Tick::Alive(pid);
+            }
+        }
+        if let Some(h) = self.adopted.take() {
+            tracing::warn!(
+                "[vct-hub] native local model server: the re-adopted server (pid {}) exited.",
+                h.pid
+            );
+            remove_pid_file(&h);
+            if let Some(log) = &self.log {
+                bound_logs(log);
+            }
+            if let Ok(mut g) = self.slot.lock() {
+                *g = Some(Supervised::failed_start(h.port));
+            }
+        }
         if let Some(pid) = cs::poll(&self.slot) {
             self.watch_alive(host, pid);
             return Tick::Alive(pid);
+        }
+        if let Some(log) = &self.log {
+            bound_logs(log);
         }
         if let Some(h) = self.held.take() {
             tracing::warn!(
@@ -633,33 +844,22 @@ impl NativeSupervisor {
     }
 
     fn give_up(&mut self, host: &mut dyn NativeHost, why: &str) {
+        let log = host.log_path();
+        bound_logs(&log);
         if self.deferral_emitted || self.deferral_attempts >= MAX_DEFERRAL_ATTEMPTS {
             return;
         }
-        self.deferral_attempts += 1;
-        let log = host.log_path();
         let detected = format!(
             "The native local model server this hub started stopped running ({why}); the hub \
              restarts it once per session and will not restart it again. Its output: {}",
             log.display()
         );
-        match host.emit_unsupervised(&detected) {
-            Ok(()) => {
-                self.deferral_emitted = true;
-                tracing::error!(
-                    "[vct-hub] native local model server: GIVING UP ({}); recorded `{}`.",
-                    why,
-                    DEFERRAL_ID
-                );
-            }
-            Err(e) => tracing::error!(
-                "[vct-hub] native local model server: GIVING UP ({}); the `{}` record could \
-                 not be written: {}",
-                why,
-                DEFERRAL_ID,
-                e
-            ),
-        }
+        self.report_unsupervised(host, detected);
+        tracing::error!(
+            "[vct-hub] native local model server: GIVING UP ({}); `{}` recording attempted.",
+            why,
+            DEFERRAL_ID
+        );
     }
 
     /// The held child answered `/health`: clear the [`DEFERRAL_ID`] row an
@@ -682,12 +882,17 @@ impl NativeSupervisor {
     }
 
     fn watch_alive(&mut self, host: &mut dyn NativeHost, pid: u32) {
-        let port = self
-            .slot
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|e| e.port));
+        let port = self.adopted.as_ref().map(|h| h.port).or_else(|| {
+            self.slot
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|e| e.port))
+        });
         if let Some(port) = port {
+            // Health is evidence ONLY on the current endpoint row's port.
+            if host.row().map(|r| r.port) != Some(port) {
+                return;
+            }
             let reading = cs::health_status(port, PROBE_TIMEOUT);
             if reading.healthy() {
                 self.clear_unsupervised(host);
@@ -719,17 +924,39 @@ impl NativeSupervisor {
             }
         }
         if let Some(log) = &self.log {
-            bound_log(log);
+            bound_logs(log);
         }
     }
 
-    /// Stop the child this hub holds (if any) and cancel any pending respawn.
-    /// The process group is signalled only when the held pid matches this
-    /// hub's record AND its start token is not a different process's; the
-    /// handle's own kill is the fallback otherwise. Returns the stopped pid.
+    /// Stop the child this hub holds or re-adopted, cancelling any respawn.
+    /// Owned groups require an EXACT start-token match; adopted processes are
+    /// stopped by the same pid + token proof. A tree that is not confirmed
+    /// empty is never reported as successfully stopped.
     pub fn stop_held(&mut self) -> Option<u32> {
+        if let Some(h) = self.adopted.take() {
+            let pid = h.pid;
+            let stopped = h
+                .start_token
+                .as_deref()
+                .is_some_and(|token| cs::stop_adopted_tree(pid, token, STOP_GRACE));
+            if stopped {
+                remove_pid_file(&h);
+            } else {
+                self.note(&format!(
+                    "the re-adopted server tree (pid {pid}) could not be confirmed stopped; \
+                     leaving its pid record for a safe retry"
+                ));
+                self.adopted = Some(h);
+            }
+            self.last_health = None;
+            if let Some(log) = &self.log {
+                bound_logs(log);
+            }
+            return stopped.then_some(pid);
+        }
         let (taken, _) = cs::take(&self.slot);
         let held = self.held.take();
+        let no_live_child = taken.as_ref().and_then(|e| e.child.as_ref()).is_none();
         let mut stopped = None;
         if let Some(mut child) = taken.and_then(|e| e.child) {
             let pid = child.id();
@@ -738,25 +965,38 @@ impl NativeSupervisor {
                     && start_token_verdict(
                         h.start_token.as_deref(),
                         process_start_token(pid).as_deref(),
-                    ) != StartTokenVerdict::Reused
+                    ) == StartTokenVerdict::Same
             });
-            if verified {
-                cs::stop_child_tree(&mut child, STOP_GRACE);
+            let tree_stopped = if verified {
+                cs::stop_child_tree(&mut child, STOP_GRACE)
             } else {
                 tracing::warn!(
-                    "[vct-hub] native local model server: the held pid {} does not match this \
-                     hub's record; stopping the handle only.",
+                    "[vct-hub] native local model server: the held pid {} no longer has its \
+                     exact recorded start token; stopping the handle only, not its group.",
                     pid
                 );
                 let _ = child.kill();
                 let _ = child.wait();
+                false
+            };
+            if tree_stopped {
+                stopped = Some(pid);
+            } else {
+                self.note(&format!(
+                    "the held server tree (pid {pid}) could not be confirmed empty; not \
+                     reporting a successful tree stop"
+                ));
             }
-            stopped = Some(pid);
         }
         if let Some(h) = held {
-            remove_pid_file(&h);
+            if stopped.is_some() || no_live_child {
+                remove_pid_file(&h);
+            }
         }
         self.last_health = None;
+        if let Some(log) = &self.log {
+            bound_logs(log);
+        }
         stopped
     }
 
@@ -848,14 +1088,13 @@ impl NativeHost for HubHost {
             &root,
             &deferral_bridge::DeferralEntryFields {
                 condition_id: DEFERRAL_ID,
-                title: "The native local model server keeps stopping",
+                title: "The native local model server is not supervised",
                 detected,
-                why_deferred: "The hub restarts the native local model server once per session. \
-                               It stopped again, so the hub stopped restarting it rather than \
-                               loop: something keeps it from staying up (a model that does not \
-                               fit in memory, a port, a damaged runtime), and only its output \
-                               says which.",
-                command_to_apply: "# Read the server's output (the path is in 'Detected' above), fix the cause, then:\n\
+                why_deferred: "The hub starts and, after a crash, re-adopts only an \
+                               identity-proven native server. Repeated deaths, a descriptor/row \
+                               port mismatch, or a foreign or uncertain listener is surfaced \
+                               rather than hidden by an unsafe launch, stop, or health clear.",
+                command_to_apply: "# Fix the cause named in 'Detected' (and inspect the native server log), then:\n\
                                    python install.py --update\n\
                                    # (it re-checks the runtime and restarts the hub, which starts the server again)",
                 severity: "warning",

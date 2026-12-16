@@ -61,6 +61,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from vco_lib import (  # noqa: E402
     code_embed_image,
+    compose_env,
     containers,
     install_services_guard,
     service_adoption,
@@ -314,6 +315,8 @@ class World:
 
         self.fetched = []               # health URLs probed
         self.all_argv = []              # EVERY runtime call, in order
+        self.compose_envs = []          # child env of each compose invocation
+        self.add_key_mount_on_up = False  # simulate NETX recreation adding the key
         self._label_refused = set()
 
     # -- the run seam ------------------------------------------------------
@@ -343,6 +346,8 @@ class World:
             # its project label, podman-compose's network label is missing).
             return _cp(argv, 0, json.dumps({"com.docker.compose.project": OWN_PROJECT}))
         if rest[0] == "compose":
+            if argv[-1] != "version":
+                self.compose_envs.append(kwargs.get("env"))
             return self._compose(argv)
         raise AssertionError(f"unexpected runtime argv in tests: {argv}")
 
@@ -389,7 +394,14 @@ class World:
         if service in self.fail_up_stderr:
             return _cp(argv, 1, "", self.fail_up_stderr[service])
         # a successful up re-creates the service's container under `project`
-        self.projects[SERVICE_TO_CONTAINER[service]] = project
+        container = SERVICE_TO_CONTAINER[service]
+        self.projects[container] = project
+        if self.add_key_mount_on_up:
+            from vco_lib.local_model_server import api_key
+            mounts = LIVE[container]["mounts"]
+            if not any(m.get("Destination") == api_key.CONTAINER_KEY_PATH for m in mounts):
+                mounts.append({"Type": "bind", "Source": str(api_key.key_path()),
+                               "Destination": api_key.CONTAINER_KEY_PATH, "Mode": "ro"})
         return _cp(argv)
 
     # -- the other seams ---------------------------------------------------
@@ -825,6 +837,29 @@ class AdoptionFlowTests(_TempCase):
                 self.assertNotEqual(argv[2], "vco_code_embed")
             if argv[-1] == "code_embed":
                 self.fail(f"refused service was brought up: {argv}")
+
+    def test_compose_render_and_up_never_inherit_a_hostile_bind_host(self):
+        world = self.make_world()
+        with mock.patch.dict(os.environ, {"VCT_BIND_HOST": "0.0.0.0"}), \
+                mock.patch.object(compose_env, "network_bind_host", return_value="127.0.0.1"):
+            result, _ = world.adopt()
+        self.assertEqual(len(result.adopted), 3)
+        self.assertTrue(world.compose_envs)
+        self.assertTrue(all(env is not None for env in world.compose_envs))
+        self.assertTrue(all(env["VCT_BIND_HOST"] == "127.0.0.1"
+                            for env in world.compose_envs if env is not None))
+
+    def test_recreation_may_add_exactly_the_read_only_key_mount(self):
+        """End-to-end adoption: a pre-NETX container gains the intended key
+        mount during recreate; post-verification must not roll that back."""
+        world = self.make_world()
+        saved = {name: list(row["mounts"]) for name, row in LIVE.items()}
+        self.addCleanup(lambda: [row.__setitem__("mounts", saved[name])
+                                 for name, row in LIVE.items()])
+        world.add_key_mount_on_up = True
+        result, _ = world.adopt()
+        self.assertEqual(result.failed, {})
+        self.assertEqual(result.adopted, ["weaviate", "local_models", "code_embed"])
 
     def test_up_runs_under_installer_project_with_the_override_in_the_chain(self):
         world = self.make_world()

@@ -63,6 +63,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable, Mapping, Optional, Sequence
 
 from vco_lib import gpu_verify as gv
+from vco_lib.atomic import atomic_replace_staged
 # The runtime root (``<vct root>/local-models-runtime``, beside the model dir
 # ``local-models``) has ONE home, the launch module the hub's supervisor asks
 # (``python -m vco_lib.local_model_server.launch paths --json``).
@@ -499,12 +500,12 @@ def _promote(stage: Path, target: Path, staging: Path) -> None:
             target.unlink()
         elif target.exists():
             aside = staging / f"old-{target.name}-{os.getpid()}-{int(time.time())}"
-            os.replace(target, aside)
-        os.replace(stage, target)
+            atomic_replace_staged(target, aside)
+        atomic_replace_staged(stage, target)
     except OSError as exc:
         if aside is not None and not target.exists():
             try:
-                os.replace(aside, target)
+                atomic_replace_staged(aside, target)
                 aside = None
             except OSError:
                 pass

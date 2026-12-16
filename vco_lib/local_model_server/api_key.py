@@ -187,6 +187,14 @@ def ensure_key(vct_root: Optional[Path] = None) -> Path:
         finally:
             os.close(fd)
         try:
+            # Windows: POSIX 0600 does not restrict an inherited ACL. Harden
+            # the temporary inode BEFORE either of its names is published.
+            _restrict(tmp)
+        except Exception as exc:  # noqa: BLE001 — PermissionHardeningError and friends
+            raise LocalModelsKeyError(
+                f"the local model server key {tmp} could not be restricted to your user "
+                f"account ({exc}); it was not published") from exc
+        try:
             # Publish without ever replacing: link() fails when the name
             # exists, so a concurrent ensure_key keeps the FIRST key (a
             # rename would swap the inode under a running container's

@@ -501,8 +501,16 @@ curl -I https://huggingface.co     # check network (downloads come from Hugging 
 See what the server can serve, and why a model does not answer:
 
 ```bash
-curl -s http://localhost:11435/v1/models       # every model it serves; one without a readable file has no "context_length"
+LM_KEY_FILE="$(python -m vco_lib.local_model_server.api_key path)"
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$LM_KEY_FILE")") http://localhost:11435/v1/models
+# Every model it serves; one without a readable file has no "context_length".
 python -m vco_lib.local_models_ops ollama-health    # one real embed probe: names the cause (missing file, unloadable, busy, ...)
+```
+
+PowerShell sends the header over stdin too, so the key is neither printed nor placed in argv:
+
+```powershell
+"Authorization: Bearer $((Get-Content -Raw (python -m vco_lib.local_model_server.api_key path)).Trim())" | curl.exe -s -H @- http://localhost:11435/v1/models
 ```
 
 If a file is missing, place it again — each file is checked against the sha256 VCO's model table pins, and a file with the wrong digest is never overwritten unless you pass `--replace`:
@@ -543,7 +551,7 @@ claude mcp list
 
 1. **Editor opened before containers started**: restart your Claude Code session (VS Code window reload, restart the CLI, or reopen Claude Desktop) once `docker ps` / `podman ps` shows Weaviate + local models running.
 2. **Wrong Python in MCP config**: `MCP_PYTHON` must point at the `install.py`-created venv, not system Python — check `.claude/settings.json` → `env` (the canonical channel; CLI / Desktop app / VS Code extension all read it, and MCP subprocesses inherit from it). Do NOT put these keys in `.vscode/settings.json` `claude-code.env` — that block does not propagate to MCP subprocesses on Linux (empirical sentinel testing confirmed). If your project has keys there, copy them into `.claude/settings.json` `env` — same shape, different file.
-3. **Embedding model mismatch**: `ACTIVE_EMBEDDING` must match a model the local model server can serve. Default is `qwen3` with model `qwen3-embedding:0.6b` (served as `qwen3-embedding-0.6b`). Verify with `curl -s http://localhost:11435/v1/models` — a model listed without `context_length` has no readable file — and `python -m vco_lib.embedding_pull_plan show` for the models this machine should have (see "A model is missing or does not load" above).
+3. **Embedding model mismatch**: `ACTIVE_EMBEDDING` must match a model the local model server can serve. Default is `qwen3` with model `qwen3-embedding:0.6b` (served as `qwen3-embedding-0.6b`). Verify with the authenticated model-listing command under "A model is missing or does not load" above — a model listed without `context_length` has no readable file — and `python -m vco_lib.embedding_pull_plan show` for the models this machine should have.
 4. **`npx` is not on PATH** (v0.2.91): `playwright` is registered as the bare command `npx`, which Claude Code resolves from the spawn PATH at MCP-launch time. With no Node.js installed there is nothing to resolve, so the server never starts and `claude mcp list` shows only "Failed to connect". This was silent for months in the field; it is now surfaced in three places:
 
    ```bash
@@ -616,9 +624,8 @@ never the key). To see the path: `python -m vco_lib.local_model_server.api_key p
   own: delete it, then run `python install.py --update`.
 * **compose stops with "the local model server key path is not set - run python install.py --update"** —
   `infrastructure/.env` predates v0.2.111 (or was written without a key). Run the update.
-* **A curl by hand answers 401** — send the key from the file, not on the command line (argv is visible to every
-  process on the machine): `curl -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/.vct/keys/local-models.key)")
-  http://127.0.0.1:11435/v1/models`.
+* **A curl by hand answers 401** — use the authenticated process-substitution header file under "A model is missing
+  or does not load" above. It reads the owner-only key file without putting the key in argv or printing it.
 * **Native server (Windows/macOS) and a firewall prompt** — the native server binds `0.0.0.0` there, because a
   container in the engine's VM reaches the host only through a non-loopback address; it is key-gated, so only
   `/health` answers without the key.

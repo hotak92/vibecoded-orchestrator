@@ -334,6 +334,8 @@ def _tags_ok(sb, monkeypatch, *, model="qwen3.5:9b", resident=False, held=True):
     VRAM floor is sized from the registry row's size_bytes, not an /api/tags
     size — pick the model whose registered size the test means."""
     from vco_lib.local_model_server.registry import served_name
+    from vco_lib import service_probe_http
+
     monkeypatch.setattr(sb, "ollama_available", sb.real_ollama_available)
     monkeypatch.setattr(sb, "OLLAMA_DEFAULT_MODEL", model, raising=False)
     served = served_name(model)
@@ -356,7 +358,7 @@ def _tags_ok(sb, monkeypatch, *, model="qwen3.5:9b", resident=False, held=True):
                                   "data": [{"id": served, "status": {"value": value}}]})
         raise AssertionError(f"unexpected url {url}")
 
-    monkeypatch.setattr(sb.urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(service_probe_http, "open_no_redirect", _fake_urlopen)
 
 
 def test_active_walk_defers_the_local_tier(sb, monkeypatch):

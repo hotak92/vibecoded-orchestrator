@@ -330,7 +330,7 @@ pub fn health_status(port: u16, timeout: Duration) -> HealthReading {
     let mut stream = match TcpStream::connect_timeout(&addr, timeout) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-            return HealthReading::Refused
+            return HealthReading::Refused;
         }
         Err(_) => return HealthReading::Unreadable,
     };
@@ -396,43 +396,138 @@ pub fn detach(cmd: std::process::Command) -> std::process::Command {
     cmd
 }
 
+#[cfg(unix)]
+fn own_detached_group(pid: u32) -> bool {
+    if pid <= 1 || pid > i32::MAX as u32 || pid == std::process::id() {
+        return false;
+    }
+    // SAFETY: both calls query process-group membership only. A held,
+    // unreaped leader's pid cannot have been recycled; an adopted leader is
+    // accepted only after its start token was proved by the caller.
+    unsafe {
+        libc::getpgid(pid as libc::pid_t) == pid as libc::pid_t
+            && libc::getpgrp() != pid as libc::pid_t
+    }
+}
+
+#[cfg(unix)]
+fn group_alive(pid: u32) -> bool {
+    // SAFETY: signal 0 is an existence probe of the one group id. EPERM means
+    // members exist but cannot be signalled; only ESRCH proves it empty.
+    (unsafe { libc::kill(-(pid as libc::pid_t), 0) == 0 })
+        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(unix)]
+fn signal_group(pid: u32, signal: libc::c_int) {
+    // SAFETY: the caller proved this is the detached child's own group, never
+    // the supervisor's. Negative pid selects that process group only.
+    unsafe {
+        libc::kill(-(pid as libc::pid_t), signal);
+    }
+}
+
+/// Stop a process adopted by pid + start token, together with its group.
+/// Every initial action requires an EXACT token match and the same own-group
+/// guards as a held child. No name or port is used.
+pub fn stop_adopted_tree(pid: u32, start_token: &str, grace: Duration) -> bool {
+    use crate::process::{StartTokenVerdict, process_start_token, start_token_verdict};
+    if start_token_verdict(Some(start_token), process_start_token(pid).as_deref())
+        != StartTokenVerdict::Same
+    {
+        return !pid_is_alive(pid);
+    }
+    #[cfg(unix)]
+    {
+        if !own_detached_group(pid) {
+            return false;
+        }
+        signal_group(pid, libc::SIGTERM);
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline {
+            if !group_alive(pid) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if group_alive(pid) {
+            signal_group(pid, libc::SIGKILL);
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if !group_alive(pid) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        return !group_alive(pid);
+    }
+    #[cfg(windows)]
+    {
+        use crate::process::CommandExt as _;
+        let _ = std::process::Command::new("taskkill")
+            .silent()
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        let deadline = Instant::now() + grace;
+        while pid_is_alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        !pid_is_alive(pid)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = grace;
+        false
+    }
+}
+
 /// Stop a HELD child together with the processes it started, and reap it.
 ///
-/// POSIX: the child leads its own process group ([`detach`]); SIGTERM goes to
-/// the group, then SIGKILL to the group after `grace`. The group is signalled
-/// ONLY while the leader is still unreaped — an unreaped child's pid (and so
-/// its group id) cannot be handed to another process — so a recycled id is
-/// never signalled. Windows: `taskkill /T /F` on the held pid (the handle we
+/// POSIX: the child leads its own process group ([`detach`]). SIGTERM is sent
+/// BEFORE the first reaping attempt, including when the leader is already a
+/// zombie. The wait then covers the WHOLE group, not just the leader; members
+/// left after `grace` receive SIGKILL and success is returned only once the
+/// group is empty. Windows: `taskkill /T /F` on the held pid (the handle we
 /// hold keeps the pid from being reused), then the handle's own kill.
-/// Returns whether the child is gone and reaped.
 pub fn stop_child_tree(child: &mut Child, grace: Duration) -> bool {
-    if let Ok(Some(_)) = child.try_wait() {
-        return true;
-    }
     let pid = child.id();
     #[cfg(unix)]
     {
-        if pid == 0 || pid > i32::MAX as u32 || pid == std::process::id() {
+        if !own_detached_group(pid) {
             return false;
         }
-        // SAFETY: kill(2) with a negative pid signals the process group whose
-        // id is `pid`; the group is this held, unreaped child's own.
-        unsafe {
-            libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
-        }
+        // Do not move this after try_wait: an already-exited leader can still
+        // have live descendants in the group, and reaping first would strand
+        // them. The unreaped leader also pins the group id for this signal.
+        signal_group(pid, libc::SIGTERM);
         let deadline = Instant::now() + grace;
-        while Instant::now() < deadline {
-            match child.try_wait() {
-                Ok(Some(_)) => return true,
-                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-                Err(_) => break,
+        loop {
+            let _ = child.try_wait();
+            if !group_alive(pid) {
+                return child.wait().is_ok();
             }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
-        if let Ok(None) = child.try_wait() {
-            // SAFETY: as above — still unreaped, so the group id is ours.
-            unsafe {
-                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+        if group_alive(pid) {
+            signal_group(pid, libc::SIGKILL);
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let _ = child.try_wait();
+            if !group_alive(pid) {
+                return child.wait().is_ok();
             }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
     #[cfg(windows)]
@@ -447,8 +542,17 @@ pub fn stop_child_tree(child: &mut Child, grace: Duration) -> bool {
             .stderr(std::process::Stdio::null())
             .status();
     }
-    let _ = child.kill();
-    child.wait().is_ok()
+    #[cfg(windows)]
+    {
+        let _ = child.kill();
+        return child.wait().is_ok();
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = grace;
+        let _ = child.kill();
+        child.wait().is_ok()
+    }
 }
 
 #[cfg(test)]
@@ -597,6 +701,7 @@ mod tests {
         })
         .spawn()
         .expect("spawn sh");
+        let _cleanup = GroupKillOnDrop(child.id());
         let deadline = Instant::now() + Duration::from_secs(5);
         while !marker.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
@@ -615,6 +720,101 @@ mod tests {
         assert!(
             !pid_is_alive(grandchild),
             "the grandchild in the held child's group was stopped too"
+        );
+    }
+
+    #[cfg(unix)]
+    struct GroupKillOnDrop(u32);
+
+    #[cfg(unix)]
+    impl Drop for GroupKillOnDrop {
+        fn drop(&mut self) {
+            // Every process in this group was spawned by this test. This is
+            // the failure-path backstop; the fixed stop has already emptied it.
+            unsafe {
+                libc::kill(-(self.0 as libc::pid_t), libc::SIGKILL);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stopping_an_already_exited_leader_still_stops_its_descendant() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("grandchild.pid");
+        let script = format!("sleep 30 & echo $! > '{}'; exit 0", marker.display());
+        let mut child = detach({
+            let mut c = Command::new("sh");
+            c.arg("-c").arg(script);
+            c
+        })
+        .spawn()
+        .expect("spawn sh");
+        let _cleanup = GroupKillOnDrop(child.id());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut leader_zombie = false;
+        while Instant::now() < deadline {
+            leader_zombie = std::fs::read_to_string(format!("/proc/{}/stat", child.id()))
+                .ok()
+                .and_then(|raw| raw.rsplit_once(')').map(|(_, tail)| tail.to_string()))
+                .and_then(|tail| tail.split_whitespace().next().map(str::to_string))
+                .as_deref()
+                == Some("Z");
+            if marker.exists() && leader_zombie {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(leader_zombie, "the leader exited WITHOUT being reaped");
+        let grandchild: u32 = std::fs::read_to_string(&marker)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(pid_is_alive(grandchild));
+        assert!(stop_child_tree(&mut child, Duration::from_millis(500)));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pid_is_alive(grandchild) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!pid_is_alive(grandchild));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_descendant_ignoring_sigterm_is_escalated_and_the_group_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("stubborn.pid");
+        let script = format!(
+            "sh -c 'trap \"\" TERM; echo $$ > \"{}\"; while :; do sleep 1; done' & wait",
+            marker.display()
+        );
+        let mut child = detach({
+            let mut c = Command::new("sh");
+            c.arg("-c").arg(script);
+            c
+        })
+        .spawn()
+        .expect("spawn sh");
+        let _cleanup = GroupKillOnDrop(child.id());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !marker.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let descendant: u32 = std::fs::read_to_string(&marker)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(pid_is_alive(descendant));
+        assert!(stop_child_tree(&mut child, Duration::from_millis(300)));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pid_is_alive(descendant) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            !pid_is_alive(descendant),
+            "SIGKILL reached the descendant that ignored SIGTERM"
         );
     }
 }

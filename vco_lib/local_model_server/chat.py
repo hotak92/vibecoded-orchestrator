@@ -217,6 +217,7 @@ def generate(
         response_format=response_format, think=think,
     )
     from vco_lib.local_model_server.api_key import auth_headers
+    from vco_lib.service_probe_http import open_no_redirect
 
     req = urllib.request.Request(
         chat_url(base_url),
@@ -227,7 +228,7 @@ def generate(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_no_redirect(req, timeout=timeout) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as exc:
         try:

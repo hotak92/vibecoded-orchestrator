@@ -2,9 +2,11 @@
 // Copyright (c) 2026 VibeCoded Tools
 //! Tests for `local_models_native` — the shared fake `llama-server`
 //! (`tests/common/fake_llama_server.py`, standalone mode) stands in for the
-//! binary, behind a tiny `exec` wrapper placed in a scratch runtime root. Every process signalled here was spawned by the test or by the
-//! supervisor under test; no environment variable is mutated (the host is a
-//! fake), so no env lock is taken.
+//! binary behind a copied interpreter inside the scratch runtime root, so the
+//! descriptor path is also the LIVE executable identity. Every process
+//! signalled here was spawned by the test or by the supervisor under test; no
+//! environment variable is mutated (the host is a fake), so no env lock is
+//! taken.
 
 use super::*;
 use std::io::{Read, Write};
@@ -92,15 +94,10 @@ fn fixture() -> Option<Fixture> {
     let bin = runtime.join("cpu");
     std::fs::create_dir_all(&bin).unwrap();
     let exe = bin.join("llama-server");
-    std::fs::write(
-        &exe,
-        format!(
-            "#!/bin/sh\nexec '{}' '{}' \"$@\"\n",
-            python.display(),
-            fake_server_script().display()
-        ),
-    )
-    .unwrap();
+    // A copied interpreter is a real executable image at the descriptor path.
+    // That lets the orphan test prove the LIVE exe identity, not merely a
+    // shell wrapper whose /proc/<pid>/exe would name /usr/bin/python.
+    std::fs::copy(&python, &exe).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -111,6 +108,7 @@ fn fixture() -> Option<Fixture> {
         launch: root.join("local-models").join("launch.json"),
         runtime_root: runtime,
         pid_file: root.join("state").join("local-models.pid"),
+        api_key: root.join("local-models.key"),
     };
     let f = Fixture {
         host: FakeHost {
@@ -139,7 +137,8 @@ fn write_launch(f: &Fixture, exe: &str) {
     std::fs::write(&key_file, "netx-native-test-key-0123456789abcdefghijk\n").unwrap(); // vco-secret-scan: test-placeholder
     let body = serde_json::json!({
         "exe": exe,
-        "argv": ["--host", "127.0.0.1", "--port", f.port.to_string(),
+        "argv": [fake_server_script().to_string_lossy(),
+                 "--host", "127.0.0.1", "--port", f.port.to_string(),
                  "--api-key-file", key_file.to_string_lossy()],
         "env": {"FAKE_LLAMA_ENV_PROBE": f.root.join("env-probe").to_string_lossy()},
         "cwd": "",
@@ -233,6 +232,7 @@ impl Drop for Owned {
 fn foreign_server(f: &Fixture) -> Owned {
     let child = Owned(
         Command::new(&f.exe)
+            .arg(fake_server_script())
             .args(["--port", &f.port.to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -427,6 +427,163 @@ fn a_foreign_server_on_the_port_is_neither_adopted_nor_stopped() {
 }
 
 #[cfg(unix)]
+struct PidCleanup {
+    pid: u32,
+    token: String,
+}
+
+#[cfg(unix)]
+impl Drop for PidCleanup {
+    fn drop(&mut self) {
+        let _ = vct_launcher_core::process::terminate_verified(
+            self.pid,
+            &self.token,
+            Duration::from_millis(100),
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dead_hubs_identity_proven_orphan_is_readopted_then_pause_stops_it() {
+    let Some(mut f) = fixture() else { return };
+    let mut first_hub = NativeSupervisor::with_backoff(Duration::from_millis(200));
+    let pid = match first_hub.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!("expected a start, got {other:?}"),
+    };
+    assert!(wait_until(10, || healthy(f.port)));
+    let token = process_start_token(pid).unwrap();
+    // Dropping the supervisor drops only the Child HANDLE, not the process:
+    // this is the hub-crash shape. The test backstop owns cleanup on red.
+    drop(first_hub);
+    let _cleanup = PidCleanup { pid, token };
+    let mut record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&f.host.paths.pid_file).unwrap()).unwrap();
+    record["hub_pid"] = serde_json::Value::from(u32::MAX);
+    std::fs::write(&f.host.paths.pid_file, record.to_string()).unwrap();
+
+    let mut second_hub = sup();
+    assert_eq!(second_hub.tick(&mut f.host), Tick::Alive(pid));
+    assert_eq!(second_hub.held_pid(), Some(pid));
+    assert!(
+        healthy(f.port),
+        "re-adoption did not replace the healthy server"
+    );
+    f.host.paused = true;
+    assert_eq!(second_hub.tick(&mut f.host), Tick::Paused);
+    assert!(
+        wait_until(10, || refused(f.port)),
+        "pause stopped the orphan too"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_launch_row_port_mismatch_is_refused_and_reported() {
+    let Some(mut f) = fixture() else { return };
+    f.host.row = Some(row(
+        EndpointBackend::Native,
+        EndpointMode::VcoManaged,
+        free_port(),
+    ));
+    let mut s = sup();
+    match s.tick(&mut f.host) {
+        Tick::Refused(why) => assert!(why.contains("port"), "{why}"),
+        other => panic!("expected a mismatch refusal, got {other:?}"),
+    }
+    assert!(s.held_pid().is_none());
+    assert_eq!(f.host.emits.len(), 1);
+    assert!(refused(f.port));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_row_port_change_stops_the_held_child_and_refuses_the_mismatch() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    let pid = match s.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!("expected a start, got {other:?}"),
+    };
+    assert!(wait_until(10, || healthy(f.port)));
+    f.host.row = Some(row(
+        EndpointBackend::Native,
+        EndpointMode::VcoManaged,
+        free_port(),
+    ));
+    match s.tick(&mut f.host) {
+        Tick::Refused(why) => assert!(why.contains("port"), "{why}"),
+        other => panic!("expected a mismatch refusal, got {other:?}"),
+    }
+    assert!(
+        wait_until(10, || refused(f.port)),
+        "only the held child was stopped"
+    );
+    assert!(!pid_is_alive(pid) || s.held_pid().is_none());
+    assert_eq!(f.host.emits.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wide_bind_descriptor_without_its_key_flag_is_refused() {
+    let Some(mut f) = fixture() else { return };
+    let mut body: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&f.host.paths.launch).unwrap()).unwrap();
+    body["argv"] = serde_json::json!(["--host", "0.0.0.0", "--port", f.port.to_string()]);
+    write_raw_launch(&f, &body.to_string());
+    let mut s = sup();
+    match s.tick(&mut f.host) {
+        Tick::Refused(why) => assert!(why.contains("--api-key-file"), "{why}"),
+        other => panic!("expected a key-flag refusal, got {other:?}"),
+    }
+    assert!(s.held_pid().is_none());
+    assert!(refused(f.port));
+}
+
+#[test]
+fn rotation_bounds_the_previous_log_as_well_as_the_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join(LOG_BASENAME);
+    std::fs::write(&log, vec![b'x'; LOG_CAP_BYTES as usize + 1024]).unwrap();
+    let _open = open_log_for_spawn(&log).unwrap();
+    let old = PathBuf::from(format!("{}.1", log.display()));
+    assert!(std::fs::metadata(&old).unwrap().len() <= LOG_CAP_BYTES);
+    assert!(std::fs::metadata(&log).unwrap().len() <= LOG_CAP_BYTES);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_child_crashing_before_an_alive_tick_has_its_log_bounded() {
+    let Some(mut f) = fixture() else { return };
+    let crash = f.host.paths.runtime_root.join("cpu").join("crash-server");
+    std::fs::write(
+        &crash,
+        format!(
+            "#!/bin/sh\nhead -c {} /dev/zero\nexit 3\n",
+            LOG_CAP_BYTES + 1024
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&crash, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut body: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&f.host.paths.launch).unwrap()).unwrap();
+    body["exe"] = serde_json::Value::from(crash.to_string_lossy().to_string());
+    write_raw_launch(&f, &body.to_string());
+    let mut s = Sup(NativeSupervisor::with_backoff(Duration::from_secs(60)));
+    assert!(matches!(s.tick(&mut f.host), Tick::Started(_)));
+    assert!(
+        wait_until(10, || s.held_pid().is_none()),
+        "the noisy child exited"
+    );
+    assert_eq!(s.tick(&mut f.host), Tick::NotDue);
+    assert!(std::fs::metadata(&f.host.log).unwrap().len() <= LOG_CAP_BYTES);
+}
+
+#[cfg(unix)]
 #[test]
 fn a_missing_launch_descriptor_starts_nothing() {
     let Some(mut f) = fixture() else { return };
@@ -596,12 +753,14 @@ fn a_spawn_that_fails_is_bounded_like_a_death() {
 fn the_paths_reply_is_parsed_strictly() {
     let ok = parse_paths_reply(
         r#"{"ok": true, "launch": "/v/local-models/launch.json",
-            "runtime_root": "/v/local-models-runtime", "pid_file": "/v/state/local-models.pid"}"#,
+            "runtime_root": "/v/local-models-runtime", "pid_file": "/v/state/local-models.pid",
+            "api_key": "/v/keys/local-models.key"}"#, // vco-secret-scan: test-placeholder
     )
     .unwrap();
     assert_eq!(ok.launch, PathBuf::from("/v/local-models/launch.json"));
     assert_eq!(ok.runtime_root, PathBuf::from("/v/local-models-runtime"));
     assert_eq!(ok.pid_file, PathBuf::from("/v/state/local-models.pid"));
+    assert_eq!(ok.api_key, PathBuf::from("/v/keys/local-models.key"));
     assert!(parse_paths_reply("not json").is_err());
     assert!(parse_paths_reply(r#"{"ok": false}"#).is_err());
     assert!(parse_paths_reply(r#"{"ok": true, "launch": "/x"}"#).is_err());
@@ -638,6 +797,10 @@ fn the_python_paths_command_answers_the_shape_parsed_here() {
     assert_eq!(
         p.launch,
         state.path().join("local-models").join("launch.json")
+    );
+    assert_eq!(
+        p.api_key,
+        state.path().join("keys").join("local-models.key")
     );
 }
 
@@ -691,7 +854,9 @@ fn a_child_that_does_not_answer_health_clears_nothing() {
     let elsewhere = free_port();
     let body = serde_json::json!({
         "exe": f.exe.to_string_lossy(),
-        "argv": ["--host", "127.0.0.1", "--port", elsewhere.to_string()],
+        "argv": [fake_server_script().to_string_lossy(),
+                 "--host", "127.0.0.1", "--port", elsewhere.to_string(),
+                 "--api-key-file", f.host.paths.api_key.to_string_lossy()],
         "env": {},
         "cwd": "",
         "port": f.port,

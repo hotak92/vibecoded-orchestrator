@@ -23,8 +23,12 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
+import threading
 import urllib.request
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -60,6 +64,64 @@ def _interpolate(text: str, env: dict[str, str]) -> str:
 
 def _services(path: Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8"))["services"]
+
+
+@contextmanager
+def _recording_http_server(redirect_to: str = ""):
+    """A loopback HTTP endpoint recording only whether Authorization arrived.
+
+    The header VALUE is deliberately never retained, so a failing assertion
+    cannot print a credential. A second instance is the redirect target.
+    """
+    records: list[dict] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def _answer(self):
+            records.append({"method": self.command, "path": self.path,
+                            "authorized": self.headers.get("Authorization") is not None})
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+            if redirect_to:
+                self.send_response(302)
+                self.send_header("Location", redirect_to + self.path)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self.path.startswith("/v1/chat/completions"):
+                body = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+            elif self.path.startswith("/v1/embeddings"):
+                body = {"data": [{"embedding": [0.1], "index": 0}]}
+            elif self.path.startswith("/health"):
+                body = {"status": "ok"}
+            else:
+                body = {"data": []}
+            raw = json.dumps(body).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        do_GET = _answer
+        do_POST = _answer
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield SimpleNamespace(url=f"http://127.0.0.1:{server.server_port}", requests=records)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _authorization_arrivals(server) -> int:
+    return sum(bool(row["authorized"]) for row in server.requests)
 
 
 # ── Part A: loopback publish ────────────────────────────────────────────────
@@ -119,6 +181,36 @@ def test_the_bind_host_comes_from_the_one_launcher_preference(capsys):
     assert compose_env.network_bind_host(reader("192.168.1.5")) == "127.0.0.1"
     assert "network.bind_host" in capsys.readouterr().err
     assert set(asked) == {"network.bind_host"}
+
+
+def test_compose_child_environment_overwrites_a_hostile_inherited_bind_host(monkeypatch):
+    from vco_lib import compose_env
+
+    monkeypatch.setenv("VCT_BIND_HOST", "0.0.0.0")
+    monkeypatch.setattr(compose_env, "network_bind_host", lambda app_state=None: "127.0.0.1")
+    child = compose_env.compose_process_env()
+    assert child["VCT_BIND_HOST"] == "127.0.0.1"
+    # An explicitly supplied map is copied, and the validated value still wins.
+    original = {"VCT_BIND_HOST": "not-an-ip", "KEPT": "yes"}
+    child = compose_env.compose_process_env(original)
+    assert child["VCT_BIND_HOST"] == "127.0.0.1" and child["KEPT"] == "yes"
+    assert original["VCT_BIND_HOST"] == "not-an-ip"
+
+
+def test_compose_config_uses_the_validated_child_environment(tmp_path, monkeypatch):
+    from vco_lib import compose_env, data_identity
+
+    monkeypatch.setenv("VCT_BIND_HOST", "0.0.0.0")
+    monkeypatch.setattr(compose_env, "network_bind_host", lambda app_state=None: "127.0.0.1")
+    seen = {}
+
+    def run(argv, **kwargs) -> subprocess.CompletedProcess[str]:
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(argv, 0, stdout="services: {}\n", stderr="")
+
+    data_identity.effective_compose_mount(
+        tmp_path, "local_models", ["podman", "compose"], files=[], project="test", run=run)
+    assert seen["env"]["VCT_BIND_HOST"] == "127.0.0.1"
 
 
 @pytest.mark.parametrize("pref", [None, "0.0.0.0"])
@@ -202,6 +294,25 @@ def test_the_key_is_created_once_owner_only_and_never_replaced(tmp_path):
     assert api_key.ensure_key(root) == path
     assert api_key.read_key(root) == key and path.stat().st_ino == inode, "never re-created"
     assert api_key.auth_headers(root) == {"Authorization": f"Bearer {key}"}
+
+
+def test_a_new_key_is_restricted_before_its_temporary_name_is_published(tmp_path, monkeypatch):
+    """Windows has no POSIX 0600: the inherited-ACL temp file must be private
+    BEFORE link() gives it the final, discoverable name."""
+    events: list[tuple[str, Path]] = []
+    monkeypatch.setattr(api_key, "_restrict", lambda path: events.append(("restrict", Path(path))))
+    real_link = os.link
+
+    def recording_link(src, dst):
+        events.append(("link", Path(src)))
+        return real_link(src, dst)
+
+    monkeypatch.setattr(os, "link", recording_link)
+    path = api_key.ensure_key(tmp_path / "vct")
+    kinds = [kind for kind, _ in events]
+    assert kinds == ["restrict", "link", "restrict"]
+    assert events[0][1] != path and events[0][1].name.endswith(".tmp")
+    assert events[1][1] == events[0][1]
 
 
 def test_a_concurrent_first_key_wins_and_is_never_overwritten(tmp_path, monkeypatch):
@@ -426,6 +537,35 @@ CLIENTS = {
 }
 
 
+def test_code_embed_health_never_receives_the_local_models_key():
+    from vco_lib.local_models_ops import CODE_EMBED_READY, code_embed_verdict
+
+    with _recording_http_server() as code_embed:
+        state, _why = code_embed_verdict(code_embed.url, timeout_s=1.0, container=lambda: None)
+        assert state == CODE_EMBED_READY
+        assert code_embed.requests, "the health probe reached the fake code-embed service"
+        assert _authorization_arrivals(code_embed) == 0
+
+
+@pytest.mark.parametrize("client", ["ops-get", "ops-post", "chat", "summary-probes"])
+def test_keyed_urllib_clients_never_forward_authorization_to_a_redirect_target(client):
+    with _recording_http_server() as target, _recording_http_server(target.url) as redirector:
+        try:
+            if client == "ops-get":
+                _call_ops_get(redirector.url)
+            elif client == "ops-post":
+                _call_ops_post(redirector.url)
+            elif client == "chat":
+                _call_chat(redirector.url)
+            else:
+                _call_summary_probe(redirector.url)
+        except Exception:
+            # A refused redirect is the intended outcome for most callers;
+            # their own HTTP error mapping is covered by their unit suites.
+            pass
+        assert _authorization_arrivals(target) == 0
+
+
 @pytest.mark.parametrize("client", sorted(CLIENTS))
 def test_every_python_client_sends_the_key(client):
     with fake_llama_server(DEFAULT_MODELS + CHAT_MODELS) as fake:
@@ -545,12 +685,17 @@ def test_adoption_lets_the_key_file_mount_be_added_and_nothing_else():
 
     cache = sa.MountSpec("volume", "vco_code_embed_cache", "/cache", "")
     live = _live(mounts=(cache,))
-    key_ro = f"/home/u/.vct/keys/local-models.key:{api_key.CONTAINER_KEY_PATH}:ro"
+    key_source = str(api_key.key_path())
+    key_ro = f"{key_source}:{api_key.CONTAINER_KEY_PATH}:ro"
     cfg = {"volumes": ["code_embed_cache:/cache", key_ro]}
     top = {"code_embed_cache": {"name": "vco_code_embed_cache"}}
     assert sa._mount_problems(cfg, top, live, "code_embed") == []
+    wrong_source = {"volumes": ["code_embed_cache:/cache",
+                                f"{key_source}.other:{api_key.CONTAINER_KEY_PATH}:ro"]}
+    assert sa._mount_problems(wrong_source, top, live, "code_embed"), \
+        "a read-only bind of any other source is not the key-mount exception"
     rw = {"volumes": ["code_embed_cache:/cache",
-                      f"/home/u/.vct/keys/local-models.key:{api_key.CONTAINER_KEY_PATH}"]}
+                      f"{key_source}:{api_key.CONTAINER_KEY_PATH}"]}
     assert sa._mount_problems(rw, top, live, "code_embed"), "a writable key mount is refused"
     other = {"volumes": ["code_embed_cache:/cache", "/srv/x:/data:ro"]}
     assert sa._mount_problems(other, top, live, "code_embed"), "any other added mount is refused"
@@ -576,3 +721,17 @@ def test_the_adoption_reader_models_the_key_mount_interpolation():
     assert sa._substitute_str("${K:?fix it}:/run/k:ro", {}) == ":/run/k:ro"
     assert sa._substitute_str("${K:?fix it}:/run/k:ro", {"K": "/h/k"}) == "/h/k:/run/k:ro"
     assert sa._substitute_str("${B:-127.0.0.1}:8081:8080", {}) == "127.0.0.1:8081:8080"
+
+
+def test_shipped_model_listing_and_health_instructions_do_not_make_unauthenticated_calls():
+    template = (REPO_ROOT / "templates" / "ORCHESTRATOR-CLAUDE.md.template").read_text(encoding="utf-8")
+    troubleshooting = (REPO_ROOT / "docs" / "TROUBLESHOOTING.md").read_text(encoding="utf-8")
+    audit = (REPO_ROOT / "docs" / "post-install" / "POST-INSTALL-HEALTH-AUDIT.md").read_text(encoding="utf-8")
+    for text in (template, troubleshooting, audit):
+        for line in text.splitlines():
+            if "curl" in line and (("11435" in line or "LOCAL_MODELS_URL" in line)
+                                   and "/v1/models" in line):
+                assert "-H @<(" in line or "-H @-" in line, \
+                    "a shipped curl model listing must read the header from a file or stdin"
+    assert "python -m vco_lib.local_models_ops ollama-health" in template
+    assert "-H @<(" in troubleshooting, "the manual POSIX model listing keeps the key out of argv"

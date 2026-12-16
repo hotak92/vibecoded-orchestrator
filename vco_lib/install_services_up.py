@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
 from vco_lib import code_embed_image as _cei
+from vco_lib import compose_env as _ce
 from vco_lib import compose_provider as _cp
 from vco_lib import compose_recovery as _cr
 from vco_lib import containers as _containers
@@ -331,7 +332,7 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
     # Persist + export the compose-substitution keys (v0.2.54 gpu-audit C-4):
     # infrastructure/.env covers every later compose run; the env below THIS one.
     hooks.write_infra_env(plan.embed_config)
-    compose_env = {**os.environ, **hooks.compose_subst_env(plan.embed_config)}
+    compose_env = _ce.compose_process_env({**os.environ, **hooks.compose_subst_env(plan.embed_config)})
 
     project = _containers.compose_project_of(plan.compose_file)
     cmd = [*compose_cmd, "-f", str(plan.compose_file)]

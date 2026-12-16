@@ -384,6 +384,7 @@ class MountSpec:
     source: str        # host path (bind) or volume NAME (volume)
     destination: str   # container-side path
     options: str       # "Z" when SELinux relabelled, else ""
+    read_only: bool = False  # inspect RW=false / Options or Mode containing ro
 
     def render_short(self) -> str:
         """The compose short syntax for this mount (storage_ux.rs shape)."""
@@ -463,7 +464,10 @@ def mount_from_inspect(entry: Any) -> Optional[MountSpec]:
     destination = str(entry.get("Destination", "") or "")
     if not source or not destination:
         return None
-    return MountSpec(kind, source, destination, "Z" if relabel else "")
+    read_only = (entry.get("RW") is False
+                 or any(str(o).strip() == "ro" for o in options)
+                 or "ro" in {p.strip() for p in mode.split(",")})
+    return MountSpec(kind, source, destination, "Z" if relabel else "", read_only)
 
 
 def live_service_state(ref: str, runtime: str, run: RunFn) -> Optional[LiveServiceState]:
@@ -977,17 +981,16 @@ def _mount_problems(final_service: dict, final_top_volumes: dict,
 
 
 def _is_key_file_mount(mount: MountSpec) -> bool:
-    """v0.2.111 NETX: the local model server's API key FILE, bound read-only
-    at :data:`vco_lib.local_model_server.api_key.CONTAINER_KEY_PATH` — the one
-    mount a reconciled config may ADD to a container created before it. It
-    carries no data (an install-created credential file, never a store), so
-    adding it cannot lose or substitute what the gate protects; anything else
-    at that path, or writable, is still refused."""
-    from vco_lib.local_model_server.api_key import CONTAINER_KEY_PATH  # noqa: PLC0415
+    """Exactly THIS machine's canonical key file, read-only at its one target.
+
+    A different read-only bind source at that destination is not a credential
+    VCO installed and receives no exemption.
+    """
+    from vco_lib.local_model_server.api_key import CONTAINER_KEY_PATH, key_path  # noqa: PLC0415
 
     options = {o.strip() for o in (mount.options or "").split(",")}
     return (mount.destination == CONTAINER_KEY_PATH and mount.kind == "bind"
-            and "ro" in options)
+            and Path(mount.source) == key_path() and (mount.read_only or "ro" in options))
 
 
 def _verify_final_mounts(fragments: dict, cfg_service: dict, top_volumes: dict,
@@ -1623,7 +1626,8 @@ def _plan_all(root: Path, runtime: str, run: RunFn, log: LogFn,
             probe.extend(["-f", str(path)])
         probe.append("config")
         try:
-            res = run(probe, capture_output=True, text=True, timeout=60)
+            res = run(probe, capture_output=True, text=True, timeout=60,
+                      env=_compose_env.compose_process_env())
             parses = res.returncode == 0
         except (subprocess.TimeoutExpired, OSError):
             parses = False
@@ -1683,7 +1687,7 @@ def _up_under_installer(compose_argv: list[str], files: Sequence[Path],
 
     try:
         up = _compose_recovery.compose_up_with_recovery(
-            argv, env=None, timeout=timeout, runtime=runtime,
+            argv, env=_compose_env.compose_process_env(), timeout=timeout, runtime=runtime,
             provider=_compose_provider.detect(runtime, argv=compose_argv, run=run),
             run=logged, compose_run=logged, log=lambda _msg: None)
     except OSError as exc:
@@ -1708,7 +1712,7 @@ def _rollback_under_owner(plan: ServicePlan, compose_argv: Sequence[str],
     cwd = working_dir or None
     try:
         res = _run_logged(argv, run, result, capture_output=True, text=True,
-                          cwd=cwd, timeout=600)
+                          cwd=cwd, timeout=600, env=_compose_env.compose_process_env())
     except (subprocess.TimeoutExpired, OSError) as exc:
         return f"rollback under the owning project failed to run: {exc}"
     if res.returncode != 0:
@@ -1740,6 +1744,11 @@ def _post_verify(plan: ServicePlan, own_project: str, runtime: str, run: RunFn,
         return "could not re-read the adopted container's state"
     before = {m.destination: m.key() for m in (plan.live.mounts if plan.live else ())}
     after = {m.destination: m.key() for m in live.mounts}
+    added = set(after) - set(before)
+    for mount in live.mounts:
+        if mount.destination in added and _is_key_file_mount(mount):
+            after.pop(mount.destination, None)
+            added.discard(mount.destination)
     if before != after:
         return f"mounts changed across the adoption: {before} → {after}"
     host_port = live_http_host_port(plan.service, plan.live)

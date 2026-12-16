@@ -154,6 +154,19 @@ def network_bind_host(app_state: Any = None) -> str:
     return BIND_HOST_LOOPBACK
 
 
+def compose_process_env(environ: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+    """The environment for EVERY VCO compose render/up child.
+
+    Compose gives its process environment precedence over ``.env``. Overwrite
+    (rather than merely writing the file) so an inherited ``VCT_BIND_HOST``
+    cannot bypass the closed-set launcher preference; all other variables keep
+    their ordinary inheritance. The input mapping is never mutated.
+    """
+    child = dict(os.environ if environ is None else environ)
+    child[BIND_HOST_KEY] = network_bind_host()
+    return child
+
+
 def compose_substitution_env(embed_config: dict, *,
                              infra_dir: "Optional[Path]" = None) -> dict[str, str]:
     """Keys docker-compose.yml substitutes that install.py COMPUTES

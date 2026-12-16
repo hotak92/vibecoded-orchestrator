@@ -192,36 +192,48 @@ class EmbedHttpResponse:
 _ERROR_BODY_MAX = 4000
 
 
+def _urllib_get_json(url: str, timeout: float, headers: Mapping[str, str]) -> Any:
+    from vco_lib.service_probe_http import open_no_redirect
+
+    resp = open_no_redirect(urllib.request.Request(url, headers=dict(headers)), timeout=timeout)
+    try:
+        status = getattr(resp, "status", 200)
+        if status != 200:
+            raise OSError(f"HTTP {status} from {url}")
+        return json.loads(resp.read() or b"null")
+    finally:
+        close = getattr(resp, "close", None)
+        if close:
+            close()
+
+
+class UnauthenticatedUrllibHttp:
+    """Generic JSON health transport: NEVER reads the local-models key."""
+
+    def get_json(self, url: str, timeout: float) -> Any:
+        return _urllib_get_json(url, timeout, {})
+
+
 class UrllibHttp:
-    """The production layer: stdlib urllib, looked up at call time. Every
-    request carries the local model server's key (v0.2.111 NETX,
-    :func:`vco_lib.local_model_server.api_key.auth_headers`; a missing key
-    raises, never an unauthenticated retry)."""
+    """The LOCAL-MODELS production layer. Only this authenticated transport
+    reads the key; requests use the one no-redirect urllib opener."""
 
     def get_json(self, url: str, timeout: float) -> Any:
         from vco_lib.local_model_server.api_key import auth_headers
 
-        resp = urllib.request.urlopen(urllib.request.Request(url, headers=auth_headers()), timeout=timeout)
-        try:
-            status = getattr(resp, "status", 200)
-            if status != 200:
-                raise OSError(f"HTTP {status} from {url}")
-            return json.loads(resp.read() or b"null")
-        finally:
-            close = getattr(resp, "close", None)
-            if close:
-                close()
+        return _urllib_get_json(url, timeout, auth_headers())
 
     def post_json(self, url: str, payload: Mapping[str, Any], timeout: float) -> EmbedHttpResponse:
         """One bounded POST, returning an error status + body for classification."""
         from vco_lib.local_model_server.api_key import auth_headers
+        from vco_lib.service_probe_http import open_no_redirect
 
         req = urllib.request.Request(
             url, data=json.dumps(dict(payload)).encode(),
             headers={"Content-Type": "application/json", **auth_headers()}, method="POST",
         )
         try:
-            resp = urllib.request.urlopen(req, timeout=timeout)
+            resp = open_no_redirect(req, timeout=timeout)
         except urllib.error.HTTPError as exc:
             try:
                 raw = exc.read()
@@ -903,7 +915,7 @@ def code_embed_verdict(url: Optional[str], *, timeout_s: float = 60.0,
     (when its start time is known); past that it is DOWN, with the reason."""
     if not url:
         return None, ""
-    h = _http(http)
+    h = http if http is not None else UnauthenticatedUrllibHttp()
     deadline = time.monotonic() + timeout_s
     accepted = False
     while True:
