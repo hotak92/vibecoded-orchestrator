@@ -747,9 +747,17 @@ impl NativeSupervisor {
             Tick::Started(_) | Tick::Alive(_) | Tick::Respawned(_) => {
                 Ok(self.action_outcome(action))
             }
-            Tick::PortTaken(port) => Err(format!(
-                "port {port} answers for a process this hub does not hold; it was left alone"
-            )),
+            Tick::PortTaken(port) => {
+                let reason = self.last_note.clone().unwrap_or_else(|| {
+                    format!("port {port} answers for a process this hub does not hold")
+                });
+                Err(format!(
+                    "{reason}. VCO did not start a second server. Stop the recorded listener \
+                     through its owner if it is still running, or move VCO's endpoint: \
+                     `python -m vco_lib.service_endpoints move --service local_models \
+                     --port <free-port>`"
+                ))
+            }
             Tick::Refused(why) | Tick::StartFailed(why) => Err(why),
             other => Err(format!(
                 "the native local model server did not start: {other:?}"

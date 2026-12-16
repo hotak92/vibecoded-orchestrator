@@ -230,9 +230,13 @@ pub fn stop() -> LifecycleResult {
         }
     }
 
-    // Poll up to 10 s for the lockfile to disappear (which happens
-    // when the child's graceful-shutdown path runs lockfile::release).
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    // A native Restart may still hold the supervisor mutex when SIGTERM
+    // arrives. Hub shutdown waits for that action, then stops its own child.
+    // Wait for the computed action bound + final tree stop + margin. This is
+    // the code that enforces the former "stop grace must not outlast hub stop"
+    // invariant; exceeding it is an error, never a silent successful stop.
+    let deadline = std::time::Instant::now()
+        + vct_launcher_core::services::native_lifecycle_timing::HUB_STOP_TIMEOUT;
     while std::time::Instant::now() < deadline {
         if !pid_is_alive(pid) {
             // The process is gone. The graceful-shutdown path SHOULD
@@ -245,8 +249,9 @@ pub fn stop() -> LifecycleResult {
     }
 
     LifecycleResult::Err(format!(
-        "hub pid {} did not exit within 10 s of SIGTERM",
-        pid
+        "hub pid {} did not exit within {:.1}s of SIGTERM",
+        pid,
+        vct_launcher_core::services::native_lifecycle_timing::HUB_STOP_TIMEOUT.as_secs_f64()
     ))
 }
 

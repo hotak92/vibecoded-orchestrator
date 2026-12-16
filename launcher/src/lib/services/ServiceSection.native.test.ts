@@ -53,7 +53,11 @@ function nativeService(): ServiceRuntimeState {
 }
 
 describe('native local-models service controls', () => {
-  it('clicking Stop dispatches the native row and stop action', async () => {
+  it.each([
+    ['Start', 'start'],
+    ['Stop', 'stop'],
+    ['Restart', 'restart'],
+  ])('clicking %s dispatches the native row and action', async (label, action) => {
     const service = nativeService();
     const onRowAction = vi.fn();
     const target = document.createElement('div');
@@ -73,10 +77,10 @@ describe('native local-models service controls', () => {
     flushSync();
 
     const buttons = [...target.querySelectorAll('button')];
-    const stop = buttons.find((button) => button.textContent?.trim() === 'Stop');
-    expect(stop, 'the native row renders Stop').toBeDefined();
-    stop!.click();
+    const button = buttons.find((candidate) => candidate.textContent?.trim() === label);
+    expect(button, `the native row renders ${label}`).toBeDefined();
+    button!.click();
     await tick();
-    expect(onRowAction).toHaveBeenCalledExactlyOnceWith(service, 'stop');
+    expect(onRowAction).toHaveBeenCalledExactlyOnceWith(service, action);
   });
 });

@@ -534,6 +534,9 @@ fn user_stop_and_start_leave_a_foreign_listener_alone() {
     assert!(f.host.paused);
     assert!(pid_is_alive(foreign_pid));
 
+    // N1: the explicit retry clears replace_gave_up, then reaches the same
+    // unproven-listener leave-alone arm rather than trusting the old flag.
+    s.replace_gave_up = true;
     let why = s.user_action(&mut f.host, "start").unwrap_err();
     assert!(why.contains("port"), "{why}");
     assert!(pid_is_alive(foreign_pid), "no stop/start signal reached it");
@@ -608,6 +611,58 @@ fn user_stop_with_a_stale_adopted_token_leaves_the_process_and_entry() {
     assert!(pid_is_alive(foreign_pid), "no signal without an exact token");
     assert_eq!(s.adopted.as_ref().map(|h| h.pid), Some(foreign_pid));
     end(foreign);
+}
+
+#[cfg(unix)]
+#[test]
+fn user_retry_reports_an_unconfirmed_proven_orphan_stop() {
+    let Some(mut f) = fixture() else { return };
+    let old_exe = f.host.paths.runtime_root.join("cpu").join("old-llama-server");
+    install_interpreter(&f.exe, &old_exe);
+    let orphan = orphan_server_with_group(
+        &f, &old_exe, &f.host.paths.api_key, u32::MAX, false,
+    );
+    let old_pid = orphan.pid;
+    let mut s = sup();
+    assert_eq!(s.tick(&mut f.host), Tick::PortTaken(f.port));
+
+    let why = s.user_action(&mut f.host, "start").unwrap_err();
+    assert!(why.contains("could not be confirmed stopped"), "{why}");
+    assert!(why.contains(&old_pid.to_string()), "{why}");
+    assert!(pid_is_alive(old_pid));
+    drop(orphan);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_current_hub_pid_record_names_the_exact_recovery_command() {
+    let Some(mut f) = fixture() else { return };
+    // N6: stand-in for a descendant that kept the port after an unconfirmed
+    // held-child stop. The pid record still names THIS live hub, so the orphan
+    // adopter must refuse it and the user needs an actionable, safe remedy.
+    let descendant = foreign_server(&f);
+    let descendant_pid = descendant.id();
+    let record = serde_json::json!({
+        "pid": descendant_pid,
+        "start_token": process_start_token(descendant_pid),
+        "exe": f.exe.to_string_lossy(),
+        "port": f.port,
+        "hub_pid": std::process::id(),
+    });
+    std::fs::create_dir_all(f.host.paths.pid_file.parent().unwrap()).unwrap();
+    std::fs::write(&f.host.paths.pid_file, record.to_string()).unwrap();
+    let mut s = sup();
+
+    let why = s.user_action(&mut f.host, "start").unwrap_err();
+    assert!(why.contains("recording hub"), "{why}");
+    assert!(
+        why.contains(
+            "python -m vco_lib.service_endpoints move --service local_models --port <free-port>"
+        ),
+        "{why}"
+    );
+    assert!(pid_is_alive(descendant_pid), "the unproven listener is untouched");
+    end(descendant);
 }
 
 #[cfg(unix)]

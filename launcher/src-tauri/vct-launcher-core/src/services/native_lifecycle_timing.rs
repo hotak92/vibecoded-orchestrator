@@ -32,6 +32,13 @@ pub const ACTION_CLIENT_TIMEOUT_MS: u64 = 3 * (STOP_GRACE_MS + STOP_CONFIRM_MS)
     + IPC_MARGIN_MS;
 pub const ACTION_CLIENT_TIMEOUT: Duration = Duration::from_millis(ACTION_CLIENT_TIMEOUT_MS);
 
+/// `vct-hub --stop` waits for an in-flight native action to release the
+/// supervisor mutex, then for hub shutdown to stop its own child tree. The
+/// wait is bounded but never shorter than that legitimate sequence.
+pub const HUB_STOP_TIMEOUT_MS: u64 =
+    ACTION_CLIENT_TIMEOUT_MS + STOP_GRACE_MS + STOP_CONFIRM_MS + IPC_MARGIN_MS;
+pub const HUB_STOP_TIMEOUT: Duration = Duration::from_millis(HUB_STOP_TIMEOUT_MS);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,5 +59,16 @@ mod tests {
         assert_eq!(required, 40_500);
         assert_eq!(ACTION_CLIENT_TIMEOUT_MS, required);
         assert!(ACTION_CLIENT_TIMEOUT > Duration::from_secs(8));
+    }
+
+    #[test]
+    fn hub_stop_waits_for_an_in_flight_action_and_the_final_child_stop() {
+        let final_child_stop = STOP_GRACE_MS + STOP_CONFIRM_MS;
+        assert_eq!(ACTION_CLIENT_TIMEOUT_MS, 40_500);
+        assert_eq!(HUB_STOP_TIMEOUT_MS, 57_500);
+        assert_eq!(
+            HUB_STOP_TIMEOUT,
+            ACTION_CLIENT_TIMEOUT + Duration::from_millis(final_child_stop + IPC_MARGIN_MS)
+        );
     }
 }
