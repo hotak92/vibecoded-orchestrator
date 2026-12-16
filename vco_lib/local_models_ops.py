@@ -820,6 +820,22 @@ def reload_owned_server(install_root: Path, runtime: str, row: Any, base_url: st
         wait_ready(base_url, timeout_s=timeout_s, http=http)
 
 
+def reload_hint(install_root: Optional[Path] = None, row: Any = None) -> str:
+    """How to make VCO's local model server read a newly placed model file —
+    by the endpoint row's RECORDED ``backend`` (``service_endpoints.backend``;
+    no row reads as container, VCO's default). The router reads every preset
+    model's GGUF header at start, so both backends need a restart. A
+    ``container`` row: restart VCO's own container. A ``native`` row
+    (Windows/macOS): the hub holds that process and starts it with itself —
+    there is no per-service restart — so the hub is stopped and started again.
+    One home for every caller that tells a user how to reload the server."""
+    if _is_native(row):
+        return ("make it read the file by stopping and starting the hub that holds it "
+                "(`vct-hub --stop`, then `python -m vco_lib.hub_ensure revive`)")
+    return (f"`{runtime_command_hint('restart vco_local_models', install_root=install_root)}` "
+            "(the server reads the folder at start)")
+
+
 def machine_provision(install_root: Path, base_url: str, *,
                       runtime: Optional[Callable[[], str]] = None,
                       row: Optional[Callable[[], Any]] = None,
