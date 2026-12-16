@@ -145,6 +145,8 @@ pub mod hub_port;
 // implementation as hub.token (the first second-surface consumer was
 // the v0.2.102-deleted diagrams local server's diagrams.token).
 pub mod boot_token;
+// The one current-process SID resolver for Windows ACLs and boot tasks.
+pub mod windows_identity;
 
 // v0.2.62: shared pause-marker mechanism for the hub-side infra watchdog.
 // The CONSUMER (vct-hub::infra_watchdog) and the PRODUCER (the launcher's

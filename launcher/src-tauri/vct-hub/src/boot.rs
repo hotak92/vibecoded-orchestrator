@@ -848,36 +848,14 @@ mod windows {
         out
     }
 
-    /// Resolve the current Windows user's SID by shelling to
-    /// `whoami /user /fo list`. Per design doc §4: SID is preferred
-    /// over domain\username because it's locale-invariant and survives
-    /// username changes. We use whoami instead of the windows-rs FFI
-    /// to keep vct-hub's dep surface lean.
+    /// Resolve through the ONE core helper shared with Windows ACL writers.
     fn current_user_sid() -> Result<String, BootError> {
-        let out = Command::new("whoami")
-            .silent()
-            .args(["/user", "/fo", "list"])
-            .output()
-            .map_err(|_| BootError::ToolNotFound { tool: "whoami" })?;
-        if !out.status.success() {
-            return Err(BootError::SidLookupFailed);
-        }
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("SID:") {
-                return Ok(rest.trim().to_string());
-            }
-            // Localised Windows: some locales print "SID" in their own
-            // language but the value still starts with "S-1-5-".
-            if let Some(idx) = trimmed.find("S-1-5-") {
-                return Ok(trimmed[idx..]
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .to_string());
-            }
-        }
-        Err(BootError::SidLookupFailed)
+        use vct_launcher_core::services::windows_identity::{current_user_sid, SidLookupError};
+
+        current_user_sid().map_err(|error| match error {
+            SidLookupError::WhoamiUnavailable => BootError::ToolNotFound { tool: "whoami" },
+            SidLookupError::SidLookupFailed => BootError::SidLookupFailed,
+        })
     }
 }
 
