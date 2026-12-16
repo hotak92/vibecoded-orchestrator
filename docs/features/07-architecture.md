@@ -124,7 +124,7 @@ All writes to `.claude/settings.json` perform a read-merge-write: only the manag
 The install path contains zero destructive container operations. Audit-tested and confirmed in `CHANGELOG.md [0.1.0] Security`.
 
 ### Local-first by default
-Weaviate and Ollama run on-device. No data leaves the machine unless the user sets `VIBECODED_TELEMETRY=true` or the license validator reaches the configured `validate-tier` endpoint.
+Weaviate and the local model server (llama.cpp; Ollama before v0.2.111) run on-device. No data leaves the machine unless the user sets `VIBECODED_TELEMETRY=true` or the license validator reaches the configured `validate-tier` endpoint.
 
 ---
 
@@ -207,7 +207,7 @@ Branch from the most recent tag (`git checkout -b hotfix/x.y.z+1 vx.y.z`), apply
 `0.2.0-alpha.1`, `0.2.0-beta.1`, `0.2.0-rc.1` pattern. Pre-release GitHub releases are marked as such.
 
 ### Release pre-flight checklist
-Seven items: CI green, local `cargo test --lib`, local `pytest tests/ -q`, local `npm run check`, smoke-test install on clean machine/VM, Ollama image pin is current in both compose files.
+Seven items: CI green, local `cargo test --lib`, local `pytest tests/ -q`, local `npm run check`, smoke-test install on clean machine/VM, the local model server's llama.cpp image pins in the compose files match the native asset release in `vco_lib/local_model_server/native_assets.toml` (one build for both, v0.2.111).
 
 ---
 
@@ -220,7 +220,7 @@ Seven items: CI green, local `cargo test --lib`, local `pytest tests/ -q`, local
 `python install.py --quiet --no-containers` runs without interactive prompts.
 
 ### Hardware-aware install profiles
-Four embedding profiles auto-selected by install flags or hardware detection: NVIDIA GPU (CodeSage-Large-v2 GPU + qwen3 via Ollama), CPU-only (qwen3 for both), OpenAI API key (text-embedding-3-small), `--low-resource` (lightest models). Documented in `README.md` §Hardware table.
+Four embedding profiles auto-selected by install flags or hardware detection: NVIDIA GPU (CodeSage-Large-v2 GPU + qwen3 via the local model server), CPU-only (qwen3 for both), OpenAI API key (text-embedding-3-small), `--low-resource` (lightest models). Documented in `README.md` §Hardware table.
 
 ### Uninstall preserves user code
 The uninstall path removes only orchestrator-managed files. User project code is never touched. Hard path whitelist enforces this.

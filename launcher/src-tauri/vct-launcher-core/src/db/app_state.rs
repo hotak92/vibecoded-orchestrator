@@ -12,7 +12,7 @@
 //! `get_bool` / `set_bool` helpers; arbitrary string flags use the raw
 //! `get` / `set` pair.
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use super::Db;
 
@@ -27,6 +27,26 @@ impl Db {
                 |r| r.get(0),
             )
             .ok();
+        Ok(row)
+    }
+
+    /// v0.2.111 (PN-6 review): the same query as [`Db::app_state_get`], with
+    /// a real database error kept as `Err`. [`Db::app_state_get`] folds every
+    /// error (a locked or unreadable file, a missing table, I/O) into
+    /// `Ok(None)` — "no row" — and its callers rely on that, so it is left
+    /// alone; a caller that renders "unset" for `None` and must not show a
+    /// broken database as the default (`commands::network_bind_host`) reads
+    /// through this one.
+    pub fn app_state_get_strict(&self, key: &str) -> Result<Option<String>, String> {
+        let guard = self.lock();
+        let row = guard
+            .query_row(
+                "SELECT value FROM app_state WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("app_state_get({key}): {e}"))?;
         Ok(row)
     }
 

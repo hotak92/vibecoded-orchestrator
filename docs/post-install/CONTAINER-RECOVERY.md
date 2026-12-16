@@ -155,8 +155,9 @@ Common offenders:
 
 - **8081**: another Weaviate instance from a different project, or a
   generic dev server.
-- **11435**: a different Ollama install (system-wide vs.
-  orchestrator-managed).
+- **11435**: a third-party Ollama or another local model server install
+  (VCO's own is the container `vco_local_models` on Linux, a native
+  `llama-server` on Windows/macOS since v0.2.111).
 - **11440**: the code-embed service from a sibling project.
 - **7700**: an old `vct-hub` process that didn't exit cleanly.
 

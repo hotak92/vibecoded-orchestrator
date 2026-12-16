@@ -466,16 +466,34 @@ def test_session_l1_ok_resolves_the_l1_id(tmp_path):
     assert resolved == ["local_models_gpu_unavailable"]
 
 
-def test_session_unknown_neither_emits_nor_replaces_the_cache(tmp_path):
+def test_session_unknown_neither_emits_nor_resolves_and_replaces_a_stale_cache(tmp_path):
+    """A check that could not tell leaves the ledger alone (emit nothing,
+    resolve nothing) but DOES replace the cached verdict with its own
+    ``unknown``. Keeping the prior verdict there (the first PN-6 rule) left a
+    stale ``missing`` warning — or a stale ``ok`` — on the Services page for
+    as long as the check kept failing (Kimi review 2026-12-16); the page
+    renders ``unknown`` as no pill."""
     cache = tmp_path / "cache.json"
-    cache.write_text("prior verdict", encoding="utf-8")
+    cache.write_text(json.dumps({"kind": gv.GPU_MISSING, "detail": "stale"}), encoding="utf-8")
     emitted, resolved = [], []
     verdict = gv.session({"gpu": "cuda", "backend": "native", "exe": "/rt/llama-server"},
                          run=lambda argv, **_kw: _cp(argv, out="garbage"), state_path=cache,
                          platform_name="Darwin", emit=emitted.append, resolve=resolved.append)
     assert verdict.kind == gv.GPU_UNKNOWN
     assert emitted == [] and resolved == []
-    assert cache.read_text(encoding="utf-8") == "prior verdict"
+    payload = json.loads(cache.read_text(encoding="utf-8"))
+    assert payload["kind"] == gv.GPU_UNKNOWN and payload["time"]
+
+
+def test_session_unknown_overwrites_an_ok_verdict_too(tmp_path):
+    """The stale-pill fix is not only for warnings: an ``ok`` of an earlier
+    session must not outlive a check that could not confirm it."""
+    cache = tmp_path / "cache.json"
+    cache.write_text(json.dumps({"kind": gv.GPU_OK}), encoding="utf-8")
+    gv.session({"gpu": "cuda", "backend": "native", "exe": "/rt/llama-server"},
+               run=lambda argv, **_kw: _cp(argv, out="garbage"), state_path=cache,
+               platform_name="Darwin")
+    assert json.loads(cache.read_text(encoding="utf-8"))["kind"] == gv.GPU_UNKNOWN
 
 
 def test_session_cli_writes_the_install_roots_cache_and_ledger(tmp_path, monkeypatch):

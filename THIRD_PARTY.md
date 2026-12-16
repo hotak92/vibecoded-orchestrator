@@ -15,12 +15,7 @@ For the launcher binary's compiled-in Rust crates, see `launcher/dist/THIRD_PART
 
 ## Embedding / inference
 
-### Ollama (text + code embeddings)
-
-- **License:** MIT
-- **Runtime:** dynamically started by the orchestrator's `ensure-containers` hook
-- **Models loaded by default:** `qwen3-embedding:0.6b` (Apache 2.0)
-- **Upstream:** <https://github.com/ollama/ollama>
+VCO declares no `ollama` Python package (removed in v0.2.111: nothing imported it) and ships, pulls or starts no Ollama server: its local model server is llama.cpp's `llama-server`.
 
 ### Local model server (llama.cpp) — native runtime on Windows and macOS
 

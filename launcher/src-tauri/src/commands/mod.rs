@@ -293,6 +293,13 @@ pub mod engine_autostart_pref;
 // that BOTH automatic restarters read (the launcher's services watcher and
 // the hub's infra watchdog).
 pub mod services_watcher_pref;
+// v0.2.111 (PN-6): Preferences → Services "Allow other devices on my network to
+// reach VCO's services" — the GUI switch for the `network.bind_host` app_state row
+// that `vco_lib/compose_env.py` reads into `VCT_BIND_HOST` at install/update.
+pub mod network_bind_host;
+// v0.2.111 (PN-6): the Services page's read of the last "GPU used" verdict that
+// `python -m vco_lib.gpu_verify --session` cached under the install root.
+pub mod local_models_gpu_verdict;
 // v0.2.91 decision #26: named process-wide single-flight guard. Refuses (does
 // NOT queue) a second concurrent run of a long-running destructive command —
 // `update_all_projects` and the orchestrator update (`run_orchestrator_update`

@@ -302,6 +302,9 @@ A detached local HTTP server (port 7700 default) that serves as the single sourc
 | `<vct_root_dir>/hub.port` | — | Plain integer, the port the hub bound to. Written before `hub.token` so a racing client either sees neither file or both. |
 | `<vct_root_dir>/hub.pid` | — | Single-instance lockfile. Contains the running hub's PID. CLI checks it via OS-specific liveness probe (`kill(pid, 0)` on Unix, `OpenProcess` on Windows) + a `TcpListener::bind` probe on the hub port. |
 
+| `VCT_HUB_LOCAL_MODELS_NATIVE` env | (unset = on) | The hub's supervision of the NATIVE local model server (Windows/macOS; see [Native local model server runtime](#native-local-model-server-runtime-on-windows-and-macos-v0211)). `0`, `false`, `no` or `off` (any case) in the HUB's environment turns it off: the hub then neither starts nor restarts the server. |
+| `VCT_HUB_LOCAL_MODELS_NATIVE_INTERVAL_SECS` env | `10` | Seconds between the native server's supervision ticks (start, `/health` check, the one respawn). Below `2` is read as `2`. |
+
 **CLI**:
 
 ```bash
@@ -579,6 +582,22 @@ The key is created once by install (`python -m vco_lib.local_model_server.api_ke
 only the path), never rotated silently, and removed by uninstall. The native server's `launch.json` names the same
 file. Details and error messages: [TROUBLESHOOTING.md](TROUBLESHOOTING.md) ("Service ports bind loopback").
 
+**The switch.** The preference is the launcher's **Preferences → Services → "Allow other devices on my network to reach VCO's services"** (off by default). It takes effect at the next `python install.py --update` or launcher update, which rewrites `VCT_BIND_HOST` and re-creates the services; nothing is restarted when it is switched. The row holds exactly `127.0.0.1` or `0.0.0.0` — any other value in `launcher.db` is reported and read as loopback (`vco_lib/compose_env.py::network_bind_host`).
+
+### Native local model server runtime on Windows and macOS (v0.2.111)
+
+On Windows and macOS the local model server is not a container: `install.py` step `[2c/10]` (first install and every `--update`) downloads the `llama-server` build of llama.cpp release `b13043` from the upstream GitHub release, checks each file's size and SHA-256 against `vco_lib/local_model_server/native_assets.toml` before anything is extracted or run, runs the unpacked `llama-server --list-devices` once, and places the build under `<vct_root>/local-models-runtime/<backend>/` by what that list shows (`vco_lib/local_model_server/native.py::_try_backend`): the `cpu` build whatever it lists; a `cuda`, `hip` or `vulkan` build only when it shows a hardware device of its own kind; the `metal` build — the only macOS build — either way, recorded as `gpu: cpu` when it shows no Metal device (it then serves on the CPU). An Intel Mac's `cpu` build is recorded as `gpu: metal` when its list shows a Metal device. A build whose `--list-devices` does not answer is never placed. The hub starts it from the launch descriptor Python writes (`<model folder>/launch.json`) and supervises it as its child, like the model gateway: a `/health` check every `VCT_HUB_LOCAL_MODELS_NATIVE_INTERVAL_SECS`, and ONE restart per hub session after a death.
+
+| Machine | Backend folder | Needs |
+|---|---|---|
+| Windows, NVIDIA (driver 528.33 or newer) | `cuda` | an interactive yes (the build plus NVIDIA's CUDA runtime libraries) |
+| Windows, AMD | `hip`, else `vulkan`, else `cpu` | an interactive yes for the GPU builds |
+| Windows, no supported GPU | `cpu` | nothing: downloaded without a question |
+| macOS, Apple Silicon | `metal` | an interactive yes (every macOS download) |
+| macOS, Intel | `cpu` | an interactive yes; used through Metal when the build lists a Metal device |
+
+`--yes`, `--quiet` or a run without a terminal is not consent: Windows then runs the CPU build and macOS has no local model server until the build is accepted (`local_models_runtime_missing`). A `cuda`, `hip` or `vulkan` build that lists no GPU of its kind is never placed and the run goes on to the next build (`local_models_gpu_unavailable`); a `metal` build that lists no Metal device is placed and recorded as `gpu: cpu`, owed the same entry. After two deaths in one hub session the hub stops restarting the server (`local_models_native_unsupervised`). Remedies, sizes, licences and file locations: [TROUBLESHOOTING.md](TROUBLESHOOTING.md) ("Native local model server on Windows and macOS"); licences also in [`THIRD_PARTY.md`](../THIRD_PARTY.md).
+
 ### Weaviate raft snapshots before a move (v0.2.106)
 
 Before VCO re-creates a Weaviate container that would move its data from Weaviate 1.28 or older onto a newer release, it runs the old image once on the same data until a raft snapshot holds the whole schema history (see [Weaviate collections lose their data at every restart](TROUBLESHOOTING.md)). Two knobs, both read by `vco_lib/weaviate_raft_guard.py`:
@@ -673,6 +692,8 @@ Set these before running `bash first-install.sh` (or export them for the duratio
 | `VCO_INSTALL_RELEASE_TAG=<tag>` | Pin the release tag a release-zip install checks out (`v0.2.110`-style). An explicit value wins over the tag derived from the archive name; empty / whitespace-only is ignored. Mostly useful for reproducing an install at a known version. |
 | `VCO_SKIP_GIT_BOOTSTRAP=1` | Skip the git-checkout bootstrap of a release-zip install entirely, leaving the extracted archive in place. Intended for offline / air-gapped hosts with no `git` and no reachable remote. A bootstrap failure otherwise stops the install with the git error. |
 | `VCT_ROCM_GFX_VERSION=<gfx>` | AMD ROCm only: sets `HSA_OVERRIDE_GFX_VERSION` in the local model container (`infrastructure/docker-compose.rocm.yml` / `podman-compose.rocm.yml`). A workaround for a card ROCm does not support — for example `10.3.0` on an RDNA2 card — never a default: unset or empty (the default since v0.2.111), the container gets an empty value and ROCm uses the card's own gfx id. `install.py` writes an explicit value to `infrastructure/.env`, which keeps it for later compose runs; remove the line there to drop it. When the server lists no ROCm device, `local_models_gpu_unavailable` names this knob. |
+
+**Is the GPU actually used?** (v0.2.111.) Since v0.2.111 VCO verifies the result instead of trusting the detection, in three layers: the device reached the container (install and every session start, Linux container rows); `llama-server --list-devices` lists a hardware GPU of the install's kind (install step `[2c]` on Windows/macOS, every session start, `vco doctor`); and a short test load puts its layers on it (`vco doctor` only). a CPU install is not checked; a check that cannot tell writes no entry (it does replace the cached verdict with `unknown`, which the page shows as no pill). The last session-start verdict is cached in `<install root>/.claude/state/local_models_gpu.json` and shown on the launcher's Services page. A failed layer writes `compose_gpu_device_missing`, `local_models_gpu_unavailable` or `local_models_gpu_not_offloading`: [TROUBLESHOOTING.md](TROUBLESHOOTING.md) ("The local model server does not use the GPU").
 
 The five `VCT_INSTALL_*` names below are **internal — do not set them**. `install.py` sets them itself when it
 relaunches under the install's `.venv` (the launcher starts it with the system `python3`, which cannot import the

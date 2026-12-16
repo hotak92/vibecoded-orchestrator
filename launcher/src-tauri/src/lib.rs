@@ -3861,6 +3861,12 @@ pub fn run() {
             // infra watchdog).
             commands::services_watcher_pref::get_services_watcher_enabled,
             commands::services_watcher_pref::set_services_watcher_enabled,
+            // v0.2.111 (PN-6): the network-exposure switch (`network.bind_host`,
+            // read by install into VCT_BIND_HOST) and the Services page's read of
+            // the cached local-models GPU verdict.
+            commands::network_bind_host::get_network_bind_host,
+            commands::network_bind_host::set_network_bind_host,
+            commands::local_models_gpu_verdict::get_local_models_gpu_verdict,
             // Dashboard: tier, features, MCP management
             commands::dashboard::get_feature_flags,
             commands::dashboard::get_orchestrator_config,

@@ -71,7 +71,6 @@ Users install these via their container runtime; we don't redistribute binaries.
 | `fastapi` | 0.136.1 | MIT | YES |  |
 | `httpx` | 0.28.1 | BSD-3-Clause | YES |  |
 | `mcp` | 1.27.0 | MIT | YES |  |
-| `ollama` | 0.6.2 | MIT | YES |  |
 | `psutil` | 7.2.2 | BSD-3-Clause | YES |  |
 | `pydantic` | 2.13.4 | MIT | YES |  |
 | `PyYAML` | 6.0.3 | MIT | YES |  |

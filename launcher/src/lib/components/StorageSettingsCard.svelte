@@ -72,7 +72,7 @@
   // these are the technical names, not marketing.
   const SERVICES: { key: string; label: string; hint: string }[] = [
     { key: 'weaviate', label: 'Weaviate (KG vector DB)', hint: 'Vector store for the knowledge graph' },
-    { key: 'ollama', label: 'Ollama (local LLM models)', hint: 'Downloaded model weights live here' },
+    { key: 'ollama', label: 'Local models (earlier model store)', hint: 'Model files from an install before v0.2.111 are read from here' },
     { key: 'code_embed', label: 'Code-embed cache', hint: 'Hugging Face model cache for code embeddings' },
   ];
 
@@ -252,7 +252,7 @@
     <h2>Storage location</h2>
     <p class="lede">
       Choose where the orchestrator keeps its container data
-      (Weaviate KG, Ollama model weights, code-embed cache).
+      (Weaviate KG, the earlier local model store, code-embed cache).
     </p>
   </header>
 

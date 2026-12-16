@@ -28,7 +28,7 @@ superseded_by: "Weaviate"
 
 ### Embedding Model Limits
 
-**Active model**: `qwen3-embedding:0.6b` via Ollama (1024-dim); `snowflake-arctic-embed2` on the low-resource profile.
+**Active model**: `qwen3-embedding:0.6b` via the local model server (llama.cpp since v0.2.111; Ollama before) (1024-dim); `snowflake-arctic-embed2` on the low-resource profile.
 
 **Token budgets** (from `chunking.py`, per active model):
 - `qwen3-embedding:0.6b`: ~10k tokens per chunk (model arch supports 32k)
@@ -340,7 +340,7 @@ collection.data.insert_many(chunk_data)
 
 Before deploying Weaviate integration:
 
-- [ ] Verify the active embedding model is loaded: `ollama list`
+- [ ] Verify the active embedding model is served: `curl -s http://localhost:11435/v1/models` (the local model server; send its API key with `Authorization: Bearer` — see `docs/TROUBLESHOOTING.md`)
 - [ ] Test with content under the model's chunk budget (stores as one object)
 - [ ] Test with content over the budget (should chunk)
 - [ ] Verify query truncation for long queries

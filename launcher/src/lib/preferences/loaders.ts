@@ -32,6 +32,7 @@
 
 import { invoke, safeInvoke, listen } from '$lib/tauri';
 import { DEFAULT_LOCAL_MODELS_URL } from '$lib/api/service_endpoints';
+import type { NetworkBindHostState } from '$lib/network-bind-host';
 import { getVersion } from '@tauri-apps/api/app';
 import { getModuleUpdateAutoCheckEnabled } from '$lib/api/module_updates';
 import type { KgReviewerModelInfo } from './kg_reviewer_model';
@@ -343,6 +344,11 @@ export const PREF_LOADERS = {
     eager: false,
     section: 'Services (automatic restarts)',
     load: () => invoke<boolean>('get_services_watcher_enabled'),
+  },
+  networkBindHost: {
+    eager: false,
+    section: 'Services (network exposure)',
+    load: () => invoke<NetworkBindHostState>('get_network_bind_host'),
   },
   services: {
     eager: false,

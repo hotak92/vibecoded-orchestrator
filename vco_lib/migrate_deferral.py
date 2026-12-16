@@ -161,7 +161,8 @@ def _emit_migrate_required_deferral(
         # not preserved) so it is consent-gated; additive copy is lossless and
         # auto-applied without a deferral.
         why_deferred=(
-            "Schema drift detected. `rebuild` re-embeds every object via Ollama "
+            "Schema drift detected. `rebuild` re-embeds every object via the local "
+            "model server "
             "(vectors are regenerated, not preserved), so it is deferred for "
             "explicit consent. Additive migrations (named-vector slots added in "
             "place, new properties, copies with vectors) preserve all data (a "

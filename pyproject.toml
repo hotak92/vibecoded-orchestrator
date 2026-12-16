@@ -73,7 +73,6 @@ mcp = [
     "pyyaml >= 6.0.3",
     "watchdog >= 6.0.0",
     "asyncpg >= 0.31.0",
-    "ollama >= 0.6.2",
     "sentence-transformers >= 5.4.1",
     # Pinned <4.50 because CodeSage-Large-v2 trust_remote_code modeling
     # file imports `Conv1D` from `transformers.modeling_utils` (moved in
