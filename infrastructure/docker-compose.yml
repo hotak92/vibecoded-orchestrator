@@ -256,8 +256,8 @@ services:
   # Pinned by DIGEST (llama.cpp publishes a rolling build per commit; b13043,
   # 2026-12-07 — the newest build with BOTH an image tag and a GitHub release,
   # so the native Windows/macOS assets are the same build; its embeddings are
-  # bit-identical to the earlier b13119 pin, VCO_dev review
-  # V02111-B13043-EMBEDDING-GATE). The tag in front of the digest only names the variant. Bump
+  # bit-identical to the earlier b13119 pin, measured 2026-12-15 on the
+  # qwen3, jina and arctic models). The tag in front of the digest only names the variant. Bump
   # deliberately: pin the new digest here and in every GPU overlay, and in the
   # nominal-size table of vco_lib/compose_image_prepull.py.
   #

@@ -372,8 +372,11 @@ def test_generate_calls_carry_no_keep_alive_since_p4(monkeypatch):
         return _FakeUrlopenResp()
 
     from vco_lib import service_probe_http
+    from vco_lib.local_model_server import api_key
 
     monkeypatch.setattr(service_probe_http, "open_no_redirect", _fake_urlopen)
+    # The origin rule is tested elsewhere; this test is about the request body.
+    monkeypatch.setattr(api_key, "auth_headers_for", lambda _url, **_kw: {"Authorization": "Bearer test"})
     sb.call_ollama("prompt", model="qwen3.5:9b")
     url, body = urllib_capture[0]
     assert url.endswith("/v1/chat/completions"), url

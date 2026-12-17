@@ -959,7 +959,10 @@ def test_real_install_order_activates_native_and_aligns_the_descriptor_port(tmp_
     monkeypatch.setattr(native, "sys", SimpleNamespace(platform="win32"), raising=False)
 
     kwargs = dict(
-        phase="install", orchestrator_root=w.orc, runtime=None, db_path=db, env={},
+        # install.py passes retire_for_native=True; only install activates native
+        # (the reconcile CLI never moves a container).
+        phase="install", retire_for_native=True,
+        orchestrator_root=w.orc, runtime=None, db_path=db, env={},
         fetch=lambda _url, _timeout: None, port_free=lambda port: port != 11435,
         apply_kwargs={
             "write_infra_env": lambda *_args: None,

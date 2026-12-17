@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.111] - 2026-12-17
+
 ### Added
 
 - **Windows and macOS get a native local model server runtime.** `install.py` (first install and every
@@ -97,8 +99,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lack what the server requires). The chat never waits for the upload; if it fails, the data waits for the next reply,
   and an event the server refuses is removed (with a warning in the upload log) instead of holding
   up the rest. Details: `docs/TELEMETRY.md`.
-- **The telemetry master switch is in the launcher.** Preferences → Privacy (and Local data
-  collection) now has a **Telemetry (master switch)** toggle beside the upload toggle; when the upload
+- **The telemetry master switch is in the launcher.** Preferences → Privacy & telemetry (and Local
+  data collection) now has a **Telemetry (master switch)** toggle beside the upload toggle; when the upload
   is allowed but telemetry is off, a notice says nothing is uploaded and its **Turn telemetry on**
   button turns it on. The Telemetry page shows the real state ("Telemetry is off — nothing is
   uploaded") with the same action. Before, turning telemetry on after declining it at install meant
@@ -112,16 +114,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   even when the switch is on, and the launcher then says "Telemetry is turned off by your shell
   environment".
 - **Local model files are placed by their sha256.** A new command,
-  `python -m vco_lib.local_model_server.provision`, puts the files of the local model server into a
-  directory and checks each one against the digest its table row pins. A file that is already there
-  with the right digest is left alone, so a second run changes nothing. An embedding model that
-  already exists as an Ollama file is linked in instead of downloaded (copied only where the disk
-  layout refuses a link), and the Ollama store is read, never written. A chat model is downloaded from
-  Hugging Face into a temporary file and moved into place only when its size and sha256 both match;
-  on any mismatch or failed download the temporary file is deleted and nothing is written. A file
-  with a different digest is reported and left alone — it is replaced only with `--replace`. Select
-  with `--model`, `--role embed|chat` or `--all`; `--dry-run` prints the plan without writing or
-  downloading, `--json` prints a machine-readable result. The installer uses it (next entry).
+  `python -m vco_lib.local_model_server.provision`, puts the files of the local model server into the
+  directory given with `--dest` and checks each one against the digest its table row pins. A file
+  that is already there with the right digest is left alone, so a second run changes nothing. An
+  embedding model that already exists as an Ollama file is linked in instead of downloaded (copied
+  only where the disk layout refuses a link), and the Ollama store is read, never written. Any
+  other file is downloaded from Hugging Face into a temporary file and moved into place only when
+  its size and sha256 both match; on any mismatch or failed download the temporary file is deleted
+  and nothing is written. A file with a different digest is reported and left alone — it is
+  replaced only with `--replace`. Select with `--model`, `--role embed|chat` or `--all`;
+  `--dry-run` prints the plan without writing or downloading, `--json` prints a machine-readable
+  result. The installer uses it (next entry).
 - **The local model server gets its model files at install.** Install and update now place the
   model files the machine uses before the local model server needs them. Chat models are downloaded
   from Hugging Face and kept only when their sha256 matches; they go into a folder on the host
@@ -138,7 +141,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row lists the folder the local model server reads its models from (`VCT_LOCAL_MODELS_SOURCE`,
   `~/.vct/local-models` by default) with its size. Before install has set that folder, the row shows
   the container's stand-in volume instead. The row is for information only: it is not part of the
-  total a move copies, and no move, reuse or delete is offered for it. In Settings → Storage the
+  total a move copies, and no move, reuse or delete is offered for it. In Preferences → Storage the
   stand-in volume is labelled "Local model files" and cannot be picked for a service. The launcher
   refuses it as a service's volume, a migration target or a migration source, whoever asks. If the
   folder cannot be determined, the card says why.
@@ -286,7 +289,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     for the hook copies a project carries until its bundle is updated.
   - **Compose overrides:** `install.py --update` renames the `ollama:` service stanza to
     `local_models:` in the override files VCO wrote (`infrastructure/compose.override.yaml` and
-    `docker-compose.override.yml`, from Settings → Storage or a service adoption); only that key
+    `docker-compose.override.yml`, from Preferences → Storage or a service adoption); only that key
     changes. **An override you wrote yourself is never rewritten:** if it still names `ollama:` under
     `services:`, the update prints `ACTION NEEDED` with the file, and compose refuses the whole stack
     until you rename that key to `local_models:` yourself.
@@ -428,22 +431,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   service are now checked too: an all-zero or NaN/infinite vector is rejected on writes and
   queries. The code-embed container gives a batch 30 s per text instead of 30 s per request, and
   a timeout or connection failure there is reported as the usual 502 with the reason.
-- **VCO's local model container now runs llama.cpp instead of Ollama.** The `vco_ollama` container
-  keeps its name, its port (11435) and its place in the launcher, but runs upstream llama.cpp
-  `llama-server`, pinned by digest: the CPU build by default, the CUDA build on NVIDIA, the ROCm build
+- **VCO's local model container now runs llama.cpp instead of Ollama.** The service keeps its
+  port (11435) and its place in the launcher and runs upstream llama.cpp `llama-server`, pinned by
+  digest: the CPU build by default, the CUDA build on NVIDIA, the ROCm build
   on AMD with ROCm, and a new Vulkan build for AMD graphics cards without ROCm (the AMD builds are not
   yet tested on AMD hardware; an AMD machine with no usable GPU device runs the CPU build). Every
   model's settings come from one generated file, `infrastructure/local-models.ini`, built from VCO's
   model table: embedding models get their full window in one batch, and chat models have thinking
-  turned off. The embedding models other than snowflake-arctic-embed2 are read straight
-  from the existing Ollama model store, mounted read-only: the same files, so nothing is re-embedded
-  and nothing extra is downloaded. snowflake-arctic-embed2 is downloaded instead as a 16-bit
-  conversion of Snowflake's own model, pinned by checksum, because this build cannot read its Ollama
-  file; no arctic vector needs re-embedding, since on 300 texts the downloaded file gives the same
-  vectors the Ollama model did (cosine similarity at least 0.99987 on the NVIDIA build and 0.99976 on
-  the CPU build, and the same nearest neighbour for every text). The summary models are downloaded
-  from Hugging Face as GGUF files pinned by checksum: Google's own quantised Gemma, and Q4_K_M
-  conversions of the Qwen models.
+  turned off. Every model file is read from one folder, `/models` in the container. The embedding
+  models other than snowflake-arctic-embed2 reuse the files of the existing Ollama model store,
+  which stays mounted read-only: the same files, linked or copied into `/models` (see Added), so
+  nothing is re-embedded and nothing extra is downloaded. snowflake-arctic-embed2 is downloaded
+  instead as a 16-bit conversion of Snowflake's own model, pinned by checksum, because this build
+  cannot read its Ollama file; no arctic vector needs re-embedding, since on 300 texts the downloaded
+  file gives the same vectors the Ollama model did (cosine similarity at least 0.99987 on the NVIDIA
+  build and 0.99976 on the CPU build, and the same nearest neighbour for every text). The summary
+  models are downloaded from Hugging Face as GGUF files pinned by checksum: Google's own quantised
+  Gemma, and Q4_K_M conversions of the Qwen models.
   Readiness, the model check, the service watchdog, the launcher's service
   status and service detection read the server's model list; another llama.cpp server on the machine
   is not mistaken for VCO's. The health check judges the server's own answers and unloads models
@@ -455,24 +459,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   restart is worth trying (the model loaded before). A
   local model server that is an adopted Ollama is reported as such by the model check, the health
   check and `vco doctor` instead of looking ready while every embed fails. The background hub's
-  idle unloading (Preferences: the model unloading time) works on the new server, and a heal request
+  idle unloading (Preferences → Local model unloading) works on the new server, and a heal request
   from a failed query is handled even when the model list cannot be read. Before an update downloads
-  the new image it checks that the image fits on the disk. The local summary model still uses the
-  Ollama API in this build: its tier and the Preferences model list say so
-  instead of failing silently. Still to land before this release ships: providing the chat model
-  files and switching an existing install over.
+  the new image it checks that the image fits on the disk. The local summary model talks to this
+  server too (see "Local summaries" above); the service key and the container are renamed to
+  `local_models` / `vco_local_models` (see "runtime-neutral stored identity" above), and
+  `python install.py --update` places the chat model files and switches an existing install over
+  (see Added).
 - **Model unloading has one owner, and you can keep chosen models loaded.** The background hub alone
   decides when a local model leaves memory: the server's own idle timer is now off (left on, it
-  released a model's memory whatever the hub or your setting said). Preferences → Ollama model
+  released a model's memory whatever the hub or your setting said). Preferences → Local model
   unloading gains **Never**, which unloads nothing for being idle, and a **Keep loaded** list where
   you tick the models to keep in memory: the hub never unloads a ticked model for being idle and asks
   the server to load it once each time the server starts, so it is ready before the first lookup. A
-  ticked model the server cannot load is reported once (in the hub log and on Services → Ollama
+  ticked model the server cannot load is reported once (in the hub log and on Services → Local
   models), not retried in a loop; models the server cannot load at all cannot be ticked. A model that
   is not loaded is still loaded by its first request, as before. The hub loads the ticked models
   again only after a real server restart (a reading that found nothing listening), never after a
   reading that merely timed out on a busy server, so a model you unloaded by hand stays unloaded.
-  While the hub is not running nothing is unloaded, and Services → Ollama models says so. `VCO_OLLAMA_KEEP_ALIVE` is retired and no longer read: use the Keep loaded list instead.
+  While the hub is not running nothing is unloaded, and Services → Local models says so. `VCO_OLLAMA_KEEP_ALIVE` is retired and no longer read: use the Keep loaded list instead.
 
 ### Fixed
 - **The delete guard refuses more home/system shapes, and never hands over a command it cannot vouch for.**
@@ -583,19 +588,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   started without a profile) and a container that answers correctly but has no trained model yet.
 - **Every row of `.claude/logs/security_events.jsonl` is valid JSON.** The pre-tool-use hook wrote the refusal message and the command preview into that log unescaped (Bash) or with only `\` and `"` escaped (PowerShell), so a message with a newline, a tab or another control character — every refused delete has one — split the row. Both hooks now build each row through one helper (`_lib/json-escape.sh`, `_lib/json-escape.ps1`). The same valid-row guarantee now covers compaction, access-gate and resolver-warning JSONL, and a missing or failing escaper skips rather than corrupts a row.
 
-- **Ollama health now means “can embed”, not merely “is running”.** A bounded real embedding probe
-  detects a crashed or wedged model runner, a missing or busy model, and an NVIDIA driver/library
-  mismatch. When a query fails, VCO records a heal request for the hub; the hub and a detached
-  session-start probe can restart only VCO's own Ollama container for a crash or wedge, with the
-  existing auto-restart/pause controls, a ten-minute rate limit and a give-up deferral. A slow
-  answer alone never restarts it: a probe that times out while Ollama finishes other work counts
-  as busy, and a wedge is assumed only after three timed-out probes in a row, at least ten minutes
-  apart. Before any restart VCO first unloads the resident models (as `ollama stop` does) and
-  probes again, and it restarts only if Ollama still cannot embed. Remedies now
-  distinguish start, restart, model pull, retry and reboot instead of always suggesting `start`.
+- **Local model server health now means “can embed”, not merely “is running”.** A bounded real
+  embedding probe detects a crashed or wedged model runner, a missing or busy model, and an NVIDIA
+  driver/library mismatch. When a query fails, VCO records a heal request for the hub; the hub and a
+  detached session-start probe can restart only VCO's own local model container for a crash or
+  wedge, with the existing auto-restart/pause controls, a ten-minute rate limit and a give-up
+  deferral. A slow answer alone never restarts it: a probe that times out while the server finishes
+  other work counts as busy, and a wedge is assumed only after three timed-out probes in a row, at
+  least ten minutes apart. Before any restart VCO first unloads the resident models through the
+  server and probes again, and it restarts only if the server still cannot embed. Remedies now
+  distinguish start, restart, a missing model (a command that names where the server looks for its
+  file), retry and reboot instead of always suggesting `start`.
   All-zero and NaN/infinite embedding vectors are rejected loudly on both writes and queries
-  (including Ollama's HTTP-200 all-zero failure, issue #17878), so they cannot poison an index or a
-  search; they are treated as model-runner crashes for healing and logging.
+  (including the HTTP-200 all-zero failure Ollama used to return, issue #17878), so they cannot
+  poison an index or a search; they are treated as model-runner crashes for healing and logging.
 
 - **Large code-folder purges no longer hit Weaviate's 10,000-result limit.** A filtered read stays
   inside Weaviate's result window and hands a larger match set to the whole-collection cursor, so a
