@@ -41,13 +41,21 @@
 //   The uploader halves a refused batch until the refused event is found and
 //   removes it ("batch_too_large" is only halved).
 //
+// Response (429):
+//   { "ok": false, "error": "rate_limited", "retry_after_seconds": S,
+//     "limit": 120 }
+//   Retry-After: S. One machine may upload 120 batches per fixed one-hour
+//   window. The uploader waits for a short Retry-After; a longer one ends its
+//   current run and leaves the batch queued for a later Stop hook.
+//
 // Response (413):
 //   { "ok": false, "error": "body_too_large", "limit_bytes": MAX_BODY_BYTES }
 //   The uploader packs batches under its own MAX_BATCH_BYTES (4 MiB), which
 //   must stay below MAX_BODY_BYTES (tests/test_telemetry_upload_e2e.py).
 //
 // Response (500):
-//   { "ok": false, "error": "service_misconfigured" | "db_insert_failed" }
+//   { "ok": false, "error": "service_misconfigured" | "db_insert_failed" |
+//     "rate_limit_failed" }
 //   The uploader retries a 500, except db_insert_failed with a `pg_4xx`
 //   detail (the database refused the rows), which it halves like a 400.
 //
@@ -66,8 +74,10 @@
 //     salt the client never sends): stable per install, not reversible by
 //     enumerating hardware addresses, not joinable to licence activations
 //   - user_id_sha256 is opaque (cannot reverse without license-key DB)
-//   - Rate limiting deferred to Supabase platform defaults for now;
-//     production should add Hub-token rate-limiting per machine_hash.
+//   - Rate limit: 120 batches per machine_hash per fixed one-hour window,
+//     enforced atomically by telemetry_consume_rate_limit (migration
+//     20261217000000_telemetry_rate_limit.sql). Over the limit the function
+//     returns 429 + Retry-After without inserting any events.
 
 import { buildCorsHeaders, makeJsonResponse } from "../_shared/http.ts";
 
@@ -111,6 +121,30 @@ interface IncomingBatch {
   events?: IncomingEvent[];
 }
 
+interface RateLimitDecision {
+  allowed: boolean;
+  retryAfterSeconds: number;
+  batchLimit: number;
+}
+
+function parseRateLimitDecision(value: unknown): RateLimitDecision | null {
+  const row = Array.isArray(value) ? value[0] : value;
+  if (typeof row !== "object" || row === null) return null;
+  const candidate = row as Record<string, unknown>;
+  const allowed = candidate.allowed;
+  const retryAfter = candidate.retry_after_seconds;
+  const limit = candidate.batch_limit;
+  if (
+    typeof allowed !== "boolean" ||
+    typeof retryAfter !== "number" || !Number.isInteger(retryAfter) ||
+    retryAfter < 0 ||
+    typeof limit !== "number" || !Number.isInteger(limit) || limit < 1
+  ) {
+    return null;
+  }
+  return { allowed, retryAfterSeconds: retryAfter, batchLimit: limit };
+}
+
 function isValidEvent(e: IncomingEvent): boolean {
   if (typeof e !== "object" || e === null) return false;
   if (typeof e.event_type !== "string" || e.event_type.length === 0) return false;
@@ -118,7 +152,9 @@ function isValidEvent(e: IncomingEvent): boolean {
   // Light shape checks — server-side schema enforcement happens at the
   // DB layer (column types). We just want to reject the obvious garbage
   // before paying the round-trip to PG.
-  if (typeof e.machine_hash !== "string") return false;
+  if (
+    typeof e.machine_hash !== "string" || !/^[0-9a-f]{64}$/.test(e.machine_hash)
+  ) return false;
   return true;
 }
 
@@ -179,6 +215,78 @@ Deno.serve(async (req: Request) => {
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!supabaseUrl || !serviceRoleKey) {
     return jsonResponse({ ok: false, error: "service_misconfigured" }, 500);
+  }
+
+  // Atomically consume one fixed-window slot for every machine represented in
+  // this batch BEFORE inserting anything. The SQL function owns the limit and
+  // window constants; an over-limit machine refuses the whole batch. A limiter
+  // failure is retryable (500), never an unlimited bypass.
+  const machineHashes = [...new Set(validEvents.map((e) => e.machine_hash!))];
+  let limitResp: Response;
+  try {
+    limitResp = await fetch(
+      `${supabaseUrl}/rest/v1/rpc/telemetry_consume_rate_limit`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: serviceRoleKey,
+          Authorization: `Bearer ${serviceRoleKey}`,
+        },
+        body: JSON.stringify({ p_machine_hashes: machineHashes }),
+        signal: AbortSignal.timeout(10_000),
+      },
+    );
+  } catch (e) {
+    console.error(
+      `[telemetry] rate-limit fetch failed: ${String(e).slice(0, 300)}`,
+    );
+    return jsonResponse(
+      { ok: false, error: "rate_limit_failed", detail: "upstream_unreachable" },
+      500,
+    );
+  }
+
+  if (!limitResp.ok) {
+    const errBody = await limitResp.text().catch(() => "");
+    console.error(
+      `[telemetry] rate-limit RPC returned ${limitResp.status}: ${
+        errBody.slice(0, 300)
+      }`,
+    );
+    return jsonResponse(
+      {
+        ok: false,
+        error: "rate_limit_failed",
+        detail: `pg_${limitResp.status}`,
+      },
+      500,
+    );
+  }
+
+  const limitDecision = parseRateLimitDecision(
+    await limitResp.json().catch(() => null),
+  );
+  if (!limitDecision) {
+    console.error("[telemetry] rate-limit RPC returned an invalid decision");
+    return jsonResponse(
+      { ok: false, error: "rate_limit_failed", detail: "invalid_response" },
+      500,
+    );
+  }
+  if (!limitDecision.allowed) {
+    const retryAfter = Math.max(1, limitDecision.retryAfterSeconds);
+    const response = jsonResponse(
+      {
+        ok: false,
+        error: "rate_limited",
+        retry_after_seconds: retryAfter,
+        limit: limitDecision.batchLimit,
+      },
+      429,
+    );
+    response.headers.set("Retry-After", String(retryAfter));
+    return response;
   }
 
   // Bulk-insert via PostgREST. The `telemetry_events` table is created

@@ -108,7 +108,7 @@ def _is_valid_event(e, known: set) -> bool:
         return False
     if e["event_type"] not in known:
         return False
-    if not isinstance(e.get("machine_hash"), str):
+    if not isinstance(e.get("machine_hash"), str) or not re.fullmatch(r"[0-9a-f]{64}", e["machine_hash"]):
         return False
     return True
 
@@ -298,6 +298,7 @@ def test_is_valid_event_port_is_current():
     body = m.group(1)
     assert body.count("return false") == 4, body
     assert 'typeof e.machine_hash !== "string"' in body
+    assert "/^[0-9a-f]{64}$/.test(e.machine_hash)" in body
     assert "KNOWN_EVENT_TYPES.has(e.event_type)" in body
 
 

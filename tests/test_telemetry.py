@@ -519,6 +519,22 @@ class UploaderTests(unittest.TestCase):
         # The first sleep was the Retry-After value (2s), not the default backoff.
         self.assertEqual(sleep_calls[0], 2.0)
 
+    def test_long_429_retry_after_stops_the_run_and_keeps_the_event(self) -> None:
+        """A long server cooldown is not a 16-second delay: stop this bounded
+        one-shot run and leave the batch queued for a later Stop hook."""
+        responses = [(429, b'{"error":"rate_limited"}', {"Retry-After": "3600"})]
+        with mock.patch.object(
+            self.uploader_mod, "_post_json", side_effect=self._mock_post(responses)
+        ), mock.patch.object(self.uploader_mod.time, "sleep") as sleep:
+            result = self.uploader_mod.upload_pending()
+
+        self.assertEqual(result.error, "rate_limited")
+        self.assertTrue(result.retryable)
+        self.assertEqual(result.attempts, 1)
+        self.assertEqual(result.status_code, 429)
+        sleep.assert_not_called()
+        self.assertEqual(self.queue.count_pending(), 1)
+
     def test_disabled_env_returns_immediately(self) -> None:
         with mock.patch.dict(os.environ, {"VIBECODED_TELEMETRY": "false"}):
             result = self.uploader_mod.upload_pending()
