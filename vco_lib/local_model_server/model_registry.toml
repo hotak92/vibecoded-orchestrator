@@ -150,7 +150,11 @@ file = "snowflake-arctic-embed2.gguf"
 # byte, and cosine at least 0.99976 against Ollama's vectors over 300 texts
 # with the nearest neighbour unchanged on 300/300 (P3, 2026-12-14, CUDA and
 # CPU builds), so nothing is re-embedded. One known difference: text
-# containing the literal "<mask>" is tokenized differently.
+# containing the literal "<mask>" is tokenized differently. On LONG chunks the
+# agreement is lower: over the shipped KG's 156 chunks (up to ~2.6k tokens)
+# cosine to the Ollama-made vectors is 0.954-0.996 (median 0.983), yet every
+# chunk's nearest old vector is still its own (156/156) and top-5 neighbours
+# overlap 88% (2026-12-17) — stored vectors stay usable.
 sources = [
   { location = "hf:hherb/snowflake-arctic-embed-l-v2.0-gguf/snowflake-arctic-embed-l-v2.0-F16.gguf", sha256 = "19227acecdaead5b4272216bda90c9025fa25c243f2abffe755cf89c7fc1b719", size_bytes = 1157672160 },
 ]
