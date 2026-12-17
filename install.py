@@ -11312,6 +11312,7 @@ def _reconcile_service_endpoints(
         interactive=not (args.yes or args.quiet or not sys.stdin.isatty()),
         on_conflict=getattr(args, "on_conflict", None), choices=choices,
         ensure_db=lambda: _sr.ensure_registry(PROJECT_ROOT),
+        retire_for_native=True,
         # This run registers the MCPs from the rows itself (step 11, unless
         # --skip-mcp-registration): no second `--register-default-mcps` here.
         apply_kwargs={"register_mcps": lambda _root: True},
@@ -11820,7 +11821,8 @@ def _wait_for_ollama(recover=None):
     """Step 6 — shim over :func:`vco_lib.local_models_ops.wait_ready_step` (bounded;
     returns the typed ``OllamaNotReadyError`` instead of "TIMEOUT, carry on")."""
     return _local_models_ops.wait_ready_step(_service_endpoint_urls()["ollama_url"], timeout_s=HEALTH_TIMEOUT,
-                                        log_event=_log_install_event, recover=recover)
+                                        log_event=_log_install_event, recover=recover,
+                                        http=_local_models_ops.UrllibHttp(row=_SERVICE_ENDPOINTS["rows"].get("local_models")))
 
 
 def _ollama_models_step(embed_config: dict, sysinfo, report) -> int | None:
@@ -11833,6 +11835,7 @@ def _ollama_models_step(embed_config: dict, sysinfo, report) -> int | None:
             sysinfo, "container_cmd", "") or "", row=lambda: _SERVICE_ENDPOINTS["rows"].get("local_models"))
     out = _local_models_ops.install_step(
         _service_endpoint_urls(), report, log_event=_log_install_event, timeout_s=HEALTH_TIMEOUT,
+        http=_local_models_ops.UrllibHttp(row=_SERVICE_ENDPOINTS["rows"].get("local_models")),
         resume=_RESUME_ENABLED, plan=lambda: _embedding_pull_plan.plan_for_install(
             PROJECT_ROOT, embed_config, capability_tier=_inference_models_for_capability(sysinfo),
             code_embed_url=_service_endpoint_urls()["code_embed_url"], runtime=getattr(sysinfo, "container_cmd", "")),

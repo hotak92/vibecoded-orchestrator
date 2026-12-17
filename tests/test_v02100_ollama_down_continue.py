@@ -49,7 +49,7 @@ OWN = "infrastructure"
 def _wire_test_key(monkeypatch):
     from vco_lib.local_model_server import api_key
 
-    monkeypatch.setattr(api_key, "auth_headers_for", lambda _url: api_key.auth_headers())
+    monkeypatch.setattr(api_key, "auth_headers_for", lambda _url, row=None: api_key.auth_headers())
 
 
 class Runtime:
@@ -150,7 +150,7 @@ def test_restart_then_rewait_recovers_the_step(monkeypatch):
 @pytest.fixture
 def down_env(monkeypatch):
     fake = FakeOllama(ready=False)
-    monkeypatch.setattr(op, "UrllibHttp", lambda: fake)
+    monkeypatch.setattr(op, "UrllibHttp", lambda **_kwargs: fake)
     monkeypatch.setattr(op.time, "sleep", lambda _s: None)
     monkeypatch.setattr(install, "HEALTH_TIMEOUT", 0)
     monkeypatch.setattr(install, "_service_endpoint_urls",
@@ -205,7 +205,7 @@ def retry_world(monkeypatch, tmp_path):
     # v0.2.111: the server cannot download, so the owed check passes only
     # once the planned models are on it (the files were placed meanwhile).
     fake = FakeOllama(ready=True, present={QWEN, GEMMA})
-    monkeypatch.setattr(op, "UrllibHttp", lambda: fake)
+    monkeypatch.setattr(op, "UrllibHttp", lambda **_kwargs: fake)
     monkeypatch.setattr(op.time, "sleep", lambda _s: None)
     monkeypatch.setattr("vco_lib.service_endpoints.machine_service_urls",
                         lambda _db=None: {"ollama_url": BASE})

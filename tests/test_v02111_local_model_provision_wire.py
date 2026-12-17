@@ -583,7 +583,7 @@ def test_install_step_7_hands_missing_models_to_the_machine_provisioner(monkeypa
         return provision, fake.reload
 
     monkeypatch.setattr(op, "machine_provision", machine_provision)
-    monkeypatch.setattr(op, "UrllibHttp", lambda: fake)
+    monkeypatch.setattr(op, "UrllibHttp", lambda **_kwargs: fake)
     monkeypatch.setattr(op.time, "sleep", lambda _s: None)
     monkeypatch.setattr(install, "HEALTH_TIMEOUT", 0)
     monkeypatch.setattr(install, "_service_endpoint_urls", lambda: {"ollama_url": BASE, "code_embed_url": None})

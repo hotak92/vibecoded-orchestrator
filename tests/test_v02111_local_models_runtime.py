@@ -53,7 +53,7 @@ DIGEST = re.compile(r"^ghcr\.io/ggml-org/llama\.cpp:(server(?:-[a-z]+)?)@sha256:
 def _wire_test_key(monkeypatch):
     from vco_lib.local_model_server import api_key
 
-    monkeypatch.setattr(api_key, "auth_headers_for", lambda _url: api_key.auth_headers())
+    monkeypatch.setattr(api_key, "auth_headers_for", lambda _url, row=None: api_key.auth_headers())
 
 
 def _compose(name: str) -> dict:

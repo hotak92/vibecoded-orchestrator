@@ -163,7 +163,7 @@ def test_not_ready_is_typed_and_bounded(monkeypatch):
 
 
 def _install_env(monkeypatch, tmp_path, fake: FakeOllama, plan: PullPlan):
-    monkeypatch.setattr(op, "UrllibHttp", lambda: fake)
+    monkeypatch.setattr(op, "UrllibHttp", lambda **_kwargs: fake)
     monkeypatch.setattr(op.time, "sleep", lambda _s: None)
     monkeypatch.setattr(install, "HEALTH_TIMEOUT", 0)
     monkeypatch.setattr(install, "_service_endpoint_urls",

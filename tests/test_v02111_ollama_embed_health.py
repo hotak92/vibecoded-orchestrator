@@ -37,7 +37,7 @@ def _wire_test_key(monkeypatch):
     """Wire tests use arbitrary fake URLs; NETX owns the origin-policy tests."""
     from vco_lib.local_model_server import api_key, llamacpp
 
-    monkeypatch.setattr(api_key, "auth_headers_for", lambda _url: api_key.auth_headers())
+    monkeypatch.setattr(api_key, "auth_headers_for", lambda _url, row=None: api_key.auth_headers())
     monkeypatch.setattr(llamacpp, "auth_headers_for", lambda _url: api_key.auth_headers())
 
 

@@ -44,7 +44,7 @@ import re
 import secrets
 import sys
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 __all__ = [
     "CONTAINER_KEY_FILE_ENV",
@@ -163,17 +163,21 @@ def auth_headers(vct_root: Optional[Path] = None) -> dict[str, str]:
     return {"Authorization": f"Bearer {read_key(vct_root)}"}
 
 
-def auth_headers_for(url: str, vct_root: Optional[Path] = None) -> dict[str, str]:
+def auth_headers_for(url: str, vct_root: Optional[Path] = None,
+                     row: Optional[Any] = None) -> dict[str, str]:
     """Headers for *url*, strictly refusing a non-own local-models origin.
 
     This includes shell ``OLLAMA_URL`` / ``LOCAL_MODELS_URL`` fallbacks: those
     strings select a request URL but can never authorize sending the machine
     key. A caller surfaces :class:`LocalModelsKeyError`; it must not retry
-    without authentication or silently send the key to the stated URL.
+    without authentication or silently send the key to the stated URL. Install
+    may supply its already-decided in-memory *row* when launcher.db is
+    unavailable; that row still passes exactly the same origin checks.
     """
     from vco_lib.service_probe_http import _managed_local_models_row, key_origin_required  # noqa: PLC0415
 
-    if not key_origin_required(url, _managed_local_models_row()):
+    authorized_row = row if row is not None else _managed_local_models_row()
+    if not key_origin_required(url, authorized_row):
         raise LocalModelsKeyError(
             "refusing to send the local model server key to a URL that is not VCO's own "
             "vco_managed loopback local_models endpoint"

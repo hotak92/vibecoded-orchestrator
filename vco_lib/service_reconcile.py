@@ -774,19 +774,30 @@ def decide(inp: ServiceInputs) -> Outcome:
     if (inp.service == "local_models" and inp.native_runtime and out.row is not None
             and out.row.mode == "vco_managed" and out.row.backend != "native"):
         previous = inp.existing
-        if previous is not None and previous.mode == "vco_managed" and previous.container_name:
-            live = next((c for c in inp.containers if c.name == previous.container_name), None)
+        retire_name = (
+            out.row.container_name if out.how == "reclassified_own"
+            else previous.container_name
+            if previous is not None and previous.mode == "vco_managed" else None
+        )
+        if retire_name:
+            live = next((c for c in inp.containers if c.name == retire_name), None)
             if live is not None and live.compose_project != inp.installer_project:
                 out.retire_container_error = (
                     f"container '{live.name}' belongs to compose project "
                     f"'{live.compose_project or 'unknown'}', not this install's '{inp.installer_project}'"
                 )
+            elif live is not None and not _det._same_dir(
+                    live.compose_working_dir, str(inp.infra_dir or "")):
+                out.retire_container_error = (
+                    f"container '{live.name}' does not belong to this install's infrastructure/ "
+                    "compose working directory"
+                )
             elif live is None and not inp.containers_listed:
                 out.retire_container_error = (
-                    f"the runtime could not confirm whether container '{previous.container_name}' is gone"
+                    f"the runtime could not confirm whether container '{retire_name}' is gone"
                 )
             else:
-                out.retire_container = previous.container_name
+                out.retire_container = retire_name
         if out.retire_container_error is None:
             out.row = replace(out.row, backend="native", container_name=None, compose_project=None)
     if inp.existing is None and out.row is not None:
@@ -1606,7 +1617,7 @@ class ReconcileResult:
 
 def _settle_native_retirement(result: ReconcileResult, existing: Mapping[str, _se.EndpointRow],
                               runtime: Optional[str], installer_project: str,
-                              run: Optional[RunFn]) -> None:
+                              infra_dir: Path, run: Optional[RunFn]) -> None:
     """Retire the old installer container before native commit, or keep its row."""
     out = result.outcomes.get("local_models")
     if out is None or (out.retire_container is None and out.retire_container_error is None):
@@ -1629,11 +1640,17 @@ def _settle_native_retirement(result: ReconcileResult, existing: Mapping[str, _s
     name = out.retire_container
     assert name is not None
     container = result.detection.container_named(name) if result.detection is not None else None
+    if container is None and result.detection is not None and result.detection.listed:
+        result.lines.append(f"  [local_models] installer-owned container {name} is already retired")
+        out.retire_container = None
+        return
     if runtime is None:
         fail(f"no container runtime is available to retire '{name}'")
         return
-    if container is None or container.compose_project != installer_project:
-        fail(f"container '{name}' could not be identity-checked under this install's compose project")
+    if (container is None or container.compose_project != installer_project
+            or not _det._same_dir(container.compose_working_dir, str(infra_dir))):
+        fail(f"container '{name}' could not be identity-checked under this install's compose project "
+             "and infrastructure/ working directory")
         return
     for verb, timeout in (("stop", 120), ("rm", 60)):
         try:
@@ -1703,6 +1720,7 @@ def reconcile(
     mover: Optional[Callable[..., Any]] = None,
     limiter: Optional[Callable[..., Any]] = None,
     installer_mounts: Optional[Mapping[str, Optional[Mapping[str, str]]]] = None,
+    retire_for_native: bool = False,
 ) -> ReconcileResult:
     """Decide, write and follow up the three rows. ``phase``: ``install`` /
     ``update`` (legacy import when rows are missing; prompts allowed when
@@ -1771,7 +1789,9 @@ def reconcile(
     taken |= set(getattr(detection, "reserved_ports", ()) or ())
     from vco_lib.local_model_server.native import placed_native_exe  # noqa: PLC0415
 
-    native_runtime = phase != "session" and placed_native_exe(root) is not None
+    # Only install.py may perform the destructive container-to-native switch.
+    # The reconcile CLI keeps its read/reconcile-only container contract.
+    native_runtime = retire_for_native and phase != "session" and placed_native_exe(root) is not None
     for service in SERVICES:
         others = {r.port for s, r in result.rows.items() if s != service}
         others |= {r.grpc_port for r in result.rows.values() if r.grpc_port}
@@ -1806,7 +1826,7 @@ def reconcile(
             result.rows[service] = out.row
 
     result.imported = importing and (legacy_has_anything(legacy) or bool(legacy.continuity))
-    _settle_native_retirement(result, existing, runtime, installer_project, run)
+    _settle_native_retirement(result, existing, runtime, installer_project, infra_dir, run)
     if result.registry_ok:
         try:
             # Session phase: rows only — the hook that runs it is killed after
