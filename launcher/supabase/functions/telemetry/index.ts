@@ -54,7 +54,8 @@
 //   must stay below MAX_BODY_BYTES (tests/test_telemetry_upload_e2e.py).
 //
 // Response (500):
-//   { "ok": false, "error": "service_misconfigured" | "db_insert_failed" }
+//   { "ok": false, "error": "service_misconfigured" | "db_insert_failed" |
+//     "rate_limit_failed" }
 //   The uploader retries a 500, except db_insert_failed with a `pg_4xx`
 //   detail (the database refused the rows), which it halves like a 400.
 //

@@ -117,15 +117,66 @@ Deno.test("an allowed batch consumes one atomic window slot per machine before i
     }
     throw new Error(`unexpected URL ${url}`);
   }, async () => {
-    const response = await handle(request([event(), event(OTHER_MACHINE)]));
+    const response = await handle(request([
+      event(),
+      event(),
+      event(OTHER_MACHINE),
+      event(OTHER_MACHINE),
+    ]));
     assertEquals(response.status, 200);
-    assertEquals(await response.json(), { ok: true, accepted: 2, rejected: 0 });
+    assertEquals(await response.json(), { ok: true, accepted: 4, rejected: 0 });
   });
   assertEquals(calls.length, 2);
   assertStringIncludes(calls[0].url, "/rpc/telemetry_consume_rate_limit");
   assertEquals(calls[0].body, { p_machine_hashes: [MACHINE, OTHER_MACHINE] });
   assertStringIncludes(calls[1].url, "/telemetry_events");
 });
+
+const limiterFailures: Array<{
+  name: string;
+  detail: string;
+  respond: () => Response;
+}> = [
+  {
+    name: "RPC error",
+    detail: "pg_503",
+    respond: () =>
+      new Response('{"message":"synthetic outage"}', { status: 503 }),
+  },
+  {
+    name: "malformed RPC result",
+    detail: "invalid_response",
+    respond: () => new Response('[{"allowed":"yes"}]', { status: 200 }),
+  },
+  {
+    name: "network failure",
+    detail: "upstream_unreachable",
+    respond: () => {
+      throw new Error("synthetic network failure");
+    },
+  },
+];
+
+for (const failure of limiterFailures) {
+  Deno.test(`${failure.name} returns retryable 500 without inserting`, async () => {
+    const calls: string[] = [];
+    await withFetch(async (input) => {
+      calls.push(String(input));
+      return failure.respond();
+    }, async () => {
+      const response = await handle(request([event()]));
+      assertEquals(response.status, 500);
+      assertEquals(await response.json(), {
+        ok: false,
+        error: "rate_limit_failed",
+        detail: failure.detail,
+      });
+    });
+    assertEquals(calls, [
+      "http://supabase.test/rest/v1/rpc/telemetry_consume_rate_limit",
+    ]);
+  });
+}
 
 Deno.test("missing or malformed machine hashes are rejected without consuming a slot", async () => {
   await withFetch(async () => {
