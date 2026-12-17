@@ -43,6 +43,13 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _SB_PATH = _REPO_ROOT / "templates" / "scripts" / "summary_backends.py"
+
+
+@pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    from vco_lib.local_model_server import api_key
+
+    monkeypatch.setattr(api_key, "auth_headers_for", lambda _url: api_key.auth_headers())
 _HELP_FIXTURE = (_REPO_ROOT / "tests" / "fixtures" / "summary_ladder"
                  / "claude-cli-help-2.1.285.txt")
 

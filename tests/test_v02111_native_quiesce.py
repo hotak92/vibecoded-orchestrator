@@ -21,8 +21,49 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from vco_lib import hook_supervisor as hs  # noqa: E402
 from vco_lib import uninstall_quiesce as uq  # noqa: E402
 from vco_lib.local_model_server import launch  # noqa: E402
+
+
+def test_uninstall_windows_taskkill_uses_the_absolute_system32_path(monkeypatch):
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    monkeypatch.setattr(sys, "platform", "win32")
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: calls.append(list(argv)) or
+                        subprocess.CompletedProcess(argv, 0))
+    assert uq._signal_stdlib(42, force=True)
+    assert calls[-1][0] == r"C:\Windows\System32\taskkill.exe"
+
+
+def test_hook_supervisor_windows_taskkill_uses_the_absolute_system32_path(monkeypatch):
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    calls = []
+
+    class Child:
+        def __init__(self):
+            self.pid = 43
+            self.running = True
+
+        def poll(self):
+            return None if self.running else 0
+
+        def terminate(self):
+            self.running = False
+
+        def kill(self):
+            self.running = False
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(hs.os, "name", "nt")
+    monkeypatch.setattr(hs.subprocess, "Popen", Child)
+    child = Child()
+    assert hs.stop_process_group(child, grace_s=0.01, run=lambda argv, **kwargs:
+                                 calls.append(list(argv)) or subprocess.CompletedProcess(argv, 0)) == ""
+    assert calls[-1][0] == r"C:\Windows\System32\taskkill.exe"
+    assert calls[-1][1:] == ["/T", "/F", "/PID", "43"]
 
 
 def test_the_runtime_root_and_pid_file_come_from_the_launch_module(tmp_path):

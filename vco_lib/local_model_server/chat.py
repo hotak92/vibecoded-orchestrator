@@ -216,15 +216,16 @@ def generate(
         model, prompt=prompt, system=system, options=options,
         response_format=response_format, think=think,
     )
-    from vco_lib.local_model_server.api_key import auth_headers
+    from vco_lib.local_model_server.api_key import auth_headers_for
     from vco_lib.service_probe_http import open_no_redirect
 
+    url = chat_url(base_url)
     req = urllib.request.Request(
-        chat_url(base_url),
+        url,
         data=json.dumps(body).encode("utf-8"),
         # v0.2.111 NETX: the server's key (a missing key raises, never an
         # unauthenticated request).
-        headers={"Content-Type": "application/json", **auth_headers()},
+        headers={"Content-Type": "application/json", **auth_headers_for(url)},
         method="POST",
     )
     try:

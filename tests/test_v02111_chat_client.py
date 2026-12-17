@@ -57,6 +57,14 @@ from vco_lib.local_model_server.provider import (  # noqa: E402
 CHAT_IDS = [s.id for s in registry.chat_models()]
 
 
+@pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    """Wire tests use arbitrary fake URLs; NETX owns the origin-policy tests."""
+    from vco_lib.local_model_server import api_key
+
+    monkeypatch.setattr(api_key, "auth_headers_for", lambda _url: api_key.auth_headers())
+
+
 def _chat_models() -> tuple[FakeModel, ...]:
     """Fresh copies per test: the module-level CHAT_MODELS instances are shared,
     and a test that mutates one (window / readable / status) must not leak into

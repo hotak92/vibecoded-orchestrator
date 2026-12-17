@@ -26,11 +26,13 @@ import stat
 import subprocess
 import sys
 import threading
+import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 import requests
@@ -691,17 +693,30 @@ def _call_chat(url):
     return generate(url, "say hi", model="qwen3.5:9b", timeout=10.0)
 
 
+def _own_probe_row(url):
+    """Make a test-owned listener the recorded VCO-managed endpoint while a
+    probe client runs. ``create=True`` keeps this harness valid on the pre-fix
+    source too, so the new security tests below are the red-proof."""
+    from vco_lib.service_endpoints import EndpointRow
+
+    parsed = urllib.parse.urlsplit(url)
+    row = EndpointRow(service="local_models", mode="vco_managed", host=parsed.hostname or "",
+                      port=parsed.port or 80, scheme=parsed.scheme, source="install_probe")
+    return patch("vco_lib.service_probe_http._managed_local_models_row", return_value=row, create=True)
+
+
 def _call_probe(url):
     from vco_lib.service_probe_http import open_probe
 
-    with open_probe(f"{url}/v1/models", 5.0) as resp:
+    with _own_probe_row(url), open_probe(f"{url}/v1/models", 5.0) as resp:
         return resp.status
 
 
 def _call_detection(url):
     from vco_lib import service_detection
 
-    reply = service_detection.default_fetch(f"{url}/v1/models", 5.0)
+    with _own_probe_row(url):
+        reply = service_detection.default_fetch(f"{url}/v1/models", 5.0)
     assert reply is not None and reply.status == 200, reply
     return reply
 
@@ -709,7 +724,8 @@ def _call_detection(url):
 def _call_lifecycle(url):
     from vco_lib import service_lifecycle
 
-    body = service_lifecycle._default_fetch_json(f"{url}/v1/models", 5.0)
+    with _own_probe_row(url):
+        body = service_lifecycle._default_fetch_json(f"{url}/v1/models", 5.0)
     assert body is not None
     return body
 
@@ -717,7 +733,8 @@ def _call_lifecycle(url):
 def _call_adoption(url):
     from vco_lib import service_adoption
 
-    status = service_adoption._default_fetch(f"{url}/v1/models", 5.0)
+    with _own_probe_row(url):
+        status = service_adoption._default_fetch(f"{url}/v1/models", 5.0)
     assert status == 200
     return status
 
@@ -745,7 +762,8 @@ def _call_code_embed_host(url):
 
 def _call_install_probe(url):
     install = importlib.import_module("install")
-    assert install._probe_http(f"{url}/v1/models", timeout=5.0) == f"{url}/v1/models"
+    with _own_probe_row(url):
+        assert install._probe_http(f"{url}/v1/models", timeout=5.0) == f"{url}/v1/models"
 
 
 def _summary_backends():
@@ -762,7 +780,8 @@ def _call_summary_probe(url):
     old = sb.OLLAMA_URL
     sb.OLLAMA_URL = url
     try:
-        return sb.local_model_available(), sb._ollama_model_resident("qwen3.5:9b")
+        with _own_probe_row(url):
+            return sb.local_model_available(), sb._ollama_model_resident("qwen3.5:9b")
     finally:
         sb.OLLAMA_URL = old
 
@@ -813,10 +832,48 @@ def test_keyed_urllib_clients_never_forward_authorization_to_a_redirect_target(c
         assert _authorization_arrivals(target) == 0
 
 
+@pytest.mark.parametrize("client", ["llamacpp-embed", "llamacpp-list", "code-embed", "weaviate-mcp"])
+def test_keyed_http_clients_never_follow_a_redirect(client):
+    calls = {
+        "llamacpp-embed": _call_backend_embed,
+        "llamacpp-list": _call_backend_list,
+        "code-embed": _call_code_embed_host,
+        "weaviate-mcp": _call_weaviate_mcp,
+    }
+    with _recording_http_server() as target, _recording_http_server(target.url) as redirector:
+        try:
+            calls[client](redirector.url)
+        except Exception:
+            pass  # a refused 3xx is surfaced in each client's own error shape
+        assert target.requests == [], f"{client} followed the redirect to its target"
+
+
+@pytest.mark.parametrize("client", ["llamacpp-embed", "llamacpp-list", "code-embed"])
+def test_keyed_requests_clients_ignore_http_proxy_for_loopback(client, monkeypatch):
+    calls = {
+        "llamacpp-embed": _call_backend_embed,
+        "llamacpp-list": _call_backend_list,
+        "code-embed": _call_code_embed_host,
+    }
+    for key in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(key, raising=False)
+    with _recording_http_server() as proxy, fake_llama_server(DEFAULT_MODELS) as local:
+        for key in ("HTTP_PROXY", "http_proxy"):
+            monkeypatch.setenv(key, proxy.url)
+        try:
+            with _own_probe_row(local.url):
+                calls[client](local.url)
+        except Exception:
+            pass
+        assert proxy.requests == [], f"{client} sent the keyed loopback request through HTTP_PROXY"
+        assert local.requests, f"{client} did not reach the loopback server directly"
+
+
 @pytest.mark.parametrize("client", sorted(CLIENTS))
 def test_every_python_client_sends_the_key(client):
     with fake_llama_server(DEFAULT_MODELS + CHAT_MODELS) as fake:
-        CLIENTS[client](fake.url)
+        with _own_probe_row(fake.url):
+            CLIENTS[client](fake.url)
         assert fake.requests, "the client reached the server"
         assert fake.unauthorized == [], f"{client} sent a request without the key"
 
@@ -828,7 +885,7 @@ def test_every_python_client_sends_the_key(client):
 def test_a_missing_key_is_loud_and_nothing_is_sent_without_it(client, tmp_path, monkeypatch):
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "no-key"))
     with fake_llama_server(api_key="k" * 43) as fake:  # vco-secret-scan: test-placeholder
-        with pytest.raises(api_key.LocalModelsKeyError, match="python install.py --update"):
+        with _own_probe_row(fake.url), pytest.raises(api_key.LocalModelsKeyError, match="python install.py --update"):
             CLIENTS[client](fake.url)
         assert fake.requests == [] and fake.unauthorized == [], "never an unauthenticated retry"
 
@@ -838,7 +895,7 @@ def test_the_code_embed_host_leg_reports_a_missing_key_as_its_502(tmp_path, monk
 
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "no-key"))
     with fake_llama_server(api_key="k" * 43) as fake:  # vco-secret-scan: test-placeholder
-        with pytest.raises(HTTPException) as caught:
+        with _own_probe_row(fake.url), pytest.raises(HTTPException) as caught:
             _call_code_embed_host(fake.url)
         assert caught.value.status_code == 502 and "python install.py --update" in caught.value.detail
         assert fake.requests == [] and fake.unauthorized == []
@@ -861,8 +918,13 @@ def test_the_code_embed_container_reads_the_mounted_key_file(tmp_path, monkeypat
     key_file = tmp_path / "mounted.key"
     key_file.write_text("m" * 43 + "\n", encoding="utf-8")
     monkeypatch.setenv(api_key.CONTAINER_KEY_FILE_ENV, str(key_file))
+    monkeypatch.setenv(ces.LOCAL_MODELS_KEY_ALLOWED_ENV, "1")
     monkeypatch.setattr(ces, "VCO_LIB_AVAILABLE", False)
     assert ces._local_models_auth_headers() == {"Authorization": "Bearer " + "m" * 43}
+    monkeypatch.setenv(ces.LOCAL_MODELS_KEY_ALLOWED_ENV, "0")
+    with pytest.raises(RuntimeError, match="refusing to read"):
+        ces._local_models_auth_headers()
+    monkeypatch.setenv(ces.LOCAL_MODELS_KEY_ALLOWED_ENV, "1")
     key_file.write_text("\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="python install.py --update"):
         ces._local_models_auth_headers()
@@ -871,14 +933,93 @@ def test_the_code_embed_container_reads_the_mounted_key_file(tmp_path, monkeypat
         ces._local_models_auth_headers()
 
 
+def test_code_embed_key_permission_is_projected_from_the_endpoint_row():
+    from vco_lib import compose_env
+    from vco_lib.service_endpoints import EndpointRow
+
+    key = compose_env.CODE_EMBED_LOCAL_MODELS_KEY_ALLOWED_KEY
+    for mode, host, expected in (("vco_managed", "localhost", "1"),
+                                 ("vco_managed", "gpu.lan", "0"),
+                                 ("adopted_external", "127.0.0.1", "0")):
+        row = EndpointRow(service="local_models", mode=mode, host=host, port=11435,
+                          source="install_probe")
+        values, _ = compose_env.service_key_values({"local_models": row}, runtime="podman")
+        assert values[key] == expected
+    values, _ = compose_env.service_key_values({}, runtime="podman")
+    assert key not in values  # no file is created; compose's default is deny
+
+
 def test_a_probe_of_another_service_never_carries_the_key():
+    from vco_lib.service_endpoints import EndpointRow
     from vco_lib.service_probe_http import probe_headers
 
-    for url in ("http://127.0.0.1:8081/v1/meta", "http://127.0.0.1:8081/v1/schema",
-                "http://127.0.0.1:11440/health", "http://127.0.0.1:11435/health"):
-        assert probe_headers(url) == {}, url
-    assert probe_headers("http://127.0.0.1:11435/v1/models") == api_key.auth_headers()
-    assert probe_headers("http://127.0.0.1:11435/models") == api_key.auth_headers()
+    own = EndpointRow(service="local_models", mode="vco_managed", host="127.0.0.1",
+                      port=11435, source="install_probe")
+    with patch("vco_lib.service_probe_http._managed_local_models_row", return_value=own, create=True):
+        for url in ("http://127.0.0.1:8081/v1/meta", "http://127.0.0.1:8081/v1/schema",
+                    "http://127.0.0.1:11440/health", "http://127.0.0.1:11435/health"):
+            assert probe_headers(url) == {}, url
+        assert probe_headers("http://127.0.0.1:11435/v1/models") == api_key.auth_headers()
+        assert probe_headers("http://127.0.0.1:11435/models") == api_key.auth_headers()
+
+
+def test_probe_key_origin_rule_matches_the_shared_rust_parity_table():
+    from vco_lib.service_endpoints import EndpointRow
+    from vco_lib.service_probe_http import key_origin_required, probe_key_required
+
+    cases = json.loads((REPO_ROOT / "tests" / "fixtures" / "local_models_probe_key_parity.json").read_text())
+    for case in cases:
+        row = EndpointRow(service="local_models", source="install_probe", **case["row"])
+        assert probe_key_required(case["url"], row) is case["expected"], case["name"]
+        assert key_origin_required(case["url"], row) is case["auth_expected"], case["name"]
+
+
+def test_auth_headers_for_refuses_lan_foreign_and_shell_fallback_urls(monkeypatch):
+    from vco_lib.service_endpoints import EndpointRow
+    from vco_lib import service_probe_http as sph
+
+    own = EndpointRow(service="local_models", mode="vco_managed", host="127.0.0.1",
+                      port=11435, source="install_probe")
+    monkeypatch.setattr(sph, "_managed_local_models_row", lambda: own)
+    assert api_key.auth_headers_for("http://127.0.0.1:11435/v1/embeddings") == api_key.auth_headers()
+    monkeypatch.setenv("OLLAMA_URL", "http://gpu.lan:11434")
+    for url in ("http://gpu.lan:11434/v1/embeddings", "http://127.0.0.1:11436/models",
+                "http://127.0.0.1:9/v1/models"):
+        with pytest.raises(api_key.LocalModelsKeyError, match="refusing to send"):
+            api_key.auth_headers_for(url)
+    adopted = EndpointRow(service="local_models", mode="adopted_external", host="127.0.0.1",
+                          port=11435, source="user_cli")
+    monkeypatch.setattr(sph, "_managed_local_models_row", lambda: adopted)
+    with pytest.raises(api_key.LocalModelsKeyError, match="refusing to send"):
+        api_key.auth_headers_for("http://127.0.0.1:11435/models")
+
+
+def test_probe_headers_never_key_a_lan_or_foreign_loopback_candidate(monkeypatch):
+    from vco_lib.service_endpoints import EndpointRow
+    from vco_lib import service_probe_http as sph
+
+    own = EndpointRow(service="local_models", mode="vco_managed", host="127.0.0.1",
+                      port=11435, source="install_probe")
+    monkeypatch.setattr(sph, "_managed_local_models_row", lambda: own, raising=False)
+    monkeypatch.setattr(api_key, "auth_headers", lambda: pytest.fail("auth_headers was read for a foreign candidate"))
+    assert sph.probe_headers("http://192.168.1.20:11435/v1/models") == {}
+    assert sph.probe_headers("http://127.0.0.1:11436/v1/models") == {}
+    adopted = EndpointRow(service="local_models", mode="adopted_external", host="127.0.0.1",
+                          port=11435, source="user_cli")
+    monkeypatch.setattr(sph, "_managed_local_models_row", lambda: adopted)
+    assert sph.probe_headers("http://127.0.0.1:11435/v1/models") == {}
+
+
+def test_an_unkeyed_llama_shaped_401_is_detection_evidence():
+    from vco_lib import service_detection as det
+    from vco_lib.local_model_server.health import RUNTIME_LLAMACPP
+
+    body = json.dumps(UNAUTHORIZED_BODY)
+    probe = det.probe_endpoint("local_models", "http://127.0.0.1:11436",
+                               fetch=lambda _url, _timeout: det.HttpResponse(401, body))
+    assert probe.answered and probe.is_service and probe.auth_required
+    assert probe.runtime == RUNTIME_LLAMACPP
+    assert "keyed llama-server" in probe.detail
 
 
 def test_the_fake_gate_matches_the_measured_server():

@@ -204,6 +204,7 @@ BAD_ZIPS = {
     "drive": [(zipfile.ZipInfo("C:/x"), b"evil")],
     "backslash": [(zipfile.ZipInfo("..\\x"), b"evil")],
     "symlink": [(zipfile.ZipInfo("ok.txt"), b"ok"), (_symlink_zipinfo("link"), b"../../outside")],
+    "symlink-chain-escape": [(_symlink_zipinfo("l"), b"."), (_symlink_zipinfo("e"), b"l/..")],
 }
 
 BAD_TARS = {
@@ -217,6 +218,8 @@ BAD_TARS = {
                          (_tinfo("later.txt"), b"x")],
     "hardlink-to-link": [(_tinfo("l", tarfile.SYMTYPE, "x"), b""), (_tinfo("hl", tarfile.LNKTYPE, "l"), b"")],
     "through-link": [(_tinfo("d", tarfile.SYMTYPE, "."), b""), (_tinfo("d/x"), b"evil")],
+    "symlink-chain-escape": [(_tinfo("l", tarfile.SYMTYPE, "."), b""),
+                             (_tinfo("e", tarfile.SYMTYPE, "l/.."), b"")],
     "device": [(_tinfo("dev", tarfile.CHRTYPE), b"")],
     "fifo": [(_tinfo("fifo", tarfile.FIFOTYPE), b"")],
 }
@@ -274,6 +277,23 @@ def test_safe_extract_extracts_clean_archives(tmp_path):
     assert (staging2 / "lib" / "libggml.dylib").read_bytes() == b"lib"
     assert (staging2 / "lib" / "copy.dylib").read_bytes() == b"lib"
     assert stat.S_IMODE((staging2 / "bin" / "llama-server").stat().st_mode) == 0o755  # no setuid, no o+w
+
+
+def test_safe_extract_accepts_the_pinned_macos_dylib_symlink_chain(tmp_path):
+    """The real arm64 asset's two- and three-level names: a SONAME link and
+    the linker-name link above it. The last hop is checked as its own member."""
+    _, staging = _box(tmp_path)
+    archive = tmp_path / "macos.tar.gz"
+    archive.write_bytes(_raw_tar([
+        (_tinfo("llama-b13043/libggml.1.2.0.dylib"), b"library"),
+        (_tinfo("llama-b13043/libggml.1.dylib", tarfile.SYMTYPE, "libggml.1.2.0.dylib"), b""),
+        (_tinfo("llama-b13043/libggml.dylib", tarfile.SYMTYPE, "libggml.1.dylib"), b""),
+    ]))
+    safe_extract(archive, staging)
+    root = staging / "llama-b13043"
+    assert (root / "libggml.1.dylib").is_symlink()
+    assert (root / "libggml.dylib").is_symlink()
+    assert (root / "libggml.dylib").read_bytes() == b"library"
 
 
 def test_safe_extract_second_archive_lands_beside_but_never_replaces(tmp_path):
@@ -916,6 +936,60 @@ def test_session_l1_row_survives_a_linux_update_and_a_verified_gpu_install_clear
     assert ids() == [native.CID_GPU_UNAVAILABLE]
     run_install(None, World(tmp_path / "w", _windows_archives()))
     assert ids() == []
+
+
+def test_real_install_order_activates_native_and_aligns_the_descriptor_port(tmp_path, monkeypatch):
+    """Step [2c] runs before [5b]. A taken canonical port must therefore give
+    the committed row AND the hub's launch descriptor the same fallback port."""
+    from tests.common.launcher_db_fixture import make_launcher_db
+    from vco_lib import service_endpoints as se
+    from vco_lib import service_reconcile as sr
+    from vco_lib.local_model_server import provision_wire
+
+    w = World(tmp_path, _windows_archives())
+    report = _Report()
+    placed = _windows_step(w, report, monkeypatch)
+    assert placed.exe is not None and placed.exe.is_file()
+    db = make_launcher_db(tmp_path / "registry" / "launcher.db")
+    monkeypatch.setenv("VCT_LAUNCHER_DB_PATH", str(db))
+    monkeypatch.setenv("VCT_STATE_DIR", str(w.vct))
+    monkeypatch.setattr(provision_wire, "default_local_models_dir", lambda: w.models)
+    # The provisioner was explicitly a Windows host; let reconcile read that
+    # same fake host without changing the test process's real platform.
+    monkeypatch.setattr(native, "sys", SimpleNamespace(platform="win32"), raising=False)
+
+    kwargs = dict(
+        phase="install", orchestrator_root=w.orc, runtime=None, db_path=db, env={},
+        fetch=lambda _url, _timeout: None, port_free=lambda port: port != 11435,
+        apply_kwargs={
+            "write_infra_env": lambda *_args: None,
+            "reproject": lambda *_args: None,
+            "register_mcps": lambda *_args: True,
+            "rerender_root": lambda *_args: None,
+        },
+    )
+    result = sr.reconcile(**kwargs)
+    assert not result.abort
+    row = se.load_rows(db)["local_models"]  # the row the hub supervisor reads
+    descriptor = json.loads((w.models / "launch.json").read_text(encoding="utf-8"))
+    assert descriptor["port"] == row.port == 11436
+    assert descriptor["argv"][descriptor["argv"].index("--port") + 1] == "11436"
+    assert (row.mode, row.backend, row.port) == ("vco_managed", "native", 11436)
+    assert row.enabled and row.autostart  # the hub supervision predicate's remaining conditions
+
+    # A later update keeps the native backend even after the port is free.
+    kwargs["phase"] = "update"
+    kwargs["port_free"] = lambda _port: True
+    again = sr.reconcile(**kwargs)
+    kept = se.load_rows(db)["local_models"]
+    assert not again.abort and kept.backend == "native" and kept.port == 11436
+
+
+def test_a_linux_reconcile_ignores_a_native_install_record(tmp_path, monkeypatch):
+    w = World(tmp_path, _windows_archives())
+    w.provision(NVIDIA)
+    monkeypatch.setattr(native, "sys", SimpleNamespace(platform="linux"), raising=False)
+    assert native.placed_native_exe(w.orc) is None
 
 
 def test_the_launch_descriptor_follows_a_moved_local_models_row(tmp_path, monkeypatch):

@@ -29,6 +29,13 @@ from vco_lib.embedding_providers import local_models as ollama_mod
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+@pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    from vco_lib.local_model_server import api_key, llamacpp
+
+    monkeypatch.setattr(llamacpp, "auth_headers_for", lambda _url: api_key.auth_headers())
+
+
 
 def test_the_legacy_keep_alive_helpers_are_gone_with_the_ollama_generate_body():
     """v0.2.111 (P4): the chat client moved to llama.cpp, whose every route
@@ -64,9 +71,11 @@ def test_embed_requests_carry_no_keep_alive_since_llamacpp():
     sent. P4 moved the CHAT body to llama.cpp too — no request carries one."""
     captured = {}
 
-    def _fake_bounded_post(session, url, json=None, timeout=None, headers=None):  # noqa: A002
+    def _fake_bounded_post(session, url, json=None, timeout=None, headers=None,  # noqa: A002
+                           allow_redirects=False, proxies=None):
         from vco_lib.local_model_server.api_key import auth_headers as _auth  # v0.2.111 NETX
         assert headers == _auth(), "the local model server request carries its key"
+        assert allow_redirects is False and proxies == {"http": "", "https": ""}
         captured["json"] = json
         return _FakeResp()
 

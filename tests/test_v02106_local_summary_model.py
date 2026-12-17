@@ -50,6 +50,13 @@ GEMMA = "gemma4:e4b"
 
 
 @pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    from vco_lib.local_model_server import api_key
+
+    monkeypatch.setattr(api_key, "auth_headers_for", lambda _url: api_key.auth_headers())
+
+
+@pytest.fixture(autouse=True)
 def _no_machine_db(monkeypatch, tmp_path):
     """Nothing reads the real launcher.db; no switch from the outer shell."""
     monkeypatch.setenv("VCT_LAUNCHER_DB_PATH", str(tmp_path / "no-such-launcher.db"))
@@ -368,6 +375,27 @@ def test_old_owned_ollama_store_removal_is_refused_with_accurate_guidance(tmp_pa
 def test_remove_refuses_without_deleting(tmp_path, kwargs, reason):
     res = _remove(tmp_path, **kwargs)
     assert not res["ok"] and res["reason"] == res["code"] == reason and res["error"]
+
+
+@pytest.mark.parametrize("verb", ["status", "remove"])
+def test_status_and_remove_turn_a_missing_local_models_key_into_a_refusal(tmp_path, verb):
+    from vco_lib.local_model_server.api_key import LocalModelsKeyError
+
+    def missing_key(_url, _timeout):
+        raise LocalModelsKeyError("key file is missing")
+
+    kwargs = dict(
+        root=tmp_path, launcher_db=tmp_path / "absent.db",
+        env={"VCT_LOCAL_SUMMARY_MODEL": "off"}, base_url="http://127.0.0.1:11435",
+        get_json=missing_key, owner=lambda: pytest.fail("a key refusal must not inspect ownership"),
+    )
+    if verb == "remove":
+        result = lsm.remove(confirmed=True, plan_models=lambda: (), **kwargs)
+    else:
+        result = lsm.status(**kwargs)
+    assert result["ok"] is False
+    assert result["code"] == "local_models_key_unavailable"
+    assert "key file is missing" in result["error"]
 
 
 def test_remove_refuses_a_server_whose_empty_listing_cannot_tell_its_kind(tmp_path):

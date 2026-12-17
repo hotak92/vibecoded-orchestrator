@@ -216,21 +216,25 @@ class UnauthenticatedUrllibHttp:
 
 class UrllibHttp:
     """The LOCAL-MODELS production layer. Only this authenticated transport
-    reads the key; requests use the one no-redirect urllib opener."""
+    reads the key; requests use the one no-redirect urllib opener. Install may
+    inject its in-memory endpoint row when launcher.db is unavailable."""
+
+    def __init__(self, *, row: Optional[Any] = None) -> None:
+        self.row = row
 
     def get_json(self, url: str, timeout: float) -> Any:
-        from vco_lib.local_model_server.api_key import auth_headers
+        from vco_lib.local_model_server.api_key import auth_headers_for
 
-        return _urllib_get_json(url, timeout, auth_headers())
+        return _urllib_get_json(url, timeout, auth_headers_for(url, row=self.row))
 
     def post_json(self, url: str, payload: Mapping[str, Any], timeout: float) -> EmbedHttpResponse:
         """One bounded POST, returning an error status + body for classification."""
-        from vco_lib.local_model_server.api_key import auth_headers
+        from vco_lib.local_model_server.api_key import auth_headers_for
         from vco_lib.service_probe_http import open_no_redirect
 
         req = urllib.request.Request(
             url, data=json.dumps(dict(payload)).encode(),
-            headers={"Content-Type": "application/json", **auth_headers()}, method="POST",
+            headers={"Content-Type": "application/json", **auth_headers_for(url, row=self.row)}, method="POST",
         )
         try:
             resp = open_no_redirect(req, timeout=timeout)

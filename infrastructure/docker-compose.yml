@@ -437,6 +437,8 @@ services:
       # v0.2.111 NETX: the local model server's key, read from the file
       # mounted below (the image has no vco_lib; server.py reads this path).
       LOCAL_MODELS_API_KEY_FILE: "/run/vco/local-models.key"
+      # Written from the endpoint row by compose_env; default refuses key use.
+      CODE_EMBED_LOCAL_MODELS_KEY_ALLOWED: "${CODE_EMBED_LOCAL_MODELS_KEY_ALLOWED:-0}"
       HF_HOME: "/cache"
       HF_HUB_CACHE: "/cache"
       TRANSFORMERS_CACHE: "/cache"

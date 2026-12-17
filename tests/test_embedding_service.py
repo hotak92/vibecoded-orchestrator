@@ -37,6 +37,8 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -76,6 +78,14 @@ from vco_lib.embedding_service import (  # noqa: E402 - after the sys.path boots
     _to_openai_catalog_id,
     main as embedding_service_main,
 )
+
+
+@pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    """Mocked-session wire tests leave origin policy to the NETX live suite."""
+    from vco_lib.local_model_server import api_key, llamacpp
+
+    monkeypatch.setattr(llamacpp, "auth_headers_for", lambda _url: api_key.auth_headers())
 
 
 # ---------------------------------------------------------------------------

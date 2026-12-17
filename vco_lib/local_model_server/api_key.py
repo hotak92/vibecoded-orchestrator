@@ -25,10 +25,10 @@ What this module decides, and nothing else does:
   concurrent installs cannot leave clients and server with different keys.
   A present but unusable file (empty, wrong shape) is an error naming the
   fix, never silently regenerated.
-* :func:`read_key` / :func:`auth_headers` — what every Python client sends
-  (``Authorization: Bearer <key>``). A missing or unreadable key raises
-  :class:`LocalModelsKeyError` naming ``python install.py --update``; a client
-  never retries without the key.
+* :func:`read_key` / :func:`auth_headers` / :func:`auth_headers_for` — the
+  validated key/header and the URL-origin guard every Python client uses. A
+  missing key or a non-own URL raises :class:`LocalModelsKeyError`; a client
+  never retries without the key or sends it to a shell-stated foreign URL.
 
 The key itself is never printed, logged, put in argv, an env file, the launch
 descriptor or the KG: llama-server reads the FILE (``--api-key-file``), compose
@@ -44,7 +44,7 @@ import re
 import secrets
 import sys
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 __all__ = [
     "CONTAINER_KEY_FILE_ENV",
@@ -55,6 +55,7 @@ __all__ = [
     "LocalModelsKeyError",
     "REMEDY",
     "auth_headers",
+    "auth_headers_for",
     "ensure_key",
     "install_step",
     "key_path",
@@ -160,6 +161,28 @@ def auth_headers(vct_root: Optional[Path] = None) -> dict[str, str]:
     """``{"Authorization": "Bearer <key>"}`` — the ONE header every Python
     client of the local model server sends."""
     return {"Authorization": f"Bearer {read_key(vct_root)}"}
+
+
+def auth_headers_for(url: str, vct_root: Optional[Path] = None,
+                     row: Optional[Any] = None) -> dict[str, str]:
+    """Headers for *url*, strictly refusing a non-own local-models origin.
+
+    This includes shell ``OLLAMA_URL`` / ``LOCAL_MODELS_URL`` fallbacks: those
+    strings select a request URL but can never authorize sending the machine
+    key. A caller surfaces :class:`LocalModelsKeyError`; it must not retry
+    without authentication or silently send the key to the stated URL. Install
+    may supply its already-decided in-memory *row* when launcher.db is
+    unavailable; that row still passes exactly the same origin checks.
+    """
+    from vco_lib.service_probe_http import _managed_local_models_row, key_origin_required  # noqa: PLC0415
+
+    authorized_row = row if row is not None else _managed_local_models_row()
+    if not key_origin_required(url, authorized_row):
+        raise LocalModelsKeyError(
+            "refusing to send the local model server key to a URL that is not VCO's own "
+            "vco_managed loopback local_models endpoint"
+        )
+    return auth_headers(vct_root)
 
 
 def ensure_key(vct_root: Optional[Path] = None) -> Path:

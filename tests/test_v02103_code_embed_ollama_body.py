@@ -79,9 +79,10 @@ if job.get("health"):
             return {"data": [{"embedding": [0.1] * 768, "index": 0}]}
 
     sent = []
-    def _post(url, json=None, timeout=None, headers=None):
+    def _post(url, json=None, timeout=None, headers=None, allow_redirects=False, proxies=None):
         # v0.2.111 NETX: the key read from the mounted file reaches the server.
         assert headers == {"Authorization": "Bearer " + job["health"]["key"]}, headers
+        assert allow_redirects is False and proxies == {"http": "", "https": ""}
         sent.append(json)
         return _Resp()
 
@@ -113,6 +114,7 @@ def _run_child(tmp_path: Path, job: dict, key_file: "Path | None" = None) -> dic
         "REPO_ROOT": str(REPO),
         "IMAGE_DIR": str(_image_dir(tmp_path)),
         "CODE_EMBED_BACKEND": "ollama",
+        "CODE_EMBED_LOCAL_MODELS_KEY_ALLOWED": "1",
         "WEAVIATE_URL": "http://127.0.0.1:9",
     })
     if key_file is not None:  # v0.2.111 NETX: the key file compose mounts

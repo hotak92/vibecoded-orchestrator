@@ -223,7 +223,11 @@ def default_fetch(url: str, timeout: float, *, deadline_s: float = READ_DEADLINE
                 return None
             return HttpResponse(resp.status, body.decode("utf-8", "replace"))
     except urllib.error.HTTPError as exc:
-        return HttpResponse(exc.code, "")
+        # A keyed llama-server's 401 body is its fingerprint when this probe
+        # is deliberately unauthenticated (a foreign candidate). Preserve the
+        # small error body under the same read deadline as a 2xx response.
+        body = read_within(exc, deadline_s, clock=clock)
+        return HttpResponse(exc.code, (body or b"").decode("utf-8", "replace"))
     except (urllib.error.URLError, OSError, ValueError):
         return None
 
@@ -499,7 +503,7 @@ class Probe:
 
     service: str
     url: str
-    answered: bool = False        # the service's health path answered 2xx
+    answered: bool = False        # health answered 2xx (or llama.cpp's keyed 401 fingerprint)
     is_service: bool = False      # the answer identifies it as *service*
     vco_markers: tuple[str, ...] = ()
     version: Optional[str] = None
@@ -520,6 +524,22 @@ def _json(resp: Optional[HttpResponse]) -> Any:
         return json.loads(resp.body or "null")
     except ValueError:
         return None
+
+
+def _llamacpp_key_refusal(resp: HttpResponse) -> bool:
+    """The measured llama-server API-key refusal, not any server's bare 401."""
+    if resp.status != 401:
+        return False
+    try:
+        payload = json.loads(resp.body or "null")
+    except ValueError:
+        return False
+    error = payload.get("error") if isinstance(payload, dict) else None
+    return isinstance(error, dict) and (
+        error.get("type") == "authentication_error"
+        and error.get("code") == 401
+        and error.get("message") == "Invalid API Key"
+    )
 
 
 def probe_endpoint(service: str, base_url: str, *, fetch: FetchFn, timeout: float = 3.0,
@@ -556,6 +576,14 @@ def probe_endpoint(service: str, base_url: str, *, fetch: FetchFn, timeout: floa
     if service == "local_models":
         from vco_lib.local_model_server.registry import model_id_for_served_name
 
+        if _llamacpp_key_refusal(health):
+            from vco_lib.local_model_server.health import RUNTIME_LLAMACPP  # noqa: PLC0415
+
+            return Probe(
+                service, base, answered=True, is_service=True, auth_required=True,
+                runtime=RUNTIME_LLAMACPP,
+                detail="keyed llama-server; the model listing requires its API key",
+            )
         listing = _json(health)
         data = listing.get("data") if isinstance(listing, dict) else None
         if not isinstance(data, list):

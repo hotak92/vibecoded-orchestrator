@@ -15,9 +15,9 @@ the rules are strict and decided BEFORE anything is written:
   a backslash or ``:`` in a name (a Windows path or an NTFS stream in
   disguise), a NUL byte, an empty name;
 * refused: a device node, a FIFO, or any other special member;
-* a tar symlink is kept only when its target is RELATIVE and resolves inside
-  the staging dir; a tar hardlink only when it names an earlier regular-file
-  member; a zip symlink (a Unix ``S_IFLNK`` mode in ``external_attr``) is
+* a tar symlink is kept only when its target is RELATIVE, resolves inside
+  the staging dir and does not traverse another symlink member; a tar
+  hardlink only when it names an earlier regular-file member; a zip symlink (a Unix ``S_IFLNK`` mode in ``external_attr``) is
   always refused — ``zipfile`` would silently write it as a text file;
 * a member whose path runs THROUGH a symlink extracted earlier is refused, so
   a link to an inside directory cannot be used as a stepping stone;
@@ -107,6 +107,30 @@ def _link_target_inside(member: str, target: str) -> bool:
     return not (joined == ".." or joined.startswith("../") or joined.startswith("/"))
 
 
+def _link_traversal_hits_symlink(member: str, target: str, links: set[str]) -> bool:
+    """Whether any component traversed by a link target is itself a symlink.
+
+    Lexical ``normpath`` is not enough: for ``l -> .`` and ``e -> l/..`` the
+    latter normalises to ``.`` but resolves on disk to the staging parent.
+    Walk the UNnormalised components and refuse before such a link is written.
+    """
+    current = posixpath.dirname(member)
+    # Only INTERMEDIATE hops are dangerous here. A final hop that is itself a
+    # symlink is the normal VERSION/SOVERSION chain and is validated as its own
+    # member. Keeping the final '..' out of the walk still catches 'l/..'
+    # because 'l' is an intermediate component.
+    for part in target.split("/")[:-1]:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            current = posixpath.dirname(current)
+            continue
+        current = posixpath.join(current, part) if current else part
+        if _fold(current) in links:
+            return True
+    return False
+
+
 # --------------------------------------------------------------------------
 # reading the member list (no writes)
 # --------------------------------------------------------------------------
@@ -186,6 +210,7 @@ def _check_set(members: list[_Member], max_total_bytes: int, max_members: int,
     existing = existing or {}
     regular_before: set[str] = set()
     links: set[str] = set()           # folded keys of symlink members
+    all_links = {_fold(m.name) for m in members if m.kind == "symlink"}
     seen: dict[str, bool] = {}        # folded key -> is a directory (explicit or implied)
     for m in members:
         key = _fold(m.name)
@@ -214,6 +239,8 @@ def _check_set(members: list[_Member], max_total_bytes: int, max_members: int,
             raise UnsafeArchive(
                 f"tar hardlink {m.name!r} -> {m.link!r} names no earlier regular-file member")
         if m.kind == "symlink":
+            if _link_traversal_hits_symlink(m.name, m.link, all_links):
+                raise UnsafeArchive(f"tar symlink {m.name!r} target passes through a symlink member")
             links.add(key)
         if m.kind == "file":
             regular_before.add(m.name)

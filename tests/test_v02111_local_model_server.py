@@ -37,6 +37,14 @@ JINA = "unclemusclez/jina-embeddings-v2-base-code:latest"
 ARCTIC = "snowflake-arctic-embed2:latest"
 
 
+@pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    """Wire tests use arbitrary fake URLs; NETX owns the origin-policy tests."""
+    from vco_lib.local_model_server import llamacpp
+
+    monkeypatch.setattr(llamacpp, "auth_headers_for", lambda _url: api_key.auth_headers())
+
+
 def _spec(model_id: str) -> registry.ModelSpec:
     spec = registry.lookup(model_id)
     assert spec is not None, model_id
@@ -476,10 +484,12 @@ def test_container_batch_timeout_scales_with_the_batch(monkeypatch):
     ces = _code_embed_server()
     seen = []
 
-    def _post(url, json, timeout, headers=None):  # noqa: A002
+    def _post(url, json, timeout, headers=None, allow_redirects=True, proxies=None):  # noqa: A002
         seen.append(timeout)
-        # v0.2.111 NETX: the host-process leg sends the machine key.
+        # v0.2.111 NETX: the host-process leg sends the machine key without
+        # following redirects or consulting an environment proxy.
         assert headers == api_key.auth_headers()
+        assert allow_redirects is False and proxies == {"http": "", "https": ""}
         data = [{"index": i, "embedding": [0.1, 0.2]} for i in range(len(json["input"]))]
         return SimpleNamespace(status_code=200, json=lambda: {"data": data})
 
@@ -496,7 +506,7 @@ def test_container_upstream_timeout_is_the_structured_502(monkeypatch, error):
 
     ces = _code_embed_server()
 
-    def _post(url, json=None, timeout=None, headers=None):  # noqa: A002
+    def _post(url, json=None, timeout=None, headers=None, allow_redirects=False, proxies=None):  # noqa: A002
         if error == "timeout":
             raise requests.Timeout("read timed out")
         raise requests.ConnectionError("connection refused")

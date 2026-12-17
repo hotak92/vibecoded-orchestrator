@@ -54,6 +54,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import tomllib
 import urllib.error
@@ -72,7 +73,8 @@ from vco_lib.local_model_server.launch import runtime_root
 __all__ = [
     "AMD_DRIVER_URL", "CID_GPU_UNAVAILABLE", "CID_RUNTIME_MISSING", "Asset", "Host", "NVIDIA_DRIVER_URL",
     "NVIDIA_MIN_DRIVER", "PIN_TABLE", "Pins", "ProvisionResult",
-    "install_step", "ladder", "load_pins", "provision",
+    "install_step", "ladder", "load_pins", "placed_native_exe", "provision",
+    "write_launch_descriptor_for_row",
 ]
 
 PIN_TABLE = Path(__file__).resolve().parent / "native_assets.toml"
@@ -671,6 +673,57 @@ def _use_placed(result: ProvisionResult, root: Path, backend: str, marker: Mappi
     result.backend, result.exe = backend, root / backend / str(marker["exe"])
     result.asset, result.sha256 = main.name, main.sha256
     return _finish(result, host, pins, record_root, models_dir, local_models_port)
+
+
+def placed_native_exe(record_root: Path) -> Optional[Path]:
+    """The executable step [2c] placed, on a native-host install only.
+
+    Linux keeps its container even if an install record was copied from a
+    Windows/macOS machine. A record without an existing executable is not
+    evidence that native serving can be supervised.
+    """
+    if sys.platform not in ("win32", "darwin"):
+        return None
+    from vco_lib.embedding_pull_plan import read_record  # noqa: PLC0415
+
+    record = read_record(Path(record_root)) or {}
+    raw = record.get("exe") if record.get("backend") == "native" else None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    exe = Path(raw)
+    return exe if exe.is_file() else None
+
+
+def write_launch_descriptor_for_row(record_root: Path, row: Any,
+                                    models_dir: Optional[Path] = None) -> Path:
+    """Write the hub descriptor from a FINAL native ``local_models`` row.
+
+    ``service_endpoints.commit_rows`` calls this after the row is durable, so
+    a port selected at [5b] cannot leave [2c]'s descriptor on the old port.
+    """
+    if row.service != "local_models" or row.mode != "vco_managed" or row.backend != "native":
+        raise ValueError("a native launch descriptor needs a vco_managed native local_models row")
+    from vco_lib.local_model_server.api_key import ensure_key  # noqa: PLC0415
+    from vco_lib.local_model_server.launch import (  # noqa: PLC0415
+        native_launch_descriptor, write_native_launch,
+    )
+
+    exe = placed_native_exe(Path(record_root))
+    if exe is None:
+        raise RuntimeError(
+            "the native local_models row has no runtime executable from install step [2c]; "
+            "run `python install.py --update`"
+        )
+    if models_dir is None:
+        from vco_lib.local_model_server.provision_wire import default_local_models_dir  # noqa: PLC0415
+
+        models_dir = default_local_models_dir()
+    descriptor = native_launch_descriptor(
+        exe, models_dir, port=row.port, api_key_file=ensure_key(), platform=sys.platform,
+    )
+    # The install record supplies the executable only; the endpoint row alone
+    # decides the serving port (and the GPU check takes backend from the row).
+    return write_native_launch(descriptor, models_dir)
 
 
 def _row_port() -> int:

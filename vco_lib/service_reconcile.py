@@ -605,6 +605,10 @@ class ServiceInputs:
     installer_project: str = ""
     infra_dir: Optional[Path] = None
     installer_mount: Optional[Mapping[str, str]] = None
+    #: Step [2c] placed a native llama-server on this Windows/macOS host.
+    #: Applied once to the final managed local_models row, after every fresh /
+    #: existing / converted decision, so later updates keep native serving.
+    native_runtime: bool = False
 
 
 @dataclass
@@ -626,6 +630,11 @@ class Outcome:
     #: recorded mount is another container's data — never VCO's copy's);
     #: otherwise ``write_rows`` keeps a recorded mount (v0.2.100 AD-4).
     clear_mount: bool = False
+    #: Installer-owned container that must be stopped/removed BEFORE the
+    #: native row is committed. An identity or runtime failure keeps the old
+    #: container row and produces local_models_migration_incomplete.
+    retire_container: Optional[str] = None
+    retire_container_error: Optional[str] = None
 
 
 def _free_port(start: int, inp: ServiceInputs, *, avoid: Iterable[int] = ()) -> Optional[int]:
@@ -762,6 +771,35 @@ def decide(inp: ServiceInputs) -> Outcome:
         out = _decide_code_embed(inp)
     else:
         out = _decide_fresh(inp)
+    if (inp.service == "local_models" and inp.native_runtime and out.row is not None
+            and out.row.mode == "vco_managed" and out.row.backend != "native"):
+        previous = inp.existing
+        retire_name = (
+            out.row.container_name if out.how == "reclassified_own"
+            else previous.container_name
+            if previous is not None and previous.mode == "vco_managed" else None
+        )
+        if retire_name:
+            live = next((c for c in inp.containers if c.name == retire_name), None)
+            if live is not None and live.compose_project != inp.installer_project:
+                out.retire_container_error = (
+                    f"container '{live.name}' belongs to compose project "
+                    f"'{live.compose_project or 'unknown'}', not this install's '{inp.installer_project}'"
+                )
+            elif live is not None and not _det._same_dir(
+                    live.compose_working_dir, str(inp.infra_dir or "")):
+                out.retire_container_error = (
+                    f"container '{live.name}' does not belong to this install's infrastructure/ "
+                    "compose working directory"
+                )
+            elif live is None and not inp.containers_listed:
+                out.retire_container_error = (
+                    f"the runtime could not confirm whether container '{retire_name}' is gone"
+                )
+            else:
+                out.retire_container = retire_name
+        if out.retire_container_error is None:
+            out.row = replace(out.row, backend="native", container_name=None, compose_project=None)
     if inp.existing is None and out.row is not None:
         _account_statements(inp, out)
     return out
@@ -1577,6 +1615,58 @@ class ReconcileResult:
         return "start"
 
 
+def _settle_native_retirement(result: ReconcileResult, existing: Mapping[str, _se.EndpointRow],
+                              runtime: Optional[str], installer_project: str,
+                              infra_dir: Path, run: Optional[RunFn]) -> None:
+    """Retire the old installer container before native commit, or keep its row."""
+    out = result.outcomes.get("local_models")
+    if out is None or (out.retire_container is None and out.retire_container_error is None):
+        return
+    old = existing.get("local_models")
+
+    def fail(why: str) -> None:
+        if old is not None:
+            out.row = old
+            result.rows["local_models"] = old
+        out.how = "native_retirement_refused"
+        out.retire_container = None
+        out.retire_container_error = None
+        result.entries.append(_native_retirement_entry(why))
+        result.lines.append(f"  [local_models] native activation refused: {why}; the container row is kept")
+
+    if out.retire_container_error is not None:
+        fail(out.retire_container_error)
+        return
+    name = out.retire_container
+    assert name is not None
+    container = result.detection.container_named(name) if result.detection is not None else None
+    if container is None and result.detection is not None and result.detection.listed:
+        result.lines.append(f"  [local_models] installer-owned container {name} is already retired")
+        out.retire_container = None
+        return
+    if runtime is None:
+        fail(f"no container runtime is available to retire '{name}'")
+        return
+    if (container is None or container.compose_project != installer_project
+            or not _det._same_dir(container.compose_working_dir, str(infra_dir))):
+        fail(f"container '{name}' could not be identity-checked under this install's compose project "
+             "and infrastructure/ working directory")
+        return
+    for verb, timeout in (("stop", 120), ("rm", 60)):
+        try:
+            proc = (run or subprocess.run)([runtime, verb, name], capture_output=True,
+                                           text=True, timeout=timeout)
+        except (OSError, subprocess.SubprocessError) as exc:
+            fail(f"`{runtime} {verb} {name}` failed: {exc}")
+            return
+        if proc.returncode != 0:
+            detail = ((proc.stderr or "") + (proc.stdout or "")).strip()[-300:]
+            fail(f"`{runtime} {verb} {name}` exited {proc.returncode}: {detail}")
+            return
+    result.lines.append(f"  [local_models] retired installer-owned container {name} before native activation")
+    out.retire_container = None
+
+
 #: The prompt's "no answer" — Ctrl-C, or stdin closed mid-question. It is NOT
 #: consent: :func:`_decide_third_party` treats it as the unattended case
 #: (owner ruling Q1 — a Weaviate is parked, nothing started or written,
@@ -1630,6 +1720,7 @@ def reconcile(
     mover: Optional[Callable[..., Any]] = None,
     limiter: Optional[Callable[..., Any]] = None,
     installer_mounts: Optional[Mapping[str, Optional[Mapping[str, str]]]] = None,
+    retire_for_native: bool = False,
 ) -> ReconcileResult:
     """Decide, write and follow up the three rows. ``phase``: ``install`` /
     ``update`` (legacy import when rows are missing; prompts allowed when
@@ -1696,6 +1787,11 @@ def reconcile(
     taken |= {port for c in detection.containers for port in c.host_ports.values()}
     # v0.2.102 W5-A (M3): a declared project's ports are never VCO's to take.
     taken |= set(getattr(detection, "reserved_ports", ()) or ())
+    from vco_lib.local_model_server.native import placed_native_exe  # noqa: PLC0415
+
+    # Only install.py may perform the destructive container-to-native switch.
+    # The reconcile CLI keeps its read/reconcile-only container contract.
+    native_runtime = retire_for_native and phase != "session" and placed_native_exe(root) is not None
     for service in SERVICES:
         others = {r.port for s, r in result.rows.items() if s != service}
         others |= {r.grpc_port for r in result.rows.values() if r.grpc_port}
@@ -1718,7 +1814,7 @@ def reconcile(
             containers_listed=detection.listed,
             phase=phase,
             installer_project=installer_project, infra_dir=infra_dir,
-            installer_mount=installer_mounts.get(service),
+            installer_mount=installer_mounts.get(service), native_runtime=native_runtime,
         )
         out = decide(inp)
         result.outcomes[service] = out
@@ -1730,6 +1826,7 @@ def reconcile(
             result.rows[service] = out.row
 
     result.imported = importing and (legacy_has_anything(legacy) or bool(legacy.continuity))
+    _settle_native_retirement(result, existing, runtime, installer_project, infra_dir, run)
     if result.registry_ok:
         try:
             # Session phase: rows only — the hook that runs it is killed after
@@ -1745,6 +1842,7 @@ def reconcile(
                 **dict(apply_kwargs or {}),
             )
             result.written, result.apply_report = wr.written, report
+            result.entries.extend(report.deferrals)
         except (_se.ServiceRegistryUnavailable, _se.InvalidEndpointRow) as exc:
             result.registry_ok = False
             if not any(e.condition_id == CID_REGISTRY_UNAVAILABLE for e in result.entries):
@@ -2049,6 +2147,19 @@ def verify(
 # ─── ledger entries ─────────────────────────────────────────────────────
 
 _CLI = "python -m vco_lib.service_endpoints"
+
+
+def _native_retirement_entry(why: str) -> DeferralEntry:
+    return DeferralEntry(
+        condition_id="local_models_migration_incomplete",
+        title="Native local model server activation is incomplete",
+        detected=(f"{why}. VCO kept the previous container-backed local_models row; it did not "
+                  "commit a native row over a container that still owns the port."),
+        why_deferred=("The old container must be provably this install's and successfully stopped "
+                      "and removed before the hub can start the native server on that port."),
+        command_to_apply="python install.py --update",
+        severity="warning",
+    )
 
 
 def _registry_unavailable_entry(why: str) -> DeferralEntry:
@@ -2646,13 +2757,11 @@ def _move_managed(row: _se.EndpointRow, rows: Mapping[str, _se.EndpointRow], *,
                   fetch: _det.FetchFn, port_free: Optional[PortFreeFn],
                   migrate: Optional[MigrateFn], out: LogFn,
                   apply_kwargs: Optional[Mapping[str, Any]]) -> int:
-    """``move`` on a ``vco_managed`` row: VCO's own container is re-created on
-    the new port(s) with the SAME data mount
+    """``move`` on a ``vco_managed`` row: a native local_models row is
+    committed with its descriptor and restarted through the hub; a container
+    is re-created on the new port(s) with the SAME data mount
     (``service_lifecycle.migrate_managed_service``)."""
     service = row.service
-    if row.backend == "native":
-        out(f"{service} is native, not container-backed: there is no managed container to move")
-        return 1
     weaviate = service == "weaviate"
     usage = f"`move --service {service} --port <N>`" + (" [--grpc-port <N>]" if weaviate else "")
     if url or (port is None and not (weaviate and grpc_port is not None)):
@@ -2694,6 +2803,31 @@ def _move_managed(row: _se.EndpointRow, rows: Mapping[str, _se.EndpointRow], *,
     def commit(batch: Sequence[_se.EndpointRow]) -> Any:
         return _se.commit_rows(batch, orchestrator_root=root, db_path=db_path, out=out,
                                **dict(apply_kwargs or {}))
+
+    if row.backend == "native":
+        # commit_rows refreshes launch.json from the FINAL row before this
+        # route is called, so the hub's restart cannot read a mixed port pair.
+        rc = _commit(new, root, db_path, out, apply_kwargs)
+        if rc != 0:
+            return rc
+        from vco_lib import project_config  # noqa: PLC0415
+
+        try:
+            response = project_config.hub_post_json(
+                "services/local_models/restart", {},
+                read_timeout=project_config.NATIVE_ACTION_CLIENT_TIMEOUT_S,
+            )
+            restarted = 200 <= response.status_code < 300
+            detail = "" if restarted else f"hub returned HTTP {response.status_code}: {response.text[:300]}"
+        except project_config.HubUnreachable as exc:
+            restarted, detail = False, str(exc)
+        if not restarted:
+            out(f"local_models row and launch.json moved to :{new_port}, but the hub could not "
+                f"restart its native child ({detail}). Stop the old child, then use Services → "
+                "Local models → Restart; the recorded endpoint remains on the new port.")
+            return 1
+        out(f"local_models native server moved to :{new_port}; the hub restarted its child there.")
+        return 0
 
     if migrate is None:
         from vco_lib.service_lifecycle import migrate_managed_service as migrate  # noqa: PLC0415

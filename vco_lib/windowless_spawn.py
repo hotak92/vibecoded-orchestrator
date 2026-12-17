@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import base64
 import json
+import ntpath
 import os
 import subprocess
 import sys
@@ -59,6 +60,7 @@ __all__ = [
     "main",
     "no_window_popen_kwargs",
     "spawn_detached",
+    "windows_system32_executable",
 ]
 
 #: Win32 ``CREATE_NO_WINDOW``: a console child gets a console with no window.
@@ -74,6 +76,14 @@ PopenFn = Callable[..., Any]
 
 def _is_windows(os_name: Optional[str]) -> bool:
     return (os.name if os_name is None else os_name) == "nt"
+
+
+def windows_system32_executable(name: str) -> str:
+    """An in-box Windows tool by absolute path, never the cwd/PATH search."""
+    root = (os.environ.get("SystemRoot") or "").strip()
+    if not root or not ntpath.isabs(root):
+        raise RuntimeError("cannot resolve Windows System32 tools: %SystemRoot% is unset or not absolute")
+    return ntpath.join(root, "System32", f"{name}.exe")
 
 
 def no_window_popen_kwargs(*, os_name: Optional[str] = None) -> Dict[str, Any]:

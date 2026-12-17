@@ -186,6 +186,37 @@ pub fn authorize(rb: reqwest::RequestBuilder) -> Result<reqwest::RequestBuilder,
     }
 }
 
+/// Authorize only the exact own managed loopback endpoint. Any legacy,
+/// adopted, LAN, foreign-port or absent-row URL is refused before a request
+/// can carry the key. The URL may be any route on that origin.
+pub fn authorize_for(
+    rb: reqwest::RequestBuilder,
+    url: &str,
+) -> Result<reqwest::RequestBuilder, String> {
+    let row = super::service_endpoints::machine_row_from_disk(
+        super::service_endpoints::CoreService::LocalModels,
+    );
+    authorize_for_row(rb, url, row.as_ref())
+}
+
+/// Row-injected form for a hub that already holds its launcher DB handle.
+pub fn authorize_for_row(
+    rb: reqwest::RequestBuilder,
+    url: &str,
+    row: Option<&crate::db::service_endpoints::ServiceEndpointRow>,
+) -> Result<reqwest::RequestBuilder, String> {
+    let own = row
+        .map(|row| super::probe_http::local_models_key_origin_for_row(url, row))
+        .unwrap_or(false);
+    if !own {
+        return Err(format!(
+            "refusing to send the local model server key to {url}: it is not VCO's own \
+             vco_managed loopback local_models endpoint"
+        ));
+    }
+    authorize(rb)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -204,7 +204,8 @@ def _norm(model: str) -> str:
 
 def _listing(base_url: str, get_json: Optional[Callable[[str, float], Any]],
              path: Optional[str] = None) -> Any:
-    """A model-listing body, or ``None`` when it cannot be read."""
+    """A model-listing body, a structured local-models-key refusal, or ``None``."""
+    from vco_lib.local_model_server.api_key import LocalModelsKeyError  # noqa: PLC0415
     from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH
 
     if get_json is None:
@@ -213,8 +214,15 @@ def _listing(base_url: str, get_json: Optional[Callable[[str, float], Any]],
         get_json = UrllibHttp().get_json
     try:
         return get_json(f"{base_url.rstrip('/')}{path or MODELS_LIST_PATH}", 5.0)
+    except LocalModelsKeyError as exc:
+        return {"ok": False, "code": "local_models_key_unavailable",
+                "reason": "local_models_key_unavailable", "error": str(exc)}
     except (OSError, ValueError, urllib.error.URLError):
         return None
+
+
+def _is_key_refusal(body: Any) -> bool:
+    return isinstance(body, dict) and body.get("code") == "local_models_key_unavailable" and body.get("ok") is False
 
 
 def _foreign_reason(base_url: str, body: Any,
@@ -352,6 +360,8 @@ def status(
     model, model_source = target_model(root)
     url = base_url if base_url is not None else _ollama_url(launcher_db)
     listing = _listing(url, get_json)
+    if _is_key_refusal(listing):
+        return {**listing, "model": model, "ollama_url": url}
     present, size = _presence(listing, model)
     owns, owner_detail = (owner or (lambda: _owner_check(root, launcher_db)))()
     from vco_lib.local_model_server import health
@@ -532,6 +542,8 @@ def remove(
         return refuse("unregistered", f"{model} is not in VCO's model registry; no filename is guessed")
     url = base_url if base_url is not None else _ollama_url(launcher_db)
     listing = _listing(url, get_json)
+    if _is_key_refusal(listing):
+        return refuse(str(listing["code"]), str(listing["error"]))
     if health.listed_models(listing) is None:
         return refuse("ollama_unreachable", f"the local model server at {url} did not answer")
     runtime = health.listing_runtime(listing)

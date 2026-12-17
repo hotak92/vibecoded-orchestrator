@@ -20,7 +20,10 @@ import json
 import shutil
 import sqlite3
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 from unittest import mock
 
@@ -754,6 +757,184 @@ def test_reconcile_preserves_a_native_row_without_container_reclassification(tmp
     assert all(a[1] in ("ps", "inspect") for a in machine.argv_log)
 
 
+class _RetireMachine(FakeMachine):
+    def __init__(self, *args, fail_rm=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fail_rm = fail_rm
+
+    def run(self, argv, **kwargs):
+        if argv[1] == "stop":
+            self.argv_log.append(list(argv))
+            self.containers[argv[2]]["state"] = "exited"
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        if argv[1] == "rm":
+            self.argv_log.append(list(argv))
+            if self.fail_rm:
+                return mock.Mock(returncode=1, stdout="", stderr="container is busy")
+            self.containers.pop(argv[2], None)
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        return super().run(argv, **kwargs)
+
+
+def _native_update_order(tmp_path, monkeypatch, *, fail_rm=False, project="infrastructure",
+                         present=True, foreign_working_dir=False, retire_for_native=True):
+    from tests.test_v02111_native_runtime import (  # reuse the fake [2c] runtime world
+        _Report, World, _windows_archives, _windows_step,
+    )
+    from vco_lib.local_model_server import native, provision_wire
+
+    w = World(tmp_path / "native-runtime", _windows_archives())
+    placed = _windows_step(w, _Report(), monkeypatch)  # actual [2c] with a fake runtime
+    assert placed.exe is not None
+    monkeypatch.setattr(native, "sys", SimpleNamespace(platform="win32"), raising=False)
+    monkeypatch.setattr(provision_wire, "default_local_models_dir", lambda: w.models)
+    monkeypatch.setenv("VCT_STATE_DIR", str(w.vct))
+    old = se.EndpointRow("local_models", "vco_managed", 11435, "install_probe",
+                         container_name="vco_local_models")
+    db = _seed(tmp_path, [old])
+    container = {
+        "name": "vco_local_models", "image": "vco/local-models:test", "state": "running",
+        "project": project, "ports": {"11434": 11435},
+        "working_dir": str((tmp_path / "another-clone" if foreign_working_dir else w.orc)
+                           / "infrastructure"),
+    }
+    machine = _RetireMachine([container] if present else [], fail_rm=fail_rm)
+    original_commit = se.commit_rows
+
+    def commit_after_retirement(*args, **kwargs):
+        if (not fail_rm and project == "infrastructure" and present
+                and not foreign_working_dir and retire_for_native is not False):
+            assert machine.containers == {}, "native row committed before the container was retired"
+        return original_commit(*args, **kwargs)
+
+    monkeypatch.setattr(se, "commit_rows", commit_after_retirement)
+    result = sr.reconcile(
+        phase="update", orchestrator_root=w.orc, runtime="podman", db_path=db, env={},
+        run=machine.run, fetch=machine.fetch, tcp_open=machine.tcp_open,
+        port_free=machine.port_free, services_toml_path=tmp_path / "absent-services.toml",
+        vct_config_dirs=(), protect_moves=False, retire_for_native=retire_for_native,
+        apply_kwargs={**Recorder().kwargs(), "rerender_root": lambda *_args: None},
+    )
+    return result, db, machine, w
+
+
+def test_update_retires_the_installer_container_before_committing_native(tmp_path, monkeypatch):
+    result, db, machine, w = _native_update_order(tmp_path, monkeypatch)
+    row = se.load_rows(db)["local_models"]
+    assert (row.backend, row.container_name) == ("native", None)
+    assert [a[1] for a in machine.argv_log if a[1] in ("stop", "rm")] == ["stop", "rm"]
+    assert machine.containers == {}
+    descriptor = json.loads((w.models / "launch.json").read_text(encoding="utf-8"))
+    assert descriptor["port"] == row.port
+
+
+def test_a_failed_container_retirement_keeps_the_container_row_and_defers(tmp_path, monkeypatch):
+    result, db, machine, _w = _native_update_order(tmp_path, monkeypatch, fail_rm=True)
+    row = se.load_rows(db)["local_models"]
+    assert row.backend == "container" and row.container_name == "vco_local_models"
+    assert "vco_local_models" in machine.containers
+    assert any(e.condition_id == "local_models_migration_incomplete" for e in result.entries)
+    assert result.outcomes["local_models"].how == "native_retirement_refused"
+
+
+def test_a_foreign_container_is_never_retired_for_native_activation(tmp_path, monkeypatch):
+    result, db, machine, _w = _native_update_order(tmp_path, monkeypatch, project="theirs")
+    row = se.load_rows(db)["local_models"]
+    assert row.backend == "container"
+    assert not any(a[1] in ("stop", "rm") for a in machine.argv_log)
+    assert any(e.condition_id == "local_models_migration_incomplete" for e in result.entries)
+
+
+def test_an_absent_container_from_a_successful_listing_is_already_retired(tmp_path, monkeypatch):
+    """R1: a successful empty listing proves there is nothing left to stop."""
+    result, db, machine, _w = _native_update_order(tmp_path, monkeypatch, present=False)
+    row = se.load_rows(db)["local_models"]
+    assert (row.backend, row.container_name) == ("native", None)
+    assert not any(a[1] in ("stop", "rm") for a in machine.argv_log)
+    assert not any(e.condition_id == "local_models_migration_incomplete" for e in result.entries)
+
+
+def test_reconcile_without_install_permission_never_retires_a_container(tmp_path, monkeypatch):
+    """R2: the reconcile CLI does not inherit install.py's destructive authority."""
+    result, db, machine, _w = _native_update_order(tmp_path, monkeypatch, retire_for_native=False)
+    row = se.load_rows(db)["local_models"]
+    assert (row.backend, row.container_name) == ("container", "vco_local_models")
+    assert "vco_local_models" in machine.containers
+    assert not any(a[1] in ("stop", "rm") for a in machine.argv_log)
+    assert not any(e.condition_id == "local_models_migration_incomplete" for e in result.entries)
+
+
+def test_retirement_requires_the_installers_compose_working_directory(tmp_path, monkeypatch):
+    """R3: the shared project label 'infrastructure' is not ownership by itself."""
+    result, db, machine, _w = _native_update_order(tmp_path, monkeypatch, foreign_working_dir=True)
+    row = se.load_rows(db)["local_models"]
+    assert (row.backend, row.container_name) == ("container", "vco_local_models")
+    assert not any(a[1] in ("stop", "rm") for a in machine.argv_log)
+    assert any(e.condition_id == "local_models_migration_incomplete" for e in result.entries)
+
+
+def test_install_retires_a_reclassified_own_container_before_native(tmp_path):
+    """R4: the promoted row, not the old adopted mode, supplies the retirement name."""
+    infra = tmp_path / "orch" / "infrastructure"
+    infra.mkdir(parents=True)
+    mount = det.Mount("bind", str(tmp_path / "models"), sr.DATA_MOUNT_TARGETS["local_models"])
+    container = det.ContainerInfo(
+        name="vco_local_models", image="vco/local-models:test", state="running",
+        labels={"com.docker.compose.project": "infrastructure",
+                "com.docker.compose.project.working_dir": str(infra)},
+        host_ports={det.CONTAINER_PORTS["local_models"]: 11435}, mounts=(mount,),
+    )
+    old = se.EndpointRow("local_models", "adopted_container", 11435, "install_probe",
+                         container_name="vco_local_models", data_mount=mount.to_row())
+    out = sr.decide(sr.ServiceInputs(
+        service="local_models", existing=old, containers=[container], containers_listed=True,
+        installer_project="infrastructure", infra_dir=infra, installer_mount=mount.to_row(),
+        native_runtime=True, phase="install", port_free=lambda _port: True,
+    ))
+    assert out.how == "reclassified_own"
+    assert out.retire_container == "vco_local_models"
+    assert out.row is not None and out.row.backend == "native"
+
+
+def test_install_pinned_row_authorizes_both_keyed_model_steps_without_registry(
+        tmp_path, monkeypatch):
+    """R5: registry failure leaves install's own row available to steps 6 and 7."""
+    import install
+    from vco_lib.local_model_server import api_key
+
+    row = se.EndpointRow("local_models", "vco_managed", 11435, "install_probe")
+    monkeypatch.setitem(install._SERVICE_ENDPOINTS, "rows", {"local_models": row})
+    monkeypatch.setitem(install._SERVICE_ENDPOINTS, "pinned", True)
+    monkeypatch.setitem(install._SERVICE_ENDPOINTS, "ollama_owed", False)
+    monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "vct"))
+    api_key.ensure_key()
+    transports = []
+
+    def wait_step(_url, **kwargs):
+        transports.append(kwargs["http"])
+        return None
+
+    def models_step(_urls, _report, **kwargs):
+        transports.append(kwargs["http"])
+        return install._local_models_ops.StepOutcome()
+
+    monkeypatch.setattr(install._local_models_ops, "wait_ready_step", wait_step)
+    monkeypatch.setattr(install._local_models_ops, "machine_provision", lambda *_a, **_k: (None, None))
+    monkeypatch.setattr(install._local_models_ops, "install_step", models_step)
+    install._wait_for_ollama()
+    install._ollama_models_step({}, SimpleNamespace(container_cmd=""), None)
+    assert len(transports) == 2
+    assert all(http is not None and http.row == row for http in transports)
+
+    def registry_must_not_be_read():
+        pytest.fail("the in-memory row must not fall back to launcher.db")
+
+    monkeypatch.setattr("vco_lib.service_probe_http._managed_local_models_row", registry_must_not_be_read)
+    assert api_key.auth_headers_for(
+        "http://localhost:11435/v1/models", row=transports[0].row,
+    ) == api_key.auth_headers()
+
+
 def test_move_refuses_a_legacy_adopted_local_models_container_without_touching_it(tmp_path):
     db = _seed(tmp_path, [se.EndpointRow("local_models", "adopted_container", 11434, "user_cli",
                                          container_name="their_ollama")])
@@ -849,19 +1030,105 @@ class _FakeMigrate:
         return mock.Mock(status=self.status, reason=self.reason)
 
 
-def test_move_of_native_local_models_never_calls_the_container_recreator(tmp_path):
-    native = se.EndpointRow(
+def test_native_move_cli_updates_row_descriptor_and_restarts_the_fake_hub(tmp_path, monkeypatch):
+    from vco_lib import embedding_pull_plan as epp
+    from vco_lib import project_config
+    from vco_lib import service_lifecycle
+    from vco_lib.local_model_server import native, provision_wire
+
+    native_row = se.EndpointRow(
         "local_models", "vco_managed", 11435, "install_probe", backend="native",
     )
-    db = _seed(tmp_path, [native])
-    before = se.load_rows(db)["local_models"]
-    migrate = _FakeMigrate("migrated")
-    rc, lines = _move(
-        tmp_path, db, FakeMachine(), Recorder(), "local_models", port=11500, migrate=migrate,
+    db = _seed(tmp_path, [native_row])
+    exe = tmp_path / "runtime" / "llama-server.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"MZ")
+    epp.record_runtime(tmp_path, {"backend": "native", "exe": str(exe), "gpu": "cpu"})
+    models = tmp_path / "models"
+    monkeypatch.setattr(native, "sys", SimpleNamespace(platform="win32"), raising=False)
+    monkeypatch.setattr(provision_wire, "default_local_models_dir", lambda: models)
+    monkeypatch.setattr(sr, "default_port_free", lambda _port: True)
+    monkeypatch.setattr(se, "_default_infra_env_writer", lambda *_args: None)
+    monkeypatch.setattr(se, "_default_reprojector", lambda *_args: None)
+    monkeypatch.setattr(se, "_default_registrar", lambda *_args: True)
+    monkeypatch.setattr(se, "_default_root_rerenderer", lambda *_args: None)
+    monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "vct"))
+
+    requests = []
+
+    class HubHandler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 - http.server API
+            requests.append((self.path, self.headers.get("Authorization") == "Bearer fake-hub-token"))
+            body = b'{"ok":true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, _format, *_args):
+            pass
+
+    hub = ThreadingHTTPServer(("127.0.0.1", 0), HubHandler)
+    thread = threading.Thread(target=hub.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("VCT_HUB_PORT", str(hub.server_port))
+        monkeypatch.setenv("VCT_HUB_TOKEN", "fake-hub-token")  # vco-secret-scan: test-placeholder
+        monkeypatch.setenv("VCT_HUB_TOKEN_STRICT", "1")
+        monkeypatch.delenv("VCT_DISABLE_HUB_RESOLVER", raising=False)
+        timeouts = []
+        original_post = project_config.hub_post_json
+
+        def checked_post(route, body, **kwargs):
+            timeouts.append(kwargs.get("read_timeout"))
+            return original_post(route, body, **kwargs)
+
+        monkeypatch.setattr(project_config, "hub_post_json", checked_post)
+        project_config._invalidate_discovery_cache()
+        monkeypatch.setattr(service_lifecycle, "migrate_managed_service",
+                            lambda *_args, **_kwargs: pytest.fail("native move called the container recreator"))
+        rc = se._main(["move", "--service", "local_models", "--port", "11500",
+                       "--root", str(tmp_path), "--db-path", str(db)])
+        assert rc == 0
+        assert requests == [("/api/v1/services/local_models/restart", True)]
+        assert timeouts == [project_config.NATIVE_ACTION_CLIENT_TIMEOUT_S] == [40.5]
+        assert se.load_rows(db)["local_models"].port == 11500
+        descriptor = json.loads((models / "launch.json").read_text(encoding="utf-8"))
+        assert descriptor["port"] == 11500
+    finally:
+        hub.shutdown()
+        hub.server_close()
+        thread.join(timeout=5)
+
+
+def test_a_failed_native_descriptor_write_defers_and_still_propagates(tmp_path, monkeypatch):
+    import dataclasses
+
+    from vco_lib import deferral_emit
+    from vco_lib.local_model_server import native
+
+    old = se.EndpointRow("local_models", "vco_managed", 11435, "install_probe", backend="native")
+    db = _seed(tmp_path, [old])
+    new = dataclasses.replace(old, port=11500, source="user_cli")
+    monkeypatch.setattr(native, "write_launch_descriptor_for_row",
+                        lambda *_args: (_ for _ in ()).throw(OSError("disk full")))
+    emitted = []
+    monkeypatch.setattr(deferral_emit, "emit", lambda _root, entry: emitted.append(entry) or True)
+    calls = []
+    result, report = se.commit_rows(
+        [new], orchestrator_root=tmp_path, db_path=db,
+        write_infra_env=lambda *_args: calls.append("infra"),
+        reproject=lambda *_args: calls.append("reproject"),
+        register_mcps=lambda *_args: calls.append("register") or True,
+        rerender_root=lambda *_args: calls.append("rerender"), out=lambda _line: None,
     )
-    assert rc == 1 and "native" in lines[-1]
-    assert migrate.calls == []
-    assert se.load_rows(db)["local_models"] == before
+    assert result.written == ["local_models"]
+    assert se.load_rows(db)["local_models"].port == 11500
+    assert calls == ["infra", "reproject", "register", "rerender"]
+    assert "native_launch_descriptor" in report.errors
+    assert [e.condition_id for e in emitted] == ["local_models_migration_incomplete"]
+    assert report.deferrals == emitted
 
 
 def _code_embed_db(tmp_path):
@@ -1005,8 +1272,10 @@ def test_install_takes_no_port_from_env(monkeypatch):
         raise OSError("nothing there")
 
     from vco_lib import service_probe_http
+    from vco_lib.local_model_server import api_key
 
     with mock.patch.object(service_probe_http, "open_no_redirect", side_effect=fake_urlopen), \
+         mock.patch.object(api_key, "auth_headers_for", lambda _url, row=None: api_key.auth_headers()), \
          mock.patch.object(install.time, "sleep", side_effect=Stop()), pytest.raises(Stop):
         install._wait_for_ollama()
     assert urls == ["http://localhost:11435/v1/models"]

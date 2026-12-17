@@ -774,20 +774,33 @@ EMBEDDINGS_PATH = "/v1/embeddings"
 #: ``code_embed`` environment in ``infrastructure/docker-compose.yml`` (pinned
 #: by tests/test_v02111_netx_exposure.py).
 LOCAL_MODELS_KEY_FILE_ENV = "LOCAL_MODELS_API_KEY_FILE"
+#: Trusted compose projection of the endpoint-row origin decision. The image
+#: has no launcher.db/vco_lib; without this explicit allow it never reads the
+#: mounted key for a URL. Host processes use auth_headers_for directly.
+LOCAL_MODELS_KEY_ALLOWED_ENV = "CODE_EMBED_LOCAL_MODELS_KEY_ALLOWED"
 
 
-def _local_models_auth_headers() -> dict:
+def _local_models_auth_headers(url: str | None = None) -> dict:
     """The local model server's ``Authorization`` header (v0.2.111 NETX: the
     server answers 401 to every embed without it).
 
     * Container: the key FILE compose mounts, named by
       :data:`LOCAL_MODELS_KEY_FILE_ENV` (the image has no vco_lib — a
       documented copy of ``api_key.read_key``'s read, nothing else).
-    * Host process (``VCO_LIB_AVAILABLE``): the ONE helper,
-      ``vco_lib.local_model_server.api_key.auth_headers``.
+    * Host process (``VCO_LIB_AVAILABLE``): the ONE URL-guarded helper,
+      ``vco_lib.local_model_server.api_key.auth_headers_for``.
 
     A missing or empty key raises with the remedy — never an unauthenticated
     request. The key is never logged or put in an error message."""
+    if VCO_LIB_AVAILABLE:
+        from vco_lib.local_model_server.api_key import auth_headers_for
+
+        return auth_headers_for(OLLAMA_URL if url is None else url)
+    if os.environ.get(LOCAL_MODELS_KEY_ALLOWED_ENV, "0") != "1":
+        raise RuntimeError(
+            "refusing to read the local model server key for a URL the endpoint-row projection "
+            "did not identify as VCO's managed loopback server"
+        )
     key_file = os.environ.get(LOCAL_MODELS_KEY_FILE_ENV, "").strip()
     remedy = ("re-run `python install.py --update` (or the launcher's Update) so install "
               "creates the local model server key and recreates the code_embed container")
@@ -801,10 +814,6 @@ def _local_models_auth_headers() -> dict:
         if not key or any(ch.isspace() for ch in key):
             raise RuntimeError(f"the local model server key file {key_file} is empty or malformed — {remedy}")
         return {"Authorization": f"Bearer {key}"}
-    if VCO_LIB_AVAILABLE:
-        from vco_lib.local_model_server.api_key import auth_headers
-
-        return auth_headers()
     raise RuntimeError(f"{LOCAL_MODELS_KEY_FILE_ENV} is not set — {remedy}")
 
 
@@ -883,7 +892,7 @@ def _embed_ollama(
     inputs = [instruction + t if is_query and instruction else t for t in texts]
     deadline = local_server_batch_timeout(len(inputs))
     try:
-        headers = _local_models_auth_headers()
+        headers = _local_models_auth_headers(f"{OLLAMA_URL.rstrip('/')}{EMBEDDINGS_PATH}")
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=f"Local model server key unavailable: {exc}") from exc
     try:
@@ -892,6 +901,10 @@ def _embed_ollama(
             json=_ollama_embed_request_body(MODEL_NAME, inputs),
             timeout=deadline,
             headers=headers,
+            allow_redirects=False,
+            # Empty per-request proxies keep a keyed loopback call off the
+            # environment/system proxy without changing global requests state.
+            proxies={"http": "", "https": ""},
         )
     except requests.Timeout as exc:
         raise HTTPException(

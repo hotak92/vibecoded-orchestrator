@@ -2059,19 +2059,20 @@ def _ollama_model_resident(model: str) -> bool:
     forever). Any probe failure reads "not resident" — the caller then applies
     the ordinary floor.
     """
-    from vco_lib.local_model_server.api_key import LocalModelsKeyError, auth_headers
+    from vco_lib.local_model_server.api_key import LocalModelsKeyError, auth_headers_for
     from vco_lib.local_model_server.llamacpp import MODELS_PATH
     from vco_lib.local_model_server.registry import served_name
     from vco_lib.service_probe_http import open_no_redirect
     want = served_name(model)
+    url = f"{OLLAMA_URL}{MODELS_PATH}"
     try:
-        headers = auth_headers()  # v0.2.111 NETX: the server's key
+        headers = auth_headers_for(url)  # v0.2.111 NETX: the server's key
     except LocalModelsKeyError as exc:
         _log(f"  Local model server key unavailable: {exc}")
         return False
     try:
         with open_no_redirect(urllib.request.Request(
-            f"{OLLAMA_URL}{MODELS_PATH}", headers=headers), timeout=OLLAMA_PROBE_TIMEOUT_S
+            url, headers=headers), timeout=OLLAMA_PROBE_TIMEOUT_S
         ) as resp:
             if resp.status != 200:
                 return False
@@ -2201,18 +2202,19 @@ def local_model_available() -> bool:
              "line above)")
         return False
     from vco_lib.local_model_server.health import readable_models
-    from vco_lib.local_model_server.api_key import LocalModelsKeyError, auth_headers
+    from vco_lib.local_model_server.api_key import LocalModelsKeyError, auth_headers_for
     from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH
     from vco_lib.local_model_server.registry import lookup
     from vco_lib.service_probe_http import open_no_redirect
+    url = f"{OLLAMA_URL}{MODELS_LIST_PATH}"
     try:
-        headers = auth_headers()  # v0.2.111 NETX: the server's key
+        headers = auth_headers_for(url)  # v0.2.111 NETX: the server's key
     except LocalModelsKeyError as exc:
         _log(f"  Local summary tier unavailable: {exc}; trying the next summary backend")
         return False
     try:
         with open_no_redirect(urllib.request.Request(
-            f"{OLLAMA_URL}{MODELS_LIST_PATH}", headers=headers), timeout=OLLAMA_PROBE_TIMEOUT_S
+            url, headers=headers), timeout=OLLAMA_PROBE_TIMEOUT_S
         ) as resp:
             if resp.status != 200:
                 return False

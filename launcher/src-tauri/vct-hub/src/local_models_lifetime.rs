@@ -459,6 +459,10 @@ impl OllamaLifetimeApi {
     fn keep_loaded(&self) -> keep::KeepLoadedSetting {
         keep::from_db(&self.db.0)
     }
+
+    fn endpoint_row(&self) -> Option<vct_launcher_core::db::service_endpoints::ServiceEndpointRow> {
+        service_endpoints::machine_row(&self.db.0, service_endpoints::CoreService::LocalModels)
+    }
 }
 
 /// A reading that failed, and whether the failure is positive evidence that
@@ -487,7 +491,11 @@ pub fn server_gone(is_timeout: bool, is_transport: bool) -> bool {
     is_transport && !is_timeout
 }
 
-async fn get_json(base: &str, path: &str) -> Result<serde_json::Value, ReadError> {
+async fn get_json(
+    base: &str,
+    path: &str,
+    row: Option<&vct_launcher_core::db::service_endpoints::ServiceEndpointRow>,
+) -> Result<serde_json::Value, ReadError> {
     let url = format!("{base}{path}");
     let answered = |message: String| ReadError {
         message,
@@ -497,8 +505,12 @@ async fn get_json(base: &str, path: &str) -> Result<serde_json::Value, ReadError
         .map_err(answered)?;
     // v0.2.111 NETX: every route but /health needs the server's key; no
     // readable key is an error naming the fix, never an unauthenticated call.
-    let request = vct_launcher_core::services::local_models_key::authorize(client.get(&url))
-        .map_err(answered)?;
+    let request = vct_launcher_core::services::local_models_key::authorize_for_row(
+        client.get(&url),
+        &url,
+        row,
+    )
+    .map_err(answered)?;
     let resp = request.send().await.map_err(|e| ReadError {
         message: format!("GET {url}: {e}"),
         server_gone: server_gone(e.is_timeout(), e.is_connect() || e.is_request()),
@@ -531,8 +543,11 @@ fn urlencoding_component(raw: &str) -> String {
 /// a model that is not loaded (the router would load it to answer — measured:
 /// it wakes a sleeping one too); an unreadable slot view is `None` — no
 /// evidence, never "idle".
-pub async fn fetch_listing(base: &str) -> Result<Listing, ReadError> {
-    let body = get_json(base, MODELS_PATH).await?;
+pub async fn fetch_listing(
+    base: &str,
+    row: Option<&vct_launcher_core::db::service_endpoints::ServiceEndpointRow>,
+) -> Result<Listing, ReadError> {
+    let body = get_json(base, MODELS_PATH, row).await?;
     let listed = parse_models(&body).ok_or_else(|| ReadError {
         message: format!("GET {base}{MODELS_PATH}: not a model listing"),
         server_gone: false,
@@ -541,7 +556,7 @@ pub async fn fetch_listing(base: &str) -> Result<Listing, ReadError> {
     for (name, status) in listed {
         let slots = if status == STATUS_LOADED {
             let query = format!("{SLOTS_PATH}?model={}", urlencoding_component(&name));
-            get_json(base, &query)
+            get_json(base, &query, row)
                 .await
                 .ok()
                 .as_ref()
@@ -586,8 +601,11 @@ pub fn parse_failed_models(body: &serde_json::Value) -> Option<Vec<String>> {
 }
 
 /// The router's models, each LOADED one with its slots (see [`fetch_listing`]).
-pub async fn fetch_models(base: &str) -> Result<Vec<RouterModel>, String> {
-    fetch_listing(base)
+pub async fn fetch_models(
+    base: &str,
+    row: Option<&vct_launcher_core::db::service_endpoints::ServiceEndpointRow>,
+) -> Result<Vec<RouterModel>, String> {
+    fetch_listing(base, row)
         .await
         .map(|l| l.models)
         .map_err(|e| e.message)
@@ -597,15 +615,23 @@ pub async fn fetch_models(base: &str) -> Result<Vec<RouterModel>, String> {
 /// asynchronous: the router answers at once and the model's status becomes
 /// `loading`. A model that is already loaded, loading or asleep answers
 /// "already running" — not a failure.
-pub async fn send_load(base: &str, model: &str) -> Result<(), String> {
+pub async fn send_load(
+    base: &str,
+    model: &str,
+    row: Option<&vct_launcher_core::db::service_endpoints::ServiceEndpointRow>,
+) -> Result<(), String> {
     let url = format!("{base}{LOAD_PATH}");
     let client = vct_launcher_core::services::loopback_http::client_for(&url, LOAD_TIMEOUT)?;
     // v0.2.111 NETX: the server's key (see `get_json`).
-    let resp = vct_launcher_core::services::local_models_key::authorize(client.post(&url))?
-        .json(&serde_json::json!({ "model": model }))
-        .send()
-        .await
-        .map_err(|e| format!("POST {url}: {e}"))?;
+    let resp = vct_launcher_core::services::local_models_key::authorize_for_row(
+        client.post(&url),
+        &url,
+        row,
+    )?
+    .json(&serde_json::json!({ "model": model }))
+    .send()
+    .await
+    .map_err(|e| format!("POST {url}: {e}"))?;
     if !resp.status().is_success() {
         let code = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
@@ -620,15 +646,23 @@ pub async fn send_load(base: &str, model: &str) -> Result<(), String> {
 /// Unload `model` through the router (`POST /models/unload`): its child
 /// exits and its memory is released. A model the router reports as not
 /// running is already unloaded — not a failure.
-pub async fn send_unload(base: &str, model: &str) -> Result<(), String> {
+pub async fn send_unload(
+    base: &str,
+    model: &str,
+    row: Option<&vct_launcher_core::db::service_endpoints::ServiceEndpointRow>,
+) -> Result<(), String> {
     let url = format!("{base}{UNLOAD_PATH}");
     let client = vct_launcher_core::services::loopback_http::client_for(&url, UNLOAD_TIMEOUT)?;
     // v0.2.111 NETX: the server's key (see `get_json`).
-    let resp = vct_launcher_core::services::local_models_key::authorize(client.post(&url))?
-        .json(&serde_json::json!({ "model": model }))
-        .send()
-        .await
-        .map_err(|e| format!("POST {url}: {e}"))?;
+    let resp = vct_launcher_core::services::local_models_key::authorize_for_row(
+        client.post(&url),
+        &url,
+        row,
+    )?
+    .json(&serde_json::json!({ "model": model }))
+    .send()
+    .await
+    .map_err(|e| format!("POST {url}: {e}"))?;
     if !resp.status().is_success() {
         let code = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
@@ -763,7 +797,8 @@ async fn reconcile(api: &OllamaLifetimeApi, now: i64) -> u64 {
     let poll = poll_for(&idle);
     let keep_names = api.keep_loaded().served_names();
     let base = api.base_url();
-    let listing = match fetch_listing(&base).await {
+    let row = api.endpoint_row();
+    let listing = match fetch_listing(&base, row.as_ref()).await {
         Ok(l) => l,
         Err(e) => {
             let mut st = api.life.lock();
@@ -860,7 +895,7 @@ async fn reconcile(api: &OllamaLifetimeApi, now: i64) -> u64 {
         });
     }
     for model in to_load {
-        match send_load(&base, &model).await {
+        match send_load(&base, &model, row.as_ref()).await {
             Ok(()) => tracing::info!(
                 model = %model,
                 "[vct-hub] local model lifetime: loading {model} — it is on the Keep loaded list \
@@ -881,7 +916,7 @@ async fn reconcile(api: &OllamaLifetimeApi, now: i64) -> u64 {
         }
     }
     for model in due {
-        let result = send_unload(&base, &model).await;
+        let result = send_unload(&base, &model, row.as_ref()).await;
         match &result {
             Ok(()) => tracing::info!(
                 model = %model,
@@ -954,7 +989,8 @@ async fn get_models(State(api): State<OllamaLifetimeApi>) -> impl IntoResponse {
     let now = now_ms();
     // A fresh reading, folded into the same tracker the unloader uses, so
     // the card never shows a stale list. Reading the router loads nothing.
-    let fetched = fetch_models(&api.base_url()).await;
+    let row = api.endpoint_row();
+    let fetched = fetch_models(&api.base_url(), row.as_ref()).await;
     let mut st = api.life.lock();
     let (reachable, error) = match fetched {
         Ok(models) => {
@@ -1010,7 +1046,8 @@ async fn post_unload(
             st.keep_step.requested.push(model.clone());
         }
     }
-    let result = send_unload(&api.base_url(), &model).await;
+    let row = api.endpoint_row();
+    let result = send_unload(&api.base_url(), &model, row.as_ref()).await;
     match &result {
         Ok(()) => {
             tracing::info!(model = %model, "[vct-hub] local model lifetime: unloaded {model} on request (Services → Unload now)")
@@ -1221,9 +1258,24 @@ mod tests {
         }
     }
 
+    fn seed_own_row(db: &vct_launcher_core::db::Db, base: &str) {
+        use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
+
+        let url = reqwest::Url::parse(base).unwrap();
+        let mut row = ServiceEndpointRow::new(
+            "local_models",
+            EndpointMode::VcoManaged,
+            url.host_str().unwrap(),
+            url.port_or_known_default().unwrap(),
+        );
+        row.scheme = url.scheme().to_string();
+        db.service_endpoint_seed_for_tests(&row).unwrap();
+    }
+
     fn api_for(base: &str) -> OllamaLifetimeApi {
         install_test_key();
         let db = vct_launcher_core::db::Db::open_in_memory().unwrap();
+        seed_own_row(&db, base);
         OllamaLifetimeApi {
             db: LauncherDbHandle(Arc::new(db)),
             life: LifetimeHandle::default(),
@@ -1891,7 +1943,8 @@ mod tests {
         tick(&api, t0).await;
         fake.set(&[(QWEN, "loaded", 0, false)]);
         tick(&api, t0 + MIN).await;
-        send_unload(&base, QWEN).await.unwrap();
+        let row = api.endpoint_row();
+        send_unload(&base, QWEN, row.as_ref()).await.unwrap();
         assert_eq!(fake.status_of(QWEN).as_deref(), Some("unloaded"));
         tick(&api, t0 + 2 * MIN).await;
         tick(&api, t0 + 20 * MIN).await;
@@ -1973,12 +2026,8 @@ mod tests {
         fake.set(&[(QWEN, "unloaded", 0, false)]);
         tick(&api, t0).await;
         assert_eq!(loads(&fake).len(), 1);
-        // The same tracker and setting, pointed at a server that is down.
-        let down = OllamaLifetimeApi {
-            db: api.db.clone(),
-            life: api.life.clone(),
-            ollama_url: Some("http://127.0.0.1:9".into()),
-        };
+        // The same tracker, pointed at a server that is down.
+        let down = pointed_at(&api, "http://127.0.0.1:9");
         tick(&down, t0 + MIN).await;
         assert_eq!(api.life.lock().reachable, Some(false));
         // Back up, with every model unloaded as a restarted server starts.
@@ -2004,8 +2053,10 @@ mod tests {
     }
 
     fn pointed_at(api: &OllamaLifetimeApi, base: &str) -> OllamaLifetimeApi {
+        let db = vct_launcher_core::db::Db::open_in_memory().unwrap();
+        seed_own_row(&db, base);
         OllamaLifetimeApi {
-            db: api.db.clone(),
+            db: LauncherDbHandle(Arc::new(db)),
             life: api.life.clone(),
             ollama_url: Some(base.into()),
         }

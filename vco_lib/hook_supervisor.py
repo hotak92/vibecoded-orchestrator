@@ -156,13 +156,15 @@ def stop_process_group(
     if os.name == "nt":
         pid = int(getattr(proc, "pid", 0) or 0)
         if isinstance(proc, subprocess.Popen) and proc.poll() is None and pid > 1:
-            from vco_lib.windowless_spawn import no_window_popen_kwargs  # noqa: PLC0415
+            from vco_lib.windowless_spawn import (  # noqa: PLC0415
+                no_window_popen_kwargs, windows_system32_executable,
+            )
 
             try:
                 (run or subprocess.run)(  # noqa: S603 — fixed argv, our own child's pid
-                    ["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, text=True,
+                    [windows_system32_executable("taskkill"), "/T", "/F", "/PID", str(pid)], capture_output=True, text=True,
                     timeout=max(grace_s, 5.0), **no_window_popen_kwargs())
-            except (subprocess.TimeoutExpired, OSError):
+            except (subprocess.TimeoutExpired, OSError, RuntimeError):
                 pass  # the child-alone stop below still runs
         return _reap(proc, grace_s)
     pgid = _owned_group(proc)

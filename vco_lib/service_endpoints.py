@@ -860,6 +860,7 @@ class ApplyChangeReport:
     steps: dict[str, str] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)
     lines: list[str] = field(default_factory=list)
+    deferrals: list[Any] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -1087,9 +1088,48 @@ def commit_rows(
     the rows and runs NO chain (the session phase, whose caller is killed
     after 8 s): the digest then stays behind and the next caller that may
     propagate converges."""
-    result = write_rows(rows, db_path=db_path, now_ms=now_ms, clear_mount=clear_mount)
+    row_list = list(rows)
+    result = write_rows(row_list, db_path=db_path, now_ms=now_ms, clear_mount=clear_mount)
+    native_row = next((r for r in row_list if r.service == "local_models"
+                       and r.mode == "vco_managed" and r.backend == "native"), None)
+    descriptor_error = ""
+    descriptor_deferral: Optional[Any] = None
+    if native_row is not None and native_row.service in result.propagating:
+        # [2c] provisions before [5b] chooses the final port. This is the one
+        # post-commit writer that aligns the hub's launch.json with that row.
+        from vco_lib.local_model_server.native import write_launch_descriptor_for_row  # noqa: PLC0415
+
+        try:
+            write_launch_descriptor_for_row(Path(orchestrator_root), native_row)
+        except (RuntimeError, OSError) as exc:
+            descriptor_error = f"native launch.json write failed after the row commit: {exc}"
+            from vco_lib.deferral_report import DeferralEntry  # noqa: PLC0415
+
+            descriptor_deferral = DeferralEntry(
+                condition_id="local_models_migration_incomplete",
+                title="The native local model server launch descriptor is stale",
+                detected=(f"The local_models row moved to port {native_row.port}, but launch.json "
+                          f"could not be refreshed ({type(exc).__name__}: {exc})."),
+                why_deferred=("The endpoint row is committed and its clients have been reprojected; "
+                              "the hub cannot start the native server until its descriptor names "
+                              "the same port."),
+                command_to_apply="python install.py --update",
+                severity="warning",
+            )
+            try:
+                from vco_lib.deferral_emit import emit  # noqa: PLC0415
+
+                emit(Path(orchestrator_root), descriptor_deferral)
+            except OSError as emit_exc:
+                descriptor_error += f"; deferral write also failed: {emit_exc}"
+            out(f"WARNING: {descriptor_error}")
     if not propagate:
-        return result, ApplyChangeReport()
+        report = ApplyChangeReport()
+        if descriptor_error:
+            report.errors["native_launch_descriptor"] = descriptor_error
+        if descriptor_deferral is not None:
+            report.deferrals.append(descriptor_deferral)
+        return result, report
     changed = list(result.propagating)
     if not changed:
         current = load_rows(db_path)
@@ -1100,6 +1140,10 @@ def commit_rows(
         write_infra_env=write_infra_env, reproject=reproject,
         register_mcps=register_mcps, out=out, rerender_root=rerender_root,
     )
+    if descriptor_error:
+        report.errors["native_launch_descriptor"] = descriptor_error
+    if descriptor_deferral is not None:
+        report.deferrals.append(descriptor_deferral)
     return result, report
 
 
