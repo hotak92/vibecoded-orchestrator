@@ -44,6 +44,13 @@ for _p in (str(_REPO_ROOT), str(_REPO_ROOT / "claude_mcp_servers")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+
+@pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    from vco_lib.local_model_server import api_key, llamacpp
+
+    monkeypatch.setattr(llamacpp, "auth_headers_for", lambda _url: api_key.auth_headers())
+
 from vco_lib.embedding_providers import local_models as ollama_mod  # noqa: E402
 
 #: The embedding models every caller must agree on (one row per shipped

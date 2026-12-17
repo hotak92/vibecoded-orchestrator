@@ -32,6 +32,15 @@ from vco_lib.embedding_providers import _http as _http_mod  # noqa: E402
 from vco_lib.embedding_providers import local_models as adapter_mod  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    """Wire tests use arbitrary fake URLs; NETX owns the origin-policy tests."""
+    from vco_lib.local_model_server import api_key, llamacpp
+
+    monkeypatch.setattr(api_key, "auth_headers_for", lambda _url: api_key.auth_headers())
+    monkeypatch.setattr(llamacpp, "auth_headers_for", lambda _url: api_key.auth_headers())
+
+
 def _v1(vectors):
     """A local model server ``/v1/embeddings`` 200 body (v0.2.111: the
     adapter speaks llama-server; the zero / non-finite gate is unchanged)."""

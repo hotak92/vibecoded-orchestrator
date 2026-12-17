@@ -37,6 +37,14 @@ JINA = "unclemusclez/jina-embeddings-v2-base-code:latest"
 ARCTIC = "snowflake-arctic-embed2:latest"
 
 
+@pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    """Wire tests use arbitrary fake URLs; NETX owns the origin-policy tests."""
+    from vco_lib.local_model_server import llamacpp
+
+    monkeypatch.setattr(llamacpp, "auth_headers_for", lambda _url: api_key.auth_headers())
+
+
 def _spec(model_id: str) -> registry.ModelSpec:
     spec = registry.lookup(model_id)
     assert spec is not None, model_id

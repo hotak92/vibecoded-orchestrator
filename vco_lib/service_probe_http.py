@@ -45,7 +45,7 @@ import urllib.request
 from typing import Any, Optional
 
 __all__ = [
-    "is_loopback_host", "is_loopback_url", "open_no_redirect", "open_probe",
+    "is_loopback_host", "is_loopback_url", "key_origin_required", "open_no_redirect", "open_probe",
     "probe_headers", "probe_key_required", "probe_reachable",
 ]
 
@@ -109,17 +109,12 @@ def _managed_local_models_row() -> Optional[Any]:
     return load_rows().get("local_models")
 
 
-def probe_key_required(url: str, row: Optional[Any]) -> bool:
-    """Whether a probe of *url* may carry VCO's local-models key.
+def key_origin_required(url: str, row: Optional[Any]) -> bool:
+    """Whether *url* is exactly the own managed loopback local-models origin.
 
-    This is the Python SSOT for the origin decision; the Rust launcher mirrors
-    it because probing cannot spawn Python per request. Both execute
-    ``tests/fixtures/local_models_probe_key_parity.json``. Loopback aliases
-    are deliberately different origins: the URL must name the row's exact
-    scheme, host and port, not merely another way to reach the same machine.
+    Python SSOT for every keyed client as well as probes. The Rust mirror and
+    both path-sensitive/path-independent decisions execute the shared fixture.
     """
-    from vco_lib.local_model_server.llamacpp import KEY_GATED_PROBE_PATHS  # noqa: PLC0415
-
     if row is None or row.service != "local_models" or row.mode != "vco_managed":
         return False
     try:
@@ -130,7 +125,7 @@ def probe_key_required(url: str, row: Optional[Any]) -> bool:
         host = parsed.hostname
     except ValueError:
         return False
-    if not host or port is None or parsed.path.rstrip("/") not in KEY_GATED_PROBE_PATHS:
+    if not host or port is None:
         return False
     row_host = str(row.host).strip().lstrip("[").rstrip("]")
     url_host = host.strip().lstrip("[").rstrip("]")
@@ -143,13 +138,24 @@ def probe_key_required(url: str, row: Optional[Any]) -> bool:
     )
 
 
+def probe_key_required(url: str, row: Optional[Any]) -> bool:
+    """The own origin rule plus a local-models listing path."""
+    from vco_lib.local_model_server.llamacpp import KEY_GATED_PROBE_PATHS  # noqa: PLC0415
+
+    try:
+        path = urllib.parse.urlsplit(url).path
+    except ValueError:
+        return False
+    return path.rstrip("/") in KEY_GATED_PROBE_PATHS and key_origin_required(url, row)
+
+
 def probe_headers(url: str) -> dict[str, str]:
     """The key only for the own managed local-models listing origin."""
     if not probe_key_required(url, _managed_local_models_row()):
         return {}
-    from vco_lib.local_model_server.api_key import auth_headers  # noqa: PLC0415
+    from vco_lib.local_model_server.api_key import auth_headers_for  # noqa: PLC0415
 
-    return auth_headers()
+    return auth_headers_for(url)
 
 
 def open_no_redirect(request: urllib.request.Request, timeout: float) -> Any:

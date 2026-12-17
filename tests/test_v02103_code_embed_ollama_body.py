@@ -114,6 +114,7 @@ def _run_child(tmp_path: Path, job: dict, key_file: "Path | None" = None) -> dic
         "REPO_ROOT": str(REPO),
         "IMAGE_DIR": str(_image_dir(tmp_path)),
         "CODE_EMBED_BACKEND": "ollama",
+        "CODE_EMBED_LOCAL_MODELS_KEY_ALLOWED": "1",
         "WEAVIATE_URL": "http://127.0.0.1:9",
     })
     if key_file is not None:  # v0.2.111 NETX: the key file compose mounts

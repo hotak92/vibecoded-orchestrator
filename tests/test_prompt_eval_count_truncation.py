@@ -56,6 +56,15 @@ from vco_lib.embedding_providers.ollama_truncation import (  # noqa: E402
     TruncationAwareOllamaAdapter,
 )
 
+
+@pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    """Wire tests use arbitrary fake URLs; NETX owns the origin-policy tests."""
+    from vco_lib.local_model_server import api_key, llamacpp
+
+    monkeypatch.setattr(llamacpp, "auth_headers_for", lambda _url: api_key.auth_headers())
+
+
 ARCTIC_NUM_CTX = 4096
 QWEN3_NUM_CTX = 10240
 # PRIMARY-role budget (the default): num_ctx 4096 × median chars/token 4.166

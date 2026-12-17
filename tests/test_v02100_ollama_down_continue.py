@@ -45,6 +45,13 @@ from vco_lib.embedding_pull_plan import PullPlan  # noqa: E402
 OWN = "infrastructure"
 
 
+@pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    from vco_lib.local_model_server import api_key
+
+    monkeypatch.setattr(api_key, "auth_headers_for", lambda _url: api_key.auth_headers())
+
+
 class Runtime:
     """A fake container runtime: records every argv, never touches podman."""
 

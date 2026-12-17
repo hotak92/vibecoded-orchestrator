@@ -16,7 +16,7 @@ The ONE home for the llama-server wire shape on the embedding path:
 * ``GET /models`` — ``{"data": [{"id": <served name>, "status": {"value": ...}}]}``.
 
 Every request carries the machine's API key (v0.2.111 NETX,
-:func:`vco_lib.local_model_server.api_key.auth_headers`): the server answers
+:func:`vco_lib.local_model_server.api_key.auth_headers_for`): the server answers
 401 to everything but ``/health`` without it. A missing key raises
 :class:`~vco_lib.local_model_server.api_key.LocalModelsKeyError` — never an
 unauthenticated retry.
@@ -40,7 +40,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
-from vco_lib.local_model_server.api_key import auth_headers
+from vco_lib.local_model_server.api_key import auth_headers_for
 from vco_lib.local_model_server.provider import (
     EmbedResult,
     LocalModelHTTPError,
@@ -198,14 +198,15 @@ class LlamaServerBackend:
         from vco_lib.embedding_providers._http import bounded_post
 
         try:
-            # URL and body inline: the request-site ratchet
-            # (tests/test_v0292_num_ctx_always_set.py) reads them off this call.
+            # Keep the endpoint expression visible to the request-site ratchet
+            # (tests/test_v0292_num_ctx_always_set.py) while computing it once.
+            embeddings_url_value = embeddings_url(self.base_url)
             response = bounded_post(
                 self.session,
-                embeddings_url(self.base_url),
+                embeddings_url_value,
                 json=embeddings_request_body(model, texts[0] if len(texts) == 1 else texts),
                 timeout=self.timeout,
-                headers=auth_headers(),
+                headers=auth_headers_for(embeddings_url_value),
                 allow_redirects=False,
                 proxies=_NO_PROXIES,
             )
@@ -228,8 +229,9 @@ class LlamaServerBackend:
         import requests
 
         try:
-            response = self.session.get(f"{self.base_url}{path}", timeout=min(self.timeout, 5.0),
-                                        headers=auth_headers(), allow_redirects=False,
+            url = f"{self.base_url}{path}"
+            response = self.session.get(url, timeout=min(self.timeout, 5.0),
+                                        headers=auth_headers_for(url), allow_redirects=False,
                                         proxies=_NO_PROXIES)
         except requests.RequestException:
             return None

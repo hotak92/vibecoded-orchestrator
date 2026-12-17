@@ -279,6 +279,23 @@ def test_safe_extract_extracts_clean_archives(tmp_path):
     assert stat.S_IMODE((staging2 / "bin" / "llama-server").stat().st_mode) == 0o755  # no setuid, no o+w
 
 
+def test_safe_extract_accepts_the_pinned_macos_dylib_symlink_chain(tmp_path):
+    """The real arm64 asset's two- and three-level names: a SONAME link and
+    the linker-name link above it. The last hop is checked as its own member."""
+    _, staging = _box(tmp_path)
+    archive = tmp_path / "macos.tar.gz"
+    archive.write_bytes(_raw_tar([
+        (_tinfo("llama-b13043/libggml.1.2.0.dylib"), b"library"),
+        (_tinfo("llama-b13043/libggml.1.dylib", tarfile.SYMTYPE, "libggml.1.2.0.dylib"), b""),
+        (_tinfo("llama-b13043/libggml.dylib", tarfile.SYMTYPE, "libggml.1.dylib"), b""),
+    ]))
+    safe_extract(archive, staging)
+    root = staging / "llama-b13043"
+    assert (root / "libggml.1.dylib").is_symlink()
+    assert (root / "libggml.dylib").is_symlink()
+    assert (root / "libggml.dylib").read_bytes() == b"library"
+
+
 def test_safe_extract_second_archive_lands_beside_but_never_replaces(tmp_path):
     _, staging = _box(tmp_path)
     first, second, clash = tmp_path / "1.zip", tmp_path / "2.zip", tmp_path / "3.zip"

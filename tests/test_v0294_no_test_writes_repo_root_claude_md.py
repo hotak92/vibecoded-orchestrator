@@ -346,10 +346,21 @@ def test_real_post_edit_hook_reconciles_its_own_project_not_the_checkout(tmp_pat
     }
 
     # v0.2.111 NETX: the fixture state dir is a healthy install's — it holds
-    # the local model server's API key (install creates it).
+    # the local model server's API key (install creates it), and its dead
+    # loopback endpoint is the recorded own origin. Shell OLLAMA_URL alone
+    # must not authorize a key; the managed row preserves this test's
+    # original connection-refused path rather than testing authorization.
+    from tests.common.launcher_db_fixture import create_empty_launcher_db
     from vco_lib.local_model_server.api_key import ensure_key
+    from vco_lib.service_endpoints import EndpointRow, write_rows
 
     ensure_key(tmp_path / "state")
+    db_path = create_empty_launcher_db(tmp_path / "state" / "launcher.db")
+    write_rows([EndpointRow(
+        service="local_models", mode="vco_managed", host="127.0.0.1", port=9,
+        scheme="http", source="install_probe",
+    )], db_path=db_path)
+    env["VCT_LAUNCHER_DB_PATH"] = str(db_path)
 
     before_claude_md = _repo_claude_md_sha()
     before_ledger = _ledger_state(REPO_ROOT)

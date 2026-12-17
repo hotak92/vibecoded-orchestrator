@@ -49,6 +49,13 @@ JINA = "unclemusclez/jina-embeddings-v2-base-code:latest"
 DIGEST = re.compile(r"^ghcr\.io/ggml-org/llama\.cpp:(server(?:-[a-z]+)?)@sha256:[0-9a-f]{64}$")
 
 
+@pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    from vco_lib.local_model_server import api_key
+
+    monkeypatch.setattr(api_key, "auth_headers_for", lambda _url: api_key.auth_headers())
+
+
 def _compose(name: str) -> dict:
     return yaml.safe_load((INFRA / name).read_text(encoding="utf-8"))
 

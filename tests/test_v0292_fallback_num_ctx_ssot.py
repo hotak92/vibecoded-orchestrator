@@ -56,6 +56,14 @@ class MigrateScriptFallbackLegTests(unittest.TestCase):
             REPO_ROOT / "claude_mcp_servers" / "scripts"
             / "migrate_to_new_embeddings.py",
         )
+        # Arbitrary fake URLs exercise the wire, not NETX's origin policy.
+        from vco_lib.local_model_server import api_key, llamacpp
+
+        patcher = mock.patch.object(
+            llamacpp, "auth_headers_for", lambda _url: api_key.auth_headers(),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _embed_through_fallback(self, model: str, text: str, fake) -> "list[float] | None":
         env = {"EMBEDDING_MODEL": model}

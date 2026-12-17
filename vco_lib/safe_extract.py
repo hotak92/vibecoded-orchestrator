@@ -115,7 +115,11 @@ def _link_traversal_hits_symlink(member: str, target: str, links: set[str]) -> b
     Walk the UNnormalised components and refuse before such a link is written.
     """
     current = posixpath.dirname(member)
-    for part in target.split("/"):
+    # Only INTERMEDIATE hops are dangerous here. A final hop that is itself a
+    # symlink is the normal VERSION/SOVERSION chain and is validated as its own
+    # member. Keeping the final '..' out of the walk still catches 'l/..'
+    # because 'l' is an intermediate component.
+    for part in target.split("/")[:-1]:
         if part in ("", "."):
             continue
         if part == "..":

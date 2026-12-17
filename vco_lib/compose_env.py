@@ -529,6 +529,8 @@ DATA_KNOBS: dict[str, tuple[str, str]] = {
 #: exist when that endpoint is not VCO's compose service. Then this key carries
 #: a URL that does resolve.
 CODE_EMBED_LOCAL_MODELS_URL_KEY = "CODE_EMBED_LOCAL_MODELS_URL"
+#: The container-side projection of the own-managed-loopback key origin rule.
+CODE_EMBED_LOCAL_MODELS_KEY_ALLOWED_KEY = "CODE_EMBED_LOCAL_MODELS_KEY_ALLOWED"
 #: The port the local model server listens on INSIDE its container — the
 #: compose default's ``http://vco_local_models:11434``; the Ollama-era
 #: ``vco_ollama`` listened on the same one.
@@ -555,7 +557,8 @@ CODE_EMBED_HOST_GATEWAY_NAME = "vco-host-gateway"
 #: Every key :func:`write_service_keys` may own.
 SERVICE_KEYS: frozenset[str] = frozenset(
     list(SERVICE_PORT_KEYS.values())
-    + [WEAVIATE_GRPC_PORT_KEY, CODE_EMBED_LOCAL_MODELS_URL_KEY, CODE_EMBED_HOST_GATEWAY_KEY]
+    + [WEAVIATE_GRPC_PORT_KEY, CODE_EMBED_LOCAL_MODELS_URL_KEY, CODE_EMBED_HOST_GATEWAY_KEY,
+       CODE_EMBED_LOCAL_MODELS_KEY_ALLOWED_KEY]
     + [k for pair in DATA_KNOBS.values() for k in pair]
 )
 
@@ -684,8 +687,9 @@ def service_key_values(
     """Pure: the managed keys *rows* state (``""`` = stated ABSENT), plus
     notes for keys it could not decide.
 
-    A service with NO row states nothing, because the absence of a row is
-    not a statement. PORT keys come from container-backed ``vco_managed`` rows
+    A service with NO row states no endpoint/data values (compose's default
+    key permission is deny, and this writer never carries an earlier allow).
+    PORT keys come from container-backed ``vco_managed`` rows
     only. A DATA knob comes from ANY container-backed row that carries an
     observed mount, whatever its mode: the mount is a fact about the data location, not about who owns
     the container, and compose substitutes ``${VCT_*_DATA_SOURCE:-<empty
@@ -725,6 +729,9 @@ def service_key_values(
                 values[volume_key] = source
                 values[source_key] = ""
     ollama = rows.get("local_models")
+    if ollama is not None:
+        key_allowed = bool(ollama.mode == "vco_managed" and ollama.host in _LOCAL_HOSTS)
+        values[CODE_EMBED_LOCAL_MODELS_KEY_ALLOWED_KEY] = "1" if key_allowed else "0"
     if ollama is not None and (ollama.mode != "vco_managed"
                                or getattr(ollama, "backend", "container") == "native"):
         if ollama.host in _LOCAL_HOSTS:

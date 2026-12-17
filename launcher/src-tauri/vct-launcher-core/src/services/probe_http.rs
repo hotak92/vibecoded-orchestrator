@@ -37,11 +37,9 @@ pub fn answered(status: reqwest::StatusCode) -> bool {
 /// (pinned by tests/test_v02111_netx_exposure.py).
 pub const KEY_GATED_PROBE_PATHS: [&str; 2] = ["/v1/models", "/models"];
 
-/// Does a probe of `url` need the key for this exact managed row? Tier-C
-/// mirror of `vco_lib.service_probe_http.probe_key_required`: the hub probes
-/// synchronously and cannot spawn Python per request. Both sides execute
-/// `tests/fixtures/local_models_probe_key_parity.json`.
-pub fn needs_local_models_key_for_row(
+/// Is `url` exactly this row's own managed loopback origin? Shared by every
+/// keyed Rust client; the probe helper below adds only its listing-path rule.
+pub fn local_models_key_origin_for_row(
     url: &str,
     row: &crate::db::service_endpoints::ServiceEndpointRow,
 ) -> bool {
@@ -64,12 +62,25 @@ pub fn needs_local_models_key_for_row(
     let url_host = host.trim().trim_start_matches('[').trim_end_matches(']');
     row.service == "local_models"
         && row.mode == EndpointMode::VcoManaged
-        && KEY_GATED_PROBE_PATHS.contains(&u.path().trim_end_matches('/'))
         && u.scheme().eq_ignore_ascii_case(&row.scheme)
         && url_host.eq_ignore_ascii_case(row_host)
         && port == row.port
         && super::service_endpoints::is_loopback_host(row_host)
         && super::service_endpoints::is_loopback_host(url_host)
+}
+
+/// Does a probe of `url` need the key for this exact managed row? Tier-C
+/// mirror of `vco_lib.service_probe_http.probe_key_required`: the hub probes
+/// synchronously and cannot spawn Python per request. Both sides execute
+/// `tests/fixtures/local_models_probe_key_parity.json`.
+pub fn needs_local_models_key_for_row(
+    url: &str,
+    row: &crate::db::service_endpoints::ServiceEndpointRow,
+) -> bool {
+    reqwest::Url::parse(url)
+        .map(|u| KEY_GATED_PROBE_PATHS.contains(&u.path().trim_end_matches('/')))
+        .unwrap_or(false)
+        && local_models_key_origin_for_row(url, row)
 }
 
 /// Does a probe of `url` need the local model server's key? Only the exact
@@ -91,7 +102,7 @@ pub fn needs_local_models_key(url: &str) -> bool {
 pub fn get(client: &reqwest::Client, url: &str) -> Result<reqwest::RequestBuilder, String> {
     let rb = client.get(url);
     if needs_local_models_key(url) {
-        super::local_models_key::authorize(rb)
+        super::local_models_key::authorize_for(rb, url)
     } else {
         Ok(rb)
     }
@@ -157,6 +168,12 @@ mod tests {
                 needs_local_models_key_for_row(case["url"].as_str().unwrap(), &row),
                 case["expected"].as_bool().unwrap(),
                 "{}",
+                case["name"].as_str().unwrap()
+            );
+            assert_eq!(
+                local_models_key_origin_for_row(case["url"].as_str().unwrap(), &row),
+                case["auth_expected"].as_bool().unwrap(),
+                "origin: {}",
                 case["name"].as_str().unwrap()
             );
         }

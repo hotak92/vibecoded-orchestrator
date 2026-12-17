@@ -50,6 +50,13 @@ GEMMA = "gemma4:e4b"
 
 
 @pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    from vco_lib.local_model_server import api_key
+
+    monkeypatch.setattr(api_key, "auth_headers_for", lambda _url: api_key.auth_headers())
+
+
+@pytest.fixture(autouse=True)
 def _no_machine_db(monkeypatch, tmp_path):
     """Nothing reads the real launcher.db; no switch from the outer shell."""
     monkeypatch.setenv("VCT_LAUNCHER_DB_PATH", str(tmp_path / "no-such-launcher.db"))

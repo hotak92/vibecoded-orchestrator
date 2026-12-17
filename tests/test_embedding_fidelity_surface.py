@@ -47,6 +47,14 @@ from vco_lib import embedding_fidelity as fid  # noqa: E402
 HOOK_SH = REPO_ROOT / "templates" / "hooks" / "embedding-failures-surface.sh"
 
 
+@pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    """Wire tests use arbitrary fake URLs; NETX owns the origin-policy tests."""
+    from vco_lib.local_model_server import api_key, llamacpp
+
+    monkeypatch.setattr(llamacpp, "auth_headers_for", lambda _url: api_key.auth_headers())
+
+
 @pytest.fixture
 def metrics_home(tmp_path, monkeypatch):
     """A private metrics stream for ONE test.

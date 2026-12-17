@@ -757,6 +757,89 @@ def test_reconcile_preserves_a_native_row_without_container_reclassification(tmp
     assert all(a[1] in ("ps", "inspect") for a in machine.argv_log)
 
 
+class _RetireMachine(FakeMachine):
+    def __init__(self, *args, fail_rm=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fail_rm = fail_rm
+
+    def run(self, argv, **kwargs):
+        if argv[1] == "stop":
+            self.argv_log.append(list(argv))
+            self.containers[argv[2]]["state"] = "exited"
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        if argv[1] == "rm":
+            self.argv_log.append(list(argv))
+            if self.fail_rm:
+                return mock.Mock(returncode=1, stdout="", stderr="container is busy")
+            self.containers.pop(argv[2], None)
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        return super().run(argv, **kwargs)
+
+
+def _native_update_order(tmp_path, monkeypatch, *, fail_rm=False, project="infrastructure"):
+    from tests.test_v02111_native_runtime import (  # reuse the fake [2c] runtime world
+        _Report, World, _windows_archives, _windows_step,
+    )
+    from vco_lib.local_model_server import native, provision_wire
+
+    w = World(tmp_path / "native-runtime", _windows_archives())
+    placed = _windows_step(w, _Report(), monkeypatch)  # actual [2c] with a fake runtime
+    assert placed.exe is not None
+    monkeypatch.setattr(native, "sys", SimpleNamespace(platform="win32"), raising=False)
+    monkeypatch.setattr(provision_wire, "default_local_models_dir", lambda: w.models)
+    monkeypatch.setenv("VCT_STATE_DIR", str(w.vct))
+    old = se.EndpointRow("local_models", "vco_managed", 11435, "install_probe",
+                         container_name="vco_local_models")
+    db = _seed(tmp_path, [old])
+    machine = _RetireMachine([{
+        "name": "vco_local_models", "image": "vco/local-models:test", "state": "running",
+        "project": project, "ports": {"11434": 11435},
+    }], fail_rm=fail_rm)
+    original_commit = se.commit_rows
+
+    def commit_after_retirement(*args, **kwargs):
+        if not fail_rm and project == "infrastructure":
+            assert machine.containers == {}, "native row committed before the container was retired"
+        return original_commit(*args, **kwargs)
+
+    monkeypatch.setattr(se, "commit_rows", commit_after_retirement)
+    result = sr.reconcile(
+        phase="update", orchestrator_root=w.orc, runtime="podman", db_path=db, env={},
+        run=machine.run, fetch=machine.fetch, tcp_open=machine.tcp_open,
+        port_free=machine.port_free, services_toml_path=tmp_path / "absent-services.toml",
+        vct_config_dirs=(), protect_moves=False,
+        apply_kwargs={**Recorder().kwargs(), "rerender_root": lambda *_args: None},
+    )
+    return result, db, machine, w
+
+
+def test_update_retires_the_installer_container_before_committing_native(tmp_path, monkeypatch):
+    result, db, machine, w = _native_update_order(tmp_path, monkeypatch)
+    row = se.load_rows(db)["local_models"]
+    assert (row.backend, row.container_name) == ("native", None)
+    assert [a[1] for a in machine.argv_log if a[1] in ("stop", "rm")] == ["stop", "rm"]
+    assert machine.containers == {}
+    descriptor = json.loads((w.models / "launch.json").read_text(encoding="utf-8"))
+    assert descriptor["port"] == row.port
+
+
+def test_a_failed_container_retirement_keeps_the_container_row_and_defers(tmp_path, monkeypatch):
+    result, db, machine, _w = _native_update_order(tmp_path, monkeypatch, fail_rm=True)
+    row = se.load_rows(db)["local_models"]
+    assert row.backend == "container" and row.container_name == "vco_local_models"
+    assert "vco_local_models" in machine.containers
+    assert any(e.condition_id == "local_models_migration_incomplete" for e in result.entries)
+    assert result.outcomes["local_models"].how == "native_retirement_refused"
+
+
+def test_a_foreign_container_is_never_retired_for_native_activation(tmp_path, monkeypatch):
+    result, db, machine, _w = _native_update_order(tmp_path, monkeypatch, project="theirs")
+    row = se.load_rows(db)["local_models"]
+    assert row.backend == "container"
+    assert not any(a[1] in ("stop", "rm") for a in machine.argv_log)
+    assert any(e.condition_id == "local_models_migration_incomplete" for e in result.entries)
+
+
 def test_move_refuses_a_legacy_adopted_local_models_container_without_touching_it(tmp_path):
     db = _seed(tmp_path, [se.EndpointRow("local_models", "adopted_container", 11434, "user_cli",
                                          container_name="their_ollama")])
@@ -899,6 +982,14 @@ def test_native_move_cli_updates_row_descriptor_and_restarts_the_fake_hub(tmp_pa
         monkeypatch.setenv("VCT_HUB_TOKEN", "fake-hub-token")  # vco-secret-scan: test-placeholder
         monkeypatch.setenv("VCT_HUB_TOKEN_STRICT", "1")
         monkeypatch.delenv("VCT_DISABLE_HUB_RESOLVER", raising=False)
+        timeouts = []
+        original_post = project_config.hub_post_json
+
+        def checked_post(route, body, **kwargs):
+            timeouts.append(kwargs.get("read_timeout"))
+            return original_post(route, body, **kwargs)
+
+        monkeypatch.setattr(project_config, "hub_post_json", checked_post)
         project_config._invalidate_discovery_cache()
         monkeypatch.setattr(service_lifecycle, "migrate_managed_service",
                             lambda *_args, **_kwargs: pytest.fail("native move called the container recreator"))
@@ -906,6 +997,7 @@ def test_native_move_cli_updates_row_descriptor_and_restarts_the_fake_hub(tmp_pa
                        "--root", str(tmp_path), "--db-path", str(db)])
         assert rc == 0
         assert requests == [("/api/v1/services/local_models/restart", True)]
+        assert timeouts == [project_config.NATIVE_ACTION_CLIENT_TIMEOUT_S] == [40.5]
         assert se.load_rows(db)["local_models"].port == 11500
         descriptor = json.loads((models / "launch.json").read_text(encoding="utf-8"))
         assert descriptor["port"] == 11500
@@ -913,6 +1005,35 @@ def test_native_move_cli_updates_row_descriptor_and_restarts_the_fake_hub(tmp_pa
         hub.shutdown()
         hub.server_close()
         thread.join(timeout=5)
+
+
+def test_a_failed_native_descriptor_write_defers_and_still_propagates(tmp_path, monkeypatch):
+    import dataclasses
+
+    from vco_lib import deferral_emit
+    from vco_lib.local_model_server import native
+
+    old = se.EndpointRow("local_models", "vco_managed", 11435, "install_probe", backend="native")
+    db = _seed(tmp_path, [old])
+    new = dataclasses.replace(old, port=11500, source="user_cli")
+    monkeypatch.setattr(native, "write_launch_descriptor_for_row",
+                        lambda *_args: (_ for _ in ()).throw(OSError("disk full")))
+    emitted = []
+    monkeypatch.setattr(deferral_emit, "emit", lambda _root, entry: emitted.append(entry) or True)
+    calls = []
+    result, report = se.commit_rows(
+        [new], orchestrator_root=tmp_path, db_path=db,
+        write_infra_env=lambda *_args: calls.append("infra"),
+        reproject=lambda *_args: calls.append("reproject"),
+        register_mcps=lambda *_args: calls.append("register") or True,
+        rerender_root=lambda *_args: calls.append("rerender"), out=lambda _line: None,
+    )
+    assert result.written == ["local_models"]
+    assert se.load_rows(db)["local_models"].port == 11500
+    assert calls == ["infra", "reproject", "register", "rerender"]
+    assert "native_launch_descriptor" in report.errors
+    assert [e.condition_id for e in emitted] == ["local_models_migration_incomplete"]
+    assert report.deferrals == emitted
 
 
 def _code_embed_db(tmp_path):
@@ -1056,8 +1177,10 @@ def test_install_takes_no_port_from_env(monkeypatch):
         raise OSError("nothing there")
 
     from vco_lib import service_probe_http
+    from vco_lib.local_model_server import api_key
 
     with mock.patch.object(service_probe_http, "open_no_redirect", side_effect=fake_urlopen), \
+         mock.patch.object(api_key, "auth_headers_for", lambda _url: api_key.auth_headers()), \
          mock.patch.object(install.time, "sleep", side_effect=Stop()), pytest.raises(Stop):
         install._wait_for_ollama()
     assert urls == ["http://localhost:11435/v1/models"]

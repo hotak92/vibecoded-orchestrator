@@ -29,6 +29,13 @@ from vco_lib.embedding_providers import local_models as ollama_mod
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+@pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    from vco_lib.local_model_server import api_key, llamacpp
+
+    monkeypatch.setattr(llamacpp, "auth_headers_for", lambda _url: api_key.auth_headers())
+
+
 
 def test_the_legacy_keep_alive_helpers_are_gone_with_the_ollama_generate_body():
     """v0.2.111 (P4): the chat client moved to llama.cpp, whose every route

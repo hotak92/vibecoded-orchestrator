@@ -134,6 +134,10 @@ HUB_DISCOVERY_TTL_SECONDS: float = 5.0
 #: while still failing fast when the launcher isn't running.
 _CONNECT_TIMEOUT_SECONDS: float = 2.0
 _READ_TIMEOUT_SECONDS: float = 5.0
+#: Python mirror of Rust `native_lifecycle_timing::ACTION_CLIENT_TIMEOUT`
+#: (40_500 ms, locked by its own computed timing test). Used only for native
+#: service actions whose legitimate stop/restart sequence exceeds 5 s.
+NATIVE_ACTION_CLIENT_TIMEOUT_S: float = 40.5
 
 #: v0.2.102 (W6-AB): READ timeout for a SECRET read (``/env`` and the
 #: ``by-path`` lookup that precedes it). The hub answers a secret read from
@@ -1885,7 +1889,8 @@ def claude_session_dir_for(workspace_path: Path) -> Path:
 
 
 def hub_post_json(
-    route: str, body: dict[str, Any], *, project_id: str | None = None
+    route: str, body: dict[str, Any], *, project_id: str | None = None,
+    read_timeout: float | None = None,
 ) -> requests.Response:
     """POST ``body`` as JSON to ``/api/v1/<route>`` on the local hub.
 
@@ -1911,6 +1916,7 @@ def hub_post_json(
     ):
         raise HubUnreachable("VCT_DISABLE_HUB_RESOLVER set; hub POST short-circuited")
     route = route.lstrip("/")
+    read_timeout = _READ_TIMEOUT_SECONDS if read_timeout is None else read_timeout
     resp: requests.Response | None = None
     for attempt in range(2):
         port, token = _discover_hub()
@@ -1920,7 +1926,7 @@ def hub_post_json(
                 f"http://127.0.0.1:{port}/api/v1/{route}",
                 json=body,
                 headers={"Authorization": f"Bearer {bearer}"},
-                timeout=(_CONNECT_TIMEOUT_SECONDS, _READ_TIMEOUT_SECONDS),
+                timeout=(_CONNECT_TIMEOUT_SECONDS, read_timeout),
             )
         except requests.RequestException as exc:
             raise HubUnreachable(f"hub POST failed: {exc}") from exc
@@ -1932,7 +1938,7 @@ def hub_post_json(
                         f"http://127.0.0.1:{port}/api/v1/{route}",
                         json=body,
                         headers={"Authorization": f"Bearer {fallback}"},
-                        timeout=(_CONNECT_TIMEOUT_SECONDS, _READ_TIMEOUT_SECONDS),
+                        timeout=(_CONNECT_TIMEOUT_SECONDS, read_timeout),
                     )
                 except requests.RequestException:
                     return resp  # keep the original refusal
