@@ -588,7 +588,7 @@ pub fn stop_adopted_tree(pid: u32, start_token: &str, grace: Duration) -> bool {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        return !adopted_group_alive(pid, &members);
+        !adopted_group_alive(pid, &members)
     }
     #[cfg(windows)]
     {
@@ -962,10 +962,13 @@ mod tests {
         let late_marker = dir.path().join("late.pid");
         let ready_marker = dir.path().join("ready");
         let script = dir.path().join("fork-on-term.sh");
+        // Keep the token-matching leader alive in `wait`: this test proves
+        // escalation of a LATE child, not the deliberately-refused case of an
+        // ancestorless same-image process. The exited-leader case is separate.
         std::fs::write(
             &script,
             r#"late_marker="$1"
-trap "sh -c 'trap \"\" TERM; echo \$\$ > \"\$1\"; while :; do sleep 1; done' sh \"$late_marker\" & exit 0" TERM
+trap "sh -c 'trap \"\" TERM; echo \$\$ > \"\$1\"; while :; do sleep 1; done' sh \"$late_marker\" & wait" TERM
 echo ready > "$2"
 while :; do sleep 1; done
 "#,

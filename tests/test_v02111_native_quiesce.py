@@ -155,22 +155,23 @@ def test_still_running_and_the_plan_name_a_native_server(tmp_path):
     assert any("native local model server running: pid 7" in line for line in plan)
 
 
-@pytest.mark.skipif(not Path("/proc").is_dir() or shutil.which("sleep") is None,
-                    reason="needs /proc and a sleep binary")
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="needs /proc")
 def test_a_real_native_server_process_is_stopped_and_a_bystander_is_not(tmp_path):
-    """Real processes, all children of THIS test: a copy of ``sleep`` inside a
-    scratch runtime root plays the server; the same binary outside it is the
-    bystander a name match would wrongly hit."""
-    sleep = Path(shutil.which("sleep") or "")
+    """Real processes, all children of THIS test: a copy of the interpreter
+    inside a scratch runtime root plays the server; the same binary outside it
+    is the bystander a name match would wrongly hit. A copied ``sleep`` is not
+    portable: Ubuntu's coreutils multicall build dispatches on argv[0] and exits
+    when that copy is named llama-server."""
+    interpreter = Path(sys.executable).resolve()
     root = tmp_path / "local-models-runtime"
     (root / "cpu").mkdir(parents=True)
     inside = root / "cpu" / "llama-server"
-    shutil.copy2(sleep, inside)
+    shutil.copy2(interpreter, inside)
     outside = tmp_path / "elsewhere" / "llama-server"
     outside.parent.mkdir()
-    shutil.copy2(sleep, outside)
-    server = subprocess.Popen([str(inside), "60"])
-    bystander = subprocess.Popen([str(outside), "60"])
+    shutil.copy2(interpreter, outside)
+    server = subprocess.Popen([str(inside), "-c", "import time; time.sleep(60)"])
+    bystander = subprocess.Popen([str(outside), "-c", "import time; time.sleep(60)"])
     try:
         deadline = time.monotonic() + 10
         while not uq.find_native_servers(root) and time.monotonic() < deadline:

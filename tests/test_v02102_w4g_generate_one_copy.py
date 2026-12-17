@@ -46,6 +46,15 @@ def _env(monkeypatch):
     for k in (og.GENERATE_NUM_CTX_ENV, "KG_SUMMARY_OLLAMA_OPTIONS"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("VCO_EMBED_503_RETRY_DELAY", "0")
+    # These are request-body tests, not machine-key/origin tests. Keep them
+    # independent of the host's launcher.db and local-models key file.
+    from vco_lib.local_model_server import api_key, llamacpp
+
+    def auth_headers_for(_url, row=None, **_kw):
+        return {"Authorization": "Bearer test-placeholder"}
+
+    monkeypatch.setattr(api_key, "auth_headers_for", auth_headers_for)
+    monkeypatch.setattr(llamacpp, "auth_headers_for", auth_headers_for)
 
 
 # ─── the builder ─────────────────────────────────────────────────────────
@@ -192,6 +201,7 @@ def test_kg_summary_generator_delegates_every_llm_call_to_the_ladder(monkeypatch
 
     gen_path = REPO_ROOT / "templates" / "scripts" / "generate-kg-summary.py"
     spec = importlib.util.spec_from_file_location("_gks_onecopy", gen_path)
+    assert spec is not None and spec.loader is not None
     gks = importlib.util.module_from_spec(spec)
     sys.modules["_gks_onecopy"] = gks
     spec.loader.exec_module(gks)
