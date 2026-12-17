@@ -1536,31 +1536,56 @@ def registry_available(db_path: Optional[Path] = None) -> bool:
     return True
 
 
-def _bridge_055_for_stale_dist_hub(db_path: Optional[Path]) -> None:
-    """Apply the SHIPPED 055 SQL when a v0.2.110 dist hub stopped at 054.
+def _bridge_stale_dist_hub_migrations(db_path: Optional[Path]) -> None:
+    """Apply shipped migrations after a v0.2.110 dist hub stopped at 053.
 
-    Fresh archives and updates run step 5b before the new hub binary exists.
-    This is the one exception to the hub-only migration path, and it executes
-    the migration file itself rather than maintaining a Python DDL mirror.
+    Step 5b runs before the new hub binary exists. Accept only the previous
+    tag's 053 state and the 054 crash-resume state; older schemas defer rather
+    than taking an unreviewed multi-release migration path. SQL comes only
+    from the shipped migration files, never a Python DDL mirror.
     """
     conn = sqlite3.connect(str(_se._resolve_db_path(db_path)), isolation_level=None)
     try:
         versions = {
             int(row[0]) for row in conn.execute("SELECT version FROM _schema_migrations")
         }
-        if 55 in versions or not versions or max(versions) != 54:
+        current = max(versions, default=0)
+        if current >= 55:
             return
-        migration = (
+        if current not in (53, 54):
+            raise sqlite3.OperationalError(
+                f"launcher.db schema {current} is outside the stale-hub bridge; "
+                "supported inputs are 053 and 054"
+            )
+        migrations_dir = (
             Path(__file__).resolve().parent.parent
             / "launcher/src-tauri/vct-launcher-core/src/db/migrations"
-            / "055_local_models_service_rename.sql"
         )
-        conn.executescript(migration.read_text(encoding="utf-8"))
-        conn.execute(
-            "INSERT INTO _schema_migrations (version, description, applied_at) "
-            "VALUES (55, '055_local_models_service_rename', ?)",
-            (_now_ms(),),
-        )
+        for migration in sorted(migrations_dir.glob("[0-9][0-9][0-9]_*.sql")):
+            version = int(migration.name.split("_", 1)[0])
+            if version <= current:
+                continue
+            sql = migration.read_text(encoding="utf-8")
+            self_transactional = (
+                re.search(r"(?m)^BEGIN;$", sql) is not None
+                and re.search(r"(?m)^COMMIT;$", sql) is not None
+            )
+            if not self_transactional:
+                # Match migrations.rs::apply_one: SQL + version row commit or
+                # roll back together. executescript starts this transaction;
+                # the shipped plain SQL leaves it open for the record below.
+                conn.executescript("BEGIN IMMEDIATE;\n" + sql)
+            else:
+                # The SQL owns BEGIN/COMMIT and its foreign-key pragmas. Its
+                # version row is separately convergent, as in the Rust runner.
+                conn.executescript(sql)
+            conn.execute(
+                "INSERT INTO _schema_migrations (version, description, applied_at) "
+                "VALUES (?, ?, ?)",
+                (version, migration.stem, _now_ms()),
+            )
+            if not self_transactional:
+                conn.execute("COMMIT")
     finally:
         conn.close()
 
@@ -1583,9 +1608,9 @@ def ensure_registry(orchestrator_root: Path, *, run: Optional[RunFn] = None,
         tail = ((proc.stderr or "") + (proc.stdout or "")).strip()[-300:]
         return False, f"`{binary} --ensure-db` exited {proc.returncode} (a hub binary older than v0.2.97?): {tail}"
     try:
-        _bridge_055_for_stale_dist_hub(db_path)
+        _bridge_stale_dist_hub_migrations(db_path)
     except (OSError, sqlite3.Error) as exc:
-        return False, f"launcher.db migration 055 bridge failed: {exc}"
+        return False, f"launcher.db stale-hub migration bridge failed: {exc}"
     if not registry_available(db_path):
         return False, (f"`{binary} --ensure-db` succeeded but {_se._resolve_db_path(db_path)} has no "
                        "current service_endpoints schema (migration 055 is required)")

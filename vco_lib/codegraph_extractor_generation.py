@@ -227,8 +227,10 @@ EXTRACTOR_GENERATION_BUMPS: tuple[str, ...] = (
 EXTRACTOR_GENERATION_NON_BUMPS: dict[str, str] = {
     "0.2.111": (
         "No extraction-semantics change. `git diff v0.2.110..HEAD` leaves "
-        "codegraph_defs/entities/lang/naming/content_hash, code_truncation and "
-        "the code-graph golden snapshots unchanged. chunking.py's 11/10-line "
+        "codegraph_defs/entities/lang/naming/content_hash and code_truncation "
+        "unchanged. Five codegraph_truth files were re-baselined only for their "
+        "refreshed verify-container-ports source copies; the extractors did not "
+        "change. chunking.py's 11/10-line "
         "delta is comments only. analyze_code_graph.py adds the walked-path "
         "orphan reconcile and --list-files bookkeeping; codegraph_path_reconcile "
         "and codegraph_source_purge remove stale rows, while extras_refresh, "

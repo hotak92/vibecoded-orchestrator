@@ -48,11 +48,13 @@ def _env(monkeypatch):
     monkeypatch.setenv("VCO_EMBED_503_RETRY_DELAY", "0")
     # These are request-body tests, not machine-key/origin tests. Keep them
     # independent of the host's launcher.db and local-models key file.
-    from vco_lib.local_model_server import api_key
+    from vco_lib.local_model_server import api_key, llamacpp
 
-    monkeypatch.setattr(
-        api_key, "auth_headers_for", lambda _url: {"Authorization": "Bearer test-placeholder"},
-    )
+    def auth_headers_for(_url, row=None, **_kw):
+        return {"Authorization": "Bearer test-placeholder"}
+
+    monkeypatch.setattr(api_key, "auth_headers_for", auth_headers_for)
+    monkeypatch.setattr(llamacpp, "auth_headers_for", auth_headers_for)
 
 
 # ─── the builder ─────────────────────────────────────────────────────────

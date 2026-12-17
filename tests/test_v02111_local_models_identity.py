@@ -49,8 +49,8 @@ NEW_APP_STATE = {
 }
 
 
-def _db_at_54_with_ollama_state(root: Path) -> Path:
-    db = create_empty_launcher_db(root / "launcher.db", up_to=54)
+def _db_before_055_with_ollama_state(root: Path, *, up_to: int = 54) -> Path:
+    db = create_empty_launcher_db(root / "launcher.db", up_to=up_to)
     conn = sqlite3.connect(db)
     try:
         rows = [
@@ -104,31 +104,43 @@ def _assert_migrated(test: unittest.TestCase, db: Path) -> None:
 
 class LocalModelsMigrationTests(unittest.TestCase):
     def test_stale_dist_hub_is_bridged_before_the_python_writer(self) -> None:
-        """CI order: the v0.2.110 dist hub leaves schema 054, then step 5b's
-        new Python reconcile writes endpoint rows before the new hub exists."""
+        """CI order: the v0.2.110 dist hub leaves schema 053. Schema 054 is
+        the crash-resume case; both must reach 055 before Python writes."""
         from vco_lib import service_endpoints as se
         from vco_lib import service_reconcile as sr
 
-        with tempfile.TemporaryDirectory() as tmp:
-            db = _db_at_54_with_ollama_state(Path(tmp))
-            with mock.patch("vco_lib.hub_ensure.find_hub_binary",
-                            return_value=Path("/old-dist/vct-hub")):
-                ensured = sr.ensure_registry(
-                    Path(tmp),
-                    run=lambda *a, **k: subprocess.CompletedProcess(a[0], 0),
+        for up_to in (53, 54):
+            with self.subTest(up_to=up_to), tempfile.TemporaryDirectory() as tmp:
+                db = _db_before_055_with_ollama_state(Path(tmp), up_to=up_to)
+                with mock.patch("vco_lib.hub_ensure.find_hub_binary",
+                                return_value=Path("/old-dist/vct-hub")):
+                    ensured = sr.ensure_registry(
+                        Path(tmp),
+                        run=lambda *a, **k: subprocess.CompletedProcess(a[0], 0),
+                        db_path=db,
+                    )
+                self.assertEqual(ensured, (True, ""))
+                se.write_rows(
+                    [se.EndpointRow("code_embed", "vco_managed", 11440, "install_probe")],
                     db_path=db,
                 )
-            self.assertEqual(ensured, (True, ""))
-            se.write_rows(
-                [se.EndpointRow("code_embed", "vco_managed", 11440, "install_probe")],
-                db_path=db,
-            )
-            self.assertEqual(se.load_rows(db)["code_embed"].backend, "container")
-            _assert_migrated(self, db)
+                self.assertEqual(se.load_rows(db)["code_embed"].backend, "container")
+                _assert_migrated(self, db)
+                conn = sqlite3.connect(db)
+                try:
+                    self.assertEqual(
+                        conn.execute(
+                            "SELECT version FROM _schema_migrations WHERE version >= 54 ORDER BY version"
+                        ).fetchall(),
+                        [(54,), (55,)],
+                        "055 must never be recorded while 054 is orphaned",
+                    )
+                finally:
+                    conn.close()
 
     def test_055_renames_managed_row_and_three_app_state_keys(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            db = _db_at_54_with_ollama_state(Path(tmp))
+            db = _db_before_055_with_ollama_state(Path(tmp))
             self.assertEqual(apply_migrations(db), 1)
             _assert_migrated(self, db)
 
@@ -139,7 +151,7 @@ class LocalModelsMigrationTests(unittest.TestCase):
 
         self.assertIn(PORT_OVERRIDE_KEY, se.RETIRED_APP_STATE_KEYS.values())
         with tempfile.TemporaryDirectory() as tmp:
-            db = _db_at_54_with_ollama_state(Path(tmp))
+            db = _db_before_055_with_ollama_state(Path(tmp))
             apply_migrations(db)
             conn = sqlite3.connect(db)
             try:
@@ -186,7 +198,7 @@ class LocalModelsMigrationTests(unittest.TestCase):
         renamed key keeps the new value and loses the old row; the kept
         ``ollama.port_override`` and a same-named new key are both untouched."""
         with tempfile.TemporaryDirectory() as tmp:
-            db = _db_at_54_with_ollama_state(Path(tmp))
+            db = _db_before_055_with_ollama_state(Path(tmp))
             conn = sqlite3.connect(db)
             for new in (*RENAMED_KEYS.values(), "local_models.port_override"):
                 conn.execute(
@@ -211,7 +223,7 @@ class LocalModelsMigrationTests(unittest.TestCase):
 
     def test_055_backend_check_allows_only_managed_native_local_models(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            db = _db_at_54_with_ollama_state(Path(tmp))
+            db = _db_before_055_with_ollama_state(Path(tmp))
             apply_migrations(db)
             conn = sqlite3.connect(db)
             try:
@@ -249,7 +261,7 @@ class LocalModelsMigrationTests(unittest.TestCase):
 
     def test_crash_after_055_commit_before_version_record_converges(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            db = _db_at_54_with_ollama_state(Path(tmp))
+            db = _db_before_055_with_ollama_state(Path(tmp))
             conn = sqlite3.connect(db, isolation_level=None)
             try:
                 # Simulate the self-transactional SQL committing, then the
