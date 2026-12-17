@@ -10,8 +10,10 @@ Design:
       envelope attached at enqueue (collector.enqueue_event — machine hash,
       orchestrator / OS / Python versions, client timestamp), the event's
       own payload, and the queue's created_at. Nothing else is sent.
-    - Retries transient failures (connection errors, 5xx, 429 with
-      Retry-After) with exponential backoff (1s, 4s, 16s — 3 retries).
+    - Retries transient failures (connection errors, 5xx, 429 with a short
+      Retry-After) with exponential backoff (1s, 4s, 16s — 3 retries). A 429
+      whose Retry-After exceeds that bounded backoff ends the run instead of
+      retrying early; its events stay queued for a later Stop hook.
     - On 2xx, marks those ids as uploaded only when the reply is the
       function's JSON and ``accepted + rejected`` equals the batch size. Any
       other 2xx (a captive portal's HTML, a redirected POST) is a WARNING:
@@ -98,8 +100,8 @@ BATCH_SIZE = 100
 # tests/test_telemetry_upload_e2e.py, which reads the server constant.
 MAX_BATCH_BYTES = 4 * 1024 * 1024
 RETRY_DELAYS = (1.0, 4.0, 16.0)  # len = number of retries after the first try
-# A server Retry-After longer than this is clamped: the uploader runs
-# detached after a Stop and must end in bounded time (see MAX_RUN_SECONDS).
+# A server Retry-After longer than this is not clamped into an early retry:
+# the bounded one-shot run stops and leaves the batch queued for a later Stop.
 MAX_RETRY_AFTER = RETRY_DELAYS[-1]
 REQUEST_TIMEOUT = 10.0
 # One-shot run budget (main): no NEW batch starts after this many seconds.
@@ -537,6 +539,19 @@ def _send_batch(
         if status == 429:
             last_error = "rate_limited"
             retry_after = _parse_retry_after(headers)
+            if retry_after is not None and retry_after > MAX_RETRY_AFTER:
+                log.info(
+                    "telemetry: server asked for a %.0f-second cooldown; this "
+                    "bounded run stops and the batch stays queued",
+                    retry_after,
+                )
+                return UploadResult(
+                    uploaded_count=0,
+                    error=last_error,
+                    retryable=True,
+                    attempts=attempts,
+                    status_code=status,
+                )
             if i < total_attempts - 1:
                 delay = retry_after if retry_after is not None else RETRY_DELAYS[i]
                 time.sleep(min(max(0.0, delay), MAX_RETRY_AFTER))

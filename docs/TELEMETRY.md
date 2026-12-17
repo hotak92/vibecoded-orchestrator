@@ -60,6 +60,13 @@ failed request up to three times, starts no new batch after 60 seconds, and
 never runs twice at once. What did not go out stays queued for the next
 reply. Its log is `.claude/logs/telemetry_upload.log` in the project.
 
+The server atomically limits each `machine_hash` to **120 batches per fixed
+one-hour window** (up to 100 events per batch); old counter rows are pruned.
+Over the limit it answers **429** with `Retry-After` and stores nothing from
+that batch. The uploader waits for a Retry-After of at most 16 seconds before
+retrying; a longer cooldown ends the current bounded run instead of retrying
+early. Either way the batch stays queued, without being bisected or dropped.
+
 A batch counts as sent only when the server's reply confirms every event in
 it (`accepted + rejected` equals the batch size); any other 2xx — a captive
 portal's page, a redirect — is logged as a warning and the events stay

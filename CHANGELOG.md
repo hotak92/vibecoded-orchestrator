@@ -99,6 +99,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lack what the server requires). The chat never waits for the upload; if it fails, the data waits for the next reply,
   and an event the server refuses is removed (with a warning in the upload log) instead of holding
   up the rest. Details: `docs/TELEMETRY.md`.
+- **Telemetry uploads have a per-machine server-side rate limit.** The endpoint atomically allows 120 batches per `machine_hash` per fixed one-hour window; excess batches get 429 + `Retry-After`, and the client keeps them queued instead of retrying early or dropping them.
 - **The telemetry master switch is in the launcher.** Preferences → Privacy & telemetry (and Local
   data collection) now has a **Telemetry (master switch)** toggle beside the upload toggle; when the upload
   is allowed but telemetry is off, a notice says nothing is uploaded and its **Turn telemetry on**
