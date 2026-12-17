@@ -123,7 +123,11 @@ fn install_interpreter(source: &Path, destination: &Path) {
 /// A runtime root with the fake server as its `llama-server`, and a valid
 /// `launch.json` for it. `None` when no `python3` is on PATH.
 fn fixture() -> Option<Fixture> {
-    let python = python3()?;
+    // Hosted runners expose python3 as a relative symlink. Hard-linking that
+    // symlink would leave llama-server pointing at a sibling that does not
+    // exist in the scratch bin directory; canonicalize so the fixture always
+    // installs the real interpreter image whose identity the orphan test pins.
+    let python = python3()?.canonicalize().ok()?;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let runtime = root.join("local-models-runtime");

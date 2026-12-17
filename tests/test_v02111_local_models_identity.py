@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.common.launcher_db_fixture import apply_migrations, create_empty_launcher_db
 
@@ -101,6 +103,29 @@ def _assert_migrated(test: unittest.TestCase, db: Path) -> None:
 
 
 class LocalModelsMigrationTests(unittest.TestCase):
+    def test_stale_dist_hub_is_bridged_before_the_python_writer(self) -> None:
+        """CI order: the v0.2.110 dist hub leaves schema 054, then step 5b's
+        new Python reconcile writes endpoint rows before the new hub exists."""
+        from vco_lib import service_endpoints as se
+        from vco_lib import service_reconcile as sr
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = _db_at_54_with_ollama_state(Path(tmp))
+            with mock.patch("vco_lib.hub_ensure.find_hub_binary",
+                            return_value=Path("/old-dist/vct-hub")):
+                ensured = sr.ensure_registry(
+                    Path(tmp),
+                    run=lambda *a, **k: subprocess.CompletedProcess(a[0], 0),
+                    db_path=db,
+                )
+            self.assertEqual(ensured, (True, ""))
+            se.write_rows(
+                [se.EndpointRow("code_embed", "vco_managed", 11440, "install_probe")],
+                db_path=db,
+            )
+            self.assertEqual(se.load_rows(db)["code_embed"].backend, "container")
+            _assert_migrated(self, db)
+
     def test_055_renames_managed_row_and_three_app_state_keys(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db = _db_at_54_with_ollama_state(Path(tmp))

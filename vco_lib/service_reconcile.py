@@ -1526,8 +1526,43 @@ def registry_available(db_path: Optional[Path] = None) -> bool:
         conn = _se._open_rw(_se._resolve_db_path(db_path))
     except _se.ServiceRegistryUnavailable:
         return False
+    try:
+        # A pre-055 table exists but cannot serve the current reader/writer.
+        conn.execute("SELECT backend FROM service_endpoints LIMIT 0")
+    except sqlite3.Error:
+        conn.close()
+        return False
     conn.close()
     return True
+
+
+def _bridge_055_for_stale_dist_hub(db_path: Optional[Path]) -> None:
+    """Apply the SHIPPED 055 SQL when a v0.2.110 dist hub stopped at 054.
+
+    Fresh archives and updates run step 5b before the new hub binary exists.
+    This is the one exception to the hub-only migration path, and it executes
+    the migration file itself rather than maintaining a Python DDL mirror.
+    """
+    conn = sqlite3.connect(str(_se._resolve_db_path(db_path)), isolation_level=None)
+    try:
+        versions = {
+            int(row[0]) for row in conn.execute("SELECT version FROM _schema_migrations")
+        }
+        if 55 in versions or not versions or max(versions) != 54:
+            return
+        migration = (
+            Path(__file__).resolve().parent.parent
+            / "launcher/src-tauri/vct-launcher-core/src/db/migrations"
+            / "055_local_models_service_rename.sql"
+        )
+        conn.executescript(migration.read_text(encoding="utf-8"))
+        conn.execute(
+            "INSERT INTO _schema_migrations (version, description, applied_at) "
+            "VALUES (55, '055_local_models_service_rename', ?)",
+            (_now_ms(),),
+        )
+    finally:
+        conn.close()
 
 
 def ensure_registry(orchestrator_root: Path, *, run: Optional[RunFn] = None,
@@ -1547,9 +1582,13 @@ def ensure_registry(orchestrator_root: Path, *, run: Optional[RunFn] = None,
     if proc.returncode != 0:
         tail = ((proc.stderr or "") + (proc.stdout or "")).strip()[-300:]
         return False, f"`{binary} --ensure-db` exited {proc.returncode} (a hub binary older than v0.2.97?): {tail}"
+    try:
+        _bridge_055_for_stale_dist_hub(db_path)
+    except (OSError, sqlite3.Error) as exc:
+        return False, f"launcher.db migration 055 bridge failed: {exc}"
     if not registry_available(db_path):
         return False, (f"`{binary} --ensure-db` succeeded but {_se._resolve_db_path(db_path)} has no "
-                       "service_endpoints table (the binary predates migration 047)")
+                       "current service_endpoints schema (migration 055 is required)")
     return True, ""
 
 
