@@ -1015,3 +1015,16 @@ def test_shipped_guidance_covers_caps_light_heavy_and_above_ram() -> None:
         assert "one heavy slot" in section and "only one" in section
         assert "Job Object" in section
         assert len(section.splitlines()) <= 12
+
+
+def test_job_object_constants_match_the_windows_sdk() -> None:
+    """winnt.h values. 0x100 is JOB_OBJECT_LIMIT_PROCESS_MEMORY: passing it with only
+    JobMemoryLimit filled made SetInformationJobObject fail with ERROR_INVALID_PARAMETER
+    (87) on every real Windows host (v0.2.111 PR CI, windows-latest)."""
+    from vco_lib import heavy_run_win32  # noqa: PLC0415 - importable on every OS
+
+    assert heavy_run_win32.JOB_OBJECT_LIMIT_JOB_MEMORY == 0x00000200
+    assert heavy_run_win32.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE == 0x00002000
+    assert heavy_run_win32.JOB_OBJECT_EXTENDED_LIMIT_INFORMATION == 9
+    assert heavy_run_win32.CREATE_SUSPENDED == 0x00000004
+    assert heavy_run_win32.BELOW_NORMAL_PRIORITY_CLASS == 0x00004000
