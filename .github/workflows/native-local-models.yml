@@ -49,12 +49,16 @@ jobs:
             arch: arm64
             backend: metal
     env:
-      VCT_STATE_DIR: ${{ runner.temp }}/vco-native-local-models
       CI_HOST_OS: ${{ matrix.host_os }}
       CI_ARCH: ${{ matrix.arch }}
       CI_BACKEND: ${{ matrix.backend }}
 
     steps:
+      # The `runner` context is not available in job-level `env` (GitHub
+      # refuses the whole workflow file), so the state dir is set here.
+      - name: State dir under the runner temp dir
+        shell: bash
+        run: echo "VCT_STATE_DIR=${RUNNER_TEMP}/vco-native-local-models" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
